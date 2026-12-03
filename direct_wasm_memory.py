@@ -1,15 +1,16 @@
-"""Addressable Stage 2 lowering using statically reserved shadow-stack frames.
+"""Addressable value/error lowering using statically reserved shadow-stack frames.
 
 Every expression aggregate is a snapshot address, except explicit borrow/place
 operations. Frame slots are allocated at compile time, including loop temporaries.
 Frames descend within the single bounded memory; normal returns restore the old
 pointer. Export wrappers in direct_wasm reset it after traps. Internal calls never
-reset it. This recovery contract depends on no imports/reentrant callbacks and
-scalar-only public exports; external mutation of exported memory is unsupported.
+reset it. Scalar-only public exports cannot expose frame pointers. The only host
+callback is fallible-main output, after guest frames unwind and its descriptor is
+captured in Wasm locals. External mutation of exported memory is unsupported.
 """
 from frontend import Ty, VOID, BOOL
 from backend_sequence import plan_call, Parameter, StepKind
-from wasm_abi import SCALARS, is_aggregate, signature, align, STACK_BOTTOM, ALIGNMENT
+from wasm_abi import SCALARS, is_aggregate, signature, align, STACK_BOTTOM, STACK_TOP, ALIGNMENT
 from wasm_binary import (OP, BLOCK_VOID, VALTYPE, uleb, const, call, local_get,
                          local_set, global_get, global_set, memory_op,
                          memory_copy, memory_fill)
@@ -77,10 +78,69 @@ class MemoryEmitter(FunctionEmitter):
         return destination + value + store(ty)
 
     def read(self, address, ty):
+        if ty == VOID:
+            return b""
         if not is_aggregate(ty):
             return address + load(ty)
         snapshot = self.slot(ty)
         return self.write(snapshot, address, ty) + snapshot
+
+    def zero(self, address, ty):
+        return address + const(0, "i32") + const(self.layout(ty).size, "i32") + memory_fill()
+
+    def adapt(self, value, source, target):
+        """Adapt a pre-evaluated value, preserving recursively typed successes."""
+        if source == target:
+            return value
+        if target.name == "error":
+            payload = self.adapt(value, source, target.elem)
+            if target.elem == VOID:
+                evaluated, slot = payload, None
+            else:
+                evaluated, slot = self.capture(payload, target.elem)
+            result = self.slot(target)
+            code = evaluated + self.zero(result, target)
+            if slot is not None:
+                code += self.write(add_offset(result, self.layout(target).offset("value")), local_get(slot), target.elem)
+            return code + result
+        if source.name == target.name == "array" and source.size == target.size:
+            code, original = self.capture(value, source)
+            result = self.slot(target)
+            index = self.local(Ty("usize"))
+            code += self.zero(result, target) + const(0, "i64") + local_set(index)
+            code += OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
+            code += local_get(index) + const(target.size, "i64") + OP["i64.ge_u"] + OP["br_if"] + uleb(1)
+            item = self.read(self.element(local_get(original), source, local_get(index)), source.elem)
+            adapted = self.adapt(item, source.elem, target.elem)
+            code += self.write(self.element(result, target, local_get(index)), adapted, target.elem)
+            code += local_get(index) + const(1, "i64") + OP["i64.add"] + local_set(index)
+            return code + OP["br"] + uleb(0) + OP["end"] + OP["end"] + result
+        self.backend.fail(self.fn, f"unsupported value adaptation from {source} to {target}")
+
+    def expression_as(self, node, target):
+        if target.name == "slice":
+            return self.borrow(node, target)
+        return self.adapt(self.expr(node), node.attrs["resolved"], target)
+
+    def error_value(self, ty, message):
+        code, text = self.capture(message, Ty("str"))
+        result = self.slot(ty)
+        code += self.zero(result, ty)
+        code += result + const(1, "i32") + store(Ty("i32"), self.layout(ty).offset("failed"))
+        code += self.write(add_offset(result, self.layout(ty).offset("error")), local_get(text), Ty("str"))
+        return code + result
+
+    def equal_values(self, left, right, node):
+        left_type, right_type = left.attrs["resolved"], right.attrs["resolved"]
+        code, first = self.capture(self.expr(left), left_type)
+        if left_type.name == "error":
+            value = self.expression_as(right, left_type)
+            right_type = left_type
+        else:
+            value = self.expr(right)
+        part, second = self.capture(value, right_type)
+        code += part + local_get(first) + local_get(second)
+        return code + call(self.backend.equality(left_type, right_type, node))
 
     def epilogue(self):
         # Size is patched after all expression slots have been reserved.
@@ -153,8 +213,10 @@ class MemoryEmitter(FunctionEmitter):
         return (self.data(address, ty) + index64 + OP["i32.wrap_i64"]
                 + const(self.layout(ty.elem).size, "i32") + OP["i32.mul"] + OP["i32.add"])
 
-    def borrow(self, n):
+    def borrow(self, n, target=None):
         source = n.attrs["resolved"]
+        if target is not None and source.elem != target.elem:
+            self.backend.fail(n, "view adaptation cannot change the backing element representation")
         if source.name == "slice":
             return self.expr(n)
         if source.name != "array":
@@ -168,11 +230,49 @@ class MemoryEmitter(FunctionEmitter):
 
     def expr(self, n):
         ty, k = n.attrs["resolved"], n.kind
+        if k == "literal" and ty.name == "str":
+            pointer, length = self.backend.intern_string(n.value, n)
+            result = self.slot(ty)
+            code = self.zero(result, ty)
+            code += result + const(pointer, "i32") + memory_op("i32.store", offset=self.layout(ty).offset("data"))
+            code += result + const(length, "i64") + store(Ty("usize"), self.layout(ty).offset("len"))
+            return code + result
+        if k == "prefix" and n.value == "try":
+            source = n.children[0]
+            source_type = source.attrs["resolved"]
+            code, original = self.capture(self.expr(source), source_type)
+            code += local_get(original) + load(Ty("i32"), self.layout(source_type).offset("failed"))
+            code += OP["if"] + BLOCK_VOID
+            message = self.read(add_offset(local_get(original), self.layout(source_type).offset("error")), Ty("str"))
+            target = self.fn.attrs["return"]
+            code += self.write(local_get(0), self.error_value(target, message), target)
+            code += self.epilogue() + OP["return"] + OP["end"]
+            return code + self.read(add_offset(local_get(original), self.layout(source_type).offset("value")), ty)
+        if k == "binary" and n.value == "catch":
+            left, right = n.children
+            source_type = left.attrs["resolved"]
+            code, original = self.capture(self.expr(left), source_type)
+            code += local_get(original) + load(Ty("i32"), self.layout(source_type).offset("failed"))
+            code += OP["if"] + (BLOCK_VOID if ty == VOID else VALTYPE["i32" if is_aggregate(ty) else SCALARS[ty.name]])
+            code += self.expression_as(right, ty) + OP["else"]
+            code += self.read(add_offset(local_get(original), self.layout(source_type).offset("value")), ty)
+            return code + OP["end"]
         if k == "name":
             return self.read(self.place(n), ty)
         if k in {"array", "record", "variant"}:
             operands = list(n.attrs["fields"].values()) if k == "record" else n.children
-            code, slots = self.eager(operands)
+            if k == "array":
+                targets = [ty.elem] * len(operands)
+            elif k == "record":
+                fields = {f.value: f.attrs["type"] for f in self.backend.ir.records[ty.name].children}
+                targets = [fields[name] for name in n.attrs["fields"]]
+            else:
+                targets = [self.backend.ir.records[ty.name].children[n.attrs["tag"] - 1].attrs["type"]] if operands else []
+            code, slots = b"", []
+            for operand, target in zip(operands, targets):
+                part, slot = self.capture(self.expression_as(operand, target), target)
+                code += part
+                slots.append(slot)
             destination = self.slot(ty)
             # Zero padding/inactive payloads, but equality never reads them.
             code += destination + const(0, "i32") + const(self.layout(ty).size, "i32") + memory_fill()
@@ -185,12 +285,12 @@ class MemoryEmitter(FunctionEmitter):
                     offset = self.layout(ty).offset("f_" + list(n.attrs["fields"])[i])
                 else:
                     offset = self.layout(ty).offset("payload", "v_" + str(n.attrs["tag"]))
-                code += self.write(add_offset(destination, offset), local_get(slot), operand.attrs["resolved"])
+                code += self.write(add_offset(destination, offset), local_get(slot), targets[i])
             return code + destination
         if k == "member":
             source = n.children[0]
             source_ty = source.attrs["resolved"]
-            if n.value == "len" and source_ty.name in {"array", "slice"}:
+            if n.value == "len" and source_ty.name in {"array", "slice", "str"}:
                 code, base = self.capture(self.base_place(source), source_ty)
                 return code + self.length(local_get(base), source_ty)
             return self.read(self.place(n), ty)
@@ -221,9 +321,7 @@ class MemoryEmitter(FunctionEmitter):
             payload = add_offset(local_get(base), self.layout(source_type).offset("payload", "v_" + str(n.attrs["tag"])))
             return code + self.read(payload, ty)
         if k == "binary" and n.value in {"==", "!="} and is_aggregate(n.children[0].attrs["resolved"]):
-            code, slots = self.eager(n.children)
-            code += local_get(slots[0]) + local_get(slots[1])
-            code += call(self.backend.equality(n.children[0].attrs["resolved"], n.children[1].attrs["resolved"], n))
+            code = self.equal_values(*n.children, n)
             return code + (OP["i32.eqz"] if n.value == "!=" else b"")
         if k == "call":
             return self.invoke(n)
@@ -234,10 +332,11 @@ class MemoryEmitter(FunctionEmitter):
         ty = n.attrs["resolved"]
         if name == "view":
             return self.borrow(args[0])
+        if name == "fail":
+            return self.error_value(ty, self.expr(args[0]))
         if name not in self.backend.functions:
             if name == "assert_eq" and is_aggregate(args[0].attrs["resolved"]):
-                code, slots = self.eager(args)
-                code += local_get(slots[0]) + local_get(slots[1]) + call(self.backend.equality(args[0].attrs["resolved"], args[1].attrs["resolved"], n))
+                code = self.equal_values(*args, n)
                 return code + trap_if(OP["i32.eqz"])
             return super().expr(n)
         fn = self.backend.ir.functions[name]
@@ -250,17 +349,29 @@ class MemoryEmitter(FunctionEmitter):
             if step.kind in {StepKind.EVALUATE, StepKind.BORROW, StepKind.MUTABLE_PLACE}:
                 # Mutable slices borrow storage into their own copied descriptor.
                 if step.kind == StepKind.BORROW or (step.kind == StepKind.MUTABLE_PLACE and step.target_type.name == "slice"):
-                    value = self.borrow(actuals[i])
+                    value = self.borrow(actuals[i], step.target_type)
                 elif step.kind == StepKind.MUTABLE_PLACE:
+                    if step.source_type != step.target_type:
+                        self.backend.fail(actuals[i], "mutable argument must match its parameter's storage type")
                     value = self.place(actuals[i])
                 else:
                     value = self.expr(actuals[i])
-                part, slot = self.capture(value, Ty("u32") if params[i].mutable else step.target_type)
-                code += part
-                values[i] = slot
-            elif step.kind in {StepKind.ADAPT, StepKind.CAPTURE_ADDRESS, StepKind.CAPTURE_VALUE}:
-                # Numeric conversions are explicit IR casts; view adaptation and
-                # mutable address capture were already performed above.
+                capture_type = (Ty("u32") if params[i].mutable else
+                                step.target_type if step.kind == StepKind.BORROW else step.source_type)
+                if capture_type == VOID:
+                    code += value
+                    values[i] = None
+                else:
+                    part, slot = self.capture(value, capture_type)
+                    code += part
+                    values[i] = slot
+            elif step.kind == StepKind.ADAPT:
+                if not params[i].mutable:
+                    value = b"" if values[i] is None else local_get(values[i])
+                    part, slot = self.capture(self.adapt(value, step.source_type, step.target_type), step.target_type)
+                    code += part
+                    values[i] = slot
+            elif step.kind in {StepKind.CAPTURE_ADDRESS, StepKind.CAPTURE_VALUE}:
                 pass
             elif step.kind == StepKind.INVOKE:
                 result = self.slot(ty) if is_aggregate(ty) else None
@@ -278,7 +389,7 @@ class MemoryEmitter(FunctionEmitter):
         k = n.kind
         if k == "bind":
             ty = n.attrs["resolved"]
-            value = self.borrow(n.children[0]) if ty.name == "slice" else self.expr(n.children[0])
+            value = self.expression_as(n.children[0], ty)
             address = self.slot(ty)
             # Generate initializer before shadowing its name.
             self.env[n.value] = address
@@ -293,8 +404,8 @@ class MemoryEmitter(FunctionEmitter):
             # A slice assignment replaces the descriptor, not its backing data.
             # Borrow arrays before capture so writes through the new view reach
             # the original RHS storage rather than an aggregate snapshot.
-            rhs_value = self.borrow(rhs) if ty.name == "slice" else self.expr(rhs)
-            part, value = self.capture(rhs_value, ty if ty.name == "slice" else rhs.attrs["resolved"])
+            rhs_value = self.expression_as(rhs, ty)
+            part, value = self.capture(rhs_value, ty)
             code += part
             result = local_get(value)
             if n.value != "=":
@@ -306,8 +417,10 @@ class MemoryEmitter(FunctionEmitter):
             if n.children:
                 # Slice results borrow the original backing before the descriptor
                 # is copied out; an array snapshot would die with this frame.
-                value = self.borrow(n.children[0]) if ty.name == "slice" else self.expr(n.children[0])
+                value = self.expression_as(n.children[0], ty)
                 code = self.write(local_get(0), value, ty) if is_aggregate(ty) else value
+            elif ty.name == "error":
+                code = self.zero(local_get(0), ty)
             return code + self.epilogue() + OP["return"]
         if k == "if" and n.attrs.get("match_scope"):
             return self.block(n.attrs["body"])
@@ -359,7 +472,7 @@ def equality_helper(backend, left, right, node):
         return a + load(tya) + b + load(tyb) + call(backend.helper("comparison", "==", name, node=node))
     result = new("i32")
     code = const(1, "i32") + local_set(result)
-    if left.name in {"array", "slice"} and right.name in {"array", "slice"}:
+    if left.name in {"array", "slice", "str"} and right.name in {"array", "slice", "str"}:
         def length(i, ty):
             return const(ty.size, "i64") if ty.name == "array" else local_get(i) + load(Ty("usize"), layout(ty).offset("len"))
         def data(i, ty):
@@ -373,10 +486,31 @@ def equality_helper(backend, left, right, node):
         code += local_get(index) + local_get(length_slot) + OP["i64.ge_u"] + OP["br_if"] + uleb(1)
         def element(i, ty):
             return (data(i, ty) + local_get(index) + OP["i32.wrap_i64"]
-                    + const(layout(ty.elem).size, "i32") + OP["i32.mul"] + OP["i32.add"])
-        code += compare(left.elem, right.elem, element(0, left), element(1, right)) + local_set(result)
+                    + const(1 if ty.name == "str" else layout(ty.elem).size, "i32") + OP["i32.mul"] + OP["i32.add"])
+        code += compare(Ty("u8") if left.name == "str" else left.elem,
+                        Ty("u8") if right.name == "str" else right.elem,
+                        element(0, left), element(1, right)) + local_set(result)
         code += local_get(index) + const(1, "i64") + OP["i64.add"] + local_set(index)
         code += OP["br"] + uleb(0) + OP["end"] + OP["end"]
+    elif left.name == "error" and left != right:
+        # Element-wise equality can compare []!T to []T without fabricating a
+        # differently laid-out view: the RHS denotes an implicit success value.
+        code += local_get(0) + load(Ty("i32"), layout(left).offset("failed")) + OP["i32.eqz"] + local_set(result)
+        code += local_get(result) + OP["if"] + BLOCK_VOID
+        code += compare(left.elem, right, add_offset(local_get(0), layout(left).offset("value")), local_get(1)) + local_set(result)
+        code += OP["end"]
+    elif left.name == "error":
+        failed = layout(left).offset("failed")
+        code += local_get(0) + load(Ty("i32"), failed) + local_get(1) + load(Ty("i32"), failed) + OP["i32.eq"] + local_set(result)
+        code += local_get(result) + OP["if"] + BLOCK_VOID
+        code += local_get(0) + load(Ty("i32"), failed) + OP["if"] + BLOCK_VOID
+        offset = layout(left).offset("error")
+        code += compare(Ty("str"), Ty("str"), add_offset(local_get(0), offset), add_offset(local_get(1), offset)) + local_set(result)
+        if left.elem != VOID:
+            code += OP["else"]
+            offset = layout(left).offset("value")
+            code += compare(left.elem, right.elem, add_offset(local_get(0), offset), add_offset(local_get(1), offset)) + local_set(result)
+        code += OP["end"] + OP["end"]
     else:
         record = backend.ir.records[left.name]
         if record.kind == "enum":
@@ -397,3 +531,35 @@ def equality_helper(backend, left, right, node):
                 code += compare(ty, ty, add_offset(local_get(0), offset), add_offset(local_get(1), offset)) + local_set(result)
                 code += OP["end"]
     return tuple(locals_), code + local_get(result)
+
+
+def error_main_wrapper(backend, main):
+    """Unwind guest frames and capture static output pointers before host calls.
+
+    The wrapper owns one return slot. It resets the stack before entering main
+    and releases its slot before env.write, so a host callback can reenter a
+    public scalar export without invalidating the captured message descriptor.
+    String bytes are immutable static data above STACK_TOP, not frame storage.
+    """
+    ty = main.attrs["return"]
+    layout = backend.layouts.layout(ty, "wasm32")
+    address = STACK_TOP - align(layout.size)
+    if address < STACK_BOTTOM:
+        backend.fail(main, "main error result exceeds the bounded stack")
+    code = const(address, "i32") + global_set(backend.stack_global)
+    code += const(address, "i32") + call(backend.functions["main"])
+    # Local 0: failed, 1: message pointer, 2: message byte length, 3: exit code.
+    code += const(address, "i32") + load(Ty("i32"), layout.offset("failed")) + local_set(0)
+    error_offset = layout.offset("error")
+    string_layout = backend.layouts.layout(Ty("str"), "wasm32")
+    code += const(address, "i32") + memory_op("i32.load", offset=error_offset + string_layout.offset("data")) + local_set(1)
+    code += const(address, "i32") + load(Ty("usize"), error_offset + string_layout.offset("len")) + OP["i32.wrap_i64"] + local_set(2)
+    if ty.elem != VOID:
+        code += const(address, "i32") + load(Ty("i32"), layout.offset("value")) + local_set(3)
+    code += const(STACK_TOP, "i32") + global_set(backend.stack_global)
+    code += local_get(0) + OP["if"] + VALTYPE["i32"]
+    code += local_get(1) + local_get(2) + call(backend.write_import)
+    newline, length = backend.intern_string("\n", main)
+    code += const(newline, "i32") + const(length, "i32") + call(backend.write_import)
+    code += const(1, "i32") + OP["else"] + local_get(3) + OP["end"]
+    return ("i32", "i32", "i32", "i32"), code

@@ -159,6 +159,70 @@ class EncodingTests(unittest.TestCase):
         unbounded.declare_memory(0)
         self.assertEqual(sections(unbounded.encode())[5], b'\x01\x00\x00')
 
+    def test_import_indices_signatures_and_rejections(self):
+        module = Module()
+        for namespace, name, params, result in [(None, 'f', (), None), ('env', '\ud800', (), None),
+                                                ('env', 'f', ('u8',), None), ('env', 'f', (), 'u8')]:
+            with self.assertRaises(ValueError):
+                module.import_function(namespace, name, params, result)
+        imported = module.import_function('env', 'f', ('i32',), 'i32')
+        self.assertEqual(imported, 0)
+        module.export_function('imported', imported)
+        parts = sections(module.encode())
+        self.assertEqual(list(parts), [1, 2, 7])
+        self.assertEqual(parts[2], b'\x01\x03env\x01f\x00\x00')
+        with self.assertRaises(ValueError):
+            module.define_function(imported, (), local_get(0))
+        defined = module.declare_function(('i32',), 'i32', 'defined')
+        self.assertEqual(defined, 1)
+        with self.assertRaises(ValueError):
+            module.import_function('env', 'late', (), None)
+        with self.assertRaises(ValueError):
+            module.encode()
+        module.define_function(defined, (), local_get(0) + call(imported))
+        parts = sections(module.encode())
+        self.assertEqual(parts[1], b'\x01\x60\x01\x7f\x01\x7f')
+        self.assertEqual(parts[3], b'\x01\x00')
+        self.assertEqual(parts[10][0], 1)
+        with self.assertRaises(ValueError):
+            module.import_function('env', 'late', (), None)
+        no_imports = Module()
+        no_imports.declare_function((), None)
+        with self.assertRaises(ValueError):
+            no_imports.import_function('env', 'late', (), None)
+
+    def test_data_segment_validation_and_initial_memory_bounds(self):
+        for offset, contents in [(-1, b''), (2**32, b''), (True, b''), (0, bytearray()), (0, 'abc')]:
+            with self.assertRaises(ValueError):
+                Module().add_data(offset, contents)
+        missing_memory = Module()
+        missing_memory.add_data(0, b'')
+        with self.assertRaisesRegex(ValueError, 'require declared memory'):
+            missing_memory.encode()
+        for offset, contents in [(65536, b'x'), (65537, b''), (65535, b'xy')]:
+            module = Module()
+            module.declare_memory(1, 2)
+            module.add_data(offset, contents)
+            with self.assertRaisesRegex(ValueError, 'initial memory'):
+                module.encode()
+        module = Module()
+        module.add_data(65535, b'x')
+        module.add_data(65536, b'')
+        module.declare_memory(1)
+        self.assertEqual(list(sections(module.encode())), [5, 11])
+        zero = Module()
+        zero.declare_memory(0)
+        zero.add_data(0, b'')
+        zero.encode()
+        # Validate 32-bit arithmetic without allocating a 4 GiB engine memory.
+        full = Module()
+        full.declare_memory(65536)
+        full.add_data(2**32 - 1, b'x')
+        self.assertIn(b'\x41\x7f\x0b\x01x', sections(full.encode())[11])
+        full.add_data(2**32 - 1, b'xy')
+        with self.assertRaises(ValueError):
+            full.encode()
+
     def test_numeric_opcode_ranges(self):
         # Every numeric opcode from eqz through sign-extension appears exactly once.
         numeric = [code for name, code in OP.items()
@@ -173,7 +237,7 @@ class EncodingTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which('node'), 'Node is not installed')
 class EngineTests(unittest.TestCase):
-    def run_module(self, module, script):
+    def run_module(self, module, script, imports='{}'):
         encoded = base64.b64encode(module.encode()).decode('ascii')
         program = '''
 const assert = require('node:assert/strict');
@@ -181,7 +245,7 @@ const bytes = Buffer.from(JSON.parse(require('node:fs').readFileSync(0, 'utf8'))
 assert.equal(WebAssembly.validate(bytes), true);
 const instance = new WebAssembly.Instance(new WebAssembly.Module(bytes));
 const e = instance.exports;
-''' + script
+'''.replace('new WebAssembly.Module(bytes));', 'new WebAssembly.Module(bytes), ' + imports + ');') + script
         result = subprocess.run(['node', '-e', program], input=json.dumps(encoded),
                                 capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -287,6 +351,45 @@ assert.throws(() => e.memory.grow(1), RangeError);
                 index = module.declare_function(('i32', ty), None)
                 module.define_function(index, (), local_get(0) + local_get(1) + memory_op(name))
         self.run_module(module, '')
+
+    def test_imported_calls_forward_definitions_and_static_utf8(self):
+        module = Module()
+        write = module.import_function('env', 'write', ('i32', 'i32'), None)
+        double = module.import_function('数学', '倍', ('i32',), 'i32')
+        main = module.declare_function((), 'i32', 'main')
+        forward = module.declare_function(('i32',), 'i32')
+        self.assertEqual((write, double, main, forward), (0, 1, 2, 3))
+        payload = 'error: λ\0雪'.encode('utf-8')
+        module.add_data(65536, payload)
+        module.add_data(131071, b'Z')
+        module.add_data(131072, b'')
+        module.declare_memory(2, 2, export='memory')
+        module.define_function(main, (), const(65536, 'i32') + const(len(payload), 'i32')
+                               + call(write) + const(21, 'i32') + call(forward))
+        module.define_function(forward, (), local_get(0) + call(double))
+        module.export_function('double', double)
+        imports = """{env: {write(ptr, len) {
+            globalThis.observed = Array.from(new Uint8Array(instance.exports.memory.buffer, ptr, len));
+        }}, '数学': {'倍': x => x * 2}}"""
+        self.run_module(module, f"""
+assert.equal(e.main(), 42);
+assert.equal(e.double(3), 6);
+assert.deepEqual(globalThis.observed, {list(payload)});
+assert.equal(new Uint8Array(e.memory.buffer)[131071], 90);
+assert.deepEqual(WebAssembly.Module.imports(new WebAssembly.Module(bytes)).map(x => x.kind), ['function','function']);
+""", imports)
+
+    def test_import_only_module_and_data_overlap_order(self):
+        imports = Module()
+        index = imports.import_function('env', 'identity', ('i64',), 'i64')
+        imports.export_function('identity', index)
+        self.run_module(imports, 'assert.equal(e.identity(42n), 42n);', '{env: {identity: x => x}}')
+        data = Module()
+        data.declare_memory(1, export='memory')
+        data.add_data(0, b'abc\0')
+        data.add_data(1, b'Z')
+        data.add_data(65536, b'')
+        self.run_module(data, "assert.deepEqual(Array.from(new Uint8Array(e.memory.buffer, 0, 4)), [97,90,99,0]);")
 
     def test_empty_module(self):
         self.run_module(Module(), 'assert.deepEqual(Object.keys(e), []);')

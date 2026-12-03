@@ -137,10 +137,25 @@ class Interpreter:
         if ty.name == "slice": return view_of(value)
         if ty.name == "array": return [self.coerce(v, ty.elem, n) for v in value]
         return value
+    def adapt(self, value, source, target, n):
+        source, target = self.resolve(source), self.resolve(target)
+        if target.name == "error" and source != target:
+            return Result(self.adapt(value, source, target.elem, n))
+        if source.name == target.name == "array" and source != target:
+            return [self.adapt(item, source.elem, target.elem, n) for item in value]
+        return self.coerce(value, target, n)
     def cell(self, name, n):
         for scope in reversed(self.scopes):
             if name in scope: return scope[name]
         raise Fault("R003", f"No runtime binding for {name}", n.token)
+    def equal_values(self, a, left, b, right, n):
+        left, right = self.resolve(left), self.resolve(right)
+        if left.name == "error" and left != right:
+            b = self.adapt(b, right, left, n)
+        if left.name in {"array", "slice", "buffer"} and right.name in {"array", "slice", "buffer"}:
+            return len(a) == len(b) and all(self.equal_values(x, left.elem, y, right.elem, n)
+                                            for x, y in zip(a, b))
+        return a == b
     def ref(self, n):
         if n.kind == "name": return self.cell(n.value, n)
         if n.kind == "member": return Ref(self.expr(n.children[0]), n.value)
@@ -225,7 +240,8 @@ class Interpreter:
     def execute_statement(self, n):
         self.tick(n)
         if n.kind == "bind":
-            value = copy.deepcopy(self.coerce(self.expr(n.children[0]), n.attrs["resolved"], n))
+            child = n.children[0]
+            value = copy.deepcopy(self.adapt(self.expr(child), child.attrs["resolved"], n.attrs["resolved"], n))
             self.scopes[-1][n.value] = Cell(value)
             if owns(n.attrs["resolved"], self.checker.records): self.mark_bound(value,True)
         elif n.kind == "drop":
@@ -236,10 +252,11 @@ class Interpreter:
             dest = self.ref(n.children[0]); before = copy.deepcopy(dest.get())
             value = self.expr(n.children[1])
             if n.value != "=": value = self.binary(n.value[0], before, value, n)
-            dest.set(copy.deepcopy(self.coerce(value, n.children[0].attrs["resolved"], n)))
+            dest.set(copy.deepcopy(self.adapt(value, n.children[1].attrs["resolved"], n.children[0].attrs["resolved"], n)))
         elif n.kind == "return":
             value = self.expr(n.children[0]) if n.children else None
-            value = view_of(value) if self.return_types[-1].name == "slice" else copy.deepcopy(value)
+            source = n.children[0].attrs["resolved"] if n.children else VOID
+            value = copy.deepcopy(self.adapt(value, source, self.return_types[-1], n))
             self.transfer(value,self.return_scopes[-1] if self.return_scopes else None)
             self.mark_bound(value,False)
             raise Return(value)
@@ -288,11 +305,11 @@ class Interpreter:
         if k == "name":
             if n.value == "context": return self.capabilities[-1][1]
             return self.cell(n.value, n).get()
-        if k == "array": return [self.coerce(self.snapshot(c), n.attrs["type"].elem, c) for c in n.children]
+        if k == "array": return [self.adapt(self.snapshot(c), c.attrs["resolved"], n.attrs["type"].elem, c) for c in n.children]
         if k == "variant":
             declaration = self.checker.records[n.attrs["type"].name]
             payload_type = declaration.children[n.attrs["tag"]-1].attrs["type"]
-            payload = copy.deepcopy(self.coerce(self.expr(n.children[0]),payload_type,n)) if n.children else None
+            payload = copy.deepcopy(self.adapt(self.expr(n.children[0]),n.children[0].attrs["resolved"],payload_type,n)) if n.children else None
             return EnumValue(n.attrs["tag"],payload)
         if k in {"enum_is","enum_take"}:
             source = self.expr(n.children[0])
@@ -302,7 +319,10 @@ class Interpreter:
             if owns(n.children[0].attrs["resolved"],self.checker.records): source.tag=0; source.value=None
             self.transfer(value,self.resource_scopes[-1]); self.mark_bound(value,False)
             return value
-        if k == "record": return {k: copy.deepcopy(self.expr(v)) for k, v in n.attrs["fields"].items()}
+        if k == "record":
+            types = {f.value: f.attrs["type"] for f in self.checker.records[n.attrs["resolved"].name].children}
+            return {k: copy.deepcopy(self.adapt(self.expr(v), v.attrs["resolved"], types[k], v))
+                    for k, v in n.attrs["fields"].items()}
         if k == "member":
             obj = self.expr(n.children[0])
             if n.value == "len" and isinstance(obj, (list, str, Buffer, Slice)): return len(obj.encode("utf-8")) if isinstance(obj,str) else len(obj)
@@ -329,12 +349,19 @@ class Interpreter:
             if n.value == "!": return not v
         if k == "binary":
             a = self.expr(n.children[0])
-            if n.value == "catch": return self.expr(n.children[1]) if a.error is not None else a.value
+            if n.value == "catch":
+                right = n.children[1]
+                return self.adapt(self.expr(right), right.attrs["resolved"], n.attrs["resolved"], n) if a.error is not None else a.value
             if n.value == "and": return a and self.expr(n.children[1])
             if n.value == "or": return a or self.expr(n.children[1])
             if not owns(self.resolve(n.children[0].attrs["resolved"]), self.checker.records):
                 a = copy.deepcopy(a)
-            return self.binary(n.value, a, self.expr(n.children[1]), n)
+            right = n.children[1]
+            b = self.expr(right)
+            if n.value in {"==", "!="}:
+                same = self.equal_values(a, n.children[0].attrs["resolved"], b, right.attrs["resolved"], n)
+                return same if n.value == "==" else not same
+            return self.binary(n.value, a, b, n)
         if k == "call": return self.call(n)
         raise Fault("R099", f"Unsupported runtime expression {k}", n.token)
     def binary(self, op, a, b, n):
@@ -406,7 +433,8 @@ class Interpreter:
                 if not values[0]: raise Fault("R010", "Assertion failed", n.token)
                 return None
             if name == "assert_eq":
-                if values[0] != values[1]: raise Fault("R010", f"Assertion failed: {values[0]!r} != {values[1]!r}", n.token)
+                if not self.equal_values(values[0], args[0].attrs["resolved"], values[1], args[1].attrs["resolved"], n):
+                    raise Fault("R010", f"Assertion failed: {values[0]!r} != {values[1]!r}", n.token)
                 return None
             if name == "fail": return Result(error=values[0])
             if name == "sqrt":
@@ -423,7 +451,7 @@ class Interpreter:
                 source = arg.children[0] if p.attrs["mutable"] else arg
                 bindings[p.value] = Cell(view_of(self.expr(source)))
             elif p.attrs["mutable"]: bindings[p.value] = self.ref(arg.children[0])
-            else: bindings[p.value] = Cell(copy.deepcopy(self.expr(arg)))
+            else: bindings[p.value] = Cell(copy.deepcopy(self.adapt(self.expr(arg), arg.attrs["resolved"], p.attrs["type"], arg)))
         return self.invoke(fn, bindings, mapping)
     def format(self, value, ty):
         ty=self.resolve(ty)

@@ -382,10 +382,9 @@ class WasmAggregateTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout), {'imports': 0, 'bytes': size})
 
-    def test_ownership_errors_capabilities_and_defer_still_rejected(self):
+    def test_ownership_capabilities_and_defer_still_rejected(self):
         from direct_wasm import DirectWasmBackend
         sources = [
-            'fn unused() -> !i32 { return 1 }',
             'fn unused() -> !void { let b = try buffer(u8, 2) return }',
             'type Owner { data: Buffer(u8) } fn unused(value: Owner) {}',
             'context C { x: i32 } fn unused() -> i32 using C { return context.x }',

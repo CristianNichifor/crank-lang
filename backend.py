@@ -151,9 +151,18 @@ class CBackend:
         self.fail(n, "Expression does not denote mutable storage")
     def adapt(self, value, source, target):
         if source == target: return value
-        if target.name == "error" and source.name != "error":
+        if target.name == "error" and source != target:
             payload = self.adapt(value, source, target.elem)
             return f"({self.ctype(target)}){{.failed=0, .value={payload}}}"
+        if source.name == target.name == "array" and source.size == target.size:
+            result = self.temporary(target, f"({self.ctype(target)}){{0}}", track=False)
+            index = self.fresh("adapt")
+            self.line(f"for (uni_u64 {index}=0; {index}<{target.size}; ++{index}) {{")
+            self.indent += 1
+            item = self.adapt(f"({value}).data[{index}]", source.elem, target.elem)
+            self.line(f"{result}.data[{index}] = {item};")
+            self.indent -= 1; self.line("}")
+            return result
         if target.name == "slice" and source.name in {"array", "slice", "buffer"}:
             return f"({self.ctype(target)}){{({value}).data, {self.length(value, source)}}}"
         return value
@@ -232,7 +241,7 @@ class CBackend:
                 elif k == StepKind.ENTER_SCOPE:
                     self.scopes.push()
                 elif k == StepKind.SET_RESULT:
-                    if step.target_type != VOID: self.line(f"{result} = {values[i]};")
+                    if step.target_type != VOID: self.line(f"{result} = {self.adapt(values[i], self.ty(operands[i]), step.target_type)};")
                 elif k == StepKind.CLEANUP_BRANCH:
                     self.cleanup(len(self.scopes)-1); self.scopes.pop()
                 else:
@@ -257,11 +266,12 @@ class CBackend:
         if k == "name": return self.place(n) if owns(ty,self.ir.records) else self.temporary(ty, self.place(n))
         if k == "array":
             return self.constructor(n.children, ty, lambda values:
-                f"({self.ctype(ty)}){{.data={{{', '.join(values) or '0'}}}}}")
+                f"({self.ctype(ty)}){{.data={{{', '.join(self.adapt(v,self.ty(c),ty.elem) for v,c in zip(values,n.children)) or '0'}}}}}")
         if k == "variant":
+            payload = self.ir.records[ty.name].children[n.attrs['tag']-1].attrs['type']
             return self.constructor(n.children, ty, lambda values:
                 f"({self.ctype(ty)}){{.tag={n.attrs['tag']}" +
-                (f", .payload.v_{n.attrs['tag']}={values[0]}" if values else "") + "}")
+                (f", .payload.v_{n.attrs['tag']}={self.adapt(values[0],self.ty(n.children[0]),payload)}" if values else "") + "}")
         if k in {"enum_is", "enum_take"}:
             source = self.place(n.children[0]); tag = n.attrs["tag"]
             if k == "enum_is": return self.temporary(BOOL,f"({source}).tag == {tag}")
@@ -272,8 +282,9 @@ class CBackend:
         if k == "record":
             fields = list(n.attrs["fields"])
             operands = list(n.attrs["fields"].values())
+            types = {f.value: f.attrs['type'] for f in self.ir.records[ty.name].children}
             return self.constructor(operands, ty, lambda values:
-                f"({self.ctype(ty)}){{" + ", ".join(f".f_{name}={v}" for name, v in zip(fields, values)) + ("0" if not fields else "") + "}")
+                f"({self.ctype(ty)}){{" + ", ".join(f".f_{name}={self.adapt(v,self.ty(operand),types[name])}" for name, v, operand in zip(fields, values, operands)) + ("0" if not fields else "") + "}")
         if k == "slice":
             source = self.borrow(n.children[0])
             start = self.expr(n.children[1])
@@ -322,11 +333,18 @@ class CBackend:
         if k == "call": return self.call(n)
         self.fail(n, f"Unsupported typed IR expression {k}")
     def equal_values(self, a, left_type, b, right_type):
+        if left_type.name == "error" and left_type != right_type:
+            b = self.temporary(left_type, self.adapt(b, right_type, left_type))
         if left_type.name in {"array","slice","buffer"} and right_type.name in {"array","slice","buffer"}:
-            ty = Ty("slice", left_type.elem)
-            left = self.temporary(ty, self.adapt(a,left_type,ty))
-            right = self.temporary(ty, self.adapt(b,right_type,ty))
-            return self.equal(left,right,ty)
+            out = self.temporary(BOOL, f"{self.length(a,left_type)} == {self.length(b,right_type)}")
+            index = self.fresh("eq")
+            self.line(f"for (uni_u64 {index}=0; {out} && {index}<{self.length(a,left_type)}; ++{index}) {{")
+            self.indent += 1
+            test = self.equal_values(f"{a}.data[{index}]", left_type.elem,
+                                     f"{b}.data[{index}]", right_type.elem)
+            self.line(f"{out} = {test};")
+            self.indent -= 1; self.line("}")
+            return out
         return self.equal(a,b,left_type)
 
     def equal(self, a, b, ty):

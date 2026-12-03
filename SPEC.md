@@ -219,6 +219,11 @@ are outside ordinary unwinding and do not guarantee cleanup.
 an error for the enclosing error-returning function. `try` propagates; `catch`
 handles with a lazily evaluated fallback. Ignoring an error-valued expression is
 rejected. Error values may be stored explicitly.
+Implicit success conversion wraps values at typed value boundaries, including
+arguments, constructors and nested error unions. Returning `!T` as `!!T` produces
+an outer success containing the original result; explicit `try` instead propagates
+failure. View elements and mutable arguments require compatible storage layouts:
+borrowing cannot insert an error tag or change element stride.
 
 `using C` gives access to the matching scoped context as `context`; compiled calls
 pass a hidden pointer. `with C = value` creates a scoped value. Each function has
@@ -278,7 +283,7 @@ adapter named `uni_run`. Primitive widths and overflow semantics match both
 backends; `usize` is fixed at 64 bits. Runtime traps fail the process/guest.
 
 
-## Experimental direct-Wasm stages 1–2
+## Experimental direct-Wasm stages 1–3
 
 `--backend direct-wasm` and `build --target wasm --wasm-backend direct` opt into
 binary emission without Clang. The default remains the full-language C/Clang
@@ -298,16 +303,31 @@ across bindings, argument evaluation and returns. Checks run before converting
 64-bit indices to wasm32 addresses, so an out-of-range index cannot wrap into valid
 storage. Equality compares fields and active enum payloads, never padding bytes.
 
+Stage 3 supports non-owning error unions, including `!void` and nested unions,
+`fail`, `try` and lazy `catch`. Results use the shared `failed/error/value` layout
+and hidden output pointer. Propagation copies the error descriptor into the
+enclosing function's result, even when its payload type differs, and restores the
+function frame before returning. Catch handles language errors only; arithmetic,
+bounds and stack-exhaustion traps remain traps. Equality examines only the active
+success payload or failure string.
+
+Immutable string literals are deduplicated UTF-8 byte sequences in active data
+segments at or above address 65536. String values use a pointer/64-bit-byte-length
+descriptor; equality and `.len` preserve embedded NULs and UTF-8 byte lengths.
+Initial/maximum memory grows at compilation to fit this static data; the reserved
+stack bounds stay unchanged. There is no runtime string allocation.
+
 Every concrete function body and signature is checked, including unused functions
 and dead branches. Unsupported types, operations, capabilities,
-owning values, allocation, errors, defer and print produce `W001`. Templates
+owning values, allocation, defer and print produce `W001`. Templates
 that are never instantiated are frontend-checked but have no concrete backend body.
 There is no silent fallback to Clang and no direct-backend release/optimization mode.
 
 The module uses scalar Wasm values, function-local slots, structured branches, and
 helper functions for checked numeric operations. Scalar-only programs need no linear
-memory. Addressable programs use one 64-KiB memory page and a mutable stack-pointer
-global. No host imports or heap allocator are emitted in this subset.
+memory. Addressable programs use a stack page and a mutable stack-pointer global,
+plus any pages needed for static strings. No heap allocator is emitted. Only
+error-returning main imports `env.write(i32, i32)` for unhandled-error diagnostics.
 
 The private calling convention passes aggregates by i32 addresses of caller-owned
 snapshots; mutable parameters refer to the caller's storage. Aggregate results use
@@ -325,13 +345,16 @@ reserved region `[1024, 65536)`. Entry checks available space before allocation;
 exhaustion traps. Temporaries reuse their frame slots on successive loop iterations.
 Every normal return restores the incoming stack pointer. Public entry wrappers reset
 the stack before each invocation, allowing a new call after a trap. Internal calls
-and recursion bypass those wrappers. This relies on the absence of host callbacks
-and on public signatures containing no guest pointers.
+and recursion bypass those wrappers. Public signatures contain no guest pointers.
+The error-main wrapper captures its output descriptor and releases its return slot
+before invoking the host, so callbacks cannot invalidate its pending message.
 
 Public scalar exports and test/main manifest entries match the Clang backend.
 Raw foreign callers must supply valid
 language-typed arguments, including u8 and bool ranges. Main accepts no arguments
-and returns void or i32; the generated uni_run wrapper returns an i32 exit status.
+and returns void, i32, !void or !i32. The generated uni_run wrapper returns an i32
+exit status. An unhandled language error writes its exact message and a newline,
+then returns 1; success returns 0 or the i32 payload.
 
 Differential validation compares exact integer results and float bits, preserving
 signed zero. NaN payload bits are unspecified; compare NaN classification. A trap is

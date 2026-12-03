@@ -99,6 +99,8 @@ implemented. Structured backend layout, check, sequencing, and cleanup plans are
 now implemented as reusable per-operation recipes. Direct Wasm supports checked
 scalar functions, structured control flow, non-owning aggregates, mutable access,
 and borrowed views using a bounded shadow stack and private out-pointer ABI.
-Errors, ownership and I/O remain later stages. See `ROADMAP.md`.
+Non-owning error unions, nested success conversion, try/catch, and immutable strings
+are implemented too. Error-main diagnostics use a minimal host import. Ownership,
+cleanup and general I/O remain later stages. See `ROADMAP.md`.
 Keep origin, destruction, and specialization tests as regression requirements.
 Production compiler scaling and self-hosting remain separate engineering work.

@@ -23,6 +23,10 @@ DIRECT_REQUIRED = {
     "tests/pass/eager-aggregate-values.uni",
     "tests/pass/mutable-slice-descriptors.uni",
     "tests/pass/nested-array-view-return.uni",
+    "examples/direct-errors.uni", "tests/pass/error-adaptation.uni",
+    "tests/exit/direct-error-main.uni", "tests/exit/direct-error-status.uni",
+    "tests/exit/direct-error-nul.uni", "tests/trap/direct-error-overflow.uni",
+    "tests/trap/direct-error-bounds.uni",
     "tests/trap/direct-index-end.uni", "tests/trap/direct-index-negative.uni",
     "tests/trap/direct-index-wide.uni", "tests/trap/direct-index-empty.uni",
 }
@@ -73,10 +77,16 @@ def verify():
         try: checked(path); record("reject "+str(path.relative_to(ROOT)),False,"accepted invalid program")
         except Fault as e: record("reject "+str(path.relative_to(ROOT)),e.diagnostic.code==expected,e.diagnostic.code)
         except Exception as e: record("reject "+path.name,False,repr(e))
-    paths=[*sorted((ROOT/"examples").glob("*.uni")),*sorted((ROOT/"tests"/"pass").glob("*.uni")),ROOT/"examples"/"cli"/"main.uni"]
+    paths=[*sorted((ROOT/"examples").glob("*.uni")),*sorted((ROOT/"tests"/"pass").glob("*.uni")),
+           *sorted((ROOT/"tests"/"exit").glob("*.uni")),ROOT/"examples"/"cli"/"main.uni"]
     for path in paths:
         label=str(path.relative_to(ROOT)); folder=output/path.parent.name/path.stem
         try:
+            expected_exit, expected_output = 0, None
+            if path.parent.name == "exit":
+                lines = path.read_text().splitlines()
+                expected_exit = int(lines[0].removeprefix("// exit: "))
+                expected_output = json.loads(lines[1].removeprefix("// output: ")).encode()
             ir=checked(path)
             direct = direct_artifact(ir, folder, label)
             # Interpreter reference for every embedded test.
@@ -99,7 +109,9 @@ def verify():
                 native=command([dest/"program"],sample)
                 wasm=command(["node",ROOT/"wasm-call.mjs",dest,"__run"],sample)
                 interpreted=command([sys.executable,ROOT/"uni.py","run",path],sample)
-                okay=native.returncode==wasm.returncode==interpreted.returncode==0 and native.stdout==wasm.stdout==interpreted.stdout
+                okay=(native.returncode==wasm.returncode==interpreted.returncode==expected_exit
+                      and native.stdout==wasm.stdout==interpreted.stdout
+                      and (expected_output is None or native.stdout==expected_output))
                 record(f"{label} {mode} main output",okay,"" if okay else repr({"native":native.stdout.decode(),"wasm":wasm.stdout.decode(),"interpreter":interpreted.stdout.decode(),"stderr":native.stderr.decode()+wasm.stderr.decode()+interpreted.stderr.decode()}))
             # One instrumented executable runs all compiled tests in the same process.
             dest=folder/"debug"
@@ -111,7 +123,9 @@ def verify():
             else:
                 sample=(path.parent/"sample.txt").read_bytes() if (path.parent/"sample.txt").exists() else b""
                 run=command([dest/"sanitized"],sample,env={**os.environ,"ASAN_OPTIONS":"detect_leaks=1:detect_stack_use_after_return=1:halt_on_error=1","UBSAN_OPTIONS":"halt_on_error=1"})
-                record(label+" address/undefined/leak sanitizers",run.returncode==0,run.stderr.decode())
+                okay=(run.returncode==expected_exit and not run.stderr
+                      and (expected_output is None or run.stdout==expected_output))
+                record(label+" address/undefined/leak sanitizers",okay,run.stderr.decode())
         except Exception as e:
             detail=e.stderr.decode() if isinstance(e,subprocess.CalledProcessError) and isinstance(e.stderr,bytes) else getattr(e,"stderr",None) or repr(e)
             record(label,False,detail)

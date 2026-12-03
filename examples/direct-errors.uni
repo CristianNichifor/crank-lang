@@ -1,0 +1,63 @@
+module demo.direct_errors
+
+type Pair { first: i32, second: i32 }
+fn checked(value: i32) -> !i32 {
+    if value < 0 { return fail("negative value") }
+    return value * 2
+}
+fn pair(value: i32) -> !Pair {
+    let first = try checked(value)
+    return Pair {first: first, second: first + 1}
+}
+fn recursive(depth: i32) -> !i32 {
+    if depth == 0 { return checked(-1) }
+    return try recursive(depth - 1)
+}
+fn done() -> !void { return }
+fn missing() -> !void { return fail("not available") }
+fn fallback(count: mut i32) -> i32 { count += 1 return 7 }
+fn mark(count: mut i32) { count += 1 }
+
+export fn recover(value: i32) -> i32 { return checked(value) catch 99 }
+export fn aggregate(value: i32) -> i32 {
+    let result = pair(value) catch Pair {first: 7, second: 8}
+    return result.first + result.second
+}
+export fn lazy() -> i32 {
+    mut count = 0
+    assert_eq((checked(3) catch fallback(mut count)), 6)
+    assert_eq(count, 0)
+    assert_eq((checked(-1) catch fallback(mut count)), 7)
+    done() catch mark(mut count)
+    missing() catch mark(mut count)
+    return count
+}
+export fn repeated(count: i32) -> i32 {
+    mut total = 0
+    mut i = 0
+    while i < count {
+        total += recursive(6) catch 3
+        i += 1
+    }
+    return total
+}
+export fn strings() -> bool {
+    let message = "hé\u0000🙂"
+    return message.len == 8 and message == "hé\u0000🙂" and message != "hé"
+}
+fn main() -> !void {
+    let result = try pair(4)
+    assert_eq(result.second, 9)
+    return
+}
+test "errors propagate and catches stay lazy" {
+    assert_eq(recover(4), 8)
+    assert_eq(recover(-1), 99)
+    assert_eq(aggregate(4), 17)
+    assert_eq(aggregate(-1), 15)
+    assert_eq(lazy(), 2)
+}
+test "error returns restore frames and strings preserve bytes" {
+    assert_eq(repeated(100), 300)
+    assert(strings())
+}

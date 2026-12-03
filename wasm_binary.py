@@ -1,4 +1,4 @@
-"""Dependency-free core WebAssembly binary encoding for functions, globals and one memory.
+"""Dependency-free core WebAssembly binary encoding for functions, imports, globals and one memory.
 
 OP maps instruction names to bytes (including prefixed scalar opcodes). Function
 code excludes its final function end, but must include ends for nested blocks.
@@ -187,14 +187,27 @@ def _section(identifier, payload):
 
 
 class Module:
-    """Declare all signatures before emitting forward calls; define in any order."""
+    """Declare imports first, then function signatures; define bodies in any order.
+
+    import_function(module, name, params, result) returns a unified function index.
+    No imports may be added after the first declare_function(), even before its
+    body is defined. Imported functions can be called/exported but not defined.
+
+    add_data(offset, data) appends an active memory-0 segment. Data may be added
+    before memory declaration. encode() requires all segments (including empty
+    ones) to fit declared INITIAL memory, without address wraparound. Overlaps
+    are legal and initialize in insertion order. No passive segments are emitted.
+    """
     def __init__(self):
         self._signatures = []
         self._signature_indices = {}
         self._functions = []
+        self._imports = []
         self._bodies = {}
         self._exports = {}
         self._memory = None
+        self._min_pages = None
+        self._data = []
         self._globals = []
 
     def _index(self, index):
@@ -232,8 +245,38 @@ class Module:
             self._exports[export] = (0, index)
         return index
 
+    def import_function(self, module: str, name: str, params: tuple[str, ...],
+                        result: str | None) -> int:
+        """Declare a function import before any defined-function declarations."""
+        if len(self._functions) != len(self._imports):
+            raise ValueError('Function imports must precede defined function declarations')
+        names = []
+        for value in (module, name):
+            if not isinstance(value, str):
+                raise ValueError('Import module/name must be strings')
+            try:
+                raw = value.encode('utf-8')
+            except UnicodeEncodeError as error:
+                raise ValueError('Import module/name must be valid UTF-8') from error
+            names.append(_u32(len(raw)) + raw)
+        # Reuse declaration validation/signature deduplication. No state changes
+        # occur until both names and the signature have passed validation.
+        index = self.declare_function(params, result)
+        self._imports.append(b''.join(names) + b'\x00' + _u32(self._functions[index]))
+        return index
+
+    def add_data(self, offset: int, data: bytes) -> None:
+        """Append active data for memory 0; enforce initial-memory bounds at encode."""
+        _u32(offset)
+        if not isinstance(data, bytes):
+            raise ValueError('Data segment contents must be bytes')
+        _u32(len(data))
+        self._data.append((offset, data))
+
     def define_function(self, index: int, locals: tuple[str, ...], code: bytes):
         self._index(index)
+        if index < len(self._imports):
+            raise ValueError(f'Cannot define imported function {index}')
         if index in self._bodies:
             raise ValueError(f'Function {index} is already defined')
         locals = tuple(locals)
@@ -271,6 +314,7 @@ class Module:
             self._export_name(export)
         self._memory = (b'\x00' + _u32(min_pages) if max_pages is None
                         else b'\x01' + _u32(min_pages) + _u32(max_pages))
+        self._min_pages = min_pages
         if export is not None:
             self._exports[export] = (2, 0)
         return 0
@@ -291,17 +335,25 @@ class Module:
         return index
 
     def encode(self) -> bytes:
-        missing = [i for i in range(len(self._functions)) if i not in self._bodies]
+        first_defined = len(self._imports)
+        missing = [i for i in range(first_defined, len(self._functions)) if i not in self._bodies]
         if missing:
             raise ValueError(f'Undefined function bodies: {missing}')
+        if self._data and self._memory is None:
+            raise ValueError('Active data segments require declared memory 0')
+        for offset, contents in self._data:
+            if offset + len(contents) > self._min_pages * 65536:
+                raise ValueError('Data segment exceeds declared initial memory')
         data = b'\x00asm\x01\x00\x00\x00'
         if self._signatures:
             signatures = [b'\x60' + _vector([_type(t) for t in params])
                           + _vector([] if result is None else [_type(result)])
                           for params, result in self._signatures]
             data += _section(1, _vector(signatures))
-        if self._functions:
-            data += _section(3, _vector([_u32(i) for i in self._functions]))
+        if self._imports:
+            data += _section(2, _vector(self._imports))
+        if len(self._functions) > first_defined:
+            data += _section(3, _vector([_u32(i) for i in self._functions[first_defined:]]))
         if self._memory is not None:
             data += _section(5, _vector([self._memory]))
         if self._globals:
@@ -312,7 +364,11 @@ class Module:
                 raw = name.encode('utf-8')
                 exports.append(_u32(len(raw)) + raw + bytes([kind]) + _u32(index))
             data += _section(7, _vector(exports))
-        if self._functions:
+        if len(self._functions) > first_defined:
             data += _section(10, _vector([_u32(len(self._bodies[i])) + self._bodies[i]
-                                         for i in range(len(self._functions))]))
+                                         for i in range(first_defined, len(self._functions))]))
+        if self._data:
+            segments = [b'\x00' + const(offset, 'i32') + OP['end']
+                        + _u32(len(contents)) + contents for offset, contents in self._data]
+            data += _section(11, _vector(segments))
         return data

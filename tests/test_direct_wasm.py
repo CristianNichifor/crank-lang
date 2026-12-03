@@ -322,11 +322,9 @@ class DirectWasmTests(unittest.TestCase):
 
     def test_unsupported_features_rejected_even_when_uncalled_or_dead(self):
         sources = {
-            'string': 'fn unused() { let x = "unsupported" }',
             'print': 'fn unused() { print(1) }',
             'after return': 'fn unused() { return print(1) }',
             'dead print': 'fn unused() { if false { print(1) } }',
-            'error': 'fn unused() -> !i32 { return 1 }',
             'buffer': 'fn unused() -> !void { let x = try buffer(u8, 2) return }',
             'capability': 'context C { x: i32 } fn unused() -> i32 using C { return context.x }',
             'defer': 'fn noop() {} fn unused() { defer noop() }',

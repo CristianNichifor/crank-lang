@@ -1,0 +1,4 @@
+// exit: 1
+// output: "échec\n"
+fn failure() -> !i32 { return fail("échec") }
+fn main() -> !void { let value = try failure() assert_eq(value, 0) return }

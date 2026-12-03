@@ -366,7 +366,9 @@ class Checker:
             self.fail("E102", f"Unknown type {ty}", node)
     def compatible(self, want, got):
         if want == got: return True
-        if want.name == "slice" and got.name in {"array", "slice", "buffer"}: return self.compatible(want.elem, got.elem)
+        if want.name == "slice" and got.name in {"array", "slice", "buffer"}:
+            # Borrowing cannot insert success tags or change element stride.
+            return self.compatible(want.elem, got.elem) and self.compatible(got.elem, want.elem)
         if want.name == got.name == "array": return affine.as_affine(want.size) == affine.as_affine(got.size) and self.compatible(want.elem, got.elem)
         if want.name == "error": return self.compatible(want.elem, got)
         return False
@@ -778,6 +780,9 @@ class Checker:
                 self.fail("E111", f"Parameter {p.value} {'requires' if p.attrs['mutable'] else 'does not accept'} an explicit mut argument", arg)
             got = self.expr(actual); want = self.substitute(p.attrs["type"], mapping)
             self.expect_type(want, got, actual)
+            if explicit and want.name != "slice" and not self.compatible(got, want):
+                self.fail("E103", "Mutable arguments require the parameter's storage type", actual,
+                          "Construct an explicitly typed value before borrowing it mutably.")
             if explicit: self.mutable(actual)
             if explicit and self.root(actual) == "context" and cap:
                 self.fail("E112", "A mutable context field cannot also be accessed through a using capability in the same call", arg)

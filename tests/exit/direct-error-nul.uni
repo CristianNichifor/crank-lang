@@ -1,0 +1,3 @@
+// exit: 1
+// output: "bad\u0000input\n"
+fn main() -> !i32 { return fail("bad\u0000input") }

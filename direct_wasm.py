@@ -25,6 +25,20 @@ class DirectWasmBackend:
         self.layouts = BackendLayouts(self.ir.records)
         self.memory = False
         self.equalities = {}
+        self.strings = {}
+        self.pool_end = STACK_TOP
+
+    def intern_string(self, text, node):
+        try:
+            data = text.encode("utf-8")
+        except UnicodeEncodeError:
+            self.fail(node, "string literal is not valid UTF-8")
+        if data not in self.strings:
+            if self.pool_end + len(data) > 1 << 32:
+                self.fail(node, "static string pool exceeds wasm32 address space")
+            self.strings[data] = self.pool_end
+            self.pool_end += len(data)
+        return self.strings[data], len(data)
 
     def fail(self, node, message):
         raise Fault("W001", "Direct Wasm: " + message, node.token)
@@ -44,8 +58,10 @@ class DirectWasmBackend:
         if ty in active:
             self.fail(node, f"recursive storage type {ty}")
         active.add(ty)
-        if ty.name in {"array", "slice"}:
+        if ty.name in {"array", "slice", "error"}:
             self.check_type(ty.elem, node, active)
+        elif ty.name == "str":
+            pass
         elif ty.name in self.ir.records:
             record = self.ir.records[ty.name]
             if record.kind == "context":
@@ -53,7 +69,7 @@ class DirectWasmBackend:
             for field in record.children:
                 self.check_type(field.attrs["type"], node, active)
         else:
-            self.fail(node, f"unsupported type {ty}; errors, owners, strings and capabilities are later stages")
+            self.fail(node, f"unsupported type {ty}; owners and capabilities are later stages")
         active.remove(ty)
         try:
             layout = self.layouts.layout(ty, "wasm32")
@@ -74,15 +90,15 @@ class DirectWasmBackend:
                 expression(n.children[0])
                 return
             self.type(n.attrs["resolved"], n, allow_void=True)
-            if n.kind == "prefix" and n.value not in {"-", "!", "mut"}:
+            if n.kind == "literal" and n.attrs["resolved"].name == "str":
+                self.intern_string(n.value, n)
+            if n.kind == "prefix" and n.value not in {"-", "!", "mut", "try"}:
                 self.fail(n, f"unsupported prefix {n.value}")
-            if n.kind == "binary" and n.value == "catch":
-                self.fail(n, "error handling is not supported yet")
             if n.kind == "name" and n.value == "context":
                 self.fail(n, "capabilities are not supported yet")
             if n.kind == "call":
                 name, args = self.ir.call_parts(n)
-                if name not in self.ir.functions and name not in {"assert", "assert_eq", "sqrt", "view"}:
+                if name not in self.ir.functions and name not in {"assert", "assert_eq", "sqrt", "view", "fail"}:
                     self.fail(n, f"unsupported intrinsic {name}")
                 for arg in args: expression(arg)
             else:
@@ -113,8 +129,10 @@ class DirectWasmBackend:
                 self.fail(fn, "public exports require scalar value parameters and results; export a scalar adapter")
         if "main" in self.ir.functions:
             fn = self.ir.functions["main"]
-            if fn.attrs["params"] or fn.attrs["return"] not in {VOID, Ty("i32")}:
-                self.fail(fn, "main must take no parameters and return void or i32")
+            if fn.attrs["params"] or fn.attrs["return"] not in {VOID, Ty("i32"), Ty("error", VOID), Ty("error", Ty("i32"))}:
+                self.fail(fn, "main must take no parameters and return void, i32, !void or !i32")
+            if fn.attrs["return"].name == "error":
+                self.intern_string("\n", fn)
 
     def helper(self, category, *args, node):
         key = (category, *args)
@@ -130,9 +148,16 @@ class DirectWasmBackend:
 
     def generate(self):
         self.validate()
+        main = self.ir.functions.get("main")
+        if main and main.attrs["return"].name == "error":
+            self.write_import = self.module.import_function("env", "write", ("i32", "i32"), None)
         if self.memory:
-            self.module.declare_memory(MEMORY_PAGES, max_pages=MEMORY_PAGES, export="memory")
+            pages = max(MEMORY_PAGES, (self.pool_end + 65535) // 65536)
+            self.module.declare_memory(pages, max_pages=pages, export="memory")
             self.stack_global = self.module.declare_global("i32", STACK_TOP)
+            for data, offset in self.strings.items():
+                if data:
+                    self.module.add_data(offset, data)
         # Reserve all language-function indices before generating any helper.
         for name, fn in self.ir.functions.items():
             params, result = signature(fn)
@@ -158,12 +183,17 @@ class DirectWasmBackend:
         if "main" in self.ir.functions:
             main = self.ir.functions["main"]
             index = self.module.declare_function((), "i32", export="uni_run")
-            code = call(self.functions["main"])
-            if self.memory:
-                from wasm_binary import global_set
-                code = const(STACK_TOP, "i32") + global_set(self.stack_global) + code
-            if main.attrs["return"] == VOID: code += const(0, "i32")
-            self.module.define_function(index, (), code)
+            if main.attrs["return"].name == "error":
+                from direct_wasm_memory import error_main_wrapper
+                locals_, code = error_main_wrapper(self, main)
+            else:
+                locals_ = ()
+                code = call(self.functions["main"])
+                if self.memory:
+                    from wasm_binary import global_set
+                    code = const(STACK_TOP, "i32") + global_set(self.stack_global) + code
+                if main.attrs["return"] == VOID: code += const(0, "i32")
+            self.module.define_function(index, locals_, code)
             self.manifest["__run"] = {"symbol": "uni_run", "params": [], "return": "i32"}
         return self.module.encode(), self.manifest
 
