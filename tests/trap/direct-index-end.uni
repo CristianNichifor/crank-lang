@@ -1,0 +1,2 @@
+// expect: R004
+fn main() { let a = [2]i32 {1, 2} assert_eq(a[2], 0) }

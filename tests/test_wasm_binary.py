@@ -8,7 +8,8 @@ import subprocess
 import unittest
 
 from wasm_binary import (Module, OP, VALTYPE, BLOCK_VOID, uleb, sleb, const,
-                         local_get, local_set, local_tee, call)
+                         local_get, local_set, local_tee, call, global_get, global_set,
+                         memory_op, memory_copy, memory_fill)
 
 
 def read_uleb(data, offset):
@@ -61,7 +62,7 @@ class EncodingTests(unittest.TestCase):
         self.assertEqual(local_set(2), b'\x21\x02')
         self.assertEqual(local_tee(2), b'\x22\x02')
         self.assertEqual(call(130), b'\x10\x82\x01')
-        for helper in (local_get, local_set, local_tee, call):
+        for helper in (local_get, local_set, local_tee, call, global_get, global_set):
             for index in (-1, 2**32, True):
                 with self.assertRaises(ValueError):
                     helper(index)
@@ -116,10 +117,52 @@ class EncodingTests(unittest.TestCase):
         module.define_function(1, (), b'')
         module.encode()
 
+    def test_memory_global_encoding_and_rejections(self):
+        module = Module()
+        original = module.encode()
+        self.assertEqual(original, b'\0asm\1\0\0\0')
+        for minimum, maximum in [(-1, None), (65537, None), (1, 0), (0, 65537), (True, None)]:
+            with self.assertRaises(ValueError):
+                module.declare_memory(minimum, maximum)
+        self.assertEqual(module.encode(), original)
+        self.assertEqual(module.declare_memory(1, 2, export='memory'), 0)
+        with self.assertRaises(ValueError):
+            module.declare_memory(1)
+        for ty, value, mutable, export in [('i32', 0, True, 'memory'), ('u8', 0, True, None),
+                                            ('i32', 2**32, True, None), ('i32', 0, 1, None)]:
+            with self.assertRaises(ValueError):
+                module.declare_global(ty, value, mutable, export)
+        self.assertEqual(module.declare_global('i32', 65536, export='sp'), 0)
+        self.assertEqual(module.declare_global('i64', -1, mutable=False), 1)
+        with self.assertRaises(ValueError):
+            module.declare_function((), None, 'sp')
+        fn = module.declare_function((), None, 'fn')
+        module.define_function(fn, (), b'')
+        parts = sections(module.encode())
+        self.assertEqual(list(parts), [1, 3, 5, 6, 7, 10])
+        self.assertEqual(parts[5], b'\x01\x01\x01\x02')
+        self.assertEqual(global_get(128), b'\x23\x80\x01')
+        self.assertEqual(global_set(0), b'\x24\x00')
+        self.assertEqual(memory_op('i64.load', 3, 128), b'\x29\x03\x80\x01')
+        self.assertEqual(memory_op('i32.store8'), b'\x3a\x00\x00')
+        self.assertEqual(memory_copy(), b'\xfc\x0a\x00\x00')
+        self.assertEqual(memory_fill(), b'\xfc\x0b\x00')
+        for name, alignment, offset in [('i32.add', 0, 0), ('i32.load8_u', 1, 0),
+                                        ('i64.store', 4, 0), ('f32.load', -1, 0),
+                                        ('i32.load', 0, 2**32), ('i32.load', 0, -1)]:
+            with self.assertRaises(ValueError):
+                memory_op(name, alignment, offset)
+        for helper in (global_get, global_set):
+            with self.assertRaises(ValueError):
+                helper(-1)
+        unbounded = Module()
+        unbounded.declare_memory(0)
+        self.assertEqual(sections(unbounded.encode())[5], b'\x01\x00\x00')
+
     def test_numeric_opcode_ranges(self):
         # Every numeric opcode from eqz through sign-extension appears exactly once.
         numeric = [code for name, code in OP.items()
-                   if name.startswith(('i32.', 'i64.', 'f32.', 'f64.')) and len(code) == 1]
+                   if name.startswith(('i32.', 'i64.', 'f32.', 'f64.')) and len(code) == 1 and 0x41 <= code[0] <= 0xc4]
         self.assertEqual(sorted(numeric), [bytes([code]) for code in range(0x41, 0xc5)])
         self.assertEqual(OP['i32.add'], b'\x6a')
         self.assertEqual(OP['i64.shr_u'], b'\x88')
@@ -188,7 +231,7 @@ assert.equal(e.nothing(), undefined);
         unary = {'eqz', 'clz', 'ctz', 'popcnt', 'abs', 'neg', 'ceil', 'floor',
                  'trunc', 'nearest', 'sqrt', 'extend8_s', 'extend16_s', 'extend32_s'}
         for name, opcode in OP.items():
-            if '.' not in name or name.split('.')[0] not in VALTYPE or name.endswith('.const'):
+            if '.' not in name or name.split('.')[0] not in VALTYPE or name.endswith('.const') or opcode[0] < 0x45:
                 continue
             ty, operation = name.split('.')
             result = 'i32' if operation in comparisons else ty
@@ -196,6 +239,53 @@ assert.equal(e.nothing(), undefined);
             arity = 1 if operation in unary or source != ty else 2
             index = module.declare_function((source,) * arity, result)
             module.define_function(index, (), b''.join(local_get(i) for i in range(arity)) + opcode)
+        self.run_module(module, '')
+
+    def test_memory_globals_bulk_ops_and_bounds(self):
+        module = Module()
+        module.declare_memory(1, 1, export='memory')
+        sp = module.declare_global('i32', 65536, export='sp')
+        module.declare_global('i64', 2**64-1, mutable=False, export='wide')
+        module.declare_global('f32', 1.25, mutable=False, export='fraction')
+        module.declare_global('f64', -0.0, mutable=False, export='zero')
+        adjust = module.declare_function(('i32',), 'i32', 'adjust')
+        module.define_function(adjust, (), global_get(sp) + local_get(0) + OP['i32.sub']
+                               + global_set(sp) + global_get(sp))
+        store = module.declare_function(('i32', 'i32'), None, 'store')
+        module.define_function(store, (), local_get(0) + local_get(1) + memory_op('i32.store', 2, 4))
+        load = module.declare_function(('i32',), 'i32', 'load')
+        module.define_function(load, (), local_get(0) + memory_op('i32.load', 2, 4))
+        for name, instruction in [('copy', memory_copy()), ('fill', memory_fill())]:
+            index = module.declare_function(('i32', 'i32', 'i32'), None, name)
+            module.define_function(index, (), local_get(0) + local_get(1) + local_get(2) + instruction)
+        self.run_module(module, """
+assert.equal(e.memory.buffer.byteLength, 65536);
+assert.equal(e.sp.value, 65536); assert.equal(e.adjust(16), 65520);
+assert.equal(e.wide.value, -1n); assert.equal(e.fraction.value, 1.25);
+assert(Object.is(e.zero.value, -0));
+e.store(12, 0x12345678); assert.equal(e.load(12), 0x12345678);
+const memoryBytes = new Uint8Array(e.memory.buffer);
+assert.deepEqual(Array.from(memoryBytes.slice(16, 20)), [0x78, 0x56, 0x34, 0x12]);
+e.fill(20, 0xab, 4); assert.deepEqual(Array.from(memoryBytes.slice(20, 24)), [171,171,171,171]);
+e.copy(17, 16, 4); assert.deepEqual(Array.from(memoryBytes.slice(16, 21)), [0x78,0x78,0x56,0x34,0x12]);
+assert.throws(() => e.load(65532), WebAssembly.RuntimeError);
+assert.throws(() => e.fill(65535, 0, 2), WebAssembly.RuntimeError);
+assert.throws(() => e.copy(65535, 0, 2), WebAssembly.RuntimeError);
+assert.throws(() => e.memory.grow(1), RangeError);
+""")
+
+    def test_all_load_store_instructions_validate(self):
+        module = Module()
+        module.declare_memory(1)
+        for name in OP:
+            if '.load' in name:
+                ty = name.split('.')[0]
+                index = module.declare_function(('i32',), ty)
+                module.define_function(index, (), local_get(0) + memory_op(name))
+            elif '.store' in name:
+                ty = name.split('.')[0]
+                index = module.declare_function(('i32', ty), None)
+                module.define_function(index, (), local_get(0) + local_get(1) + memory_op(name))
         self.run_module(module, '')
 
     def test_empty_module(self):

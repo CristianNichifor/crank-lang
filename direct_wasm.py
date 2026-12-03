@@ -1,4 +1,4 @@
-"""Experimental scalar typed IR -> core Wasm, without C or external compilers.
+"""Experimental typed IR -> core Wasm, without C or external compilers.
 
 Every emitted function is checked against the supported subset, including dead
 branches and unused functions. W001 means unsupported lowering, never fallback.
@@ -11,11 +11,9 @@ from frontend import Fault, Ty, VOID, BOOL
 from ir import lower
 from backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
 from wasm_binary import Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, const, call
+from backend_layouts import BackendLayouts
+from wasm_abi import SCALARS, is_aggregate, signature, STACK_TOP, MEMORY_PAGES
 import wasm_numeric
-
-SCALARS = {"bool": "i32", "u8": "i32", "i32": "i32", "u32": "i32",
-           "i64": "i64", "u64": "i64", "usize": "i64", "f32": "f32", "f64": "f64"}
-
 
 class DirectWasmBackend:
     def __init__(self, checker):
@@ -24,6 +22,9 @@ class DirectWasmBackend:
         self.functions = {}
         self.helpers = {}
         self.manifest = {}
+        self.layouts = BackendLayouts(self.ir.records)
+        self.memory = False
+        self.equalities = {}
 
     def fail(self, node, message):
         raise Fault("W001", "Direct Wasm: " + message, node.token)
@@ -31,18 +32,49 @@ class DirectWasmBackend:
     def type(self, ty, node, allow_void=False):
         if ty == VOID and allow_void:
             return None
-        if ty.name not in SCALARS:
-            self.fail(node, f"unsupported type {ty}; this stage supports numeric scalars and bool")
-        return SCALARS[ty.name]
+        if ty.name in SCALARS:
+            return SCALARS[ty.name]
+        self.check_type(ty, node)
+        return "i32"
+
+    def check_type(self, ty, node, active=None):
+        if ty == VOID or ty.name in SCALARS:
+            return
+        active = set() if active is None else active
+        if ty in active:
+            self.fail(node, f"recursive storage type {ty}")
+        active.add(ty)
+        if ty.name in {"array", "slice"}:
+            self.check_type(ty.elem, node, active)
+        elif ty.name in self.ir.records:
+            record = self.ir.records[ty.name]
+            if record.kind == "context":
+                self.fail(node, "capability storage is not supported yet")
+            for field in record.children:
+                self.check_type(field.attrs["type"], node, active)
+        else:
+            self.fail(node, f"unsupported type {ty}; errors, owners, strings and capabilities are later stages")
+        active.remove(ty)
+        try:
+            layout = self.layouts.layout(ty, "wasm32")
+        except (ValueError, KeyError) as error:
+            self.fail(node, str(error))
+        if layout.size >= 1 << 32:
+            self.fail(node, f"storage layout exceeds wasm32 address space: {ty}")
+        self.memory = True
 
     def validate(self):
-        statements = {"bind", "assign", "return", "expr", "if", "while", "break", "continue"}
-        expressions = {"literal", "name", "binary", "prefix", "cast", "call"}
+        statements = {"bind", "assign", "return", "expr", "if", "while", "for", "break", "continue"}
+        expressions = {"literal", "name", "binary", "prefix", "cast", "call",
+                       "array", "record", "variant", "member", "index", "slice", "enum_is", "enum_take"}
         def expression(n):
             if n.kind not in expressions:
                 self.fail(n, f"unsupported expression {n.kind}")
+            if n.kind == "prefix" and n.value == "mut":
+                expression(n.children[0])
+                return
             self.type(n.attrs["resolved"], n, allow_void=True)
-            if n.kind == "prefix" and n.value not in {"-", "!"}:
+            if n.kind == "prefix" and n.value not in {"-", "!", "mut"}:
                 self.fail(n, f"unsupported prefix {n.value}")
             if n.kind == "binary" and n.value == "catch":
                 self.fail(n, "error handling is not supported yet")
@@ -50,18 +82,17 @@ class DirectWasmBackend:
                 self.fail(n, "capabilities are not supported yet")
             if n.kind == "call":
                 name, args = self.ir.call_parts(n)
-                if name not in self.ir.functions and name not in {"assert", "assert_eq", "sqrt"}:
+                if name not in self.ir.functions and name not in {"assert", "assert_eq", "sqrt", "view"}:
                     self.fail(n, f"unsupported intrinsic {name}")
                 for arg in args: expression(arg)
             else:
                 for child in n.children: expression(child)
+            for child in n.attrs.get("fields", {}).values(): expression(child)
         def block(body):
             for n in body:
                 if n.kind not in statements:
                     self.fail(n, f"unsupported statement {n.kind}")
                 if n.kind == "bind": self.type(n.attrs["resolved"], n)
-                if n.kind == "assign" and n.children[0].kind != "name":
-                    self.fail(n, "only scalar local assignments are supported")
                 for child in n.children: expression(child)
                 for key in ("body", "else"):
                     block(n.attrs.get(key, ()))
@@ -71,9 +102,15 @@ class DirectWasmBackend:
             self.type(fn.attrs["return"], fn, allow_void=True)
             for p in fn.attrs["params"]:
                 if p.attrs["mutable"]:
-                    self.fail(p, "mutable parameters need addressable storage")
+                    self.memory = True
                 self.type(p.attrs["type"], p)
             block(fn.children)
+        for name in self.ir.exports.values():
+            fn = self.ir.functions[name]
+            if (is_aggregate(fn.attrs["return"])
+                    or any(p.attrs["mutable"] or is_aggregate(p.attrs["type"])
+                           for p in fn.attrs["params"])):
+                self.fail(fn, "public exports require scalar value parameters and results; export a scalar adapter")
         if "main" in self.ir.functions:
             fn = self.ir.functions["main"]
             if fn.attrs["params"] or fn.attrs["return"] not in {VOID, Ty("i32")}:
@@ -93,16 +130,24 @@ class DirectWasmBackend:
 
     def generate(self):
         self.validate()
+        if self.memory:
+            self.module.declare_memory(MEMORY_PAGES, max_pages=MEMORY_PAGES, export="memory")
+            self.stack_global = self.module.declare_global("i32", STACK_TOP)
         # Reserve all language-function indices before generating any helper.
         for name, fn in self.ir.functions.items():
-            params = tuple(self.type(p.attrs["type"], p) for p in fn.attrs["params"])
-            self.functions[name] = self.module.declare_function(params, self.type(fn.attrs["return"], fn, True))
+            params, result = signature(fn)
+            self.functions[name] = self.module.declare_function(params, result)
         for name, fn in self.ir.functions.items():
-            emitter = FunctionEmitter(self, fn)
-            code = emitter.block(fn.children)
+            if self.memory:
+                from direct_wasm_memory import MemoryEmitter
+                emitter = MemoryEmitter(self, fn)
+                code = emitter.generate()
+            else:
+                emitter = FunctionEmitter(self, fn)
+                code = emitter.block(fn.children)
             # Checker proves returns syntactically; unreachable keeps Wasm stack
             # typing valid for branch-only returns without inventing a value.
-            if fn.attrs["return"] != VOID: code += OP["unreachable"]
+            if not self.memory and fn.attrs["return"] != VOID: code += OP["unreachable"]
             self.module.define_function(self.functions[name], tuple(emitter.locals), code)
         for public, name in self.ir.exports.items():
             fn = self.ir.functions[name]
@@ -114,16 +159,37 @@ class DirectWasmBackend:
             main = self.ir.functions["main"]
             index = self.module.declare_function((), "i32", export="uni_run")
             code = call(self.functions["main"])
+            if self.memory:
+                from wasm_binary import global_set
+                code = const(STACK_TOP, "i32") + global_set(self.stack_global) + code
             if main.attrs["return"] == VOID: code += const(0, "i32")
             self.module.define_function(index, (), code)
             self.manifest["__run"] = {"symbol": "uni_run", "params": [], "return": "i32"}
         return self.module.encode(), self.manifest
 
     def export(self, public, symbol, index, fn, **extra):
+        if self.memory:
+            from wasm_binary import global_set
+            params, result = signature(fn)
+            wrapper = self.module.declare_function(params, result)
+            code = const(STACK_TOP, "i32") + global_set(self.stack_global)
+            code += b"".join(local_get(i) for i in range(len(params))) + call(index)
+            self.module.define_function(wrapper, (), code)
+            index = wrapper
         self.module.export_function(symbol, index)
         self.manifest[public] = {"symbol": symbol,
             "params": [str(p.attrs["type"]) for p in fn.attrs["params"]],
             "return": str(fn.attrs["return"]), **extra}
+
+    def equality(self, left, right, node):
+        key = (left, right)
+        if key not in self.equalities:
+            from direct_wasm_memory import equality_helper
+            index = self.module.declare_function(("i32", "i32"), "i32")
+            self.equalities[key] = index
+            locals_, code = equality_helper(self, left, right, node)
+            self.module.define_function(index, locals_, code)
+        return self.equalities[key]
 
 
 class FunctionEmitter:

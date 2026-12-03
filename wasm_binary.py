@@ -1,4 +1,4 @@
-"""Dependency-free core WebAssembly binary encoding for scalar functions.
+"""Dependency-free core WebAssembly binary encoding for functions, globals and one memory.
 
 OP maps instruction names to bytes (including prefixed scalar opcodes). Function
 code excludes its final function end, but must include ends for nested blocks.
@@ -60,8 +60,54 @@ OP = {name: bytes([code]) for name, code in {
     'br_table': 0x0e, 'return': 0x0f, 'call': 0x10,
     'drop': 0x1a, 'select': 0x1b,
     'local.get': 0x20, 'local.set': 0x21, 'local.tee': 0x22,
+    'global.get': 0x23, 'global.set': 0x24,
+    'memory.size': 0x3f, 'memory.grow': 0x40,
     'i32.const': 0x41, 'i64.const': 0x42, 'f32.const': 0x43, 'f64.const': 0x44,
 }.items()}
+
+# Alignment immediates are log2(bytes), bounded by the accessed storage width.
+_MEMORY_ALIGNMENTS = {}
+for i, (name, alignment) in enumerate((
+    ('i32.load', 2), ('i64.load', 3), ('f32.load', 2), ('f64.load', 3),
+    ('i32.load8_s', 0), ('i32.load8_u', 0), ('i32.load16_s', 1), ('i32.load16_u', 1),
+    ('i64.load8_s', 0), ('i64.load8_u', 0), ('i64.load16_s', 1), ('i64.load16_u', 1),
+    ('i64.load32_s', 2), ('i64.load32_u', 2),
+    ('i32.store', 2), ('i64.store', 3), ('f32.store', 2), ('f64.store', 3),
+    ('i32.store8', 0), ('i32.store16', 1), ('i64.store8', 0), ('i64.store16', 1),
+    ('i64.store32', 2),
+)):
+    OP[name] = bytes([0x28 + i])
+    _MEMORY_ALIGNMENTS[name] = alignment
+OP['memory.copy'] = b'\xfc\x0a'
+OP['memory.fill'] = b'\xfc\x0b'
+
+
+def memory_op(name, alignment=0, offset=0):
+    """Encode a load/store plus memarg; alignment is an exponent, not byte size."""
+    if name not in _MEMORY_ALIGNMENTS:
+        raise ValueError(f'Not a load/store instruction: {name}')
+    if type(alignment) is not int or not 0 <= alignment <= _MEMORY_ALIGNMENTS[name]:
+        raise ValueError(f'Invalid alignment exponent for {name}: {alignment}')
+    return OP[name] + _u32(alignment) + _u32(offset)
+
+
+def memory_copy():
+    """Stack operands: destination, source, byte count; overlap is supported."""
+    return OP['memory.copy'] + b'\x00\x00'
+
+
+def memory_fill():
+    """Stack operands: destination, byte value, byte count."""
+    return OP['memory.fill'] + b'\x00'
+
+
+def global_get(index):
+    return OP['global.get'] + _u32(index)
+
+
+def global_set(index):
+    return OP['global.set'] + _u32(index)
+
 
 # Contiguous numeric opcode groups from the core binary instruction table.
 for prefix, start, names in (
@@ -148,6 +194,8 @@ class Module:
         self._functions = []
         self._bodies = {}
         self._exports = {}
+        self._memory = None
+        self._globals = []
 
     def _index(self, index):
         _u32(index)
@@ -181,7 +229,7 @@ class Module:
         _u32(index)
         self._functions.append(self._signature_indices[signature])
         if export is not None:
-            self._exports[export] = index
+            self._exports[export] = (0, index)
         return index
 
     def define_function(self, index: int, locals: tuple[str, ...], code: bytes):
@@ -208,7 +256,39 @@ class Module:
     def export_function(self, name: str, index: int):
         self._index(index)
         self._export_name(name)
-        self._exports[name] = index
+        self._exports[name] = (0, index)
+
+    def declare_memory(self, min_pages, max_pages=None, export=None) -> int:
+        """Declare memory32 (64 KiB pages); the module supports exactly one memory."""
+        if self._memory is not None:
+            raise ValueError('Only one memory is supported')
+        for pages in (min_pages,) if max_pages is None else (min_pages, max_pages):
+            if type(pages) is not int or not 0 <= pages <= 65536:
+                raise ValueError('Memory32 limits must be between 0 and 65536 pages')
+        if max_pages is not None and max_pages < min_pages:
+            raise ValueError('Memory maximum must be at least its minimum')
+        if export is not None:
+            self._export_name(export)
+        self._memory = (b'\x00' + _u32(min_pages) if max_pages is None
+                        else b'\x01' + _u32(min_pages) + _u32(max_pages))
+        if export is not None:
+            self._exports[export] = (2, 0)
+        return 0
+
+    def declare_global(self, wasm_type, initial, mutable=True, export=None) -> int:
+        """Declare a scalar global initialized by a typed constant (not raw code)."""
+        value_type = _type(wasm_type)
+        if type(mutable) is not bool:
+            raise ValueError('Global mutability must be bool')
+        initializer = const(initial, wasm_type) + OP['end']
+        if export is not None:
+            self._export_name(export)
+        index = len(self._globals)
+        _u32(index)
+        self._globals.append(value_type + bytes([int(mutable)]) + initializer)
+        if export is not None:
+            self._exports[export] = (3, index)
+        return index
 
     def encode(self) -> bytes:
         missing = [i for i in range(len(self._functions)) if i not in self._bodies]
@@ -222,11 +302,15 @@ class Module:
             data += _section(1, _vector(signatures))
         if self._functions:
             data += _section(3, _vector([_u32(i) for i in self._functions]))
+        if self._memory is not None:
+            data += _section(5, _vector([self._memory]))
+        if self._globals:
+            data += _section(6, _vector(self._globals))
         if self._exports:
             exports = []
-            for name, index in self._exports.items():
+            for name, (kind, index) in self._exports.items():
                 raw = name.encode('utf-8')
-                exports.append(_u32(len(raw)) + raw + b'\x00' + _u32(index))
+                exports.append(_u32(len(raw)) + raw + bytes([kind]) + _u32(index))
             data += _section(7, _vector(exports))
         if self._functions:
             data += _section(10, _vector([_u32(len(self._bodies[i])) + self._bodies[i]

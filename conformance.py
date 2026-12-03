@@ -14,11 +14,17 @@ from backend import build
 
 ROOT=Path(__file__).resolve().parent
 
-# Proven Stage-1 coverage must not silently regress into unsupported skips.
+# Proven direct-backend coverage must not silently regress into unsupported skips.
 DIRECT_REQUIRED = {
     "examples/direct-scalar.uni", "tests/pass/numeric-boundaries.uni",
     "tests/pass/shift-width.uni", "tests/pass/wide-multiply.uni",
     "tests/trap/overflow.uni", "tests/trap/wide-multiply-overflow.uni",
+    "examples/direct-aggregates.uni",
+    "tests/pass/eager-aggregate-values.uni",
+    "tests/pass/mutable-slice-descriptors.uni",
+    "tests/pass/nested-array-view-return.uni",
+    "tests/trap/direct-index-end.uni", "tests/trap/direct-index-negative.uni",
+    "tests/trap/direct-index-wide.uni", "tests/trap/direct-index-empty.uni",
 }
 
 def no_core_dump(): resource.setrlimit(resource.RLIMIT_CORE,(0,0))
@@ -60,7 +66,7 @@ def verify():
         detail = run.stderr.decode() if run.returncode else "no executable entries" if not compared else ""
         record(label + " direct/Clang Wasm differential", okay, detail)
         if okay: direct_coverage["comparisons"] += compared
-    unit = command([sys.executable,"-m","unittest","discover","-s",ROOT/"tests","-p","test_*.py"])
+    unit = command([sys.executable,"-m","unittest","discover","-s",ROOT/"tests","-p","test_*.py"], timeout=60)
     record("compiler unit tests",unit.returncode==0,unit.stderr.decode() if unit.returncode else "")
     for path in [*sorted((ROOT/"examples"/"invalid").glob("*.uni")),*sorted((ROOT/"tests"/"reject").rglob("main.uni")),*sorted((ROOT/"tests"/"reject").glob("*.uni"))]:
         expected=path.read_text().splitlines()[0].removeprefix("// expect: ").strip()

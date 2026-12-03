@@ -149,6 +149,12 @@ def plan_assignment(source_type: Ty, target_type: Ty,
         raise ValueError(f"Unsupported assignment operator: {operator!r}")
     steps = [Step(StepKind.MUTABLE_PLACE, 0, target_type, target_type),
              Step(StepKind.CAPTURE_ADDRESS, 0, target_type, target_type)]
+    if target_type.name == "slice":
+        if operator != "=":
+            raise ValueError("Slice descriptors only support plain assignment")
+        # A descriptor points at the RHS storage, not a copied array temporary.
+        return tuple(steps + [Step(StepKind.BORROW, 1, source_type, target_type),
+                              Step(StepKind.STORE, 1, target_type, target_type)])
     if operator != "=":
         steps.append(Step(StepKind.SNAPSHOT, 0, target_type, target_type))
     steps.append(Step(StepKind.EVALUATE, 1, source_type))
@@ -164,6 +170,9 @@ def plan_return(source_type: Ty | None, target_type: Ty) -> tuple[Step, ...]:
     """EMPTY_RETURN produces void or an empty success error union as appropriate."""
     if source_type is None:
         steps = (Step(StepKind.EMPTY_RETURN, target_type=target_type),)
+    elif target_type.name == "slice":
+        steps = (Step(StepKind.BORROW, 0, source_type, target_type),
+                 Step(StepKind.CAPTURE_RETURN, 0, target_type, target_type))
     else:
         steps = (Step(StepKind.EVALUATE, 0, source_type),
                  Step(StepKind.ADAPT, 0, source_type, target_type),

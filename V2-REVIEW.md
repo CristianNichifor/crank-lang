@@ -96,8 +96,9 @@ must be specified. `apply_gain` changes the supported generic model from numeric
 The implemented milestone keeps owned `Buffer(T)` distinct from borrowed `[]T` and
 retains explicit moves. Bounded integer comptime and exhaustive enum matching are
 implemented. Structured backend layout, check, sequencing, and cleanup plans are
-now implemented as reusable per-operation recipes. The first direct-Wasm stage
-now supports checked scalar functions and structured control flow; aggregates,
-errors, ownership and I/O remain later stages. See `ROADMAP.md`.
+now implemented as reusable per-operation recipes. Direct Wasm supports checked
+scalar functions, structured control flow, non-owning aggregates, mutable access,
+and borrowed views using a bounded shadow stack and private out-pointer ABI.
+Errors, ownership and I/O remain later stages. See `ROADMAP.md`.
 Keep origin, destruction, and specialization tests as regression requirements.
 Production compiler scaling and self-hosting remain separate engineering work.

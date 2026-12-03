@@ -278,29 +278,58 @@ adapter named `uni_run`. Primitive widths and overflow semantics match both
 backends; `usize` is fixed at 64 bits. Runtime traps fail the process/guest.
 
 
-## Experimental direct-Wasm stage 1
+## Experimental direct-Wasm stages 1–2
 
 `--backend direct-wasm` and `build --target wasm --wasm-backend direct` opt into
 binary emission without Clang. The default remains the full-language C/Clang
 backend. The direct backend consumes the same checked, concrete structured IR.
 
-Supported types are bool, void results, and all numeric scalar types, preserving
+Supported types include bool, void results, and all numeric scalar types, preserving
 64-bit usize. Supported operations include literals, local bindings/assignment,
 function calls and recursion, concrete generic specializations, if/while,
 break/continue, short-circuit and/or, checked arithmetic/casts, scalar comparisons,
 assert/assert_eq, and sqrt. Integer arithmetic never silently wraps; float division
 by zero, invalid shifts, and invalid casts trap under the ordinary language rules.
 
+Stage 2 adds fixed arrays, records, non-owning enums, exhaustive matching,
+structural equality, mutable parameters, slice views/ranges, inferred-origin view
+returns, and read-only/mutable for-loops. Aggregate values retain copy semantics
+across bindings, argument evaluation and returns. Checks run before converting
+64-bit indices to wasm32 addresses, so an out-of-range index cannot wrap into valid
+storage. Equality compares fields and active enum payloads, never padding bytes.
+
 Every concrete function body and signature is checked, including unused functions
-and dead branches. Unsupported types, operations, capabilities, mutable parameters,
-aggregates, allocation, errors, defer, for-loops and print produce `W001`. Templates
+and dead branches. Unsupported types, operations, capabilities,
+owning values, allocation, errors, defer and print produce `W001`. Templates
 that are never instantiated are frontend-checked but have no concrete backend body.
 There is no silent fallback to Clang and no direct-backend release/optimization mode.
 
 The module uses scalar Wasm values, function-local slots, structured branches, and
-helper functions for checked numeric operations. It has no imports, linear memory,
-shadow stack, allocator or aggregate ABI. Public scalar exports and test/main
-manifest entries match the Clang backend. Raw foreign callers must supply valid
+helper functions for checked numeric operations. Scalar-only programs need no linear
+memory. Addressable programs use one 64-KiB memory page and a mutable stack-pointer
+global. No host imports or heap allocator are emitted in this subset.
+
+The private calling convention passes aggregates by i32 addresses of caller-owned
+snapshots; mutable parameters refer to the caller's storage. Aggregate results use
+a hidden first i32 parameter pointing to caller-owned result storage, with no Wasm
+result value. Scalar arguments/results keep their Wasm value representation.
+Storage follows the shared wasm32 layout plans; bool/u8 occupy one byte and usize
+occupies eight bytes. This is not a public aggregate interoperability contract.
+Slice descriptors copy their data pointer and 64-bit length while sharing backing
+storage. Rebinding a mutable slice parameter changes only its local descriptor;
+element writes affect the borrowed storage. Array-to-slice assignment and return
+borrow the original backing, subject to the existing origin/lifetime checks.
+
+Function frames are statically sized, aligned to 16 bytes, and descend through the
+reserved region `[1024, 65536)`. Entry checks available space before allocation;
+exhaustion traps. Temporaries reuse their frame slots on successive loop iterations.
+Every normal return restores the incoming stack pointer. Public entry wrappers reset
+the stack before each invocation, allowing a new call after a trap. Internal calls
+and recursion bypass those wrappers. This relies on the absence of host callbacks
+and on public signatures containing no guest pointers.
+
+Public scalar exports and test/main manifest entries match the Clang backend.
+Raw foreign callers must supply valid
 language-typed arguments, including u8 and bool ranges. Main accepts no arguments
 and returns void or i32; the generated uni_run wrapper returns an i32 exit status.
 

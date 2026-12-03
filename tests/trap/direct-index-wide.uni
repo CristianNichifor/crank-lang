@@ -1,0 +1,6 @@
+// expect: R004
+fn main() {
+    let a = [2]i32 {1, 2}
+    let index: usize = 4294967296
+    assert_eq(a[index], 0)
+}

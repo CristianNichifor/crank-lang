@@ -1,0 +1,2 @@
+// expect: R004
+fn main() { let a = [0]i32 {} assert_eq(a[0], 0) }

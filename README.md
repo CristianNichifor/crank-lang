@@ -81,7 +81,7 @@ directly executing a generated binary has no language-level instruction budget.
 
 ## Experimental direct Wasm
 
-The scalar subset can now emit `.wasm` directly from Python, without Clang or WAT
+The scalar and aggregate subset can emit `.wasm` directly from Python, without Clang or WAT
 conversion tools. The default Wasm backend still uses Clang and supports the full
 current language.
 
@@ -91,21 +91,30 @@ python3 uni.py run examples/direct-scalar.uni --backend direct-wasm
 python3 uni.py build examples/direct-scalar.uni --target wasm --wasm-backend direct -o outputs/direct-scalar
 node wasm-call.mjs outputs/direct-scalar factorial 5
 python3 benchmark_direct.py stage1
+python3 uni.py test examples/direct-aggregates.uni --backend direct-wasm
 ```
 
 This supports every numeric scalar plus bool/void, checked arithmetic/casts,
 local bindings and assignment, calls/recursion, concrete generic specializations,
-if/while, break/continue, short-circuit booleans, scalar assertions and sqrt.
-It rejects aggregates, strings/print, errors, buffers, capabilities, for-loops,
-defer, and mutable parameters with `W001`. Every concrete function is checked,
+if/while, break/continue, short-circuit booleans, assertions and sqrt. Stage 2 adds
+fixed arrays, records, plain enums and exhaustive matching, structural equality,
+aggregate arguments/results, and mutable parameters with checked addressable storage.
+Slice views, checked ranges, inferred-origin returns, and read-only/mutable for-loops
+are supported too. The reserved stack is bounded to `[1024, 65536)`; exhaustion traps.
+It rejects strings/print, errors, owning buffers, capabilities and defer with
+`W001`. Every concrete function is checked,
 including unused functions and dead branches; uninstantiated generic templates
 remain outside concrete IR. Direct builds do not accept `--release`.
 
 Direct builds write `module.wasm`, `module.json`, and `module.ir.json`; they emit no
-C, memory, or host imports. `test --backend all` retains the three full-language
+C or host imports. Aggregate/addressable programs use a bounded shadow stack in
+linear memory; scalar-only programs retain the memory-free representation.
+The aggregate calling convention is internal; public exports remain scalar.
+`test --backend all` retains the three full-language
 reference execution paths. `verify` additionally compares every supported fixture
 against direct Wasm and records unsupported cases separately. Differential tests
-include seeded scalar programs, numeric boundaries, and exact float bits except
+include aggregate snapshots, borrowed backing, stack recovery, seeded scalar programs,
+numeric boundaries, and exact float bits except
 NaN payloads. Node is the currently tested Wasm engine.
 
 ## Browser and terminal playgrounds
@@ -119,7 +128,7 @@ python3 uni.py play
 
 The browser can interpret/check/test edited source, inspect its AST, and **compile
 and run the current source as Wasm**. Select Clang for the full language or Direct
-for the scalar subset; `direct-scalar.uni` is a suitable starting example. Compiling
+for the supported subset; start with `direct-scalar.uni` or `direct-aggregates.uni`. Compiling
 also loads the current program’s public exports into the call panel. Wasm executes in a worker with a five-second
 timeout. The export panel initially loads the prebuilt numeric example; compiling replaces
 it with your current program’s exports. To rebuild the initial example, run `python3 uni.py build examples/numeric.uni`.

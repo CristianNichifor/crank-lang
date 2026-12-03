@@ -104,6 +104,7 @@ class Interpreter:
         self.depth = 0
         self.resource_scopes = []
         self.return_scopes = []
+        self.return_types = []
         self.live = 0
         self.temporaries = {}
     def tick(self, n):
@@ -237,7 +238,8 @@ class Interpreter:
             if n.value != "=": value = self.binary(n.value[0], before, value, n)
             dest.set(copy.deepcopy(self.coerce(value, n.children[0].attrs["resolved"], n)))
         elif n.kind == "return":
-            value = copy.deepcopy(self.expr(n.children[0])) if n.children else None
+            value = self.expr(n.children[0]) if n.children else None
+            value = view_of(value) if self.return_types[-1].name == "slice" else copy.deepcopy(value)
             self.transfer(value,self.return_scopes[-1] if self.return_scopes else None)
             self.mark_bound(value,False)
             raise Return(value)
@@ -271,13 +273,22 @@ class Interpreter:
         # Do not copy borrowed aggregates while traversing paths.
         if ty and self.resolve(ty).name in NUMBERS: return self.coerce(value, ty, n)
         return value
+    def snapshot(self, n):
+        """Capture a value operand before evaluating later operands with effects.
+
+        Places and borrowed backing retain identity; plain aggregate values copy.
+        Slice.__deepcopy__ preserves the view, and owners remain transfer-tracked.
+        """
+        value = self.expr(n)
+        ty = self.resolve(n.attrs.get("resolved"))
+        return value if ty and owns(ty, self.checker.records) else copy.deepcopy(value)
     def _expr(self, n):
         k = n.kind
         if k == "literal": return n.value
         if k == "name":
             if n.value == "context": return self.capabilities[-1][1]
             return self.cell(n.value, n).get()
-        if k == "array": return [self.coerce(self.expr(c), n.attrs["type"].elem, c) for c in n.children]
+        if k == "array": return [self.coerce(self.snapshot(c), n.attrs["type"].elem, c) for c in n.children]
         if k == "variant":
             declaration = self.checker.records[n.attrs["type"].name]
             payload_type = declaration.children[n.attrs["tag"]-1].attrs["type"]
@@ -321,6 +332,8 @@ class Interpreter:
             if n.value == "catch": return self.expr(n.children[1]) if a.error is not None else a.value
             if n.value == "and": return a and self.expr(n.children[1])
             if n.value == "or": return a or self.expr(n.children[1])
+            if not owns(self.resolve(n.children[0].attrs["resolved"]), self.checker.records):
+                a = copy.deepcopy(a)
             return self.binary(n.value, a, self.expr(n.children[1]), n)
         if k == "call": return self.call(n)
         raise Fault("R099", f"Unsupported runtime expression {k}", n.token)
@@ -404,8 +417,12 @@ class Interpreter:
         for p, arg in zip(fn.attrs["params"], args):
             if p.attrs["comptime"]:
                 mapping[p.value] = self.resolve(Ty(arg.value)); continue
-            if p.attrs["mutable"]: bindings[p.value] = self.ref(arg.children[0])
-            elif p.attrs["type"].name == "slice": bindings[p.value] = Cell(view_of(self.expr(arg)))
+            if p.attrs["type"].name == "slice":
+                # Mutability permits backing-element writes, not replacement of
+                # the caller's descriptor or array when this parameter rebinds.
+                source = arg.children[0] if p.attrs["mutable"] else arg
+                bindings[p.value] = Cell(view_of(self.expr(source)))
+            elif p.attrs["mutable"]: bindings[p.value] = self.ref(arg.children[0])
             else: bindings[p.value] = Cell(copy.deepcopy(self.expr(arg)))
         return self.invoke(fn, bindings, mapping)
     def format(self, value, ty):
@@ -426,6 +443,7 @@ class Interpreter:
             self.depth -= 1
             raise Fault("R001", "Maximum call depth exceeded (100)", fn.token)
         self.return_scopes.append(self.resource_scopes[-1] if self.resource_scopes else None)
+        self.return_types.append(fn.attrs.get("return", VOID))
         old_scopes = self.scopes
         self.scopes = [bindings or {}]
         self.type_maps.append(mapping or {})
@@ -450,6 +468,7 @@ class Interpreter:
             self.capabilities = old_caps
             self.depth -= 1
             self.return_scopes.pop()
+            self.return_types.pop()
     def run(self, name="main"):
         fn = self.checker.functions.get(name)
         if not fn: raise ValueError(f"No function named {name!r}")

@@ -326,15 +326,10 @@ class DirectWasmTests(unittest.TestCase):
             'print': 'fn unused() { print(1) }',
             'after return': 'fn unused() { return print(1) }',
             'dead print': 'fn unused() { if false { print(1) } }',
-            'array': 'fn unused() { let x = [2]i32 {1,2} }',
-            'record': 'type Pair { x: i32 } fn unused() { let x = Pair { x: 1 } }',
-            'slice': 'fn unused(x: []i32) {}',
             'error': 'fn unused() -> !i32 { return 1 }',
             'buffer': 'fn unused() -> !void { let x = try buffer(u8, 2) return }',
             'capability': 'context C { x: i32 } fn unused() -> i32 using C { return context.x }',
-            'for': 'fn unused() { for x in [2]i32 {1,2} { assert(x > 0) } }',
             'defer': 'fn noop() {} fn unused() { defer noop() }',
-            'mutable parameter': 'fn unused(x: mut i32) { x += 1 }',
         }
         from direct_wasm import DirectWasmBackend
         for label, source in sources.items():

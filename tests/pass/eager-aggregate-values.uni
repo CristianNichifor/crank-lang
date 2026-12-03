@@ -1,0 +1,13 @@
+type Item { value: i32 }
+fn replace(values: mut [2]i32) -> [2]i32 { values[0] = 9 return values }
+fn alter(item: mut Item) -> Item { item.value = 9 return item }
+
+fn main() {
+    mut values = [2]i32 {3,4}
+    assert(values != replace(mut values))
+    mut item = Item {value: 3}
+    let pair = [2]Item {item, alter(mut item)}
+    assert_eq(pair[0].value, 3)
+    assert_eq(pair[1].value, 9)
+}
+test "eager aggregates capture values before later effects" { main() }

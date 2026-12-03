@@ -21,7 +21,7 @@ cases, checked runtime failures, and ownership/lifetime sanitizer coverage.
    These are reusable per-operation recipes, not a fully lowered target-independent
    program, flat indexed IR, or stable aggregate ABI. Control-flow and intrinsic
    rendering still live in the C emitter.
-4. **In progress: incremental direct Wasm.** Stage 1 is implemented as an opt-in
+4. **In progress: incremental direct Wasm.** Stages 1–2 are implemented as an opt-in
    backend; Clang remains the full-language reference and default. Follow the stages
    below, rejecting unsupported concrete functions with `W001` rather than silently
    falling back. Full-subset compatibility gates any change of default.
@@ -29,15 +29,16 @@ cases, checked runtime failures, and ownership/lifetime sanitizer coverage.
 | Stage | Status | Scope and gate |
 |---|---|---|
 | 1. Scalars and control flow | Implemented, experimental | Direct binary encoding; all numeric scalars, bool/void, checked arithmetic/casts, local bindings, calls/recursion, if/while, break/continue, short circuits, scalar assertions and sqrt. Differential tests against Clang. |
-| 2. Aggregates and addressable storage | Next | Fixed arrays, records, enums, linear-memory loads/stores, mutable references. Define the internal calling convention first; introduce a bounded reserved shadow-stack region and mutable stack-pointer global for addressable values. Decide multi-value versus memory/out-pointer returns from that convention. |
-| 3. Error unions | Planned | Lower `!T`, try/catch and propagation using the chosen tagged result convention. Keep language errors distinct from runtime traps. |
+| 2. Aggregates and addressable storage | Implemented, experimental | Fixed arrays, non-owning records/enums, exhaustive matching and structural equality, mutable references, slice views/ranges, and for-loops. Internal aggregate arguments use snapshot pointers; results use a hidden out-pointer. Addressable frames use a bounded, 16-byte-aligned shadow stack; bounds checks precede address narrowing. Normal returns restore frames; public scalar entry wrappers reset the stack for reuse after traps. |
+| 3. Error unions | Next | Lower `!T`, try/catch and propagation using the chosen tagged result convention. Keep language errors distinct from runtime traps. |
 | 4. Ownership and cleanup | Planned | Allocation/free-list memory, buffers, moves, deferred calls, deterministic cleanup on normal and early exits. |
 | 5. Capabilities and host I/O | Planned | Hidden context pointers, scoped capability frames and host imports. Preserve the existing JS env host contract first; WASI remains a separate integration choice. |
 
 Checks accompany the feature that needs them: arithmetic overflow/division/shift/
-cast checks are already in Stage 1; indexing/range checks must arrive with arrays
-and views, not wait for error unions. The first stage emits no linear memory,
-stack-pointer global, imports, or aggregate ABI.
+cast checks are in Stage 1; indexing/range checks arrive with Stage 2 arrays and
+views. Scalar-only modules still omit linear memory and the stack-pointer global.
+Stage 2 reserves `[1024, 65536)` in one fixed memory page; exhaustion traps.
+No heap allocator, host imports, or public aggregate ABI are provided yet.
 
 ## Differential validation gate
 
@@ -50,6 +51,9 @@ execution failures fail verification. Known-supported fixtures are pinned agains
 silent coverage loss, and zero executed comparisons never count as a pass. Tests
 also compare parameterized exports,
 all numeric cast pairs, boundary traps, and deterministic seeded scalar programs.
+Stage 2 coverage includes aggregate evaluation snapshots, padded/nested layouts,
+active enum payloads, mutable slice descriptor rebinding, borrowed subarray returns,
+recursive aggregate returns, loop exits, stack exhaustion, and reuse after traps.
 
 Compare exact integer results, floating-point bits including signed zero, output,
 and return-versus-trap outcomes. Compare NaN classification rather than payload bits,
