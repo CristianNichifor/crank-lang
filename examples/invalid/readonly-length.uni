@@ -1,0 +1,5 @@
+// expect: E110
+fn main() {
+    mut values = [2]i32 { 1, 2 }
+    values.len = 0
+}

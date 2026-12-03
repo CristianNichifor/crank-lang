@@ -1,0 +1,21 @@
+module examples.byte_report
+import core.bytes.{inspect}
+import core.io.{read_all}
+
+fn report() -> !void using IO {
+    let data = try read_all()
+    let stats = inspect(data)
+    print("bytes:", stats.bytes)
+    print("lines:", stats.lines)
+    print("digits:", stats.digits)
+    print("checksum:", stats.checksum)
+    return
+}
+
+fn main() -> !i32 {
+    with IO = IO {} {
+        try report()
+    }
+    assert(live_allocations() == 0)
+    return 0
+}

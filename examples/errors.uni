@@ -1,0 +1,21 @@
+fn divide(a: f64, b: f64) -> !f64 {
+    if b == 0.0 { return fail("division by zero") }
+    return a / b
+}
+
+fn chained() -> !f64 {
+    defer print("chained cleanup")
+    let first = try divide(12.0, 3.0)
+    let second = try divide(first, 0.0)
+    return second
+}
+
+fn main() {
+    print("success:", divide(12.0, 3.0) catch -1.0)
+    print("fallback:", chained() catch -1.0)
+}
+
+test "try propagates and catch recovers" {
+    assert((divide(12.0, 3.0) catch 0.0) == 4.0)
+    assert((chained() catch -1.0) == -1.0)
+}

@@ -1,0 +1,7 @@
+// expect: E172
+fn both(reading: []i32, writing: mut []i32) { writing[0] = 9 print(reading) }
+fn main() {
+    mut data = [2]i32 {1,2}
+    let borrowed = data.view()
+    both(borrowed, mut data)
+}

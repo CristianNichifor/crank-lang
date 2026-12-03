@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""Unified language design prototype. No third-party Python dependencies."""
+from pathlib import Path
+import argparse
+import base64
+import json
+import subprocess
+import sys
+import time
+from frontend import compile_source, Fault
+from runtime import Interpreter, Result
+from ir import lower
+from modules import compile_path
+
+ROOT = Path(__file__).resolve().parent
+
+def load(path):
+    p = Path(path)
+    source = p.read_text()
+    ast, checker, diagnostics, sources = compile_path(p)
+    return source, ast, None, checker, diagnostics
+
+def format_value(value):
+    if isinstance(value, Result): return f'error: {value.error}' if value.error is not None else str(value.value)
+    return str(value)
+
+def evaluate(source, action="run", name="playground.uni", steps=200_000, compiled=None, input_reader=None):
+    start = time.perf_counter()
+    if compiled is None: ast, parser, checker, diagnostics = compile_source(source)
+    else:
+        ast, checker, diagnostics = compiled
+        parser = None
+    typed = None
+    if not diagnostics:
+        try: typed = lower(checker)
+        except Fault as e: diagnostics = [e.diagnostic]
+    output = []
+    chunks = []
+    output_bytes = 0
+    def emit(line):
+        nonlocal output_bytes
+        encoded=(line+"\n").encode("utf-8")
+        output_bytes += len(encoded)
+        if output_bytes > 65536:
+            raise Fault("R001", "Output limit exceeded (64 KiB)", ast.token)
+        output.append(line)
+        chunks.append(encoded)
+    def emit_bytes(data):
+        nonlocal output_bytes
+        output_bytes += len(data)
+        if output_bytes > 65536: raise Fault("R001","Output limit exceeded (64 KiB)",ast.token)
+        text=data.decode("utf-8",errors="replace")
+        output.append(text); chunks.append(data)
+    result = {"ok": not diagnostics, "output": output, "diagnostics": [d.render(source, name) for d in diagnostics],
+              "issues": [{"code": d.code, "message": d.message, "line": d.token.line, "column": d.token.col, "start": d.token.start, "end": d.token.end, "hint": d.hint} for d in diagnostics],
+              "tokens": len(parser.lossless) if parser else None, "functions": list(checker.functions), "steps": 0}
+    if not diagnostics:
+        vm = Interpreter(typed, emit, steps, input_reader, emit_bytes)
+        try:
+            if action == "run":
+                value = vm.run()
+                if isinstance(value, Result):
+                    if value.error is not None:
+                        emit(value.error); result["ok"] = False
+                    else: value=value.value
+                if isinstance(value,int):
+                    result["exit_code"]=value
+                    result["ok"]=value==0
+            elif action == "test":
+                total = passed = 0
+                for node in typed.tests:
+                    total += 1
+                    # Independent runtime state and budget for each test.
+                    vm = Interpreter(typed, emit, steps, input_reader, emit_bytes)
+                    try:
+                        vm.test(node); passed += 1; output.append(f"PASS {node.attrs['test_name']}")
+                    except Fault as e:
+                        output.append(f"FAIL {node.attrs['test_name']}")
+                        result["diagnostics"].append(e.diagnostic.render(source, name))
+                output.append(f"{passed}/{total} tests passed")
+                result["ok"] = passed == total
+            elif action == "check": output.append("Type and access checks passed.")
+            elif action == "ast": output.append(json.dumps(ast.dump(), indent=2))
+            elif action == "ir": output.append(json.dumps(typed.dump(), indent=2))
+            else: raise ValueError(f"Unknown action {action}")
+            result["steps"] = vm.steps
+        except Fault as e:
+            result["ok"] = False
+            result["diagnostics"].append(e.diagnostic.render(source, name))
+        except (ValueError, RecursionError, OverflowError) as e:
+            result["ok"] = False
+            result["diagnostics"].append(str(e))
+    result["action"]=action
+    raw=b"".join(chunks)
+    result["stdout"]=raw.decode("utf-8",errors="replace")
+    result["stdout_base64"]=base64.b64encode(raw).decode()
+    result["milliseconds"] = round((time.perf_counter() - start) * 1000, 3)
+    return result
+
+def display(result):
+    if result.get("action")=="run":
+        sys.stdout.buffer.write(base64.b64decode(result.get("stdout_base64","")))
+        sys.stdout.buffer.flush()
+    else:
+        for line in result["output"]: print(line)
+    for line in result["diagnostics"]: print(line, file=sys.stderr)
+    tokens=f"; {result['tokens']} tokens" if result['tokens'] is not None else ""
+    print(f"[{result['milliseconds']:.2f} ms{tokens}; {result['steps']} interpreter steps]", file=sys.stderr)
+    return result.get("exit_code",0 if result["ok"] else 1)
+
+def demo():
+    """One-command smoke demonstration, including native/Wasm when installed."""
+    failures = 0
+    for p in sorted((ROOT / "examples").glob("*.uni")):
+        print(f"\n--- {p.name}: run ---", flush=True)
+        failures += display(evaluate(p.read_text(), "run", str(p)))
+        print(f"--- {p.name}: tests ---", flush=True)
+        failures += display(evaluate(p.read_text(), "test", str(p)))
+    print("\n--- Expected compile-time rejections ---", flush=True)
+    for p in sorted((ROOT / "examples" / "invalid").glob("*.uni")):
+        result = evaluate(p.read_text(), "check", str(p))
+        expected = p.read_text().splitlines()[0].removeprefix("// expect: ").strip()
+        found = any(f"[{expected}]" in d for d in result["diagnostics"])
+        print(f"{'PASS' if found else 'FAIL'} {p.name}: expected {expected}")
+        if not found: failures += 1; display(result)
+    print("\n--- Native and WebAssembly numeric exports ---", flush=True)
+    from backend import build
+    try:
+        _, _, _, checker, ds = load(ROOT / "examples" / "numeric.uni")
+        artifacts, manifest = build(checker, ROOT / "outputs")
+        for p in artifacts: print(p.relative_to(ROOT))
+        for name, args, expected in [("sum_to", ["100"], "5050"), ("square", ["12"], "144"), ("clamp", ["20", "0", "10"], "10")]:
+            native = subprocess.run([sys.executable, str(ROOT / "uni.py"), "call", str(ROOT / "outputs"), name, *args], capture_output=True, text=True, timeout=5)
+            wasm = subprocess.run(["node", str(ROOT / "wasm-call.mjs"), str(ROOT / "outputs"), name, *args], capture_output=True, text=True, timeout=5)
+            valid = native.returncode == wasm.returncode == 0 and float(native.stdout) == float(wasm.stdout) == float(expected)
+            print(f"{'PASS' if valid else 'FAIL'} {name}: native={native.stdout.strip()}, wasm={wasm.stdout.strip()}")
+            if not valid: failures += 1
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        failures += 1; print(f"Backend demo failed: {e}", file=sys.stderr)
+    print(f"\n{'All demonstrations passed.' if not failures else f'{failures} demonstration(s) failed.'}")
+    return 1 if failures else 0
+
+def play():
+    files = sorted((ROOT / "examples").glob("*.uni"))
+    selected = 0
+    state = {"output": ["Choose an action below."], "diagnostics": [], "ok": True}
+    while True:
+        if sys.stdout.isatty(): print("\033[2J\033[H", end="")
+        print("UNIFIED LANGUAGE — THROWAWAY PROTOTYPE\n")
+        print(f"Program: {files[selected].name}\nStatus: {'OK' if state['ok'] else 'REJECTED'}\n")
+        for line in (state["output"] + state["diagnostics"])[-20:]: print(line)
+        print("\n[r] run  [t] tests  [c] check  [s] source  [n] next example  [q] quit")
+        try: command = input("> ").strip().lower()
+        except (EOFError, KeyboardInterrupt): print(); return 0
+        if command == "q": return 0
+        if command == "n": selected = (selected + 1) % len(files); state = {"output": ["Example selected."], "diagnostics": [], "ok": True}
+        elif command == "s": state = {"output": files[selected].read_text().splitlines(), "diagnostics": [], "ok": True}
+        elif command in {"r", "t", "c"}: state = evaluate(files[selected].read_text(), {"r": "run", "t": "test", "c": "check"}[command], str(files[selected]))
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    sub = p.add_subparsers(dest="command", required=True)
+    for command in ["run", "check", "test", "ast", "tokens", "ir"]:
+        s = sub.add_parser(command)
+        s.add_argument("file")
+        s.add_argument("--json", action="store_true", help="Emit machine-readable diagnostics and results")
+        s.add_argument("--steps", type=int, default=200_000)
+        if command in {"run","test"}:
+            s.add_argument("--backend",choices=["interpreter","native","wasm","all"] if command=="test" else ["interpreter","native","wasm"],default="interpreter")
+    s = sub.add_parser("build", help="Compile a complete program and scalar exports through C/Clang")
+    s.add_argument("file"); s.add_argument("-o", "--output", default=str(ROOT / "outputs"))
+    s.add_argument("--target", choices=["both", "native", "wasm"], default="both")
+    s.add_argument("--release", action="store_true", help="Use Clang -O2 instead of -O0")
+    s = sub.add_parser("call", help="Call a compiled native export; run this in a separate process")
+    s.add_argument("directory"); s.add_argument("name"); s.add_argument("args", nargs="*")
+    sub.add_parser("verify", help="Run interpreter/native/Wasm conformance and rejection tests")
+    sub.add_parser("demo", help="Run all examples, rejection cases, and cross-backend smoke checks")
+    sub.add_parser("play", help="Interactive terminal explorer")
+    s = sub.add_parser("playground", help="Serve an editor on localhost")
+    s.add_argument("--port", type=int, default=8765)
+    args = p.parse_args()
+    try:
+        if args.command == "verify":
+            from conformance import verify
+            return verify()
+        if args.command == "demo": return demo()
+        if args.command == "play": return play()
+        if args.command == "playground":
+            from playground import serve
+            serve(args.port); return 0
+        if args.command == "call":
+            from backend import native_call
+            value=native_call(args.directory, args.name, args.args)
+            if value is not None: print(format_value(value))
+            return 0
+        source = Path(args.file).read_text()
+        if args.command == "tokens":
+            _, parser, _, diagnostics = compile_source(source)
+            print(json.dumps([vars(t) for t in parser.lossless], indent=2)); return 1 if diagnostics else 0
+        if args.command == "build":
+            ast, checker, diagnostics, _ = compile_path(args.file)
+            if diagnostics:
+                for d in diagnostics: print(d.render(source, args.file), file=sys.stderr)
+                return 1
+            from backend import build
+            for path in build(checker, args.output, args.target, args.release)[0]: print(path)
+            return 0
+        ast, checker, diagnostics, _ = compile_path(args.file)
+        selected=getattr(args,"backend","interpreter")
+        if selected!="interpreter" and args.command in {"run","test"}:
+            if diagnostics:
+                for d in diagnostics: print(d.render(source,args.file),file=sys.stderr)
+                return 1
+            from backend import build
+            from conformance import command, no_core_dump
+            folder=ROOT/"outputs"/"local"/Path(args.file).stem
+            _,manifest=build(checker,folder,target="both" if selected=="all" else selected)
+            if args.command=="run":
+                cmd=[str(folder/"program")] if selected=="native" else ["node",str(ROOT/"wasm-call.mjs"),str(folder),"__run"]
+                return subprocess.run(cmd,timeout=30,preexec_fn=no_core_dump).returncode
+            failures=0
+            if selected=="all": failures+=display(evaluate(source,"test",args.file,args.steps,(ast,checker,diagnostics)))
+            for backend in (["native","wasm"] if selected=="all" else [selected]):
+                for name,spec in manifest.items():
+                    if not name.startswith("__test_"): continue
+                    cmd=[sys.executable,ROOT/"uni.py","call",folder,name] if backend=="native" else ["node",ROOT/"wasm-call.mjs",folder,name]
+                    result=command(cmd)
+                    print(result.stdout.decode(),end="")
+                    if result.returncode:
+                        failures+=1; print(result.stderr.decode(),file=sys.stderr)
+                    print(f"{'PASS' if result.returncode==0 else 'FAIL'} [{backend}] {spec['test_name']}")
+            return 1 if failures else 0
+        result = evaluate(source, args.command, args.file, args.steps, (ast,checker,diagnostics), sys.stdin.buffer.read)
+        if args.json: print(json.dumps(result)); return 0 if result["ok"] else 1
+        return display(result)
+    except Fault as e:
+        print(e.diagnostic.render(source, args.file), file=sys.stderr); return 1
+    except subprocess.CalledProcessError as e:
+        print(e.stderr or str(e), file=sys.stderr); return 1
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        print(f"error: {e}", file=sys.stderr); return 1
+    except KeyboardInterrupt:
+        print("\nStopped.", file=sys.stderr); return 130
+
+if __name__ == "__main__": sys.exit(main())

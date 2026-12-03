@@ -1,0 +1,4 @@
+// expect: E160
+enum E { Empty, A(Buffer(u8)) }
+fn bad(x: mut E) { match move x { E.Empty {} E.A(_) {} } }
+fn main() {}

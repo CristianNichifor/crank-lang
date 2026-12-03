@@ -1,0 +1,69 @@
+"""Small loopback-only editor. Interprets the toy language, never Python source."""
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+import json
+import base64
+import tempfile
+import subprocess
+from frontend import compile_source, Fault
+from backend import build
+from urllib.parse import urlparse
+from uni import ROOT, evaluate
+
+class Handler(BaseHTTPRequestHandler):
+    def respond(self, status, data, content_type="application/json"):
+        if isinstance(data, (dict, list)): data = json.dumps(data).encode()
+        elif isinstance(data, str): data = data.encode()
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers(); self.wfile.write(data)
+    def do_GET(self):
+        path = urlparse(self.path).path
+        if path == "/": return self.respond(200, (ROOT / "playground.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/favicon.ico": return self.respond(204, b"", "image/x-icon")
+        if path in {"/wasm-runtime.mjs","/wasm-worker.mjs"}:
+            return self.respond(200,(ROOT/path[1:]).read_bytes(),"text/javascript; charset=utf-8")
+        if path == "/examples":
+            return self.respond(200, {str(p.relative_to(ROOT / "examples")): p.read_text() for p in sorted((ROOT / "examples").rglob("*.uni"))})
+        if path in {"/module.wasm", "/module.json"}:
+            p = ROOT / "outputs" / path[1:]
+            if p.exists(): return self.respond(200, p.read_bytes(), "application/wasm" if p.suffix == ".wasm" else "application/json")
+        return self.respond(404, {"error": "Not found"})
+    def do_POST(self):
+        if self.path not in {"/evaluate","/compile"}: return self.respond(404, {"error": "Not found"})
+        origin = self.headers.get("Origin")
+        if origin and origin not in {f"http://127.0.0.1:{self.server.server_port}", f"http://localhost:{self.server.server_port}"}:
+            return self.respond(403, {"error": "Cross-origin requests are disabled"})
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 65536: return self.respond(413, {"error": "Source request must be at most 64 KiB"})
+            data = json.loads(self.rfile.read(length))
+            source, action = data.get("source"), data.get("action", "run")
+            if not isinstance(source, str) or action not in {"run", "check", "test", "ast"}: raise ValueError("Invalid source or action")
+            if self.path == "/compile":
+                ast,parser,checker,diagnostics=compile_source(source)
+                if diagnostics:
+                    return self.respond(200,{"ok":False,"diagnostics":[d.render(source,"editor.uni") for d in diagnostics]})
+                directory=ROOT/"outputs"/"playground"
+                directory.mkdir(parents=True,exist_ok=True)
+                with tempfile.TemporaryDirectory(prefix="build-",dir=directory) as tmp:
+                    artifacts,manifest=build(checker,tmp,target="wasm")
+                    wasm=(Path(tmp)/"module.wasm").read_bytes()
+                return self.respond(200,{"ok":True,"manifest":manifest,"wasm":base64.b64encode(wasm).decode(),"bytes":len(wasm)})
+            result = evaluate(source, action)
+            return self.respond(200, result)
+        except Fault as e: return self.respond(200,{"ok":False,"diagnostics":[e.diagnostic.render(source,"editor.uni")]})
+        except subprocess.CalledProcessError as e: return self.respond(500,{"error":e.stderr})
+        except subprocess.TimeoutExpired: return self.respond(500,{"error":"Compilation timed out"})
+        except (ValueError, RecursionError) as e: return self.respond(400, {"error": str(e)})
+    def log_message(self, fmt, *args): pass
+
+def serve(port=8765):
+    server = HTTPServer(("127.0.0.1", port), Handler)
+    print(f"Prototype playground: http://127.0.0.1:{server.server_port}", flush=True)
+    print("Interpreter and editor-to-Wasm compiler. Ctrl+C stops the server.", flush=True)
+    try: server.serve_forever()
+    finally: server.server_close()

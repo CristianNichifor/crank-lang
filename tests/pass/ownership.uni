@@ -1,0 +1,44 @@
+type Packet { data: Buffer(u8) tag: i32 }
+fn make_packet() -> !Packet {
+    let data = try buffer(u8, 3)
+    return Packet { data: move data, tag: 9 }
+}
+fn packet_tag(packet: Packet) -> i32 { return packet.tag }
+fn verify_packets() -> !void {
+    let packet = try make_packet()
+    assert(packet_tag(move packet) == 9)
+    assert(live_allocations() == 0)
+    return
+}
+fn clean_loop() -> !void {
+    mut count = 0
+    while count < 4 {
+        let local = try buffer(u8, 8)
+        count += 1
+        if count == 2 { continue }
+        if count == 3 { break }
+    }
+    return
+}
+fn discard_result() -> !void {
+    try buffer(u8, 5)
+    return
+}
+fn deferred_write(data: mut []u8) { data[0] = 9 }
+fn cleanup_order() -> !void {
+    mut data = try buffer(u8, 2)
+    defer deferred_write(mut data)
+    return
+}
+fn main() {}
+fn run_checks() -> !i32 {
+    try verify_packets()
+    try clean_loop()
+    try discard_result()
+    try cleanup_order()
+    return 1
+}
+test "records, loop exits, temporaries, and deferred cleanup" {
+    assert((run_checks() catch 0) == 1)
+    assert(live_allocations() == 0)
+}

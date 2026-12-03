@@ -1,0 +1,3 @@
+// expect: E181
+fn f(comptime N: usize) {}
+fn main() { f(2147483647 + 1) }

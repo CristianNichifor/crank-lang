@@ -1,0 +1,4 @@
+// expect: E171
+enum E { A([2]i32) }
+fn bad(x: E) -> []i32 { match x { E.A(data) { return data.view() } } }
+fn main() {}

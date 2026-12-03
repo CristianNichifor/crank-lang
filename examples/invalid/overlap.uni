@@ -1,0 +1,6 @@
+// expect: E112
+fn update(a: mut i32, b: mut i32) { a += b }
+fn main() {
+    mut value = 5
+    update(mut value, mut value)
+}

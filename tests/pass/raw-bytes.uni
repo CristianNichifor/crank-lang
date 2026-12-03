@@ -1,0 +1,6 @@
+fn main() -> !void {
+    with IO = IO {} {
+        try write_stdout([3]u8 { 0, 255, 10 })
+    }
+    return
+}

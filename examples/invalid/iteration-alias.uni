@@ -1,0 +1,8 @@
+// expect: E112
+fn main() {
+    mut values = [2]i32 { 1, 2 }
+    for mut item in values {
+        values[0] = 9
+        item += 1
+    }
+}

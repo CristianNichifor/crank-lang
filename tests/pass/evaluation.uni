@@ -1,0 +1,24 @@
+context Counter { count: mut i32 }
+fn next() -> i32 using Counter { context.count += 1 return context.count }
+fn combine(a: i32, b: i32) -> i32 { return a * 10 + b }
+fn bump(value: mut i32) -> i32 { value = 100 return 1 }
+fn success() -> !i32 { return 7 }
+fn failure() -> !void { return fail("expected") }
+fn empty() {}
+fn main() { failure() catch print("caught") }
+test "evaluation is left to right and compound assignment snapshots lhs" {
+    with Counter = Counter { count: 0 } {
+        assert(combine(next(), next()) == 12)
+        assert((success() catch next()) == 7)
+        assert(context.count == 2)
+    }
+    mut value = 3
+    value += bump(mut value)
+    assert(value == 4)
+}
+test "void catch and truncating casts" {
+    failure() catch empty()
+    assert((-0.5 as u32) == 0)
+    assert((255.9 as u8) == 255)
+    assert((-2147483648.9 as i32) == -2147483648)
+}

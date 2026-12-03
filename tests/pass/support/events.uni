@@ -1,0 +1,3 @@
+module support.events
+export enum Signal { Idle, Ready(i32) }
+export fn Ready() -> Signal { return Signal.Ready(9) }

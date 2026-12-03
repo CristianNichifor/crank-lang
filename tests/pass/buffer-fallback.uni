@@ -1,0 +1,24 @@
+fn recovered() -> !Buffer(u8) {
+    let value = buffer(u8, 1000000000) catch try buffer(u8, 2)
+    return move value
+}
+fn test_recovery() -> !i32 {
+    let value = try recovered()
+    return value.len as i32
+}
+fn make_two() -> ![2]Buffer(u8) {
+    return [2]Buffer(u8) { try buffer(u8, 2), try buffer(u8, 3) }
+}
+fn use_two() -> !void {
+    let data = try make_two()
+    assert(data[0].len == 2)
+    assert(data[1].len == 3)
+    return
+}
+fn main() {}
+test "fallback transfers an owner out of a conditional temporary" {
+    assert((test_recovery() catch 0) == 2)
+    assert(live_allocations() == 0)
+    use_two() catch assert(false)
+    assert(live_allocations() == 0)
+}

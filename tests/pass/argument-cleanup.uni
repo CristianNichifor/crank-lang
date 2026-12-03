@@ -1,0 +1,12 @@
+fn error_value() -> !i32 { return fail("expected") }
+fn consume(data: Buffer(u8), value: i32) {}
+fn early_exit() -> !void {
+    let data = try buffer(u8, 3)
+    consume(move data, try error_value())
+    return
+}
+fn main() {}
+test "pending owning arguments clean up if a later argument propagates" {
+    early_exit() catch print("caught")
+    assert(live_allocations() == 0)
+}

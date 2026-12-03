@@ -1,0 +1,3 @@
+// expect: E104
+enum E { A, A(i32) }
+fn main() {}

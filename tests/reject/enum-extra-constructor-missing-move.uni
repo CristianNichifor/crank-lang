@@ -1,0 +1,3 @@
+// expect: E160
+enum E { Data(Buffer(u8)) }
+fn main() -> !void { let bytes = try buffer(u8, 2) let value = E.Data(bytes) print(value) return }

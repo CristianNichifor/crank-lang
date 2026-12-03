@@ -1,0 +1,7 @@
+// expect: E160
+fn consume(view: []u8, owner: Buffer(u8)) { print(view) }
+fn main() -> !void {
+    let data = try buffer(u8, 2)
+    consume(data, move data)
+    return
+}

@@ -1,0 +1,93 @@
+"""Conformance across typed-IR interpretation, native code, and core Wasm."""
+from pathlib import Path
+import json
+import os
+import resource
+import subprocess
+import sys
+import time
+from frontend import Fault
+from modules import compile_path
+from ir import lower
+from runtime import Interpreter, Result
+from backend import build
+
+ROOT=Path(__file__).resolve().parent
+
+def no_core_dump(): resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+
+def command(args, input=b"", timeout=15, env=None):
+    return subprocess.run([str(a) for a in args],input=input,capture_output=True,timeout=timeout,preexec_fn=no_core_dump,env=env)
+
+def checked(path):
+    ast,checker,diagnostics,_=compile_path(path)
+    if diagnostics:
+        d=diagnostics[0]; raise Fault(d.code,d.message,d.token,d.hint)
+    return lower(checker)
+
+def verify():
+    start=time.monotonic(); results=[]
+    output=ROOT/"outputs"/"conformance"; output.mkdir(parents=True,exist_ok=True)
+    def record(label,okay,detail=""):
+        results.append({"case":label,"passed":bool(okay),"detail":detail})
+        print(f"{'PASS' if okay else 'FAIL'} {label}"+(f": {detail}" if detail else ""),flush=True)
+    unit = command([sys.executable,"-m","unittest","discover","-s",ROOT/"tests","-p","test_*.py"])
+    record("affine proof unit tests",unit.returncode==0,unit.stderr.decode() if unit.returncode else "")
+    for path in [*sorted((ROOT/"examples"/"invalid").glob("*.uni")),*sorted((ROOT/"tests"/"reject").rglob("main.uni")),*sorted((ROOT/"tests"/"reject").glob("*.uni"))]:
+        expected=path.read_text().splitlines()[0].removeprefix("// expect: ").strip()
+        try: checked(path); record("reject "+str(path.relative_to(ROOT)),False,"accepted invalid program")
+        except Fault as e: record("reject "+str(path.relative_to(ROOT)),e.diagnostic.code==expected,e.diagnostic.code)
+        except Exception as e: record("reject "+path.name,False,repr(e))
+    paths=[*sorted((ROOT/"examples").glob("*.uni")),*sorted((ROOT/"tests"/"pass").glob("*.uni")),ROOT/"examples"/"cli"/"main.uni"]
+    for path in paths:
+        label=str(path.relative_to(ROOT)); folder=output/path.parent.name/path.stem
+        try:
+            ir=checked(path)
+            # Interpreter reference for every embedded test.
+            references={}
+            for i,t in enumerate(ir.tests):
+                lines=[]; vm=Interpreter(ir,lambda text:lines.append((text+"\n").encode()),input_reader=lambda n:b"",byte_writer=lines.append); vm.test(t)
+                if vm.live: raise AssertionError(f"Interpreter leaked {vm.live} allocation(s)")
+                references[f"__test_{i}"]=b"".join(lines)
+            for release in (False,True):
+                mode="release" if release else "debug"; dest=folder/mode
+                artifacts,manifest=build(ir,dest,optimize=release)
+                for name,reference in references.items():
+                    native=command([sys.executable,ROOT/"uni.py","call",dest,name])
+                    wasm=command(["node",ROOT/"wasm-call.mjs",dest,name])
+                    okay=native.returncode==wasm.returncode==0 and native.stdout==wasm.stdout==reference
+                    record(f"{label} {mode} {manifest[name]['test_name']}",okay,"" if okay else repr({"reference":reference,"native":native.stdout.decode()+native.stderr.decode(),"wasm":wasm.stdout.decode()+wasm.stderr.decode()}))
+                sample=(path.parent/"sample.txt").read_bytes() if (path.parent/"sample.txt").exists() else b""
+                native=command([dest/"program"],sample)
+                wasm=command(["node",ROOT/"wasm-call.mjs",dest,"__run"],sample)
+                interpreted=command([sys.executable,ROOT/"uni.py","run",path],sample)
+                okay=native.returncode==wasm.returncode==interpreted.returncode==0 and native.stdout==wasm.stdout==interpreted.stdout
+                record(f"{label} {mode} main output",okay,"" if okay else repr({"native":native.stdout.decode(),"wasm":wasm.stdout.decode(),"interpreter":interpreted.stdout.decode(),"stderr":native.stderr.decode()+wasm.stderr.decode()+interpreted.stderr.decode()}))
+            # One instrumented executable runs all compiled tests in the same process.
+            dest=folder/"debug"
+            driver=dest/"sanitizer.c"
+            calls="\n".join(f"{spec['symbol']}();" for name,spec in manifest.items() if name.startswith("__test_"))
+            driver.write_text('#define main uni_original_main\n#include "module.c"\n#undef main\nint main(void) {\n'+calls+'\nif(uni_live_allocations) return 71; return uni_run();\n}\n')
+            sanitized=command(["clang","-std=c11","-g","-O1","-fsanitize=address,undefined","-fsanitize-address-use-after-scope","-fno-omit-frame-pointer",driver,"-lm","-o",dest/"sanitized"],timeout=60)
+            if sanitized.returncode: record(label+" sanitizer build",False,sanitized.stderr.decode())
+            else:
+                sample=(path.parent/"sample.txt").read_bytes() if (path.parent/"sample.txt").exists() else b""
+                run=command([dest/"sanitized"],sample,env={**os.environ,"ASAN_OPTIONS":"detect_leaks=1:detect_stack_use_after_return=1:halt_on_error=1","UBSAN_OPTIONS":"halt_on_error=1"})
+                record(label+" address/undefined/leak sanitizers",run.returncode==0,run.stderr.decode())
+        except Exception as e:
+            detail=e.stderr.decode() if isinstance(e,subprocess.CalledProcessError) and isinstance(e.stderr,bytes) else getattr(e,"stderr",None) or repr(e)
+            record(label,False,detail)
+    for path in sorted((ROOT/"tests"/"trap").glob("*.uni")):
+        try:
+            ir=checked(path); dest=output/"traps"/path.stem; build(ir,dest)
+            expected=path.read_text().splitlines()[0].removeprefix("// expect: ").strip()
+            try: Interpreter(ir,lambda _:None).run(); code="none"
+            except Fault as e: code=e.diagnostic.code
+            native=command([dest/"program"]); wasm=command(["node",ROOT/"wasm-call.mjs",dest,"__run"])
+            record("runtime trap "+path.name,code==expected and native.returncode!=0 and wasm.returncode!=0,f"interpreter={code}, native={native.returncode}, wasm={wasm.returncode}")
+        except Exception as e: record("runtime trap "+path.name,False,str(e))
+    summary={"elapsed_seconds":round(time.monotonic()-start,2),"passed":sum(r["passed"] for r in results),"total":len(results),"results":results}
+    (output/"report.json").write_text(json.dumps(summary,indent=2)+"\n")
+    print(f"\n{summary['passed']}/{summary['total']} conformance cases passed ({summary['elapsed_seconds']}s).")
+    print(output/"report.json")
+    return 0 if all(r["passed"] for r in results) else 1

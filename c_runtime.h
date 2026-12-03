@@ -1,0 +1,143 @@
+/* The small platform runtime. No allocator is used by fixed-size values. */
+typedef signed char uni_i8;
+typedef unsigned char uni_u8;
+typedef int uni_i32;
+typedef unsigned int uni_u32;
+typedef long long uni_i64;
+typedef unsigned long long uni_u64;
+typedef struct { const char *data; uni_u64 len; } uni_str;
+
+#ifdef __wasm__
+__attribute__((import_module("env"), import_name("write")))
+extern void uni_host_write(const char *, uni_u32);
+__attribute__((import_module("env"), import_name("number")))
+extern void uni_host_number(double, int);
+__attribute__((import_module("env"), import_name("integer")))
+extern void uni_host_integer(uni_i64, int);
+static void uni_write(uni_str s) { uni_host_write(s.data, (uni_u32)s.len); }
+static void uni_float(double x, int precision) { uni_host_number(x, precision); }
+static void uni_integer(uni_i64 x, int is_unsigned) { uni_host_integer(x, is_unsigned); }
+void *memcpy(void *dst, const void *src, __SIZE_TYPE__ n) {
+    unsigned char *d = dst; const unsigned char *s = src;
+    for (__SIZE_TYPE__ i = 0; i < n; ++i) d[i] = s[i];
+    return dst;
+}
+void *memset(void *dst, int value, __SIZE_TYPE__ n) {
+    unsigned char *d = dst;
+    for (__SIZE_TYPE__ i = 0; i < n; ++i) d[i] = (unsigned char)value;
+    return dst;
+}
+#else
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+static void uni_write(uni_str s) { fwrite(s.data, 1, (size_t)s.len, stdout); }
+static void uni_float(double x, int precision) { printf(precision == 32 ? "%.9g" : "%.17g", x); }
+static void uni_integer(uni_i64 x, int is_unsigned) {
+    if (is_unsigned) printf("%llu", (uni_u64)x); else printf("%lld", x);
+}
+#endif
+static void uni_trap(void) { __builtin_trap(); }
+static uni_u64 uni_index(uni_i64 i, uni_u64 len) {
+    if (i < 0 || (uni_u64)i >= len) uni_trap();
+    return (uni_u64)i;
+}
+static void uni_range(uni_i64 start, uni_i64 end, uni_u64 len) {
+    if (start < 0 || end < start || (uni_u64)end > len) uni_trap();
+}
+static int uni_str_eq(uni_str a, uni_str b) {
+    if (a.len != b.len) return 0;
+    for (uni_u64 i = 0; i < a.len; ++i) if (a.data[i] != b.data[i]) return 0;
+    return 1;
+}
+
+/* Explicit buffer allocation uses a process/instance-lifetime allocator. A
+   deterministic ceiling makes allocation failure testable on every platform. */
+#define UNI_ALLOCATION_LIMIT (64ULL * 1024ULL * 1024ULL)
+static uni_u64 uni_live_allocations = 0;
+#ifdef __wasm__
+extern unsigned char __heap_base;
+typedef struct uni_block { uni_u64 size; struct uni_block *next; int free; } uni_block;
+static uni_block *uni_blocks = 0;
+static uni_u64 uni_heap_end = 0;
+static void *uni_allocate(uni_u64 bytes) {
+    if (!bytes) return 0;
+    if (bytes > UNI_ALLOCATION_LIMIT) return 0;
+    bytes = (bytes + 15) & ~15ULL;
+    for (uni_block *b=uni_blocks; b; b=b->next) {
+        if (b->free && b->size >= bytes) { b->free=0; ++uni_live_allocations; return b+1; }
+    }
+    if (!uni_heap_end) uni_heap_end = ((uni_u64)(unsigned long)&__heap_base + 15) & ~15ULL;
+    uni_u64 end = uni_heap_end + sizeof(uni_block) + bytes;
+    if (end > 0xffffffffULL) return 0;
+    uni_u64 current = (uni_u64)__builtin_wasm_memory_size(0) * 65536ULL;
+    if (end > current && __builtin_wasm_memory_grow(0, (end-current+65535)/65536) == (__SIZE_TYPE__)-1) return 0;
+    uni_block *block = (uni_block *)(unsigned long)uni_heap_end;
+    block->size=bytes; block->free=0; block->next=uni_blocks; uni_blocks=block;
+    uni_heap_end=end; ++uni_live_allocations;
+    return block+1;
+}
+static void uni_release(void *ptr) {
+    if (!ptr) return;
+    uni_block *block = ((uni_block *)ptr)-1;
+    if (block->free) uni_trap();
+    block->free=1; --uni_live_allocations;
+}
+#else
+static void *uni_allocate(uni_u64 bytes) {
+    if (!bytes || bytes > UNI_ALLOCATION_LIMIT) return 0;
+    void *p=malloc((size_t)bytes);
+    if (p) ++uni_live_allocations;
+    return p;
+}
+static void uni_release(void *ptr) {
+    if (ptr) { free(ptr); --uni_live_allocations; }
+}
+#endif
+
+#ifdef __wasm__
+__attribute__((import_module("env"), import_name("read")))
+extern int uni_host_read(uni_u8 *, uni_u32);
+__attribute__((import_module("env"), import_name("write_bytes")))
+extern int uni_host_write_bytes(const uni_u8 *, uni_u32);
+static int uni_input(uni_u8 *data, uni_u32 capacity) { return uni_host_read(data,capacity); }
+static int uni_output(const uni_u8 *data, uni_u32 count) { return uni_host_write_bytes(data,count); }
+#else
+static int uni_input(uni_u8 *data, uni_u32 capacity) {
+    size_t n=fread(data,1,capacity,stdin);
+    if (ferror(stdin)) return -1;
+    return (int)n;
+}
+static int uni_output(const uni_u8 *data, uni_u32 count) {
+    if (fwrite(data,1,count,stdout)!=count || fflush(stdout)) return -1;
+    return 0;
+}
+#endif
+static uni_str uni_read_all(uni_u8 **out, uni_u64 *length) {
+    uni_u8 *data=0; uni_u64 used=0,capacity=0;
+    *out=0; *length=0;
+    while (1) {
+        if (used==capacity) {
+            uni_u64 next=capacity ? capacity*2 : 4096;
+            if (next>UNI_ALLOCATION_LIMIT) {
+                uni_u8 extra; int count=uni_input(&extra,1);
+                if (!count) break;
+                uni_release(data);
+                return count<0 ? (uni_str){"input read failed",17} : (uni_str){"allocation failed",17};
+            }
+            uni_u8 *fresh=uni_allocate(next);
+            if (!fresh) { uni_release(data); return (uni_str){"allocation failed",17}; }
+            for (uni_u64 i=0;i<used;++i) fresh[i]=data[i];
+            uni_release(data); data=fresh; capacity=next;
+        }
+        int count=uni_input(data+used,(uni_u32)(capacity-used));
+        if (count<0) { uni_release(data); return (uni_str){"input read failed",17}; }
+        if (!count) break;
+        if ((uni_u32)count>capacity-used) uni_trap();
+        used+=(uni_u32)count;
+    }
+    if (!used) { uni_release(data); data=0; }
+    *out=data; *length=used;
+    return (uni_str){0};
+}

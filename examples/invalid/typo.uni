@@ -1,0 +1,5 @@
+// expect: E101
+fn main() {
+    let samples = 5
+    print(sampels)
+}

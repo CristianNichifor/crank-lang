@@ -1,0 +1,51 @@
+module demo.buffers
+
+fn make_values(count: usize) -> !Buffer(f64) {
+    mut values = try buffer(f64, count)
+    for mut item in values { item = 2.5 }
+    return move values
+}
+
+fn total(values: []f64) -> f64 {
+    mut sum = 0.0
+    for value in values { sum += value }
+    return sum
+}
+
+fn consume(values: Buffer(f64)) -> f64 {
+    return total(values)
+}
+
+fn calculation() -> !f64 {
+    let original = try make_values(4)
+    mut copied = try clone(original)
+    copied[0] = 9.0
+    assert(original[0] == 2.5)
+    let sum = consume(move copied)
+    print("original:", original)
+    print("copied sum:", sum)
+    return sum
+}
+
+fn main() {
+    let result = calculation() catch -1.0
+    print("result:", result)
+    print("live allocations:", live_allocations())
+    assert(live_allocations() == 0)
+}
+
+test "buffers move, clone independently, and clean up" {
+    assert((calculation() catch -1.0) == 16.5)
+    assert(live_allocations() == 0)
+}
+
+fn allocation_failure() -> !i32 {
+    let first = try buffer(u8, 8)
+    let impossible = try buffer(u8, 1000000000)
+    return impossible.len as i32
+}
+
+test "allocation failure propagates and frees earlier owners" {
+    assert((allocation_failure() catch -7) == -7)
+    assert(live_allocations() == 0)
+}

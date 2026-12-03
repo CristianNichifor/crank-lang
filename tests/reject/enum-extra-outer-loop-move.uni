@@ -1,0 +1,4 @@
+// expect: E160
+enum E { Data(Buffer(u8)) }
+fn bad(value: E) { for x in [1]i32 {1} { match move value { E.Data(_) {} } } }
+fn main() {}

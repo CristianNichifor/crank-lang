@@ -1,0 +1,5 @@
+// expect: E105
+fn maybe(value: bool) -> i32 {
+    if value { return 1 }
+}
+fn main() {}

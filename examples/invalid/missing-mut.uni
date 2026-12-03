@@ -1,0 +1,6 @@
+// expect: E111
+fn increment(value: mut i32) { value += 1 }
+fn main() {
+    mut count = 0
+    increment(count)
+}

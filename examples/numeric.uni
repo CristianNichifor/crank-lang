@@ -1,0 +1,34 @@
+module demo.numeric
+
+// This numeric subset can also compile to native code and WebAssembly.
+export fn square(x: f64) -> f64 {
+    return x * x
+}
+
+export fn sum_to(n: i32) -> i32 {
+    mut result: i32 = 0
+    mut i: i32 = 1
+    while i <= n {
+        result += i
+        i += 1
+    }
+    return result
+}
+
+export fn clamp(value: f64, low: f64, high: f64) -> f64 {
+    if value < low { return low }
+    if value > high { return high }
+    return value
+}
+
+fn main() {
+    print("square(12) =", square(12.0))
+    print("sum_to(100) =", sum_to(100))
+    print("clamp(20, 0, 10) =", clamp(20.0, 0.0, 10.0))
+}
+
+test "numeric exports" {
+    assert(square(12.0) == 144.0)
+    assert(sum_to(100) == 5050)
+    assert(clamp(20.0, 0.0, 10.0) == 10.0)
+}

@@ -1,0 +1,5 @@
+// expect: E140
+fn main() -> !void {
+    let input = try read_stdin()
+    return
+}

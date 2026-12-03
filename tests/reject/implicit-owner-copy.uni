@@ -1,0 +1,6 @@
+// expect: E160
+fn main() -> !void {
+    let data = try buffer(u8, 3)
+    let alias = data
+    return
+}

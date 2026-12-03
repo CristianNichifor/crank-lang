@@ -1,0 +1,181 @@
+import support.events.{Signal,Ready}
+
+enum Mode { Off, On }
+enum Value { Nothing, Number(i32), Text(str), List([3]i32) }
+type Pair { first: Buffer(u8), second: Buffer(u8) }
+enum Packet { Empty, Bytes(Buffer(u8)), Pair(Pair), Count(i32) }
+enum Envelope { Inner(Packet), None }
+type Holder { value: Value }
+
+fn choose(mode: Mode) -> i32 {
+    match mode { Mode.Off { return 0 } Mode.On { return 1 } }
+}
+fn read(value: Value) -> i32 {
+    match value {
+        Value.Nothing { return 0 }
+        Value.Number(n) { return n }
+        Value.Text(text) { return text.len as i32 }
+        Value.List(data) { return data[1] }
+    }
+}
+fn inspect(bytes: []u8) { assert(bytes.len == 3) }
+fn take(packet: Packet) -> !Buffer(u8) {
+    match move packet {
+        Packet.Empty { return fail("empty") }
+        Packet.Bytes(bytes) { return move bytes }
+        Packet.Pair(pair) { return fail("pair") }
+        Packet.Count(_) { return fail("count") }
+    }
+}
+fn deferred(packet: Packet) {
+    match move packet {
+        Packet.Empty {}
+        Packet.Bytes(bytes) {
+            let view = bytes.view()
+            defer inspect(view)
+            if true { return }
+        }
+        Packet.Pair(_) {}
+        Packet.Count(_) {}
+    }
+}
+fn owning() -> !void {
+    let buffer_one = try buffer(u8,3)
+    let packet = Packet.Bytes(move buffer_one)
+    let extracted = try take(move packet)
+    inspect(extracted)
+    assert(live_allocations() == 0)
+
+    let a = try buffer(u8,2)
+    let b = try buffer(u8,5)
+    let pair_packet = Packet.Pair(Pair {first:move a,second:move b})
+    let fallback = take(move pair_packet) catch try buffer(u8,3)
+    inspect(fallback)
+    assert(live_allocations() == 0)
+
+    deferred(Packet.Bytes(try buffer(u8,3)))
+    assert(live_allocations() == 0)
+    return
+}
+fn loop_cleanup() -> !void {
+    mut count = 0
+    while count < 4 {
+        count += 1
+        let packet = Packet.Bytes(try buffer(u8,3))
+        match move packet {
+            Packet.Empty { break }
+            Packet.Bytes(bytes) {
+                inspect(bytes)
+                if count < 3 { continue }
+                break
+            }
+            Packet.Pair(_) { break }
+            Packet.Count(_) { break }
+        }
+    }
+    assert(count == 3)
+    assert(live_allocations() == 0)
+    return
+}
+fn nested() -> !void {
+    let wrapped = Envelope.Inner(Packet.Bytes(try buffer(u8,3)))
+    match move wrapped {
+        Envelope.Inner(inner) { deferred(move inner) }
+        Envelope.None {}
+    }
+    assert(live_allocations() == 0)
+    return
+}
+fn compare_owners() -> !void {
+    let first = Packet.Bytes(try buffer(u8,3))
+    let second = Packet.Bytes(try buffer(u8,3))
+    assert(first == second)
+    assert(first != Packet.Empty())
+    assert(Packet.Count(5) != second)
+    assert(live_allocations() == 0)
+    return
+}
+fn main() {
+    print(Value.Nothing(), Value.Number(7), Value.Text("ok"), Value.List([3]i32 {1,2,3}))
+    print(Signal.Ready(8))
+}
+
+test "plain enums copy and compare active payloads structurally" {
+    let mode = Mode.On()
+    assert(choose(mode) == 1)
+    assert(choose(mode) == 1)
+    assert(read(Value.Number(17)) == 17)
+    assert(read(Value.Text("abc")) == 3)
+    assert(read(Value.List([3]i32 {1,2,3})) == 2)
+    assert(Value.List([3]i32 {1,2,3}) == Value.List([3]i32 {1,2,3}))
+    assert(Value.Nothing() != Value.List([3]i32 {1,2,3}))
+    assert(Holder {value:Value.Number(3)} == Holder {value:Value.Number(3)})
+    let states = [2]Mode {Mode.Off(),Mode.On()}
+    for state in states { assert(choose(state) >= 0) }
+}
+test "imported enum variants do not collide with function names" {
+    let signal = Ready()
+    match signal { Signal.Idle { assert(false) } Signal.Ready(n) { assert(n == 9) } }
+}
+test "owning matches transfer payloads and clean early errors and defers" {
+    owning() catch assert(false)
+    assert(live_allocations() == 0)
+    nested() catch assert(false)
+    assert(live_allocations() == 0)
+}
+test "match arms clean payloads across continue and break" {
+    loop_cleanup() catch assert(false)
+    assert(live_allocations() == 0)
+}
+test "owning equality reads only the active variant" {
+    compare_owners() catch assert(false)
+    assert(live_allocations() == 0)
+}
+
+enum Attempt { Data(!Buffer(u8)) }
+fn consume_attempt(value: Attempt) -> !void {
+    match move value {
+        Attempt.Data(result) {
+            let bytes = try move result
+            inspect(bytes)
+        }
+    }
+    return
+}
+fn arms(comptime N: usize, mode: Mode) -> usize {
+    match mode { Mode.Off { return N } Mode.On { return N + 1 } }
+}
+fn choose_view(mode: Mode, a: []i32, b: []i32) -> []i32 {
+    match mode { Mode.Off { return a } Mode.On { return b } }
+}
+fn shadow() -> !void {
+    let bytes = 9
+    let packet = Packet.Bytes(try buffer(u8,3))
+    match move packet {
+        Packet.Empty {}
+        Packet.Bytes(bytes) {
+            if true { inspect(bytes) }
+        }
+        Packet.Pair(_) {}
+        Packet.Count(_) {}
+    }
+    assert(bytes == 9)
+    Packet.Bytes(try buffer(u8,3))
+    assert(live_allocations() == 0)
+    return
+}
+test "matches preserve generic specialization and returned view origins" {
+    assert(arms(3,Mode.On()) == 4)
+    mut a = [2]i32 {1,2}
+    let b = [2]i32 {3,4}
+    let selected = choose_view(Mode.Off(),a,b)
+    assert(selected == [2]i32 {1,2})
+    a[0] = 9
+    assert(a[0] == 9)
+}
+test "owning error payloads and shadowed pattern bindings clean correctly" {
+    consume_attempt(Attempt.Data(buffer(u8,3))) catch assert(false)
+    consume_attempt(Attempt.Data(buffer(u8,67108865))) catch assert(true)
+    shadow() catch assert(false)
+    assert(live_allocations() == 0)
+}

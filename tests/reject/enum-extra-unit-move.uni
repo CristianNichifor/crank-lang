@@ -1,0 +1,4 @@
+// expect: E160
+enum Flag { Yes }
+fn bad(value: Flag) { match move value { Flag.Yes {} } }
+fn main() {}

@@ -1,0 +1,4 @@
+// expect: E121
+enum Event { Empty, Next(Event) }
+fn inspect(value: Event) { print(value) }
+fn main() {}

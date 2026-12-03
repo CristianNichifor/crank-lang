@@ -1,0 +1,3 @@
+// expect: E193
+enum Event { Empty, Value(!i32) }
+fn main() { print(Event.Empty()) }

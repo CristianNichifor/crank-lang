@@ -1,0 +1,39 @@
+import core.shapes.{array_sum}
+
+fn identity(comptime T: Type, comptime N: usize, data: [N]T) -> [N]T {
+    return data
+}
+fn normalized(comptime N: usize, data: [1 + N + N]i32) -> [2 * N + 1]i32 {
+    return data
+}
+fn limited(comptime N: usize) -> usize where N >= 2, N <= 8 { return N }
+fn forwarded(comptime N: usize) -> usize where N >= 1, N <= 7 {
+    return limited(N + 1)
+}
+fn equal(comptime A: usize, comptime B: usize) -> usize where A == B { return A }
+fn relation(comptime A: usize, comptime B: usize) -> usize where A == B {
+    return equal(A,B)
+}
+fn recursive(comptime N: usize, depth: usize) -> usize {
+    if depth == 0 { return N }
+    return recursive(N, depth - 1)
+}
+fn fill(comptime N: usize, data: mut [N]i32) {
+    for mut item in data { item = 7 }
+}
+fn main() {}
+test "mixed type and integer parameters import and preserve value semantics" {
+    mut data = [3]i32 {1,2,3}
+    let copied = identity(i32, 3, data)
+    fill(3,mut data)
+    assert(copied == [3]i32 {1,2,3})
+    assert(data == [3]i32 {7,7,7})
+    assert(array_sum(3,copied) == 6)
+    assert(normalized(1,copied) == copied)
+}
+test "constraints use intervals and matching relations" {
+    assert(forwarded(1) == 2)
+    assert(forwarded(7) == 8)
+    assert(relation(5,5) == 5)
+    assert(recursive(2147483647,3) == 2147483647)
+}

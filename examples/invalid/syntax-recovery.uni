@@ -1,0 +1,6 @@
+// expect: E001
+fn main() {
+    let x = @
+    let y =
+}
+fn later() -> i32 { return 5 }

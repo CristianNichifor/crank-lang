@@ -1,0 +1,4 @@
+// expect: E193
+enum Event { Empty, Value(!i32) }
+type Batch { values: [1]Event }
+fn main() { print(Batch { values: [1]Event { Event.Empty() } }) }

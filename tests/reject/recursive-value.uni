@@ -1,0 +1,3 @@
+// expect: E121
+type Node { child: Node }
+fn main() {}

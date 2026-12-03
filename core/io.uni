@@ -1,0 +1,10 @@
+module core.io
+
+export fn read_all() -> !Buffer(u8) using IO {
+    return try read_stdin()
+}
+
+export fn write_all(data: []u8) -> !void using IO {
+    try write_stdout(data)
+    return
+}

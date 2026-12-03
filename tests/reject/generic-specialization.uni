@@ -1,0 +1,3 @@
+// expect: E103
+fn remainder(comptime T: Type, a: T, b: T) -> T { return a % b }
+fn main() { print(remainder(f64, 3.0, 2.0)) }

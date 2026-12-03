@@ -1,0 +1,4 @@
+// expect: E140
+context Clock { now: u64 }
+fn timestamp() -> u64 using Clock { return context.now }
+fn main() { print(timestamp()) }

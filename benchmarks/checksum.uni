@@ -1,0 +1,16 @@
+fn sum(values: []i32) -> i32 {
+    mut total = 0
+    for value in values { total += value }
+    return total
+}
+export fn workload(iterations: i32) -> i32 {
+    let data = [32]i32 { 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32 }
+    mut result = 0
+    mut i = 0
+    while i < iterations {
+        result += sum(data)
+        i += 1
+    }
+    return result
+}
+fn main() { assert(workload(1000) == 528000) }

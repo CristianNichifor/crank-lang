@@ -1,0 +1,194 @@
+"""Typed, monomorphized structured IR shared by execution and code generation.
+
+This deliberately keeps structured control flow. Every call is resolved, generic
+arguments disappear, and every value has a concrete type. C emission subsequently
+materializes expression temporaries to enforce left-to-right evaluation.
+"""
+from dataclasses import dataclass, field
+import copy
+import affine
+from collections import deque
+from frontend import Node, Ty, VOID, Fault, Checker, NUMBERS
+
+@dataclass
+class ProgramIR:
+    functions: dict = field(default_factory=dict)
+    records: dict = field(default_factory=dict)
+    contexts: dict = field(default_factory=dict)
+    tests: list = field(default_factory=list)
+    exports: dict = field(default_factory=dict)
+    program: Node | None = None
+    binding_info: dict = field(default_factory=dict)
+    analysis_stats: dict = field(default_factory=dict)
+
+    @staticmethod
+    def call_parts(node):
+        return node.children[0].value, node.children[1:]
+
+    def dump(self):
+        return {"format": "unified.typed-ir.v2", "exports": self.exports, "analysis": self.analysis_stats,
+                "records": [n.dump() for n in self.records.values()],
+                "functions": [n.dump() for n in self.functions.values()],
+                "tests": [n.value for n in self.tests]}
+
+class Lowerer:
+    def __init__(self, checker):
+        self.checker = checker
+        self.ir = ProgramIR(records=copy.deepcopy(checker.records), contexts=copy.deepcopy(checker.contexts))
+        self.pending = deque()
+        self.specializations = {}
+
+    def subst(self, value, mapping):
+        if isinstance(value, Ty):
+            if value.name in mapping: return mapping[value.name]
+            size = value.size
+            if isinstance(size, affine.Affine):
+                size = affine.concrete(size.substitute(mapping,self.token),self.token,affine.MAX_ARRAY)
+            return Ty(value.name, self.subst(value.elem, mapping), size)
+        if isinstance(value, list): return [self.subst(v, mapping) for v in value]
+        if isinstance(value, dict): return {k: self.subst(v, mapping) for k, v in value.items()}
+        return value
+
+    def specialize(self, name, mapping):
+        original = self.checker.functions[name]
+        identity = (name,tuple((p.value,mapping[p.value]) for p in original.attrs["params"] if p.attrs["comptime"]))
+        if identity in self.specializations: return self.specializations[identity]
+        if mapping and sum(bool(k[1]) for k in self.specializations) >= affine.MAX_SPECIALIZATIONS:
+            raise Fault("E183", "Module exceeds 256 compile-time specializations", original.token)
+        key = name
+        if mapping:
+            key = name + "__ct_" + str(len(self.specializations))
+            while key in self.checker.functions or key in self.ir.functions: key += "_"
+        self.specializations[identity] = key
+        integer_names = {p.value for p in original.attrs["params"] if p.attrs["comptime"] and p.attrs["type"] == Ty("usize")}
+        for condition in affine.constraints(original.attrs.get("constraints", []),integer_names):
+            required = condition.substitute(mapping,original.token)
+            if required.terms or required.constant < 0: raise Fault("E182", "Unsatisfied compile-time constraint", original.token)
+        fn = copy.deepcopy(original)
+        fn.value = key
+        fn.attrs["params"] = [p for p in fn.attrs["params"] if not p.attrs["comptime"]]
+        fn.attrs["constraints"] = []
+        self.ir.functions[key] = fn
+        self.pending.append((fn, mapping))
+        return key
+
+    def node(self, n, mapping):
+        self.token = n.token
+        if n.kind == "name" and type(mapping.get(n.value)) is int:
+            value = mapping[n.value]
+            n.kind = "cast"; n.value = None
+            n.children = [Node("literal",n.token,value)]
+            n.attrs = {"type":Ty("usize")}
+            return
+        n.attrs = self.subst(n.attrs, mapping)
+        if n.kind == "call" and "enum_constructor" in n.attrs:
+            n.kind = "variant"
+            n.attrs["type"] = Ty(n.attrs.pop("enum_constructor"))
+            n.children = n.children[1:]
+            for child in n.children: self.node(child,mapping)
+            return
+        if n.kind == "call":
+            name, args = self.checker.call_parts(n)
+            if name in self.checker.functions:
+                params = self.checker.functions[name].attrs["params"]
+                bindings = {}
+                for p,a in zip(params,args):
+                    if not p.attrs["comptime"]: continue
+                    if p.attrs["type"] == Ty("Type"): bindings[p.value] = self.subst(Ty(a.value),mapping)
+                    else: bindings[p.value] = affine.concrete(affine.expression(a).substitute(mapping,a.token),a.token)
+                name = self.specialize(name, bindings)
+                args = [a for p, a in zip(params, args) if not p.attrs["comptime"]]
+            n.children = [Node("name", n.token, name), *args]
+            n.attrs["callee"] = name
+            for i, a in enumerate(args):
+                if name == "buffer" and i == 0: a.value = self.subst(Ty(a.value), mapping).name
+                else: self.node(a, mapping)
+            return
+        for c in n.children: self.node(c, mapping)
+        for key in ("body", "else", "params", "arms"):
+            for c in n.attrs.get(key, []): self.node(c, mapping)
+        for c in n.attrs.get("fields", {}).values(): self.node(c, mapping)
+
+    def lower(self):
+        for name, fn in self.checker.functions.items():
+            if not any(p.attrs["comptime"] for p in fn.attrs["params"]):
+                self.specialize(name, {})
+                if fn.attrs.get("export"):
+                    self.ir.exports[fn.attrs.get("public_name", name)] = name
+        for i, test in enumerate(n for n in self.checker.program.children if n.kind == "test"):
+            fn = copy.deepcopy(test)
+            fn.kind = "fn"
+            fn.attrs.update({"params": [], "return": VOID, "using": None, "test_name": test.value})
+            fn.value = f"__test_{i}"
+            self.ir.functions[fn.value] = fn
+            self.ir.tests.append(fn)
+            self.pending.append((fn, {}))
+        while self.pending:
+            fn, mapping = self.pending.popleft()
+            self.node(fn, mapping)
+        # Recheck the concrete specializations, including operators whose legality
+        # depends on T (e.g. modulo is invalid for a floating-point instantiation).
+        program = Node("program", self.checker.program.token,
+                       children=[*self.ir.records.values(), *self.ir.functions.values()])
+        checked = Checker(program)
+        errors = checked.check()
+        if errors:
+            d = errors[0]
+            raise Fault(d.code, d.message, d.token, d.hint)
+        from enum_lowering import lower_matches
+        lower_matches(self.ir)
+        from ownership import check_ownership, owns
+        for context in self.ir.contexts.values():
+            if owns(Ty(context.value),self.ir.records):
+                raise Fault("E122", "Contexts cannot own heap buffers in v0.1; pass buffers explicitly",context.token)
+        # Owning-element slices need a borrowing model distinct from owned arrays.
+        # Reject them rather than allowing owns(slice) to imply ownership transfer.
+        seen_types = set()
+        def validate_borrowed_type(ty, node):
+            if ty in seen_types: return
+            seen_types.add(ty)
+            if ty.name == "slice" and owns(ty.elem,self.ir.records):
+                raise Fault("E122", "Views of owning elements are not supported; borrow numeric storage or match the owning value",node.token)
+            if ty.elem: validate_borrowed_type(ty.elem,node)
+        def validate_borrowed_nodes(node):
+            def value(item):
+                if isinstance(item,Ty): validate_borrowed_type(item,node)
+                elif isinstance(item,Node): validate_borrowed_nodes(item)
+                elif isinstance(item,list):
+                    for child in item: value(child)
+                elif isinstance(item,dict):
+                    for child in item.values(): value(child)
+            for child in node.children: validate_borrowed_nodes(child)
+            value(node.attrs)
+        for fn in self.ir.functions.values(): validate_borrowed_nodes(fn)
+        check_ownership(self.ir)
+        import math
+        def validate_literal(node,negative=False):
+            if node.kind=="prefix" and node.value=="-" and node.children[0].kind=="literal":
+                child=node.children[0]
+                signed=copy.copy(child); signed.value=-child.value; signed.attrs=dict(child.attrs); signed.attrs["resolved"]=node.attrs["resolved"]
+                validate_literal(signed)
+                return
+            if node.kind=="literal" and type(node.value) in {int,float}:
+                ty=node.attrs["resolved"]
+                if ty.name in NUMBERS and not ty.name.startswith("f"):
+                    bits=64 if ty.name=="usize" else int(ty.name[1:])
+                    low=-(1<<(bits-1)) if ty.name.startswith("i") else 0
+                    high=(1<<(bits-(1 if ty.name.startswith("i") else 0)))-1
+                    if not low<=node.value<=high: raise Fault("E103",f"Literal is outside {ty} range",node.token)
+                elif not math.isfinite(float(node.value)): raise Fault("E103","Non-finite numeric literals are not supported",node.token)
+            for c in node.children: validate_literal(c)
+            for key in ("body","else"):
+                for c in node.attrs.get(key,[]): validate_literal(c)
+            for c in node.attrs.get("fields",{}).values(): validate_literal(c)
+        for fn in self.ir.functions.values(): validate_literal(fn)
+        from liveness import analyze_liveness, insert_last_use_drops
+        from origins import analyze_origins
+        analyze_liveness(self.ir)
+        analyze_origins(self.ir)
+        insert_last_use_drops(self.ir)
+        self.ir.program = program
+        return self.ir
+
+def lower(checker):
+    return Lowerer(checker).lower()

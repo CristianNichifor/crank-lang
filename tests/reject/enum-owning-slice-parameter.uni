@@ -1,0 +1,4 @@
+// expect: E122
+enum E { Empty, Bytes(Buffer(u8)) }
+fn inspect(data: []E) {}
+fn main() {}

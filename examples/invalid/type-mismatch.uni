@@ -1,0 +1,4 @@
+// expect: E103
+fn main() {
+    let value: i32 = "not a number"
+}

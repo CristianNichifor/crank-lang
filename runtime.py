@@ -1,0 +1,444 @@
+"""Bounded reference interpreter. Host Python memory management is not language ABI."""
+from __future__ import annotations
+from dataclasses import dataclass
+import copy
+import math
+import struct
+from frontend import Ty, Fault, VOID, NUMBERS
+from ownership import owns
+
+@dataclass
+class Cell:
+    value: object
+    def get(self): return self.value
+    def set(self, value): self.value = value
+
+@dataclass
+class Ref:
+    container: object
+    key: object
+    def get(self): return self.container[self.key]
+    def set(self, value): self.container[self.key] = value
+
+@dataclass
+class Result:
+    value: object = None
+    error: str | None = None
+
+@dataclass
+class EnumValue:
+    tag: int
+    value: object = None
+
+@dataclass
+class Buffer:
+    data: list
+    owner: object = None
+    released: bool = False
+    bound: bool = False
+    def __deepcopy__(self, memo): return self
+    def __len__(self): return len(self.data)
+    def __getitem__(self, key):
+        if self.released: raise ValueError("Use of released buffer")
+        return self.data[key]
+    def __setitem__(self, key, value):
+        if self.released: raise ValueError("Use of released buffer")
+        self.data[key] = value
+    def __iter__(self): return iter(self.data)
+    def __eq__(self, other):
+        if isinstance(other, (Buffer, Slice, list)):
+            return list(self) == list(other)
+        return NotImplemented
+
+class ResourceScope(list):
+    def __init__(self):
+        super().__init__()
+        self.identities = set()
+    def add(self, value):
+        if id(value) not in self.identities:
+            self.identities.add(id(value))
+            self.append(value)
+
+
+@dataclass
+class Slice:
+    storage: object
+    start: int
+    length: int
+    def __deepcopy__(self, memo): return self
+    def __len__(self): return self.length
+    def __getitem__(self, index): return self.storage[self.start + index]
+    def __setitem__(self, index, value): self.storage[self.start + index] = value
+    def __iter__(self):
+        for index in range(self.length): yield self[index]
+    def __eq__(self, other):
+        if isinstance(other, (Buffer, Slice, list)):
+            return len(self) == len(other) and all(a == b for a,b in zip(self,other))
+        return NotImplemented
+
+
+def view_of(value, start=0, end=None):
+    if end is None: end = len(value)
+    if isinstance(value, Slice): return Slice(value.storage, value.start + start, end - start)
+    return Slice(value, start, end - start)
+
+
+class Return(Exception):
+    def __init__(self, value): self.value = value
+class Propagate(Exception):
+    def __init__(self, result): self.result = result
+class Break(Exception): pass
+class Continue(Exception): pass
+
+class Interpreter:
+    def __init__(self, checker, output=print, limit=200_000, input_reader=None, byte_writer=None):
+        self.checker = checker
+        self.output = output
+        self.input_reader = input_reader
+        self.byte_writer = byte_writer
+        self.scopes = [{}]
+        self.capabilities = []
+        self.type_maps = [{}]
+        self.steps = 0
+        self.limit = limit
+        self.depth = 0
+        self.resource_scopes = []
+        self.return_scopes = []
+        self.live = 0
+        self.temporaries = {}
+    def tick(self, n):
+        self.steps += 1
+        if self.steps > self.limit: raise Fault("R001", f"Execution budget exceeded ({self.limit} steps)", n.token, "Check for an infinite loop or raise --steps.")
+    def resolve(self, ty):
+        if ty is None: return None
+        if ty.name in self.type_maps[-1]: return self.type_maps[-1][ty.name]
+        return Ty(ty.name, self.resolve(ty.elem) if ty.elem else None, ty.size)
+    def coerce(self, value, ty, n):
+        ty = self.resolve(ty)
+        if ty is None: return value
+        if ty.name == "error":
+            if isinstance(value, Result): return value
+            return Result(self.coerce(value, ty.elem, n))
+        if ty.name in NUMBERS:
+            if ty.name.startswith("f"):
+                value = float(value)
+                if ty.name == "f32":
+                    try: value = struct.unpack("f", struct.pack("f", value))[0]
+                    except OverflowError: value = math.copysign(math.inf, value)
+                return value
+            if isinstance(value, float) and not math.isfinite(value): raise Fault("R002", "Cannot convert a non-finite float to an integer", n.token)
+            value = int(value)
+            bits = 64 if ty.name == "usize" else int(ty.name[1:])
+            low = 0 if ty.name.startswith("u") else -(1 << (bits - 1))
+            high = (1 << bits) - 1 if low == 0 else (1 << (bits - 1)) - 1
+            if not low <= value <= high: raise Fault("R002", f"Integer overflow for {ty}: {value}", n.token)
+            return value
+        if ty.name == "slice": return view_of(value)
+        if ty.name == "array": return [self.coerce(v, ty.elem, n) for v in value]
+        return value
+    def cell(self, name, n):
+        for scope in reversed(self.scopes):
+            if name in scope: return scope[name]
+        raise Fault("R003", f"No runtime binding for {name}", n.token)
+    def ref(self, n):
+        if n.kind == "name": return self.cell(n.value, n)
+        if n.kind == "member": return Ref(self.expr(n.children[0]), n.value)
+        if n.kind == "index":
+            items = self.expr(n.children[0]); i = self.expr(n.children[1])
+            if not 0 <= i < len(items): raise Fault("R004", f"Index {i} is outside 0..{len(items) - 1}", n.token)
+            return Ref(items, i)
+        raise Fault("R003", "Expression is not assignable", n.token)
+    def transfer(self, value, owner):
+        if isinstance(value, Buffer):
+            value.owner = owner
+            if owner is not None: owner.add(value)
+            if not value.bound: self.temporaries[id(value)] = value
+        elif isinstance(value, (Result, EnumValue)): self.transfer(value.value, owner)
+        elif isinstance(value, dict):
+            for v in value.values(): self.transfer(v,owner)
+        elif isinstance(value, list):
+            for v in value: self.transfer(v,owner)
+    def block(self, body, initial=None, owned_values=()):
+        self.scopes.append(initial or {})
+        deferred = []
+        resources = ResourceScope()
+        self.resource_scopes.append(resources)
+        for value in owned_values:
+            self.transfer(value,resources)
+            self.mark_bound(value, True)
+        try:
+            for n in body:
+                if n.kind == "defer": deferred.append(n.children[0])
+                else: self.stmt(n)
+        finally:
+            try:
+                for expr in reversed(deferred): self.expr(expr)
+            finally:
+                for value in reversed(resources):
+                    if value.owner is resources: self.release(value)
+                self.resource_scopes.pop()
+                self.scopes.pop()
+    def mark_bound(self, value, bound):
+        if isinstance(value, Buffer):
+            value.bound = bound
+            if bound: self.temporaries.pop(id(value), None)
+            elif not value.released: self.temporaries[id(value)] = value
+        elif isinstance(value, (Result, EnumValue)): self.mark_bound(value.value,bound)
+        elif isinstance(value, dict):
+            for child in value.values(): self.mark_bound(child,bound)
+        elif isinstance(value, list):
+            for child in value: self.mark_bound(child,bound)
+
+    def release(self, value):
+        if isinstance(value, Buffer):
+            self.temporaries.pop(id(value),None)
+            if not value.released:
+                if len(value.data): self.live -= 1
+                value.released = True
+                value.data.clear()
+        elif isinstance(value, (Result, EnumValue)): self.release(value.value)
+        elif isinstance(value, dict):
+            for child in value.values(): self.release(child)
+        elif isinstance(value, list):
+            for child in value: self.release(child)
+
+    def stmt(self, n):
+        scope = self.resource_scopes[-1]
+        try: self.execute_statement(n)
+        finally:
+            for value in list(self.temporaries.values()):
+                if value.owner is scope and not value.bound: self.release(value)
+
+    def execute_statement(self, n):
+        self.tick(n)
+        if n.kind == "bind":
+            value = copy.deepcopy(self.coerce(self.expr(n.children[0]), n.attrs["resolved"], n))
+            self.scopes[-1][n.value] = Cell(value)
+            if owns(n.attrs["resolved"], self.checker.records): self.mark_bound(value,True)
+        elif n.kind == "drop":
+            cell = self.cell(n.value, n)
+            self.release(cell.get())
+            cell.set(None)
+        elif n.kind == "assign":
+            dest = self.ref(n.children[0]); before = copy.deepcopy(dest.get())
+            value = self.expr(n.children[1])
+            if n.value != "=": value = self.binary(n.value[0], before, value, n)
+            dest.set(copy.deepcopy(self.coerce(value, n.children[0].attrs["resolved"], n)))
+        elif n.kind == "return":
+            value = copy.deepcopy(self.expr(n.children[0])) if n.children else None
+            self.transfer(value,self.return_scopes[-1] if self.return_scopes else None)
+            self.mark_bound(value,False)
+            raise Return(value)
+        elif n.kind == "expr": self.expr(n.children[0])
+        elif n.kind == "if": self.block(n.attrs["body"] if self.expr(n.children[0]) else n.attrs["else"])
+        elif n.kind == "while":
+            while self.expr(n.children[0]):
+                self.tick(n)
+                try: self.block(n.attrs["body"])
+                except Continue: continue
+                except Break: break
+        elif n.kind == "for":
+            items = self.expr(n.children[0])
+            if not n.attrs["mutable"] and not isinstance(items,(Buffer, Slice)): items=copy.deepcopy(items)
+            for i in range(len(items)):
+                self.tick(n)
+                element = Ref(items, i) if n.attrs["mutable"] else Cell(copy.deepcopy(items[i]))
+                try: self.block(n.attrs["body"], {n.value: element})
+                except Continue: continue
+                except Break: break
+        elif n.kind == "with":
+            self.capabilities.append((n.value, copy.deepcopy(self.expr(n.children[0]))))
+            try: self.block(n.attrs["body"])
+            finally: self.capabilities.pop()
+        elif n.kind == "break": raise Break()
+        elif n.kind == "continue": raise Continue()
+    def expr(self, n):
+        self.tick(n)
+        value = self._expr(n)
+        ty = n.attrs.get("resolved")
+        # Do not copy borrowed aggregates while traversing paths.
+        if ty and self.resolve(ty).name in NUMBERS: return self.coerce(value, ty, n)
+        return value
+    def _expr(self, n):
+        k = n.kind
+        if k == "literal": return n.value
+        if k == "name":
+            if n.value == "context": return self.capabilities[-1][1]
+            return self.cell(n.value, n).get()
+        if k == "array": return [self.coerce(self.expr(c), n.attrs["type"].elem, c) for c in n.children]
+        if k == "variant":
+            declaration = self.checker.records[n.attrs["type"].name]
+            payload_type = declaration.children[n.attrs["tag"]-1].attrs["type"]
+            payload = copy.deepcopy(self.coerce(self.expr(n.children[0]),payload_type,n)) if n.children else None
+            return EnumValue(n.attrs["tag"],payload)
+        if k in {"enum_is","enum_take"}:
+            source = self.expr(n.children[0])
+            if k == "enum_is": return source.tag == n.attrs["tag"]
+            if source.tag != n.attrs["tag"]: raise Fault("R006","Invalid enum payload access",n.token)
+            value = copy.deepcopy(source.value)
+            if owns(n.children[0].attrs["resolved"],self.checker.records): source.tag=0; source.value=None
+            self.transfer(value,self.resource_scopes[-1]); self.mark_bound(value,False)
+            return value
+        if k == "record": return {k: copy.deepcopy(self.expr(v)) for k, v in n.attrs["fields"].items()}
+        if k == "member":
+            obj = self.expr(n.children[0])
+            if n.value == "len" and isinstance(obj, (list, str, Buffer, Slice)): return len(obj.encode("utf-8")) if isinstance(obj,str) else len(obj)
+            return obj[n.value]
+        if k == "slice":
+            source = self.expr(n.children[0])
+            start = self.expr(n.children[1]); end = self.expr(n.children[2])
+            if not 0 <= start <= end <= len(source): raise Fault("R004", "Range is outside its backing storage", n.token)
+            return view_of(source, start, end)
+        if k == "index": return self.ref(n).get()
+        if k == "cast": return self.coerce(self.expr(n.children[0]), n.attrs["type"], n)
+        if k == "prefix":
+            if n.value == "move":
+                cell=self.ref(n.children[0]); value=cell.get(); cell.set(None)
+                self.mark_bound(value,False)
+                return value
+            if n.value == "-" and n.children[0].kind == "literal":
+                return -n.children[0].value
+            v = self.expr(n.children[0])
+            if n.value == "try":
+                if v.error is not None: raise Propagate(v)
+                return v.value
+            if n.value == "-": return -v
+            if n.value == "!": return not v
+        if k == "binary":
+            a = self.expr(n.children[0])
+            if n.value == "catch": return self.expr(n.children[1]) if a.error is not None else a.value
+            if n.value == "and": return a and self.expr(n.children[1])
+            if n.value == "or": return a or self.expr(n.children[1])
+            return self.binary(n.value, a, self.expr(n.children[1]), n)
+        if k == "call": return self.call(n)
+        raise Fault("R099", f"Unsupported runtime expression {k}", n.token)
+    def binary(self, op, a, b, n):
+        if op in {"/", "%"} and b == 0: raise Fault("R005", "Division by zero", n.token)
+        if op in {"<<", ">>"} and not 0 <= b < 64: raise Fault("R005", "Shift amount must be in 0..63", n.token)
+        if op == "+": return a + b
+        if op == "-": return a - b
+        if op == "*": return a * b
+        if op == "/":
+            if type(a) is int and type(b) is int: return (abs(a) // abs(b)) * (-1 if (a < 0) != (b < 0) else 1)
+            return a / b
+        if op == "%": return a - self.binary("/", a, b, n) * b
+        if op == "==": return a == b
+        if op == "!=": return a != b
+        if op == "<": return a < b
+        if op == "<=": return a <= b
+        if op == ">": return a > b
+        if op == ">=": return a >= b
+        if op == "&": return a & b
+        if op == "|": return a | b
+        if op == "^": return a ^ b
+        if op == "<<": return a << b
+        if op == ">>": return a >> b
+        raise Fault("R099", f"Unknown operator {op}", n.token)
+    def call(self, n):
+        name, args = self.checker.call_parts(n)
+        if name == "view": return view_of(self.expr(args[0]))
+        if name == "read_stdin":
+            import sys
+            if self.input_reader is None: return Result(error="input read failed")
+            try: raw=self.input_reader(64*1024*1024+1)
+            except OSError: return Result(error="input read failed")
+            if len(raw)>64*1024*1024: return Result(error="allocation failed")
+            result=Buffer(list(raw))
+            if raw: self.live+=1
+            self.transfer(result,self.resource_scopes[-1])
+            return Result(result)
+        if name == "write_stdout":
+            import sys
+            data=self.expr(args[0])
+            if self.byte_writer is None: return Result(error="output write failed")
+            try: self.byte_writer(bytes(data))
+            except OSError: return Result(error="output write failed")
+            return Result()
+        if name == "live_allocations": return self.live
+        if name in {"buffer", "clone"}:
+            if name == "buffer":
+                element=Ty(args[0].value); length=self.expr(args[1]); original=None
+            else:
+                original=self.expr(args[0]); length=len(original); element=n.attrs["resolved"].elem.elem
+            size=8 if element.name in {"i64","u64","f64","usize"} else 1 if element.name=="u8" else 4
+            if length > (64*1024*1024)//size: return Result(error="allocation failed")
+            try: data=list(original.data) if original is not None else [self.coerce(0,element,n)]*length
+            except MemoryError: return Result(error="allocation failed")
+            result=Buffer(data)
+            if length: self.live+=1
+            self.transfer(result,self.resource_scopes[-1])
+            return Result(result)
+        if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:
+            values = [self.expr(a) for a in args]
+            if name == "print":
+                self.output(" ".join(self.format(v,a.attrs["resolved"]) for v,a in zip(values,args)))
+                return None
+            if name == "assert":
+                if not values[0]: raise Fault("R010", "Assertion failed", n.token)
+                return None
+            if name == "assert_eq":
+                if values[0] != values[1]: raise Fault("R010", f"Assertion failed: {values[0]!r} != {values[1]!r}", n.token)
+                return None
+            if name == "fail": return Result(error=values[0])
+            if name == "sqrt":
+                if values[0] < 0: raise Fault("R005", "sqrt requires a nonnegative argument", n.token)
+                return math.sqrt(values[0])
+        fn = self.checker.functions[name]
+        bindings, mapping = {}, {}
+        for p, arg in zip(fn.attrs["params"], args):
+            if p.attrs["comptime"]:
+                mapping[p.value] = self.resolve(Ty(arg.value)); continue
+            if p.attrs["mutable"]: bindings[p.value] = self.ref(arg.children[0])
+            elif p.attrs["type"].name == "slice": bindings[p.value] = Cell(view_of(self.expr(arg)))
+            else: bindings[p.value] = Cell(copy.deepcopy(self.expr(arg)))
+        return self.invoke(fn, bindings, mapping)
+    def format(self, value, ty):
+        ty=self.resolve(ty)
+        if ty.name=="bool": return "true" if value else "false"
+        if ty.name in {"f32","f64"}: return format(value,".9g" if ty.name=="f32" else ".17g")
+        if ty.name in {"array","slice","buffer"}: return "["+", ".join(self.format(v,ty.elem) for v in value)+"]"
+        if ty.name in self.checker.records and self.checker.records[ty.name].kind == "enum":
+            variant = self.checker.records[ty.name].children[value.tag-1]
+            payload = "" if variant.attrs["type"] == VOID else self.format(value.value,variant.attrs["type"])
+            return ty.name + "." + variant.value + "(" + payload + ")"
+        if ty.name in self.checker.records:
+            return ty.name+" {"+", ".join(f.value+": "+self.format(value[f.value],f.attrs["type"]) for f in self.checker.records[ty.name].children)+"}"
+        return str(value)
+    def invoke(self, fn, bindings=None, mapping=None):
+        self.depth += 1
+        if self.depth > 100:
+            self.depth -= 1
+            raise Fault("R001", "Maximum call depth exceeded (100)", fn.token)
+        self.return_scopes.append(self.resource_scopes[-1] if self.resource_scopes else None)
+        old_scopes = self.scopes
+        self.scopes = [bindings or {}]
+        self.type_maps.append(mapping or {})
+        old_caps = self.capabilities
+        required = fn.attrs.get("using")
+        # A using function sees its declared context as context, regardless of nesting.
+        if required:
+            selected = next((c for c in reversed(old_caps) if c[0] == required), None)
+            if selected is None: raise Fault("R006", f"Missing runtime context {required}", fn.token)
+            self.capabilities = [selected]
+        else: self.capabilities = []
+        try:
+            result = None
+            owned_values=[self.scopes[0][p.value].get() for p in fn.attrs.get("params",[]) if not p.attrs["mutable"] and owns(p.attrs["type"],self.checker.records)]
+            try: self.block(fn.children,owned_values=owned_values)
+            except Return as r: result = r.value
+            except Propagate as p: result = p.result
+            return self.coerce(copy.deepcopy(result), fn.attrs.get("return", VOID), fn)
+        finally:
+            self.scopes = old_scopes
+            self.type_maps.pop()
+            self.capabilities = old_caps
+            self.depth -= 1
+            self.return_scopes.pop()
+    def run(self, name="main"):
+        fn = self.checker.functions.get(name)
+        if not fn: raise ValueError(f"No function named {name!r}")
+        if fn.attrs["params"] or fn.attrs["using"]: raise ValueError("Entry function must have no parameters or using clause; bind capabilities inside it.")
+        return self.invoke(fn)
+    def test(self, node):
+        self.steps = 0
+        self.invoke(node)

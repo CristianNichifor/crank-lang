@@ -1,0 +1,3 @@
+// expect: E204
+import helper.{secret}
+fn main() { print(secret()) }

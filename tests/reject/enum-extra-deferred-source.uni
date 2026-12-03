@@ -1,0 +1,10 @@
+// expect: E160
+enum E { Data(Buffer(u8)) }
+fn inspect(value: mut E) {}
+fn bad() -> !void {
+    mut value = E.Data(try buffer(u8, 2))
+    defer inspect(mut value)
+    match move value { E.Data(_) {} }
+    return
+}
+fn main() {}

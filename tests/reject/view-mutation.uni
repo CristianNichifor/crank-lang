@@ -1,0 +1,7 @@
+// expect: E172
+fn main() {
+    mut owner = [2]i32 {1,2}
+    let borrowed = owner.view()
+    owner[0] = 9
+    print(borrowed)
+}

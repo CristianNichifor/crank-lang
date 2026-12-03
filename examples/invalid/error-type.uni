@@ -1,0 +1,3 @@
+// expect: E103
+fn risky() -> !i32 { return fail("oops") }
+fn main() { let n: i32 = risky() }

@@ -1,0 +1,4 @@
+// expect: E110
+enum E { Data([2]i32) }
+fn bad(value: E) { match value { E.Data(data) { data[0] = 9 } } }
+fn main() {}

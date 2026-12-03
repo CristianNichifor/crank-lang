@@ -1,0 +1,86 @@
+module telemetry.sensor
+
+// Contexts own values. The demo records uploads in memory, without network I/O.
+context DeviceEnv {
+    clock: u64
+    uploads: mut u32
+}
+
+type Reading {
+    sensor_id: u32
+    timestamp: u64
+    samples: [4]f32
+}
+
+fn average(r: Reading) -> f32 {
+    mut sum: f32 = 0.0
+    for value in r.samples {
+        sum += value
+    }
+    return sum / (r.samples.len as f32)
+}
+
+// Explicit mutable call arguments and mutable iteration.
+fn scale_slice(comptime T: Type, items: mut []T, factor: T) {
+    for mut item in items {
+        item *= factor
+    }
+}
+
+fn upload(value: f32) -> !u32 using DeviceEnv {
+    if value < 0.0 {
+        return fail("negative telemetry")
+    }
+    context.uploads += 1
+    print("upload", value, "at", context.clock)
+    return context.uploads
+}
+
+fn process(raw: [4]f32) -> !f32 using DeviceEnv {
+    mut samples = raw
+    scale_slice(f32, mut samples, 1.5)
+    let reading = Reading {
+        sensor_id: 42,
+        timestamp: context.clock,
+        samples: samples,
+    }
+    let avg = reading.average()
+    let upload_id = try upload(avg)
+    print("upload id", upload_id)
+    return avg
+}
+
+fn main() {
+    let raw = [4]f32 { 2.0, 4.0, 6.0, 8.0 }
+    with DeviceEnv = DeviceEnv { clock: 1234, uploads: 0 } {
+        let result = process(raw) catch 0.0
+        print("average:", result)
+        print("original remains:", raw)
+        print("uploads:", context.uploads)
+    }
+}
+
+test "reading average and generic scaling" {
+    mut data = [4]f32 { 2.0, 4.0, 6.0, 8.0 }
+    scale_slice(f32, mut data, 0.5)
+    let r = Reading { sensor_id: 1, timestamp: 0, samples: data }
+    assert(r.average() == 2.5)
+}
+
+test "owned arrays copy independently" {
+    let original = [2]i32 { 3, 7 }
+    mut copied = original
+    copied[0] = 99
+    assert(original[0] == 3)
+    assert(copied[0] == 99)
+}
+
+test "capability injection and handled errors" {
+    with DeviceEnv = DeviceEnv { clock: 9, uploads: 0 } {
+        let bad = upload(-1.0 as f32) catch 77
+        assert(bad == 77)
+        assert(context.uploads == 0)
+        let good = upload(2.0) catch 0
+        assert(good == 1)
+    }
+}

@@ -1,0 +1,8 @@
+// expect: E160
+fn consume(data: Buffer(u8)) {}
+fn main() -> !void {
+    let data = try buffer(u8, 3)
+    if true { consume(move data) }
+    print(data.len)
+    return
+}

@@ -1,0 +1,13 @@
+// expect: E172
+fn log(data: []u8) { print(data) }
+fn consume(data: Buffer(u8)) {}
+fn main() -> !void {
+    let data = try buffer(u8, 2)
+    let borrowed = data.view()
+    defer log(borrowed)
+    if true {
+        consume(move data)
+        return
+    }
+    return
+}

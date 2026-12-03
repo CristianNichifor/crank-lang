@@ -1,0 +1,21 @@
+module core.views
+
+export fn take(comptime T: Type, values: []T, count: usize) -> []T {
+    return values[0..count]
+}
+
+export fn trim_ascii(values: []u8) -> []u8 {
+    mut start: usize = 0
+    mut end = values.len
+    while start < end {
+        let c = values[start]
+        if c == 32 or c == 9 or c == 10 or c == 13 { start += 1 }
+        else { break }
+    }
+    while start < end {
+        let c = values[end - 1]
+        if c == 32 or c == 9 or c == 10 or c == 13 { end -= 1 }
+        else { break }
+    }
+    return values[start..end]
+}

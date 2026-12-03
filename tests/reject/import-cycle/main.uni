@@ -1,0 +1,3 @@
+// expect: E201
+import helper.{value}
+export fn main() {}

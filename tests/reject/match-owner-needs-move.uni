@@ -1,0 +1,3 @@
+// expect: E160
+enum E { Empty, A(Buffer(u8)) }
+fn main() { let x = E.Empty() match x { E.Empty {} E.A(_) {} } }

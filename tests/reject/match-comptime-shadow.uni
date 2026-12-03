@@ -1,0 +1,4 @@
+// expect: E180
+enum E { A(i32) }
+fn bad(comptime N: usize) { match E.A(1) { E.A(N) {} } }
+fn main() {}

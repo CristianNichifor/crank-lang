@@ -1,0 +1,7 @@
+// expect: E160
+fn consume(value: Buffer(u8)) {}
+fn main() -> !void {
+    let value = try buffer(u8, 3)
+    defer consume(move value)
+    return
+}

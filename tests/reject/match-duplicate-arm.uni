@@ -1,0 +1,3 @@
+// expect: E191
+enum E { A }
+fn main() { match E.A() { E.A {} E.A {} } }

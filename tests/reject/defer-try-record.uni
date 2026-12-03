@@ -1,0 +1,8 @@
+// expect: E150
+type Item { number: i32 }
+fn risky() -> !i32 { return fail("failure") }
+fn use(item: Item) {}
+fn main() -> !void {
+    defer use(Item { number: try risky() })
+    return
+}

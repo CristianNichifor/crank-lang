@@ -1,0 +1,36 @@
+module core.bytes
+
+fn is_digit(value: u8) -> bool {
+    return value >= 48 and value <= 57
+}
+
+export type Statistics {
+    bytes: usize
+    lines: usize
+    digits: usize
+    checksum: u64
+}
+
+export fn inspect(data: []u8) -> Statistics {
+    mut lines: usize = 0
+    mut digits: usize = 0
+    mut checksum: u64 = 0
+    for byte in data {
+        if byte == 10 { lines += 1 }
+        if is_digit(byte) { digits += 1 }
+        checksum += byte as u64
+    }
+    if data.len > 0 {
+        if data[data.len - 1] != 10 { lines += 1 }
+    }
+    return Statistics { bytes: data.len, lines: lines, digits: digits, checksum: checksum }
+}
+
+test "byte statistics" {
+    let input = [4]u8 { 65, 49, 10, 50 }
+    let stats = inspect(input)
+    assert(stats.bytes == 4)
+    assert(stats.lines == 2)
+    assert(stats.digits == 2)
+    assert(stats.checksum == 174)
+}

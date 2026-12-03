@@ -1,0 +1,68 @@
+module demo.semantics
+
+fn set_first(values: mut []i32) { values[0] = 99 }
+
+fn returned_copy() -> [2]i32 {
+    mut values = [2]i32 { 3, 7 }
+    defer set_first(mut values)
+    return values
+}
+
+fn increment(value: mut i32) { value += 1 }
+
+context Counter { count: mut i32 }
+fn next() -> i32 using Counter {
+    context.count += 1
+    return context.count
+}
+
+fn main() {
+    print("return captures value before deferred cleanup:", returned_copy())
+    with Counter = Counter { count: 10 } {
+        print("outer counter:", next())
+        with Counter = Counter { count: 100 } {
+            print("inner counter:", next())
+        }
+        print("outer counter resumes:", next())
+    }
+}
+
+test "return values survive deferred mutation" {
+    assert(returned_copy()[0] == 3)
+}
+
+test "mutable scalar access and read-only views" {
+    mut count = 0
+    increment(mut count)
+    assert(count == 1)
+    mut data = [2]i32 { 5, 6 }
+    set_first(mut data)
+    assert(data[0] == 99)
+}
+
+test "nested capabilities restore outer scope" {
+    with Counter = Counter { count: 0 } {
+        assert(next() == 1)
+        with Counter = Counter { count: 100 } {
+            assert(next() == 101)
+        }
+        assert(next() == 2)
+    }
+}
+
+test "loop control and short circuit" {
+    mut sum = 0
+    for n in [5]i32 { 1, 2, 3, 4, 5 } {
+        if n == 2 { continue }
+        if n == 5 { break }
+        sum += n
+    }
+    assert(sum == 8)
+    assert(true or (1 / 0 == 0))
+    assert(!(false and (1 / 0 == 0)))
+}
+
+test "integer division truncates toward zero" {
+    assert(-7 / 3 == -2)
+    assert(-7 % 3 == -1)
+}

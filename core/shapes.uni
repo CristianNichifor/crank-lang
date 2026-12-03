@@ -1,0 +1,8 @@
+module core.shapes
+
+// A small fixed-shape example. Arrays retain value semantics.
+export fn array_sum(comptime N: usize, values: [N]i32) -> i32 {
+    mut result: i32 = 0
+    for value in values { result += value }
+    return result
+}

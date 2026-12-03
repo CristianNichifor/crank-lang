@@ -1,0 +1,7 @@
+// expect: E160
+fn consume(data: Buffer(u8)) -> u8 { return 7 }
+fn main() -> !void {
+    mut data = try buffer(u8, 2)
+    data[0] = consume(move data)
+    return
+}

@@ -1,0 +1,2 @@
+// expect: R002
+fn main() { mut value: i32 = 2147483647 value += 1 }

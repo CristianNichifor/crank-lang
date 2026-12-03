@@ -1,0 +1,3 @@
+// expect: E151
+fn risky() -> !i32 { return fail("oops") }
+fn main() { risky() }

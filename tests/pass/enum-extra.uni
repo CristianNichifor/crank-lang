@@ -1,0 +1,76 @@
+enum Singleton { Only }
+enum Toggle { Off, On(i32) }
+enum Choice { Empty, Bytes(Buffer(u8)) }
+type BuildPayload { bytes: Buffer(u8), number: i32 }
+enum Build { Payload(BuildPayload) }
+enum Nested { Empty, Choices([2]Choice) }
+
+fn only(value: Singleton) -> i32 {
+    match value { Singleton.Only { return 7 } }
+}
+fn select_once(counter: mut i32) -> Toggle {
+    counter += 1
+    return Toggle.On(counter)
+}
+fn fail_number() -> !i32 { return fail("expected") }
+fn constructor_failure() -> !void {
+    let bytes = try buffer(u8, 3)
+    let value = Build.Payload(BuildPayload {bytes: move bytes, number: try fail_number()})
+    print(value)
+    return
+}
+fn ignored_payloads() -> !void {
+    let value = Choice.Bytes(try buffer(u8, 3))
+    match move value { Choice.Bytes(_) {} Choice.Empty {} }
+    assert(live_allocations() == 0)
+    return
+}
+fn inactive_nested_equality() -> !void {
+    let left = Nested.Choices([2]Choice {Choice.Empty(), Choice.Bytes(try buffer(u8, 2))})
+    let right = Nested.Choices([2]Choice {Choice.Empty(), Choice.Bytes(try buffer(u8, 2))})
+    assert(left == right)
+    assert(left != Nested.Empty())
+    assert(Nested.Empty() != right)
+    assert(live_allocations() == 0)
+    return
+}
+fn caught_error(flag: mut bool) { flag = true }
+fn main() {}
+
+test "single unit variant matches return and empty arms execute" {
+    let single = Singleton.Only()
+    assert(only(single) == 7)
+    match single { Singleton.Only {} }
+    assert(single == Singleton.Only())
+}
+
+test "match scrutinee evaluates once and pure enum mutation preserves snapshot" {
+    mut count = 0
+    match select_once(mut count) {
+        Toggle.On(number) { assert(number == 1) }
+        Toggle.Off { assert(false) }
+    }
+    assert(count == 1)
+    mut state = Toggle.On(8)
+    match state {
+        Toggle.Off { assert(false) }
+        Toggle.On(number) {
+            state = Toggle.Off()
+            assert(number == 8)
+        }
+    }
+    assert(state == Toggle.Off())
+}
+
+test "constructor propagation cleans an earlier moved payload field" {
+    mut caught = false
+    constructor_failure() catch caught_error(mut caught)
+    assert(caught)
+    assert(live_allocations() == 0)
+}
+
+test "discarded payloads and nested inactive unions clean and compare" {
+    ignored_payloads() catch assert(false)
+    inactive_nested_equality() catch assert(false)
+    assert(live_allocations() == 0)
+}

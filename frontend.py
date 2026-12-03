@@ -1,0 +1,821 @@
+"""Experimental language frontend: lossless tokens, AST, structured diagnostics."""
+from __future__ import annotations
+from dataclasses import dataclass, field, asdict
+import difflib
+import re
+import affine
+
+@dataclass
+class Token:
+    kind: str
+    text: str
+    start: int
+    end: int
+    line: int
+    col: int
+    file: str = ""
+
+@dataclass
+class Diagnostic:
+    code: str
+    message: str
+    token: Token
+    hint: str = ""
+    def render(self, source, filename):
+        if self.token.file:
+            from pathlib import Path
+            filename = self.token.file
+            source = Path(filename).read_text()
+        lines = source.splitlines()
+        line = lines[self.token.line - 1] if self.token.line <= len(lines) else ""
+        caret = " " * (self.token.col - 1) + "^" * max(1, min(len(self.token.text), 30))
+        return (f"{filename}:{self.token.line}:{self.token.col}: error[{self.code}]: {self.message}\n"
+                f"  {line}\n  {caret}" + (f"\n  help: {self.hint}" if self.hint else ""))
+
+class Fault(Exception):
+    def __init__(self, code, message, token, hint=""):
+        self.diagnostic = Diagnostic(code, message, token, hint)
+        super().__init__(message)
+
+@dataclass
+class Node:
+    kind: str
+    token: Token
+    value: object = None
+    children: list = field(default_factory=list)
+    attrs: dict = field(default_factory=dict)
+    def dump(self):
+        def clean(v):
+            if isinstance(v, Node): return v.dump()
+            if isinstance(v, list): return [clean(x) for x in v]
+            if isinstance(v, dict): return {k: clean(x) for k, x in v.items()}
+            if isinstance(v, (Ty, affine.Affine)): return str(v)
+            return v
+        return {"kind": self.kind, "line": self.token.line, "column": self.token.col, "file": self.token.file, "start": self.token.start, "end": self.token.end, "value": clean(self.value),
+                "children": clean(self.children), **clean(self.attrs)}
+
+@dataclass(frozen=True)
+class Ty:
+    name: str
+    elem: Ty | None = None
+    size: int | affine.Affine | None = None
+    def __deepcopy__(self, memo):
+        return self  # Types and their affine lengths are immutable.
+
+    def __str__(self):
+        if self.name == "array": return f"[{self.size}]{self.elem}"
+        if self.name == "slice": return f"[]{self.elem}"
+        if self.name == "buffer": return f"Buffer({self.elem})"
+        if self.name == "error": return f"!{self.elem}"
+        return self.name
+
+VOID = Ty("void")
+BOOL = Ty("bool")
+INT = Ty("i32")
+FLOAT = Ty("f64")
+STRING = Ty("str")
+NUMBERS = {"i32", "i64", "u8", "u32", "u64", "usize", "f32", "f64"}
+TYPES = NUMBERS | {"bool", "str", "void", "Type"}
+
+_PATTERN = re.compile(r'''(?P<space>[ \t\r]+)|(?P<comment>//[^\n]*)|(?P<nl>\n)|(?P<number>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|(?P<string>"(?:\\.|[^"\\\n])*")|(?P<id>[A-Za-z_][A-Za-z_0-9]*)|(?P<op>->|==|!=|<=|>=|\+=|-=|\*=|/=|<<|>>|\.\.|[{}()\[\],:;.+=*/%<>!&|^\-])|(?P<bad>.)''')
+
+def lex(source):
+    tokens, diagnostics = [], []
+    line, col = 1, 1
+    for m in _PATTERN.finditer(source):
+        t = Token(m.lastgroup, m.group(), m.start(), m.end(), line, col)
+        tokens.append(t)
+        if t.kind == "bad": diagnostics.append(Diagnostic("E001", f"Unexpected character {t.text!r}", t))
+        if t.kind == "nl": line, col = line + 1, 1
+        else: col += len(t.text)
+    tokens.append(Token("eof", "<eof>", len(source), len(source), line, col))
+    return tokens, diagnostics
+
+class Parser:
+    PRECEDENCE = {"catch": 1, "or": 2, "and": 3, "|": 4, "^": 5, "&": 6,
+                  "==": 7, "!=": 7, "<": 8, ">": 8, "<=": 8, ">=": 8,
+                  "<<": 9, ">>": 9, "+": 10, "-": 10, "*": 11, "/": 11, "%": 11}
+    def __init__(self, source):
+        self.lossless, self.diagnostics = lex(source)
+        self.tokens = [t for t in self.lossless if t.kind not in ("space", "comment", "nl")]
+        self.pos = 0
+    @property
+    def t(self): return self.tokens[self.pos]
+    def take(self):
+        t = self.t
+        if t.kind != "eof": self.pos += 1
+        return t
+    def accept(self, text):
+        if self.t.text == text: return self.take()
+        return None
+    def expect(self, text):
+        if self.t.text != text: raise Fault("E002", f"Expected {text!r}, found {self.t.text!r}", self.t)
+        return self.take()
+    def ident(self):
+        if self.t.kind != "id": raise Fault("E002", "Expected an identifier", self.t)
+        return self.take()
+    def typ(self):
+        if self.accept("!"): return Ty("error", self.typ())
+        if self.accept("["):
+            if self.accept("]"): return Ty("slice", self.typ())
+            n = self.expr(record=False)
+            length = affine.expression(n)
+            self.expect("]")
+            return Ty("array", self.typ(), length if length.symbols else length.constant)
+        name = self.ident().text
+        if name == "Buffer":
+            self.expect("("); element = self.typ(); self.expect(")")
+            return Ty("buffer", element)
+        return Ty(name)
+    def program(self):
+        nodes = []
+        while self.t.kind != "eof":
+            start = self.pos
+            try:
+                nodes.append(self.decl())
+            except Fault as e:
+                self.diagnostics.append(e.diagnostic)
+                nodes.append(Node("error", e.diagnostic.token))
+                if self.pos == start: self.take()
+                while self.t.kind != "eof" and self.t.text not in {"fn", "export", "type", "enum", "context", "test", "module", "import"}: self.take()
+        return Node("program", self.tokens[0], children=nodes)
+    def decl(self):
+        t = self.take()
+        if t.text in {"module", "import"}:
+            parts = []
+            while self.t.kind != "eof" and self.t.line == t.line: parts.append(self.take().text)
+            return Node(t.text, t, "".join(parts))
+        if t.text == "export":
+            n = self.decl()
+            if n.kind not in {"fn", "type", "context", "enum"}: raise Fault("E002", "Only functions, types, enums, and contexts can be exported", t)
+            n.attrs["export"] = True
+            return n
+        if t.text == "enum":
+            name = self.ident().text
+            self.expect("{"); variants = []
+            while self.t.text != "}" and self.t.kind != "eof":
+                v = self.ident(); payload = VOID
+                if self.accept("("):
+                    payload = self.typ(); self.expect(")")
+                    if payload == VOID: raise Fault("E190", "Omit parentheses for a payload-free variant declaration", v)
+                variants.append(Node("variant_decl",v,v.text,attrs={"type":payload}))
+                self.accept(","); self.accept(";")
+            self.expect("}")
+            return Node("enum",t,name,variants)
+        if t.text in {"type", "context"}:
+            name = self.ident().text
+            self.expect("{")
+            fields = []
+            while self.t.text != "}" and self.t.kind != "eof":
+                f = self.ident(); self.expect(":")
+                mutable = bool(self.accept("mut"))
+                fields.append(Node("field", f, f.text, attrs={"type": self.typ(), "mutable": mutable}))
+                self.accept(","); self.accept(";")
+            self.expect("}")
+            return Node(t.text, t, name, fields)
+        if t.text == "fn":
+            name = self.ident().text
+            self.expect("(")
+            params = []
+            while self.t.text != ")":
+                ct = bool(self.accept("comptime"))
+                p = self.ident(); self.expect(":")
+                mutable = bool(self.accept("mut"))
+                params.append(Node("param", p, p.text, attrs={"type": self.typ(), "mutable": mutable, "comptime": ct}))
+                if not self.accept(","): break
+            self.expect(")")
+            ret = self.typ() if self.accept("->") else VOID
+            using = self.ident().text if self.accept("using") else None
+            constraints = []
+            if self.accept("where"):
+                constraints.append(self.expr(record=False))
+                while self.accept(","): constraints.append(self.expr(record=False))
+            return Node("fn", t, name, self.block(), {"params": params, "return": ret, "using": using, "constraints": constraints})
+        if t.text == "test":
+            label = self.take()
+            if label.kind != "string": raise Fault("E002", "Expected a test name string", label)
+            return Node("test", t, label.text[1:-1], self.block())
+        raise Fault("E002", f"Expected a declaration, found {t.text!r}", t)
+    def block(self):
+        self.expect("{")
+        stmts = []
+        while self.t.kind != "eof" and self.t.text != "}":
+            start = self.pos
+            try: stmts.append(self.stmt())
+            except Fault as e:
+                self.diagnostics.append(e.diagnostic)
+                stmts.append(Node("error", e.diagnostic.token))
+                if self.pos == start: self.take()
+                while self.t.kind != "eof" and self.t.text != "}" and self.t.line <= e.diagnostic.token.line: self.take()
+        self.expect("}")
+        return stmts
+    def stmt(self):
+        t = self.t
+        if t.text in {"let", "mut"}:
+            self.take(); name = self.ident()
+            ty = self.typ() if self.accept(":") else None
+            self.expect("=")
+            n = Node("bind", name, name.text, [self.expr()], {"mutable": t.text == "mut", "type": ty})
+        elif self.accept("return"):
+            items = [] if self.t.text == "}" or self.t.text == ";" or self.t.line > t.line else [self.expr()]
+            n = Node("return", t, children=items)
+        elif self.accept("match"):
+            value = self.expr(record=False); self.expect("{"); arms = []
+            while self.t.text != "}" and self.t.kind != "eof":
+                owner = self.ident(); self.expect("."); variant = self.ident()
+                binding = None
+                if self.accept("("):
+                    binding = self.ident().text; self.expect(")")
+                arms.append(Node("arm",variant,variant.text,self.block(),{"enum":owner.text,"payload_name":binding}))
+                self.accept(",")
+            self.expect("}")
+            n = Node("match",t,children=[value],attrs={"arms":arms})
+        elif self.accept("if"):
+            cond = self.expr(record=False); body = self.block()
+            other = []
+            if self.accept("else"):
+                other = [self.stmt()] if self.t.text == "if" else self.block()
+            n = Node("if", t, children=[cond], attrs={"body": body, "else": other})
+        elif self.accept("while"):
+            cond = self.expr(record=False)
+            n = Node("while", t, children=[cond], attrs={"body": self.block()})
+        elif self.accept("for"):
+            mutable = bool(self.accept("mut")); var = self.ident(); self.expect("in")
+            seq = self.expr(record=False)
+            n = Node("for", t, var.text, [seq], {"mutable": mutable, "body": self.block()})
+        elif self.accept("with"):
+            cap = self.ident(); self.expect("="); value = self.expr()
+            n = Node("with", t, cap.text, [value], {"body": self.block()})
+        elif self.accept("defer"):
+            n = Node("defer", t, children=[self.expr()])
+        elif t.text in {"break", "continue"}:
+            self.take(); n = Node(t.text, t)
+        else:
+            lhs = self.expr()
+            if self.t.text in {"=", "+=", "-=", "*=", "/="}:
+                op = self.take()
+                n = Node("assign", op, op.text, [lhs, self.expr()])
+            else: n = Node("expr", t, children=[lhs])
+        self.accept(";")
+        return n
+    def expr(self, minimum=0, record=True):
+        import json
+        t = self.take()
+        if t.kind == "number":
+            n = Node("literal", t, float(t.text) if any(c in t.text for c in ".eE") else int(t.text))
+        elif t.kind == "string":
+            try: value = json.loads(t.text)
+            except ValueError: raise Fault("E001", "Invalid string escape", t)
+            if any(0xd800 <= ord(c) <= 0xdfff for c in value): raise Fault("E001","Strings must contain valid Unicode scalar values",t)
+            n = Node("literal", t, value)
+        elif t.text in {"true", "false"}: n = Node("literal", t, t.text == "true")
+        elif t.text in {"-", "!", "try", "mut", "move"}:
+            n = Node("prefix", t, t.text, [self.expr(13, record)])
+        elif t.text == "(":
+            n = self.expr(); self.expect(")")
+        elif t.text == "[":
+            self.pos -= 1
+            ty = self.typ(); self.expect("{")
+            elems = []
+            while self.t.text != "}":
+                elems.append(self.expr())
+                if not self.accept(","): break
+            self.expect("}")
+            n = Node("array", t, children=elems, attrs={"type": ty})
+        elif t.kind == "id":
+            n = Node("name", t, t.text)
+            if record and self.t.text == "{" and t.text[:1].isupper():
+                self.take(); fields = {}
+                while self.t.text != "}":
+                    f = self.ident(); self.expect(":")
+                    if f.text in fields: raise Fault("E002", f"Duplicate field {f.text}", f)
+                    fields[f.text] = self.expr()
+                    if not self.accept(","): break
+                self.expect("}")
+                n = Node("record", t, t.text, attrs={"fields": fields})
+        else: raise Fault("E002", f"Expected an expression, found {t.text!r}", t)
+        while True:
+            t = self.t
+            if t.text == "(" and 14 >= minimum:
+                self.take(); args = []
+                while self.t.text != ")":
+                    args.append(self.expr())
+                    if not self.accept(","): break
+                self.expect(")")
+                n = Node("call", t, children=[n, *args]); continue
+            if t.text == "." and 14 >= minimum:
+                self.take(); name = self.ident()
+                n = Node("member", name, name.text, [n]); continue
+            if t.text == "[" and 14 >= minimum:
+                self.take(); idx = self.expr()
+                if self.accept(".."):
+                    end = self.expr(); self.expect("]")
+                    n = Node("slice", t, children=[n, idx, end])
+                else:
+                    self.expect("]")
+                    n = Node("index", t, children=[n, idx])
+                continue
+            if t.text == "as" and 12 >= minimum:
+                self.take(); n = Node("cast", t, children=[n], attrs={"type": self.typ()}); continue
+            p = self.PRECEDENCE.get(t.text, -1)
+            if p < minimum: break
+            self.take()
+            n = Node("binary", t, t.text, [n, self.expr(p + 1, record)])
+        return n
+
+@dataclass
+class Binding:
+    ty: Ty
+    mutable: bool
+
+class Checker:
+    def __init__(self, program):
+        self.program = program
+        self.functions, self.records, self.contexts = {}, {}, {}
+        self.diagnostics = []
+        self.scopes = [{}]
+        self.caps = []
+        self.ret = VOID
+        self.generics = set()
+        self.integer_params = set()
+        self.assumptions = []
+        self.loop = 0
+        self.current = None
+        self.instances = set()
+        self.active_iteration = set()
+    def fail(self, code, message, node, hint=""): raise Fault(code, message, node.token, hint)
+    def lookup(self, name, node):
+        for scope in reversed(self.scopes):
+            if name in scope: return scope[name]
+        names = [k for s in self.scopes for k in s]
+        suggestion = difflib.get_close_matches(name, names, n=1)
+        self.fail("E101", f"Unknown name {name!r}", node, f"Did you mean {suggestion[0]!r}?" if suggestion else "Declare the name before using it.")
+    def valid_type(self, ty, node, allow_slice=False):
+        if ty.name == "buffer":
+            if ty.elem.name not in NUMBERS: self.fail("E122", "Buffer elements must be concrete numeric types", node)
+        elif ty.name == "slice":
+            if not allow_slice: self.fail("E120", "Views cannot be embedded in records, arrays, or error unions", node, "Use []T for read-only local views, parameters, and inferred-origin returns.")
+            self.valid_type(ty.elem, node)
+        elif ty.name in {"array", "error"}:
+            if ty.name == "array":
+                size = affine.as_affine(ty.size)
+                if not size.symbols <= self.integer_params: self.fail("E180", "Array lengths may only reference integer comptime parameters", node)
+                if not size.terms: affine.concrete(size,node.token,affine.MAX_ARRAY)
+            self.valid_type(ty.elem, node)
+        elif ty.name not in TYPES | set(self.records) | self.generics:
+            self.fail("E102", f"Unknown type {ty}", node)
+    def compatible(self, want, got):
+        if want == got: return True
+        if want.name == "slice" and got.name in {"array", "slice", "buffer"}: return self.compatible(want.elem, got.elem)
+        if want.name == got.name == "array": return affine.as_affine(want.size) == affine.as_affine(got.size) and self.compatible(want.elem, got.elem)
+        if want.name == "error": return self.compatible(want.elem, got)
+        return False
+    def printable(self, ty, visiting=frozenset()):
+        """All possible payloads must have a printer, not just the current variant."""
+        if ty.name in NUMBERS | self.generics | {"bool", "str"}: return True
+        if ty.name in {"array", "slice", "buffer"}: return self.printable(ty.elem, visiting)
+        declaration = self.records.get(ty.name)
+        if declaration is None or ty.name in visiting: return False
+        visiting = visiting | {ty.name}
+        return all((declaration.kind == "enum" and field.attrs["type"] == VOID)
+                   or self.printable(field.attrs["type"], visiting)
+                   for field in declaration.children)
+    def expect_type(self, want, got, node):
+        # Unsuffixed numeric literals are context-typed; other conversions are explicit.
+        if want.name == "error" and got.name != "error":
+            return self.expect_type(want.elem, got, node)
+        if node.kind == "prefix" and node.value == "-" and node.children[0].kind == "literal" and type(node.children[0].value) in {int, float} and want.name in NUMBERS:
+            literal = Node("literal", node.token, -node.children[0].value)
+            self.expect_type(want, got, literal)
+            node.attrs["resolved"] = want
+            node.children[0].attrs["resolved"] = want
+            return
+        if node.kind == "literal" and type(node.value) in {int, float} and want.name in NUMBERS:
+            if want.name.startswith("f") or type(node.value) is int:
+                if not want.name.startswith("f"):
+                    bits = 64 if want.name == "usize" else int(want.name[1:])
+                    low = -(1 << (bits - 1)) if want.name.startswith("i") else 0
+                    high = (1 << (bits - (1 if want.name.startswith("i") else 0))) - 1
+                    if not low <= node.value <= high:
+                        self.fail("E103", f"Literal {node.value} is outside the range of {want}", node)
+                node.attrs["resolved"] = want
+                return
+        if not self.compatible(want, got):
+            hint = "Use try or catch to handle this error union." if got.name == "error" else "Use an explicit 'as' conversion if appropriate."
+            self.fail("E103", f"Expected {want}, found {got}", node, hint)
+    def check(self):
+        io = Node("context",self.program.token,"IO",attrs={"intrinsic":True})
+        self.records["IO"]=io; self.contexts["IO"]=io
+        names = set()
+        for n in self.program.children:
+            if n.kind in {"fn", "type", "context", "enum"}:
+                if n.value in TYPES | {"print", "assert", "assert_eq", "fail", "sqrt", "context", "buffer", "clone", "live_allocations", "Buffer", "read_stdin", "write_stdout", "view"} or (n.value=="IO" and not n.attrs.get("intrinsic")):
+                    self.diagnostics.append(Diagnostic("E104", f"Reserved declaration name {n.value}", n.token)); continue
+                if n.value in names:
+                    self.diagnostics.append(Diagnostic("E104", f"Duplicate declaration {n.value}", n.token)); continue
+                names.add(n.value)
+                if n.kind == "fn": self.functions[n.value] = n
+                else:
+                    self.records[n.value] = n
+                    if n.kind == "context": self.contexts[n.value] = n
+        for n in self.records.values():
+            seen = set()
+            if n.kind == "enum" and not n.children:
+                self.diagnostics.append(Diagnostic("E190", "An enum must declare at least one variant",n.token))
+            for f in n.children:
+                try:
+                    if f.value in seen: self.fail("E104", f"Duplicate field {f.value}", f)
+                    seen.add(f.value)
+                    if n.kind == "enum" and f.attrs["type"] == VOID: continue
+                    self.valid_type(f.attrs["type"], f)
+                    if f.attrs["type"].name in {"void","Type"}: self.fail("E103", "Fields must have runtime value types", f)
+                except Fault as e: self.diagnostics.append(e.diagnostic)
+        visited, visiting = set(), set()
+        def visit_record(name):
+            if name in visiting:
+                self.fail("E121", f"Recursive value type {name} has infinite size", self.records[name])
+            if name in visited: return
+            visiting.add(name)
+            for f in self.records[name].children:
+                t = f.attrs["type"]
+                while t.elem is not None: t = t.elem
+                if t.name in self.records: visit_record(t.name)
+            visiting.remove(name); visited.add(name)
+        for name in self.records:
+            try: visit_record(name)
+            except Fault as e: self.diagnostics.append(e.diagnostic); visiting.clear()
+        for n in self.program.children:
+            if n.kind in {"fn", "test"}:
+                self.scopes = [{}]; self.caps = []; self.loop = 0
+                self.active_iteration = set()
+                self.current = n
+                self.ret = n.attrs.get("return", VOID)
+                params = n.attrs.get("params", [])
+                self.generics = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == Ty("Type")}
+                self.integer_params = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == Ty("usize")}
+                self.assumptions = []
+                try:
+                    self.assumptions = affine.constraints(n.attrs.get("constraints", []), self.integer_params)
+                    for condition in self.assumptions:
+                        if not condition.terms and condition.constant < 0: self.fail("E182", "Unsatisfied compile-time constraint", n)
+                    seen_runtime = False
+                    for p in params:
+                        if p.attrs["comptime"]:
+                            if seen_runtime: self.fail("E180", "Place comptime parameters before runtime parameters", p)
+                            if p.attrs["mutable"]: self.fail("E180", "Compile-time parameters are immutable", p)
+                        else: seen_runtime = True
+                        if p.value in self.scopes[0]: self.fail("E104", f"Duplicate parameter {p.value}", p)
+                        self.valid_type(p.attrs["type"], p, True)
+                        if p.attrs["type"].name=="void" or (p.attrs["type"].name=="Type" and not p.attrs["comptime"]): self.fail("E103", "Parameters must have runtime value types or be comptime Type", p)
+                        if p.attrs["comptime"] and p.attrs["type"] not in {Ty("Type"),Ty("usize")}:
+                            self.fail("E130", "Compile-time parameters must be Type or usize", p)
+                        self.scopes[0][p.value] = Binding(p.attrs["type"], p.attrs["mutable"])
+                    self.valid_type(self.ret, n, allow_slice=True)
+                    cap = n.attrs.get("using")
+                    if cap:
+                        if cap not in self.contexts: self.fail("E140", f"Unknown context {cap}", n)
+                        self.caps.append(cap)
+                    self.block(n.children)
+                    if self.ret != VOID and not self.returns(n.children):
+                        self.fail("E105", f"Function {n.value} may finish without returning {self.ret}", n)
+                except Fault as e: self.diagnostics.append(e.diagnostic)
+        return self.diagnostics
+    def returns(self, body):
+        for n in body:
+            if n.kind == "return": return True
+            if n.kind == "if" and self.returns(n.attrs["body"]) and self.returns(n.attrs["else"]): return True
+            if n.kind == "with" and self.returns(n.attrs["body"]): return True
+            if n.kind == "match" and n.attrs["arms"] and all(self.returns(a.children) for a in n.attrs["arms"]): return True
+        return False
+    def block(self, body):
+        self.scopes.append({})
+        try:
+            for n in body:
+                try: self.stmt(n)
+                except Fault as e: self.diagnostics.append(e.diagnostic)
+        finally: self.scopes.pop()
+    def root(self, n):
+        if n.kind == "prefix" and n.value == "mut": return self.root(n.children[0])
+        if n.kind in {"member", "index"}: return self.root(n.children[0])
+        return n.value if n.kind == "name" else None
+    def mutable(self, n):
+        if n.kind == "member" and n.value == "len" and n.children[0].attrs.get("resolved", VOID).name in {"array", "slice", "buffer", "str"}:
+            self.fail("E110", "Length is a read-only property", n)
+        root = self.root(n)
+        if root == "context":
+            if not self.caps: self.fail("E140", "No context is bound", n)
+            path = n
+            while path.kind == "index": path = path.children[0]
+            while path.kind == "member" and path.children[0].kind == "member": path = path.children[0]
+            if path.kind != "member": self.fail("E110", "Cannot replace the context binding", n)
+            f = next((f for f in self.records[self.caps[-1]].children if f.value == path.value), None)
+            if not f or not f.attrs["mutable"]: self.fail("E110", f"Context field {path.value} is immutable", n)
+            return
+        if root is None: self.fail("E110", "Mutable access requires a variable, field, or element", n)
+        b = self.lookup(root, n)
+        if not b.mutable: self.fail("E110", f"Cannot mutate immutable binding {root!r}", n, f"Declare '{root}' with mut instead of let.")
+    def stmt(self, n):
+        if n.kind == "bind":
+            if n.value in self.integer_params | self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
+            ty = self.expr(n.children[0]); want = n.attrs["type"] or ty
+            self.valid_type(want, n, allow_slice=True)
+            if want.name == "slice" and n.attrs["mutable"]:
+                self.fail("E170", "Local views are read-only; bind them with let", n)
+            if want.name in {"void", "Type"}: self.fail("E103", "A binding must have a runtime value type", n)
+            self.expect_type(want, ty, n.children[0])
+            if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
+            self.scopes[-1][n.value] = Binding(want, n.attrs["mutable"])
+            n.attrs["resolved"] = want
+        elif n.kind == "assign":
+            left, right = n.children
+            ty = self.expr(left); self.mutable(left)
+            self.expect_type(ty, self.expr(right), right)
+            if n.value != "=" and ty.name not in NUMBERS | self.generics: self.fail("E103", "Compound assignment requires numeric operands", n)
+        elif n.kind == "return":
+            got = self.expr(n.children[0]) if n.children else VOID
+            if n.children: self.expect_type(self.ret, got, n.children[0])
+            elif self.ret not in {VOID, Ty("error", VOID)}: self.fail("E103", f"Expected a return value of type {self.ret}", n)
+        elif n.kind in {"expr", "defer"}:
+            if n.kind == "defer" and n.children[0].kind != "call": self.fail("E150", "defer requires a function call", n)
+            ty = self.expr(n.children[0])
+            if n.kind == "defer":
+                def has_try(e): return (e.kind == "prefix" and e.value == "try") or any(has_try(c) for c in [*e.children,*e.attrs.get("fields",{}).values()])
+                if has_try(n.children[0]): self.fail("E150", "Deferred calls cannot propagate errors; handle them with catch", n)
+                if ty != VOID: self.fail("E150", "Deferred calls must return void", n)
+            if ty.name == "error": self.fail("E151", "Unhandled error union", n, "Use try or catch.")
+        elif n.kind == "match":
+            ty = self.expr(n.children[0]); declaration = self.records.get(ty.name)
+            if not declaration or declaration.kind != "enum": self.fail("E190", "match requires an enum value",n)
+            variants = {v.value:(i+1,v.attrs["type"]) for i,v in enumerate(declaration.children)}
+            seen = set()
+            for arm in n.attrs["arms"]:
+                if arm.attrs["enum"] != ty.name or arm.value not in variants: self.fail("E190", f"Unknown variant {arm.attrs['enum']}.{arm.value} for {ty}",arm)
+                if arm.value in seen: self.fail("E191", f"Duplicate match arm {arm.value}",arm)
+                seen.add(arm.value)
+                tag,payload = variants[arm.value]; binding = arm.attrs["payload_name"]
+                if (payload == VOID) != (binding is None): self.fail("E190", "Payload variants require a binding (or _); unit variants have no binding",arm)
+                if binding in self.integer_params | self.generics: self.fail("E180", "Cannot shadow a compile-time parameter",arm)
+                arm.attrs.update({"tag":tag,"type":payload})
+                scope = {} if binding in {None,"_"} else {binding:Binding(payload,False)}
+                self.scopes.append(scope); self.block(arm.children); self.scopes.pop()
+            missing = set(variants)-seen
+            if missing: self.fail("E192", "Non-exhaustive match; missing " + ", ".join(sorted(missing)),n)
+        elif n.kind in {"if", "while"}:
+            self.expect_type(BOOL, self.expr(n.children[0]), n.children[0])
+            if n.kind == "while": self.loop += 1
+            self.block(n.attrs["body"])
+            if n.kind == "while": self.loop -= 1
+            else: self.block(n.attrs["else"])
+        elif n.kind == "for":
+            if n.value in self.integer_params | self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
+            ty = self.expr(n.children[0])
+            if ty.name not in {"array", "slice", "buffer"}: self.fail("E103", "for requires an array or slice", n)
+            if n.attrs["mutable"]: self.mutable(n.children[0])
+            root = self.root(n.children[0])
+            old_iteration = self.active_iteration.copy()
+            if (n.attrs["mutable"] or ty.name=="buffer") and root:
+                if n.value == root: self.fail("E112", "Mutable iteration variable must differ from its collection", n)
+                self.active_iteration.add(root)
+            self.scopes.append({n.value: Binding(ty.elem, n.attrs["mutable"])})
+            self.loop += 1; self.block(n.attrs["body"]); self.loop -= 1; self.scopes.pop()
+            self.active_iteration = old_iteration
+        elif n.kind == "with":
+            if n.value not in self.contexts: self.fail("E140", f"Unknown context {n.value}", n)
+            self.expect_type(Ty(n.value), self.expr(n.children[0]), n.children[0])
+            self.caps.append(n.value); self.block(n.attrs["body"]); self.caps.pop()
+        elif n.kind in {"break", "continue"}:
+            if not self.loop: self.fail("E106", f"{n.kind} outside a loop", n)
+    def expr(self, n):
+        ty = self._expr(n)
+        n.attrs["resolved"] = ty
+        return ty
+    def _expr(self, n):
+        k = n.kind
+        if k == "literal":
+            return BOOL if type(n.value) is bool else INT if type(n.value) is int else FLOAT if type(n.value) is float else STRING
+        if k == "name":
+            if n.value in self.active_iteration:
+                self.fail("E112", f"Collection {n.value!r} is exclusively accessed by mutable iteration", n, "Access the current loop element instead.")
+            if n.value == "context":
+                if not self.caps: self.fail("E140", "context requires a using declaration or with block", n)
+                return Ty(self.caps[-1])
+            if n.value in TYPES | self.generics | set(self.records):
+                self.fail("E130", "Type values are only supported as comptime call arguments", n)
+            return self.lookup(n.value, n).ty
+        if k == "array":
+            ty = n.attrs["type"]; self.valid_type(ty, n)
+            if ty.name != "array" or affine.Affine(len(n.children)) != affine.as_affine(ty.size): self.fail("E103", "Array initializer length does not match its type", n)
+            for item in n.children: self.expect_type(ty.elem, self.expr(item), item)
+            return ty
+        if k == "variant":
+            ty = n.attrs["type"]; declaration = self.records[ty.name]
+            payload = declaration.children[n.attrs["tag"]-1].attrs["type"]
+            if payload != VOID: self.expect_type(payload,self.expr(n.children[0]),n.children[0])
+            return ty
+        if k == "record":
+            if n.value in self.records and self.records[n.value].kind == "enum": self.fail("E190", "Construct enums with Enum.Variant(payload)",n)
+            if n.value not in self.records: self.fail("E102", f"Unknown record {n.value}", n)
+            decl = self.records[n.value]; fields = n.attrs["fields"]
+            expected = {f.value for f in decl.children}
+            if set(fields) != expected: self.fail("E103", f"Expected fields {', '.join(sorted(expected))}", n)
+            for f in decl.children: self.expect_type(f.attrs["type"], self.expr(fields[f.value]), fields[f.value])
+            return Ty(n.value)
+        if k == "member":
+            base = self.expr(n.children[0])
+            if n.value == "len" and base.name in {"array", "slice", "buffer", "str"}: return Ty("usize")
+            if base.name in self.records:
+                if self.records[base.name].kind == "enum": self.fail("E190", "Access enum payloads through an exhaustive match",n)
+                f = next((f for f in self.records[base.name].children if f.value == n.value), None)
+                if f: return f.attrs["type"]
+            self.fail("E107", f"Type {base} has no field {n.value}", n)
+        if k == "slice":
+            base = self.expr(n.children[0])
+            if base.name not in {"array", "slice", "buffer"}: self.fail("E103", "A range requires an array, buffer, or view", n)
+            for bound in n.children[1:]:
+                if self.expr(bound).name not in NUMBERS - {"f32", "f64"}: self.fail("E103", "Range bounds must be integers", bound)
+            return Ty("slice", base.elem)
+        if k == "index":
+            base = self.expr(n.children[0]); idx = self.expr(n.children[1])
+            if base.name not in {"array", "slice", "buffer"}: self.fail("E103", "Indexing requires an array or slice", n)
+            if idx.name not in NUMBERS - {"f32", "f64"}: self.fail("E103", "Index must be an integer", n)
+            return base.elem
+        if k == "cast":
+            source = self.expr(n.children[0]); target = n.attrs["type"]
+            self.valid_type(target, n)
+            if source.name not in NUMBERS or target.name not in NUMBERS: self.fail("E103", "Only numeric casts are supported", n)
+            return target
+        if k == "prefix":
+            ty = self.expr(n.children[0])
+            if n.value == "move": return ty
+            if n.value == "mut": self.fail("E111", "mut access is only allowed directly in call arguments", n)
+            if n.value == "try":
+                if ty.name != "error": self.fail("E151", "try requires an error union", n)
+                if self.ret.name != "error": self.fail("E151", "try requires an error-returning function", n, "Handle the error with catch, or declare an !T return type.")
+                return ty.elem
+            if n.value == "!": self.expect_type(BOOL, ty, n); return BOOL
+            if ty.name not in NUMBERS | self.generics: self.fail("E103", "Negation requires a number", n)
+            return ty
+        if k == "binary":
+            a, b = n.children
+            at = self.expr(a); bt = self.expr(b)
+            if n.value == "catch":
+                if at.name != "error": self.fail("E151", "catch requires an error union", n)
+                self.expect_type(at.elem, bt, b); return at.elem
+            if n.value in {"==", "!="} and at.name in {"array","slice","buffer"} and bt.name in {"array","slice","buffer"}:
+                self.expect_type(at.elem, bt.elem, b)
+                return BOOL
+            # Numeric literal on either side takes its peer's type.
+            if a.kind == "literal" and at.name in NUMBERS and bt.name in NUMBERS: self.expect_type(bt, at, a); at = bt
+            self.expect_type(at, bt, b)
+            if n.value in {"and", "or"}: self.expect_type(BOOL, at, a); return BOOL
+            if n.value in {"==", "!="}: return BOOL
+            if n.value in {"<", "<=", ">", ">="}:
+                if at.name not in NUMBERS | self.generics: self.fail("E103", "Ordering requires numbers", n)
+                return BOOL
+            if at.name not in NUMBERS | self.generics: self.fail("E103", "Arithmetic requires numeric operands", n)
+            if n.value in {"&", "|", "^", "<<", ">>", "%"} and at.name.startswith("f"):
+                self.fail("E103", "Operator requires integer operands", n)
+            return at
+        if k == "call": return self.call(n)
+        self.fail("E199", f"Unsupported expression {k}", n)
+    def call_parts(self, n):
+        callee, *args = n.children
+        if callee.kind == "name": return callee.value, args
+        if callee.kind == "member": return callee.value, [callee.children[0], *args]
+        self.fail("E108", "Only named functions and UFCS calls are supported", n)
+    def substitute(self, ty, mapping):
+        if ty.name in mapping: return mapping[ty.name]
+        size = ty.size
+        if isinstance(size, affine.Affine):
+            size = size.substitute(mapping, self.current.token)
+            if not size.terms: size = affine.concrete(size,self.current.token,affine.MAX_ARRAY)
+        return Ty(ty.name, self.substitute(ty.elem, mapping) if ty.elem else None, size)
+    def call(self, n):
+        callee = n.children[0]
+        if callee.kind == "member" and callee.children[0].kind == "name":
+            owner = callee.children[0].value
+            declaration = self.records.get(owner)
+            if declaration and declaration.kind == "enum":
+                variant = next(((i+1,v) for i,v in enumerate(declaration.children) if v.value == callee.value),None)
+                if variant is None: self.fail("E190", f"Unknown variant {owner}.{callee.value}",n)
+                tag,v = variant; payload = v.attrs["type"]; args = n.children[1:]
+                if len(args) != (0 if payload == VOID else 1): self.fail("E190", "Variant constructor has the wrong payload arity",n)
+                if args: self.expect_type(payload,self.expr(args[0]),args[0])
+                n.attrs.update({"enum_constructor":owner,"tag":tag})
+                return Ty(owner)
+        name, args = self.call_parts(n)
+        n.attrs["callee"] = name
+        if name in {"read_stdin","write_stdout"}:
+            if "IO" not in self.caps: self.fail("E140",f"{name} requires using IO or a with IO block",n)
+            if name=="read_stdin":
+                if args: self.fail("E108","read_stdin takes no arguments",n)
+                return Ty("error",Ty("buffer",Ty("u8")))
+            if len(args)!=1: self.fail("E108","write_stdout expects one byte array, slice, or buffer",n)
+            self.expect_type(Ty("slice",Ty("u8")),self.expr(args[0]),args[0])
+            return Ty("error",VOID)
+        if name == "view":
+            if len(args) != 1: self.fail("E108", "view expects one array, buffer, or view", n)
+            ty = self.expr(args[0])
+            if ty.name not in {"array", "buffer", "slice"}: self.fail("E103", "view requires array-like storage", n)
+            return Ty("slice", ty.elem)
+        if name == "buffer":
+            if len(args) != 2 or args[0].kind != "name" or args[0].value not in NUMBERS:
+                self.fail("E108", "buffer expects a numeric type and a length", n)
+            self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
+            return Ty("error", Ty("buffer", Ty(args[0].value)))
+        if name == "clone":
+            if len(args) != 1: self.fail("E108", "clone expects one buffer", n)
+            ty = self.expr(args[0])
+            if ty.name != "buffer": self.fail("E103", "clone requires a Buffer", n)
+            return Ty("error", ty)
+        if name == "live_allocations":
+            if args: self.fail("E108", "live_allocations takes no arguments", n)
+            return Ty("usize")
+        if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:
+            types = [self.expr(a) for a in args]
+            if name == "print":
+                for arg, ty in zip(args, types):
+                    if not self.printable(ty):
+                        self.fail("E193", f"Cannot print {ty}; every field and variant payload must be printable", arg,
+                                  "Handle error unions with try/catch, or match the enum and print its handled payload.")
+                return VOID
+            if name == "assert" and len(args) == 1: self.expect_type(BOOL, types[0], args[0]); return VOID
+            if name == "assert_eq" and len(args) == 2: self.expect_type(types[0], types[1], args[1]); return VOID
+            if name == "fail" and len(args) == 1:
+                self.expect_type(STRING, types[0], args[0])
+                if self.ret.name != "error": self.fail("E151", "fail requires an error-returning function", n)
+                return self.ret
+            if name == "sqrt" and len(args) == 1:
+                self.expect_type(FLOAT, types[0], args[0]); return FLOAT
+            self.fail("E108", f"Invalid arguments to {name}", n)
+        fn = self.functions.get(name)
+        if not fn:
+            hint = difflib.get_close_matches(name, list(self.functions), n=1)
+            self.fail("E101", f"Unknown function {name}", n, f"Did you mean {hint[0]}?" if hint else "")
+        cap = fn.attrs["using"]
+        if cap and cap not in self.caps: self.fail("E140", f"Call to {name} requires using {cap}", n, f"Declare using {cap} or bind it with a with block.")
+        if cap and "context" in self.active_iteration:
+            self.fail("E112", "Capability call overlaps mutable iteration of a context field", n)
+        params = fn.attrs["params"]
+        if len(params) != len(args): self.fail("E108", f"{name} expects {len(params)} arguments, found {len(args)}", n)
+        mapping, accesses = {}, []
+        for p, arg in zip(params, args):
+            if p.attrs["comptime"]:
+                if p.attrs["type"] == Ty("usize"):
+                    value = affine.expression(arg,self.integer_params)
+                    if not value.terms: affine.concrete(value,arg.token)
+                    elif not (affine.proves(value,self.assumptions,self.integer_params) and affine.proves(affine.Affine(affine.MAX_VALUE).combine(value,-1,arg.token),self.assumptions,self.integer_params)):
+                        self.fail("E181", "Cannot prove compile-time argument is within 0..2147483647; add a where constraint",arg)
+                    mapping[p.value] = value
+                    continue
+                if arg.kind != "name" or arg.value not in TYPES | self.generics | set(self.records): self.fail("E130", "Expected a compile-time type argument", arg)
+                if arg.value not in NUMBERS | self.generics:
+                    self.fail("E130", "Prototype generic specializations support numeric types only", arg)
+                mapping[p.value] = Ty(arg.value); continue
+            explicit = arg.kind == "prefix" and arg.value == "mut"
+            actual = arg.children[0] if explicit else arg
+            if p.attrs["mutable"] != explicit:
+                self.fail("E111", f"Parameter {p.value} {'requires' if p.attrs['mutable'] else 'does not accept'} an explicit mut argument", arg)
+            got = self.expr(actual); want = self.substitute(p.attrs["type"], mapping)
+            self.expect_type(want, got, actual)
+            if explicit: self.mutable(actual)
+            if explicit and self.root(actual) == "context" and cap:
+                self.fail("E112", "A mutable context field cannot also be accessed through a using capability in the same call", arg)
+            root = self.root(actual)
+            # Include roots nested in expressions so f(mut x, x + 1) is conservative too.
+            roots = self.read_roots(actual)
+            for r in roots:
+                if any(old == r and (explicit or was_mut) for old, was_mut in accesses):
+                    self.fail("E112", f"Overlapping access to {r!r} in call to {name}", arg, "Make an explicit value copy before the call.")
+            accesses.extend((r, explicit) for r in roots)
+        integer_names = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == Ty("usize")}
+        for condition in affine.constraints(fn.attrs.get("constraints", []),integer_names):
+            required = condition.substitute(mapping,n.token)
+            if not affine.proves(required,self.assumptions,self.integer_params):
+                arguments = ", ".join(f"{key} = {value}" for key,value in mapping.items())
+                declaration = ", ".join(affine.describe(c) for c in fn.attrs.get("constraints", []))
+                self.fail("E182", f"Cannot prove compile-time requirements for {name} with {arguments}", n,
+                          f"Required: {declaration}. Supply valid arguments or strengthen the caller's where constraints.")
+        if mapping: self.instances.add((name, tuple(str(mapping.get(p.value, "")) for p in params if p.attrs["comptime"])))
+        return self.substitute(fn.attrs["return"], mapping)
+    def read_roots(self, n):
+        root = self.root(n)
+        if root: return {root}
+        result = set()
+        for c in n.children: result |= self.read_roots(c)
+        return result
+
+def compile_source(source):
+    parser = Parser(source)
+    try: program = parser.program()
+    except RecursionError:
+        parser.diagnostics.append(Diagnostic("E003", "Source nesting exceeds the prototype limit", parser.t))
+        program = Node("program", parser.tokens[0])
+    checker = Checker(program)
+    diagnostics = list(parser.diagnostics)
+    for node in program.children:
+        if node.kind=="import": diagnostics.append(Diagnostic("E203","Imports require file-based compilation; use the CLI for modules",node.token))
+    if not diagnostics:
+        try: diagnostics += checker.check()
+        except RecursionError: diagnostics.append(Diagnostic("E003", "Type or expression nesting exceeds the prototype limit", parser.t))
+    return program, parser, checker, diagnostics

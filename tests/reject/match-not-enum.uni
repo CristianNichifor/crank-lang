@@ -1,0 +1,2 @@
+// expect: E190
+fn main() { match 3 {} }

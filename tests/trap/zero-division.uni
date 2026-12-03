@@ -1,0 +1,2 @@
+// expect: R005
+fn main() { let zero = 0 print(5 / zero) }

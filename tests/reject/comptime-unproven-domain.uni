@@ -1,0 +1,4 @@
+// expect: E181
+fn f(comptime N: usize) {}
+fn g(comptime N: usize) { f(N - 1) }
+fn main() {}

@@ -1,0 +1,4 @@
+// expect: E182
+fn f(comptime N: usize) where N >= 1 {}
+fn g(comptime N: usize) { f(N) }
+fn main() {}

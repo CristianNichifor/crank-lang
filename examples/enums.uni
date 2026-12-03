@@ -1,0 +1,29 @@
+module demo.enums
+
+enum Message {
+    Empty,
+    Count(i32),
+    Bytes(Buffer(u8)),
+}
+
+fn describe(message: Message) -> i32 {
+    match move message {
+        Message.Empty { return 0 }
+        Message.Count(value) { return value }
+        Message.Bytes(bytes) { return bytes.len as i32 }
+    }
+}
+
+fn main() -> !void {
+    print(Message.Count(42))
+    let payload = try buffer(u8, 3)
+    let message = Message.Bytes(move payload)
+    print("length:", describe(move message))
+    assert(live_allocations() == 0)
+    return
+}
+
+test "unit and payload variants match exhaustively" {
+    assert(describe(Message.Empty()) == 0)
+    assert(describe(Message.Count(42)) == 42)
+}

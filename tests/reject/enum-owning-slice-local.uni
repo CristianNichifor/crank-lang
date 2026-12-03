@@ -1,0 +1,3 @@
+// expect: E122
+enum E { Empty, Bytes(Buffer(u8)) }
+fn main() { let data = [1]E {E.Empty()} let view = data.view() }

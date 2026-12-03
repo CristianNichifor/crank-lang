@@ -1,0 +1,4 @@
+// expect: E160
+enum E { A(Buffer(u8)) }
+fn bad(x: E) { match move x { E.A(data) { let a = move data let b = move data } } }
+fn main() {}

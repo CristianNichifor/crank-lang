@@ -1,0 +1,2 @@
+// expect: R002
+fn main() { let value = 256 print(value as u8) }

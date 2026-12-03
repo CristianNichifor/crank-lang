@@ -1,0 +1,3 @@
+// expect: E121
+enum E { End, More(E) }
+fn main() {}

@@ -1,0 +1,6 @@
+// expect: E160
+enum Flag { Yes, No }
+enum E { Data(Buffer(u8)) }
+fn consume(value: E) {}
+fn bad(flag: Flag, value: E) { match flag { Flag.Yes { consume(move value) } Flag.No {} } print(value) }
+fn main() {}

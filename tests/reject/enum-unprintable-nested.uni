@@ -1,0 +1,4 @@
+// expect: E193
+enum Inner { Empty, Value(!i32) }
+enum Outer { Empty, Wrapped(Inner) }
+fn main() { print(Outer.Empty()) }

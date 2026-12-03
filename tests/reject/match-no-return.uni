@@ -1,0 +1,4 @@
+// expect: E105
+enum E { A, B }
+fn bad(x: E) -> i32 { match x { E.A { return 1 } E.B {} } }
+fn main() {}

@@ -1,0 +1,36 @@
+module demo.comptime
+
+fn sum(comptime N: usize, values: [N]i32) -> i32 {
+    mut total: i32 = 0
+    for value in values { total += value }
+    return total
+}
+
+fn prefix(comptime T: Type, comptime N: usize, values: []T) -> []T
+where N <= 1024 {
+    return values[0..N]
+}
+
+fn forwarded(comptime N: usize, values: []i32) -> []i32
+where N <= 1023 {
+    return prefix(i32, N + 1, values)
+}
+
+fn width(comptime N: usize, values: [2 * N + 1]i32) -> usize {
+    return values.len
+}
+
+fn main() {
+    let data = [3]i32 {10,20,30}
+    print("sum:", sum(1 + 2, data))
+    print("prefix:", forwarded(1, data))
+    print("width:", width(1, data))
+}
+
+test "integer specialization, affine shapes, and constrained forwarding" {
+    let data = [3]i32 {10,20,30}
+    assert(sum(3, data) == 60)
+    assert(width(1,data) == 3)
+    assert(forwarded(1,data) == [2]i32 {10,20})
+    assert(sum(0,[0]i32 {}) == 0)
+}

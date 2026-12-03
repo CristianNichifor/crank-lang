@@ -1,0 +1,2 @@
+// expect: E170
+fn main() { let data = [2]i32 {1,2} mut borrowed = data.view() }

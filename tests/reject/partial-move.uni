@@ -1,0 +1,8 @@
+// expect: E160
+type Packet { data: Buffer(u8) }
+fn main() -> !void {
+    let data = try buffer(u8, 2)
+    let packet = Packet { data: move data }
+    let bad = move packet.data
+    return
+}
