@@ -1,0 +1,253 @@
+# Unified compiling core: v0.4 foundation contract
+
+This specifies the implemented foundational subset. It does not adopt all goals in
+the original proposal or the later v2 suggestions.
+
+## Grammar outline
+
+```ebnf
+program      = { declaration } ;
+declaration  = module-line | import-line | ["export"] (record | enum-decl | context | function)
+             | test ;
+record       = "type" identifier "{" { field [","] } "}" ;
+enum-decl    = "enum" identifier "{" { variant [","] } "}" ;
+variant      = identifier ["(" type ")"] ;
+context      = "context" identifier "{" { field [","] } "}" ;
+field        = identifier ":" ["mut"] type ;
+function     = "fn" identifier "(" [parameters] ")"
+               ["->" type] ["using" identifier]
+               ["where" constraint {"," constraint}] block ;
+parameter    = ["comptime"] identifier ":" ["mut"] type ;
+test         = "test" string block ;
+type         = identifier | "[" affine-integer "]" type | "[]" type | "!" type
+             | "Buffer" "(" type ")" ;
+block        = "{" { statement [";"] } "}" ;
+statement    = ("let" | "mut") identifier [":" type] "=" expression
+             | lvalue assignment-op expression
+             | "return" [expression]
+             | "if" expression block ["else" (block | if-statement)]
+             | "match" expression "{" { match-arm [","] } "}"
+             | "while" expression block
+             | "for" ["mut"] identifier "in" expression block
+             | "with" identifier "=" expression block
+             | "defer" call
+             | "break" | "continue" | expression ;
+match-arm    = identifier "." identifier ["(" identifier ")"] block ;
+```
+
+Arrays use `[N]T { elements }`; records use `Name { field: value }`. Record
+constructor names begin uppercase in source. Comments use `//`; strings use JSON
+escapes. A bare return ends at a newline. Imports occupy a source line and use
+`import module.path.{public_name,another_name}`.
+
+Precedence, low to high: `catch`; `or`; `and`; `|`; `^`; `&`; `== !=`;
+`< <= > >=`; `<< >>`; `+ -`; `* / %`; numeric `as`; prefix `- ! try mut move`;
+call/member/index/range postfix. Binary operators associate left. Assignment is a
+statement. Boolean operators and `catch` short-circuit. Prefix `mut` is permitted
+only in a mutable call argument; `move` only in ownership-transfer positions.
+
+## Static rules
+
+Signatures and fields are typed; locals infer. Numeric literal types follow their
+expected concrete type. Other numeric conversion is explicit. Fields/bindings
+cannot have `void` or runtime `Type` values. Value-recursive record and enum layouts are
+rejected. All non-void functions require a syntactically provable return; loops are
+handled conservatively. `!void` functions may return without a payload.
+
+Numeric `comptime T: Type` and bounded `comptime N: usize` arguments are checked
+symbolically, then specialized into concrete functions in typed IR and checked
+again. Compile-time parameters precede runtime parameters, are immutable, and
+cannot be shadowed. Integer parameters may also be read as runtime `usize` values;
+concrete IR replaces those reads with constants. They are erased from the call ABI.
+
+Array lengths and integer compile-time arguments accept literals, integer comptime
+parameters, addition, subtraction, and multiplication with a constant operand.
+Canonical affine forms establish shape equality, e.g. `N + N + 1 == 2 * N + 1`.
+Runtime locals, calls, division, nonlinear products, and general compile-time
+execution are not accepted in these expressions. A concrete length must be in
+`0..1048576`; this is an element-count limit per dimension, not a total layout or
+stack-space guarantee. Concrete specializations recheck lengths and operations.
+
+`where N >= 1, N <= 1024` declares explicit requirements. Supported comparisons
+are `==`, `<=`, `>=`, `<`, and `>`. Commas conjoin requirements. Calls must prove
+requirements using canonical matching assumptions or per-parameter integer
+intervals. Unknown proofs are rejected, including in unused generic functions.
+No general integer solver, relational elimination, or path-sensitive branch proof
+is used. Declared requirements are rechecked with concrete arguments on specialization.
+An impossible symbolic requirement can describe a function with no valid instances.
+Runtime index/range checks remain; a bound on N does not establish a slice's length.
+
+Limits: integer comptime values `0..2147483647`, 128 expression nodes, 32 nonzero
+symbol terms, 63-bit coefficient magnitudes, 32 declared constraints per function,
+and 256 distinct generic specializations per compilation (including imports).
+Forwarded symbolic arguments must be proven within the integer domain. Specialization
+reuses identical type/value argument tuples, including recursive calls. Exceeding
+a limit produces a diagnostic; these limits do not bound total source or build size.
+
+`let` prevents mutation through that binding, including its fields/elements. A
+mutable parameter requires `mut` at the call site. Overlapping argument roots are
+rejected if one has exclusive access. Mutable iteration blocks the original
+collection root; buffer iteration also blocks root access to keep its storage
+stable. These rules are conservative: disjoint indices are not proven independent.
+
+## Ownership
+
+`Buffer(T)` owns numeric storage. Fixed arrays, records, and enums recursively
+containing buffers are owners too. Plain values copy; owners move. A transfer of a named
+owner requires `move name`; freshly constructed owning values transfer directly.
+Consumed parameters own their values; slice parameters and mutable parameters
+borrow. A borrowed parameter cannot be moved out.
+
+No partial moves, implicit owner duplication, replacement of owning bindings,
+stored slices (record/array fields, enum payloads, or error payloads), owning contexts, or iteration
+over owning elements. Mutable returned views are not supported.
+`clone(buffer)` explicitly allocates an independent owner and returns `!Buffer(T)`.
+
+The ownership checker tracks live/moved states and conservatively joins branches.
+Outer owners cannot move inside loops. Moves cannot invalidate a pending deferred
+use, an earlier operand/argument, or an active assignment destination. The analysis
+may reject valid programs whose safety requires path-sensitive reasoning.
+
+## Enums and exhaustive matching
+
+An enum declares one or more distinct variants, each with no payload or one typed
+payload. Use a record payload to group fields; use another enum payload and a nested
+match for further variant selection. Enum declarations have no generic parameters.
+Payloads must have runtime value types: slices, `void`, and `Type` cannot be stored.
+Value-recursive layouts, including cycles through records and arrays, are rejected.
+
+```text
+enum Message { Empty, Count(i32), Bytes(Buffer(u8)) }
+
+fn size(message: Message) -> usize {
+    match move message {
+        Message.Empty { return 0 }
+        Message.Count(_) { return 0 }
+        Message.Bytes(bytes) { return bytes.len }
+    }
+}
+```
+
+Constructors are `Message.Empty()` and `Message.Bytes(value)`. Unit constructors
+require empty parentheses; unit declarations and unit match patterns omit them.
+`match` is a statement and evaluates its scrutinee exactly once. Every variant of
+that enum must appear exactly once, qualified by its enum name. Missing, duplicate,
+and foreign variants are errors. There are no wildcard arms, guards, nested
+patterns, or match expressions. An exhaustive match whose every arm provably
+returns satisfies the enclosing function's return requirement.
+
+An enum copies by value only if none of its payload types contains an owner.
+Otherwise the entire enum type is move-only, even when its active variant has no
+owning payload. A match of a named owning enum requires `match move value` and
+consumes that binding. Fresh owning expressions may be matched directly. There is
+no borrowed match; a borrowed mutable parameter cannot be consumed.
+
+A payload pattern binds an immutable local scoped to its arm. An owning payload
+transfers once into that local and follows the ordinary move and cleanup rules.
+Use `_` to ignore the payload without creating a binding; automatic cleanup still
+applies to any owner. Direct payload field access is prohibited. A view into an
+arm's local payload cannot escape the function. Return, `try`, break, continue,
+and deferred calls retain the existing cleanup and origin rules.
+
+Equality compares the variant and then only its active payload, structurally.
+Supported printing and destruction likewise inspect only the active variant.
+`print` rejects error unions and any aggregate or enum type containing an error
+union (`E193`), even if the active variant has no error payload. Match and handle
+the error first, then print a supported value. Structural operations can traverse
+contained arrays; there is no general constant-cost guarantee. The current C
+backend represents an enum as a `uni_u32` tag plus a union of payloads. Tags are
+1-based in declaration order; tag zero is an internal cleared/moved state, not a
+source-level variant. This is an implementation layout, not a stable external enum
+ABI or a promise of identical native/Wasm size and alignment. Public function
+exports remain scalar-only.
+
+## Read-only views and origins
+
+`[]T` is a non-owning descriptor. Read-only slice parameters borrow caller storage
+without copying its elements. `view(data)` (also `data.view()`) borrows an array,
+buffer, or slice. `data[start..end]` borrows a half-open range; both bounds are
+required and must satisfy `0 <= start <= end <= data.len`, including empty ranges.
+Invalid bounds trap. Local views use immutable `let` bindings.
+
+Slice element types cannot contain owning buffer storage (`E122`). For example,
+`[]Buffer(u8)` and a view of an array of owning enums are rejected until borrowing
+of owning elements is specified. A view of a numeric buffer remains supported:
+`bytes.view()` for `bytes: Buffer(u8)` produces `[]u8`, whose elements do not own
+storage.
+
+A function may return `[]T` originating only from its read-only slice parameters.
+The compiler infers a set of possible parameter origins, including across recursive
+calls and branches. Calls substitute the actual backing bindings for those origins.
+Every possible backing binding remains live while the view is live, including
+through aliases, loops, and deferred calls. Mutation and ownership transfer of any
+of those roots are rejected during that interval. No lifetime annotations are used.
+
+Views into locals, value/owning parameters, mutable parameters, temporaries, or
+contexts cannot escape through a return. Local views of temporaries or contexts
+are also rejected. Views cannot be stored in aggregates or error payloads. Analysis
+is conservative at whole-binding granularity, including disjoint fields/indices;
+it does not prove that a runtime condition selects only one of several origins.
+
+## Evaluation and cleanup
+
+Arguments, operands, and fields evaluate left to right. Assignment establishes its
+destination before the right side; compound assignment also snapshots the left
+value. Return values are captured before cleanup.
+
+Owners are destroyed after their last statically established use, at a full
+statement boundary within their declaring block. A live view extends every backing
+owner's lifetime. Deferred uses retain owners until scope exit. Analysis is
+conservative across branches and loops; this is not a guarantee of the earliest
+possible release on every execution path. Unconsumed expression temporaries are
+destroyed at the end of their full statement. Return, `try`, break, and continue
+perform the corresponding exit cleanups.
+Pending owning call arguments remain owned by the caller until all arguments have
+evaluated; if a later argument propagates an error, earlier arguments are cleaned
+up instead of leaking.
+
+Deferred calls run in reverse order before destruction of owners retained to that exit. Names bind at
+declaration; values are evaluated at scope exit. Deferred calls must return void,
+cannot use `try`, and cannot transfer an existing owner. Traps/process termination
+are outside ordinary unwinding and do not guarantee cleanup.
+
+## Errors, capabilities, and allocation
+
+`!T` is either a T or an immutable UTF-8 string error. `fail("reason")` constructs
+an error for the enclosing error-returning function. `try` propagates; `catch`
+handles with a lazily evaluated fallback. Ignoring an error-valued expression is
+rejected. Error values may be stored explicitly.
+
+`using C` gives access to the matching scoped context as `context`; compiled calls
+pass a hidden pointer. `with C = value` creates a scoped value. Each function has
+one declared context; different contexts may be nested. User contexts cannot own
+buffers yet. Mutable fields require `mut`. `IO` is a built-in empty context.
+
+`read_stdin() -> !Buffer(u8)` and `write_stdout([]u8) -> !void` require `IO`.
+`buffer(T, usize)` and `clone` explicitly allocate; their allocator has
+process/Wasm-instance lifetime. A per-allocation 64 MiB ceiling provides predictable
+failure. Native uses malloc/free; Wasm uses a reusable free list over linear memory.
+There is no user allocator interface or total memory quota yet.
+
+## Modules and target contract
+
+Selective imports resolve relative to the importer, with bundled `core.*` fallback.
+Only exported functions/types/enums/contexts are importable. Private names are qualified
+by module identity. Cycles, missing exports, conflicts, and local/module-name
+shadowing are rejected. Imports are resolved before type checking.
+
+Both execution paths consume concrete structured typed IR. Checked matches lower
+to ordinary scoped bindings and branches before ownership, origin, and liveness
+analysis. C generation sequences
+expressions with temporaries and inserts arithmetic/bounds/cast checks, context
+arguments, explicit move invalidation, and cleanup. Clang emits native or core Wasm.
+There is no SSA optimization pipeline or custom fast backend.
+
+Public external functions currently have scalar signatures and no context. Their
+C ABI declarations are generated in `module.h`; Wasm symbols/signatures appear in
+`module.json`. Richer types and contexts remain internal. This is not a WIT /
+Component Model ABI.
+
+`main` accepts no parameters or context and returns void/i32/!void/!i32. Integers
+become exit status; returned errors print a message and exit 1. Wasm exposes an
+adapter named `uni_run`. Primitive widths and overflow semantics match both
+backends; `usize` is fixed at 64 bits. Runtime traps fail the process/guest.

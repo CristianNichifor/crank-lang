@@ -1,0 +1,358 @@
+# Unified — experimental compiling core
+
+A small language implemented in Python, compiling through typed IR and C/Clang to
+**standalone native executables, native shared libraries, and core WebAssembly**.
+The interpreter and compiler share the checked, specialized IR.
+
+This started as a timed prototype. It now has a tested foundational subset, real
+modules, move-only buffers, inferred read-only views, last-use cleanup, enums with
+exhaustive matching, and a small core library. It is still experimental: no
+Rust-equivalent safety proof or compile-speed claim is made.
+
+## Run a program
+
+From this directory:
+
+```sh
+python3 uni.py run examples/telemetry.uni
+python3 uni.py run examples/telemetry.uni --backend native
+python3 uni.py run examples/telemetry.uni --backend wasm
+```
+
+All three run the **whole program**, including records, arrays, generic mutable
+slices, contexts, and errors. The telemetry driver remains an in-memory simulation;
+it does not contact a server.
+
+Build persistent artifacts and run the executable independently of Python:
+
+```sh
+python3 uni.py build examples/telemetry.uni -o outputs/telemetry
+./outputs/telemetry/program
+node wasm-call.mjs outputs/telemetry __run
+```
+
+Python 3.10+ runs the compiler/interpreter. Native compilation needs Clang; Wasm
+also needs wasm-ld. Node runs the supplied Wasm host. There are no third-party
+Python dependencies. These tools were already installed on this machine.
+
+## Try the real multi-file CLI
+
+```sh
+python3 uni.py build examples/cli/main.uni -o outputs/byte-report
+./outputs/byte-report/program < examples/cli/sample.txt
+node wasm-call.mjs outputs/byte-report __run < examples/cli/sample.txt
+```
+
+The app imports `core.bytes` and `core.io`, reads stdin into an owning byte buffer,
+counts bytes/lines/digits, computes a byte checksum, and automatically frees storage.
+Both compiled targets produce:
+
+```text
+bytes: 19
+lines: 2
+digits: 5
+checksum: 1391
+```
+
+This checksum is a simple byte sum, not a cryptographic checksum.
+
+## Test and inspect
+
+```sh
+python3 uni.py test examples/buffers.uni --backend all
+python3 uni.py verify
+python3 uni.py check examples/telemetry.uni --json
+python3 uni.py ast examples/telemetry.uni
+python3 uni.py ir examples/telemetry.uni
+python3 uni.py tokens examples/telemetry.uni
+python3 uni.py demo
+```
+
+`test --backend all` executes embedded tests through the interpreter, native
+library, and Wasm module. `verify` checks output agreement in debug and optimized
+builds, expected compile-time rejections, runtime traps, and address/undefined-
+behavior/leak sanitizers. Its machine-readable report is
+`outputs/conformance/report.json`. LeakSanitizer needs a normal process environment;
+it cannot run under a ptrace-based sandbox.
+
+`demo` is a quicker smoke demonstration. `--steps` controls the interpreter's
+execution budget. Compiled CLI executions have a 30-second launcher timeout;
+directly executing a generated binary has no language-level instruction budget.
+
+## Browser and terminal playgrounds
+
+```sh
+python3 uni.py playground
+# Open http://127.0.0.1:8765
+
+python3 uni.py play
+```
+
+The browser can interpret/check/test edited source, inspect its AST, and **compile
+and run the current source as Wasm**. Wasm executes in a worker with a five-second
+timeout. The separate numeric panel calls the prebuilt scalar exports. To rebuild
+that panel, run `python3 uni.py build examples/numeric.uni`.
+
+The editor works with one in-memory source file; use the CLI for real module
+imports. It does not save edits. The server binds to loopback only; Ctrl+C stops it.
+Browser Wasm stdin is empty; browser interpretation has no stdin access. The CLI
+provides actual stdin/stdout through the explicit `IO` capability.
+
+## The implemented language
+
+| Facility | Interpreter | Native / core Wasm |
+|---|---|---|
+| Functions, local inference, UFCS | Yes | Yes |
+| Records and fixed arrays | Value copies | Value copies |
+| Immutable bindings / exclusive mutable arguments | Checked | Same checks |
+| Numeric type-parameter generics | Concrete IR specializations | Concrete specializations |
+| Read-only slices | Inferred origins and local/returned views | Pointer/length views |
+| Move-only `Buffer(T)` | Explicit moves and cleanup | Allocated storage, moves, cleanup |
+| `context`, `using`, `with` | Scoped contexts | Hidden context pointer |
+| `!T`, `try`, `catch` | Typed results | Tagged result structs |
+| `defer`, block/return/error/loop cleanup | Yes | Yes |
+| `if`, `while`, `for`, `break`, `continue` | Yes | Yes |
+| Selective imports and private declarations | Yes | Yes |
+| Stdin/stdout through `IO` | CLI | Native / Node host |
+| Embedded tests | Yes | Yes |
+| Public foreign ABI | — | Scalar C ABI / core Wasm exports |
+
+Types include `bool`, `i32`, `i64`, `u8`, `u32`, `u64`, `usize`, `f32`, `f64`,
+`str`, fixed arrays `[N]T`, read-only views `[]T`, buffers `Buffer(T)`, records,
+enums, and error unions `!T`. `usize` is explicitly **64-bit on both targets**, not the
+host pointer width. Strings are immutable UTF-8 literals; `.len` counts bytes.
+
+### Ownership and cleanup
+
+```text
+fn consume(data: Buffer(u8)) -> usize {
+    return data.len
+} // data is destroyed here
+
+fn example() -> !usize {
+    let original = try buffer(u8, 8)
+    let duplicate = try clone(original)
+    return consume(move duplicate)
+} // owners are cleaned up on success or error
+```
+
+- Scalars, fixed arrays, records, and enums without owners copy by value.
+- Buffers and aggregates containing buffers are move-only. `move value` transfers
+  the complete binding; `clone(buffer)` explicitly duplicates storage and can fail.
+- Array/record/enum construction can take moved owners. Partial field/element moves,
+  replacing owning bindings, and iterating owning elements are currently rejected.
+- Parameters of owning types consume their arguments. Slice parameters borrow;
+  mutable parameters require an explicit `mut` call argument.
+- A moved or possibly moved binding cannot be used. Moving outer owners in loops
+  is conservatively rejected. Overlapping access is checked by binding identities and inferred view roots.
+- A move cannot invalidate an earlier operand, a destination, a borrowed call
+  argument, or a pending deferred call.
+- Owners are released after their last statically established use, at statement
+  boundaries. Live views and deferred uses extend their lifetime. Control-flow
+  analysis is conservative; exit cleanup also covers return, `try`, and loop exits.
+  Unconsumed expression temporaries are released at the full statement boundary.
+- Deferred calls run in reverse registration order before automatic destruction.
+  They evaluate their arguments at scope exit, use bindings resolved where they
+  were declared, return `void`, and cannot propagate or transfer ownership.
+
+Owned buffers currently contain numeric elements. Allocation is explicit through
+`buffer(T, length) -> !Buffer(T)`, with zero-initialized elements. The allocator has
+process/instance lifetime: native storage uses malloc/free; Wasm uses linear-memory
+blocks with a reusable free list. A deterministic 64 MiB **per-allocation** limit
+makes failures testable. This is not a custom scoped allocator API, a total heap
+quota, or a sandbox resource limit. Wasm memory is reused, not returned to the host.
+
+`live_allocations()` exposes allocation accounting for tests. Custom allocator
+provenance and buffers stored in contexts are intentionally not supported yet.
+
+### Enums and exhaustive matching
+
+```text
+enum Message { Empty, Count(i32), Bytes(Buffer(u8)) }
+
+fn describe(message: Message) -> i32 {
+    match move message {
+        Message.Empty { return 0 }
+        Message.Count(value) { return value }
+        Message.Bytes(bytes) { return bytes.len as i32 }
+    }
+}
+```
+
+Construct values with `Message.Empty()`, `Message.Count(42)`, or
+`Message.Bytes(move buffer_value)`. Every variant needs exactly one match arm.
+Unit patterns omit parentheses; payload patterns bind an immutable local, or use
+`Message.Bytes(_)` to discard the payload with automatic cleanup.
+
+Enums copy when all their payload types are plain values. If any variant contains
+an owner, the entire enum is move-only, including its unit variants. `match move`
+consumes a named owning enum and transfers its active payload into the arm. Nested
+matches handle nested enums. Equality compares the variant and its active payload.
+There are no borrowed matches, wildcard arms, guards, or match expressions yet.
+`print` rejects enums and other aggregates containing an error union (`E193`),
+regardless of the active variant. Match and handle the error before printing its
+supported payload. Structural equality has no general constant-cost guarantee.
+
+```sh
+python3 uni.py run examples/enums.uni --backend wasm
+python3 uni.py test tests/pass/enums.uni --backend all
+```
+
+### Bounded integer compile-time parameters
+
+```text
+fn prefix(comptime T: Type, comptime N: usize, values: []T) -> []T
+where N <= 1024 {
+    return values[0..N]
+}
+```
+
+Call it as `prefix(i32, 3, data)`. Array signatures can use `[N]T` and affine
+lengths such as `[2 * N + 1]T`. Requirements are checked at compile time, with
+explicit limits on expression size and specialization count. Runtime slice bounds
+are still checked. This is a bounded expression language, not arbitrary compile-time
+execution; [SPEC.md](SPEC.md) defines the limits and proof rules.
+
+```sh
+python3 uni.py run examples/comptime.uni --backend wasm
+python3 uni.py test tests/pass/comptime.uni --backend all
+```
+
+### Read-only views without lifetime annotations
+
+```text
+fn middle(values: []i32) -> []i32 {
+    return values[1..3]
+}
+
+fn main() {
+    mut data = [4]i32 {10, 20, 30, 40}
+    let center = middle(data)
+    print(center) // [20, 30]; no element copy
+    data[0] = 99 // allowed after center's final use
+}
+```
+
+`data.view()` borrows the entire collection. Ranges are half-open and checked.
+The compiler infers **all possible origins** of returned views and prevents their
+backing storage from being moved, mutated, or freed while those views are live.
+Returning a view into a local array, temporary, or consumed buffer is rejected.
+Only read-only slice parameters can supply returned views. Local views use `let`;
+stored views and mutable returned views remain unsupported. Slice elements cannot
+contain owners (`E122`): borrowing an array of owning enums or buffers is not yet
+supported. Borrowing a numeric buffer as `[]u8` or `[]i32` remains supported.
+
+`core.views` supplies generic `take` and byte-oriented `trim_ascii`. Try:
+
+```sh
+python3 uni.py run examples/views.uni --backend native
+python3 uni.py test tests/pass/origins.uni --backend all
+python3 benchmark.py local --target wasm
+```
+
+Benchmark reports contain frontend/build/runtime timings and Wasm sizes for two
+small workloads. They are local measurements, not cross-language comparisons.
+
+### Capabilities and I/O
+
+```text
+fn echo() -> !void using IO {
+    let bytes = try read_stdin()
+    try write_stdout(bytes)
+    return
+}
+
+fn main() -> !i32 {
+    with IO = IO {} {
+        try echo()
+    }
+    return 0
+}
+```
+
+`IO` is a compiler-provided empty capability type. Input/output intrinsics require
+it; missing capability access is a compile-time error. Other contexts are ordinary
+user declarations with fields. `using C` becomes a hidden pointer parameter;
+`with C = value { ... }` creates a scoped owning context value. Nested contexts
+restore the outer binding. Contexts cannot contain heap owners in this version.
+
+Capabilities describe language-level dependencies. They are **not a security
+sandbox** for foreign code. The built-in allocator has runtime state, and diagnostic
+`print` does not require `IO`; neither is claimed to satisfy the original proposal's
+zero-global-state goal.
+
+### Modules and core library
+
+```text
+// math.uni
+export fn twice(x: i32) -> i32 { return x * 2 }
+
+// main.uni
+import math.{twice}
+fn main() { print(twice(21)) }
+```
+
+Imports resolve relative to the importing file. `core.*` additionally resolves to
+the bundled core directory. Only exported functions/types/contexts may be imported.
+Private declarations get distinct module identities; cycles, missing exports, and
+conflicting imports are rejected. Local bindings cannot shadow module symbols.
+There is no package registry or dependency manager.
+
+`core.bytes` provides byte analysis; `core.io` provides explicit-capability I/O
+wrappers. Fundamental numeric types and allocation intrinsics remain compiler
+primitives; they have not been moved into an intrinsic-backed library type system.
+
+### Numeric and evaluation rules
+
+Arguments, operands, and constructor fields evaluate left to right. Compound
+assignment captures its original left value before evaluating the right operand.
+Boolean operators and `catch` short-circuit. Return values are captured before
+cleanup.
+
+Integer arithmetic and casts are checked; indexing is bounds-checked. Division
+truncates toward zero; remainder has the dividend's sign. Non-finite/out-of-range
+float-to-integer conversions trap. `f32` rounds at operation boundaries. Numeric
+casts use `as`. Out-of-range literals are rejected during compilation.
+
+Native traps terminate the child process; Wasm traps raise a host error. Automatic
+cleanup is guaranteed for language control flow and error unions, **not** for traps,
+process termination, or host exceptions. The test runner disables child core dumps.
+
+## Generated artifacts and ABI
+
+`build` writes:
+
+- `program`: standalone native executable when the source has `main`.
+- `module.so`: native library with exported functions and compiled test entries.
+- `module.wasm`: core Wasm with memory and declared entry exports.
+- `module.h`: C declarations for public scalar exports.
+- `module.json`: export names, symbols, and scalar signatures.
+- `module.ir.json`: checked, concrete typed IR with source locations.
+- `module.c`: inspectable generated C.
+
+`--target native|wasm|both` selects targets. `--release` enables Clang `-O2`.
+Both modes use Clang; there is no separate fast debug backend. Public exports
+currently require scalar parameters/results and no ambient capability. Export a
+scalar adapter around richer internal functions when needed.
+
+`main` takes no parameters and returns `void`, `i32`, `!void`, or `!i32`. Its value
+is an exit status, not printed output. An unhandled returned error is printed and
+produces exit status 1. Wasm uses the generated `uni_run` entry and explicit host
+imports for output/input. This is not WASI or a Component Model component.
+
+## Boundaries and next steps
+
+No stored or mutable returned views, user-defined destructors, automatic last-use moves, general comptime execution, general symbolic constraint solving,
+raw pointers, user-defined allocators, C imports, async, threads, generic enum
+declarations, borrowed matching, match expressions, closures, dynamic dispatch,
+package manager, LSP, or self-hosting.
+
+There is no formal safety proof or production stability guarantee. Parser tokens
+preserve trivia and spans, but this is not a persistent green/red syntax tree.
+Diagnostics have structured codes and locations, not automatically proven fix-its.
+
+See [SPEC.md](SPEC.md) for the current contract and [V2-REVIEW.md](V2-REVIEW.md) for
+how the supplied v2 proposal relates to this implementation. [ROADMAP.md](ROADMAP.md)
+records the remaining foundation milestones. The project has a local-only Git
+repository on `dev`, with signed checkpoint commits. It remains standalone: no existing product repository, deployment, or system configuration
+was changed, and no remote repository was created.
