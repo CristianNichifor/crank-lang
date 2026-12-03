@@ -1,0 +1,63 @@
+module demo.direct_scalar
+
+fn identity(comptime T: Type, value: T) -> T { return value }
+
+export fn factorial(n: i32) -> i32 {
+    if n <= 1 { return 1 }
+    return n * factorial(n - 1)
+}
+
+export fn forward(n: i32) -> i32 { return twice(n) }
+fn twice(n: i32) -> i32 { return identity(i32, n) * 2 }
+
+export fn nested(n: i32) -> i32 {
+    mut total: i32 = 0
+    mut i: i32 = 0
+    while i < n {
+        i += 1
+        if i == 2 { continue }
+        mut j: i32 = 0
+        while j < 5 {
+            j += 1
+            if j == 2 { continue }
+            if j == 4 { break }
+            total += i * 10 + j
+        }
+        if i == 4 { break }
+    }
+    return total
+}
+
+export fn shadow(value: i32) -> i32 {
+    mut result = value
+    if value > 0 {
+        let value = 7
+        result += value
+    } else {
+        let value = 3
+        result -= value
+    }
+    result *= 2
+    result /= 2
+    result = result % 100
+    return result + value
+}
+
+fn explode() -> bool { assert(false) return true }
+export fn short_circuit() -> bool {
+    return (false and explode()) or (true or explode())
+}
+
+export fn root(value: f64) -> f64 { return sqrt(value) }
+fn main() -> i32 { assert_eq(forward(3), 6) return 0 }
+
+test "recursion and forward specialization" {
+    assert_eq(factorial(5), 120)
+    assert_eq(forward(21), 42)
+}
+test "loop exits and scopes" {
+    assert_eq(nested(9), 172)
+    assert_eq(shadow(5), 17)
+    assert(short_circuit())
+    assert_eq(root(81.0), 9.0)
+}

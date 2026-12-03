@@ -1,0 +1,2 @@
+// expect: R002
+fn main() { let value: i32 = -2147483648 print(value / -1) }

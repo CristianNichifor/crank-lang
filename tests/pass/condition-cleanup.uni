@@ -1,0 +1,99 @@
+fn consume_false(data: Buffer(u8)) -> bool { return false }
+fn condition_error() -> !i32 { return fail("condition failed") }
+fn pending_condition(data: Buffer(u8), value: i32) -> bool {
+    assert(false)
+    return false
+}
+fn inspect_deferred(data: []u8) {
+    assert(data.len == 2)
+    assert(data[0] == 7)
+}
+
+fn inspect_pending_deferred(data: []u8) {
+    assert(live_allocations() == 2)
+    assert(data.len == 2)
+    assert(data[0] == 7)
+}
+
+fn false_condition() -> !i32 {
+    while consume_false(try buffer(u8, 1)) { assert(false) }
+    assert(live_allocations() == 0)
+    return 1
+}
+
+fn repeated_conditions() -> !i32 {
+    mut count = 0
+    while (try buffer(u8, 3)).len > count as usize {
+        assert(live_allocations() == 0)
+        count += 1
+    }
+    assert(count == 3)
+    assert(live_allocations() == 0)
+
+    count = 0
+    while (try buffer(u8, 1)).len > 0 {
+        assert(live_allocations() == 0)
+        count += 1
+        if count < 3 { continue }
+        break
+    }
+    assert(count == 3)
+    assert(live_allocations() == 0)
+    return 1
+}
+
+fn deferred_outer_condition() -> !i32 {
+    mut outer = try buffer(u8, 2)
+    outer[0] = 7
+    defer inspect_deferred(outer)
+    mut count = 0
+    while (try buffer(u8, 1)).len > 0 {
+        assert(live_allocations() == 1)
+        assert(outer[0] == 7)
+        count += 1
+        if count < 2 { continue }
+        break
+    }
+    assert(live_allocations() == 1)
+    return 1
+}
+
+fn failing_condition() -> !i32 {
+    mut outer = try buffer(u8, 2)
+    outer[0] = 7
+    defer inspect_pending_deferred(outer)
+    while pending_condition(try buffer(u8, 1), try condition_error()) {
+        assert(false)
+    }
+    return 1
+}
+
+fn failing_call() -> !i32 {
+    mut outer = try buffer(u8, 2)
+    outer[0] = 7
+    defer inspect_pending_deferred(outer)
+    pending_condition(try buffer(u8, 1), try condition_error())
+    return 1
+}
+
+fn main() {}
+test "false condition consumes owning arguments" {
+    assert((false_condition() catch 0) == 1)
+    assert(live_allocations() == 0)
+}
+test "condition temporaries die on every evaluation and loop exit" {
+    assert((repeated_conditions() catch 0) == 1)
+    assert(live_allocations() == 0)
+}
+test "condition cleanup preserves deferred outer owners" {
+    assert((deferred_outer_condition() catch 0) == 1)
+    assert(live_allocations() == 0)
+}
+test "later condition errors clean earlier pending owners" {
+    assert((failing_condition() catch 0) == 0)
+    assert(live_allocations() == 0)
+}
+test "later call errors run defers before pending owner cleanup" {
+    assert((failing_call() catch 0) == 0)
+    assert(live_allocations() == 0)
+}

@@ -1,0 +1,254 @@
+"""Explicit storage representations for the current C backend.
+
+Use ``BackendLayouts(ir.records).representation(ty)`` for target-independent
+structure and ``.layout(ty, 'wasm32' | 'native64')`` for byte layout. Layout.dump()
+is JSON serializable; Layout.offset('payload', 'v_2', 'f_x') resolves nested C
+member offsets. These are storage layouts, not function calling conventions.
+Native64 describes the conventional 64-bit C ABI (8-byte pointers and alignment).
+Void has a representation but deliberately has no object layout.
+"""
+from dataclasses import dataclass
+from typing import TypeAlias
+from frontend import Ty, VOID
+
+
+@dataclass(frozen=True)
+class Scalar:
+    name: str
+    ctype: str
+    size: int
+    alignment: int
+
+
+@dataclass(frozen=True)
+class Pointer:
+    # Keep the language type symbolic: pointers do not require a complete pointee.
+    pointee: Ty
+    const: bool = False
+
+
+@dataclass(frozen=True)
+class Reference:
+    ty: Ty
+
+
+@dataclass(frozen=True)
+class Field:
+    name: str
+    representation: 'Representation'
+
+
+@dataclass(frozen=True)
+class Struct:
+    fields: tuple[Field, ...]
+
+
+@dataclass(frozen=True)
+class Union:
+    fields: tuple[Field, ...]
+
+
+@dataclass(frozen=True)
+class Array:
+    element: 'Representation'
+    count: int  # Physical C count, including the empty-array sentinel element.
+
+
+Representation: TypeAlias = Scalar | Pointer | Struct | Union | Array | Reference
+
+
+@dataclass(frozen=True)
+class Target:
+    name: str
+    pointer_size: int
+    pointer_alignment: int
+
+
+WASM32 = Target('wasm32', 4, 4)
+NATIVE64 = Target('native64', 8, 8)
+TARGETS = {t.name: t for t in (WASM32, NATIVE64)}
+
+
+@dataclass(frozen=True)
+class FieldLayout:
+    name: str
+    offset: int
+    layout: 'Layout'
+
+
+@dataclass(frozen=True)
+class Layout:
+    kind: str
+    size: int
+    alignment: int
+    fields: tuple[FieldLayout, ...] = ()
+    element: 'Layout | None' = None
+    count: int | None = None
+
+    @property
+    def stride(self):
+        """Array element stride in bytes (None for nonarrays)."""
+        return self.element.size if self.element is not None else None
+
+    def offset(self, *path: str | int) -> int:
+        """Byte offset of nested C members/physical array indices; empty path is 0."""
+        result, current = 0, self
+        for component in path:
+            if isinstance(component, int):
+                if current.element is None or not 0 <= component < current.count:
+                    raise IndexError(component)
+                result += component * current.stride
+                current = current.element
+            else:
+                member = next((f for f in current.fields if f.name == component), None)
+                if member is None:
+                    raise KeyError(component)
+                result += member.offset
+                current = member.layout
+        return result
+
+    def dump(self):
+        result = dict(kind=self.kind, size=self.size, alignment=self.alignment)
+        if self.kind in {'struct', 'union'}:
+            result['fields'] = [dict(name=f.name, offset=f.offset, layout=f.layout.dump())
+                                for f in self.fields]
+        if self.element is not None:
+            result.update(count=self.count, stride=self.stride, element=self.element.dump())
+        return result
+
+
+SCALARS = {name: Scalar(name, ctype, size, size or 1) for name, ctype, size in (
+    ('i32', 'uni_i32', 4), ('u32', 'uni_u32', 4), ('i64', 'uni_i64', 8),
+    ('u64', 'uni_u64', 8), ('usize', 'uni_u64', 8), ('u8', 'uni_u8', 1),
+    ('bool', 'uni_u8', 1), ('f32', 'float', 4), ('f64', 'double', 8),
+    ('void', 'void', 0),
+)}
+C_INT = Scalar('c_int', 'int', 4, 4)
+STRING = Struct((Field('data', Pointer(Ty('char'), const=True)),
+                 Field('len', SCALARS['u64'])))
+
+
+def _align(size, alignment):
+    return (size + alignment - 1) // alignment * alignment
+
+
+def _target(target: str | Target) -> Target:
+    if isinstance(target, str):
+        try:
+            target = TARGETS[target]
+        except KeyError:
+            raise ValueError(f'Unsupported layout target: {target}') from None
+    if target not in (WASM32, NATIVE64):
+        raise ValueError(f'Unsupported layout target: {target}')
+    return target
+
+
+def calculate_layout(rep: Representation, target: str | Target, resolve=None) -> Layout:
+    """Calculate storage layout; resolve maps Ty to Representation when needed.
+
+    Completed references are shared within this call and by-value cycles fail
+    explicitly. Use BackendLayouts.layout for caching across calls.
+    """
+    return _calculate_layout(rep, _target(target), resolve, {}, set())
+
+
+def _calculate_layout(rep, target, resolve, cache, active):
+    if isinstance(rep, Reference):
+        if resolve is None:
+            raise ValueError('Reference layout requires a type resolver')
+        key = (rep.ty, target)
+        if key in cache:
+            return cache[key]
+        if key in active:
+            raise ValueError(f'Recursive by-value representation: {rep.ty}')
+        active.add(key)
+        try:
+            result = _calculate_layout(resolve(rep.ty), target, resolve, cache, active)
+            cache[key] = result
+            return result
+        finally:
+            active.remove(key)
+    if isinstance(rep, Scalar):
+        if not rep.size:
+            raise ValueError('void has no object layout')
+        return Layout('scalar', rep.size, rep.alignment)
+    if isinstance(rep, Pointer):
+        return Layout('pointer', target.pointer_size, target.pointer_alignment)
+    if isinstance(rep, Array):
+        if type(rep.count) is not int or rep.count < 1:
+            raise ValueError('C arrays require a positive concrete physical count')
+        element = _calculate_layout(rep.element, target, resolve, cache, active)
+        return Layout('array', element.size * rep.count, element.alignment,
+                      element=element, count=rep.count)
+    if isinstance(rep, (Struct, Union)):
+        if not rep.fields:
+            raise ValueError('Empty C aggregates require an explicit sentinel field')
+        size, alignment, fields = 0, 1, []
+        names = set()
+        for field in rep.fields:
+            if field.name in names:
+                raise ValueError(f'Duplicate representation field: {field.name}')
+            names.add(field.name)
+            member = _calculate_layout(field.representation, target, resolve, cache, active)
+            offset = _align(size, member.alignment) if isinstance(rep, Struct) else 0
+            size = offset + member.size if isinstance(rep, Struct) else max(size, member.size)
+            alignment = max(alignment, member.alignment)
+            fields.append(FieldLayout(field.name, offset, member))
+        return Layout('struct' if isinstance(rep, Struct) else 'union',
+                      _align(size, alignment), alignment, tuple(fields))
+    raise TypeError(f'Unknown representation: {rep!r}')
+
+
+class BackendLayouts:
+    """One registry per concrete IR; do not mutate records after constructing it."""
+    def __init__(self, records=None):
+        self.records = records if records is not None else {}
+        self._representations = {}
+        self._layouts = {}
+        self._active = set()
+
+    def representation(self, ty: Ty) -> Representation:
+        if ty in self._representations:
+            return self._representations[ty]
+        if ty in self._active:
+            raise ValueError(f'Recursive by-value representation: {ty}')
+        self._active.add(ty)
+        try:
+            rep = self._representation(ty)
+            self._representations[ty] = rep
+            return rep
+        finally:
+            self._active.remove(ty)
+
+    def _representation(self, ty):
+        if ty.name in SCALARS:
+            return SCALARS[ty.name]
+        if ty.name == 'str':
+            return STRING
+        if ty.name in {'array', 'slice', 'buffer', 'error'} and ty.elem is None:
+            raise ValueError(f'Missing element type: {ty.name}')
+        if ty.name == 'array':
+            if type(ty.size) is not int or ty.size < 0:
+                raise ValueError(f'Array length must be concrete and nonnegative: {ty}')
+            return Struct((Field('data', Array(Reference(ty.elem), max(1, ty.size))),))
+        if ty.name in {'slice', 'buffer'}:
+            return Struct((Field('data', Pointer(ty.elem)), Field('len', SCALARS['u64'])))
+        if ty.name == 'error':
+            return Struct((Field('failed', C_INT), Field('error', Reference(Ty('str'))),
+                           Field('value', Reference(ty.elem if ty.elem != VOID else Ty('u8')))))
+        if ty.name in self.records:
+            record = self.records[ty.name]
+            if record.kind == 'enum':
+                fields = tuple(Field(f'v_{i}', Reference(v.attrs['type']))
+                               for i, v in enumerate(record.children, 1) if v.attrs['type'] != VOID)
+                payload = Union(fields or (Field('empty', SCALARS['u8']),))
+                return Struct((Field('tag', SCALARS['u32']), Field('payload', payload)))
+            fields = tuple(Field(f'f_{f.value}', Reference(f.attrs['type']))
+                           for f in record.children)
+            return Struct(fields or (Field('empty', SCALARS['u8']),))
+        raise ValueError(f'No C representation for {ty}')
+
+    def layout(self, ty: Ty, target: str | Target) -> Layout:
+        """Return a shared immutable layout cached by concrete type and target."""
+        return _calculate_layout(Reference(ty), _target(target), self.representation,
+                                 self._layouts, set())

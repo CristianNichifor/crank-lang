@@ -14,6 +14,13 @@ from backend import build
 
 ROOT=Path(__file__).resolve().parent
 
+# Proven Stage-1 coverage must not silently regress into unsupported skips.
+DIRECT_REQUIRED = {
+    "examples/direct-scalar.uni", "tests/pass/numeric-boundaries.uni",
+    "tests/pass/shift-width.uni", "tests/pass/wide-multiply.uni",
+    "tests/trap/overflow.uni", "tests/trap/wide-multiply-overflow.uni",
+}
+
 def no_core_dump(): resource.setrlimit(resource.RLIMIT_CORE,(0,0))
 
 def command(args, input=b"", timeout=15, env=None):
@@ -27,12 +34,34 @@ def checked(path):
 
 def verify():
     start=time.monotonic(); results=[]
+    direct_coverage = {"supported": [], "unsupported": [], "comparisons": 0}
     output=ROOT/"outputs"/"conformance"; output.mkdir(parents=True,exist_ok=True)
     def record(label,okay,detail=""):
         results.append({"case":label,"passed":bool(okay),"detail":detail})
         print(f"{'PASS' if okay else 'FAIL'} {label}"+(f": {detail}" if detail else ""),flush=True)
+    def direct_artifact(ir, folder, label):
+        from direct_wasm import build as build_direct
+        dest = folder / "direct-wasm"
+        try:
+            build_direct(ir, dest)
+        except Fault as error:
+            if error.diagnostic.code != "W001": raise
+            if label in DIRECT_REQUIRED:
+                raise ValueError(f"Known-supported direct-Wasm fixture regressed: {label}: {error.diagnostic.message}") from error
+            direct_coverage["unsupported"].append({"case": label, "reason": error.diagnostic.message})
+            return None
+        direct_coverage["supported"].append(label)
+        return dest
+    def compare_direct(reference, direct, label, sample=b""):
+        if direct is None: return
+        run = command(["node", ROOT / "wasm-differential.mjs", reference, direct], sample)
+        compared = json.loads(run.stdout)["compared"] if run.returncode == 0 else 0
+        okay = run.returncode == 0 and compared > 0
+        detail = run.stderr.decode() if run.returncode else "no executable entries" if not compared else ""
+        record(label + " direct/Clang Wasm differential", okay, detail)
+        if okay: direct_coverage["comparisons"] += compared
     unit = command([sys.executable,"-m","unittest","discover","-s",ROOT/"tests","-p","test_*.py"])
-    record("affine proof unit tests",unit.returncode==0,unit.stderr.decode() if unit.returncode else "")
+    record("compiler unit tests",unit.returncode==0,unit.stderr.decode() if unit.returncode else "")
     for path in [*sorted((ROOT/"examples"/"invalid").glob("*.uni")),*sorted((ROOT/"tests"/"reject").rglob("main.uni")),*sorted((ROOT/"tests"/"reject").glob("*.uni"))]:
         expected=path.read_text().splitlines()[0].removeprefix("// expect: ").strip()
         try: checked(path); record("reject "+str(path.relative_to(ROOT)),False,"accepted invalid program")
@@ -43,6 +72,7 @@ def verify():
         label=str(path.relative_to(ROOT)); folder=output/path.parent.name/path.stem
         try:
             ir=checked(path)
+            direct = direct_artifact(ir, folder, label)
             # Interpreter reference for every embedded test.
             references={}
             for i,t in enumerate(ir.tests):
@@ -52,6 +82,8 @@ def verify():
             for release in (False,True):
                 mode="release" if release else "debug"; dest=folder/mode
                 artifacts,manifest=build(ir,dest,optimize=release)
+                sample=(path.parent/"sample.txt").read_bytes() if (path.parent/"sample.txt").exists() else b""
+                compare_direct(dest, direct, f"{label} {mode}", sample)
                 for name,reference in references.items():
                     native=command([sys.executable,ROOT/"uni.py","call",dest,name])
                     wasm=command(["node",ROOT/"wasm-call.mjs",dest,name])
@@ -79,14 +111,22 @@ def verify():
             record(label,False,detail)
     for path in sorted((ROOT/"tests"/"trap").glob("*.uni")):
         try:
-            ir=checked(path); dest=output/"traps"/path.stem; build(ir,dest)
+            ir=checked(path); folder=output/"traps"/path.stem
+            direct = direct_artifact(ir, folder, str(path.relative_to(ROOT)))
             expected=path.read_text().splitlines()[0].removeprefix("// expect: ").strip()
             try: Interpreter(ir,lambda _:None).run(); code="none"
             except Fault as e: code=e.diagnostic.code
-            native=command([dest/"program"]); wasm=command(["node",ROOT/"wasm-call.mjs",dest,"__run"])
-            record("runtime trap "+path.name,code==expected and native.returncode!=0 and wasm.returncode!=0,f"interpreter={code}, native={native.returncode}, wasm={wasm.returncode}")
+            for release in (False, True):
+                mode = "release" if release else "debug"
+                dest = folder / mode
+                build(ir,dest,optimize=release)
+                compare_direct(dest, direct, f"runtime trap {path.name} {mode}")
+                native=command([dest/"program"]); wasm=command(["node",ROOT/"wasm-call.mjs",dest,"__run"])
+                record(f"runtime trap {path.name} {mode}",code==expected and native.returncode!=0 and wasm.returncode!=0,f"interpreter={code}, native={native.returncode}, wasm={wasm.returncode}")
         except Exception as e: record("runtime trap "+path.name,False,str(e))
-    summary={"elapsed_seconds":round(time.monotonic()-start,2),"passed":sum(r["passed"] for r in results),"total":len(results),"results":results}
+    missing = DIRECT_REQUIRED - set(direct_coverage["supported"])
+    record("direct Wasm required corpus coverage", not missing, ", ".join(sorted(missing)))
+    summary={"elapsed_seconds":round(time.monotonic()-start,2),"passed":sum(r["passed"] for r in results),"total":len(results),"results":results,"direct_wasm":direct_coverage}
     (output/"report.json").write_text(json.dumps(summary,indent=2)+"\n")
     print(f"\n{summary['passed']}/{summary['total']} conformance cases passed ({summary['elapsed_seconds']}s).")
     print(output/"report.json")

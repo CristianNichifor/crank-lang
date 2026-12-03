@@ -12,7 +12,9 @@ self.onmessage = async ({data}) => {
     });
     const values=args.map((a,i)=>['i64','u64','usize'].includes(spec.params[i])?BigInt(a):Number(a));
     if(values.length!==spec.params.length)throw new Error(`Expected ${spec.params.length} arguments`);
-    const result=instance.exports[spec.symbol](...values);
+    let result=instance.exports[spec.symbol](...values);
+    if (['u64','usize'].includes(spec.return)) result=BigInt.asUintN(64,result);
+    else if (spec.return==='u32') result=result>>>0;
     self.postMessage({ok:true,stdout,result:typeof result==='bigint'?String(result):result});
   } catch(e) {self.postMessage({ok:false,error:e.message});}
 };

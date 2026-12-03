@@ -1,0 +1,206 @@
+"""Checked scalar Wasm helpers driven by backend_ops semantic plans.
+
+Arguments are already evaluated and valid language values (notably u8: 0..255).
+Unsigned values use the corresponding Wasm integer bit pattern. Helpers have no
+imports, memory, or calls. `code` leaves one result on the stack and excludes the
+function's final end; `locals` excludes parameters. Failed checks trap.
+
+Wasm integer arithmetic wraps, shifts mask counts, and float division permits
+zero: these instructions need explicit language checks. Signed rem and trapping
+float conversions already have the desired minimum/-1 and truncation semantics.
+Reference: https://webassembly.github.io/spec/core/exec/numerics.html
+"""
+from dataclasses import dataclass
+
+from backend_ops import CheckKind as C, numeric_type, plan_arithmetic, plan_cast
+from wasm_binary import OP, const, local_get, local_set
+
+
+@dataclass(frozen=True)
+class Helper:
+    params: tuple[str, ...]
+    result: str
+    locals: tuple[str, ...]
+    code: bytes
+
+
+def _op(name):
+    return OP[name]
+
+
+def _type(ty):
+    return ty.name if ty.signed is None else "i64" if ty.bits == 64 else "i32"
+
+
+def _c(value, ty):
+    if ty.startswith("i"):
+        bits = int(ty[1:])
+        value = (value + (1 << (bits - 1))) % (1 << bits) - (1 << (bits - 1))
+    return const(value, ty)
+
+
+def _if(condition, yes, no=None, result=None):
+    blocktype = {None: 0x40, "i32": 0x7f, "i64": 0x7e}[result]
+    return (condition + _op("if") + bytes([blocktype]) + yes
+            + (b"" if no is None else _op("else") + no) + _op("end"))
+
+
+def _trap(condition):
+    return _if(condition, _op("unreachable"))
+
+
+def _binary(ty, op, a=0, b=1):
+    return local_get(a) + local_get(b) + _op(f"{ty}.{op}")
+
+
+def _compare_const(ty, op, index, value):
+    return local_get(index) + _c(value, ty) + _op(f"{ty}.{op}")
+
+
+def _wide_arithmetic(op, ty):
+    """64-bit overflow without a wider native integer or floating estimates."""
+    w = "i64"
+    if op == "*":
+        if ty.signed:
+            code = b""
+            for src, dst in ((0, 2), (1, 3)):
+                # abs(MIN) intentionally yields unsigned 2**63, never signed abs.
+                code += _if(_compare_const(w, "lt_s", src, 0),
+                            _c(0, w) + local_get(src) + _op("i64.sub"),
+                            local_get(src), w) + local_set(dst)
+            negative = (_binary(w, "xor") + _c(0, w) + _op("i64.lt_s"))
+            code += _if(negative, _c(ty.bounds.upper, w),
+                        _c(ty.bounds.upper - 1, w), w) + local_set(4)
+        else:
+            code = (local_get(0) + local_set(2) + local_get(1) + local_set(3)
+                    + _c(ty.bounds.upper - 1, w) + local_set(4))
+        # If |b| != 0, reject |a| > limit / |b|, using unsigned division.
+        too_large = (local_get(2) + local_get(4) + local_get(3)
+                     + _op("i64.div_u") + _op("i64.gt_u"))
+        code += _if(_compare_const(w, "ne", 3, 0), _trap(too_large))
+        return Helper((w, w), w, (w, w, w), code + _binary(w, "mul"))
+    instruction = "add" if op == "+" else "sub"
+    code = _binary(w, instruction) + local_set(2)
+    if ty.signed:
+        # add: (a^r)&(b^r); sub: (a^b)&(a^r). Negative means overflow.
+        first = _binary(w, "xor", 0, 2 if op == "+" else 1)
+        second = _binary(w, "xor", 1 if op == "+" else 0, 2)
+        bad = first + second + _op("i64.and") + _c(0, w) + _op("i64.lt_s")
+    else:
+        bad = _binary(w, "lt_u", 2, 0) if op == "+" else _binary(w, "lt_u")
+    return Helper((w, w), w, (w,), code + _trap(bad) + local_get(2))
+
+
+def arithmetic(op: str, type_name: str) -> Helper:
+    plan = plan_arithmetic(op, type_name)
+    ty, w = plan.result, _type(plan.result)
+    checks = {check.kind: check for check in plan.checks}
+    suffix = "s" if ty.signed else "u"
+    if ty.signed is None:
+        code = b""
+        if C.DIVISION_ZERO in checks:
+            code += _trap(_compare_const(w, "eq", 1, 0.0))
+        instruction = {"+": "add", "-": "sub", "*": "mul", "/": "div"}[op]
+        return Helper((w, w), w, (), code + _binary(w, instruction))
+    if C.SHIFT_COUNT in checks:
+        # Unsigned comparison rejects negative counts as well as width or above.
+        code = _trap(_compare_const(w, "ge_u", 1, checks[C.SHIFT_COUNT].bounds.upper))
+        if C.OVERFLOW not in checks:
+            return Helper((w, w), w, (), code + _binary(w, f"shr_{suffix}"))
+        code += _binary(w, "shl") + local_set(2)
+        if ty.bits == 8:
+            bad = _compare_const(w, "gt_u", 2, checks[C.OVERFLOW].bounds.upper - 1)
+        else:
+            # Recovering the original with the matching right shift proves that
+            # no significant/sign bits were lost, including negative lhs values.
+            bad = _binary(w, f"shr_{suffix}", 2, 1) + local_get(0) + _op(f"{w}.ne")
+        return Helper((w, w), w, (w,), code + _trap(bad) + local_get(2))
+    if C.OVERFLOW in checks:
+        if ty.bits == 64:
+            return _wide_arithmetic(op, ty)
+        extend = _op(f"i64.extend_i32_{suffix}")
+        instruction = {"+": "add", "-": "sub", "*": "mul"}[op]
+        code = (local_get(0) + extend + local_get(1) + extend
+                + _op(f"i64.{instruction}") + local_set(2))
+        bounds = checks[C.OVERFLOW].bounds
+        if ty.signed:
+            code += _trap(_compare_const("i64", "lt_s", 2, bounds.lower))
+        # Unsigned comparison also catches unsigned subtraction underflow and
+        # u32 multiplication results that occupy the high half of i64.
+        code += _trap(_compare_const("i64", "gt_s" if ty.signed else "gt_u",
+                                     2, bounds.upper - 1))
+        return Helper((w, w), w, ("i64",), code + local_get(2) + _op("i32.wrap_i64"))
+    if C.DIVISION_ZERO in checks:
+        # div_s traps on MIN/-1; rem_s returns zero there (no overflow trap).
+        instruction = ("div" if op == "/" else "rem") + "_" + suffix
+    else:
+        instruction = {"&": "and", "|": "or", "^": "xor"}[op]
+    return Helper((w, w), w, (), _binary(w, instruction))
+
+
+def cast(source: str, target: str) -> Helper:
+    plan = plan_cast(source, target)
+    src, dst = plan.operands[0], plan.result
+    sw, dw = _type(src), _type(dst)
+    code, scratch = b"", ()
+    if plan.truncate_before_checks:
+        scratch = ("f64",)
+        code = local_get(0) + (_op("f64.promote_f32") if sw == "f32" else b"")
+        code += _op("f64.trunc") + local_set(1)
+    for check in plan.checks:
+        if check.kind == C.FLOAT_CAST_RANGE:
+            bounds = check.bounds
+            valid = (_compare_const("f64", "ge", 1, float(bounds.lower))
+                     + _compare_const("f64", "lt", 1, float(bounds.upper))
+                     + _op("i32.and") + _op("i32.eqz"))
+            code += _trap(valid)
+        elif check.kind == C.CAST_NEGATIVE:
+            code += _trap(_compare_const(sw, "lt_s", 0, 0))
+        elif check.kind == C.CAST_RANGE:
+            code += _trap(_compare_const(sw, "lt_s", 0, check.bounds.lower))
+            code += _trap(_compare_const(sw, "gt_s", 0, check.bounds.upper - 1))
+        elif check.kind == C.CAST_UPPER_BOUND:
+            code += _trap(_compare_const(sw, "gt_u", 0, check.bounds.upper - 1))
+        else:
+            raise ValueError(f"Unsupported cast check: {check.kind}")
+    if plan.truncate_before_checks:
+        code += local_get(1) + _op(f"{dw}.trunc_f64_{'s' if dst.signed else 'u'}")
+    else:
+        code += local_get(0)
+        if src.signed is None and dst.signed is None:
+            if sw != dw:
+                code += _op("f64.promote_f32" if dw == "f64" else "f32.demote_f64")
+        elif dst.signed is None:
+            code += _op(f"{dw}.convert_{sw}_{'s' if src.signed else 'u'}")
+        elif sw != dw:
+            code += (_op("i32.wrap_i64") if dw == "i32"
+                     else _op(f"i64.extend_i32_{'s' if src.signed else 'u'}"))
+    return Helper((sw,), dw, scratch, code)
+
+
+def comparison(op: str, type_name: str) -> Helper:
+    ty = numeric_type(type_name)
+    names = {"==": "eq", "!=": "ne", "<": "lt", "<=": "le", ">": "gt", ">=": "ge"}
+    if op not in names:
+        raise ValueError(f"Unsupported comparison: {op!r}")
+    name, w = names[op], _type(ty)
+    if ty.signed is not None and op not in {"==", "!="}:
+        name += "_s" if ty.signed else "_u"
+    return Helper((w, w), "i32", (), _binary(w, name))
+
+
+def sqrt(type_name: str) -> Helper:
+    ty = numeric_type(type_name)
+    if ty.signed is not None:
+        raise ValueError("sqrt requires a floating-point type")
+    w = _type(ty)
+    code = _trap(_compare_const(w, "lt", 0, 0.0))
+    return Helper((w,), w, (), code + local_get(0) + _op(f"{w}.sqrt"))
+
+
+def negate(type_name: str) -> Helper:
+    ty = numeric_type(type_name)
+    if ty.signed is not None:
+        raise ValueError("Integer negation requires checked subtraction from zero")
+    w = _type(ty)
+    return Helper((w,), w, (), local_get(0) + _op(f"{w}.neg"))

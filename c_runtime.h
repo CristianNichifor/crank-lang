@@ -39,13 +39,6 @@ static void uni_integer(uni_i64 x, int is_unsigned) {
 }
 #endif
 static void uni_trap(void) { __builtin_trap(); }
-static uni_u64 uni_index(uni_i64 i, uni_u64 len) {
-    if (i < 0 || (uni_u64)i >= len) uni_trap();
-    return (uni_u64)i;
-}
-static void uni_range(uni_i64 start, uni_i64 end, uni_u64 len) {
-    if (start < 0 || end < start || (uni_u64)end > len) uni_trap();
-}
 static int uni_str_eq(uni_str a, uni_str b) {
     if (a.len != b.len) return 0;
     for (uni_u64 i = 0; i < a.len; ++i) if (a.data[i] != b.data[i]) return 0;

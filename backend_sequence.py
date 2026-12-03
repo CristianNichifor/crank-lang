@@ -1,0 +1,207 @@
+"""Target-neutral execution recipes for the structured typed IR backend.
+
+Emit steps in order, preserving nested BRANCH bodies. Indices address the
+caller's operands, never AST nodes retained by a plan. The emitter keeps original
+evaluated values separately from adapted/prepared slots: CLEAR_SOURCE always
+clears the original value. Expressions can exit through `try`; no subsequent
+step on that path executes. These are recipes, not an expression interpreter.
+
+STAGE_OWNER captures the adapted argument in a cleanup-tracked temporary before
+CLEAR_SOURCE invalidates the original. HANDOFF_OWNER copies that pending owner
+to an untracked call value and clears the pending temporary. It cannot evaluate
+language expressions or fail. INVOKE follows all handoffs without intervening
+fallible work. Context lookup and call-result capture remain emitter concerns.
+
+MUTABLE_PLACE resolves a place once; CAPTURE_ADDRESS freezes its address before
+later operands run. Mutable slice arguments instead ADAPT then CAPTURE_VALUE.
+BORROW includes view adaptation/capture, as in the existing backend's borrow.
+CAPTURE_RESULT builds a constructor from all evaluated slots. CAPTURE_RETURN
+captures the adapted return value without registering it for local cleanup.
+INITIALIZE_RESULT selects lhs (and/or) or lhs success payload (catch); void
+results require no storage. SET_RESULT likewise does nothing for void results.
+CLEANUP_BRANCH cleans the scope opened by ENTER_SCOPE and closes that scope;
+CLEANUP_ALL runs function cleanup. A BRANCH must emit its body only under its
+gate; cleanup of an early exit remains the expression emitter's responsibility.
+
+MARK_TEMPORARIES saves the current scope and its temporary checkpoint locally
+to this recipe invocation. RELEASE_TEMPORARIES releases only new temporaries in
+that marked scope, preserving existing owners and defers. Capture the condition
+result before release; the caller tests it only after the recipe completes.
+Nested expression recipes must not overwrite an outer recipe's checkpoint.
+"""
+
+from dataclasses import dataclass
+from enum import Enum
+
+from frontend import Ty, BOOL
+from ownership import owns
+
+
+class StepKind(Enum):
+    MARK_TEMPORARIES = "mark_temporaries"
+    RELEASE_TEMPORARIES = "release_temporaries"
+    EVALUATE = "evaluate"
+    BORROW = "borrow"
+    MUTABLE_PLACE = "mutable_place"
+    CAPTURE_ADDRESS = "capture_address"
+    ADAPT = "adapt"
+    CAPTURE_VALUE = "capture_value"
+    STAGE_OWNER = "stage_owner"
+    CLEAR_SOURCE = "clear_source"
+    HANDOFF_OWNER = "handoff_owner"
+    INVOKE = "invoke"
+    CAPTURE_RESULT = "capture_result"
+    SNAPSHOT = "snapshot"
+    COMBINE = "combine"
+    STORE = "store"
+    CAPTURE_RETURN = "capture_return"
+    EMPTY_RETURN = "empty_return"
+    CLEANUP_ALL = "cleanup_all"
+    RETURN = "return"
+    INITIALIZE_RESULT = "initialize_result"
+    BRANCH = "branch"
+    ENTER_SCOPE = "enter_scope"
+    SET_RESULT = "set_result"
+    CLEANUP_BRANCH = "cleanup_branch"
+
+
+class Gate(Enum):
+    TRUE = "true"
+    FALSE = "false"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class Parameter:
+    ty: Ty
+    mutable: bool = False
+
+
+@dataclass(frozen=True)
+class Step:
+    kind: StepKind
+    index: int | None = None
+    source_type: Ty | None = None
+    target_type: Ty | None = None
+    operator: str | None = None
+    gate: Gate | None = None
+    body: tuple["Step", ...] = ()
+
+
+def plan_eager(types) -> tuple[Step, ...]:
+    """Evaluate operands once, left to right; caller then applies its operation."""
+    return tuple(Step(StepKind.EVALUATE, i, ty) for i, ty in enumerate(types))
+
+
+def plan_condition(source_type: Ty) -> tuple[Step, ...]:
+    """Capture a checked boolean condition, releasing its owners before testing."""
+    if source_type != BOOL:
+        raise ValueError("Condition must have boolean type")
+    return (Step(StepKind.MARK_TEMPORARIES),
+            Step(StepKind.EVALUATE, 0, source_type),
+            Step(StepKind.INITIALIZE_RESULT, 0, source_type, BOOL),
+            Step(StepKind.RELEASE_TEMPORARIES))
+
+
+def plan_constructor(types, result_type: Ty) -> tuple[Step, ...]:
+    """Array elements, record fields in source order, or zero/one enum payload."""
+    types = tuple(types)
+    return (plan_eager(types)
+            + (Step(StepKind.CAPTURE_RESULT, target_type=result_type),)
+            + tuple(Step(StepKind.CLEAR_SOURCE, i, ty) for i, ty in enumerate(types)))
+
+
+def plan_call(source_types, parameters, records) -> tuple[Step, ...]:
+    """Plan an ordinary resolved call, with comptime parameters already erased.
+
+    source_types describe actual expressions (unwrap mutable argument prefixes).
+    records is the IR record/enum mapping used by ownership. No nodes or mapping
+    are retained. The final INVOKE captures the result in the emitter as usual.
+    """
+    sources, params = tuple(source_types), tuple(parameters)
+    if len(sources) != len(params):
+        raise ValueError("Call argument and parameter counts differ")
+    steps, handoffs = [], []
+    for i, (source, param) in enumerate(zip(sources, params)):
+        target = param.ty
+        def step(kind):
+            return Step(kind, i, source, target)
+        if param.mutable:
+            steps.append(step(StepKind.MUTABLE_PLACE))
+            if target.name == "slice":
+                steps.extend((step(StepKind.ADAPT), step(StepKind.CAPTURE_VALUE)))
+            else:
+                steps.append(step(StepKind.CAPTURE_ADDRESS))
+        elif target.name == "slice":
+            steps.append(step(StepKind.BORROW))
+        else:
+            steps.extend((step(StepKind.EVALUATE), step(StepKind.ADAPT)))
+            if owns(target, records):
+                steps.extend((step(StepKind.STAGE_OWNER), step(StepKind.CLEAR_SOURCE)))
+                handoffs.append(Step(StepKind.HANDOFF_OWNER, i, target, target))
+    return tuple(steps + handoffs + [Step(StepKind.INVOKE)])
+
+
+def plan_assignment(source_type: Ty, target_type: Ty,
+                    operator: str = "=") -> tuple[Step, ...]:
+    """Indices 0/1 mean destination/RHS; snapshot precedes any RHS effects."""
+    if operator not in {"=", "+=", "-=", "*=", "/=", "%="}:
+        raise ValueError(f"Unsupported assignment operator: {operator!r}")
+    steps = [Step(StepKind.MUTABLE_PLACE, 0, target_type, target_type),
+             Step(StepKind.CAPTURE_ADDRESS, 0, target_type, target_type)]
+    if operator != "=":
+        steps.append(Step(StepKind.SNAPSHOT, 0, target_type, target_type))
+    steps.append(Step(StepKind.EVALUATE, 1, source_type))
+    if operator != "=":
+        steps.append(Step(StepKind.COMBINE, 1, source_type, target_type,
+                          operator=operator[:-1]))
+    steps.extend((Step(StepKind.ADAPT, 1, source_type, target_type),
+                  Step(StepKind.STORE, 1, source_type, target_type)))
+    return tuple(steps)
+
+
+def plan_return(source_type: Ty | None, target_type: Ty) -> tuple[Step, ...]:
+    """EMPTY_RETURN produces void or an empty success error union as appropriate."""
+    if source_type is None:
+        steps = (Step(StepKind.EMPTY_RETURN, target_type=target_type),)
+    else:
+        steps = (Step(StepKind.EVALUATE, 0, source_type),
+                 Step(StepKind.ADAPT, 0, source_type, target_type),
+                 Step(StepKind.CAPTURE_RETURN, 0, source_type, target_type),
+                 Step(StepKind.CLEAR_SOURCE, 0, source_type))
+    return steps + (Step(StepKind.CLEANUP_ALL), Step(StepKind.RETURN))
+
+
+def plan_short_circuit(operator: str, left_type: Ty,
+                       result_type: Ty) -> tuple[Step, ...]:
+    """RHS index 1 exists only inside the conditional branch's cleanup scope."""
+    gates = {"and": Gate.TRUE, "or": Gate.FALSE, "catch": Gate.FAILED}
+    if operator not in gates:
+        raise ValueError(f"Unsupported short-circuit operator: {operator!r}")
+    body = (Step(StepKind.ENTER_SCOPE),
+            Step(StepKind.EVALUATE, 1, result_type),
+            Step(StepKind.SET_RESULT, 1, result_type, result_type),
+            Step(StepKind.CLEAR_SOURCE, 1, result_type),
+            Step(StepKind.CLEANUP_BRANCH))
+    steps = (Step(StepKind.EVALUATE, 0, left_type),
+             Step(StepKind.INITIALIZE_RESULT, 0, left_type, result_type,
+                  operator=operator),
+             Step(StepKind.BRANCH, 0, left_type, result_type,
+                  gate=gates[operator], body=body))
+    if operator == "catch":
+        steps += (Step(StepKind.CLEAR_SOURCE, 0, left_type),)
+    return steps
+
+
+def plan_move(ty: Ty, records) -> tuple[Step, ...]:
+    """Capture operand 0 into values[0], then invalidate its owning source.
+
+    The frontend validates move eligibility. CAPTURE_VALUE registers an owning
+    result for cleanup until its consumer transfers it; this is not a handoff.
+    Non-owning types need no source invalidation.
+    """
+    steps = (Step(StepKind.MUTABLE_PLACE, 0, ty, ty),
+             Step(StepKind.CAPTURE_VALUE, 0, ty, ty))
+    if owns(ty, records):
+        steps += (Step(StepKind.CLEAR_SOURCE, 0, ty),)
+    return steps

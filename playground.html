@@ -18,10 +18,10 @@ pre { font: 13px/1.65 ui-monospace, monospace; white-space: pre-wrap; overflow-w
 .wasm h2 { font-size: 16px; margin: 0 0 8px; } #wasmResult { font-family: ui-monospace, monospace; }
 footer { margin-top: 20px; } @media(max-width: 850px) { .grid { grid-template-columns: 1fr; } body { padding: 16px; } header { align-items: start; } }
 </style></head><body>
-<header><div><h1>Unified <span class="muted">/ language lab</span></h1><p class="muted">Edit a program. Check its types. Run it locally.</p></div><span class="badge">EXPERIMENTAL v0.1</span></header>
-<div class="toolbar"><label for="example">Example</label><select id="example"></select><button class="primary" data-action="run">Run</button><button id="compile" class="primary">Compile & run Wasm</button><button data-action="check">Check</button><button data-action="test">Test</button><button data-action="ast">Inspect AST</button><span id="status">Ready</span></div>
+<header><div><h1>Unified <span class="muted">/ language lab</span></h1><p class="muted">Edit a program. Check its types. Run it locally.</p></div><span class="badge">EXPERIMENTAL</span></header>
+<div class="toolbar"><label for="example">Example</label><select id="example"></select><button class="primary" data-action="run">Run</button><label for="wasmBackend">Wasm backend</label><select id="wasmBackend"><option value="clang">Clang · full language</option><option value="direct">Direct · scalar subset</option></select><button id="compile" class="primary">Compile & run Wasm</button><button data-action="check">Check</button><button data-action="test">Test</button><button data-action="ast">Inspect AST</button><span id="status">Ready</span></div>
 <div class="grid"><section class="panel"><div class="label">Source · .uni</div><textarea id="source" aria-label="Source code" spellcheck="false"></textarea></section><section class="panel"><div class="label">Output / diagnostics</div><pre id="output" role="status">Choose an example and press Run. Ctrl+Enter also runs the current program.</pre></section></div>
-<section class="wasm"><h2>Real WebAssembly exports</h2><p class="muted">Numeric exports from the prebuilt example. “Compile & run Wasm” compiles your current editor source through Clang and executes it in a worker with a five-second timeout.</p><div class="toolbar"><select id="wasmFunction" aria-label="WebAssembly function"></select><input id="wasmArgs" aria-label="Arguments separated by commas" value="100" placeholder="Arguments, comma-separated"><button id="wasmCall">Call Wasm</button><span id="wasmResult">Loading module…</span></div></section>
+<section class="wasm"><h2>Real WebAssembly exports</h2><p class="muted">Compile your editor source with the selected backend, then call its exports below. For Direct Wasm, start with direct-scalar.uni. Execution runs in a worker with a five-second timeout.</p><div class="toolbar"><select id="wasmFunction" aria-label="WebAssembly function"></select><input id="wasmArgs" aria-label="Arguments separated by commas" value="100" placeholder="Arguments, comma-separated"><button id="wasmCall">Call Wasm</button><span id="wasmResult">Loading module…</span></div></section>
 <footer class="muted">Supported: functions, fixed arrays, read-only views, explicit mutability, type/integer generics, affine shapes, enums, exhaustive matching, UFCS, contexts, errors, loops, and tests.<br>Move-only buffers, deterministic cleanup, native/Wasm compilation, and real module imports through the CLI. Inferred returned views and last-use cleanup; no async; this is an experimental language. Source stays on this machine; examples are not saved.</footer>
 <script>
 const editor = document.querySelector('#source'), output = document.querySelector('#output'), status = document.querySelector('#status');
@@ -35,6 +35,21 @@ function runWasm(bytes, manifest, name, args=[]) {
     worker.postMessage({bytes,manifest,name,args});
   });
 }
+function loadExports(bytes, exports, preferred) {
+  wasm = bytes; manifest = exports;
+  const select = document.querySelector('#wasmFunction'); select.replaceChildren();
+  for (const name of Object.keys(manifest).filter(n=>!n.startsWith('__'))) {
+    select.add(new Option(`${name}(${manifest[name].params.join(', ')})`, name));
+  }
+  if (preferred && manifest[preferred]) select.value = preferred;
+  const ready = select.options.length > 0;
+  document.querySelector('#wasmCall').disabled = !ready;
+  document.querySelector('#wasmResult').textContent = ready ? 'Module ready' : 'No public exports in this program';
+  select.onchange = () => {
+    document.querySelector('#wasmArgs').value = manifest[select.value]?.params.map(()=> '0').join(', ') || '';
+  };
+  select.onchange();
+}
 async function initialize() {
   examples = await (await fetch('/examples')).json();
   const select = document.querySelector('#example');
@@ -42,13 +57,10 @@ async function initialize() {
   select.value = 'telemetry.uni'; editor.value = examples[select.value];
   select.onchange = () => { editor.value = examples[select.value]; status.textContent = 'Ready'; };
   try {
-    manifest = await (await fetch('/module.json')).json();
+    const exports = await (await fetch('/module.json')).json();
     const bytes = await (await fetch('/module.wasm')).arrayBuffer();
-    wasm = bytes;
-    const fns = document.querySelector('#wasmFunction');
-    for (const name of Object.keys(manifest).filter(n=>!n.startsWith('__'))) fns.add(new Option(`${name}(${manifest[name].params.join(', ')})`, name));
-    fns.value = 'sum_to'; document.querySelector('#wasmResult').textContent = 'Module ready';
-    fns.onchange = () => { document.querySelector('#wasmArgs').value = fns.value === 'square' ? '12' : fns.value === 'clamp' ? '20, 0, 10' : '100'; };
+    loadExports(bytes, exports, 'sum_to');
+    document.querySelector('#wasmArgs').value = '100';
   } catch (e) { document.querySelector('#wasmResult').textContent = 'Run the CLI build command to enable Wasm.'; }
 }
 async function execute(action) {
@@ -81,13 +93,18 @@ document.querySelector('#wasmCall').onclick = async () => {
 document.querySelector('#compile').onclick=async()=>{
   const button=document.querySelector('#compile');button.disabled=true;status.textContent='Compiling…';
   try {
-    const r=await(await fetch('/compile',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source:editor.value})})).json();
+    const r=await(await fetch('/compile',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source:editor.value,backend:document.querySelector("#wasmBackend").value})})).json();
     if(!r.ok)throw new Error(r.error || r.diagnostics.join('\n'));
-    if(!r.manifest.__run)throw new Error('Compilation succeeded; add a main function to run it here.');
     const bytes=Uint8Array.from(atob(r.wasm),c=>c.charCodeAt(0));
+    loadExports(bytes, r.manifest);
+    if (!r.manifest.__run) {
+      output.textContent = 'Compiled successfully. Call an exported function below.';
+      status.textContent = `${r.backend} Wasm · ${r.bytes} bytes`;
+      return;
+    }
     const result=await runWasm(bytes,r.manifest,'__run');
     output.textContent=result.stdout || '(no output)';
-    status.textContent=`Compiled Wasm · ${r.bytes} bytes · exit ${result.result}`;
+    status.textContent=`${r.backend} Wasm · ${r.bytes} bytes · exit ${result.result}`;
   }catch(e){output.textContent=e.message;status.textContent='Compilation/execution rejected';}
   finally{button.disabled=false;}
 };

@@ -199,7 +199,10 @@ statement boundary within their declaring block. A live view extends every backi
 owner's lifetime. Deferred uses retain owners until scope exit. Analysis is
 conservative across branches and loops; this is not a guarantee of the earliest
 possible release on every execution path. Unconsumed expression temporaries are
-destroyed at the end of their full statement. Return, `try`, break, and continue
+destroyed at the end of their full statement. Each `while` condition evaluation
+has a separate temporary boundary: its boolean is captured, then its temporary
+owners are destroyed before entering the body or exiting on false. Owners remain
+registered during evaluation so `try` propagation can unwind them. Return, `try`, break, and continue
 perform the corresponding exit cleanups.
 Pending owning call arguments remain owned by the caller until all arguments have
 evaluated; if a later argument propagates an error, earlier arguments are cleaned
@@ -237,9 +240,31 @@ shadowing are rejected. Imports are resolved before type checking.
 
 Both execution paths consume concrete structured typed IR. Checked matches lower
 to ordinary scoped bindings and branches before ownership, origin, and liveness
-analysis. C generation sequences
-expressions with temporaries and inserts arithmetic/bounds/cast checks, context
-arguments, explicit move invalidation, and cleanup. Clang emits native or core Wasm.
+analysis. Target-independent storage schemas drive C declarations. Explicit native64 and
+wasm32 layouts describe sizes, alignments, field offsets, and physical array strides.
+Generated C asserts these layouts, including primitive and pointer ABI assumptions;
+native targets require 8-byte pointer size/alignment. `module.layouts.json` records
+both modeled layouts, without defining a public aggregate ABI. Empty arrays retain
+one physical sentinel element, and empty records retain one byte.
+
+Immutable numeric operation plans specify arithmetic and cast checks before C
+emission. Shift counts must be nonnegative and smaller than the operand bit width.
+Integer left shifts use checked multiplication; signed right shifts are arithmetic.
+Access plans specify ordered index/range guards. Evaluation recipes sequence eager
+operands and constructors, stage owning arguments until all arguments finish,
+capture assignment destinations and original values before the RHS, capture returns
+before cleanup, and keep short-circuit RHS work inside its branch. Move recipes
+capture the value before clearing its owning source.
+
+Typed destruction plans specify buffer release, success-only error payload cleanup,
+forward array traversal, reverse record fields, and active enum payload cleanup.
+A lexical scheduler orders nested scope exits, reverse deferred calls before reverse
+owners, and temporary release. Exit emission does not consume scope registrations,
+so multiple control-flow paths can share the same cleanup policy.
+
+The C backend renders these plans and still handles structured control flow,
+capability arguments, and intrinsic operations. The plans are per-operation recipes,
+not a complete target-independent lowered program. Clang emits native or core Wasm.
 There is no SSA optimization pipeline or custom fast backend.
 
 Public external functions currently have scalar signatures and no context. Their
@@ -251,3 +276,35 @@ Component Model ABI.
 become exit status; returned errors print a message and exit 1. Wasm exposes an
 adapter named `uni_run`. Primitive widths and overflow semantics match both
 backends; `usize` is fixed at 64 bits. Runtime traps fail the process/guest.
+
+
+## Experimental direct-Wasm stage 1
+
+`--backend direct-wasm` and `build --target wasm --wasm-backend direct` opt into
+binary emission without Clang. The default remains the full-language C/Clang
+backend. The direct backend consumes the same checked, concrete structured IR.
+
+Supported types are bool, void results, and all numeric scalar types, preserving
+64-bit usize. Supported operations include literals, local bindings/assignment,
+function calls and recursion, concrete generic specializations, if/while,
+break/continue, short-circuit and/or, checked arithmetic/casts, scalar comparisons,
+assert/assert_eq, and sqrt. Integer arithmetic never silently wraps; float division
+by zero, invalid shifts, and invalid casts trap under the ordinary language rules.
+
+Every concrete function body and signature is checked, including unused functions
+and dead branches. Unsupported types, operations, capabilities, mutable parameters,
+aggregates, allocation, errors, defer, for-loops and print produce `W001`. Templates
+that are never instantiated are frontend-checked but have no concrete backend body.
+There is no silent fallback to Clang and no direct-backend release/optimization mode.
+
+The module uses scalar Wasm values, function-local slots, structured branches, and
+helper functions for checked numeric operations. It has no imports, linear memory,
+shadow stack, allocator or aggregate ABI. Public scalar exports and test/main
+manifest entries match the Clang backend. Raw foreign callers must supply valid
+language-typed arguments, including u8 and bool ranges. Main accepts no arguments
+and returns void or i32; the generated uni_run wrapper returns an i32 exit status.
+
+Differential validation compares exact integer results and float bits, preserving
+signed zero. NaN payload bits are unspecified; compare NaN classification. A trap is
+compared as a trap outcome, not by runtime-specific diagnostic text. Current execution
+uses Node; additional Wasm engines and a larger fuzz corpus remain validation work.

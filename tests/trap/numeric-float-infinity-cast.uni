@@ -1,0 +1,2 @@
+// expect: R002
+fn main() { let large: f64 = 1.0e308 let infinity = large * large print(infinity as i64) }

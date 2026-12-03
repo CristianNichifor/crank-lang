@@ -1,0 +1,2 @@
+// expect: R002
+fn main() { let value: u64 = 2 print(value << 63) }

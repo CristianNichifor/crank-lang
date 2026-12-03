@@ -1,0 +1,222 @@
+"""Destruction policy and cleanup scheduling independent of C emission."""
+from dataclasses import FrozenInstanceError
+from types import SimpleNamespace
+import unittest
+
+from frontend import Ty, VOID
+from backend_cleanup import (CleanupScheduler, Scope, Owner, Deferred, DestructionPlans,
+                             ReleaseBuffer, OnSuccess, ForEach, DestroyField,
+                             OnVariant, ClearTag)
+
+
+BUFFER = Ty('buffer', Ty('u8'))
+
+
+def record(kind, *fields):
+    return SimpleNamespace(kind=kind, children=[
+        SimpleNamespace(value=name, attrs={'type': ty}) for name, ty in fields])
+
+
+def execute(plan, value, events):
+    """Tiny non-C consumer that makes ordering, guards and clearing observable."""
+    for action in plan.actions:
+        if isinstance(action, ReleaseBuffer):
+            events.append(value['data'])
+            value.update(data=None, len=0)
+        elif isinstance(action, OnSuccess):
+            if not value['failed']:
+                execute(action.payload, value['value'], events)
+        elif isinstance(action, ForEach):
+            for i in range(action.count):
+                execute(action.element, value[i], events)
+        elif isinstance(action, DestroyField):
+            execute(action.plan, value[action.name], events)
+        elif isinstance(action, OnVariant):
+            if value['tag'] == action.tag:
+                execute(action.payload, value['payload'], events)
+        elif isinstance(action, ClearTag):
+            value['tag'] = 0
+        else:
+            raise AssertionError(action)
+
+
+def buffer(name):
+    return {'data': name, 'len': 1}
+
+
+class DestructionTests(unittest.TestCase):
+    def setUp(self):
+        self.plans = DestructionPlans({
+            'Pair': record('record', ('first', BUFFER), ('scalar', Ty('i32')), ('last', BUFFER)),
+            'Choice': record('enum', ('none', VOID), ('pair', Ty('Pair')), ('plain', Ty('u8'))),
+            'Units': record('enum', ('none', VOID)),
+            'Empty': record('record'),
+        })
+
+    def test_scalars_empty_records_and_borrowed_storage(self):
+        for ty in (VOID, Ty('u8'), Ty('i32'), Ty('usize'), Ty('str'), Ty('Empty'), Ty('slice', Ty('u8'))):
+            plan = self.plans.plan(ty)
+            self.assertFalse(plan.owns)
+            self.assertEqual(plan.actions, ())
+        borrowed = self.plans.plan(Ty('slice', BUFFER))
+        self.assertTrue(borrowed.owns)  # Preserve ownership.owns policy.
+        self.assertEqual(borrowed.actions, ())
+
+    def test_buffer_release_clears_descriptor(self):
+        plan = self.plans.plan(BUFFER)
+        self.assertTrue(plan.owns)
+        value, events = buffer('allocation'), []
+        execute(plan, value, events)
+        self.assertEqual(events, ['allocation'])
+        self.assertEqual(value, {'data': None, 'len': 0})
+
+    def test_nested_error_enum_array_record_order_and_guards(self):
+        ty = Ty('error', Ty('array', Ty('Choice'), 3))
+        plan = self.plans.plan(ty)
+        payload = [
+            {'tag': 2, 'payload': {'first': buffer('a'), 'last': buffer('b')}},
+            {'tag': 1},
+            {'tag': 2, 'payload': {'first': buffer('c'), 'last': buffer('d')}},
+        ]
+        events = []
+        execute(plan, {'failed': True}, events)  # Inactive storage need not exist.
+        self.assertEqual(events, [])
+        execute(plan, {'failed': False, 'value': payload}, events)
+        self.assertEqual(events, ['b', 'a', 'd', 'c'])
+        self.assertEqual([v['tag'] for v in payload], [0, 0, 0])
+        execute(plan, {'failed': False, 'value': payload}, events)
+        self.assertEqual(events, ['b', 'a', 'd', 'c'])
+
+    def test_empty_array_and_nonowning_enum(self):
+        empty = self.plans.plan(Ty('array', BUFFER, 0))
+        self.assertTrue(empty.owns)
+        self.assertEqual(empty.actions[0].count, 0)
+        execute(empty, [], [])
+        units = self.plans.plan(Ty('Units'))
+        self.assertFalse(units.owns)
+        self.assertEqual(units.actions, (ClearTag(),))
+        value = {'tag': 1}
+        execute(units, value, [])
+        self.assertEqual(value['tag'], 0)
+        self.assertEqual(self.plans.plan(Ty('error', Ty('Units'))).actions, ())
+        self.assertEqual(self.plans.plan(Ty('error', VOID)).actions, ())
+
+    def test_cache_sharing_and_immutability(self):
+        plan = self.plans.plan(Ty('Pair'))
+        self.assertIs(plan, self.plans.plan(Ty('Pair')))
+        self.assertEqual([a.name for a in plan.actions], ['last', 'first'])
+        self.assertIs(plan.actions[0].plan, plan.actions[1].plan)
+        with self.assertRaises(FrozenInstanceError):
+            plan.owns = False
+        with self.assertRaises(FrozenInstanceError):
+            plan.actions[0].name = 'changed'
+        records = {}
+        for i in range(35):
+            child = BUFFER if i == 0 else Ty(f'R{i-1}')
+            records[f'R{i}'] = record('record', ('a', child), ('b', child))
+        current = DestructionPlans(records).plan(Ty('R34'))
+        for _ in range(35):
+            self.assertIs(current.actions[0].plan, current.actions[1].plan)
+            current = current.actions[0].plan
+
+    def test_invalid_types_and_cycles_do_not_poison_cache(self):
+        for ty in (Ty('unknown'), Ty('buffer'), Ty('array', BUFFER, -1), Ty('array', BUFFER, None)):
+            with self.assertRaises(ValueError):
+                self.plans.plan(ty)
+        registry = DestructionPlans({'A': record('record', ('next', Ty('error', Ty('A'))))})
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError, 'Recursive destruction'):
+                registry.plan(Ty('A'))
+        self.assertEqual(registry.plan(BUFFER).actions, (ReleaseBuffer(),))
+
+
+class CleanupSchedulerTests(unittest.TestCase):
+    def test_nested_unwind_order_and_repeatability(self):
+        scheduler = CleanupScheduler()
+        outer = scheduler.push()
+        a = outer.add_owner('a', BUFFER)
+        b = outer.add_owner('b', BUFFER)
+        d1 = outer.defer('first', {}, [])
+        d2 = outer.defer('second', {}, [])
+        inner = scheduler.push()
+        c = inner.add_owner('c', BUFFER)
+        d3 = inner.defer('inner', {}, [])
+        expected = [d3, c, d2, d1, b, a]
+        self.assertEqual(list(scheduler.unwind(0)), expected)
+        self.assertEqual(list(scheduler.unwind(0)), expected)
+        self.assertEqual(list(scheduler.unwind(1)), [d3, c])
+        self.assertEqual(list(scheduler.unwind(2)), [])
+        self.assertEqual(len(scheduler), 2)
+        self.assertIs(scheduler.pop(), inner)
+        self.assertIs(scheduler.current, outer)
+
+    def test_temporary_partition_retains_order_and_pre_mark_owners(self):
+        scope = Scope()
+        old = scope.add_owner('old', BUFFER, temporary=True)
+        start = scope.mark()
+        t1 = scope.add_owner('t1', Ty('error', BUFFER), temporary=True)
+        local1 = scope.add_owner('local1', BUFFER)
+        t2 = scope.add_owner('t2', BUFFER, temporary=True)
+        local2 = scope.add_owner('local2', BUFFER)
+        self.assertEqual(scope.release_temporaries(start), (t2, t1))
+        self.assertEqual(scope.owners, [old, local1, local2])
+        self.assertEqual(scope.release_temporaries(start), ())
+
+    def test_deferred_snapshots_are_shallow_and_opaque(self):
+        scope = Scope()
+        token, expr = object(), object()
+        env, caps = {'x': token}, [('IO', token)]
+        deferred = scope.defer(expr, env, caps)
+        env['x'] = object()
+        caps.append(('Other', object()))
+        self.assertIs(deferred.expression, expr)
+        self.assertIs(deferred.environment['x'], token)
+        self.assertEqual(deferred.capabilities, [('IO', token)])
+
+    def test_deferred_temporaries_are_released_before_next_cleanup(self):
+        scheduler = CleanupScheduler()
+        outer = scheduler.push()
+        outer.add_owner('outer-owner', BUFFER)
+        outer.defer('outer-defer', {}, [])
+        inner = scheduler.push()
+        inner.add_owner('inner-owner', BUFFER)
+        inner.defer('inner-defer', {}, [])
+        events = []
+        for entry in scheduler.unwind(0):
+            if isinstance(entry, Deferred):
+                events.append(entry.expression)
+                current = scheduler.current  # Outer defer still uses current inner scope.
+                start = current.mark()
+                current.add_owner(entry.expression + '-temp', BUFFER, temporary=True)
+                events.extend(o.value for o in current.release_temporaries(start))
+            elif isinstance(entry, Owner):
+                events.append(entry.value)
+        self.assertEqual(events, ['inner-defer', 'inner-defer-temp', 'inner-owner',
+                                  'outer-defer', 'outer-defer-temp', 'outer-owner'])
+        self.assertEqual([o.value for o in inner.owners], ['inner-owner'])
+
+    def test_pending_argument_owners_remain_available_for_early_unwind(self):
+        scheduler = CleanupScheduler()
+        scope = scheduler.push()
+        local = scope.add_owner('local', BUFFER)
+        start = scope.mark()
+        first = scope.add_owner('arg1', BUFFER, temporary=True)
+        second = scope.add_owner('arg2', Ty('error', BUFFER), temporary=True)
+        self.assertEqual(list(scheduler.unwind(0)), [second, first, local])
+        self.assertEqual(scope.owners, [local, first, second])
+        self.assertEqual(scope.release_temporaries(start), (second, first))
+        self.assertEqual(list(scheduler.unwind(0)), [local])
+
+    def test_invalid_depths_and_marks(self):
+        scheduler = CleanupScheduler()
+        scope = scheduler.push()
+        for invalid in (-1, 2, None, True):
+            with self.assertRaises(ValueError):
+                list(scheduler.unwind(invalid))
+        for invalid in (-1, 1, None, True):
+            with self.assertRaises(ValueError):
+                scope.release_temporaries(invalid)
+
+
+if __name__ == '__main__':
+    unittest.main()

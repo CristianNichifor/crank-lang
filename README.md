@@ -79,6 +79,35 @@ it cannot run under a ptrace-based sandbox.
 execution budget. Compiled CLI executions have a 30-second launcher timeout;
 directly executing a generated binary has no language-level instruction budget.
 
+## Experimental direct Wasm
+
+The scalar subset can now emit `.wasm` directly from Python, without Clang or WAT
+conversion tools. The default Wasm backend still uses Clang and supports the full
+current language.
+
+```sh
+python3 uni.py test examples/direct-scalar.uni --backend direct-wasm
+python3 uni.py run examples/direct-scalar.uni --backend direct-wasm
+python3 uni.py build examples/direct-scalar.uni --target wasm --wasm-backend direct -o outputs/direct-scalar
+node wasm-call.mjs outputs/direct-scalar factorial 5
+python3 benchmark_direct.py stage1
+```
+
+This supports every numeric scalar plus bool/void, checked arithmetic/casts,
+local bindings and assignment, calls/recursion, concrete generic specializations,
+if/while, break/continue, short-circuit booleans, scalar assertions and sqrt.
+It rejects aggregates, strings/print, errors, buffers, capabilities, for-loops,
+defer, and mutable parameters with `W001`. Every concrete function is checked,
+including unused functions and dead branches; uninstantiated generic templates
+remain outside concrete IR. Direct builds do not accept `--release`.
+
+Direct builds write `module.wasm`, `module.json`, and `module.ir.json`; they emit no
+C, memory, or host imports. `test --backend all` retains the three full-language
+reference execution paths. `verify` additionally compares every supported fixture
+against direct Wasm and records unsupported cases separately. Differential tests
+include seeded scalar programs, numeric boundaries, and exact float bits except
+NaN payloads. Node is the currently tested Wasm engine.
+
 ## Browser and terminal playgrounds
 
 ```sh
@@ -89,9 +118,11 @@ python3 uni.py play
 ```
 
 The browser can interpret/check/test edited source, inspect its AST, and **compile
-and run the current source as Wasm**. Wasm executes in a worker with a five-second
-timeout. The separate numeric panel calls the prebuilt scalar exports. To rebuild
-that panel, run `python3 uni.py build examples/numeric.uni`.
+and run the current source as Wasm**. Select Clang for the full language or Direct
+for the scalar subset; `direct-scalar.uni` is a suitable starting example. Compiling
+also loads the current program’s public exports into the call panel. Wasm executes in a worker with a five-second
+timeout. The export panel initially loads the prebuilt numeric example; compiling replaces
+it with your current program’s exports. To rebuild the initial example, run `python3 uni.py build examples/numeric.uni`.
 
 The editor works with one in-memory source file; use the CLI for real module
 imports. It does not save edits. The server binds to loopback only; Ctrl+C stops it.
@@ -151,6 +182,8 @@ fn example() -> !usize {
   boundaries. Live views and deferred uses extend their lifetime. Control-flow
   analysis is conservative; exit cleanup also covers return, `try`, and loop exits.
   Unconsumed expression temporaries are released at the full statement boundary.
+  Each `while` condition releases its temporaries after capturing the boolean,
+  before the body runs or the loop exits.
 - Deferred calls run in reverse registration order before automatic destruction.
   They evaluate their arguments at scope exit, use bindings resolved where they
   were declared, return `void`, and cannot propagate or transfer ownership.
@@ -328,10 +361,17 @@ process termination, or host exceptions. The test runner disables child core dum
 - `module.h`: C declarations for public scalar exports.
 - `module.json`: export names, symbols, and scalar signatures.
 - `module.ir.json`: checked, concrete typed IR with source locations.
+- `module.layouts.json`: internal native64/wasm32 sizes, alignments, and field offsets.
 - `module.c`: inspectable generated C.
 
 `--target native|wasm|both` selects targets. `--release` enables Clang `-O2`.
-Both modes use Clang; there is no separate fast debug backend. Public exports
+Both modes use Clang; there is no separate fast debug backend. Storage schemas
+drive the C declarations and compile-time layout assertions. Native builds currently
+require 8-byte pointer size/alignment and the modeled scalar alignments; unsupported
+ABIs fail compilation. Wasm uses 4-byte pointers and 64-bit lengths. Layout metadata
+is an internal implementation contract, not a public aggregate ABI. Numeric/access
+plans, ordered evaluation recipes, and typed cleanup plans now drive C generation;
+structured control flow and intrinsic rendering remain in the C backend. Public exports
 currently require scalar parameters/results and no ambient capability. Export a
 scalar adapter around richer internal functions when needed.
 

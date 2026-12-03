@@ -1,0 +1,189 @@
+"""Target-neutral destruction policy and lexical cleanup scheduling.
+
+Plans contain language fields/tags, never emitted expressions. The backend renders
+ReleaseBuffer as release plus resetting data/length, and ClearTag as tag zeroing.
+Scope entries hold opaque backend values. Unwind is non-consuming: code emission
+may need the same scopes for several control-flow exits. Deferred evaluation and
+restoring its captured environment/capabilities remain the caller's responsibility.
+"""
+from copy import copy
+from dataclasses import dataclass, field
+from typing import TypeAlias
+
+from frontend import Ty
+
+
+@dataclass(frozen=True)
+class ReleaseBuffer:
+    """Release buffer storage and clear its pointer and length."""
+
+
+@dataclass(frozen=True)
+class OnSuccess:
+    payload: 'DestructionPlan'
+
+
+@dataclass(frozen=True)
+class ForEach:
+    """Destroy logical array elements in ascending order, starting at zero."""
+    count: int
+    element: 'DestructionPlan'
+
+
+@dataclass(frozen=True)
+class DestroyField:
+    name: str
+    plan: 'DestructionPlan'
+
+
+@dataclass(frozen=True)
+class OnVariant:
+    tag: int
+    payload: 'DestructionPlan'
+
+
+@dataclass(frozen=True)
+class ClearTag:
+    """Set the enum tag to zero after destroying its active owning payload."""
+
+
+DestructionAction: TypeAlias = ReleaseBuffer | OnSuccess | ForEach | DestroyField | OnVariant | ClearTag
+
+
+@dataclass(frozen=True)
+class DestructionPlan:
+    ty: Ty
+    owns: bool
+    actions: tuple[DestructionAction, ...] = ()
+
+
+class DestructionPlans:
+    """Cached plans for an immutable set of concrete IR records."""
+    def __init__(self, records=None):
+        self.records = records if records is not None else {}
+        self._plans = {}
+        self._active = set()
+
+    def plan(self, ty: Ty) -> DestructionPlan:
+        if ty in self._plans:
+            return self._plans[ty]
+        if ty in self._active:
+            raise ValueError(f'Recursive destruction type: {ty}')
+        self._active.add(ty)
+        try:
+            result = self._plan(ty)
+            self._plans[ty] = result
+            return result
+        finally:
+            self._active.remove(ty)
+
+    def _plan(self, ty):
+        if ty.name == 'buffer':
+            if ty.elem is None:
+                raise ValueError('Missing buffer element type')
+            return DestructionPlan(ty, True, (ReleaseBuffer(),))
+        if ty.name in {'error', 'array', 'slice'}:
+            if ty.elem is None:
+                raise ValueError(f'Missing element type: {ty.name}')
+            if ty.name == 'array' and (type(ty.size) is not int or ty.size < 0):
+                raise ValueError(f'Array length must be concrete and nonnegative: {ty}')
+            child = self.plan(ty.elem)
+            actions = ()
+            if child.owns:
+                if ty.name == 'error':
+                    actions = (OnSuccess(child),)
+                elif ty.name == 'array':
+                    actions = (ForEach(ty.size, child),)
+            # Match ownership.owns even for slices: borrowed storage is never
+            # destroyed, regardless of the ownership of its element type.
+            return DestructionPlan(ty, child.owns, actions)
+        if ty.name in self.records:
+            record = self.records[ty.name]
+            children = [(f, self.plan(f.attrs['type'])) for f in record.children]
+            owns = any(plan.owns for _, plan in children)
+            if record.kind == 'enum':
+                actions = tuple(OnVariant(i, plan) for i, (_, plan) in enumerate(children, 1)
+                                if plan.owns) + (ClearTag(),)
+            else:
+                actions = tuple(DestroyField(f.value, plan) for f, plan in reversed(children)
+                                if plan.owns)
+            return DestructionPlan(ty, owns, actions)
+        if ty.name in {'void', 'bool', 'str', 'i32', 'u32', 'i64', 'u64', 'usize', 'u8', 'f32', 'f64'}:
+            return DestructionPlan(ty, False)
+        raise ValueError(f'Unknown destruction type: {ty}')
+
+
+@dataclass(frozen=True)
+class Owner:
+    value: object
+    ty: Ty
+    temporary: bool = False
+
+
+@dataclass(frozen=True)
+class Deferred:
+    expression: object
+    environment: object
+    capabilities: object
+
+
+@dataclass
+class Scope:
+    owners: list[Owner] = field(default_factory=list)
+    defers: list[Deferred] = field(default_factory=list)
+
+    def add_owner(self, value, ty: Ty, temporary=False) -> Owner:
+        owner = Owner(value, ty, temporary)
+        self.owners.append(owner)
+        return owner
+
+    def defer(self, expression, environment, capabilities) -> Deferred:
+        """Shallow snapshot containers; expressions and contained values stay opaque."""
+        deferred = Deferred(expression, copy(environment), copy(capabilities))
+        self.defers.append(deferred)
+        return deferred
+
+    def mark(self) -> int:
+        return len(self.owners)
+
+    def release_temporaries(self, start: int) -> tuple[Owner, ...]:
+        """Remove only temporaries since mark, returning reverse destruction order."""
+        if type(start) is not int or not 0 <= start <= len(self.owners):
+            raise ValueError(f'Invalid owner mark: {start}')
+        suffix = self.owners[start:]
+        self.owners[start:] = [owner for owner in suffix if not owner.temporary]
+        return tuple(owner for owner in reversed(suffix) if owner.temporary)
+
+
+class CleanupScheduler:
+    def __init__(self):
+        self.scopes: list[Scope] = []
+
+    def __len__(self):
+        return len(self.scopes)
+
+    @property
+    def current(self) -> Scope:
+        return self.scopes[-1]
+
+    def push(self) -> Scope:
+        scope = Scope()
+        self.scopes.append(scope)
+        return scope
+
+    def pop(self) -> Scope:
+        """Remove a scope after the caller has emitted its cleanup."""
+        return self.scopes.pop()
+
+    def unwind(self, depth: int):
+        """Yield inner-to-outer cleanup, without popping scopes or consuming entries.
+
+        Owners are read after each scope's defers execute, allowing the caller to
+        register and release deferred-expression temporaries between yielded items.
+        Do not change the scope stack while iterating.
+        """
+        if type(depth) is not int or not 0 <= depth <= len(self.scopes):
+            raise ValueError(f'Invalid cleanup depth: {depth}')
+        for scope in reversed(self.scopes[depth:]):
+            yield from reversed(scope.defers)
+            yield from reversed(scope.owners)

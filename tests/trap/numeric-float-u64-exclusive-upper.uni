@@ -1,0 +1,2 @@
+// expect: R002
+fn main() { let value: f64 = 18446744073709551616.0 print(value as u64) }

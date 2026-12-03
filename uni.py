@@ -166,11 +166,13 @@ def main():
         s.add_argument("--json", action="store_true", help="Emit machine-readable diagnostics and results")
         s.add_argument("--steps", type=int, default=200_000)
         if command in {"run","test"}:
-            s.add_argument("--backend",choices=["interpreter","native","wasm","all"] if command=="test" else ["interpreter","native","wasm"],default="interpreter")
+            s.add_argument("--backend",choices=["interpreter","native","wasm","direct-wasm","all"] if command=="test" else ["interpreter","native","wasm","direct-wasm"],default="interpreter")
     s = sub.add_parser("build", help="Compile a complete program and scalar exports through C/Clang")
     s.add_argument("file"); s.add_argument("-o", "--output", default=str(ROOT / "outputs"))
     s.add_argument("--target", choices=["both", "native", "wasm"], default="both")
     s.add_argument("--release", action="store_true", help="Use Clang -O2 instead of -O0")
+    s.add_argument("--wasm-backend", choices=["clang", "direct"], default="clang",
+                   help="Experimental direct emitter requires --target wasm and no --release")
     s = sub.add_parser("call", help="Call a compiled native export; run this in a separate process")
     s.add_argument("directory"); s.add_argument("name"); s.add_argument("args", nargs="*")
     sub.add_parser("verify", help="Run interpreter/native/Wasm conformance and rejection tests")
@@ -202,8 +204,15 @@ def main():
             if diagnostics:
                 for d in diagnostics: print(d.render(source, args.file), file=sys.stderr)
                 return 1
-            from backend import build
-            for path in build(checker, args.output, args.target, args.release)[0]: print(path)
+            if args.wasm_backend == "direct":
+                if args.target != "wasm" or args.release:
+                    raise ValueError("Direct Wasm requires --target wasm and does not support --release")
+                from direct_wasm import build
+                artifacts, _ = build(checker, args.output)
+            else:
+                from backend import build
+                artifacts, _ = build(checker, args.output, args.target, args.release)
+            for path in artifacts: print(path)
             return 0
         ast, checker, diagnostics, _ = compile_path(args.file)
         selected=getattr(args,"backend","interpreter")
@@ -214,7 +223,12 @@ def main():
             from backend import build
             from conformance import command, no_core_dump
             folder=ROOT/"outputs"/"local"/Path(args.file).stem
-            _,manifest=build(checker,folder,target="both" if selected=="all" else selected)
+            if selected == "direct-wasm":
+                from direct_wasm import build as build_direct
+                folder = folder / "direct-wasm"
+                _,manifest=build_direct(checker,folder)
+            else:
+                _,manifest=build(checker,folder,target="both" if selected=="all" else selected)
             if args.command=="run":
                 cmd=[str(folder/"program")] if selected=="native" else ["node",str(ROOT/"wasm-call.mjs"),str(folder),"__run"]
                 return subprocess.run(cmd,timeout=30,preexec_fn=no_core_dump).returncode

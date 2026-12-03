@@ -1,0 +1,5 @@
+// expect: R002
+fn main() {
+    let value: i64 = -9223372036854775808
+    let invalid = value * -1
+}

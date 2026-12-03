@@ -11,18 +11,60 @@ cases, checked runtime failures, and ownership/lifetime sanitizer coverage.
    bindings. Matches lower through the existing ownership/origin/cleanup passes.
    Borrowed matches, generic enum declarations, guards, and match expressions remain
    outside this subset; see SPEC.md.
-3. **Next: explicit backend layouts and operations.** Separate target layout, checks,
-   evaluation sequencing, and cleanup operations from C emission. Current IR is
-   nested structured nodes; JSON export is not a flat indexed IR or stable ABI.
-4. **Incremental direct Wasm.** Start with scalar functions and structured control,
-   then add aggregates, checked operations, errors, capabilities, allocation and I/O.
-   Unsupported features must fail explicitly. Keep C/Clang as the reference backend.
-   Full-subset compatibility is a gate before making this the default Wasm backend.
+3. **Implemented: structured backend planning primitives.** Storage schemas drive
+   C declarations, native64/wasm32 layout metadata, and compile-time ABI assertions.
+   Numeric and access plans specify arithmetic, casts, indexing, and range checks.
+   Evaluation recipes order operands, constructors, argument staging/handoff,
+   assignment snapshots, returns, moves, short-circuit branches, and loop-condition
+   temporary cleanup. Typed destruction plans and a lexical scheduler define
+   aggregate destruction, deferred calls, and scope exits independently of C text.
+   These are reusable per-operation recipes, not a fully lowered target-independent
+   program, flat indexed IR, or stable aggregate ABI. Control-flow and intrinsic
+   rendering still live in the C emitter.
+4. **In progress: incremental direct Wasm.** Stage 1 is implemented as an opt-in
+   backend; Clang remains the full-language reference and default. Follow the stages
+   below, rejecting unsupported concrete functions with `W001` rather than silently
+   falling back. Full-subset compatibility gates any change of default.
+
+| Stage | Status | Scope and gate |
+|---|---|---|
+| 1. Scalars and control flow | Implemented, experimental | Direct binary encoding; all numeric scalars, bool/void, checked arithmetic/casts, local bindings, calls/recursion, if/while, break/continue, short circuits, scalar assertions and sqrt. Differential tests against Clang. |
+| 2. Aggregates and addressable storage | Next | Fixed arrays, records, enums, linear-memory loads/stores, mutable references. Define the internal calling convention first; introduce a bounded reserved shadow-stack region and mutable stack-pointer global for addressable values. Decide multi-value versus memory/out-pointer returns from that convention. |
+| 3. Error unions | Planned | Lower `!T`, try/catch and propagation using the chosen tagged result convention. Keep language errors distinct from runtime traps. |
+| 4. Ownership and cleanup | Planned | Allocation/free-list memory, buffers, moves, deferred calls, deterministic cleanup on normal and early exits. |
+| 5. Capabilities and host I/O | Planned | Hidden context pointers, scoped capability frames and host imports. Preserve the existing JS env host contract first; WASI remains a separate integration choice. |
+
+Checks accompany the feature that needs them: arithmetic overflow/division/shift/
+cast checks are already in Stage 1; indexing/range checks must arrive with arrays
+and views, not wait for error unions. The first stage emits no linear memory,
+stack-pointer global, imports, or aggregate ABI.
+
+## Differential validation gate
+
+`python3 uni.py verify` attempts direct generation for every valid execution/trap
+fixture in the existing conformance suite. Every supported module is compared with
+Clang Wasm (debug and release, including trap fixtures), using identical inputs in
+Node's built-in Wasm engine. Unsupported modules and their `W001` reasons are
+recorded separately in `outputs/conformance/report.json`; other compilation or
+execution failures fail verification. Known-supported fixtures are pinned against
+silent coverage loss, and zero executed comparisons never count as a pass. Tests
+also compare parameterized exports,
+all numeric cast pairs, boundary traps, and deterministic seeded scalar programs.
+
+Compare exact integer results, floating-point bits including signed zero, output,
+and return-versus-trap outcomes. Compare NaN classification rather than payload bits,
+and do not compare engine-specific trap text. The core specification permits multiple
+[NaN results](https://webassembly.github.io/spec/core/exec/numerics.html). This is a
+bounded differential corpus, not exhaustive fuzzing. Wasmtime/Wasmer are not installed
+on this machine; a second-engine adapter remains future validation work.
 
 Measure frontend, emission, target compilation/linking, and guest startup separately.
 The original benchmark used combined native library + executable + Wasm timing.
 Use `benchmark.py LABEL --target wasm` for Wasm-only builds; reports now record the
-target. Neither timer isolates the proportion spent inside Clang. A sub-10-ms direct
+target. Neither reference-backend timer isolates the proportion spent inside Clang.
+`python3 benchmark_direct.py LABEL` separately measures frontend time, in-memory
+direct emission, guest compilation/instantiation, guest execution, and total Node
+process time for the scalar example; direct emission invokes no external compiler. A sub-10-ms direct
 Wasm build is an experimental target for small inputs, not an existing guarantee.
 
 Self-hosting follows adequate collections, strings/interning, file I/O, compiler

@@ -1,0 +1,30 @@
+fn main() {}
+
+test "signed minimum remainder by negative one is zero" {
+    let narrow: i32 = -2147483648
+    let wide: i64 = -9223372036854775808
+    assert((narrow % -1) == 0)
+    assert((wide % -1) == 0)
+    assert((wide / 1) == wide)
+}
+
+test "float casts accept representable values adjacent to 64 bit limits" {
+    let signed_low: f64 = -9223372036854775808.0
+    // The nearest f64 values below 2**63 and 2**64, respectively.
+    let signed_high: f64 = 9223372036854774784.0
+    let unsigned_high: f64 = 18446744073709549568.0
+    assert((signed_low as i64) == -9223372036854775808)
+    assert((signed_high as i64) == 9223372036854774784)
+    assert((unsigned_high as u64) == 18446744073709549568)
+    assert((unsigned_high as usize) == 18446744073709549568)
+    let fractional: f64 = -0.75
+    assert((fractional as u64) == 0)
+    assert((fractional as usize) == 0)
+}
+
+test "left shift accepts the last representable signed and unsigned results" {
+    let negative: i64 = -1
+    let positive: u64 = 1
+    assert((negative << 63) == -9223372036854775808)
+    assert((positive << 63) == 9223372036854775808)
+}

@@ -44,15 +44,21 @@ class Handler(BaseHTTPRequestHandler):
             source, action = data.get("source"), data.get("action", "run")
             if not isinstance(source, str) or action not in {"run", "check", "test", "ast"}: raise ValueError("Invalid source or action")
             if self.path == "/compile":
+                backend = data.get("backend", "clang")
+                if backend not in {"clang", "direct"}: raise ValueError("Invalid Wasm backend")
                 ast,parser,checker,diagnostics=compile_source(source)
                 if diagnostics:
                     return self.respond(200,{"ok":False,"diagnostics":[d.render(source,"editor.uni") for d in diagnostics]})
                 directory=ROOT/"outputs"/"playground"
                 directory.mkdir(parents=True,exist_ok=True)
                 with tempfile.TemporaryDirectory(prefix="build-",dir=directory) as tmp:
-                    artifacts,manifest=build(checker,tmp,target="wasm")
+                    if backend == "direct":
+                        from direct_wasm import build as build_direct
+                        artifacts,manifest=build_direct(checker,tmp)
+                    else:
+                        artifacts,manifest=build(checker,tmp,target="wasm")
                     wasm=(Path(tmp)/"module.wasm").read_bytes()
-                return self.respond(200,{"ok":True,"manifest":manifest,"wasm":base64.b64encode(wasm).decode(),"bytes":len(wasm)})
+                return self.respond(200,{"ok":True,"backend":backend,"manifest":manifest,"wasm":base64.b64encode(wasm).decode(),"bytes":len(wasm)})
             result = evaluate(source, action)
             return self.respond(200, result)
         except Fault as e: return self.respond(200,{"ok":False,"diagnostics":[e.diagnostic.render(source,"editor.uni")]})

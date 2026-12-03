@@ -204,10 +204,22 @@ class Interpreter:
 
     def stmt(self, n):
         scope = self.resource_scopes[-1]
-        try: self.execute_statement(n)
-        finally:
-            for value in list(self.temporaries.values()):
-                if value.owner is scope and not value.bound: self.release(value)
+        self.execute_statement(n)
+        # Control-flow exits unwind through block(), whose defers must execute
+        # before automatic destruction of pending owning temporaries.
+        for value in list(self.temporaries.values()):
+            if value.owner is scope and not value.bound: self.release(value)
+
+    def loop_condition(self, n):
+        scope = self.resource_scopes[-1]
+        pending = set(self.temporaries)
+        result = self.expr(n)
+        # Propagation skips this boundary and leaves cleanup to block() so defers
+        # still run before pending owners. Normal false evaluations clean here too.
+        for identity, value in list(self.temporaries.items()):
+            if identity not in pending and value.owner is scope and not value.bound:
+                self.release(value)
+        return result
 
     def execute_statement(self, n):
         self.tick(n)
@@ -232,7 +244,7 @@ class Interpreter:
         elif n.kind == "expr": self.expr(n.children[0])
         elif n.kind == "if": self.block(n.attrs["body"] if self.expr(n.children[0]) else n.attrs["else"])
         elif n.kind == "while":
-            while self.expr(n.children[0]):
+            while self.loop_condition(n.children[0]):
                 self.tick(n)
                 try: self.block(n.attrs["body"])
                 except Continue: continue
@@ -314,7 +326,11 @@ class Interpreter:
         raise Fault("R099", f"Unsupported runtime expression {k}", n.token)
     def binary(self, op, a, b, n):
         if op in {"/", "%"} and b == 0: raise Fault("R005", "Division by zero", n.token)
-        if op in {"<<", ">>"} and not 0 <= b < 64: raise Fault("R005", "Shift amount must be in 0..63", n.token)
+        if op in {"<<", ">>"}:
+            ty = self.resolve(n.children[0].attrs["resolved"])
+            bits = 64 if ty.name == "usize" else int(ty.name[1:])
+            if not 0 <= b < bits:
+                raise Fault("R005", f"Shift amount must be in 0..{bits - 1}", n.token)
         if op == "+": return a + b
         if op == "-": return a - b
         if op == "*": return a * b

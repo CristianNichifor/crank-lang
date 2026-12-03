@@ -7,13 +7,23 @@ import subprocess
 from frontend import Fault, Ty, VOID, BOOL, NUMBERS
 from ir import lower
 from ownership import owns
+from backend_layouts import BackendLayouts, Scalar, Pointer, Reference, Array, Struct, Union, SCALARS
+from backend_cleanup import (DestructionPlans, ReleaseBuffer, OnSuccess, ForEach,
+                             DestroyField, OnVariant, ClearTag, CleanupScheduler, Deferred)
+from backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constructor,
+                              plan_call, plan_assignment, plan_return, plan_short_circuit,
+                              plan_condition, plan_move)
+from backend_access import plan_index, plan_range
+from backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast
 
-CTYPES = {"i32": "uni_i32", "u32": "uni_u32", "i64": "uni_i64", "u64": "uni_u64", "usize": "uni_u64", "u8": "uni_u8", "bool": "uni_u8", "f32": "float", "f64": "double", "void": "void", "str": "uni_str"}
+CTYPES = {name: scalar.ctype for name, scalar in SCALARS.items()} | {"str": "uni_str"}
 PYCTYPES = {"i32": ctypes.c_int32, "u32": ctypes.c_uint32, "i64": ctypes.c_int64, "u64": ctypes.c_uint64, "usize": ctypes.c_uint64, "u8": ctypes.c_uint8, "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
 
 class CBackend:
     def __init__(self, checker):
         self.ir = lower(checker) if not hasattr(checker, "exports") else checker
+        self.layouts = BackendLayouts(self.ir.records)
+        self.destruction = DestructionPlans(self.ir.records)
         self.types = {}
         self.helpers = set()
         self.counter = 0
@@ -21,9 +31,8 @@ class CBackend:
         self.indent = 0
         self.env = {}
         self.caps = []
-        self.scopes = []
+        self.scopes = CleanupScheduler()
         self.loops = []
-        self.ephemeral_owners = set()
 
     def fail(self, n, detail):
         raise Fault("B001", detail, n.token)
@@ -36,24 +45,72 @@ class CBackend:
         if ty in self.types: return self.types[ty][0]
         name = f"uni_type_{len(self.types)}"
         self.types[ty] = (name, "")
-        if ty.name == "array":
-            decl = f"typedef struct {{ {self.ctype(ty.elem)} data[{max(1, ty.size)}]; }} {name};"
-        elif ty.name in {"slice", "buffer"}:
-            decl = f"typedef struct {{ {self.ctype(ty.elem)} *data; uni_u64 len; }} {name};"
-        elif ty.name == "error":
-            payload = self.ctype(ty.elem) if ty.elem != VOID else "uni_u8"
-            decl = f"typedef struct {{ int failed; uni_str error; {payload} value; }} {name};"
-        elif ty.name in self.ir.records and self.ir.records[ty.name].kind == "enum":
-            payloads = [f"{self.ctype(v.attrs['type'])} v_{i+1};" for i,v in enumerate(self.ir.records[ty.name].children) if v.attrs["type"] != VOID]
-            decl = f"typedef struct {{ uni_u32 tag; union {{ " + " ".join(payloads or ["uni_u8 empty;"]) + f" }} payload; }} {name};"
-        elif ty.name in self.ir.records:
-            fields = self.ir.records[ty.name].children
-            decl = f"typedef struct {{ " + " ".join(f"{self.ctype(f.attrs['type'])} f_{f.value};" for f in fields) + (" uni_u8 empty;" if not fields else "") + f" }} {name};"
-        else: raise ValueError(f"No C representation for {ty}")
+        decl = "typedef " + self.declaration(self.layouts.representation(ty), name) + ";"
         # Insert after dependencies, preserving definition order.
         del self.types[ty]
         self.types[ty] = (name, decl)
         return name
+    def declaration(self, rep, name):
+        if isinstance(rep, Scalar): return f"{rep.ctype} {name}"
+        if isinstance(rep, Reference): return f"{self.ctype(rep.ty)} {name}"
+        if isinstance(rep, Pointer):
+            pointee = "char" if rep.pointee.name == "char" else self.ctype(rep.pointee)
+            return f"{'const ' if rep.const else ''}{pointee} *{name}"
+        if isinstance(rep, Array): return self.declaration(rep.element, f"{name}[{rep.count}]")
+        if isinstance(rep, (Struct, Union)):
+            kind = "struct" if isinstance(rep, Struct) else "union"
+            fields = " ".join(self.declaration(f.representation, f.name) + ";" for f in rep.fields)
+            return f"{kind} {{ {fields} }} {name}"
+        raise ValueError(f"Unsupported representation: {rep}")
+    def layout_types(self):
+        return [*(Ty(name) for name in CTYPES if name != "void"), *self.types]
+    def describe_layout(self, rep, layout):
+        result = dict(kind=layout.kind, size=layout.size, alignment=layout.alignment)
+        if isinstance(rep, Reference):
+            result.update(kind="reference", type=str(rep.ty))
+        elif isinstance(rep, Pointer):
+            result.update(pointee=str(rep.pointee), const=rep.const)
+        elif isinstance(rep, (Struct, Union)):
+            result["fields"] = [dict(name=f.name, offset=f.offset,
+                layout=self.describe_layout(r.representation, f.layout))
+                for r, f in zip(rep.fields, layout.fields)]
+        elif isinstance(rep, Array):
+            result.update(count=layout.count, stride=layout.stride,
+                          element=self.describe_layout(rep.element, layout.element))
+        return result
+    def layout_manifest(self):
+        # Named references keep repeated aggregate graphs linear in type count.
+        return {"format": "unified.backend-layouts.v1", "targets": {
+            target: {str(ty): self.describe_layout(self.layouts.representation(ty),
+                         self.layouts.layout(ty, target)) for ty in self.layout_types()}
+            for target in ("native64", "wasm32")}}
+    def layout_assertions(self):
+        lines = []
+        for target, pointer_size in (("wasm32", 4), ("native64", 8)):
+            lines.append("#ifdef __wasm__" if target == "wasm32" else "#else")
+            lines.append(f'_Static_assert(sizeof(void *) == {pointer_size} && _Alignof(void *) == {pointer_size}, "unsupported pointer ABI");')
+            for ty in self.layout_types():
+                ctype = self.ctype(ty)
+                layout = self.layouts.layout(ty, target)
+                lines.append(f'_Static_assert(sizeof({ctype}) == {layout.size} && _Alignof({ctype}) == {layout.alignment}, "layout mismatch: {ctype}");')
+                def members(rep, current, prefix="", base=0):
+                    # Named field types have independent assertions. Recurse only
+                    # into anonymous aggregates and one physical array element.
+                    if isinstance(rep, (Struct, Union)):
+                        for shape, field in zip(rep.fields, current.fields):
+                            path = prefix + field.name
+                            offset = base + field.offset
+                            lines.append(f'_Static_assert(__builtin_offsetof({ctype}, {path}) == {offset}, "offset mismatch: {ctype}.{path}");')
+                            expression = f"(({ctype} *)0)->{path}"
+                            lines.append(f'_Static_assert(sizeof({expression}) == {field.layout.size} && _Alignof(__typeof__({expression})) == {field.layout.alignment}, "field layout mismatch: {ctype}.{path}");')
+                            members(shape.representation, field.layout, path + ".", offset)
+                    elif isinstance(rep, Array):
+                        path = prefix[:-1] + "[0]"
+                        lines.append(f'_Static_assert(sizeof((({ctype} *)0)->{path}) == {current.stride}, "array stride mismatch: {ctype}.{path}");')
+                        members(rep.element, current.element, path + ".", base)
+                members(self.layouts.representation(ty), layout)
+        lines.append("#endif")
+        return "\n".join(lines)
     def temporary(self, ty, expression, track=True):
         if ty == VOID:
             self.line(expression + ";")
@@ -61,8 +118,7 @@ class CBackend:
         name = self.fresh()
         self.line(f"{self.ctype(ty)} {name} = {expression};")
         if track and self.scopes and owns(ty,self.ir.records):
-            self.scopes[-1]["owned"].append((name,ty))
-            self.ephemeral_owners.add(name)
+            self.scopes.current.add_owner(name, ty, temporary=True)
         return name
     def text(self, s):
         b = s.encode("utf-8")
@@ -114,6 +170,83 @@ class CBackend:
         target = Ty("slice", source.elem)
         return self.temporary(target, self.adapt(storage, source, target))
 
+    def sequence(self, steps, operands, construct=None, invoke=None):
+        """Render ordered, target-neutral recipes; retain original transfer sources."""
+        originals, values = {}, {}
+        result, snapshot = None, None
+        checkpoint = None
+        def emit(steps):
+            nonlocal result, snapshot, checkpoint
+            for step in steps:
+                k, i = step.kind, step.index
+                if k == StepKind.MARK_TEMPORARIES:
+                    checkpoint = (self.scopes.current, self.scopes.current.mark())
+                elif k == StepKind.RELEASE_TEMPORARIES:
+                    self.release_temporaries(*checkpoint)
+                elif k == StepKind.EVALUATE:
+                    originals[i] = values[i] = self.expr(operands[i])
+                elif k == StepKind.BORROW:
+                    originals[i] = values[i] = self.borrow(operands[i])
+                elif k == StepKind.MUTABLE_PLACE:
+                    originals[i] = values[i] = self.place(operands[i])
+                elif k == StepKind.CAPTURE_ADDRESS:
+                    ptr = self.fresh("ptr")
+                    self.line(f"{self.ctype(step.target_type)} *{ptr} = &({values[i]});")
+                    values[i] = ptr
+                elif k == StepKind.ADAPT:
+                    values[i] = self.adapt(values[i], step.source_type, step.target_type)
+                elif k in {StepKind.CAPTURE_VALUE, StepKind.STAGE_OWNER}:
+                    values[i] = self.temporary(step.target_type, values[i])
+                elif k == StepKind.CLEAR_SOURCE:
+                    self.clear(originals[i], step.source_type)
+                elif k == StepKind.HANDOFF_OWNER:
+                    pending = values[i]
+                    values[i] = self.temporary(step.target_type, pending, track=False)
+                    self.clear(pending, step.source_type)
+                elif k == StepKind.INVOKE:
+                    result = invoke([values[i] for i in range(len(operands))])
+                elif k == StepKind.CAPTURE_RESULT:
+                    result = construct([values[i] for i in range(len(operands))])
+                elif k == StepKind.SNAPSHOT:
+                    snapshot = self.temporary(step.target_type, f"*{values[i]}")
+                elif k == StepKind.COMBINE:
+                    values[i] = self.arithmetic(step.operator, snapshot, values[i], step.target_type)
+                elif k == StepKind.STORE:
+                    self.line(f"*{values[0]} = {values[i]};")
+                elif k == StepKind.CAPTURE_RETURN:
+                    result = self.temporary(step.target_type, values[i], track=False)
+                elif k == StepKind.EMPTY_RETURN:
+                    result = self.temporary(step.target_type, f"({self.ctype(step.target_type)}){{0}}", track=False) if step.target_type.name == "error" else ""
+                elif k == StepKind.CLEANUP_ALL:
+                    self.cleanup(0)
+                elif k == StepKind.RETURN:
+                    self.line(f"return {result};")
+                elif k == StepKind.INITIALIZE_RESULT:
+                    initial = f"{values[i]}.value" if step.operator == "catch" else values[i]
+                    result = "0" if step.target_type == VOID else self.temporary(step.target_type, initial)
+                elif k == StepKind.BRANCH:
+                    condition = {Gate.TRUE: values[i], Gate.FALSE: f"!{values[i]}", Gate.FAILED: f"{values[i]}.failed"}[step.gate]
+                    self.line(f"if ({condition}) {{"); self.indent += 1
+                    emit(step.body)
+                    self.indent -= 1; self.line("}")
+                elif k == StepKind.ENTER_SCOPE:
+                    self.scopes.push()
+                elif k == StepKind.SET_RESULT:
+                    if step.target_type != VOID: self.line(f"{result} = {values[i]};")
+                elif k == StepKind.CLEANUP_BRANCH:
+                    self.cleanup(len(self.scopes)-1); self.scopes.pop()
+                else:
+                    raise ValueError(f"Unsupported sequencing step: {k}")
+        emit(steps)
+        return result, values
+    def eager(self, operands):
+        _, values = self.sequence(plan_eager(self.ty(n) for n in operands), operands)
+        return [values[i] for i in range(len(operands))]
+    def constructor(self, operands, ty, build):
+        steps = plan_constructor((self.ty(n) for n in operands), ty)
+        return self.sequence(steps, operands,
+                             construct=lambda values: self.temporary(ty, build(values)))[0]
+
     def expr(self, n):
         k, ty = n.kind, n.attrs.get("resolved", VOID)
         if k == "literal":
@@ -123,16 +256,12 @@ class CBackend:
             return self.temporary(ty, value)
         if k == "name": return self.place(n) if owns(ty,self.ir.records) else self.temporary(ty, self.place(n))
         if k == "array":
-            values = [self.expr(c) for c in n.children]
-            result = self.temporary(ty, f"({self.ctype(ty)}){{.data={{{', '.join(values) or '0'}}}}}")
-            for v,c in zip(values,n.children): self.clear(v,self.ty(c))
-            return result
+            return self.constructor(n.children, ty, lambda values:
+                f"({self.ctype(ty)}){{.data={{{', '.join(values) or '0'}}}}}")
         if k == "variant":
-            payload = self.expr(n.children[0]) if n.children else None
-            fields = f".tag={n.attrs['tag']}" + (f", .payload.v_{n.attrs['tag']}={payload}" if payload else "")
-            result = self.temporary(ty,f"({self.ctype(ty)}){{{fields}}}")
-            if payload: self.clear(payload,self.ty(n.children[0]))
-            return result
+            return self.constructor(n.children, ty, lambda values:
+                f"({self.ctype(ty)}){{.tag={n.attrs['tag']}" +
+                (f", .payload.v_{n.attrs['tag']}={values[0]}" if values else "") + "}")
         if k in {"enum_is", "enum_take"}:
             source = self.place(n.children[0]); tag = n.attrs["tag"]
             if k == "enum_is": return self.temporary(BOOL,f"({source}).tag == {tag}")
@@ -141,10 +270,10 @@ class CBackend:
             self.clear(source,self.ty(n.children[0]))
             return result
         if k == "record":
-            fields = [(name, self.expr(v)) for name, v in n.attrs["fields"].items()]
-            result = self.temporary(ty, f"({self.ctype(ty)}){{" + ", ".join(f".f_{name}={v}" for name, v in fields) + ("0" if not fields else "") + "}")
-            for name,v in fields: self.clear(v,self.ty(n.attrs["fields"][name]))
-            return result
+            fields = list(n.attrs["fields"])
+            operands = list(n.attrs["fields"].values())
+            return self.constructor(operands, ty, lambda values:
+                f"({self.ctype(ty)}){{" + ", ".join(f".f_{name}={v}" for name, v in zip(fields, values)) + ("0" if not fields else "") + "}")
         if k == "slice":
             source = self.borrow(n.children[0])
             start = self.expr(n.children[1])
@@ -164,10 +293,7 @@ class CBackend:
             return self.temporary(ty, self.cast(v, source, ty))
         if k == "prefix":
             if n.value == "move":
-                place = self.place(n.children[0])
-                result = self.temporary(ty,place)
-                self.clear(place,ty)
-                return result
+                return self.sequence(plan_move(ty, self.ir.records), n.children)[1][0]
             if n.value == "-" and n.children[0].kind == "literal":
                 return self.temporary(ty, self.numeric_literal(-n.children[0].value,ty))
             v = self.expr(n.children[0])
@@ -180,22 +306,13 @@ class CBackend:
                 self.clear(v,self.ty(n.children[0]))
                 return result
             if n.value == "!": return self.temporary(ty, f"!{v}")
+            if ty.name.startswith("f"): return self.temporary(ty, f"-{v}")
             return self.temporary(ty, self.arithmetic("-", "0", v, ty))
         if k == "binary":
-            a = self.expr(n.children[0])
             if n.value in {"catch", "and", "or"}:
-                value = "0" if ty==VOID else self.temporary(ty, f"{a}.value" if n.value == "catch" else a)
-                cond = f"{a}.failed" if n.value == "catch" else a if n.value == "and" else f"!{a}"
-                self.line(f"if ({cond}) {{"); self.indent += 1
-                self.scopes.append({"defers": [], "owned": []})
-                b = self.expr(n.children[1])
-                if ty!=VOID: self.line(f"{value} = {b};")
-                self.clear(b,ty)
-                self.cleanup(len(self.scopes)-1); self.scopes.pop()
-                self.indent -= 1; self.line("}")
-                if n.value == "catch": self.clear(a,self.ty(n.children[0]))
-                return value
-            b = self.expr(n.children[1])
+                steps = plan_short_circuit(n.value, self.ty(n.children[0]), ty)
+                return self.sequence(steps, n.children)[0]
+            a, b = self.eager(n.children)
             if n.value in {"==", "!="}:
                 result = self.equal_values(a, self.ty(n.children[0]), b, self.ty(n.children[1]))
                 if n.value == "!=": result = f"!({result})"
@@ -242,28 +359,27 @@ class CBackend:
             return out
         return f"({a} == {b})"
     def arithmetic(self, op, a, b, ty):
-        if ty.name.startswith("f") and op != "/": return f"({a} {op} {b})"
-        names = {"+":"add", "-":"sub", "*":"mul", "/":"div", "%":"mod", "<<":"shl", ">>":"shr"}
-        if op in names:
-            name = names[op]; self.helpers.add((ty.name, name))
-            return f"uni_checked_{ty.name}_{name}({a}, {b})"
+        plan = plan_arithmetic(op, ty.name)
+        if plan.checks or plan.min_neg_one_result is not None:
+            self.helpers.add((ty.name, op))
+            return f"uni_checked_{ty.name}_{plan.kind.value}({a}, {b})"
         return f"({a} {op} {b})"
     def cast(self, value, source, target):
-        if not target.name.startswith("f"):
-            bits = 64 if target.name == "usize" else int(target.name[1:])
-            signed = target.name.startswith("i")
-            low = -(1 << (bits - 1)) if signed else 0
-            high_exclusive = 1 << (bits - (1 if signed else 0))
-            if source.name.startswith("f"):
+        plan = plan_cast(source.name, target.name)
+        for check in plan.checks:
+            if check.kind == CheckKind.CAST_NEGATIVE:
+                self.line(f"if ({value} < 0) uni_trap();")
+                continue
+            low, high_exclusive = check.bounds.lower, check.bounds.upper
+            if check.kind == CheckKind.FLOAT_CAST_RANGE:
                 value=self.temporary(Ty("f64"),f"__builtin_trunc((double){value})")
                 self.line(f"if (!({value} >= {float(low)!r} && {value} < {float(high_exclusive)!r})) uni_trap();")
+            elif check.kind == CheckKind.CAST_RANGE:
+                self.line(f"if ({value} < ({low}LL) || {value} > {high_exclusive-1}LL) uni_trap();")
+            elif check.kind == CheckKind.CAST_UPPER_BOUND:
+                self.line(f"if ((uni_u64){value} > {high_exclusive-1}ULL) uni_trap();")
             else:
-                if source.name.startswith("i") and not signed: self.line(f"if ({value} < 0) uni_trap();")
-                source_bits = 64 if source.name == "usize" else int(source.name[1:])
-                if signed and source.name.startswith("i") and bits < source_bits:
-                    self.line(f"if ({value} < ({low}LL) || {value} > {high_exclusive-1}LL) uni_trap();")
-                elif not (signed and source.name.startswith("i")):
-                    self.line(f"if ((uni_u64){value} > {high_exclusive-1}ULL) uni_trap();")
+                raise ValueError(f"Unsupported cast check: {check.kind}")
         return f"({self.ctype(target)}){value}"
     def print_value(self, value, ty):
         if ty.name == "str": self.line(f"uni_write({value});")
@@ -321,7 +437,7 @@ class CBackend:
             self.indent-=1; self.line("}"); self.indent-=1; self.line("}")
             return result
         if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:
-            values = [self.expr(a) for a in args]
+            values = self.eager(args)
             if name == "print":
                 for i,(v,a) in enumerate(zip(values,args)):
                     if i: self.line(f"uni_write({self.text(' ')});")
@@ -336,79 +452,63 @@ class CBackend:
             self.line(f"if ({values[0]} < 0) uni_trap();")
             return self.temporary(ty, f"__builtin_sqrt({values[0]})")
         fn = self.ir.functions[name]
-        values = []
-        for p, arg in zip(fn.attrs["params"], args):
-            actual = arg.children[0] if p.attrs["mutable"] else arg
-            if p.attrs["mutable"]:
-                place = self.place(actual)
-                if p.attrs["type"].name == "slice":
-                    value = self.adapt(place, self.ty(actual), p.attrs["type"])
-                    values.append(self.temporary(p.attrs["type"], value))
-                else:
-                    ptr = self.fresh("ptr")
-                    self.line(f"{self.ctype(p.attrs['type'])} *{ptr} = &({place});")
-                    values.append(ptr)
-            else:
-                if p.attrs["type"].name == "slice":
-                    values.append(self.borrow(actual))
-                    continue
-                value = self.expr(actual)
-                adapted=self.adapt(value, self.ty(actual), p.attrs["type"])
-                if owns(p.attrs["type"],self.ir.records):
-                    adapted=self.temporary(p.attrs["type"],adapted)
-                    self.clear(value,self.ty(actual))
-                values.append(adapted)
-        # Keep owning argument temporaries registered until every argument has
-        # evaluated: a later `try` may return before the callee takes ownership.
-        for i,p in enumerate(fn.attrs["params"]):
-            if not p.attrs["mutable"] and owns(p.attrs["type"],self.ir.records):
-                original=values[i]
-                values[i]=self.temporary(p.attrs["type"],original,track=False)
-                self.clear(original,p.attrs["type"])
-        cap = fn.attrs.get("using")
-        if cap: values.append(next(v for c,v in reversed(self.caps) if c == cap))
-        return self.temporary(ty, f"uni_{name}({', '.join(values)})")
+        parameters = [Parameter(p.attrs["type"], p.attrs["mutable"]) for p in fn.attrs["params"]]
+        actuals = [arg.children[0] if p.mutable else arg for p, arg in zip(parameters, args)]
+        steps = plan_call((self.ty(arg) for arg in actuals), parameters, self.ir.records)
+        def invoke(values):
+            cap = fn.attrs.get("using")
+            if cap: values.append(next(v for c,v in reversed(self.caps) if c == cap))
+            return self.temporary(ty, f"uni_{name}({', '.join(values)})")
+        return self.sequence(steps, actuals, invoke=invoke)[0]
     def clear(self, value, ty):
-        if owns(ty,self.ir.records): self.line(f"{value} = ({self.ctype(ty)}){{0}};")
-    def destroy(self,value,ty):
-        if ty.name=="buffer": self.line(f"uni_release(({value}).data); ({value}).data=0; ({value}).len=0;")
-        elif ty.name=="error" and owns(ty.elem,self.ir.records):
-            self.line(f"if (!({value}).failed) {{"); self.indent+=1
-            self.destroy(f"({value}).value",ty.elem)
-            self.indent-=1; self.line("}")
-        elif ty.name=="array" and owns(ty.elem,self.ir.records):
-            i=self.fresh("drop")
-            self.line(f"for (uni_u64 {i}=0; {i}<{ty.size}; ++{i}) {{"); self.indent+=1
-            self.destroy(f"({value}).data[{i}]",ty.elem)
-            self.indent-=1; self.line("}")
-        elif ty.name in self.ir.records and self.ir.records[ty.name].kind == "enum":
-            for i,v in enumerate(self.ir.records[ty.name].children,1):
-                if not owns(v.attrs["type"],self.ir.records): continue
-                self.line(f"if (({value}).tag == {i}) {{"); self.indent += 1
-                self.destroy(f"({value}).payload.v_{i}",v.attrs["type"])
+        if self.destruction.plan(ty).owns:
+            self.line(f"{value} = ({self.ctype(ty)}){{0}};")
+    def destroy(self, value, ty):
+        self.emit_destruction(value, self.destruction.plan(ty))
+    def emit_destruction(self, value, plan):
+        for action in plan.actions:
+            if isinstance(action, ReleaseBuffer):
+                self.line(f"uni_release(({value}).data); ({value}).data=0; ({value}).len=0;")
+            elif isinstance(action, OnSuccess):
+                self.line(f"if (!({value}).failed) {{"); self.indent += 1
+                self.emit_destruction(f"({value}).value", action.payload)
                 self.indent -= 1; self.line("}")
-            self.line(f"({value}).tag = 0;")
-        elif ty.name in self.ir.records:
-            for f in reversed(self.ir.records[ty.name].children):
-                if owns(f.attrs["type"],self.ir.records): self.destroy(f"({value}).f_{f.value}",f.attrs["type"])
+            elif isinstance(action, ForEach):
+                i = self.fresh("drop")
+                self.line(f"for (uni_u64 {i}=0; {i}<{action.count}; ++{i}) {{"); self.indent += 1
+                self.emit_destruction(f"({value}).data[{i}]", action.element)
+                self.indent -= 1; self.line("}")
+            elif isinstance(action, OnVariant):
+                self.line(f"if (({value}).tag == {action.tag}) {{"); self.indent += 1
+                self.emit_destruction(f"({value}).payload.v_{action.tag}", action.payload)
+                self.indent -= 1; self.line("}")
+            elif isinstance(action, ClearTag):
+                self.line(f"({value}).tag = 0;")
+            elif isinstance(action, DestroyField):
+                self.emit_destruction(f"({value}).f_{action.name}", action.plan)
+            else:
+                raise ValueError(f"Unsupported destruction action: {action}")
     def cleanup(self, depth):
-        for scope in reversed(self.scopes[depth:]):
-            for expr, env, caps in reversed(scope["defers"]):
+        for action in self.scopes.unwind(depth):
+            if isinstance(action, Deferred):
                 old_env, old_caps = self.env, self.caps
-                self.env, self.caps = env, caps
-                current_scope = self.scopes[-1]
-                start = len(current_scope["owned"])
-                self.expr(expr)
-                self.release_temporaries(current_scope, start)
-                self.env, self.caps = old_env, old_caps
-            for value,ty in reversed(scope["owned"]): self.destroy(value,ty)
+                self.env, self.caps = action.environment, action.capabilities
+                current_scope = self.scopes.current
+                start = current_scope.mark()
+                try:
+                    self.expr(action.expression)
+                    self.release_temporaries(current_scope, start)
+                finally:
+                    self.env, self.caps = old_env, old_caps
+            else:
+                self.destroy(action.value, action.ty)
     def block(self, body, initial=None):
         old_env = self.env
         self.env = dict(old_env)
         if initial: self.env.update(initial)
-        self.scopes.append({"defers": [], "owned": []})
+        self.scopes.push()
         if not old_env.get("__entered"):
-            for name,ty in getattr(self,"owned_params",[]): self.scopes[-1]["owned"].append((name,ty))
+            for name,ty in getattr(self,"owned_params",[]): self.scopes.current.add_owner(name, ty)
             self.env["__entered"]="1"
         self.line("{"); self.indent += 1
         for n in body: self.stmt(n)
@@ -416,17 +516,12 @@ class CBackend:
         self.indent -= 1; self.line("}")
         self.scopes.pop(); self.env = old_env
     def release_temporaries(self, scope, start):
-        retained = []
-        for value, ty in reversed(scope["owned"][start:]):
-            if value in self.ephemeral_owners:
-                self.destroy(value, ty)
-            else:
-                retained.append((value, ty))
-        scope["owned"][start:] = list(reversed(retained))
+        for owner in scope.release_temporaries(start):
+            self.destroy(owner.value, owner.ty)
 
     def stmt(self, n):
-        scope = self.scopes[-1]
-        start = len(scope["owned"])
+        scope = self.scopes.current
+        start = scope.mark()
         self.emit_statement(n)
         if n.kind not in {"return", "break", "continue"}:
             self.release_temporaries(scope, start)
@@ -440,30 +535,18 @@ class CBackend:
             self.line(f"{self.ctype(ty)} {name} = {self.adapt(value,ty if ty.name == 'slice' else self.ty(n.children[0]),ty)};")
             self.env[n.value] = name
             if owns(ty,self.ir.records):
-                self.scopes[-1]["owned"].append((name,ty))
+                self.scopes.current.add_owner(name, ty)
                 self.clear(value,self.ty(n.children[0]))
         elif k == "drop":
             self.destroy(self.env[n.value], n.attrs["type"])
         elif k == "assign":
             lhs, rhs = n.children
-            place = self.place(lhs)
-            ptr = self.fresh("dest"); self.line(f"{self.ctype(self.ty(lhs))} *{ptr} = &({place});")
-            # Capture the left operand before evaluating a side-effecting RHS.
-            before = self.temporary(self.ty(lhs), f"*{ptr}") if n.value != "=" else None
-            value = self.expr(rhs)
-            if before: value = self.arithmetic(n.value[0], before, value, self.ty(lhs))
-            self.line(f"*{ptr} = {self.adapt(value,self.ty(rhs),self.ty(lhs))};")
+            self.sequence(plan_assignment(self.ty(rhs), self.ty(lhs), n.value), n.children)
         elif k == "return":
-            if n.children:
-                value = self.expr(n.children[0])
-                out = self.temporary(self.return_type, self.adapt(value,self.ty(n.children[0]),self.return_type),track=False)
-                self.clear(value,self.ty(n.children[0]))
-            elif self.return_type.name=="error": out=self.temporary(self.return_type,f"({self.ctype(self.return_type)}){{0}}",track=False)
-            else: out = ""
-            self.cleanup(0)
-            self.line(f"return {out};")
+            source = self.ty(n.children[0]) if n.children else None
+            self.sequence(plan_return(source, self.return_type), n.children)
         elif k == "expr": self.expr(n.children[0])
-        elif k == "defer": self.scopes[-1]["defers"].append((n.children[0], dict(self.env), list(self.caps)))
+        elif k == "defer": self.scopes.current.defer(n.children[0], self.env, self.caps)
         elif k == "if" and n.attrs.get("match_scope"):
             self.block(n.attrs["body"])
         elif k == "if":
@@ -472,7 +555,8 @@ class CBackend:
             if n.attrs["else"]: self.line("else"); self.block(n.attrs["else"])
         elif k == "while":
             self.line("while (1) {"); self.indent += 1
-            condition = self.expr(n.children[0]); self.line(f"if (!{condition}) break;")
+            condition = self.sequence(plan_condition(self.ty(n.children[0])), n.children)[0]
+            self.line(f"if (!{condition}) break;")
             self.loops.append(len(self.scopes)); self.block(n.attrs["body"]); self.loops.pop()
             self.indent -= 1; self.line("}")
         elif k == "for":
@@ -490,32 +574,66 @@ class CBackend:
         elif k in {"break", "continue"}:
             self.cleanup(self.loops[-1]); self.line(k + ";")
         else: self.fail(n, f"Unsupported statement {k}")
+    def access_helpers(self):
+        lines = []
+        for name, plan in (("index", plan_index()), ("range", plan_range())):
+            params = ", ".join(f"{'uni_i64' if signed else 'uni_u64'} {param}"
+                               for param, signed in plan.parameters)
+            result_type = "uni_u64" if plan.result else "void"
+            lines.append(f"static {result_type} uni_{name}({params}) {{")
+            for check in plan.checks:
+                left, right = check.left, str(check.right)
+                if check.unsigned:
+                    left, right = f"(uni_u64){left}", f"(uni_u64){right}"
+                lines.append(f"    if ({left} {check.relation} {right}) uni_trap();")
+            if plan.result: lines.append(f"    return (uni_u64){plan.result};")
+            lines.append("}")
+        return "\n".join(lines)
     def helper_source(self):
         lines = []
-        for ty, op in sorted(self.helpers):
-            c = CTYPES[ty]
-            bits = 64 if ty == "usize" else int(ty[1:])
-            if op in {"add", "sub", "mul"}:
+        for ty, operator in sorted(self.helpers):
+            plan = plan_arithmetic(operator, ty)
+            op, c = plan.kind.value, CTYPES[ty]
+            checks = {check.kind: check for check in plan.checks}
+            if plan.kind == OperationKind.MULTIPLY and plan.result.bits == 64:
+                high = self.numeric_literal(plan.result.bounds.upper - 1, Ty(ty))
+                if plan.result.signed:
+                    low = self.numeric_literal(plan.result.bounds.lower, Ty(ty))
+                    body = (f"if (a > 0) {{ if ((b > 0 && a > {high}/b) || (b < 0 && b < {low}/a)) uni_trap(); }} "
+                            f"else if (a < 0) {{ if ((b > 0 && a < {low}/b) || (b < 0 && a < {high}/b)) uni_trap(); }} ")
+                else:
+                    body = f"if (b && a > {high}/b) uni_trap(); "
+                body += "return a * b;"
+            elif plan.kind in {OperationKind.ADD, OperationKind.SUBTRACT, OperationKind.MULTIPLY}:
                 body = f"{c} out; if (__builtin_{op}_overflow(a,b,&out)) uni_trap(); return out;"
-            elif op in {"shl", "shr"}:
-                body = f"if (b < 0 || b >= {bits}) uni_trap(); "
-                if op == "shl":
-                    body += f"for ({c} i=0; i<b; ++i) {{ {c} out; if (__builtin_mul_overflow(a,2,&out)) uni_trap(); a=out; }} return a;"
+            elif CheckKind.SHIFT_COUNT in checks:
+                bounds = checks[CheckKind.SHIFT_COUNT].bounds
+                body = f"if (b < {bounds.lower} || b >= {bounds.upper}) uni_trap(); "
+                if CheckKind.OVERFLOW in checks:
+                    high = self.numeric_literal((plan.result.bounds.upper - 1) // 2, Ty(ty))
+                    bad = f"a > {high}"
+                    if plan.result.signed:
+                        low = self.numeric_literal(plan.result.bounds.lower // 2, Ty(ty))
+                        bad += f" || a < {low}"
+                    body += f"for ({c} i=0; i<b; ++i) {{ if ({bad}) uni_trap(); a *= 2; }} return a;"
                 else:
                     body += "return a >> b;"
-            else:
+            elif CheckKind.DIVISION_ZERO in checks:
                 body = "if (b == 0) uni_trap(); "
-                if ty.startswith("i"):
-                    low = "(-2147483647 - 1)" if bits == 32 else "(-9223372036854775807LL - 1LL)"
-                    body += f"if (a == {low} && b == -1) " + ("return 0; " if op == "mod" else "uni_trap(); ")
-                body += f"return a {'%' if op == 'mod' else '/'} b;"
+                if CheckKind.DIVISION_MIN_NEG_ONE in checks or plan.min_neg_one_result is not None:
+                    low = self.numeric_literal(plan.result.bounds.lower, Ty(ty))
+                    body += f"if (a == {low} && b == -1) "
+                    body += f"return {plan.min_neg_one_result}; " if plan.min_neg_one_result is not None else "uni_trap(); "
+                body += f"return a {operator} b;"
+            else:
+                raise ValueError(f"Unsupported checked operation: {plan.kind}")
             lines.append(f"static {c} uni_checked_{ty}_{op}({c} a, {c} b) {{ {body} }}")
         return "\n".join(lines)
     def generate(self):
         signatures = [self.signature(fn) + ";" for fn in self.ir.functions.values()]
         bodies = []
         for fn in self.ir.functions.values():
-            self.lines=[]; self.env={}; self.caps=[]; self.scopes=[]; self.loops=[]; self.indent=0
+            self.lines=[]; self.env={}; self.caps=[]; self.scopes=CleanupScheduler(); self.loops=[]; self.indent=0
             self.return_type=fn.attrs["return"]
             self.owned_params=[(f"arg_{p.value}",p.attrs["type"]) for p in fn.attrs["params"] if not p.attrs["mutable"] and owns(p.attrs["type"],self.ir.records)]
             for p in fn.attrs["params"]:
@@ -545,7 +663,7 @@ class CBackend:
         for i,fn in enumerate(self.ir.tests):
             manifest[f"__test_{i}"]={"symbol":"uni_"+fn.value,"params":[],"return":"void","test_name":fn.attrs["test_name"]}
         header=(Path(__file__).parent/"c_runtime.h").read_text()
-        source="/* Generated from unified.typed-ir.v2. */\n"+header+"\n"+"\n".join(v[1] for v in self.types.values())+"\n"+self.helper_source()+"\n"+"\n".join(signatures+bodies)+"\n"
+        source="/* Generated from unified.typed-ir.v2. */\n"+header+"\n"+"\n".join(v[1] for v in self.types.values())+"\n"+self.layout_assertions()+"\n"+self.access_helpers()+"\n"+self.helper_source()+"\n"+"\n".join(signatures+bodies)+"\n"
         return source,manifest
 
 def build(checker, output, target="both", optimize=False):
@@ -557,6 +675,7 @@ def build(checker, output, target="both", optimize=False):
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
     (output/"module.ir.json").write_text(json.dumps(emitter.ir.dump(),indent=2)+"\n")
+    (output/"module.layouts.json").write_text(json.dumps(emitter.layout_manifest(),indent=2)+"\n")
     public_types={"i32":"int32_t","u32":"uint32_t","i64":"int64_t","u64":"uint64_t","usize":"uint64_t","u8":"uint8_t","bool":"uint8_t","f32":"float","f64":"double","void":"void"}
     declarations=[]
     for name,spec in manifest.items():
@@ -565,7 +684,7 @@ def build(checker, output, target="both", optimize=False):
         declarations.append(f"{public_types[spec['return']]} {spec['symbol']}({parameters});")
     (output/"module.h").write_text("#ifndef UNIFIED_MODULE_H\n#define UNIFIED_MODULE_H\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n"+"\n".join(declarations)+"\n#ifdef __cplusplus\n}\n#endif\n#endif\n")
     common=[compiler,"-std=c11","-O2" if optimize else "-O0","-g","-ffp-contract=off","-fno-fast-math","-Wall","-Werror","-Wno-unused-variable","-Wno-unused-function",str(cfile)]
-    artifacts=[cfile,output/"module.h",output/"module.json",output/"module.ir.json"]
+    artifacts=[cfile,output/"module.h",output/"module.json",output/"module.ir.json",output/"module.layouts.json"]
     if target in {"native","both"}:
         dest=output/"module.so"
         subprocess.run([*common,"-shared","-fPIC","-lm","-o",str(dest)],check=True,capture_output=True,text=True,timeout=60)

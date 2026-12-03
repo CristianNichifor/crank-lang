@@ -1,0 +1,2 @@
+// expect: R005
+fn main() { let value: f64 = 1.0 let zero: f64 = -0.0 print(value / zero) }

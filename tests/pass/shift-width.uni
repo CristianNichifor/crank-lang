@@ -1,0 +1,10 @@
+fn main() {}
+test "shift counts below the operand width" {
+    let byte: u8 = 1
+    let signed: i32 = -1
+    let wide: usize = 1
+    assert((byte << 7) == 128)
+    assert((byte >> 7) == 0)
+    assert((signed >> 31) == -1)
+    assert((wide << 63) == 9223372036854775808)
+}

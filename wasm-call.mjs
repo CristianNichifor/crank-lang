@@ -12,5 +12,9 @@ const values = args.map((a,i) => ['i64','u64','usize'].includes(spec.params[i]) 
 try {
   const result = instance.exports[spec.symbol](...values);
   if (name === '__run') process.exitCode = Number(result);
-  else if (spec.return !== 'void') console.log(String(result));
+  else if (spec.return !== 'void') {
+    const value = ['u64','usize'].includes(spec.return) ? BigInt.asUintN(64, result)
+      : spec.return === 'u32' ? result >>> 0 : result;
+    console.log(String(value));
+  }
 } catch(e) { console.error(`Wasm execution failed: ${e.message}`); process.exitCode = 1; }
