@@ -1,0 +1,105 @@
+module examples.owned_packet_report
+
+import core.owned_list.{List,new,push,pop}
+
+type Frame {
+    tag: u8,
+    payload: Buffer(u8),
+    checksum: u8
+}
+
+type PacketReport {
+    frames: usize,
+    payload_bytes: usize,
+    by_tag: [3]usize,
+    digest: u32,
+    lifo_digest: u32
+}
+
+fn copy_payload(data: []u8) -> !Buffer(u8) {
+    mut payload = try buffer(u8, data.len)
+    mut i: usize = 0
+    for byte in data {
+        payload[i] = byte
+        i += 1
+    }
+    return move payload
+}
+
+fn parse(data: []u8) -> !List(Frame) {
+    mut frames = try new(Frame)
+    mut offset: usize = 0
+    while offset < data.len {
+        let remaining = data.len - offset
+        if remaining < 3 { return fail("truncated frame") }
+        let tag = data[offset]
+        if tag < 1 or tag > 3 { return fail("invalid tag") }
+        let length = (data[offset + 1] as usize) + (data[offset + 2] as usize) * 256
+        if remaining < length + 4 { return fail("truncated frame") }
+
+        let start = offset + 3
+        let trailer = start + length
+        mut sum: u32 = 0
+        for byte in data[offset..trailer] { sum += byte as u32 }
+        let checksum = data[trailer]
+        if sum % 256 != (checksum as u32) { return fail("checksum mismatch") }
+
+        let payload = try copy_payload(data[start..trailer])
+        try push(Frame, mut frames, Frame { tag: tag, payload: move payload, checksum: checksum })
+        offset = trailer + 1
+    }
+    return move frames
+}
+
+fn mix(digest: u32, byte: u8) -> u32 {
+    return (digest * 257 + (byte as u32)) % 65521
+}
+
+fn fold_frame(seed: u32, tag: u8, payload: []u8, checksum: u8) -> u32 {
+    mut digest = mix(seed, tag)
+    digest = mix(digest, (payload.len % 256) as u8)
+    digest = mix(digest, (payload.len / 256) as u8)
+    for byte in payload { digest = mix(digest, byte) }
+    return mix(digest, checksum)
+}
+
+fn summarize(batch: List(Frame)) -> !PacketReport {
+    mut frames = move batch
+    mut report = PacketReport {
+        frames: frames.storage.len,
+        payload_bytes: 0,
+        by_tag: [3]usize {0, 0, 0},
+        digest: 1,
+        lifo_digest: 1
+    }
+
+    for frame in frames.storage {
+        report.payload_bytes += frame.payload.len
+        report.by_tag[(frame.tag as usize) - 1] += 1
+        report.digest = fold_frame(report.digest, frame.tag, frame.payload, frame.checksum)
+    }
+
+    while frames.storage.len != 0 {
+        let frame = try pop(Frame, mut frames)
+        report.lifo_digest = fold_frame(report.lifo_digest, frame.tag, frame.payload, frame.checksum)
+    }
+    return report
+}
+
+fn read_report() -> !PacketReport using IO {
+    let input = try read_stdin()
+    let frames = try parse(input)
+    return summarize(move frames)
+}
+
+fn main() -> !void {
+    with IO = IO {} {
+        let result = read_report()
+        assert_eq(live_allocations(), 0)
+        let report = try result
+        print("frames", report.frames, "bytes", report.payload_bytes,
+              "tags", report.by_tag[0], report.by_tag[1], report.by_tag[2],
+              "digest", report.digest, "lifo", report.lifo_digest)
+    }
+    return
+}
