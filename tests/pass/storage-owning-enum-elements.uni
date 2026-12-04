@@ -1,0 +1,86 @@
+// Next stage: owning enums and fixed arrays of them as storage elements.
+type Item { n: i32, bytes: Buffer(u8) }
+enum Packet { Empty, Count(i32), Bytes(Buffer(u8)), Owned(Item), Pair([2]Buffer(u8)) }
+type Slot { tag: u8, parts: [2]Packet }
+
+fn full() -> !void { return fail("buffer full") }
+fn oom() -> !void { return fail("allocation failed") }
+fn bytes(n: usize, mark: u8) -> !Buffer(u8) {
+    mut b = try buffer(u8, n)
+    if n > 0 { b[0] = mark }
+    return move b
+}
+fn weight(p: Packet) -> i32 {
+    match move p {
+        Packet.Empty { return 0 }
+        Packet.Count(c) { return c }
+        Packet.Bytes(b) { return b.len as i32 }
+        Packet.Owned(i) { return i.n }
+        Packet.Pair(ps) { return (ps[0].len + ps[1].len) as i32 }
+    }
+}
+fn peek(rows: mut Buffer(Packet)) -> i32 {
+    mut total = 0
+    for p in rows {
+        match borrow p {
+            Packet.Empty {}
+            Packet.Count(c) { total += c }
+            Packet.Bytes(b) { total += b[0] as i32 }
+            Packet.Owned(i) { total += i.n }
+            Packet.Pair(ps) { total += ps[1][0] as i32 }
+        }
+    }
+    return total
+}
+
+fn packets() -> !i32 {
+    mut rows = try buffer_reserve(Packet, 0)
+    assert_eq(live_allocations(), 0)
+    let none = buffer_pop(mut rows) catch Packet.Count(-1)
+    assert_eq(weight(move none), -1)
+    try buffer_grow(mut rows, 5)
+    try buffer_push(mut rows, Packet.Empty())
+    try buffer_push(mut rows, Packet.Count(7))
+    try buffer_push(mut rows, Packet.Bytes(try bytes(3, 9)))
+    try buffer_push(mut rows, Packet.Owned(Item {n: 11, bytes: try bytes(2, 1)}))
+    try buffer_push(mut rows, Packet.Pair([2]Buffer(u8) {try bytes(1, 1), try bytes(4, 2)}))
+    // One slab plus four payload buffers (Bytes 1, Owned 1, Pair 2); unit and scalar variants own nothing.
+    assert_eq(live_allocations(), 5)
+    assert(buffer_push(mut rows, Packet.Bytes(try bytes(1, 0))) == full())
+    assert_eq(live_allocations(), 5)
+    assert(buffer_grow(mut rows, 18446744073709551615) == oom())
+    assert_eq(rows.len, 5)
+    let seen = peek(mut rows)
+    assert_eq(seen, 29)
+    let top = try buffer_pop(mut rows)
+    // The popped Pair still owns both buffers until it is consumed below.
+    assert_eq(live_allocations(), 5)
+    assert_eq(weight(move top), 5)
+    assert_eq(live_allocations(), 3)
+    try buffer_grow(mut rows, 8)
+    assert_eq(live_allocations(), 3)
+    let owned = try buffer_pop(mut rows)
+    assert_eq(live_allocations(), 3)
+    assert_eq(weight(move owned), 11)
+    assert_eq(live_allocations(), 2)
+    assert_eq(peek(mut rows), 16)
+    return seen + (rows.len as i32)
+}
+
+fn slots() -> !i32 {
+    mut table = try buffer_reserve(Slot, 2)
+    try buffer_push(mut table, Slot {tag: 1, parts: [2]Packet {Packet.Bytes(try bytes(2, 5)), Packet.Count(3)}})
+    try buffer_push(mut table, Slot {tag: 2, parts: [2]Packet {Packet.Empty(), Packet.Owned(Item {n: 4, bytes: try bytes(1, 0)})}})
+    assert_eq(live_allocations(), 3)
+    let last = try buffer_pop(mut table)
+    assert_eq(last.tag, 2)
+    assert_eq(live_allocations(), 3)
+    return table.len as i32 + last.tag as i32
+}
+
+fn main() -> !void {
+    let total = (try packets()) + (try slots())
+    assert_eq(live_allocations(), 0)
+    print(total)
+    return
+}

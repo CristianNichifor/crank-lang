@@ -48,9 +48,6 @@ class BufferFoundationTests(unittest.TestCase):
             ('', 'a: Buffer(str)'),
             ('', 'a: Buffer(!bool)'),
             ('', 'a: Buffer([]u8)'),
-            ('', 'a: Buffer([0]Buffer(u8))'),
-            ('type Item { a: [2]Buffer(i32) } type Nested { rows: Buffer(Item) }',
-             'a: Buffer(Nested)'),
             ('', 'comptime T: Type, a: Buffer(!T)'),
             ('', 'comptime N: usize, a: Buffer([N]u8)'),
         ]:
@@ -59,6 +56,14 @@ class BufferFoundationTests(unittest.TestCase):
                 self.assertEqual([d.code for d in errors], ['E122'])
 
         self.checked('type Owner { a: [2]Buffer(i32) } fn use(a: Buffer(Owner)) {}')
+        # Nested owners and zero-length owner arrays are storable since nested admission.
+        self.checked('fn use(a: Buffer([0]Buffer(u8))) {}')
+        self.checked('type Item { a: [2]Buffer(i32) } type Nested { rows: Buffer(Item) } '
+                     'fn use(a: Buffer(Nested)) {}')
+        for declarations in ['type Node { id: i32, rows: Buffer(Node) }',
+                             'enum Tree { Leaf, Branch(Buffer(Tree)) }']:
+            with self.subTest(recursive=declarations):
+                self.assertIn('E122', [d.code for d in compile_source(declarations + ' fn main() {}')[-1]])
 
     def test_symbolic_buffer_signatures_recheck_specialized_element(self):
         source = """

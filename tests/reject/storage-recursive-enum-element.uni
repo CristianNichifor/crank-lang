@@ -1,0 +1,3 @@
+// expect: E122
+enum Tree { Leaf, Branch(Buffer(Tree)) }
+fn main() {}

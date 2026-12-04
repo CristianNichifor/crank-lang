@@ -1,0 +1,68 @@
+// Nested owners: a buffer of enum rows whose payloads own further buffers.
+type Cell { at: u8, weight: i32 }
+type Group { name: Buffer(u8), cells: Buffer(Cell) }
+enum Row { Empty, Text(Buffer(u8)), Group(Group) }
+
+fn text(n: usize, fill: u8) -> !Buffer(u8) { return buffer_fill(n, fill) }
+
+fn group(count: usize) -> !Group {
+    mut cells = try buffer_reserve(Cell, count)
+    mut i: usize = 0
+    while i < count {
+        try buffer_push(mut cells, Cell { at: i as u8, weight: (i as i32) * 10 })
+        i += 1
+    }
+    return Group { name: try text(2, 7), cells: move cells }
+}
+
+fn build() -> !Buffer(Row) {
+    mut rows = try buffer_reserve(Row, 1)
+    try buffer_push(mut rows, Row.Text(try text(3, 1)))
+    try buffer_grow(mut rows, 4)
+    try buffer_push(mut rows, Row.Group(try group(3)))
+    try buffer_push(mut rows, Row.Empty())
+    return move rows
+}
+
+fn failing() -> !void {
+    mut rows = try buffer_reserve(Row, 3)
+    try buffer_push(mut rows, Row.Group(try group(2)))
+    try buffer_push(mut rows, Row.Text(try text(1, 1)))
+    try buffer_push(mut rows, Row.Text(try text(1, 2)))
+    try buffer_push(mut rows, Row.Text(try text(1, 3)))
+    return
+}
+
+fn main() -> !void {
+    let rows = try build()
+    print("rows", rows.len, "capacity", buffer_capacity(rows), "live", live_allocations())
+    mut pass = 0
+    while pass < 2 {
+        mut total = 0
+        for row in rows {
+            match borrow row {
+                Row.Empty {}
+                Row.Text(bytes) { total += bytes.len as i32 }
+                Row.Group(g) {
+                    total += g.name[0] as i32
+                    for cell in g.cells.view() { total += cell.weight }
+                }
+            }
+        }
+        pass += 1
+        print("pass", pass, "score", total)
+    }
+    failing() catch print("full, live", live_allocations())
+    mut more = try build()
+    let top = try buffer_pop(mut more)
+    assert(top == Row.Empty())
+    let group_row = try buffer_pop(mut more)
+    print("popped live", live_allocations())
+    match borrow group_row {
+        Row.Empty {}
+        Row.Text(bytes) {}
+        Row.Group(g) { print("popped group cells", g.cells.len, "name", g.name[1]) }
+    }
+    print("remaining rows", more.len, "capacity", buffer_capacity(more))
+    return
+}

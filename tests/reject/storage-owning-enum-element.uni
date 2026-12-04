@@ -1,6 +1,8 @@
 // expect: E122
+// Owning enums are storable, but buffer_fill stays copy-only even when the
+// offered value is an owner-free unit variant.
 enum Packet { Empty, Bytes(Buffer(u8)) }
 fn main() -> !void {
-    let rows = try buffer_reserve(Packet, 1)
+    let rows = try buffer_fill(1, Packet.Empty())
     return
 }

@@ -303,17 +303,26 @@ class OwningBufferTests(unittest.TestCase):
             fn modes() -> !Buffer(Mode) { return buffer_reserve(Mode, 3) }
             type Tagged { mode: Mode, item: Item }
             fn tagged() -> !Buffer(Tagged) { return buffer_reserve(Tagged, 3) }
+            // Nested owners are storable since the nested-admission stage; lifetime
+            // coverage lives in tests/pass/storage-{owning-enum-elements,nested-*}.uni.
+            enum Owned { None, Bytes(Buffer(u8)) }
+            fn owned() -> !Buffer(Owned) { return buffer_reserve(Owned, 3) }
+            type Field { e: Owned }
+            fn field() -> !Buffer(Field) { return buffer_reserve(Field, 3) }
+            type Arr { es: [2]Owned, item: Item }
+            fn arr() -> !Buffer(Arr) { return buffer_reserve(Arr, 3) }
+            type Inner { b: Buffer(u8) }
+            enum Wrap { None, Rec(Inner) }
+            type Via { w: Wrap }
+            fn via() -> !Buffer(Via) { return buffer_reserve(Via, 3) }
+            type Outer { b: Buffer(Item) }
+            fn outer() -> !Buffer(Outer) { return buffer_reserve(Outer, 3) }
         """)
         for declarations, ty in [
-            ('enum Owned { None, Bytes(Buffer(u8)) }', 'Owned'),
             ('context C { flag: bool }', 'C'),
             ('context C { flag: bool } type Plain { c: C }', 'Plain'),
             ('context C { flag: bool } type Wrap { cs: [2]C }', 'Wrap'),
             ('context C { flag: bool } enum Holds { None, Ctx(C) }', 'Holds'),
-            ('enum Owned { None, Bytes(Buffer(u8)) } type Field { e: Owned }', 'Field'),
-            ('enum Owned { None, Bytes(Buffer(u8)) } type Arr { es: [2]Owned, item: Item }', 'Arr'),
-            ('type Inner { b: Buffer(u8) } enum Wrap { None, Rec(Inner) } type Via { w: Wrap }', 'Via'),
-            ('type Outer { b: Buffer(Item) }', 'Outer'),
             ('type Text { item: Item, words: [0]str }', 'Text'),
             ('type ErrorField { item: Item, code: !bool }', 'ErrorField'),
             ('context C { flag: bool } type Bad { item: Item, c: C }', 'Bad'),

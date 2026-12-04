@@ -1,0 +1,60 @@
+// Next stage: Buffer(Buffer(...)) storage through core.owned_list, zero-prefix
+// reservations, failed offers, growth failure and propagated construction errors.
+import core.owned_list.{List,new,with_capacity,push,pop,len}
+
+type Item { n: i32, bytes: Buffer(u8) }
+type Grid { cells: List(Buffer(u8)), groups: List(Buffer(Item)) }
+
+fn full() -> !void { return fail("buffer full") }
+fn oom() -> !void { return fail("allocation failed") }
+fn cell(mark: u8, size: usize) -> !Buffer(u8) {
+    mut b = try buffer(u8, size)
+    b[0] = mark
+    return move b
+}
+fn group(n: i32, fail_second: bool) -> !Buffer(Item) {
+    mut items = try buffer_reserve(Item, 2)
+    try buffer_push(mut items, Item {n: n, bytes: try cell(1, 1)})
+    if fail_second { return fail("second item") }
+    try buffer_push(mut items, Item {n: n + 1, bytes: try cell(2, 2)})
+    return move items
+}
+
+fn work() -> !i32 {
+    mut grid = Grid {cells: try new(Buffer(u8)), groups: try with_capacity(Buffer(Item), 0)}
+    assert_eq(live_allocations(), 0)
+    try push(Buffer(u8), mut grid.cells, try cell(5, 3))
+    try push(Buffer(u8), mut grid.cells, try cell(6, 1))
+    // List slab plus two cells.
+    assert_eq(live_allocations(), 3)
+    let before = live_allocations()
+    let skipped = group(10, true) catch try buffer_reserve(Item, 0)
+    assert_eq(live_allocations(), before)
+    assert_eq(skipped.len, 0)
+    try buffer_grow(mut grid.groups.storage, 1)
+    try buffer_push(mut grid.groups.storage, try group(20, false))
+    // Groups slab, inner item slab and two item buffers.
+    assert_eq(live_allocations(), 7)
+    assert(buffer_push(mut grid.groups.storage, try group(30, false)) == full())
+    assert_eq(live_allocations(), 7)
+    assert(buffer_grow(mut grid.groups.storage, 18446744073709551615) == oom())
+    assert_eq(grid.groups.storage.len, 1)
+    assert_eq(live_allocations(), 7)
+    let popped_cell = try pop(Buffer(u8), mut grid.cells)
+    // The popped cell stays owned and is read below.
+    assert_eq(live_allocations(), 7)
+    let popped_group = try pop(Buffer(Item), mut grid.groups)
+    assert_eq(live_allocations(), 7)
+    assert_eq(popped_group[1].n, 21)
+    assert_eq(popped_group[1].bytes[0], 2)
+    assert_eq(popped_cell[0], 6)
+    assert_eq(grid.cells.storage[0][0], 5)
+    return popped_group[0].n + (popped_cell[0] as i32) + (len(Buffer(u8), mut grid.cells) as i32)
+}
+
+fn main() -> !void {
+    let total = try work()
+    assert_eq(live_allocations(), 0)
+    print(total)
+    return
+}

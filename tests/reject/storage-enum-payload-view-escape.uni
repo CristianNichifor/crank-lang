@@ -1,0 +1,9 @@
+// expect: E171
+enum Packet { Empty, Bytes(Buffer(u8)) }
+fn first(rows: mut Buffer(Packet)) -> []u8 {
+    for p in rows {
+        match borrow p { Packet.Empty {} Packet.Bytes(b) { return b.view() } }
+    }
+    return [0]u8 {}.view()
+}
+fn main() {}

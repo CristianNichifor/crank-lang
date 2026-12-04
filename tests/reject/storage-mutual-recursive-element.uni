@@ -1,0 +1,4 @@
+// expect: E122
+type A { id: i32, bs: Buffer(B) }
+type B { id: i32, as_: [1]Buffer(A) }
+fn main() {}

@@ -1,8 +1,10 @@
 // expect: E122
-// Owning enums stay excluded from storage elements even inside a record field.
+// Storable owning enum fields still have no structural equality.
 enum Owned { None, Bytes(Buffer(u8)) }
 type Row { n: i32, e: Owned, b: Buffer(u8) }
 fn main() -> !void {
-    let rows = try buffer_reserve(Row, 1)
+    mut rows = try buffer_reserve(Row, 1)
+    try buffer_push(mut rows, Row {n: 1, e: Owned.None(), b: try buffer(u8, 0)})
+    assert(rows[0].e == rows[0].e)
     return
 }

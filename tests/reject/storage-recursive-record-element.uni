@@ -1,0 +1,4 @@
+// expect: E122
+// A record that stores itself through Buffer has no finite storage plan.
+type Node { id: i32, children: Buffer(Node) }
+fn main() {}

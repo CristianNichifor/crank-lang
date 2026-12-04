@@ -1,0 +1,4 @@
+// expect: E122
+type Row { id: i32, next: Link }
+enum Link { End, More(Buffer(Row)) }
+fn main() {}

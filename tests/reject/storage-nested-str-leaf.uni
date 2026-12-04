@@ -1,0 +1,7 @@
+// expect: E122
+type Item { n: i32, bytes: Buffer(u8) }
+type Row { name: str, items: Buffer(Item) }
+fn main() -> !void {
+    let rows = try buffer_reserve(Row, 1)
+    return
+}

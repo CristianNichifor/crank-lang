@@ -1,0 +1,9 @@
+// expect: E122
+type Item { n: i32, bytes: Buffer(u8) }
+type Row { id: i32, items: Buffer(Item) }
+fn main() -> !void {
+    mut rows = try buffer_reserve(Row, 1)
+    try buffer_push(mut rows, Row {id: 1, items: try buffer_reserve(Item, 1)})
+    for r in rows { try buffer_push(mut r.items, Item {n: 2, bytes: try buffer(u8, 1)}) }
+    return
+}

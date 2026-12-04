@@ -1,0 +1,8 @@
+// expect: E122
+context C { x: i32 }
+type Item { n: i32, bytes: Buffer(u8) }
+enum Holder { None, Ctx(C), Items(Buffer(Item)) }
+fn main() -> !void {
+    let rows = try buffer_reserve(Holder, 1)
+    return
+}

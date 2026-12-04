@@ -1,0 +1,8 @@
+// expect: E122
+enum Packet { Empty, Bytes(Buffer(u8)) }
+fn main() -> !void {
+    mut rows = try buffer_reserve(Packet, 1)
+    try buffer_push(mut rows, Packet.Empty())
+    match move rows[0] { Packet.Empty {} Packet.Bytes(_) {} }
+    return
+}

@@ -34,6 +34,14 @@ class StorageSliceTests(unittest.TestCase):
         vm.run('main')
         self.assertEqual((lines, vm.live), (['123'], 0))
 
+    def test_owning_rows_example_exact_output(self):
+        run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', ROOT / 'examples/owning-rows.uni'],
+                             capture_output=True, timeout=60)
+        self.assertEqual((run.returncode, run.stdout), (0, (
+            b'rows 3 capacity 4 live 4\npass 1 score 40\npass 2 score 40\nfull, live 0\n'
+            b'popped live 4\npopped group cells 3 name 7\nremaining rows 1 capacity 4\n')),
+            run.stderr.decode())
+
     def test_copyable_growth_oom_recovers_on_a_two_page_instance(self):
         # A 4100-slot i64 slab fits a fresh two-page instance; any second slab of
         # 4101 slots cannot coexist with it (fresh-instance boundary is 4000..4100),

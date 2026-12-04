@@ -1,0 +1,8 @@
+// expect: E122
+// buffer_fill stays copy-only: repeating an owner would duplicate its release.
+type Item { n: i32, bytes: Buffer(u8) }
+type Row { items: Buffer(Item) }
+fn main() -> !void {
+    let rows = try buffer_fill(2, Row {items: try buffer_reserve(Item, 0)})
+    return
+}
