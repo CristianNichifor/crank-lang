@@ -202,9 +202,13 @@ The [configuration-parser reference program](docs/CONFIG-FORMAT.md) now combines
 these libraries without compiler changes: owned source-order entries, decoded
 values, typed original-byte spans and bounded-memory error recovery. Its format
 is deliberately smaller than TOML; duplicate checking is currently quadratic.
-Next benchmark equivalent implementations against a frozen input/output contract,
-then package a reproducible experimental CLI/Wasm release. Introduce an owned
-Text type only with enforceable construction and mutation rules.
+[Equivalent configuration benchmarks](benchmarks/config/RESULTS.md) now cover
+C, Rust, Go, Zig and all compiled Unified backends with frozen source/input hashes
+and exact oracle checks. The [experimental source package](docs/MVP-QUICKSTART.md)
+provides minimal reproducible archive and build/smoke commands; it is not a stable
+release. Next profile the measured native gap and separate duplicate lookup,
+byte processing and allocation costs before choosing further foundation changes.
+Introduce an owned Text type only with enforceable construction and mutation rules.
 Measure the collection policy against real workloads before making throughput claims. Lexically replaceable allocators need owner-domain
 provenance and domain lifetime checks. Reflection and application libraries should
 follow these foundations rather than become compiler-specific services.

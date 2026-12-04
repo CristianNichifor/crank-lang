@@ -9,6 +9,11 @@ modules, move-only buffers, inferred read-only views, last-use cleanup, enums wi
 exhaustive matching, and a small core library. It is still experimental: no
 Rust-equivalent safety proof or compile-speed claim is made.
 
+The [experimental snapshot quickstart](docs/MVP-QUICKSTART.md) provides a
+commit-pinned source package and native/direct/Clang Wasm smoke checks.
+[Configuration application benchmarks](benchmarks/config/RESULTS.md) compare
+equivalent C, Rust, Go and Zig ports with the Unified backends.
+
 ## Run a program
 
 From this directory:
