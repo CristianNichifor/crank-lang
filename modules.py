@@ -6,7 +6,7 @@ declarations are importable; private helpers receive a module-qualified identity
 from pathlib import Path
 import copy
 import re
-from frontend import Parser, Checker, Node, Ty, Fault, Diagnostic
+from frontend import Parser, Checker, Node, Ty, Fault, Diagnostic, TYPES, type_operand
 
 class ModuleLoader:
     def __init__(self):
@@ -14,6 +14,7 @@ class ModuleLoader:
         self.active = []
         self.units = []
         self.sources = {}
+        self.type_spellings = {}
     def error(self, code, message, token, hint=""):
         raise Fault(code, message, token, hint)
     def visit(self, path, entry=False, import_token=None):
@@ -32,7 +33,11 @@ class ModuleLoader:
             d = parser.diagnostics[0]; raise Fault(d.code,d.message,d.token,d.hint)
         index = len(self.modules)
         decls = {n.value:n for n in program.children if n.kind in {"fn","type","context","enum"}}
-        renamed = {name:name if entry else f"m{index}__{name}" for name in decls}
+        renamed = {
+            name: f"@template_{index}_{name}" if node.attrs.get("type_params") else (
+                name if entry else f"m{index}__{name}")
+            for name, node in decls.items()
+        }
         public = {name:renamed[name] for name,n in decls.items() if n.attrs.get("export")}
         self.modules[path] = public
         self.active.append(path)
@@ -51,23 +56,47 @@ class ModuleLoader:
                 if name in imported or name in renamed: self.error("E104", f"Import conflicts with declaration {name}", n.token)
                 imported[name] = symbols[name]
         mapping = {**imported, **renamed}
-        def ty(t):
+        def ty(t, context, parameters, strict=False, argument=False):
             if not isinstance(t,Ty): return t
-            return Ty(mapping.get(t.name,t.name),ty(t.elem),t.size)
-        def rewrite(n):
+            name = t.name if t.name in parameters else mapping.get(t.name, t.name)
+            known = (t.name in parameters or t.name in mapping or t.name in TYPES | {"IO"}
+                     or t.elem is not None)
+            if not known and (strict or argument or t.args):
+                code = "E130" if argument or t.args else "E102"
+                self.error(code, f"Unknown type {t.name} in this module", context.token)
+            element = ty(t.elem, context, parameters, strict, argument)
+            args = tuple(ty(arg, context, parameters, strict, argument=True) for arg in t.args)
+            return Ty(name, element, t.size, args)
+        def check_applied_operand(operand, parameters):
+            if operand.kind == "call":
+                head = operand.children[0]
+                if head.kind == "name" and mapping.get(head.value, "").startswith("@template_"):
+                    ty(type_operand(operand), operand, parameters)
+        def rewrite(n, parameters=frozenset(), strict=False):
+            if n.attrs.get("type_params"):
+                parameters = {param.value for param in n.attrs["type_params"]}
+                strict = True
+            elif n.kind == "fn":
+                parameters = {param.value for param in n.attrs["params"] if param.attrs["comptime"]}
             if n.kind in {"fn","type","context","enum","record"}: n.value=mapping.get(n.value,n.value)
             if n.kind == "name": n.value=mapping.get(n.value,n.value)
             if n.kind == "arm": n.attrs["enum"] = mapping.get(n.attrs["enum"],n.attrs["enum"])
+            if n.kind == "call":
+                callee = n.children[0]
+                if callee.kind == "member":
+                    check_applied_operand(callee.children[0], parameters)
+                elif callee.kind == "name" and callee.value == "buffer_reserve" and len(n.children) == 3:
+                    check_applied_operand(n.children[1], parameters)
             if n.kind == "call" and n.children[0].kind == "member" and not (n.children[0].children[0].kind == "name" and n.children[0].children[0].value in mapping):
                 n.children[0].value=mapping.get(n.children[0].value,n.children[0].value)
             if n.kind == "with": n.value=mapping.get(n.value,n.value)
-            for key in ("type","resolved","return"):
-                if key in n.attrs: n.attrs[key]=ty(n.attrs[key])
+            for key in ("type", "resolved", "return", "enum_type", "instance_type"):
+                if key in n.attrs: n.attrs[key]=ty(n.attrs[key], n, parameters, strict)
             if n.attrs.get("using"): n.attrs["using"]=mapping.get(n.attrs["using"],n.attrs["using"])
-            for c in n.children: rewrite(c)
-            for key in ("params","body","else","arms"):
-                for c in n.attrs.get(key,[]): rewrite(c)
-            for c in n.attrs.get("fields",{}).values(): rewrite(c)
+            for c in n.children: rewrite(c, parameters, strict)
+            for key in ("params", "type_params", "body", "else", "arms"):
+                for c in n.attrs.get(key,[]): rewrite(c, parameters, strict)
+            for c in n.attrs.get("fields",{}).values(): rewrite(c, parameters, strict)
         # Import names are not runtime namespace objects. A local binding may not
         # shadow a module declaration/import; this keeps resolution unambiguous.
         for n in program.children:
@@ -80,9 +109,12 @@ class ModuleLoader:
                 for key in ("params","body","else","arms"):
                     for c in node.attrs.get(key,[]): verify_local(c)
             if n.kind in {"fn","test"}: verify_local(n)
+            for parameter in n.attrs.get("type_params", ()): verify_local(parameter)
             original = n.value
             rewrite(n)
             if n.kind in {"fn","type","context","enum"}:
+                if n.kind in {"type", "enum"} and n.value != original:
+                    self.type_spellings[n.value] = original
                 if entry and n.attrs.get("export"): n.attrs["public_name"]=original
                 if not entry: n.attrs["export"]=False
             if n.kind not in {"module","import"}: self.units.append(n)
@@ -92,6 +124,8 @@ class ModuleLoader:
         self.visit(path,entry=True)
         token = self.units[0].token if self.units else Parser("").t
         program=Node("program",token,children=self.units)
+        if any(node.attrs.get("type_params") for node in self.units):
+            program.attrs["type_spellings"] = self.type_spellings
         checker=Checker(program)
         diagnostics=checker.check()
         return program,checker,diagnostics,self.sources

@@ -117,16 +117,17 @@ def printer(backend, ty, node):
         code += at(address, ty.elem) + index + const(1, "i64") + OP["i64.add"] + local_set(1)
         return ("i64",), code + OP["br"] + uleb(0) + OP["end"] + OP["end"] + text("]")
     record = backend.ir.records[ty.name]
+    name = record.attrs.get("display_name", ty.name)
     if record.kind == "enum":
         code = b""
         for tag, variant in enumerate(record.children, 1):
             code += value + memory_op("i32.load") + const(tag, "i32") + OP["i32.eq"] + OP["if"] + BLOCK_VOID
-            code += text(f"{ty.name}.{variant.value}(")
+            code += text(f"{name}.{variant.value}(")
             if variant.attrs["type"] != VOID:
                 code += at(add_offset(value, layout.offset("payload", f"v_{tag}")), variant.attrs["type"])
             code += text(")") + OP["end"]
         return (), code
-    code = text(ty.name + " {")
+    code = text(name + " {")
     for i, field in enumerate(record.children):
         code += text((", " if i else "") + field.value + ": ")
         code += at(add_offset(value, layout.offset("f_" + field.value)), field.attrs["type"])

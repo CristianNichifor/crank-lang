@@ -59,6 +59,7 @@ class Ty:
     name: str
     elem: Ty | None = None
     size: int | affine.Affine | None = None
+    args: tuple[Ty, ...] = ()
     def __deepcopy__(self, memo):
         return self  # Types and their affine lengths are immutable.
 
@@ -67,6 +68,7 @@ class Ty:
         if self.name == "slice": return f"[]{self.elem}"
         if self.name == "buffer": return f"Buffer({self.elem})"
         if self.name == "error": return f"!{self.elem}"
+        if self.args: return f"{self.name}({', '.join(map(str, self.args))})"
         return self.name
 
 VOID = Ty("void")
@@ -77,6 +79,23 @@ STRING = Ty("str")
 NUMBERS = {"i32", "i64", "u8", "u32", "u64", "usize", "f32", "f64"}
 TYPES = NUMBERS | {"bool", "str", "void", "Type"}
 BUFFER_TYPE_OPERANDS = {"buffer", "buffer_reserve"}
+RESERVED_DECLARATIONS = TYPES | {"print", "assert", "assert_eq", "fail", "sqrt", "context",
+                                 "buffer", "buffer_fill", "buffer_reserve", "buffer_push", "clone",
+                                 "live_allocations", "Buffer", "read_stdin", "write_stdout", "view", "IO"}
+
+
+def type_operand(node):
+    """Read an explicit named type operand from call-shaped syntax."""
+    if node.kind == "name":
+        return Ty(node.value)
+    if node.kind == "call" and node.children[0].kind == "name":
+        name = node.children[0].value
+        args = tuple(type_operand(arg) for arg in node.children[1:])
+        if name == "Buffer" and len(args) == 1:
+            return Ty("buffer", args[0])
+        if args:
+            return Ty(name, args=args)
+    raise Fault("E130", "Expected a named type or explicit type application", node.token)
 
 
 def expression_children(node):
@@ -137,7 +156,23 @@ class Parser:
         if name == "Buffer":
             self.expect("("); element = self.typ(); self.expect(")")
             return Ty("buffer", element)
+        if self.accept("("):
+            args = [self.typ()]
+            while self.accept(","): args.append(self.typ())
+            self.expect(")")
+            return Ty(name, args=tuple(args))
         return Ty(name)
+    def type_parameters(self):
+        parameters = []
+        if self.accept("("):
+            while True:
+                self.expect("comptime")
+                name = self.ident()
+                self.expect(":")
+                parameters.append(Node("param", name, name.text, attrs={"type": self.typ()}))
+                if not self.accept(","): break
+            self.expect(")")
+        return {"type_params": parameters} if parameters else {}
     def program(self):
         nodes = []
         while self.t.kind != "eof":
@@ -163,6 +198,7 @@ class Parser:
             return n
         if t.text == "enum":
             name = self.ident().text
+            attrs = self.type_parameters()
             self.expect("{"); variants = []
             while self.t.text != "}" and self.t.kind != "eof":
                 v = self.ident(); payload = VOID
@@ -172,9 +208,10 @@ class Parser:
                 variants.append(Node("variant_decl",v,v.text,attrs={"type":payload}))
                 self.accept(","); self.accept(";")
             self.expect("}")
-            return Node("enum",t,name,variants)
+            return Node("enum",t,name,variants,attrs)
         if t.text in {"type", "context"}:
             name = self.ident().text
+            attrs = self.type_parameters() if t.text == "type" else {}
             self.expect("{")
             fields = []
             while self.t.text != "}" and self.t.kind != "eof":
@@ -183,7 +220,7 @@ class Parser:
                 fields.append(Node("field", f, f.text, attrs={"type": self.typ(), "mutable": mutable}))
                 self.accept(","); self.accept(";")
             self.expect("}")
-            return Node(t.text, t, name, fields)
+            return Node(t.text, t, name, fields, attrs)
         if t.text == "fn":
             name = self.ident().text
             self.expect("(")
@@ -235,11 +272,16 @@ class Parser:
             if borrowed: self.take()
             value = self.expr(record=False); self.expect("{"); arms = []
             while self.t.text != "}" and self.t.kind != "eof":
-                owner = self.ident(); self.expect("."); variant = self.ident()
+                owner = self.t
+                enum_type = self.typ()
+                self.expect("."); variant = self.ident()
                 binding = None
                 if self.accept("("):
                     binding = self.ident().text; self.expect(")")
-                arms.append(Node("arm",variant,variant.text,self.block(),{"enum":owner.text,"payload_name":binding}))
+                attrs = {"enum": owner.text, "payload_name": binding}
+                if enum_type != Ty(owner.text):
+                    attrs["enum_type"] = enum_type
+                arms.append(Node("arm", variant, variant.text, self.block(), attrs))
                 self.accept(",")
             self.expect("}")
             n = Node("match",t,children=[value],attrs={"arms":arms})
@@ -258,7 +300,7 @@ class Parser:
             seq = self.expr(record=False)
             n = Node("for", t, var.text, [seq], {"mutable": mutable, "body": self.block()})
         elif self.accept("with"):
-            cap = self.ident(); self.expect("="); value = self.expr()
+            cap = self.ident(); self.expect("="); value = self.expr(applied_record=False)
             n = Node("with", t, cap.text, [value], {"body": self.block()})
         elif self.accept("defer"):
             n = Node("defer", t, children=[self.expr()])
@@ -272,7 +314,20 @@ class Parser:
             else: n = Node("expr", t, children=[lhs])
         self.accept(";")
         return n
-    def expr(self, minimum=0, record=True):
+    def record_literal(self, token, instance=None):
+        self.expect("{")
+        fields = {}
+        while self.t.text != "}":
+            f = self.ident(); self.expect(":")
+            if f.text in fields: raise Fault("E002", f"Duplicate field {f.text}", f)
+            fields[f.text] = self.expr()
+            if not self.accept(","): break
+        self.expect("}")
+        attrs = {"fields": fields}
+        if instance is not None:
+            attrs["instance_type"] = instance
+        return Node("record", token, token.text, attrs=attrs)
+    def expr(self, minimum=0, record=True, applied_record=True):
         import json
         t = self.take()
         if t.kind == "number":
@@ -299,14 +354,7 @@ class Parser:
         elif t.kind == "id":
             n = Node("name", t, t.text)
             if record and self.t.text == "{" and t.text[:1].isupper():
-                self.take(); fields = {}
-                while self.t.text != "}":
-                    f = self.ident(); self.expect(":")
-                    if f.text in fields: raise Fault("E002", f"Duplicate field {f.text}", f)
-                    fields[f.text] = self.expr()
-                    if not self.accept(","): break
-                self.expect("}")
-                n = Node("record", t, t.text, attrs={"fields": fields})
+                n = self.record_literal(t)
         else: raise Fault("E002", f"Expected an expression, found {t.text!r}", t)
         while True:
             t = self.t
@@ -317,6 +365,10 @@ class Parser:
                     if not self.accept(","): break
                 self.expect(")")
                 n = Node("call", t, children=[n, *args]); continue
+            if (t.text == "{" and record and applied_record and n.kind == "call" and len(n.children) > 1
+                    and n.children[0].kind == "name"):
+                n = self.record_literal(n.children[0].token, type_operand(n))
+                continue
             if t.text == "." and 14 >= minimum:
                 self.take(); name = self.ident()
                 n = Node("member", name, name.text, [n]); continue
@@ -366,8 +418,12 @@ class Checker:
         suggestion = difflib.get_close_matches(name, names, n=1)
         self.fail("E101", f"Unknown name {name!r}", node, f"Did you mean {suggestion[0]!r}?" if suggestion else "Declare the name before using it.")
     def valid_type(self, ty, node, allow_slice=False):
+        if ty.args:
+            self.fail("E130", f"{ty.name} is not a generic record or enum", node)
+        if ty.name in {"buffer", "slice", "array", "error"} and ty.elem is None:
+            self.fail("E102", f"Unknown type {ty.name}", node)
         if ty.name == "buffer":
-            if self.buffer_element_kind(ty.elem) is None:
+            if self.buffer_element_kind(ty.elem, node=node) is None:
                 self.fail("E122", f"Unsupported Buffer element {ty.elem}", node)
         elif ty.name == "slice":
             if not allow_slice: self.fail("E120", "Views cannot be embedded in records, arrays, or error unions", node, "Use []T for read-only local views, parameters, and inferred-origin returns.")
@@ -381,8 +437,10 @@ class Checker:
         elif ty.name not in TYPES | set(self.records) | self.generics:
             self.fail("E102", f"Unknown type {ty}", node)
 
-    def buffer_element_kind(self, element, allow_owners=True):
+    def buffer_element_kind(self, element, allow_owners=True, node=None):
         """Classify a concrete element and stop at copyable buffer leaves."""
+        if element is None:
+            return None
         pending = [element]
         seen = set()
         owning = False
@@ -390,6 +448,12 @@ class Checker:
         allow_owners = allow_owners and declaration is not None and declaration.kind == "type"
         while pending:
             ty = pending.pop()
+            if ty is None:
+                return None
+            if ty.args:
+                if node is not None:
+                    self.fail("E130", f"{ty.name} is not a generic record or enum", node)
+                return None
             if ty in seen or ty.name in NUMBERS or ty == BOOL:
                 continue
             seen.add(ty)
@@ -397,7 +461,8 @@ class Checker:
                 pending.append(ty.elem)
             elif ty.name not in self.generics and ty.name in self.records and self.records[ty.name].kind == "type":
                 pending.extend(field.attrs["type"] for field in self.records[ty.name].children)
-            elif allow_owners and ty.name == "buffer" and self.buffer_element_kind(ty.elem, allow_owners=False) == "copy":
+            elif allow_owners and ty.name == "buffer" and self.buffer_element_kind(
+                    ty.elem, allow_owners=False, node=node) == "copy":
                 owning = True
             else:
                 return None
@@ -467,12 +532,21 @@ class Checker:
             hint = "Use try or catch to handle this error union." if got.name == "error" else "Use an explicit 'as' conversion if appropriate."
             self.fail("E103", f"Expected {want}, found {got}", node, hint)
     def check(self):
+        from generic_data import GenericData
+        try:
+            self.program, data_arguments = GenericData(self.program).run(RESERVED_DECLARATIONS)
+        except Fault as error:
+            self.diagnostics.append(error.diagnostic)
+            return self.diagnostics
+        except RecursionError:
+            self.diagnostics.append(Diagnostic("E183", "Generic data specialization exceeds the nesting limit", self.program.token))
+            return self.diagnostics
         io = Node("context",self.program.token,"IO",attrs={"intrinsic":True})
         self.records["IO"]=io; self.contexts["IO"]=io
         names = set()
         for n in self.program.children:
             if n.kind in {"fn", "type", "context", "enum"}:
-                if n.value in TYPES | {"print", "assert", "assert_eq", "fail", "sqrt", "context", "buffer", "buffer_fill", "buffer_reserve", "buffer_push", "clone", "live_allocations", "Buffer", "read_stdin", "write_stdout", "view"} or (n.value=="IO" and not n.attrs.get("intrinsic")):
+                if n.value in RESERVED_DECLARATIONS and not (n.value == "IO" and n.attrs.get("intrinsic")):
                     self.diagnostics.append(Diagnostic("E104", f"Reserved declaration name {n.value}", n.token)); continue
                 if n.value in names:
                     self.diagnostics.append(Diagnostic("E104", f"Duplicate declaration {n.value}", n.token)); continue
@@ -481,6 +555,9 @@ class Checker:
                 else:
                     self.records[n.value] = n
                     if n.kind == "context": self.contexts[n.value] = n
+        for ty, node in data_arguments:
+            try: self.valid_type(ty, node)
+            except Fault as error: self.diagnostics.append(error.diagnostic)
         for n in self.records.values():
             seen = set()
             if n.kind == "enum" and not n.children:
@@ -624,6 +701,8 @@ class Checker:
             variants = {v.value:(i+1,v.attrs["type"]) for i,v in enumerate(declaration.children)}
             seen = set()
             for arm in n.attrs["arms"]:
+                if "enum_type" in arm.attrs:
+                    self.fail("E130", f"{arm.attrs['enum']} is not a generic enum", arm)
                 if arm.attrs["enum"] != ty.name or arm.value not in variants: self.fail("E190", f"Unknown variant {arm.attrs['enum']}.{arm.value} for {ty}",arm)
                 if arm.value in seen: self.fail("E191", f"Duplicate match arm {arm.value}",arm)
                 seen.add(arm.value)
@@ -708,6 +787,8 @@ class Checker:
             if payload != VOID: self.expect_type(payload,self.expr(n.children[0]),n.children[0])
             return ty
         if k == "record":
+            if "instance_type" in n.attrs:
+                self.fail("E130", f"{n.value} is not a generic record", n)
             if n.value in self.records and self.records[n.value].kind == "enum": self.fail("E190", "Construct enums with Enum.Variant(payload)",n)
             if n.value not in self.records: self.fail("E102", f"Unknown record {n.value}", n)
             decl = self.records[n.value]; fields = n.attrs["fields"]

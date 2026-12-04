@@ -537,11 +537,13 @@ class Interpreter:
         if ty.name in {"f32","f64"}: return format(value,".9g" if ty.name=="f32" else ".17g")
         if ty.name in {"array","slice","buffer"}: return "["+", ".join(self.format(v,ty.elem) for v in value)+"]"
         if ty.name in self.checker.records and self.checker.records[ty.name].kind == "enum":
-            variant = self.checker.records[ty.name].children[value.tag-1]
+            declaration = self.checker.records[ty.name]
+            variant = declaration.children[value.tag-1]
             payload = "" if variant.attrs["type"] == VOID else self.format(value.value,variant.attrs["type"])
-            return ty.name + "." + variant.value + "(" + payload + ")"
+            return declaration.attrs.get("display_name", ty.name) + "." + variant.value + "(" + payload + ")"
         if ty.name in self.checker.records:
-            return ty.name+" {"+", ".join(f.value+": "+self.format(value[f.value],f.attrs["type"]) for f in self.checker.records[ty.name].children)+"}"
+            declaration = self.checker.records[ty.name]
+            return declaration.attrs.get("display_name", ty.name)+" {"+", ".join(f.value+": "+self.format(value[f.value],f.attrs["type"]) for f in declaration.children)+"}"
         return str(value)
     def invoke(self, fn, bindings=None, mapping=None):
         self.depth += 1

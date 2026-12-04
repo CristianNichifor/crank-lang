@@ -1,0 +1,34 @@
+module demo.generic_data
+
+type Box(comptime T: Type) { value: T }
+enum Choice(comptime T: Type) { Empty, Value(T) }
+
+fn sum_bytes(bytes: []u8) -> i32 {
+    mut total = 0
+    for byte in bytes { total += byte as i32 }
+    return total
+}
+
+fn main() -> !void {
+    let scalar = Choice(Box(i32)).Value(Box(i32) { value: 7 })
+    print(scalar)
+
+    let bytes = try buffer_fill(3, 5 as u8)
+    let owned = Choice(Box(Buffer(u8))).Value(Box(Buffer(u8)) { value: move bytes })
+    match borrow owned {
+        Choice(Box(Buffer(u8))).Empty {}
+        Choice(Box(Buffer(u8))).Value(boxed) {
+            print("borrowed sum", sum_bytes(boxed.value))
+        }
+    }
+    assert_eq(live_allocations(), 1)
+
+    match move owned {
+        Choice(Box(Buffer(u8))).Empty {}
+        Choice(Box(Buffer(u8))).Value(boxed) {
+            print("consumed bytes", boxed.value.len)
+        }
+    }
+    assert_eq(live_allocations(), 0)
+    return
+}

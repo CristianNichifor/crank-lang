@@ -437,18 +437,21 @@ class CBackend:
             self.line(f"if ({i}) uni_write({self.text(', ')});")
             self.print_value(f"{value}.data[{i}]", ty.elem)
             self.indent -= 1; self.line("}"); self.line(f"uni_write({self.text(']')});")
-        elif ty.name in self.ir.records and self.ir.records[ty.name].kind == "enum":
-            for i,v in enumerate(self.ir.records[ty.name].children,1):
-                self.line(f"if (({value}).tag == {i}) {{"); self.indent += 1
-                self.line(f"uni_write({self.text(ty.name + '.' + v.value + '(')});")
-                if v.attrs["type"] != VOID: self.print_value(f"({value}).payload.v_{i}",v.attrs["type"])
-                self.line(f"uni_write({self.text(')')});"); self.indent -= 1; self.line("}")
         elif ty.name in self.ir.records:
-            self.line(f"uni_write({self.text(ty.name + ' {')});")
-            for i,f in enumerate(self.ir.records[ty.name].children):
-                self.line(f"uni_write({self.text((', ' if i else '') + f.value + ': ')});")
-                self.print_value(f"{value}.f_{f.value}", f.attrs["type"])
-            self.line(f"uni_write({self.text('}')});")
+            record = self.ir.records[ty.name]
+            name = record.attrs.get("display_name", ty.name)
+            if record.kind == "enum":
+                for i,v in enumerate(record.children,1):
+                    self.line(f"if (({value}).tag == {i}) {{"); self.indent += 1
+                    self.line(f"uni_write({self.text(name + '.' + v.value + '(')});")
+                    if v.attrs["type"] != VOID: self.print_value(f"({value}).payload.v_{i}",v.attrs["type"])
+                    self.line(f"uni_write({self.text(')')});"); self.indent -= 1; self.line("}")
+            else:
+                self.line(f"uni_write({self.text(name + ' {')});")
+                for i,f in enumerate(record.children):
+                    self.line(f"uni_write({self.text((', ' if i else '') + f.value + ': ')});")
+                    self.print_value(f"{value}.f_{f.value}", f.attrs["type"])
+                self.line(f"uni_write({self.text('}')});")
         else: raise ValueError(f"Printing {ty} is not supported; handle errors with try/catch")
     def call(self, n):
         name, args = self.ir.call_parts(n)

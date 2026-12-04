@@ -1,0 +1,309 @@
+"""Elaborate explicit generic records and enums to ordinary nominal types."""
+import copy
+
+import affine
+from frontend import Fault, Node, Ty, TYPES, VOID, type_operand
+
+
+_DATA_SCALARS = TYPES - {"void", "Type"}
+_DATA_DECLARATIONS = {"type", "enum"}
+_MAX_STORAGE_DEPTH = 64
+_MAX_DISPLAY_LENGTH = 4096
+
+
+class GenericData:
+    def __init__(self, program):
+        self.program = program
+        self.declarations = {}
+        self.templates = {}
+        self.instances = {}
+        self.concrete = {}
+        self.sites = {}
+        self.checked_arguments = []
+        for node in program.children:
+            if node.kind not in _DATA_DECLARATIONS | {"context", "fn"}:
+                continue
+            previous = self.declarations.get(node.value)
+            if previous is not None and (previous.attrs.get("type_params") or node.attrs.get("type_params")):
+                self.fail("E104", f"Duplicate declaration {node.value}", node)
+            self.declarations.setdefault(node.value, node)
+            if node.attrs.get("type_params"):
+                self.templates[node.value] = node
+
+    def fail(self, code, message, node):
+        raise Fault(code, message, node.token)
+
+    def parameters(self, declaration):
+        return declaration.attrs["type_params"]
+
+    def application(self, ty, node):
+        declaration = self.templates.get(ty.name)
+        if declaration is None:
+            self.fail("E130", f"{ty.name} is not a generic record or enum", node)
+        count = len(self.parameters(declaration))
+        if count != len(ty.args):
+            self.fail("E130", f"{self.source_name(declaration)} expects {count} type arguments, found {len(ty.args)}", node)
+        return declaration
+
+    def check_argument(self, ty, parameters, node, symbolic=frozenset()):
+        if ty.name in symbolic:
+            self.fail("E130", "Generic data arguments outside a data declaration must be concrete", node)
+        if ty.args:
+            self.application(ty, node)
+            for argument in ty.args:
+                self.check_argument(argument, parameters, node, symbolic)
+        elif ty.name == "buffer" and ty.elem is not None:
+            self.check_argument(ty.elem, parameters, node, symbolic)
+        elif ty.name not in _DATA_SCALARS | parameters:
+            declaration = self.declarations.get(ty.name)
+            if declaration is None or declaration.kind not in _DATA_DECLARATIONS or ty.name in self.templates:
+                self.fail("E130", f"{ty} is not an admitted generic data argument", node)
+
+    def check_field_type(self, ty, parameters, node):
+        if ty.args:
+            self.application(ty, node)
+            for argument in ty.args:
+                self.check_argument(argument, parameters, node)
+        elif ty.name in self.templates:
+            self.application(ty, node)
+        elif ty.name == "slice":
+            self.fail("E120", "Views cannot be embedded in generic records or enums", node)
+        elif ty.name in {"array", "error", "buffer"}:
+            if ty.elem is None:
+                self.fail("E102", f"Unknown type {ty.name}", node)
+            if ty.name == "array":
+                affine.concrete(affine.as_affine(ty.size), node.token, affine.MAX_ARRAY)
+            if ty.name == "error" and ty.elem == VOID:
+                return
+            self.check_field_type(ty.elem, parameters, node)
+        else:
+            declaration = self.declarations.get(ty.name)
+            if ty.name not in _DATA_SCALARS | parameters | {"IO"} and (
+                    declaration is None or declaration.kind == "fn"):
+                self.fail("E102", f"Unknown or non-storable field type {ty}", node)
+
+    def check_templates(self, reserved_names):
+        for declaration in self.templates.values():
+            source_name = self.source_name(declaration)
+            if source_name in reserved_names:
+                self.fail("E104", f"Reserved declaration name {source_name}", declaration)
+            parameters = set()
+            for parameter in self.parameters(declaration):
+                if parameter.attrs["type"] != Ty("Type"):
+                    self.fail("E130", "Generic data parameters must be comptime Type", parameter)
+                # The loader already checks shadowing against the declaring
+                # module's names before it combines declarations across modules.
+                shadows = not parameter.token.file and parameter.value in self.declarations
+                if parameter.value in parameters or parameter.value in reserved_names or shadows:
+                    self.fail("E104", f"Duplicate or reserved type parameter {parameter.value}", parameter)
+                parameters.add(parameter.value)
+            if declaration.kind == "enum" and not declaration.children:
+                self.fail("E190", "An enum must declare at least one variant", declaration)
+            names = set()
+            for field in declaration.children:
+                if field.value in names:
+                    self.fail("E104", f"Duplicate field or variant {field.value}", field)
+                names.add(field.value)
+                ty = field.attrs["type"]
+                if declaration.kind != "enum" or ty != VOID:
+                    self.check_field_type(ty, parameters, field)
+
+    def dependencies(self, node):
+        parameters = {param.value for param in node.attrs.get("type_params", ())}
+        pending = [field.attrs["type"] for field in reversed(node.children)]
+        while pending:
+            ty = pending.pop()
+            if ty.name not in parameters and ty.name in self.declarations:
+                found = self.declarations[ty.name]
+                if found.kind != "fn":
+                    yield found
+            pending.extend(reversed(ty.args))
+            if ty.elem is not None:
+                pending.append(ty.elem)
+
+    def declaration_order(self, declarations, dependencies):
+        visited = set()
+        for node in declarations.values():
+            if node.kind == "fn" or node.value in visited:
+                continue
+            active = {node.value}
+            stack = [(node, dependencies(node))]
+            while stack:
+                current, edges = stack[-1]
+                other = next(edges, None)
+                if other is None:
+                    stack.pop()
+                    active.remove(current.value)
+                    visited.add(current.value)
+                    yield current
+                elif other.value in active:
+                    name = self.source_name(other)
+                    self.fail("E121", f"Recursive value type {name} has no finite specialization", other)
+                elif other.value not in visited:
+                    active.add(other.value)
+                    stack.append((other, dependencies(other)))
+
+    def check_storage_depth(self, program):
+        declarations = {node.value: node for node in program.children
+                        if node.kind in _DATA_DECLARATIONS | {"context"}}
+        depths = {}
+
+        def leaf(ty):
+            wrappers = 0
+            while ty.elem is not None:
+                wrappers += 1
+                ty = ty.elem
+            return ty.name, wrappers
+
+        def edges(node):
+            for field in node.children:
+                name, _ = leaf(field.attrs["type"])
+                if name in declarations:
+                    yield declarations[name]
+
+        def depth(ty):
+            name, wrappers = leaf(ty)
+            levels, generic = depths.get(name, (0, False))
+            return levels + wrappers, generic
+
+        def require_fit(levels, generic, site):
+            if generic and levels > _MAX_STORAGE_DEPTH:
+                self.fail("E183", f"Generic data storage exceeds {_MAX_STORAGE_DEPTH} nested levels", site)
+
+        for node in self.declaration_order(declarations, edges):
+            levels, generic = 1, node.value in self.concrete
+            for field in node.children:
+                child_depth, child_generic = depth(field.attrs["type"])
+                levels = max(levels, child_depth + 1)
+                generic |= child_generic
+            require_fit(levels, generic, self.sites.get(node.value, node))
+            depths[node.value] = levels, generic
+
+        pending = list(program.children)
+        while pending:
+            node = pending.pop()
+            for key in ("type", "return"):
+                ty = node.attrs.get(key)
+                if ty is not None:
+                    require_fit(*depth(ty), node)
+            pending.extend(node.children)
+            for key in ("params", "body", "else", "arms"):
+                pending.extend(node.attrs.get(key, ()))
+            pending.extend(node.attrs.get("fields", {}).values())
+
+    def source_name(self, declaration):
+        return self.program.attrs.get("type_spellings", {}).get(declaration.value, declaration.value)
+
+    def display_application(self, name, arguments, site):
+        length = len(name) + 2 + sum(map(len, arguments)) + 2 * max(0, len(arguments) - 1)
+        if length > _MAX_DISPLAY_LENGTH:
+            self.fail("E183", f"Generic data display name exceeds {_MAX_DISPLAY_LENGTH} characters", site)
+        return f"{name}({', '.join(arguments)})"
+
+    def display_type(self, ty, site):
+        if ty.name == "buffer":
+            return self.display_application("Buffer", [self.display_type(ty.elem, site)], site)
+        if ty.name in self.concrete:
+            return self.concrete[ty.name].attrs["display_name"]
+        if ty.name in self.declarations:
+            return self.source_name(self.declarations[ty.name])
+        return str(ty)
+
+    def resolve(self, ty, node, mapping, symbolic):
+        if ty.args or ty.name in self.templates:
+            declaration = self.application(ty, node)
+            for argument in ty.args:
+                self.check_argument(argument, mapping.keys(), node, symbolic)
+            arguments = tuple(self.resolve(arg, node, mapping, symbolic) for arg in ty.args)
+            return self.instantiate(declaration, arguments, node)
+        if ty.name in mapping and ty.elem is None:
+            return mapping[ty.name]
+        if ty.name in symbolic and ty.elem is None:
+            return ty
+        if ty.elem is not None:
+            return Ty(ty.name, self.resolve(ty.elem, node, mapping, symbolic), ty.size)
+        return ty
+
+    def instantiate(self, declaration, arguments, site):
+        identity = (declaration.value, arguments)
+        if identity in self.instances:
+            return self.instances[identity]
+        if len(self.instances) >= affine.MAX_SPECIALIZATIONS:
+            self.fail("E183", "Module exceeds 256 generic data specializations", site)
+        instance = Ty(f"@data_{len(self.instances)}")
+        self.instances[identity] = instance
+        self.sites[instance.name] = site
+        display = self.display_application(self.source_name(declaration),
+                                           [self.display_type(arg, site) for arg in arguments], site)
+        mapping = {param.value: arg for param, arg in zip(self.parameters(declaration), arguments, strict=True)}
+        self.checked_arguments.extend((argument, site) for argument in arguments)
+        fields = []
+        for field in declaration.children:
+            ty = self.resolve(field.attrs["type"], field, mapping, frozenset())
+            fields.append(Node(field.kind, field.token, field.value, attrs={**field.attrs, "type": ty}))
+        self.concrete[instance.name] = Node(declaration.kind, declaration.token, instance.name,
+                                            fields, {"display_name": display})
+        return instance
+
+    def rewrite(self, node, symbolic=frozenset()):
+        if node.kind == "fn":
+            symbolic = {param.value for param in node.attrs["params"] if param.attrs["comptime"]}
+        for key in ("type", "return"):
+            ty = node.attrs.get(key)
+            if ty is not None:
+                node.attrs[key] = self.resolve(ty, node, {}, symbolic)
+        if node.kind == "record":
+            instance = node.attrs.pop("instance_type", None)
+            if instance is not None or node.value in self.templates:
+                ty = self.resolve(instance or Ty(node.value), node, {}, symbolic)
+                node.value = ty.name
+        if node.kind == "arm":
+            instance = node.attrs.pop("enum_type", None)
+            if instance is not None or node.attrs["enum"] in self.templates:
+                ty = self.resolve(instance or Ty(node.attrs["enum"]), node, {}, symbolic)
+                node.attrs["enum"] = ty.name
+        if node.kind == "call":
+            self.rewrite_call(node, symbolic)
+        for child in node.children:
+            self.rewrite(child, symbolic)
+        for key in ("params", "body", "else", "arms"):
+            for child in node.attrs.get(key, ()):
+                self.rewrite(child, symbolic)
+        for child in node.attrs.get("fields", {}).values():
+            self.rewrite(child, symbolic)
+
+    def rewrite_call(self, node, symbolic):
+        callee = node.children[0]
+        if callee.kind == "member":
+            owner = callee.children[0]
+            head = owner.children[0] if owner.kind == "call" else owner
+            if head.kind == "name" and head.value in self.templates:
+                declaration = self.templates[head.value]
+                if declaration.kind != "enum":
+                    self.fail("E190", f"{self.source_name(declaration)} is not an enum", owner)
+                ty = self.resolve(type_operand(owner), owner, {}, symbolic)
+                callee.value = callee.token.text  # Variant names are local to the enum.
+                callee.children[0] = Node("name", owner.token, ty.name)
+        if callee.kind == "name" and callee.value == "buffer_reserve" and len(node.children) == 3:
+            argument = node.children[1]
+            if argument.kind == "call" and argument.children[0].value in self.templates:
+                ty = self.resolve(type_operand(argument), argument, {}, symbolic)
+                node.children[1] = Node("name", argument.token, ty.name)
+
+    def run(self, reserved_names):
+        if not self.templates:
+            return self.program, ()
+        self.check_templates(reserved_names)
+        for _ in self.declaration_order(self.declarations, self.dependencies):
+            pass
+        program = copy.copy(self.program)
+        program.children = []
+        for node in self.program.children:
+            if node.attrs.get("type_params"):
+                continue
+            concrete = copy.deepcopy(node)
+            self.rewrite(concrete)
+            program.children.append(concrete)
+        program.children.extend(self.concrete.values())
+        self.check_storage_depth(program)
+        return program, self.checked_arguments
