@@ -137,7 +137,9 @@ def verify():
         detail = run.stderr.decode() if run.returncode else "no executable entries" if not compared else ""
         record(label + " direct/Clang Wasm differential", okay, detail)
         if okay: direct_coverage["comparisons"] += compared
-    unit = command([sys.executable,"-m","unittest","discover","-s",ROOT/"tests","-p","test_*.py"], timeout=240)
+    # The full suite includes compiled multi-engine application checks. Allow
+    # headroom for the growing suite and shared machines without skipping tests.
+    unit = command([sys.executable,"-m","unittest","discover","-s",ROOT/"tests","-p","test_*.py"], timeout=600)
     record("compiler unit tests",unit.returncode==0,unit.stderr.decode() if unit.returncode else "")
     for path in [*sorted((ROOT/"examples"/"invalid").glob("*.uni")),*sorted((ROOT/"tests"/"reject").rglob("main.uni")),*sorted((ROOT/"tests"/"reject").glob("*.uni"))]:
         expected=path.read_text().splitlines()[0].removeprefix("// expect: ").strip()
