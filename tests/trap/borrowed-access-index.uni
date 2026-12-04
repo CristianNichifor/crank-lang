@@ -1,0 +1,9 @@
+// expect: R004
+enum Token { Byte(u8) }
+fn visit(input: []Token) {
+    match borrow input[input.len] { Token.Byte(_) {} }
+}
+fn main() {
+    let source = [1]Token {Token.Byte(42)}
+    visit(source)
+}

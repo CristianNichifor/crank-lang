@@ -1,0 +1,10 @@
+// expect: E172
+enum Event { Number(i32), None }
+type Record { event: Event, count: i32 }
+fn increment(source: mut Record) { source.count += 1 }
+fn inspect(source: mut Record) {
+    match borrow source.event {
+        Event.None {}
+        Event.Number(_) { defer increment(mut source) }
+    }
+}

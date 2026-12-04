@@ -142,7 +142,7 @@ class OwningBufferTests(unittest.TestCase):
             ('let v = rows[0..1]', 'E122'), ('let v = view(rows[0].bytes)', 'E122'),
             ('let v = rows[0].bytes[0..1]', 'E122'), ('use_view(rows[0].bytes)', 'E122'),
             ('rows[0].id = 6', 'E110'), ('touch(mut rows[0].id)', 'E110'),
-            ('rows[0].bytes[0] = 5', 'E110'), ('for v in rows {}', 'E160'),
+            ('rows[0].bytes[0] = 5', 'E110'), ('for mut v in rows {}', 'E160'),
             ('assert_eq(rows, rows)', 'E122'), ('let c = try clone(rows)', 'E122'),
             ('let c = try buffer_fill(2, move item)', 'E122'), ('let c = try buffer(Item, 2)', 'E108'),
             ('try buffer_push(rows, move item)', 'E111'), ('try buffer_push(mut rows, 0)', 'E103'),

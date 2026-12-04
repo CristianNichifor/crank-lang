@@ -1,0 +1,76 @@
+type Row { id: i32, bytes: Buffer(u8) }
+enum Event { Absent, Items(Buffer(Row)) }
+enum Word { Data([2]u8) }
+
+fn expect_live(count: usize) { assert_eq(live_allocations(), count) }
+
+fn make_rows(n: usize) -> !Buffer(Row) {
+    mut rows = try buffer_reserve(Row, n + 1)
+    mut i: usize = 0
+    while i < n {
+        let bytes = try buffer_fill(2, (i + 1) as u8)
+        try buffer_push(mut rows, Row {id: (i + 1) as i32, bytes: move bytes})
+        i += 1
+    }
+    return move rows
+}
+
+fn ignored() -> !void {
+    let source = Event.Items(try make_rows(2))
+    match borrow source {
+        Event.Absent { assert(false) }
+        Event.Items(_) { defer expect_live(3) }
+    }
+    return
+}
+
+fn choose(i: mut usize, calls: mut i32) -> usize {
+    calls += 1
+    let selected = i
+    i = 0
+    return selected
+}
+
+fn indexed() -> !i32 {
+    let a = try make_rows(0)
+    let b = try make_rows(2)
+    let sets = [2]Buffer(Row) {move a, move b}
+    mut index: usize = 1
+    mut calls = 0
+    mut value = 0
+    for row in sets[choose(mut index, mut calls)] {
+        defer expect_live(4)
+        value = value * 10 + row.id
+    }
+    assert_eq(calls, 1)
+    assert_eq(index, 0)
+    return value
+}
+
+fn see(seen: mut i32, view: []u8) { seen = view[0] as i32 }
+fn shadow(borrow: Word) -> i32 {
+    mut seen = 0
+    match borrow borrow {
+        Word.Data(data) {
+            if true {
+                defer see(mut seen, data)
+                let data = [2]u8 {9, 8}
+                assert_eq(data[0], 9)
+            }
+        }
+    }
+    // Ordinary pre-existing match with a variable named borrow.
+    match borrow {
+        Word.Data(data) { return seen * 10 + (data[1] as i32) }
+    }
+}
+fn main() {}
+test "ignored payload and indexed iteration keep the original owner through defers" {
+    ignored() catch assert(false)
+    assert_eq(live_allocations(), 0)
+    assert_eq(indexed() catch -1, 12)
+    assert_eq(live_allocations(), 0)
+}
+test "a deferred slice uses the binding present at registration" {
+    assert_eq(shadow(Word.Data([2]u8 {3, 4})), 34)
+}

@@ -1,0 +1,7 @@
+// expect: E171
+type Row { bytes: Buffer(u8) }
+fn forward(input: []u8) -> []u8 { return input }
+fn leaked(rows: Buffer(Row), fallback: []u8) -> []u8 {
+    for row in rows { return forward(row.bytes) }
+    return fallback
+}

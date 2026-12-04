@@ -1,0 +1,76 @@
+enum Word { Skip, Data([3]u8) }
+fn choose(index: mut usize, calls: mut i32) -> usize {
+    calls += 1
+    let current = index
+    index = 0
+    return current
+}
+fn forward(data: []u8) -> []u8 { return data[1..data.len] }
+fn select_word(input: []Word, index: mut usize, calls: mut i32, fallback: []u8) -> []u8 {
+    match borrow input[choose(mut index, mut calls)] {
+        Word.Skip { return fallback }
+        Word.Data(bytes) { return forward(bytes) }
+    }
+}
+fn borrow() -> Word { return Word.Data([3]u8 {9, 8, 7}) }
+fn existing_call() -> i32 {
+    match borrow() {
+        Word.Skip { return 0 }
+        Word.Data(data) { return data[1] as i32 }
+    }
+}
+fn main() {}
+test "returned view originates in a read-only parameter and captures its indexed place once" {
+    mut words = [2]Word {Word.Skip(), Word.Data([3]u8 {4, 5, 6})}
+    let fallback = [1]u8 {19}
+    mut index: usize = 1
+    mut calls = 0
+    let picked = select_word(words, mut index, mut calls, fallback)
+    assert_eq(index, 0)
+    assert_eq(calls, 1)
+    assert_eq(picked.len, 2)
+    assert_eq(picked[0], 5)
+    assert_eq(picked[1], 6)
+    words[1] = Word.Skip()
+    let other = select_word(words, mut index, mut calls, fallback)
+    assert_eq(other[0], 19)
+    assert_eq(calls, 2)
+    assert_eq(existing_call(), 8)
+}
+
+fn redirect_and_read(input: []Word, scratch: mut []u8) -> i32 {
+    match borrow input[0] {
+        Word.Skip { return -1 }
+        Word.Data(bytes) {
+            scratch = forward(bytes)
+            return scratch[0] as i32
+        }
+    }
+}
+
+fn visit_cells(source: mut [2]Word, scratch: mut []Word) -> i32 {
+    scratch = source
+    mut total = 0
+    for mut cell in scratch {
+        match borrow cell {
+            Word.Skip {}
+            Word.Data(bytes) {
+                let tail = forward(bytes)
+                total += tail[1] as i32
+            }
+        }
+        cell = Word.Skip()
+    }
+    return total
+}
+
+test "descriptor reads and reborrows of the current exclusive element remain usable" {
+    mut words = [2]Word {Word.Data([3]u8 {2, 4, 6}), Word.Data([3]u8 {3, 5, 7})}
+    mut scratch = [2]u8 {99, 98}
+    assert_eq(redirect_and_read(words, mut scratch), 4)
+    assert_eq(scratch[0], 99)
+    mut other = [1]Word {Word.Skip()}
+    assert_eq(visit_cells(mut words, mut other), 13)
+    match words[0] { Word.Skip {} Word.Data(_) { assert(false) } }
+    match words[1] { Word.Skip {} Word.Data(_) { assert(false) } }
+}

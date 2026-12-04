@@ -1,0 +1,84 @@
+type Row { id: i32, data: Buffer(u8) }
+enum Batch { Empty, Rows(Buffer(Row)) }
+enum Packet { None, Present(Batch) }
+type Seen { id: i32 }
+
+fn make_packet(n: usize) -> !Packet {
+    mut rows = try buffer_reserve(Row, 5)
+    mut i: usize = 0
+    while i < n {
+        let id = (i as i32) + 1
+        mut bytes = try buffer_fill(3, id as u8)
+        bytes[2] = (id + 3) as u8
+        try buffer_push(mut rows, Row {id: id, data: move bytes})
+        i += 1
+    }
+    return Packet.Present(Batch.Rows(move rows))
+}
+fn digit(trace: mut i32, d: i32) { trace = trace * 10 + d }
+fn observe(trace: mut i32, data: []u8, seen: Seen) {
+    assert_eq(data[0] as i32, seen.id)
+    digit(mut trace, seen.id)
+}
+fn forward(data: []u8) -> []u8 { return data }
+fn stop() -> !i32 { return fail("stop visitor") }
+fn visit(packet: mut Packet, mode: i32, trace: mut i32) -> !i32 {
+    mut total = 0
+    match borrow packet {
+        Packet.None { return -9 }
+        Packet.Present(batch) {
+            defer digit(mut trace, 8)
+            match borrow batch {
+                Batch.Empty {}
+                Batch.Rows(rows) {
+                    defer digit(mut trace, 7)
+                    for row in rows {
+                        let tail = forward(row.data[1..3])
+                        defer observe(mut trace, tail, Seen {id: row.id})
+                        if row.id == 1 { continue }
+                        if row.id == 2 {
+                            if mode == 1 { break }
+                            if mode == 2 { return tail[1] as i32 }
+                            if mode == 3 { return try stop() }
+                        }
+                        total += tail[1] as i32
+                    }
+                }
+            }
+        }
+    }
+    return total
+}
+fn consume(packet: Packet) -> i32 {
+    match move packet {
+        Packet.None { return -1 }
+        Packet.Present(batch) {
+            match move batch {
+                Batch.Empty { return -2 }
+                Batch.Rows(rows) { return rows.len as i32 }
+            }
+        }
+    }
+}
+fn check(mode: i32, n: usize) -> !i32 {
+    mut packet = try make_packet(n)
+    mut trace = 0
+    let first = visit(mut packet, mode, mut trace) catch -1
+    mut again = 0
+    assert_eq(visit(mut packet, mode, mut again) catch -1, first)
+    assert_eq(trace, again)
+    assert_eq(live_allocations(), n + 1)
+    assert_eq(consume(move packet), n as i32)
+    assert_eq(live_allocations(), 0)
+    return trace * 100 + first
+}
+export fn exits(mode: i32) -> i32 { return check(mode, 3) catch -8 }
+export fn empty() -> i32 { return check(0, 0) catch -8 }
+fn main() {}
+test "nested borrowed visitors run defers before releasing each binding" {
+    assert_eq(exits(0), 1237811)
+    assert_eq(exits(1), 127800)
+    assert_eq(exits(2), 127805)
+    assert_eq(exits(3), 127799)
+    assert_eq(empty(), 7800)
+}
