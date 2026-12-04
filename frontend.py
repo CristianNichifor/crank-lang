@@ -431,6 +431,7 @@ class Binding:
     ty: Ty
     mutable: bool
     borrowed_alias: bool = False
+    alias_mutable: bool = False
 
 class Checker:
     def __init__(self, program):
@@ -855,6 +856,25 @@ class Checker:
         if root is None: self.fail("E110", "Mutable access requires a variable, field, or element", n)
         b = self.lookup(root, n)
         if not b.mutable: self.fail("E110", f"Cannot mutate immutable binding {root!r}", n, f"Declare '{root}' with mut instead of let.")
+    def check_alias_bind(self, n, init):
+        # let a = mut PLACE: a lexically scoped exclusive alias of a stable place.
+        if n.attrs["mutable"] or (n.attrs["type"] is not None and not n.attrs.get("alias_mutable")):
+            self.fail("E111", "A mutable alias is declared as an untyped let binding", n)
+        place = init.children[0] if init.kind == "prefix" and init.value == "mut" else init
+        base = place
+        while base.kind in {"member", "index"}: base = base.children[0]
+        if base.kind != "name" or base.value == "context" or base.value in TYPES | self.generics | set(self.records):
+            self.fail("E122", "A mutable alias requires a stable local, parameter, or alias place", place)
+        ty = self.expr(place, projection_base=True)
+        self.check_projection(place, ty, owning_ok=True)
+        self.mutable(place, owning_ok=True)
+        self.valid_type(ty, n)
+        if ty.name in {"slice", "void", "Type"} or ty in {VOID}:
+            self.fail("E103", "A mutable alias requires a storage place", place)
+        if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
+        n.children[0] = place
+        n.attrs.update({"resolved": ty, "borrow_alias": True, "alias_mutable": True})
+        self.scopes[-1][n.value] = Binding(ty, True, True, True)
     def check_destructure(self, n):
         from ownership import owns
         ty = n.attrs["type"]
@@ -896,6 +916,10 @@ class Checker:
         if n.kind == "bind":
             if n.value in self.integer_params | self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
             declared = n.attrs["type"]
+            init = n.children[0]
+            if (init.kind == "prefix" and init.value == "mut") or n.attrs.get("alias_mutable"):
+                self.check_alias_bind(n, init)
+                return
             ty = self.expr(n.children[0], readonly_slice=declared is not None and declared.name == "slice")
             want = declared or ty
             self.valid_type(want, n, allow_slice=True)
@@ -960,18 +984,18 @@ class Checker:
             if ty.name not in {"array", "slice", "buffer"}: self.fail("E103", "for requires an array or slice", n)
             borrowed = ty.name == "buffer" and self.contains_owning_buffer(ty)
             if borrowed:
-                if n.attrs["mutable"]: self.fail("E160", "Owning buffer iteration is read-only", n)
                 self.borrow_place(source)
                 n.attrs["borrow_alias"] = True
+                if n.attrs["mutable"]: n.attrs["alias_mutable"] = True
             else:
                 self.check_projection(source, ty)
-            if n.attrs["mutable"]: self.mutable(source)
+            if n.attrs["mutable"]: self.mutable(source, owning_ok=bool(n.attrs.get("alias_mutable")))
             root = self.root(source)
             old_iteration = self.active_iteration.copy()
             if (n.attrs["mutable"] or (ty.name == "buffer" and not borrowed)) and root:
                 if n.value == root: self.fail("E112", "Mutable iteration variable must differ from its collection", n)
                 self.active_iteration.add(root)
-            self.scopes.append({n.value: Binding(ty.elem, n.attrs["mutable"], borrowed)})
+            self.scopes.append({n.value: Binding(ty.elem, n.attrs["mutable"], borrowed, bool(n.attrs.get("alias_mutable")))})
             self.loop += 1; self.block(n.attrs["body"]); self.loop -= 1; self.scopes.pop()
             self.active_iteration = old_iteration
         elif n.kind == "with":
@@ -980,12 +1004,15 @@ class Checker:
             self.caps.append(n.value); self.block(n.attrs["body"]); self.caps.pop()
         elif n.kind in {"break", "continue"}:
             if not self.loop: self.fail("E106", f"{n.kind} outside a loop", n)
+    def owns_value(self, ty):
+        from ownership import owns
+        return owns(ty, self.records) or self.contains_owning_buffer(ty)
     def check_projection(self, n, ty, readonly_slice=False, owning_ok=False):
         if ty.name in NUMBERS | {"bool"} | self.generics:
             return
         if n.attrs.get("owning_element_projection") and not owning_ok:
             self.fail("E122", "Owning buffer elements expose only read-only scalar projections", n)
-        if n.attrs.get("borrowed_projection") and not (readonly_slice and ty.name in {"array", "buffer"}):
+        if n.attrs.get("borrowed_projection") and not (readonly_slice and ty.name in {"array", "buffer"}) and not (owning_ok and n.attrs.get("alias_mut")) and not (n.attrs.get("alias_mut") and not self.owns_value(ty)):
             self.fail("E122", "A borrowed aggregate requires a projection or a read-only view", n)
     def expr(self, n, projection_base=False, readonly_slice=False):
         ty = self._expr(n)
@@ -1008,6 +1035,7 @@ class Checker:
             binding = self.lookup(n.value, n)
             if binding.borrowed_alias:
                 n.attrs["borrowed_projection"] = True
+                if binding.alias_mutable: n.attrs["alias_mut"] = True
             return binding.ty
         if k == "array":
             ty = n.attrs["type"]; self.valid_type(ty, n)
@@ -1037,6 +1065,7 @@ class Checker:
                 n.attrs["owning_element_projection"] = True
             if source.attrs.get("borrowed_projection"):
                 n.attrs["borrowed_projection"] = True
+                if source.attrs.get("alias_mut"): n.attrs["alias_mut"] = True
             if n.value == "len" and base.name in {"array", "slice", "buffer", "str"}: return Ty("usize")
             declaration = self.nominal_declaration(base, n)
             if declaration is not None:
@@ -1064,6 +1093,7 @@ class Checker:
                 n.attrs["owning_element_projection"] = True
             if source.attrs.get("borrowed_projection"):
                 n.attrs["borrowed_projection"] = True
+                if source.attrs.get("alias_mut"): n.attrs["alias_mut"] = True
             return base.elem
         if k == "cast":
             source = self.expr(n.children[0]); target = n.attrs["type"]

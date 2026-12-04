@@ -1,0 +1,75 @@
+// Scoped mutable aliases: write-through places evaluated once, nested reborrows
+// restored as blocks close, owning for-mut, and defers ordered around the loan.
+type Inner { v: i32 }
+type Mid { inner: Inner, w: i32 }
+type Outer { mid: Mid, z: i32 }
+type Point { x: i32, y: i32 }
+type Row { cells: Buffer(u8), n: i32 }
+
+fn at(i: usize) -> usize {
+    print(i)
+    return i
+}
+fn row(n: i32) -> !Row {
+    mut cells = try buffer_reserve(u8, 4)
+    try buffer_push(mut cells, 0)
+    return Row {cells: move cells, n: n}
+}
+fn inc(v: mut i32) { v += 1 }
+fn bump(p: mut Point, stop: bool) -> !void {
+    defer print(p.x)
+    let a = mut p.x
+    defer inc(mut a)
+    a += 1
+    if stop { return fail("stop") }
+    a += 10
+    return
+}
+fn fill(s: mut []u8, r: mut Row) {
+    if true {
+        let c = mut r.cells
+        s = c[0..1]
+    }
+    s[0] = 3
+}
+
+fn main() -> !void {
+    mut rs = try buffer_reserve(Row, 4)
+    try buffer_push(mut rs, try row(1))
+    try buffer_push(mut rs, try row(2))
+    if true {
+        let r = mut rs[at(1)]
+        r.n += 10
+        try buffer_push(mut r.cells, 7)
+        inc(mut r.n)
+    }
+    for mut r in rs {
+        r.n += 1
+        try buffer_push(mut r.cells, 9)
+    }
+    assert_eq(live_allocations(), 3)
+    mut o = Outer {mid: Mid {inner: Inner {v: 1}, w: 0}, z: 0}
+    if true {
+        let a = mut o.mid
+        if true {
+            let b = mut a.inner
+            if true {
+                let c = mut b.v
+                c += 1
+            }
+            b.v += 10
+        }
+        a.w = a.inner.v
+        a.inner.v += 100
+    }
+    o.z = o.mid.w
+    mut p = Point {x: 1, y: 0}
+    assert(bump(mut p, true) == fail("stop"))
+    try bump(mut p, false)
+    mut first = try row(0)
+    mut other = try buffer(u8, 1)
+    fill(mut other, mut first)
+    print(rs[0].n + rs[1].n + o.mid.inner.v + o.z + p.x + (first.cells[0] as i32) + (other[0] as i32))
+    print(rs[0].cells.len + rs[1].cells.len)
+    return
+}

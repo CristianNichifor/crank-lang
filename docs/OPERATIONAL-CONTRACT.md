@@ -295,3 +295,50 @@ The library contract is `docs/TEXT.md`, owned by pA. This section lists the inde
   - storing Text in records and owning buffers and popping it out by destructuring.
 
   This fixture and `examples/text-validate.uni` are in the direct-Wasm required list.
+
+## 13. Scoped mutable aliases (independent acceptance, in progress)
+
+The design is p9's scoped-permission plan with root's decisions. `let a = mut PLACE` binds a write-through alias for the rest of its **lexical block**; the loan does not end at last use. `for mut` over owning buffers yields one element alias per iteration. The language has no bare blocks, so tests scope aliases with `if true { ... }`.
+
+**Matrix under test** (`tests/test_scoped_alias.py`):
+
+| Situation | Expected |
+| --- | --- |
+| Scalar or owning-element write-through, place and index evaluated once, reborrow into `mut` arguments | Legal |
+| Copies of copyable scalars or aggregates read through an alias | Legal, and independent of the alias |
+| Any ancestor (root or intermediate alias) read, written or passed `mut` while a descendant is in scope, at every depth, including after the alias's last use | E172 |
+| Sibling aliases of one root | E172; the whole root is exclusive |
+| Alias declared before a branch | The root is locked in both branches |
+| Alias declared inside one branch or loop body | The other branch, and code after the block, may use the root |
+| Root push, pop, grow, move, read or view while an element alias or `for mut` element is in scope | E172 or E160 |
+| `for mut` with a helper reading a disjoint root | Legal |
+| A second descriptor to the same backing inside `for mut` | Rejected |
+| Owning whole-value move, copy, extraction, destructuring or storage from an alias | E160 or E122 |
+| Copyable field reads from the same alias | Legal |
+| Cleanup order | LIFO: a defer registered under the alias, which may use it, runs before an earlier defer that reads the root; loans are released after the scope's defers |
+| A defer registered while a child is live that names a suspended parent | E172 |
+| A mutable slice descriptor redirected into alias-granted backing | Keeps that root after the alias's block ends. Roots never roll back and a dead grant authorizes nothing: root access while the descriptor is still needed is E172. |
+| Write permission for a redirected or sliced descriptor | Only through existing mutable-slice rules. Read-only views and their slices never gain it. |
+| A read-only view live across a write through an alias, or the reverse | E172 or E171 |
+| Alias of an immutable binding | E110 |
+| Alias of a non-place | Rejected |
+| `mut a = mut ...` | Rejected |
+| Alias used outside its block | Unknown name |
+
+**Diagnostics, pinned after p9's freeze:**
+
+| Case | Code |
+| --- | --- |
+| A locked root, sibling or ancestor; a storage root under an element alias; a view overlap; a defer under a live child | E172 |
+| Access to a collection under owning `for mut` | E112, the existing exclusive-iteration code |
+| Moving an alias, or anything out of one | E160 |
+| Copying an owning whole value or an owning field | E122 |
+| Alias of a call result | E122 |
+| `mut a = mut ...` | E111 |
+| Alias of an immutable binding | E110 |
+
+A redirect on only one branch, or inside a loop, keeps the root after the join. A defer registered on the branch that holds the alias cannot name the parent; one registered before the branch can.
+
+`tests/pass/scoped-alias.uni` prints 1, 3, 15, 158, 5. It and `examples/scoped-alias.uni` are in the direct-Wasm required list. The obsolete owning `for mut` rejection in `tests/test_owning_buffer_construction.py` became move (E160) and copy (E122) of the element alias.
+
+No `restrict`/`noalias`, no layout change.

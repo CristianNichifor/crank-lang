@@ -279,7 +279,9 @@ class OwningBufferTests(unittest.TestCase):
             ('let v = rows[0..1]', 'E122'), ('let v = view(rows[0].bytes)', 'E122'),
             ('let v = rows[0].bytes[0..1]', 'E122'), ('use_view(rows[0].bytes)', 'E122'),
             ('rows[0].id = 6', 'E110'),
-            ('rows[0].bytes[0] = 5', 'E110'), ('for mut v in rows {}', 'E160'),
+            ('rows[0].bytes[0] = 5', 'E110'),
+            # Owning for-mut iteration is legal now; its element alias still never transfers.
+            ('for mut v in rows { let t = move v }', 'E160'), ('for mut v in rows { let t = v }', 'E122'),
             ('assert_eq(rows, rows)', 'E122'), ('let c = try clone(rows)', 'E122'),
             ('let c = try buffer_fill(2, move item)', 'E122'), ('let c = try buffer(Item, 2)', 'E108'),
             ('try buffer_push(rows, move item)', 'E111'), ('try buffer_push(mut rows, 0)', 'E103'),

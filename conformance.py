@@ -68,6 +68,7 @@ DIRECT_REQUIRED = {
     "tests/pass/record-destructure.uni", "tests/exit/record-destructure-order.uni",
     "tests/exit/record-destructure-once.uni",
     "tests/pass/text.uni", "examples/text-validate.uni",
+    "tests/pass/scoped-alias.uni", "examples/scoped-alias.uni",
     "tests/pass/buffer-fallback.uni", "tests/pass/condition-cleanup.uni",
     "tests/pass/origins.uni", "tests/pass/ownership.uni",
     "tests/pass/wasm-owner-allocation.uni", "tests/pass/wasm-owner-branches.uni",

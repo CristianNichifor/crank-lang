@@ -38,10 +38,42 @@ class Origins:
     def iteration_permissions(self, node):
         return self.iteration_places.get(self.place_identity(node), set())
 
+    def ancestors(self, identity):
+        result = set()
+        identity = self.parents.get(identity)
+        while identity is not None and identity not in result:
+            result.add(identity)
+            identity = self.parents.get(identity)
+        return result
+
+    def suspended(self, identity):
+        # An authority is suspended while any live descendant reborrows through it,
+        # however many levels below.
+        return any(identity in self.ancestors(other) for other in self.iterations)
+
+    def check_descriptor_locks(self, roots, node):
+        # A writable descriptor redirected onto storage while an alias or mutable
+        # iteration held it keeps that storage exclusive for as long as it is live,
+        # after the granting scope ends. Only the descriptor itself may reach it.
+        holder = self.place_identity(node)
+        for identity, backing in self.locks.items():
+            if (identity != holder and identity in self.live and identity in self.active
+                    and roots & backing):
+                self.fail("E172", "Access overlaps storage held by a live redirected slice", node)
+
     def check_iteration_access(self, roots, node):
-        if not self.enforce or not self.iterations:
+        if not self.enforce:
             return
-        allowed = self.iteration_permissions(node)
+        self.check_descriptor_locks(roots, node)
+        if not self.iterations:
+            return
+        # Grants naming an expired or suspended authority authorize nothing. The
+        # exercising authority also covers its ancestors, which it borrowed from.
+        allowed = set()
+        for grant in self.iteration_permissions(node):
+            if grant in self.iterations and not self.suspended(grant):
+                allowed.add(grant)
+                allowed |= self.ancestors(grant)
         if any(roots & backing for identity, backing in self.iterations.items()
                if identity not in allowed):
             self.fail("E172", "Access overlaps an exclusive iteration", node)
@@ -50,7 +82,7 @@ class Origins:
         identity = self.place_identity(node)
         if identity in self.redirects:
             return self.redirects[identity][1]
-        return identity is not None and self.info[identity]["mutable"]
+        return identity is not None and (self.info[identity]["mutable"] or identity in self.parents)
 
     def require_writable_redirect(self, node):
         identity = self.place_identity(node)
@@ -60,7 +92,7 @@ class Origins:
     def loans(self):
         result = set(self.forced_loans)
         for identity in self.live & self.active:
-            if identity in self.views and not self.info[identity]["mutable"]:
+            if identity in self.views and not self.info[identity]["mutable"] and identity not in self.parents:
                 result.update(self.views[identity])
             if identity in self.redirects:
                 roots, writable = self.redirects[identity]
@@ -187,6 +219,23 @@ class Origins:
         self.iteration_places[identity] = {iterator for iterator, backing in self.iterations.items()
                                           if roots & backing}
 
+    def bind_mutable_alias(self, node):
+        place = node.children[0]
+        roots = self.expression(place)
+        self.require_writable_redirect(place)
+        self.check_write(roots, set(), set(), place)
+        self.register_authority(node.attrs["binding"], place, roots)
+
+    def register_authority(self, identity, place, roots):
+        parent = self.place_identity(place)
+        self.parents[identity] = parent if parent in self.iterations else None
+        self.views[identity] = roots
+        self.info[identity]["origins"] = set(roots)
+        self.iterations = {**self.iterations, identity: roots}
+        self.iteration_places[identity] = {identity}
+        if self.scopes:
+            self.scopes[-1][2] = self.iterations
+
     def bind_alias(self, node, roots):
         self.bind_origins(node, roots)
         self.forced_loans.update(roots)
@@ -208,9 +257,9 @@ class Origins:
 
     def check_defers(self, start):
         saved = self.active, self.forced_loans, self.iterations, self.live
-        for active, loans, iterations, deferred in reversed(self.scopes[start:]):
-            self.active, self.forced_loans, self.iterations = active, loans, iterations
-            for node in reversed(deferred):
+        for active, loans, _, deferred in reversed(self.scopes[start:]):
+            self.active, self.forced_loans = active, loans
+            for node, self.iterations in reversed(deferred):
                 self.live = set(node.attrs["deferred_live"])
                 self.expression(node.children[0])
         self.active, self.forced_loans, self.iterations, self.live = saved
@@ -225,7 +274,7 @@ class Origins:
             identity = node.attrs["binding"]
             initial = (identity,)
             self.forced_loans = outer_loans.copy()
-            if node.attrs.get("borrow_alias"):
+            if node.attrs.get("borrow_alias") and not node.attrs.get("alias_mutable"):
                 self.bind_alias(node, roots)
             elif node.attrs["mutable"]:
                 self.require_writable_redirect(source)
@@ -234,6 +283,8 @@ class Origins:
                 self.info[identity]["origins"] = set(roots)
                 self.iteration_places[identity] = self.iteration_permissions(source) | {identity}
                 self.iterations = {**outer_iterations, identity: roots}
+                parent = self.place_identity(source)
+                self.parents[identity] = parent if parent in outer_iterations else None
             elif source.attrs["resolved"].name in {"slice", "buffer"}:
                 self.forced_loans.update(roots)
         head = entry
@@ -255,15 +306,18 @@ class Origins:
         self.forced_loans, self.iterations = outer_loans, outer_iterations
 
     def block(self, body, initial=()):
-        outer_active, outer_loans = self.active, self.forced_loans
+        outer_active, outer_loans, outer_iterations = self.active, self.forced_loans, self.iterations
         self.active = outer_active.union(initial)
         self.forced_loans = outer_loans.copy()
         deferred = []
-        self.scopes.append((self.active, self.forced_loans, self.iterations, deferred))
+        self.scopes.append([self.active, self.forced_loans, self.iterations, deferred])
         falls_through = True
         for node in body:
             self.live = set(node.attrs.get("live_before", ()))
-            if node.kind == "bind":
+            if node.kind == "bind" and node.attrs.get("alias_mutable"):
+                self.bind_mutable_alias(node)
+                self.active.add(node.attrs["binding"])
+            elif node.kind == "bind":
                 roots = self.expression(node.children[0])
                 if node.attrs.get("borrow_alias"):
                     self.bind_alias(node, roots)
@@ -281,6 +335,8 @@ class Origins:
                     roots = self.expression(right)
                     self.validate_view(roots, right)
                     self.redirects[identity] = (roots, self.writable_backing(right))
+                    if self.redirects[identity][1] and any(roots & backing for backing in self.iterations.values()):
+                        self.locks[identity] = self.locks.get(identity, set()) | roots
                     self.info[identity]["origins"].update(roots)
                 else:
                     roots = self.expression(left)
@@ -314,7 +370,7 @@ class Origins:
                     falls_through = False
                     break
             elif node.kind == "defer":
-                deferred.append(node)
+                deferred.append((node, self.iterations))
             elif node.kind in {"break", "continue"}:
                 scope, active, jumps = self.loop_exits[-1]
                 self.check_defers(scope)
@@ -328,7 +384,7 @@ class Origins:
             self.check_defers(len(self.scopes) - 1)
         self.scopes.pop()
         self.redirects = self.leave_scope(outer_active)
-        self.active, self.forced_loans = outer_active, outer_loans
+        self.active, self.forced_loans, self.iterations = outer_active, outer_loans, outer_iterations
         return falls_through
 
     def analyze_function(self, function):
@@ -340,6 +396,8 @@ class Origins:
         self.redirects = {}
         self.iterations = {}
         self.iteration_places = {}
+        self.parents = {}
+        self.locks = {}
         self.scopes = []
         self.loop_exits = []
         for parameter in function.attrs["params"]:

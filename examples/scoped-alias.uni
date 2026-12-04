@@ -1,0 +1,84 @@
+// Scoped mutable aliases: an immutable binding that points at a mutable place.
+// The place is captured once; the alias is never an owner and never dropped.
+type Cell { n: i32, tag: u8 }
+type Item { n: i32, bytes: Buffer(u8) }
+type Group { items: Buffer(Item), total: i32 }
+
+fn counter(calls: mut i32, at: usize) -> usize {
+    calls += 1
+    return at
+}
+
+fn adjust(cells: mut Buffer(Cell), calls: mut i32) {
+    let a = mut cells[counter(mut calls, 1)]
+    a.n = a.n + 5
+    a.tag = 9
+}
+
+fn scalars() -> !i32 {
+    mut cells = try buffer_reserve(Cell, 3)
+    try buffer_push(mut cells, Cell { n: 1, tag: 2 })
+    try buffer_push(mut cells, Cell { n: 10, tag: 3 })
+    mut calls = 0
+    adjust(mut cells, mut calls)
+    assert_eq(calls, 1)
+    assert_eq(cells[1].n, 15)
+    assert_eq(cells[1].tag, 9)
+    assert_eq(cells[0].n, 1)
+    return cells[1].n + calls
+}
+
+fn scale(group: mut Group) {
+    let outer = mut group.items[1]
+    outer.n = outer.n * 10
+    let inner = mut outer.bytes
+    inner[2] = 40
+}
+
+fn nested() -> !i32 {
+    mut group = Group { items: try buffer_reserve(Item, 2), total: 0 }
+    try buffer_push(mut group.items, Item { n: 2, bytes: try buffer_fill(2, 1 as u8) })
+    try buffer_push(mut group.items, Item { n: 4, bytes: try buffer_fill(3, 2 as u8) })
+    scale(mut group)
+    assert_eq(live_allocations(), 3)
+    return group.items[1].n + group.items[1].bytes[2] as i32 + group.items[0].bytes[0] as i32
+}
+
+fn rows() -> !i32 {
+    mut items = try buffer_reserve(Item, 3)
+    mut i: i32 = 0
+    while i < 3 {
+        try buffer_push(mut items, Item { n: i, bytes: try buffer_fill(2, 1 as u8) })
+        i += 1
+    }
+    for mut item in items {
+        item.n = item.n + 100
+        item.bytes[1] = item.bytes[0] + 6
+    }
+    assert_eq(live_allocations(), 4)
+    return items[0].n + items[1].n + items[2].n + items[2].bytes[1] as i32
+}
+
+fn bump(total: mut i32) { total += 1000 }
+
+fn touch(cells: mut Buffer(Cell), total: mut i32) {
+    let a = mut cells[0]
+    defer bump(mut total)
+    a.n = 7
+}
+
+fn deferred() -> !i32 {
+    mut cells = try buffer_reserve(Cell, 1)
+    try buffer_push(mut cells, Cell { n: 1, tag: 0 })
+    mut total = 0
+    touch(mut cells, mut total)
+    return cells[0].n + total
+}
+
+fn main() -> !void {
+    print("scalars", try scalars())
+    print("nested", try nested(), "live", live_allocations())
+    print("rows", try rows(), "live", live_allocations())
+    print("deferred", try deferred())
+    return
+}
