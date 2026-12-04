@@ -428,6 +428,22 @@ Native traps terminate the child process; Wasm traps raise a host error. Automat
 cleanup is guaranteed for language control flow and error unions, **not** for traps,
 process termination, or host exceptions. The test runner disables child core dumps.
 
+## Freestanding Wasm kernels
+
+Build a heap-free kernel without host imports:
+
+```bash
+python3 uni.py build examples/freestanding-kernel.uni --target wasm --profile freestanding --wasm-backend direct -o outputs/freestanding-direct
+python3 uni.py build examples/freestanding-kernel.uni --target wasm --profile freestanding --release -o outputs/freestanding-clang
+node wasm-call.mjs outputs/freestanding-direct checksum 12345 100000
+```
+
+The profile checks reachable functions and emitted Wasm. `module.profile.json`
+records the retained functions and artifact evidence. The default remains hosted;
+freestanding native targets and bounded allocator substitution are not implemented.
+See the [profile contract](docs/FREESTANDING.md) and
+[kernel benchmark](benchmarks/freestanding/README.md).
+
 ## Generated artifacts and ABI
 
 `build` writes:

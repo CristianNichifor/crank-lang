@@ -165,3 +165,17 @@ deep clone remain future work. Generic records/enums and borrowed matching remai
 separate foundations. [Buffer contract](docs/BUFFER-FOUNDATION.md) and
 [proposed resource profiles](docs/RESOURCE-PROFILES.md) distinguish the implemented
 slices from future requirements.
+
+## Enforced modularity: freestanding kernels
+
+The next validation milestone is an import-free, heap-free Wasm kernel with
+artifact evidence and separate compile/runtime measurements. The
+[freestanding build contract](docs/FREESTANDING.md) limits this to Wasm; it does
+not claim native bare-metal support or a maximum stack bound. Hosted behavior
+remains the default.
+
+After that boundary, prioritize one bounded allocation domain per instance,
+safe borrowed collection elements and matching, then generic records/enums and
+a library-defined collection. Lexically replaceable allocators need owner-domain
+provenance and domain lifetime checks. Reflection and application libraries should
+follow these foundations rather than become compiler-specific services.
