@@ -460,44 +460,133 @@ class Checker:
         elif ty.name not in TYPES | set(self.records) | self.generics:
             self.fail("E102", f"Unknown type {ty}", node)
 
-    def buffer_element_kind(self, element, allow_owners=True, node=None):
-        """Classify an element, tracking unknown copyability of Type parameters."""
-        if element is None:
+    STORAGE_LEVELS = 64
+
+    def buffer_element_kind(self, element, node=None, site=None):
+        """Classify a storable element: copy, owning, dependent (Type parameter) or None.
+
+        Storable types are finite compositions of scalars, bool, concrete fixed arrays,
+        ordinary records, enums and Buffer(storable). Height counts child edges: scalars
+        and empty records are 0, records/enums add one over their deepest field or payload,
+        arrays and Buffer add one over their element. An element above STORAGE_LEVELS is E183.
+        Strings, views, errors, contexts, ByteBuf and recursive nominal types are not storable.
+        The traversal is iterative, so graph depth never consumes host stack.
+        """
+        info = self._storable(element, node)
+        if info is None:
             return None
-        # Each entry records whether an enum is on the path: owners may not sit under one.
-        pending = [(element, False)]
-        seen = set()
-        owning = False
-        dependent = False
-        declaration = self.nominal_declaration(element, node)
-        allow_owners = allow_owners and declaration is not None and declaration.kind == "type"
-        while pending:
-            ty, in_enum = pending.pop()
-            if ty is None:
+        if info[1] > self.STORAGE_LEVELS:
+            where = node or site
+            if where is None:
                 return None
+            reported = self.__dict__.setdefault("_overflow_reported", set())
+            reach = self.__dict__.setdefault("_overflow_reach", set())
+            # One primary per connected over-limit component, whichever end is checked first.
+            if element in reach or self._reaches(element, reported):
+                self._close(element, reach)
+                return info[0]
+            reported.add(element)
+            self._close(element, reach)
+            self.fail("E183", f"Storage type nests more than {self.STORAGE_LEVELS} levels", where)
+        return info[0]
+
+    def _children(self, ty):
+        """Child types of a storage node, or None when the node is not a storable shape."""
+        if ty.name in {"array", "buffer"}:
+            return [ty.elem]
+        declaration = self.nominal_declaration(ty)
+        if declaration is None or declaration.kind not in {"type", "enum"}:
+            return None
+        return [field.attrs["type"] for field in declaration.children if field.attrs["type"] != VOID]
+
+    def _walk(self, root, skip=frozenset()):
+        """Iteratively yield every distinct type reachable from root, not entering skip."""
+        seen, pending = set(), [root]
+        while pending:
+            ty = pending.pop()
+            if ty is None or ty in seen or ty in skip or ty.name in NUMBERS or ty == BOOL or ty.name in self.generics:
+                continue
+            seen.add(ty)
+            yield ty
+            pending.extend(self._children(ty) or ())
+
+    def _reaches(self, ty, targets):
+        return any(t in targets for t in self._walk(ty))
+
+    def _close(self, ty, into):
+        # Everything already in `into` has its own closure there, so it is not re-entered.
+        into.update(list(self._walk(ty, skip=into)))
+
+    def _storable(self, root, node):
+        """Exact (kind, height) of root, or None. Iterative post-order DP; cached when complete."""
+        memo = self.__dict__.setdefault("_storable_memo", {})
+        binders = tuple(sorted(self.generics))
+        def enter(ty):
+            """Return ('done', info) or ('push', frame)."""
+            if ty is None:
+                return "done", None
             if ty.args and ty.name not in self.data.templates:
                 if node is not None:
                     self.fail("E130", f"{ty.name} is not a generic record or enum", node)
-                return None
-            if (ty, in_enum) in seen or ty.name in NUMBERS or ty == BOOL:
-                continue
-            seen.add((ty, in_enum))
+                return "done", None
+            if ty.name in NUMBERS or ty == BOOL:
+                return "done", ("copy", 0)
             if ty.name in self.generics:
-                dependent = True
-            elif ty.name == "array" and (
-                    type(ty.size) is int and 0 <= ty.size <= affine.MAX_ARRAY
-                    or isinstance(ty.size, affine.Affine) and self.data.depends(ty, self.generics)):
-                pending.append((ty.elem, in_enum))
-            elif allow_owners and not in_enum and ty.name == "buffer" and self.buffer_element_kind(
-                    ty.elem, allow_owners=False, node=node) in {"copy", "dependent"}:
-                owning = True
+                return "done", ("dependent", 0)
+            if (ty, binders) in memo:
+                return "done", memo[(ty, binders)]
+            if ty in gray:
+                return "done", None  # recursive storage
+            if ty.name == "array":
+                if not (type(ty.size) is int and 0 <= ty.size <= affine.MAX_ARRAY
+                        or isinstance(ty.size, affine.Affine) and self.data.depends(ty, self.generics)):
+                    return "done", None
+                shape = "array"
+            elif ty.name == "buffer":
+                shape = "buffer"
             else:
                 declaration = self.nominal_declaration(ty, node)
                 if declaration is None or declaration.kind not in {"type", "enum"}:
-                    return None
-                pending.extend((field.attrs["type"], in_enum or declaration.kind == "enum")
-                               for field in declaration.children if field.attrs["type"] != VOID)
-        return "owning" if owning else "dependent" if dependent else "copy"
+                    return "done", None
+                shape = "nominal"
+            children = self._children(ty)
+            gray.add(ty)
+            return "push", [ty, shape, children, 0, []]
+        gray = set()
+        frames, result = [], None
+        status, value = enter(root)
+        if status == "done":
+            return value
+        frames.append(value)
+        while frames:
+            frame = frames[-1]
+            ty, shape, children, index, infos = frame
+            failed = bool(infos) and infos[-1] is None
+            if not failed and index < len(children):
+                frame[3] += 1
+                status, value = enter(children[index])
+                if status == "done":
+                    infos.append(value)
+                else:
+                    frames.append(value)
+                continue
+            frames.pop()
+            gray.discard(ty)
+            if failed:
+                info = None
+            elif shape == "array":
+                info = (infos[0][0], infos[0][1] + 1)
+            elif shape == "buffer":
+                info = ("dependent" if infos[0][0] == "dependent" else "owning", infos[0][1] + 1)
+            else:
+                kinds = [kind for kind, _ in infos]
+                info = ("owning" if "owning" in kinds else "dependent" if "dependent" in kinds else "copy",
+                        max((height + 1 for _, height in infos), default=0))
+            if info is not None:
+                memo[(ty, binders)] = info
+            if frames: frames[-1][4].append(info)
+            else: result = info
+        return result
 
     def contains_owning_buffer(self, ty, seen=None, *, include_bytebuf=False):
         if include_bytebuf and ty == BYTEBUF:
@@ -606,16 +695,30 @@ class Checker:
                     if f.attrs["type"].name in {"void","Type"}: self.fail("E103", "Fields must have runtime value types", f)
                 except Fault as e: self.diagnostics.append(e.diagnostic)
         visited, visiting = set(), set()
-        def visit_record(name):
-            if name in visiting:
-                self.fail("E121", f"Recursive value type {name} has infinite size", self.records[name])
-            if name in visited: return
-            visiting.add(name)
+        def record_children(name):
             for f in self.records[name].children:
                 t = f.attrs["type"]
                 while t.elem is not None: t = t.elem
-                if t.name in self.records: visit_record(t.name)
-            visiting.remove(name); visited.add(name)
+                if t.name in self.records: yield t.name
+        def enter_record(name):
+            if name in visiting:
+                self.fail("E121", f"Recursive value type {name} has infinite size", self.records[name])
+            if name in visited: return None
+            visiting.add(name)
+            return [name, record_children(name)]
+        def visit_record(root):
+            # Explicit stack: declaration chains can be far deeper than the host stack.
+            frame = enter_record(root)
+            stack = [frame] if frame else []
+            while stack:
+                name, children = stack[-1]
+                for child in children:
+                    frame = enter_record(child)
+                    if frame:
+                        stack.append(frame)
+                        break
+                else:
+                    stack.pop(); visiting.remove(name); visited.add(name)
         for name in self.records:
             try: visit_record(name)
             except Fault as e: self.diagnostics.append(e.diagnostic); visiting.clear()
@@ -966,14 +1069,14 @@ class Checker:
                 self.fail("E108", "buffer_fill expects a length and an initial value", n)
             self.expect_type(Ty("usize"), self.expr(args[0]), args[0])
             element = self.expr(args[1])
-            if self.buffer_element_kind(element) not in {"copy", "dependent"}:
+            if self.buffer_element_kind(element, site=args[1]) not in {"copy", "dependent"}:
                 self.fail("E122", f"buffer_fill requires a concrete copyable element, found {element}", args[1])
             return Ty("error", Ty("buffer", element))
         if name == "buffer_reserve":
             if len(args) != 2 or args[0].kind != "name":
                 self.fail("E108", "buffer_reserve expects an element type and a capacity", n)
             element = args[0].attrs.get("comptime_type", Ty(args[0].value))
-            if self.buffer_element_kind(element) not in {"owning", "copy", "dependent"}:
+            if self.buffer_element_kind(element, site=args[0]) not in {"owning", "copy", "dependent"}:
                 self.fail("E122", "buffer_reserve requires a copyable or eligible owning element type", args[0])
             self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
             return Ty("error", Ty("buffer", element))
@@ -981,7 +1084,7 @@ class Checker:
             if len(args) != 1:
                 self.fail("E108", "buffer_capacity expects one buffer", n)
             ty = self.expr(args[0], projection_base=True)
-            if ty.name != "buffer" or self.buffer_element_kind(ty.elem) not in {"owning", "copy", "dependent"}:
+            if ty.name != "buffer" or self.buffer_element_kind(ty.elem, site=args[0]) not in {"owning", "copy", "dependent"}:
                 self.fail("E122", "buffer_capacity requires a buffer with copyable or eligible owning elements", args[0])
             return Ty("usize")
         if name in BUFFER_MUTATION_INTRINSICS:
@@ -996,7 +1099,7 @@ class Checker:
             place = target.children[0]
             ty = self.expr(place, projection_base=True)
             self.check_projection(place, ty, owning_ok=True)
-            if ty.name != "buffer" or self.buffer_element_kind(ty.elem) not in {"owning", "copy", "dependent"}:
+            if ty.name != "buffer" or self.buffer_element_kind(ty.elem, site=place) not in {"owning", "copy", "dependent"}:
                 self.fail("E122", f"{name} requires a buffer with copyable or eligible owning elements", place)
             self.mutable(place, owning_ok=True)
             if name == "buffer_pop":

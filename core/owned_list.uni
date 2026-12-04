@@ -1,6 +1,7 @@
 module core.owned_list
 
-// Constructors, push, and pop specialize only for supported owning records.
+// Constructors, push, and pop specialize for any storable element: scalars, bool, fixed arrays,
+// ordinary records, enums and Buffer of storable elements, nested at most 64 levels.
 export type List(comptime T: Type) {
     storage: Buffer(T)
 }

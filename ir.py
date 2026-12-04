@@ -112,7 +112,10 @@ class Lowerer:
             n.attrs["callee"] = name
             for i, a in enumerate(args):
                 if name in BUFFER_TYPE_OPERANDS and i == 0:
-                    a.value = self.subst(a.attrs.pop("comptime_type", Ty(a.value)), mapping).name
+                    element = self.subst(a.attrs.pop("comptime_type", Ty(a.value)), mapping)
+                    a.value = element.name
+                    # Structural elements (Buffer, array, applied data) lose their shape in a name.
+                    if element.elem is not None or element.args: a.attrs["comptime_type"] = element
                 else: self.node(a, mapping)
             return
         for c in n.children: self.node(c, mapping)
