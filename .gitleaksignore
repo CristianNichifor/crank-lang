@@ -12,3 +12,5 @@ benchmarks/config/results/e357677/raw.json:generic-api-key:102
 benchmarks/config/profile/results/6751c34/raw.json:generic-api-key:11
 # Verified backend_access.py source SHA-256, not a credential.
 benchmarks/config/results/977a01f/raw.json:generic-api-key:102
+# Verified backend_access.py source SHA-256 in the hashed config archive.
+benchmarks/config-hashed/results/d2ef56e/raw.json:generic-api-key:102

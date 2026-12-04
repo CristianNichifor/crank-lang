@@ -1,0 +1,11 @@
+{
+  "utc": "2026-12-04T23:37:41.797943+00:00",
+  "load_average": [
+    3.1904296875,
+    4.57861328125,
+    5.95166015625
+  ],
+  "scope": "User confirmed quiet machine; project workers paused; no enforced machine-wide isolation.",
+  "governor": "powersave",
+  "intel_no_turbo": "0"
+}
