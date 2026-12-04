@@ -1,0 +1,45 @@
+// Consuming record destructuring: a Text-like wrapper gives up its buffer, a
+// two-owner entry splits into independent owners, and a copyable record copies.
+type Text { private bytes: Buffer(u8), private checks: u32 }
+type Entry { key: Buffer(u8), cells: Buffer(i32), id: i32 }
+type Pair { a: i32, b: u8 }
+
+fn text(n: usize) -> !Text {
+    return Text { bytes: try buffer_fill(n, 65 as u8), checks: 1 }
+}
+
+fn into_bytes(t: Text) -> Buffer(u8) {
+    let Text {bytes: bytes, checks: checks} = move t
+    assert_eq(checks, 1)
+    return move bytes
+}
+
+fn entry(id: i32) -> !Entry {
+    return Entry { key: try buffer_fill(2, 7 as u8), cells: try buffer_fill(3, id), id: id }
+}
+
+fn split() -> !i32 {
+    let Entry {id: id, cells: cells, key: key} = try entry(5)
+    assert_eq(live_allocations(), 2)
+    let kept = cells[2] + id
+    assert_eq(live_allocations(), 1)
+    return kept + key[1] as i32
+}
+
+fn failing() -> !void {
+    let Entry {key: key, cells: cells, id: id} = try entry(1)
+    assert_eq(id + key[0] as i32 + cells[0], 9)
+    return fail("after destructure")
+}
+
+fn main() -> !void {
+    let bytes = into_bytes(try text(4))
+    print("bytes", bytes.len, "live", live_allocations())
+    print("split", try split(), "live", live_allocations())
+    failing() catch print("failed, live", live_allocations())
+    mut pair = Pair {a: 3, b: 4}
+    let Pair {b: b, a: a} = move pair
+    pair.a = 99
+    print("pair", a, b, pair.a, "live", live_allocations())
+    return
+}

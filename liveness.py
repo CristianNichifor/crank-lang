@@ -49,6 +49,9 @@ class Bindings:
                 self.expression(child)
             if node.kind == "bind":
                 self.declare(node, node.attrs["resolved"])
+            elif node.kind == "destructure":
+                for binding in node.attrs["bindings"]:
+                    self.declare(binding, binding.attrs["resolved"])
             elif node.kind == "for":
                 before_loop = dict(self.env)
                 self.declare(node, node.children[0].attrs["resolved"].elem, "iteration")
@@ -102,6 +105,8 @@ def live_block(body, live_out=(), pending_deferred=()):
         else:
             if node.kind == "bind":
                 live.discard(node.attrs["binding"])
+            elif node.kind == "destructure":
+                live.difference_update(b.attrs["binding"] for b in node.attrs["bindings"])
             live.update(uses(node))
         live.update(deferred)
         node.attrs["live_before"] = sorted(live)
@@ -137,6 +142,9 @@ def insert_last_use_drops(ir):
             if (node.kind == "bind" and not node.attrs.get("borrow_alias")
                     and owns(node.attrs["resolved"], ir.records)):
                 candidates.add(node.attrs["binding"])
+            elif node.kind == "destructure":
+                candidates.update(b.attrs["binding"] for b in node.attrs["bindings"]
+                                  if owns(b.attrs["resolved"], ir.records))
             retained = effective_live(ir, node.attrs.get("live_after", ()))
             retained |= effective_live(ir, node.attrs.get("deferred_live", ()))
             if node.kind in {"return", "break", "continue"}:

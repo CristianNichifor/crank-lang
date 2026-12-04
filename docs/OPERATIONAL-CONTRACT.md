@@ -235,3 +235,43 @@ Not approved for implementation until grammar and lifetimes are agreed. Recommen
 - The alias never escapes: no return, storage, move, capture by a defer outside the block, or view outliving the block.
 - Exits run inner defers before the loan ends.
 - No `restrict` or `noalias` lowering.
+
+## 11. Consuming record destructuring (let only)
+
+**Form.** The statement is `let Type {field: binding, ...} = source`.
+- `Type` is written out exactly, including its arguments, as in `Pair(i32) {...}`. Inside a generic function, a named application such as `Box(T)` specializes with the function. A bare template name or a bare type parameter is rejected.
+- Every field is named exactly once, in any order. There is no rest, nesting, shorthand, binding annotation or `mut`.
+- A trailing comma is accepted, as in record literals. `_` cannot be a destructuring binding (E002), though it remains an ordinary name for a plain `let`.
+- An empty record destructures as `let Empty {} = ...`.
+
+**Diagnostics.**
+
+| Case | Code |
+| --- | --- |
+| Pattern type differs from the source type, missing field, enum, array, or error union without `try` | E103 |
+| Unknown field | E107 |
+| Duplicate field, or `_` as a binding (parser) | E002 |
+| Duplicate binding, redeclared binding, or a binding reusing the source local's name | E104 |
+| Binding shadows a module symbol | E205 |
+| Later use of the moved source, a pending defer reading the source, an owner projection, a borrowed or `mut` parameter, a `match borrow` alias, or an owning local without `move` | E160 |
+| Moving a whole element out of owning storage (interior extraction) | E122 |
+| Destructuring outside the defining module a record that has a private field | E206 |
+
+**Sources.** An owning record must come from `move` of a whole owned local, including a by-value parameter, or from a fresh value: a call, a `try` call, a literal, or a `catch` result. A copyable record is copied, and its source stays live and mutable.
+
+**Semantics.** Destructuring lowers to one atomic `destructure` IR operation, never to separate binds or field moves.
+1. The source is evaluated once and completely, in its own evaluation order, before any binding exists. A failing source binds nothing.
+2. Every field then transfers with no fallible work, liveness checkpoint or drop in between.
+3. An owning source is disarmed once.
+4. Bindings receive ids and register as owners in record declaration order, whatever the pattern order.
+5. Ordinary as-soon-as-possible cleanup then applies. Unused owners drop immediately, in reverse declaration order, which is the same order as destroying the whole record.
+
+There is no layout, ABI or allocator change.
+
+**Coverage.**
+- `tests/test_record_destructure.py`: excluded forms, generic and type-parameter rejects, single evaluation, copyable source lifetime, immediate drops, exits (`try`, return, `break`/`continue`, defer), the lowered IR shape and order, and privacy inside and outside the module.
+- `tests/pass/record-destructure.uni`.
+- `tests/exit/record-destructure-order.uni` and `tests/exit/record-destructure-once.uni`, which cover literal, `catch` and fallible sources.
+- 23 `tests/reject/destructure-*.uni` fixtures.
+
+All of these are in the direct-Wasm required list in `conformance.py`.

@@ -65,6 +65,8 @@ DIRECT_REQUIRED = {
     "examples/owning-rows.uni", "tests/pass/storage-owning-enum-elements.uni",
     "tests/pass/storage-nested-containers.uni", "tests/pass/storage-nested-buffers.uni",
     "tests/pass/private-fields.uni", "tests/pass/private-fields-local.uni",
+    "tests/pass/record-destructure.uni", "tests/exit/record-destructure-order.uni",
+    "tests/exit/record-destructure-once.uni",
     "tests/pass/buffer-fallback.uni", "tests/pass/condition-cleanup.uni",
     "tests/pass/origins.uni", "tests/pass/ownership.uni",
     "tests/pass/wasm-owner-allocation.uni", "tests/pass/wasm-owner-branches.uni",

@@ -1,0 +1,72 @@
+// Consuming record destructuring: one source evaluation, every owner transferred
+// once, unused bindings dropped at once, copyable sources left live.
+type Row { cells: Buffer(u8), id: i32, tags: Buffer(u8) }
+type Pair { a: i32, b: i32 }
+type Box(comptime T: Type) { item: T, n: i32 }
+enum Packet { Empty, Bytes(Buffer(u8)) }
+type Frame { packet: Packet, rows: Buffer(Row) }
+type Empty {}
+
+fn row(id: i32) -> !Row {
+    mut cells = try buffer_reserve(u8, 2)
+    try buffer_push(mut cells, 1)
+    return Row {cells: move cells, id: id, tags: try buffer(u8, 3)}
+}
+fn fresh(calls: mut i32) -> Pair {
+    calls += 1
+    return Pair {a: 1, b: 2}
+}
+// A by-value owning parameter is a whole owned local.
+fn split(r: Row) -> i32 {
+    let Row {tags: t, id: n, cells: c} = move r
+    return n + (c.len as i32) + (t.len as i32)
+}
+// A named application of a record template specializes with the function.
+fn unwrap(comptime T: Type, b: Box(T)) -> i32 {
+    let Box(T) {n: count, item: value} = move b
+    return count
+}
+fn early(stop: bool) -> !i32 {
+    let Row {cells: c, id: n, tags: t} = try row(4)
+    if stop { return fail("stop") }
+    return n + (c.len as i32)
+}
+
+fn main() -> !void {
+    mut calls = 0
+    let Pair {b: y, a: x} = fresh(mut calls)
+    assert_eq(calls, 1)
+    let p = Pair {a: 3, b: 4}
+    let Pair {a: pa, b: pb} = p
+    let Pair {b: qb, a: qa} = move p
+    assert_eq(p.a + pa + pb + qa + qb, 17)
+    let r = try row(1)
+    assert_eq(live_allocations(), 2)
+    let total = split(move r)
+    assert_eq(live_allocations(), 0)
+    let Row {id: only, cells: c1, tags: t1} = try row(2)
+    assert_eq(live_allocations(), 0)
+    let boxed = unwrap(Buffer(u8), Box(Buffer(u8)) {item: try buffer(u8, 1), n: 5})
+    assert_eq(live_allocations(), 0)
+    assert_eq(unwrap(i32, Box(i32) {item: 8, n: 6}), 6)
+    assert_eq(early(true) catch -1, -1)
+    assert_eq(live_allocations(), 0)
+    mut i = 0
+    mut seen = 0
+    while i < 3 {
+        let Row {cells: c, id: n, tags: t} = try row(i)
+        i += 1
+        if n == 1 { continue }
+        seen += c.len as i32
+    }
+    assert_eq(live_allocations(), 0)
+    mut rows = try buffer_reserve(Row, 1)
+    try buffer_push(mut rows, try row(7))
+    let Frame {rows: kept, packet: pk} = Frame {packet: Packet.Bytes(try buffer(u8, 2)), rows: move rows}
+    assert_eq(live_allocations(), 3)
+    assert_eq(kept.len, 1)
+    assert_eq(live_allocations(), 0)
+    let Empty {} = Empty {}
+    print(x + y + total + only + boxed + seen + (try early(false)))
+    return
+}

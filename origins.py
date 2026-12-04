@@ -270,6 +270,10 @@ class Origins:
                 elif node.attrs["resolved"].name == "slice":
                     self.bind_origins(node, roots)
                 self.active.add(node.attrs["binding"])
+            elif node.kind == "destructure":
+                self.expression(node.children[0])
+                for binding in node.attrs["bindings"]:
+                    self.active.add(binding.attrs["binding"])
             elif node.kind == "assign":
                 left, right = node.children
                 identity = left.attrs.get("binding")

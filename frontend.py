@@ -273,8 +273,29 @@ class Parser:
                 while self.t.kind != "eof" and self.t.text != "}" and self.t.line <= e.diagnostic.token.line: self.take()
         self.expect("}")
         return stmts
+    def destructure(self, keyword):
+        """let Type {field: binding, ...} = source"""
+        head = self.t
+        ty = self.typ()
+        self.expect("{")
+        pattern = {}
+        while self.t.text != "}":
+            field = self.ident(); self.expect(":")
+            if field.text in pattern: raise Fault("E002", f"Duplicate field {field.text}", field)
+            binding = self.ident()
+            if binding.text == "_": raise Fault("E002", "Destructuring binds every field; '_' is not supported", binding)
+            pattern[field.text] = Node("destructure_field", binding, binding.text)
+            if not self.accept(","): break
+        self.expect("}")
+        self.expect("=")
+        n = Node("destructure", head, head.text, [self.expr()], {"type": ty, "pattern": pattern})
+        self.accept(";")
+        return n
     def stmt(self):
         t = self.t
+        if t.text in {"let", "mut"} and self.tokens[self.pos + 1].kind == "id" and self.tokens[self.pos + 2].text in {"{", "("}:
+            if t.text == "mut": raise Fault("E002", "Destructuring patterns use let; bindings are immutable", t)
+            self.take(); return self.destructure(t)
         if t.text in {"let", "mut"}:
             self.take(); name = self.ident()
             ty = self.typ() if self.accept(":") else None
@@ -834,6 +855,43 @@ class Checker:
         if root is None: self.fail("E110", "Mutable access requires a variable, field, or element", n)
         b = self.lookup(root, n)
         if not b.mutable: self.fail("E110", f"Cannot mutate immutable binding {root!r}", n, f"Declare '{root}' with mut instead of let.")
+    def check_destructure(self, n):
+        from ownership import owns
+        ty = n.attrs["type"]
+        self.valid_type(ty, n)
+        if ty.args: ty = self.resolve_data_type(ty, n)
+        declaration = self.nominal_declaration(ty, n)
+        if declaration is None: self.fail("E102", f"Unknown record {n.value}", n)
+        if declaration.kind != "type": self.fail("E190", "Destructuring requires a record type", n)
+        source = n.children[0]
+        got = self.expr(source)
+        self.expect_type(ty, got, source)
+        pattern = n.attrs["pattern"]
+        names = {f.value for f in declaration.children}
+        for field, binding in pattern.items():
+            if field not in names: self.fail("E107", f"Type {self.display(declaration)} has no field {field}", binding)
+        missing = sorted(names - set(pattern))
+        if missing: self.fail("E103", f"Expected fields {', '.join(sorted(names))}; missing {', '.join(missing)}", n)
+        if any(f.attrs.get("private") for f in declaration.children) and not self.same_module(declaration):
+            self.fail("E206", f"{self.display(declaration)} has private fields and cannot be destructured here", n)
+        root = source.children[0] if source.kind == "prefix" and source.value == "move" else source
+        bindings = []
+        for field in declaration.children:  # declaration order, whatever the pattern order
+            binding = pattern[field.value]
+            if binding.value in self.integer_params | self.generics:
+                self.fail("E180", "Cannot shadow a compile-time parameter", binding)
+            if root.kind == "name" and root.value == binding.value:
+                self.fail("E104", f"Binding {binding.value} reuses the destructured source", binding)
+            if binding.value in self.scopes[-1] or any(b.value == binding.value for b in bindings):
+                self.fail("E104", f"Duplicate local binding {binding.value}", binding)
+            fty = field.attrs["type"]
+            self.valid_type(fty, binding, allow_slice=True)
+            if fty.name in {"void", "Type"}: self.fail("E103", "A binding must have a runtime value type", binding)
+            binding.attrs.update({"field": field.value, "resolved": fty, "type": fty, "mutable": False})
+            bindings.append(binding)
+        for binding in bindings:
+            self.scopes[-1][binding.value] = Binding(binding.attrs["type"], False)
+        n.attrs.update({"bindings": bindings, "resolved": ty, "type": ty, "owning": owns(ty, self.records)})
     def stmt(self, n):
         if n.kind == "bind":
             if n.value in self.integer_params | self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
@@ -848,6 +906,8 @@ class Checker:
             if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
             self.scopes[-1][n.value] = Binding(want, n.attrs["mutable"])
             n.attrs["resolved"] = want
+        elif n.kind == "destructure":
+            self.check_destructure(n)
         elif n.kind == "assign":
             left, right = n.children
             ty = self.expr(left); self.mutable(left)

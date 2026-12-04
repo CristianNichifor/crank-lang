@@ -1,0 +1,4 @@
+// expect: E002
+// `_` is not a destructuring binding in this slice; plain lets keep it as a name.
+type Pair { a: i32, b: i32 }
+fn main() { let Pair {a: _, b: y} = Pair {a: 1, b: 2} print(y) }

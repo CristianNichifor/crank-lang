@@ -778,6 +778,23 @@ class CBackend:
             if owns(ty,self.ir.records):
                 self.scopes.current.add_owner(name, ty)
                 self.clear(value,self.ty(n.children[0]))
+        elif k == "destructure":
+            # Evaluate the source once, copy every field, then disarm the whole
+            # source once; only afterwards do the bound owners become cleanup entries.
+            source = self.expr(n.children[0])
+            record = n.attrs["resolved"]
+            bound = []
+            for b in n.attrs["bindings"]:
+                fty = b.attrs["resolved"]
+                name = self.fresh(b.value)
+                self.line(f"{self.ctype(fty)} {name} = ({source}).f_{b.attrs['field']};")
+                bound.append((b, name, fty))
+            if n.attrs["owning"]:
+                self.clear(source, record)
+            for b, name, fty in bound:
+                self.env[b.value] = name
+                if owns(fty, self.ir.records):
+                    self.scopes.current.add_owner(name, fty)
         elif k == "drop":
             self.destroy(self.env[n.value], n.attrs["type"])
         elif k == "assign":

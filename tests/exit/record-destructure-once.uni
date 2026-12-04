@@ -1,0 +1,28 @@
+// exit: 0
+// output: "1\n2\n3\n3\n4\n7\n5\n6\n11\n9\n2\n11\n0\n"
+// Every source form is evaluated exactly once, in source order, before binding:
+// a literal with effectful fields, a catch fallback, and a conditional source.
+type Pair { a: i32, b: i32 }
+type Row { cells: Buffer(u8), id: i32 }
+fn note(v: i32) -> i32 {
+    print(v)
+    return v
+}
+fn fallible(v: i32) -> !Pair {
+    if v > 4 { return fail("big") }
+    return Pair {a: note(v), b: note(v + 1)}
+}
+fn rows(v: i32) -> !i32 {
+    let Row {id: n, cells: c} = Row {id: note(v), cells: try buffer(u8, note(2) as usize)}
+    return n + (c.len as i32)
+}
+fn main() {
+    let Pair {b: y, a: x} = Pair {a: note(1), b: note(2)}
+    print(x + y)
+    let Pair {a: p, b: q} = fallible(3) catch Pair {a: 0, b: 0}
+    print(p + q)
+    let Pair {b: s, a: r} = fallible(9) catch Pair {a: note(5), b: note(6)}
+    print(r + s)
+    print(rows(9) catch -1)
+    print(live_allocations())
+}

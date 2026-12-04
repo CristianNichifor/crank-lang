@@ -146,6 +146,9 @@ class ModuleLoader:
             def verify_local(node):
                 if node.kind in {"bind","param","for"} and node.value in mapping:
                     self.error("E205", f"Local name {node.value} shadows a module symbol", node.token)
+                if node.kind == "destructure":
+                    for binding in node.attrs["pattern"].values():
+                        if binding.value in mapping: self.error("E205", f"Local name {binding.value} shadows a module symbol", binding.token)
                 if node.kind == "arm" and node.attrs["payload_name"] in mapping:
                     self.error("E205", "Pattern binding shadows a module symbol",node.token)
                 for c in node.children: verify_local(c)

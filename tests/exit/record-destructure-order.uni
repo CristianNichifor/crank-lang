@@ -1,0 +1,32 @@
+// exit: 0
+// output: "make\n1\n2\n1\nbody\nexit\n-1\nmake\n1\n2\n1\nbody\nbound\nexit\n7\n0\n"
+// The source is evaluated once and completely, in its own order, before any
+// binding exists; a failed source binds nothing and runs only earlier defers.
+type Pair { a: i32, b: i32 }
+type Row { cells: Buffer(u8), id: i32 }
+fn note(v: i32) -> i32 {
+    print(v)
+    return v
+}
+fn make() -> Pair {
+    print("make")
+    return Pair {a: note(1), b: note(2)}
+}
+fn load(ok: bool) -> !Row {
+    let Pair {b: hi, a: lo} = make()
+    print(hi - lo)
+    print("body")
+    if !ok { return fail("no row") }
+    return Row {cells: try buffer(u8, 1), id: 6}
+}
+fn use(ok: bool) -> !i32 {
+    defer print("exit")
+    let Row {id: n, cells: c} = try load(ok)
+    print("bound")
+    return n + (c.len as i32)
+}
+fn main() {
+    print(use(false) catch -1)
+    print(use(true) catch -1)
+    print(live_allocations())
+}

@@ -302,6 +302,17 @@ class Interpreter:
             value = copy.deepcopy(self.adapt(self.expr(child), child.attrs["resolved"], n.attrs["resolved"], n))
             self.scopes[-1][n.value] = Cell(value)
             if owns(n.attrs["resolved"], self.checker.records): self.mark_bound(value,True)
+        elif n.kind == "destructure":
+            child = n.children[0]
+            record = self.adapt(self.expr(child), child.attrs["resolved"], n.attrs["resolved"], n)
+            # No fallible work from here: every field transfers, then the shell is simply dropped.
+            for binding in n.attrs["bindings"]:
+                value = record[binding.attrs["field"]]
+                if n.attrs["owning"]:
+                    self.transfer(value, self.resource_scopes[-1])
+                    self.mark_bound(value, True)
+                else: value = copy.deepcopy(value)
+                self.scopes[-1][binding.value] = Cell(value)
         elif n.kind == "drop":
             cell = self.cell(n.value, n)
             self.release(cell.get())

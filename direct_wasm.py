@@ -104,7 +104,7 @@ class DirectWasmBackend:
         self.allocator = install_allocator(self.module, heap_base)
 
     def validate(self):
-        statements = {"bind", "assign", "return", "expr", "with", "defer", "drop", "if", "while", "for", "break", "continue"}
+        statements = {"bind", "destructure", "assign", "return", "expr", "with", "defer", "drop", "if", "while", "for", "break", "continue"}
         expressions = {"literal", "name", "binary", "prefix", "cast", "call",
                        "array", "record", "variant", "member", "index", "slice",
                        "enum_is", "enum_take", "enum_borrow"}
@@ -146,6 +146,9 @@ class DirectWasmBackend:
                 if n.kind not in statements:
                     self.fail(n, f"unsupported statement {n.kind}")
                 if n.kind == "bind": self.type(n.attrs["resolved"], n)
+                if n.kind == "destructure":
+                    self.type(n.attrs["resolved"], n)
+                    for b in n.attrs["bindings"]: self.type(b.attrs["resolved"], n)
                 if n.kind == "defer": self.memory = True
                 for child in n.children: expression(child)
                 for key in ("body", "else"):

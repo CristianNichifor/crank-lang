@@ -84,6 +84,8 @@ class Lowerer:
             n.attrs = {"type":Ty("usize")}
             return
         n.attrs = self.subst(n.attrs, mapping)
+        if n.kind == "destructure":
+            for binding in n.attrs["bindings"]: binding.attrs = self.subst(binding.attrs, mapping)
         if n.kind == "record" and "instance_type" in n.attrs:
             n.value = n.attrs.pop("instance_type").name
         if n.kind == "arm" and "enum_type" in n.attrs:

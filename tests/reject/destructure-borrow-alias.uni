@@ -1,0 +1,7 @@
+// expect: E160
+type Pair { a: i32, b: i32 }
+type Row { cells: Buffer(u8), id: i32 }
+fn row() -> !Row { return Row {cells: try buffer(u8, 1), id: 1} }
+type Holder { row: Row }
+enum Slot { Full(Row), Empty }
+fn main() -> !void { let s = Slot.Full(try row()) match borrow s { Slot.Full(r) { let Row {cells: c, id: n} = move r print(n) } Slot.Empty {} } return }

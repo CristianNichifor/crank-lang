@@ -106,6 +106,13 @@ class Ownership:
                 if n.value in self.env and owns(self.env[n.value][0],self.ir.records): self.fail(n,"Shadowing an owning binding is not supported")
                 if n.value in self.env: shadowed.add(n.value)
                 self.env[n.value]=(n.attrs["resolved"],True,borrowed)
+            elif n.kind=="destructure":
+                # The whole owner is consumed once; its fields become independent bindings.
+                self.expr(n.children[0], n.attrs["owning"])
+                for binding in n.attrs["bindings"]:
+                    if binding.value in self.env and owns(self.env[binding.value][0],self.ir.records): self.fail(binding,"Shadowing an owning binding is not supported")
+                    if binding.value in self.env: shadowed.add(binding.value)
+                    self.env[binding.value]=(binding.attrs["resolved"],True,False)
             elif n.kind=="assign":
                 self.expr(n.children[0])
                 if self.owned(n.children[0]): self.fail(n,"Replacing an owning binding is not supported; introduce a new binding")

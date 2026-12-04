@@ -1,0 +1,5 @@
+// expect: E104
+type Pair { a: i32, b: i32 }
+type Row { cells: Buffer(u8), id: i32 }
+fn row() -> !Row { return Row {cells: try buffer(u8, 1), id: 1} }
+fn main() { let Pair {a: x, b: x} = Pair {a: 1, b: 2} print(x) }

@@ -877,6 +877,27 @@ class MemoryEmitter(FunctionEmitter):
         if k == "defer":
             self.cleanup.current.defer(n.children[0], self.env, self.capabilities)
             return b""
+        if k == "destructure":
+            # Capture once, copy every field with no cleanup point between, disarm
+            # the whole source once, and only then register the bound owners.
+            record = n.attrs["resolved"]
+            code, source = self.capture(self.expr(n.children[0]), record)
+            layout = self.layout(record)
+            bound = []
+            for b in n.attrs["bindings"]:
+                fty = b.attrs["resolved"]
+                slot = self.slot(fty)
+                field = add_offset(local_get(source), layout.offset("f_" + b.attrs["field"]))
+                code += self.write(slot, field if is_aggregate(fty) else field + load(fty), fty)
+                bound.append((b, slot, fty))
+            if n.attrs["owning"]:
+                code += self.clear(local_get(source), record)
+            for b, slot, fty in bound:
+                self.env[b.value] = slot
+                if self.owns(fty):
+                    self.cleanup.current.add_owner(slot, fty)
+                    self.bindings[b.attrs["binding"]] = slot
+            return code
         if k == "bind":
             ty = n.attrs["resolved"]
             if n.attrs.get("borrow_alias"):
