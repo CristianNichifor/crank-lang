@@ -106,7 +106,8 @@ class DirectWasmBackend:
     def validate(self):
         statements = {"bind", "assign", "return", "expr", "with", "defer", "drop", "if", "while", "for", "break", "continue"}
         expressions = {"literal", "name", "binary", "prefix", "cast", "call",
-                       "array", "record", "variant", "member", "index", "slice", "enum_is", "enum_take"}
+                       "array", "record", "variant", "member", "index", "slice",
+                       "enum_is", "enum_take", "enum_borrow"}
         def expression(n):
             if n.kind not in expressions:
                 self.fail(n, f"unsupported expression {n.kind}")

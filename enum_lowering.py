@@ -1,8 +1,7 @@
 """Lower checked exhaustive matches to ordinary scopes, branches, and payload moves.
 
-Each match evaluates its scrutinee once. Owning scrutinees transfer into a hidden
-local; an active payload is taken once into its arm's immutable local. The existing
-ownership, origin, liveness, and exit-cleanup passes then handle the lowered tree.
+Each match evaluates its scrutinee once. Consuming matches transfer a scrutinee
+and take its active payload. Borrowed matches capture places for both values.
 """
 from frontend import Node, Ty, BOOL
 
@@ -18,16 +17,22 @@ def lower_matches(ir):
                 counter += 1
                 name = f"@match_{counter}"
                 value = node.children[0]; ty = value.attrs["resolved"]
+                borrowed = node.attrs.get("borrowed", False)
                 def reference(): return Node("name",node.token,name,attrs={"resolved":ty})
                 binding = Node("bind",node.token,name,[value],{"resolved":ty,"type":ty,"mutable":False})
+                if borrowed: binding.attrs["borrow_alias"] = True
                 branches = []
                 for arm in reversed(node.attrs["arms"]):
                     arm_body = block(arm.children)
                     payload_name = arm.attrs["payload_name"]
                     if payload_name not in {None,"_"}:
                         payload = arm.attrs["type"]
-                        take = Node("enum_take",arm.token,children=[reference()],attrs={"tag":arm.attrs["tag"],"resolved":payload})
-                        arm_body.insert(0,Node("bind",arm.token,payload_name,[take],{"type":payload,"resolved":payload,"mutable":False}))
+                        access = Node("enum_borrow" if borrowed else "enum_take", arm.token,
+                                      children=[reference()], attrs={"tag": arm.attrs["tag"], "resolved": payload})
+                        payload_binding = Node("bind", arm.token, payload_name, [access],
+                                               {"type": payload, "resolved": payload, "mutable": False})
+                        if borrowed: payload_binding.attrs["borrow_alias"] = True
+                        arm_body.insert(0, payload_binding)
                     if not branches:
                         branches = arm_body
                         # Keep an explicit branch even for an empty final arm.

@@ -33,6 +33,11 @@ class EnumValue:
     value: object = None
 
 @dataclass
+class EnumPayloadRef:
+    enum: EnumValue
+    def get(self): return self.enum.value
+
+@dataclass
 class Buffer:
     data: list
     owner: object = None
@@ -170,6 +175,10 @@ class Interpreter:
             items = self.expr(n.children[0]); i = self.expr(n.children[1])
             if not 0 <= i < len(items): raise Fault("R004", f"Index {i} is outside 0..{len(items) - 1}", n.token)
             return Ref(items, i)
+        if n.kind == "enum_borrow":
+            source = self.expr(n.children[0])
+            if source.tag != n.attrs["tag"]: raise Fault("R006","Invalid enum payload access",n.token)
+            return EnumPayloadRef(source)
         raise Fault("R003", "Expression is not assignable", n.token)
     def transfer(self, value, owner):
         if isinstance(value, Buffer):
@@ -191,11 +200,19 @@ class Interpreter:
             self.mark_bound(value, True)
         try:
             for n in body:
-                if n.kind == "defer": deferred.append(n.children[0])
+                if n.kind == "defer":
+                    deferred.append((n.children[0], [scope.copy() for scope in self.scopes],
+                                     self.capabilities.copy()))
                 else: self.stmt(n)
         finally:
             try:
-                for expr in reversed(deferred): self.expr(expr)
+                for expr, scopes, capabilities in reversed(deferred):
+                    previous_scopes, previous_capabilities = self.scopes, self.capabilities
+                    self.scopes, self.capabilities = scopes, capabilities
+                    try:
+                        self.expr(expr)
+                    finally:
+                        self.scopes, self.capabilities = previous_scopes, previous_capabilities
             finally:
                 for value in reversed(resources):
                     if value.owner is resources: self.release(value)
@@ -258,6 +275,9 @@ class Interpreter:
         self.tick(n)
         if n.kind == "bind":
             child = n.children[0]
+            if n.attrs.get("borrow_alias"):
+                self.scopes[-1][n.value] = self.ref(child)
+                return
             value = copy.deepcopy(self.adapt(self.expr(child), child.attrs["resolved"], n.attrs["resolved"], n))
             self.scopes[-1][n.value] = Cell(value)
             if owns(n.attrs["resolved"], self.checker.records): self.mark_bound(value,True)
@@ -287,10 +307,11 @@ class Interpreter:
                 except Break: break
         elif n.kind == "for":
             items = self.expr(n.children[0])
-            if not n.attrs["mutable"] and not isinstance(items,(Buffer, Slice)): items=copy.deepcopy(items)
+            aliases = n.attrs["mutable"] or n.attrs.get("borrow_alias")
+            if not aliases and not isinstance(items,(Buffer, Slice)): items=copy.deepcopy(items)
             for i in range(len(items)):
                 self.tick(n)
-                element = Ref(items, i) if n.attrs["mutable"] else Cell(copy.deepcopy(items[i]))
+                element = Ref(items, i) if aliases else Cell(copy.deepcopy(items[i]))
                 try: self.block(n.attrs["body"], {n.value: element})
                 except Continue: continue
                 except Break: break

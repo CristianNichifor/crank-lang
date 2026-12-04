@@ -1,0 +1,72 @@
+module demo.borrowed_visitor
+
+type Row {
+    id: u8,
+    bytes: Buffer(u8)
+}
+
+enum Batch { Empty, Rows(Buffer(Row)) }
+
+fn copy_bytes(input: []u8) -> !Buffer(u8) {
+    mut bytes = try buffer(u8, input.len)
+    mut i: usize = 0
+    for byte in input {
+        bytes[i] = byte
+        i += 1
+    }
+    return move bytes
+}
+
+// Each row starts with a one-byte ID and a one-byte payload length.
+fn parse(input: []u8) -> !Batch {
+    if input.len == 0 { return Batch.Empty() }
+    if input.len > 512 { return fail("batch is too large") }
+    mut rows = try buffer_reserve(Row, input.len / 2)
+    mut cursor: usize = 0
+    while cursor < input.len {
+        if input.len - cursor < 2 { return fail("truncated row header") }
+        let id = input[cursor]
+        let count = input[cursor + 1] as usize
+        cursor += 2
+        if count > input.len - cursor { return fail("truncated row payload") }
+        let bytes = try copy_bytes(input[cursor..cursor + count])
+        try buffer_push(mut rows, Row { id: id, bytes: move bytes })
+        cursor += count
+    }
+    return Batch.Rows(move rows)
+}
+
+fn sum_bytes(bytes: []u8) -> i32 {
+    mut sum = 0
+    for byte in bytes { sum += byte as i32 }
+    return sum
+}
+
+fn consume(batch: Batch) -> usize {
+    match move batch {
+        Batch.Empty { return 0 }
+        Batch.Rows(rows) { return rows.len }
+    }
+}
+
+fn main() -> !void {
+    let input = [7]u8 { 4, 2, 9, 10, 7, 1, 6 }
+    let batch = try parse(input)
+    mut pass = 0
+    while pass < 2 {
+        mut score = 0
+        match borrow batch {
+            Batch.Empty {}
+            Batch.Rows(rows) {
+                for row in rows {
+                    score += (row.id as i32) + sum_bytes(row.bytes)
+                }
+            }
+        }
+        pass += 1
+        print("visit", pass, "score", score)
+    }
+    print("consumed rows", consume(move batch))
+    assert_eq(live_allocations(), 0)
+    return
+}

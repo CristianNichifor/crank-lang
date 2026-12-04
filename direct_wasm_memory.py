@@ -300,6 +300,15 @@ class MemoryEmitter(FunctionEmitter):
             source = n.children[0]
             offset = self.layout(source.attrs["resolved"]).offset("f_" + n.value)
             return add_offset(self.base_place(source), offset)
+        if n.kind == "enum_borrow":
+            source = n.children[0]
+            source_type = source.attrs["resolved"]
+            code, base = self.capture(self.place(source), source_type)
+            address = local_get(base)
+            tag = n.attrs["tag"]
+            code += trap_if(address + load(Ty("u32")) + const(tag, "i32") + OP["i32.ne"])
+            offset = self.layout(source_type).offset("payload", f"v_{tag}")
+            return code + add_offset(address, offset)
         if n.kind == "index":
             source, index = n.children
             source_type = source.attrs["resolved"]
@@ -701,6 +710,10 @@ class MemoryEmitter(FunctionEmitter):
             return b""
         if k == "bind":
             ty = n.attrs["resolved"]
+            if n.attrs.get("borrow_alias"):
+                code, pointer = self.capture(self.place(n.children[0]), Ty("u32"))
+                self.env[n.value] = local_get(pointer)
+                return code
             if self.can_promote(n, ty):
                 return super().statement(n)
             address = self.slot(ty)
@@ -756,7 +769,8 @@ class MemoryEmitter(FunctionEmitter):
     def for_loop(self, n):
         source = n.children[0]
         ty = source.attrs["resolved"]
-        code, base = self.capture(self.place(source) if n.attrs["mutable"] else self.expr(source), ty)
+        by_address = n.attrs["mutable"] or n.attrs.get("borrow_alias")
+        code, base = self.capture(self.place(source) if by_address else self.expr(source), ty)
         part, length = self.capture(self.length(local_get(base), ty), Ty("usize")); code += part
         index = self.local(Ty("usize"))
         code += const(0, "i64") + local_set(index)
@@ -768,7 +782,7 @@ class MemoryEmitter(FunctionEmitter):
         self.labels.append((object(), "continue"))
         previous = self.env.copy()
         address = self.element(local_get(base), ty, local_get(index))
-        if n.attrs["mutable"]:
+        if by_address:
             part, pointer = self.capture(address, Ty("u32")); code += part
             self.env[n.value] = local_get(pointer)
         elif self.can_promote(n, ty.elem):

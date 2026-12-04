@@ -40,7 +40,7 @@ class Ownership:
             if not owns(ty,self.ir.records): self.fail(n,"move requires an owning buffer or a value containing one")
             if not consume: self.fail(n,"move is only valid where ownership is transferred")
             if not live: self.fail(n,f"Value {name!r} was already moved")
-            if borrowed: self.fail(n,f"Cannot move borrowed parameter {name!r}")
+            if borrowed: self.fail(n,f"Cannot move borrowed binding {name!r}")
             if any(name in roots for roots in self.loops): self.fail(n,f"Cannot move outer owner {name!r} inside a loop")
             if name in self.protected: self.fail(n,f"Cannot move {name!r} while an earlier operand or destination still accesses it")
             if name in self.deferred: self.fail(n,f"Cannot move {name!r}; a deferred call still needs it")
@@ -95,10 +95,11 @@ class Ownership:
         shadowed=set()
         for n in body:
             if n.kind=="bind":
-                self.expr(n.children[0],owns(n.attrs["resolved"],self.ir.records))
+                borrowed = n.attrs.get("borrow_alias", False)
+                self.expr(n.children[0], not borrowed and owns(n.attrs["resolved"],self.ir.records))
                 if n.value in self.env and owns(self.env[n.value][0],self.ir.records): self.fail(n,"Shadowing an owning binding is not supported")
                 if n.value in self.env: shadowed.add(n.value)
-                self.env[n.value]=(n.attrs["resolved"],True,False)
+                self.env[n.value]=(n.attrs["resolved"],True,borrowed)
             elif n.kind=="assign":
                 self.expr(n.children[0])
                 if self.owned(n.children[0]): self.fail(n,"Replacing an owning binding is not supported; introduce a new binding")
@@ -122,10 +123,17 @@ class Ownership:
                 # A condition/body may run repeatedly; neither may consume an outer owner.
                 self.loops.append(set(self.env)); self.expr(n.children[0])
                 if n.kind=="for":
-                    if owns(n.children[0].attrs["resolved"].elem,self.ir.records): self.fail(n,"Iteration over owning elements is not supported; borrow numeric elements")
-                    self.env[n.value]=(n.children[0].attrs["resolved"].elem,True,n.attrs["mutable"])
+                    element = n.children[0].attrs["resolved"].elem
+                    borrowed = n.attrs.get("borrow_alias", False)
+                    if not borrowed and owns(element,self.ir.records): self.fail(n,"Iteration over owning elements is not supported")
+                    previous = self.env.get(n.value)
+                    if borrowed and previous is not None and owns(previous[0],self.ir.records):
+                        self.fail(n,"Shadowing an owning binding is not supported")
+                    self.env[n.value]=(element,True,borrowed or n.attrs["mutable"])
                 self.block(n.attrs["body"])
-                if n.kind=="for": self.env.pop(n.value,None)
+                if n.kind=="for":
+                    if previous is None: self.env.pop(n.value,None)
+                    else: self.env[n.value] = previous
                 self.loops.pop()
             elif n.kind=="with": self.expr(n.children[0],self.owned(n.children[0])); self.block(n.attrs["body"])
         for name in set(self.env)-before: self.env.pop(name)

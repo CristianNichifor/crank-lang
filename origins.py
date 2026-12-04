@@ -11,6 +11,7 @@ from ownership import owns
 
 TEMPORARY = -1
 CONTEXT = -2
+EXPIRED = -3
 
 
 class Origins:
@@ -29,18 +30,51 @@ class Origins:
     def fail(self, code, message, node):
         raise Fault(code, message, node.token)
 
+    def place_identity(self, node):
+        while node.kind in {"member", "index", "slice", "enum_borrow", "prefix"}:
+            node = node.children[0]
+        return node.attrs.get("binding") if node.kind == "name" else None
+
+    def iteration_permissions(self, node):
+        return self.iteration_places.get(self.place_identity(node), set())
+
+    def check_iteration_access(self, roots, node):
+        if not self.enforce or not self.iterations:
+            return
+        allowed = self.iteration_permissions(node)
+        if any(roots & backing for identity, backing in self.iterations.items()
+               if identity not in allowed):
+            self.fail("E172", "Access overlaps an exclusive iteration", node)
+
+    def writable_backing(self, node):
+        identity = self.place_identity(node)
+        if identity in self.redirects:
+            return self.redirects[identity][1]
+        return identity is not None and self.info[identity]["mutable"]
+
+    def require_writable_redirect(self, node):
+        identity = self.place_identity(node)
+        if self.enforce and identity in self.redirects and not self.redirects[identity][1]:
+            self.fail("E172", "Cannot write through a slice redirected to read-only backing", node)
+
     def loans(self):
         result = set(self.forced_loans)
-        for identity in self.live:
+        for identity in self.live & self.active:
             if identity in self.views and not self.info[identity]["mutable"]:
                 result.update(self.views[identity])
+            if identity in self.redirects:
+                roots, writable = self.redirects[identity]
+                if not writable:
+                    result.update(roots)
         return result
 
     def check_read(self, roots, exclusive, node):
+        self.check_iteration_access(roots, node)
         if self.enforce and roots & exclusive:
             self.fail("E172", "Read overlaps an exclusive argument or active mutation", node)
 
     def check_write(self, roots, borrowed, exclusive, node):
+        self.check_iteration_access(roots, node)
         if self.enforce and roots & (self.loans() | borrowed | exclusive):
             names = [self.info[r]["name"] for r in sorted(roots) if r >= 0]
             self.fail("E172", f"Cannot mutate or move {', '.join(names) or 'storage'} while a read-only view or argument is live", node)
@@ -50,11 +84,16 @@ class Origins:
         if kind == "name":
             identity = node.attrs.get("binding")
             if identity is None:
-                return {CONTEXT} if node.value == "context" else set()
-            roots = set(self.views.get(identity, {identity}))
+                roots = {CONTEXT} if node.value == "context" else set()
+            elif identity in self.redirects:
+                roots, _ = self.redirects[identity]
+                if self.enforce and not roots <= self.active:
+                    self.fail("E171", "A redirected slice must still refer to live backing storage", node)
+            else:
+                roots = set(self.views.get(identity, {identity}))
             self.check_read(roots, exclusive, node)
             return roots
-        if kind in {"member", "index", "slice"}:
+        if kind in {"member", "index", "slice", "enum_borrow"}:
             roots = self.expression(node.children[0], borrowed, exclusive)
             for child in node.children[1:]:
                 self.expression(child, borrowed | roots, exclusive)
@@ -62,9 +101,16 @@ class Origins:
         if kind == "prefix":
             roots = self.expression(node.children[0], borrowed, exclusive)
             if node.value == "move":
-                self.check_write(roots, borrowed, exclusive, node)
+                held = set(borrowed)
+                for identity in self.live & self.active:
+                    if identity in self.redirects:
+                        held.update(self.redirects[identity][0])
+                self.check_write(roots, held, exclusive, node.children[0])
                 return {TEMPORARY}
-            return roots if node.value == "try" else set()
+            if node.value == "try":
+                self.check_defers(0)
+                return roots
+            return set()
         if kind == "call":
             return self.call(node, borrowed, exclusive)
         if kind == "binary":
@@ -99,7 +145,8 @@ class Origins:
             roots = self.expression(actual, held, writes)
             actual_origins.append(roots)
             if mutable:
-                self.check_write(roots, held, writes, argument)
+                self.require_writable_redirect(actual)
+                self.check_write(roots, held, writes, actual)
                 writes.update(roots)
             else:
                 # Slice arguments and builtin inspection keep storage borrowed for
@@ -122,7 +169,7 @@ class Origins:
     def validate_view(self, roots, node, returned=False):
         if not self.enforce:
             return
-        if not roots or roots & {TEMPORARY, CONTEXT}:
+        if not roots or roots & {TEMPORARY, CONTEXT, EXPIRED}:
             self.fail("E171", "A view must refer to stable local storage or a read-only slice parameter, not a temporary or context", node)
         if returned:
             for root in roots:
@@ -130,55 +177,175 @@ class Origins:
                 if info["kind"] != "parameter" or info["type"].name != "slice" or info["mutable"]:
                     self.fail("E171", "Returned views may originate only from read-only slice parameters; this path refers to local, owned, or mutable storage", node)
 
-    def block(self, body):
+    def bind_origins(self, node, roots):
+        self.validate_view(roots, node)
+        identity = node.attrs["binding"]
+        self.views[identity] = roots
+        self.info[identity]["origins"] = set(roots)
+        # The initializer has already checked each read, including the actual
+        # arguments of any helper forwarding a slice.
+        self.iteration_places[identity] = {iterator for iterator, backing in self.iterations.items()
+                                          if roots & backing}
+
+    def bind_alias(self, node, roots):
+        self.bind_origins(node, roots)
+        self.forced_loans.update(roots)
+
+    @staticmethod
+    def join_redirects(left, right):
+        if left is None:
+            return right
+        if right is None:
+            return left
+        return {key: (roots | right[key][0], writable and right[key][1])
+                for key, (roots, writable) in left.items()}
+
+    def leave_scope(self, active):
+        # A loop can create a new binding at the same declaration on its next
+        # iteration. A descriptor into the prior instance stays expired.
+        return {key: (roots if roots <= active else (roots & active) | {EXPIRED}, writable)
+                for key, (roots, writable) in self.redirects.items()}
+
+    def check_defers(self, start):
+        saved = self.active, self.forced_loans, self.iterations, self.live
+        for active, loans, iterations, deferred in reversed(self.scopes[start:]):
+            self.active, self.forced_loans, self.iterations = active, loans, iterations
+            for node in reversed(deferred):
+                self.live = set(node.attrs["deferred_live"])
+                self.expression(node.children[0])
+        self.active, self.forced_loans, self.iterations, self.live = saved
+
+    def loop(self, node):
+        source = node.children[0]
+        entry = self.redirects.copy()
+        outer_loans, outer_iterations = self.forced_loans, self.iterations
+        initial = ()
+        if node.kind == "for":
+            roots = self.expression(source)
+            identity = node.attrs["binding"]
+            initial = (identity,)
+            self.forced_loans = outer_loans.copy()
+            if node.attrs.get("borrow_alias"):
+                self.bind_alias(node, roots)
+            elif node.attrs["mutable"]:
+                self.require_writable_redirect(source)
+                self.check_write(roots, set(), set(), source)
+                self.views[identity] = roots
+                self.info[identity]["origins"] = set(roots)
+                self.iteration_places[identity] = self.iteration_permissions(source) | {identity}
+                self.iterations = {**outer_iterations, identity: roots}
+            elif source.attrs["resolved"].name in {"slice", "buffer"}:
+                self.forced_loans.update(roots)
+        head = entry
+        while True:
+            self.redirects = head.copy()
+            self.live = set(node.attrs["live_before"])
+            if node.kind == "while":
+                self.expression(source)
+            jumps = {"break": None, "continue": None}
+            self.loop_exits.append((len(self.scopes), self.active, jumps))
+            reaches_back = self.block(node.attrs["body"], initial)
+            self.loop_exits.pop()
+            back = self.join_redirects(jumps["continue"], self.redirects if reaches_back else None)
+            next_head = self.join_redirects(entry, back)
+            if next_head == head:
+                self.redirects = self.join_redirects(head, jumps["break"])
+                break
+            head = next_head
+        self.forced_loans, self.iterations = outer_loans, outer_iterations
+
+    def block(self, body, initial=()):
+        outer_active, outer_loans = self.active, self.forced_loans
+        self.active = outer_active.union(initial)
+        self.forced_loans = outer_loans.copy()
+        deferred = []
+        self.scopes.append((self.active, self.forced_loans, self.iterations, deferred))
+        falls_through = True
         for node in body:
             self.live = set(node.attrs.get("live_before", ()))
             if node.kind == "bind":
                 roots = self.expression(node.children[0])
-                if node.attrs["resolved"].name == "slice":
-                    self.validate_view(roots, node)
-                    identity = node.attrs["binding"]
-                    self.views[identity] = roots
-                    self.info[identity]["origins"] = set(roots)
+                if node.attrs.get("borrow_alias"):
+                    self.bind_alias(node, roots)
+                elif node.attrs["resolved"].name == "slice":
+                    self.bind_origins(node, roots)
+                self.active.add(node.attrs["binding"])
             elif node.kind == "assign":
-                roots = self.expression(node.children[0])
-                self.check_write(roots, set(), set(), node)
-                self.expression(node.children[1])
+                left, right = node.children
+                identity = left.attrs.get("binding")
+                if left.kind == "name" and identity in self.redirects:
+                    roots = self.expression(right)
+                    self.validate_view(roots, right)
+                    self.redirects[identity] = (roots, self.writable_backing(right))
+                    self.info[identity]["origins"].update(roots)
+                else:
+                    roots = self.expression(left)
+                    self.require_writable_redirect(left)
+                    self.check_write(roots, set(), set(), left)
+                    self.expression(right)
             elif node.kind == "return":
                 roots = self.expression(node.children[0]) if node.children else set()
                 if self.function.attrs["return"].name == "slice":
                     self.validate_view(roots, node, returned=True)
                     self.returned.update(roots)
+                self.check_defers(0)
+                falls_through = False
+                break
             elif node.kind == "if":
                 self.expression(node.children[0])
-                self.block(node.attrs["body"])
-                self.block(node.attrs["else"])
+                before = self.redirects.copy()
+                yes = self.redirects if self.block(node.attrs["body"]) else None
+                self.redirects = before
+                no = self.redirects if self.block(node.attrs["else"]) else None
+                joined = self.join_redirects(yes, no)
+                if joined is None:
+                    falls_through = False
+                    break
+                self.redirects = joined
             elif node.kind in {"for", "while"}:
-                roots = self.expression(node.children[0])
-                previous = set(self.forced_loans)
-                if node.kind == "for":
-                    if node.attrs["mutable"]:
-                        self.check_write(roots, set(), set(), node)
-                    elif node.children[0].attrs["resolved"].name in {"slice", "buffer"}:
-                        self.forced_loans.update(roots)
-                self.block(node.attrs["body"])
-                self.forced_loans = previous
+                self.loop(node)
             elif node.kind == "with":
                 self.expression(node.children[0])
-                self.block(node.attrs["body"])
+                if not self.block(node.attrs["body"]):
+                    falls_through = False
+                    break
+            elif node.kind == "defer":
+                deferred.append(node)
+            elif node.kind in {"break", "continue"}:
+                scope, active, jumps = self.loop_exits[-1]
+                self.check_defers(scope)
+                jumps[node.kind] = self.join_redirects(jumps[node.kind], self.leave_scope(active))
+                falls_through = False
+                break
             else:
                 for child in node.children:
                     self.expression(child)
+        if falls_through:
+            self.check_defers(len(self.scopes) - 1)
+        self.scopes.pop()
+        self.redirects = self.leave_scope(outer_active)
+        self.active, self.forced_loans = outer_active, outer_loans
+        return falls_through
 
     def analyze_function(self, function):
         self.function = function
         self.views = {}
         self.returned = set()
         self.forced_loans = set()
+        self.active = set()
+        self.redirects = {}
+        self.iterations = {}
+        self.iteration_places = {}
+        self.scopes = []
+        self.loop_exits = []
         for parameter in function.attrs["params"]:
+            identity = parameter.attrs["binding"]
+            self.active.add(identity)
             if parameter.attrs["type"].name == "slice":
-                identity = parameter.attrs["binding"]
-                self.views[identity] = {identity}
+                if parameter.attrs["mutable"]:
+                    self.redirects[identity] = ({identity}, True)
+                else:
+                    self.views[identity] = {identity}
                 self.info[identity]["origins"] = {identity}
         self.block(function.children)
         result = set()

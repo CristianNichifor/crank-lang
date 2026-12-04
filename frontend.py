@@ -231,6 +231,8 @@ class Parser:
             items = [] if self.t.text == "}" or self.t.text == ";" or self.t.line > t.line else [self.expr()]
             n = Node("return", t, children=items)
         elif self.accept("match"):
+            borrowed = self.t.text == "borrow" and self.tokens[self.pos + 1].kind == "id"
+            if borrowed: self.take()
             value = self.expr(record=False); self.expect("{"); arms = []
             while self.t.text != "}" and self.t.kind != "eof":
                 owner = self.ident(); self.expect("."); variant = self.ident()
@@ -241,6 +243,7 @@ class Parser:
                 self.accept(",")
             self.expect("}")
             n = Node("match",t,children=[value],attrs={"arms":arms})
+            if borrowed: n.attrs["borrowed"] = True
         elif self.accept("if"):
             cond = self.expr(record=False); body = self.block()
             other = []
@@ -338,6 +341,7 @@ class Parser:
 class Binding:
     ty: Ty
     mutable: bool
+    borrowed_alias: bool = False
 
 class Checker:
     def __init__(self, program):
@@ -557,6 +561,10 @@ class Checker:
         if n.kind == "prefix" and n.value == "mut": return self.root(n.children[0])
         if n.kind in {"member", "index"}: return self.root(n.children[0])
         return n.value if n.kind == "name" else None
+    def borrow_place(self, n):
+        root = self.root(n)
+        if root is None or root == "context" or (n.kind == "prefix" and n.value == "mut"):
+            self.fail("E122", "A borrow requires a stable local, parameter, or alias place", n)
     def mutable(self, n):
         if n.attrs.get("owning_element_projection"):
             self.fail("E110", "Owning buffer element projections are read-only", n)
@@ -578,7 +586,9 @@ class Checker:
     def stmt(self, n):
         if n.kind == "bind":
             if n.value in self.integer_params | self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
-            ty = self.expr(n.children[0]); want = n.attrs["type"] or ty
+            declared = n.attrs["type"]
+            ty = self.expr(n.children[0], readonly_slice=declared is not None and declared.name == "slice")
+            want = declared or ty
             self.valid_type(want, n, allow_slice=True)
             if want.name == "slice" and n.attrs["mutable"]:
                 self.fail("E170", "Local views are read-only; bind them with let", n)
@@ -593,7 +603,7 @@ class Checker:
             self.expect_type(ty, self.expr(right), right)
             if n.value != "=" and ty.name not in NUMBERS | self.generics: self.fail("E103", "Compound assignment requires numeric operands", n)
         elif n.kind == "return":
-            got = self.expr(n.children[0]) if n.children else VOID
+            got = self.expr(n.children[0], readonly_slice=self.ret.name == "slice") if n.children else VOID
             if n.children: self.expect_type(self.ret, got, n.children[0])
             elif self.ret not in {VOID, Ty("error", VOID)}: self.fail("E103", f"Expected a return value of type {self.ret}", n)
         elif n.kind in {"expr", "defer"}:
@@ -605,7 +615,11 @@ class Checker:
                 if ty != VOID: self.fail("E150", "Deferred calls must return void", n)
             if ty.name == "error": self.fail("E151", "Unhandled error union", n, "Use try or catch.")
         elif n.kind == "match":
-            ty = self.expr(n.children[0]); declaration = self.records.get(ty.name)
+            source = n.children[0]
+            borrowed = n.attrs.get("borrowed", False)
+            if borrowed: self.borrow_place(source)
+            ty = self.expr(source, projection_base=borrowed)
+            declaration = self.records.get(ty.name)
             if not declaration or declaration.kind != "enum": self.fail("E190", "match requires an enum value",n)
             variants = {v.value:(i+1,v.attrs["type"]) for i,v in enumerate(declaration.children)}
             seen = set()
@@ -617,7 +631,7 @@ class Checker:
                 if (payload == VOID) != (binding is None): self.fail("E190", "Payload variants require a binding (or _); unit variants have no binding",arm)
                 if binding in self.integer_params | self.generics: self.fail("E180", "Cannot shadow a compile-time parameter",arm)
                 arm.attrs.update({"tag":tag,"type":payload})
-                scope = {} if binding in {None,"_"} else {binding:Binding(payload,False)}
+                scope = {} if binding in {None,"_"} else {binding:Binding(payload,False,borrowed)}
                 self.scopes.append(scope); self.block(arm.children); self.scopes.pop()
             missing = set(variants)-seen
             if missing: self.fail("E192", "Non-exhaustive match; missing " + ", ".join(sorted(missing)),n)
@@ -629,17 +643,23 @@ class Checker:
             else: self.block(n.attrs["else"])
         elif n.kind == "for":
             if n.value in self.integer_params | self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
-            ty = self.expr(n.children[0])
+            source = n.children[0]
+            ty = self.expr(source, projection_base=True)
             if ty.name not in {"array", "slice", "buffer"}: self.fail("E103", "for requires an array or slice", n)
-            if ty.name == "buffer" and self.contains_owning_buffer(ty):
-                self.fail("E160", "Iteration over owning elements is not supported", n)
-            if n.attrs["mutable"]: self.mutable(n.children[0])
-            root = self.root(n.children[0])
+            borrowed = ty.name == "buffer" and self.contains_owning_buffer(ty)
+            if borrowed:
+                if n.attrs["mutable"]: self.fail("E160", "Owning buffer iteration is read-only", n)
+                self.borrow_place(source)
+                n.attrs["borrow_alias"] = True
+            else:
+                self.check_projection(source, ty)
+            if n.attrs["mutable"]: self.mutable(source)
+            root = self.root(source)
             old_iteration = self.active_iteration.copy()
-            if (n.attrs["mutable"] or ty.name=="buffer") and root:
+            if (n.attrs["mutable"] or (ty.name == "buffer" and not borrowed)) and root:
                 if n.value == root: self.fail("E112", "Mutable iteration variable must differ from its collection", n)
                 self.active_iteration.add(root)
-            self.scopes.append({n.value: Binding(ty.elem, n.attrs["mutable"])})
+            self.scopes.append({n.value: Binding(ty.elem, n.attrs["mutable"], borrowed)})
             self.loop += 1; self.block(n.attrs["body"]); self.loop -= 1; self.scopes.pop()
             self.active_iteration = old_iteration
         elif n.kind == "with":
@@ -648,11 +668,18 @@ class Checker:
             self.caps.append(n.value); self.block(n.attrs["body"]); self.caps.pop()
         elif n.kind in {"break", "continue"}:
             if not self.loop: self.fail("E106", f"{n.kind} outside a loop", n)
-    def expr(self, n, projection_base=False):
+    def check_projection(self, n, ty, readonly_slice=False):
+        if ty.name in NUMBERS | {"bool"}:
+            return
+        if n.attrs.get("owning_element_projection"):
+            self.fail("E122", "Owning buffer elements expose only read-only scalar projections", n)
+        if n.attrs.get("borrowed_projection") and not (readonly_slice and ty.name in {"array", "buffer"}):
+            self.fail("E122", "A borrowed aggregate requires a projection or a read-only view", n)
+    def expr(self, n, projection_base=False, readonly_slice=False):
         ty = self._expr(n)
         n.attrs["resolved"] = ty
-        if n.attrs.get("owning_element_projection") and not projection_base and ty.name not in NUMBERS | {"bool"}:
-            self.fail("E122", "Owning buffer elements expose only read-only scalar projections", n)
+        if not projection_base:
+            self.check_projection(n, ty, readonly_slice)
         return ty
     def _expr(self, n):
         k = n.kind
@@ -666,7 +693,10 @@ class Checker:
                 return Ty(self.caps[-1])
             if n.value in TYPES | self.generics | set(self.records):
                 self.fail("E130", "Type values are only supported as comptime call arguments", n)
-            return self.lookup(n.value, n).ty
+            binding = self.lookup(n.value, n)
+            if binding.borrowed_alias:
+                n.attrs["borrowed_projection"] = True
+            return binding.ty
         if k == "array":
             ty = n.attrs["type"]; self.valid_type(ty, n)
             if ty.name != "array" or affine.Affine(len(n.children)) != affine.as_affine(ty.size): self.fail("E103", "Array initializer length does not match its type", n)
@@ -690,6 +720,8 @@ class Checker:
             base = self.expr(source, projection_base=True)
             if source.attrs.get("owning_element_projection"):
                 n.attrs["owning_element_projection"] = True
+            if source.attrs.get("borrowed_projection"):
+                n.attrs["borrowed_projection"] = True
             if n.value == "len" and base.name in {"array", "slice", "buffer", "str"}: return Ty("usize")
             if base.name in self.records:
                 if self.records[base.name].kind == "enum": self.fail("E190", "Access enum payloads through an exhaustive match",n)
@@ -697,7 +729,7 @@ class Checker:
                 if f: return f.attrs["type"]
             self.fail("E107", f"Type {base} has no field {n.value}", n)
         if k == "slice":
-            base = self.expr(n.children[0])
+            base = self.expr(n.children[0], readonly_slice=True)
             if base.name not in {"array", "slice", "buffer"}: self.fail("E103", "A range requires an array, buffer, or view", n)
             self.require_viewable(base, n)
             for bound in n.children[1:]:
@@ -710,6 +742,8 @@ class Checker:
             if idx.name not in NUMBERS - {"f32", "f64"}: self.fail("E103", "Index must be an integer", n)
             if source.attrs.get("owning_element_projection") or (base.name == "buffer" and self.contains_owning_buffer(base)):
                 n.attrs["owning_element_projection"] = True
+            if source.attrs.get("borrowed_projection"):
+                n.attrs["borrowed_projection"] = True
             return base.elem
         if k == "cast":
             source = self.expr(n.children[0]); target = n.attrs["type"]
@@ -717,8 +751,14 @@ class Checker:
             if source.name not in NUMBERS or target.name not in NUMBERS: self.fail("E103", "Only numeric casts are supported", n)
             return target
         if k == "prefix":
-            ty = self.expr(n.children[0])
-            if n.value == "move": return ty
+            source = n.children[0]
+            if n.value == "move":
+                ty = self.expr(source, projection_base=True)
+                if source.attrs.get("borrowed_projection"):
+                    self.fail("E160", "Cannot move a borrowed alias", n)
+                self.check_projection(source, ty)
+                return ty
+            ty = self.expr(source)
             if n.value == "mut": self.fail("E111", "mut access is only allowed directly in call arguments", n)
             if n.value == "try":
                 if ty.name != "error": self.fail("E151", "try requires an error union", n)
@@ -785,11 +825,11 @@ class Checker:
                 if args: self.fail("E108","read_stdin takes no arguments",n)
                 return Ty("error",Ty("buffer",Ty("u8")))
             if len(args)!=1: self.fail("E108","write_stdout expects one byte array, slice, or buffer",n)
-            self.expect_type(Ty("slice",Ty("u8")),self.expr(args[0]),args[0])
+            self.expect_type(Ty("slice",Ty("u8")),self.expr(args[0], readonly_slice=True),args[0])
             return Ty("error",VOID)
         if name == "view":
             if len(args) != 1: self.fail("E108", "view expects one array, buffer, or view", n)
-            ty = self.expr(args[0])
+            ty = self.expr(args[0], readonly_slice=True)
             if ty.name not in {"array", "buffer", "slice"}: self.fail("E103", "view requires array-like storage", n)
             self.require_viewable(ty, n)
             return Ty("slice", ty.elem)
@@ -885,7 +925,8 @@ class Checker:
             actual = arg.children[0] if explicit else arg
             if p.attrs["mutable"] != explicit:
                 self.fail("E111", f"Parameter {p.value} {'requires' if p.attrs['mutable'] else 'does not accept'} an explicit mut argument", arg)
-            got = self.expr(actual); want = self.substitute(p.attrs["type"], mapping)
+            want = self.substitute(p.attrs["type"], mapping)
+            got = self.expr(actual, readonly_slice=want.name == "slice" and not explicit)
             self.expect_type(want, got, actual)
             if explicit and want.name != "slice" and not self.compatible(got, want):
                 self.fail("E103", "Mutable arguments require the parameter's storage type", actual,

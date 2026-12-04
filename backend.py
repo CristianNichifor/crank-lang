@@ -154,11 +154,20 @@ class CBackend:
         if n.kind in {"name", "member", "index"}:
             return self.place(n)
         return self.expr(n)
+    def capture_place(self, value, ty, prefix):
+        pointer = self.fresh(prefix)
+        self.line(f"{self.ctype(ty)} *{pointer} = &({value});")
+        return f"(*{pointer})"
     def place(self, n):
         if n.kind == "name":
             if n.value == "context": return f"(*{self.caps[-1][1]})"
             return self.env[n.value]
         if n.kind == "member": return f"({self.base_place(n.children[0])}).f_{n.value}"
+        if n.kind == "enum_borrow":
+            source = self.place(n.children[0])
+            tag = n.attrs["tag"]
+            self.line(f"if (({source}).tag != {tag}) uni_trap();")
+            return f"({source}).payload.v_{tag}"
         if n.kind == "index":
             base, index = n.children
             value = self.base_place(base)
@@ -611,6 +620,10 @@ class CBackend:
         k = n.kind
         if k == "bind":
             ty = n.attrs["resolved"]
+            if n.attrs.get("borrow_alias"):
+                place = self.place(n.children[0])
+                self.env[n.value] = self.capture_place(place, ty, n.value)
+                return
             value = self.borrow(n.children[0]) if ty.name == "slice" else self.expr(n.children[0])
             name = self.fresh(n.value)
             self.line(f"{self.ctype(ty)} {name} = {self.adapt(value,ty if ty.name == 'slice' else self.ty(n.children[0]),ty)};")
@@ -642,11 +655,20 @@ class CBackend:
             self.indent -= 1; self.line("}")
         elif k == "for":
             source = n.children[0]; ty = self.ty(source)
-            value = self.place(source) if n.attrs["mutable"] else self.expr(source)
+            alias = n.attrs.get("borrow_alias")
+            value = self.place(source) if n.attrs["mutable"] or alias else self.expr(source)
+            if alias:
+                value = self.capture_place(value, ty, "collection")
+            length = self.length(value, ty)
+            if alias:
+                length = self.temporary(Ty("usize"), length)
             i = self.fresh("index")
-            self.line(f"for (uni_u64 {i}=0; {i}<{self.length(value,ty)}; ++{i}) {{"); self.indent += 1
+            self.line(f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {{"); self.indent += 1
             element = f"({value}).data[{i}]"
-            if not n.attrs["mutable"]: element = self.temporary(ty.elem, element)
+            if alias:
+                element = self.capture_place(element, ty.elem, n.value)
+            elif not n.attrs["mutable"]:
+                element = self.temporary(ty.elem, element)
             self.loops.append(len(self.scopes)); self.block(n.attrs["body"], {n.value: element}); self.loops.pop()
             self.indent -= 1; self.line("}")
         elif k == "with":

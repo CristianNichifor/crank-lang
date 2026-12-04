@@ -134,7 +134,8 @@ def insert_last_use_drops(ir):
                 if key in node.attrs:
                     node.attrs[key] = block(node.attrs[key])
             output.append(node)
-            if node.kind == "bind" and owns(node.attrs["resolved"], ir.records):
+            if (node.kind == "bind" and not node.attrs.get("borrow_alias")
+                    and owns(node.attrs["resolved"], ir.records)):
                 candidates.add(node.attrs["binding"])
             retained = effective_live(ir, node.attrs.get("live_after", ()))
             retained |= effective_live(ir, node.attrs.get("deferred_live", ()))
