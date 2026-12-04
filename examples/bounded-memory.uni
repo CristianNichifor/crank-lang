@@ -1,0 +1,92 @@
+module demo.bounded_memory
+
+type Item {
+    id: i32,
+    bytes: Buffer(u8)
+}
+
+fn make_rows() -> !Buffer(Item) {
+    mut rows = try buffer_reserve(Item, 2)
+    let bytes = try buffer_fill(24, 5 as u8)
+    try buffer_push(mut rows, Item { id: 19, bytes: move bytes })
+    return move rows
+}
+
+fn allocation_failed() -> !i32 { return fail("allocation failed") }
+
+fn failure_bit(attempt: !i32, bit: i32) -> !i32 {
+    if attempt == allocation_failed() { return bit }
+    return try attempt
+}
+
+fn fill_attempt() -> !i32 {
+    let bytes = try buffer_fill(131072, 17 as u8)
+    if bytes.len != 131072 { return fail("unexpected fill length") }
+    return 0
+}
+
+fn reserve_attempt() -> !i32 {
+    let rows = try buffer_reserve(Item, 16384)
+    if rows.len != 0 { return fail("reservation published an element") }
+    return 0
+}
+
+fn clone_attempt(source: mut Buffer(u8)) -> !i32 {
+    let copy = try clone(source)
+    if copy.len != 40960 or copy[0] != 11 or copy[40959] != 29 {
+        return fail("unexpected clone contents")
+    }
+    return 0
+}
+
+fn pressure() -> !i32 {
+    // Take the large block first so whole-block reuse cannot spend it on a row.
+    mut source = try buffer_fill(40960, 11 as u8)
+    source[40959] = 29
+    let rows = try make_rows()
+
+    // A two-page instance can hold the committed row and one 40 KiB payload.
+    // The following requests exhaust the arena before reaching the per-request cap.
+    let fill = try failure_bit(fill_attempt(), 1)
+    let reserve = try failure_bit(reserve_attempt(), 2)
+    let clone_bit = try failure_bit(clone_attempt(mut source), 4)
+
+    if live_allocations() != 3 { return fail("unexpected live allocation count") }
+    if rows.len != 1 or rows[0].id != 19 or rows[0].bytes.len != 24 or rows[0].bytes[23] != 5 {
+        return fail("committed row changed")
+    }
+    if source.len != 40960 or source[0] != 11 or source[40959] != 29 {
+        return fail("clone source changed")
+    }
+    return fill + reserve + clone_bit
+}
+
+fn reuse() -> !i32 {
+    // After pressure returns, its 40 KiB block can serve this request.
+    let bytes = try buffer_fill(40960, 47 as u8)
+    if bytes[0] != 47 or bytes[40959] != 47 { return fail("reused block was not filled") }
+    return 47
+}
+
+// 7 in two fixed Wasm pages, 0 when all three requests succeed.
+// Negative results report unexpected errors, damaged data or leaked owners.
+export fn arena_probe() -> i32 {
+    let result = pressure() catch -1
+    if result < 0 or live_allocations() != 0 { return -1 }
+    let reused = reuse() catch -2
+    if reused != 47 or live_allocations() != 0 { return -2 }
+    return result
+}
+
+export fn live() -> usize { return live_allocations() }
+
+fn first_item() -> !i32 {
+    let rows = try make_rows()
+    return rows[0].id + (rows[0].bytes[0] as i32)
+}
+
+fn main() -> i32 {
+    let value = first_item() catch -1
+    if value == 24 and live_allocations() == 0 { return 0 }
+    return 1
+}
