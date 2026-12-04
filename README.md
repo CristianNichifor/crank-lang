@@ -455,6 +455,13 @@ faster build, but a much slower first call than Clang Wasm; warm performance is
 closer. These are workload-specific measurements with warm caches and uncontrolled
 activity outside this project.
 
+Valid literal-count shifts now emit inline Wasm while preserving left-shift
+overflow traps, including the narrower `u8` bound. Dynamic and invalid counts
+retain the generic checked path. The [paired literal-shift comparison](benchmarks/freestanding/literal-shifts/results/ce92248/report.md)
+measured 590→536 bytes and a 39.922→29.403 ms first-call median for the checksum;
+warm median was slightly slower, 2.600→2.710 ms. These measurements establish
+neither a general runtime speedup nor a V8 tiering explanation.
+
 ## Generated artifacts and ABI
 
 `build` writes:
