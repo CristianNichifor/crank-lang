@@ -49,3 +49,63 @@ test "move a grown list, traverse borrowed elements, then reuse the empty reserv
     assert_eq(probe(), 9)
     assert_eq(probe(), 9)
 }
+
+enum Allocation { Absent, Items(Buffer(Item)) }
+
+fn reservation(calls: mut usize, n: usize) -> !Buffer(Item) {
+    calls += 1
+    return buffer_reserve(Item, n)
+}
+fn inspect() -> !usize {
+    mut calls: usize = 0
+    assert_eq(buffer_capacity(try reservation(mut calls, 7)), 7)
+    assert_eq(calls, 1)
+    assert_eq(live_allocations(), 0)
+    let cached = Allocation.Items(try reservation(mut calls, 5))
+    match borrow cached {
+        Allocation.Absent { return 0 }
+        Allocation.Items(items) {
+            assert_eq(items.len, 0)
+            assert_eq(buffer_capacity(items), 5)
+            assert_eq(live_allocations(), 1)
+        }
+    }
+    return calls
+}
+fn capacities() -> !i32 {
+    mut list = try new(Item)
+    assert_eq(buffer_capacity(list.storage), 0)
+    try push(Item, mut list, try item(1))
+    assert_eq(buffer_capacity(list.storage), 1)
+    try push(Item, mut list, try item(2))
+    assert_eq(buffer_capacity(list.storage), 2)
+    try push(Item, mut list, try item(3))
+    assert_eq(buffer_capacity(list.storage), 4)
+    try push(Item, mut list, try item(4))
+    assert_eq(buffer_capacity(list.storage), 4)
+    try push(Item, mut list, try item(5))
+    assert_eq(buffer_capacity(list.storage), 8)
+    // The library must observe growth made directly through the public field.
+    try buffer_grow(mut list.storage, 9)
+    try push(Item, mut list, try item(6))
+    assert_eq(buffer_capacity(list.storage), 9)
+    // A structurally constructed list uses the capacity of the supplied slab.
+    mut structural = List(Item){storage: try buffer_reserve(Item, 3)}
+    mut i: u8 = 0
+    while i < 4 { try push(Item, mut structural, try item(i)) i += 1 }
+    mut moved = try handoff(move structural)
+    assert_eq(buffer_capacity(moved.storage), 6)
+    while moved.storage.len != 0 {
+        assert_eq(try take(mut moved), (moved.storage.len as u8))
+    }
+    assert_eq(buffer_capacity(moved.storage), 6)
+    return 17
+}
+test "read logical capacity through temporaries and borrowed bindings" {
+    assert_eq(inspect() catch 0, 2)
+    assert_eq(live_allocations(), 0)
+}
+test "geometric growth follows current storage across public operations and moves" {
+    assert_eq(capacities() catch 0, 17)
+    assert_eq(live_allocations(), 0)
+}

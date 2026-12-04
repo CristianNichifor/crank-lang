@@ -9,8 +9,8 @@ import unittest
 from backend import build
 from conformance import checked
 from direct_wasm import build as build_direct
-from frontend import Fault
-from runtime import Interpreter
+from frontend import Fault, Ty
+from runtime import Cell, Interpreter, Result
 import test_direct_wasm as scalar
 from test_packet_program import frame
 
@@ -50,7 +50,7 @@ class OwnedListTests(unittest.TestCase):
         path.write_text(IMPORTS + source)
         return checked(path)
 
-    def test_exact_growth_oom_and_noop_recovery(self):
+    def test_geometric_failure_exact_retry_and_both_fail_recovery(self):
         ir = self.check_module("""
             type Item {bytes:Buffer(u8)}
             fn blank()->!Item {return Item {bytes:try buffer(u8,0)}}
@@ -66,11 +66,13 @@ class OwnedListTests(unittest.TestCase):
                 mut list=transfer(move original)
                 // 1500 and 1501 slots fit together; a doubled slab would fail.
                 try push(Item,mut list,try blank())
+                assert_eq(buffer_capacity(list.storage),1501)
                 // A 1502-slot slab cannot coexist with the committed 1501.
                 let offered=Item{bytes:try buffer(u8,1)}
                 assert(push(Item,mut list,move offered)==oom())
                 assert_eq(live_allocations(),2)
                 assert_eq(len(Item,mut list),1501)
+                assert_eq(buffer_capacity(list.storage),1501)
                 assert_eq(list.storage[0].bytes[0],29)
                 try pop(Item,mut list)
                 try push(Item,mut list,try blank())
@@ -86,6 +88,9 @@ class OwnedListTests(unittest.TestCase):
                 try push(Item,mut list,try blank())
                 try pop(Item,mut list)
                 try push(Item,mut list,try blank())
+                try push(Item,mut list,try blank())
+                try push(Item,mut list,try blank())
+                assert_eq(buffer_capacity(list.storage),4)
                 return len(Item,mut list) as i32
             }
             export fn recover()->i32 {
@@ -102,7 +107,102 @@ class OwnedListTests(unittest.TestCase):
                 else:
                     build_direct(ir, out, wasm_memory_pages=2)
                 self.assertEqual(scalar.DirectWasmTests.execute(self, out, [('probe', []), ('recover', []), ('recover', [])]),
-                                 [{'value': str(v)} for v in (1530,1,1)])
+                                 [{'value': str(v)} for v in (1530,3,3)])
+
+    def test_growth_attempt_order_and_checked_usize_boundaries(self):
+        ir = self.check_module("""
+            type Item {bytes:Buffer(u8)}
+            fn probe(length:usize, cap:usize)->!void {
+                mut list=try with_capacity(Item, cap)
+                mut n:usize=0
+                while n < length {
+                    try buffer_push(mut list.storage,Item{bytes:try buffer(u8,0)})
+                    n+=1
+                }
+                return push(Item,mut list,Item{bytes:try buffer(u8,1)})
+            }
+        """)
+        maximum = 2**64 - 1
+        for cap, length, expected in [
+            (0, 0, [1]), (1, 1, [2]), (3, 2, []), (2, 2, [4, 3]),
+            (3, 3, [6, 4]), (maximum//2, maximum//2, [maximum-1, maximum//2+1]),
+            (maximum//2+1, maximum//2+1, [maximum//2+2]), (maximum, maximum, []),
+        ]:
+            with self.subTest(cap=cap, length=length):
+                vm = Interpreter(ir)
+                requests = []
+                real_call, real_expr = vm.call, vm.expr
+                # The last three descriptor sizes are unreachable in the 64 MiB
+                # allocator. Inject just the observations, exercising the real
+                # source arithmetic, error branches and offered-owner cleanup.
+                synthetic = cap > 3
+                def observe(node):
+                    if synthetic and node.kind == 'member' and node.value == 'len':
+                        return length
+                    return real_expr(node)
+                def allocate(node):
+                    name, args = vm.checker.call_parts(node)
+                    if synthetic and name == 'buffer_capacity':
+                        return cap
+                    if name == 'buffer_grow':
+                        requests.append(vm.expr(args[1]))
+                        return Result(error='allocation failed')
+                    return real_call(node)
+                vm.expr, vm.call = observe, allocate
+                result = vm.invoke(ir.functions['probe'], {
+                    'length': Cell(0 if synthetic else length),
+                    'cap': Cell(0 if synthetic else cap),
+                })
+                self.assertEqual(requests, expected)
+                self.assertEqual(result, Result() if length < cap else Result(error='allocation failed'))
+                self.assertEqual(vm.live, 0)
+
+    def test_geometric_request_above_byte_limit_retries_valid_minimum(self):
+        # The zero-length outer array occupies a physical element in both
+        # layouts. The interpreter can exercise the genuine byte-limit check
+        # without materializing a multi-megabyte value on the guest stack.
+        ir = self.check_module("""
+            type Large {pad:[0][16][1000000]u8, bytes:Buffer(u8)}
+            fn offered(mark:u8)->!Large {
+                mut bytes=try buffer(u8,1)
+                bytes[0]=mark
+                return Large{pad:[0][16][1000000]u8{}, bytes:move bytes}
+            }
+            fn oom()->!void {return fail("allocation failed")}
+            fn probe()->!usize {
+                mut list=try with_capacity(Large,3)
+                mut mark:u8=0
+                while mark<4 {try push(Large,mut list,try offered(mark)) mark+=1}
+                assert_eq(buffer_capacity(list.storage),4)
+                assert(push(Large,mut list,try offered(99))==oom())
+                assert_eq(live_allocations(),5)
+                for row in list.storage {assert_eq(row.bytes[0],mark-4) mark+=1}
+                return list.storage.len
+            }
+        """)
+        vm = Interpreter(ir)
+        self.assertEqual(vm.layouts.layout(Ty('Large'),'native64').size, 16000016)
+        real_call, requests = vm.call, []
+        def monitor(node):
+            name, args = vm.checker.call_parts(node)
+            if name == 'buffer_grow':
+                requests.append(vm.expr(args[1]))
+            return real_call(node)
+        vm.call = monitor
+        self.assertEqual(vm.run('probe'), Result(4))
+        self.assertEqual(requests, [6, 4, 8, 5])
+        self.assertEqual(vm.live, 0)
+
+    def test_capacity_inspection_preserves_mutable_argument_exclusion(self):
+        for body, code in [
+            ('return consume(mut rows,buffer_capacity(rows))', 'E112'),
+            ('let b=try buffer(u8,3) return buffer_capacity(b)', 'E122'),
+        ]:
+            with self.subTest(body=body), self.assertRaises(Fault) as err:
+                self.check_module('type Item {b:Buffer(u8)} '
+                                  'fn consume(rows:mut Buffer(Item),cap:usize)->usize {return cap} '
+                                  f'fn use(rows:mut Buffer(Item))->!usize {{{body}}}')
+            self.assertEqual(err.exception.diagnostic.code, code)
 
     def test_borrow_locks_and_ownership_rejections(self):
         item = 'type Item {b:Buffer(u8)}\n'
