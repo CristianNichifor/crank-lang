@@ -22,6 +22,10 @@ PYCTYPES = {"i32": ctypes.c_int32, "u32": ctypes.c_uint32, "i64": ctypes.c_int64
 class CBackend:
     def __init__(self, checker):
         self.ir = lower(checker) if not hasattr(checker, "exports") else checker
+        external = set(self.ir.exports.values()) | {fn.value for fn in self.ir.tests}
+        self.external_functions = external
+        self.function_symbols = {name: "uni_" + name if name in external else f"u_function_{i}"
+                                 for i, name in enumerate(self.ir.functions)}
         self.layouts = BackendLayouts(self.ir.records)
         self.destruction = DestructionPlans(self.ir.records)
         self.types = {}
@@ -134,7 +138,8 @@ class CBackend:
             params.append(f"{self.ctype(ty)}{pointer}arg_{p.value}")
         cap = fn.attrs.get("using")
         if cap: params.append(f"{self.ctype(Ty(cap))} *u_context")
-        return f"{self.ctype(fn.attrs['return'])} uni_{fn.value}({', '.join(params) or 'void'})"
+        linkage = "" if fn.value in self.external_functions else "static "
+        return f"{linkage}{self.ctype(fn.attrs['return'])} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
     def length(self, value, ty): return str(ty.size) + "ULL" if ty.name == "array" else f"({value}).len"
     def place(self, n):
         if n.kind == "name":
@@ -476,7 +481,7 @@ class CBackend:
         def invoke(values):
             cap = fn.attrs.get("using")
             if cap: values.append(next(v for c,v in reversed(self.caps) if c == cap))
-            return self.temporary(ty, f"uni_{name}({', '.join(values)})")
+            return self.temporary(ty, f"{self.function_symbols[name]}({', '.join(values)})")
         return self.sequence(steps, actuals, invoke=invoke)[0]
     def clear(self, value, ty):
         if self.destruction.plan(ty).owns:
@@ -672,9 +677,10 @@ class CBackend:
             if fn.attrs["params"] or fn.attrs.get("using") or fn.attrs["return"] not in {VOID,Ty("i32"),Ty("error",VOID),Ty("error",Ty("i32"))}:
                 self.fail(fn,"main must take no parameters/capability and return void, i32, !void, or !i32")
             ret=fn.attrs["return"]
-            if ret == VOID: entry="uni_main(); return 0;"
-            elif ret.name=="error": entry=f"{self.ctype(ret)} r=uni_main(); if(r.failed) {{ uni_write(r.error); uni_write({self.text(chr(10))}); return 1; }} return " + ("r.value;" if ret.elem!=VOID else "0;")
-            else: entry="return uni_main();"
+            main_call = self.function_symbols["main"] + "()"
+            if ret == VOID: entry=main_call + "; return 0;"
+            elif ret.name=="error": entry=f"{self.ctype(ret)} r={main_call}; if(r.failed) {{ uni_write(r.error); uni_write({self.text(chr(10))}); return 1; }} return " + ("r.value;" if ret.elem!=VOID else "0;")
+            else: entry="return " + main_call + ";"
             bodies.append("int uni_run(void) { " + entry + " }")
             bodies.append("#ifndef __wasm__\nint main(void) { return uni_run(); }\n#endif")
             manifest["__run"]={"symbol":"uni_run","params":[],"return":"i32"}

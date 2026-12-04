@@ -1,0 +1,49 @@
+module examples.packet_report
+
+type PacketReport {
+    frames: usize
+    payload_bytes: usize
+    by_tag: [3]usize
+    digest: u32
+}
+
+fn summarize(data: []u8) -> !PacketReport {
+    mut frames: usize = 0
+    mut payload_bytes: usize = 0
+    mut by_tag = [3]usize {0, 0, 0}
+    mut digest: u32 = 1
+    mut offset: usize = 0
+    while offset < data.len {
+        let remaining = data.len - offset
+        if remaining < 3 { return fail("truncated frame") }
+        let tag = data[offset]
+        if tag < 1 or tag > 3 { return fail("invalid tag") }
+        let length = (data[offset + 1] as usize) + (data[offset + 2] as usize) * 256
+        if remaining < length + 4 { return fail("truncated frame") }
+
+        let trailer = offset + 3 + length
+        mut sum: u32 = 0
+        for byte in data[offset..trailer] {
+            sum += byte as u32
+            digest = (digest * 257 + (byte as u32)) % 65521
+        }
+        let checksum = data[trailer] as u32
+        if sum % 256 != checksum { return fail("checksum mismatch") }
+        digest = (digest * 257 + checksum) % 65521
+        frames += 1
+        by_tag[(tag as usize) - 1] += 1
+        payload_bytes += length
+        offset = trailer + 1
+    }
+    return PacketReport {frames: frames, payload_bytes: payload_bytes, by_tag: by_tag, digest: digest}
+}
+
+fn main() -> !void {
+    with IO = IO {} {
+        let input = try read_stdin()
+        let report = try summarize(input)
+        print("frames", report.frames, "bytes", report.payload_bytes,
+              "tags", report.by_tag[0], report.by_tag[1], report.by_tag[2], "digest", report.digest)
+    }
+    return
+}

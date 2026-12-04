@@ -79,6 +79,38 @@ it cannot run under a ptrace-based sandbox.
 execution budget. Compiled CLI executions have a 30-second launcher timeout;
 directly executing a generated binary has no language-level instruction budget.
 
+## Real programs and comparisons
+
+Two stdin-driven programs exercise the current language without external dependencies:
+
+- [Expression evaluator](examples/expression-evaluator.uni): checked integer arithmetic,
+  precedence, parentheses, unary minus and a summary across input lines.
+- [Packet report](examples/packet-report.uni): validates binary frames, checks their
+  checksums and reports counts, payload sizes and a rolling digest.
+
+Each has equivalent C, Rust, Go and Zig sources and documented protocols under
+[benchmarks/programs](benchmarks/programs/README.md). Run the evaluator directly:
+
+```sh
+python3 uni.py run examples/expression-evaluator.uni --backend direct-wasm < benchmarks/programs/expressions/sample.txt
+```
+
+It prints `4 20`. The playground also accepts expression input in its Wasm input
+field. For packet input, follow the binary sample in the
+[packet protocol](benchmarks/programs/packets/README.md).
+
+Validate identical results before collecting measurements:
+
+```sh
+python3 benchmark_programs.py validate
+python3 benchmark_programs.py measure --samples 5
+```
+
+Reports include exact inputs/results, versions, flags, source/artifact hashes and
+raw timings. Native process latency, Wasm guest execution and compilation stages
+are separate measurements; build cache and buffering differences are documented.
+The [recorded local baseline](benchmarks/programs/RESULTS.md) includes all raw samples.
+
 ## Experimental direct Wasm
 
 The supported scalar, aggregate, error-handling, ownership and capability features can emit `.wasm` directly from Python, without Clang or WAT

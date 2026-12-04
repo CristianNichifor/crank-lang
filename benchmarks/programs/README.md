@@ -1,0 +1,23 @@
+# Program benchmark methodology
+
+From the repository root, run `python3 benchmark_programs.py validate`. After the workers finish building and testing and the coordinator confirms a quiet window, run `python3 benchmark_programs.py measure`. Both commands accept `--output DIR` and must use the same directory. The default is `outputs/program-benchmarks/`. Measurement accepts `--samples 5`, `6`, or `7`; five is the default.
+
+## Data and validation
+
+The generator uses a recorded Python version and fixed seed. Expression lines are rendered from four arithmetic trees. Python computes their expected signed sum from the operands independently of any parser. Packet input contains all three tags and variable-size binary payloads. The generator produces each frame checksum, then independently computes tag counts, payload bytes and a rolling digest over the entire wire stream, including headers and trailers. Each size has its own generated input. The report records its byte length, SHA-256, exact expected stdout and status. Re-running the generator reproduces the bytes.
+
+All compiled programs receive the same stdin bytes. Before timing, the harness checks the complete output and exit status of Unified native debug/release, release Clang Wasm, direct Wasm, C, Rust, Go and installed Zig. Cases include malformed input after valid data, overflow, empty input and format boundaries. Unified's interpreter also checks inputs up to 2 KiB with a 200,000-step budget. A guest trap fails validation even when the expected application status is 1. `validation.json` records every checked outcome, source hash, build command and artifact size/hash. The measurement phase verifies this record before launch and rechecks every timed result outside its timer.
+
+## Runtime measurements
+
+Each workload runs in shuffled, sequential rounds across the implementations and three sizes, with a reproducible ordering. Dataset construction is outside the timers. Native process timings include launching a new executable, delivering input over a pipe, reading and processing data, formatting and collecting stdout, and process exit. The executables use their normal stdin readers and allocators. The expression C port uses a fixed buffer. The Unified runtime reads dynamically, so large-input differences include buffering and allocation as well as parser work.
+
+The Node runner launches a new process for each invocation of either Wasm build. It records process start to driver entry, adapter loading and binary/stdin reads, `new WebAssembly.Module`, production host instantiation of that compiled module, and the `uni_run` guest call. Guest time includes the synchronous read/write callbacks, data copies and numeric formatting. The parent records total process wall time, including the driver's JSON response and exit. `--no-wasm-lazy-compilation` is used for both backends; V8 may still tier during execution. Compare guest times to each other, and native process times to each other. Small native timings can be dominated by process launch.
+
+## Builds and interpretation
+
+All runtime samples finish before timed builds begin. In-process Unified measurements cover source resolution/checking/lowering to typed IR, direct binary/manifest generation from that IR, and direct artifact generation from that IR including file writes. Full command wall times include startup and normal outputs. A Unified native build generates C, metadata, a shared library and an executable. Full Clang Wasm builds generate C/metadata and link the module; direct Wasm builds emit binary/metadata without Clang.
+
+Unified release and the standalone C port use Clang -O2 with debug information. Rust uses opt-level 2 and signed overflow checks. Go uses its normal optimizing compiler. Zig uses ReleaseSafe. The expression Zig port links libc. Validation also builds Unified native debug at -O0. Sizes are as-built file sizes, including emitted debug information and each runtime's link choices. Compiler commands, versions and artifact sizes are in the report.
+
+Validation preconditions the filesystem. Go and Zig use persistent build caches under the output directory, including during timed builds; a full command can be a cache hit. The benchmark makes no cold-cache or isolated compile/link claim. The machine is left in its normal configuration. Report medians and raw sample times together: frequency scaling, scheduling and background load can affect small differences. Results describe these programs, inputs, safety settings and toolchains on this machine.

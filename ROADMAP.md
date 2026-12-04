@@ -110,3 +110,20 @@ Async suspension, cancellation and structured concurrency require a separate
 lifetime/execution design. WASI and Component Model interoperability require
 explicit adapter and ownership contracts. Collections, strings/interning, file I/O
 and compiler data structures remain prerequisites for self-hosting.
+
+## Real-program foundation baseline
+
+The expression evaluator and binary packet report now run through the interpreter,
+native code, Clang Wasm and direct Wasm. Equivalent C, Rust, Go and Zig ports share
+protocols and independent expected results. `benchmark_programs.py` validates
+outputs before timing native processes and separates Wasm guest execution from
+host startup and compilation. See benchmarks/programs/RESULTS.md and its archived
+raw report for the first local measurements. These two workloads are a baseline,
+not general language-performance evidence.
+
+The programs exposed a C backend private-symbol collision, now fixed by isolating
+private function identifiers from runtime symbols. Public export ABI naming is
+unchanged. Generic owning storage, partially initialized collections, generic
+records/enums and borrowed matching remain foundational design/implementation work.
+Use the measured runtime gap between direct and Clang Wasm to guide profiling and
+shared lowering improvements; preserve checked semantics and the differential gates.

@@ -1,0 +1,100 @@
+module examples.expression_evaluator
+
+fn space(byte: u8) -> bool { return byte == 32 or byte == 9 or byte == 13 }
+
+fn skip_space(data: []u8, pos: mut usize) {
+    while pos < data.len and space(data[pos]) { pos += 1 }
+}
+
+fn checked(value: i64) -> !i32 {
+    if value < -2147483648 or value > 2147483647 { return fail("error") }
+    return value as i32
+}
+
+// Each invocation consumes one parenthesis level. Fold products into term
+// before adding or subtracting that term from the running expression value.
+fn expression(data: []u8, pos: mut usize, depth: i32) -> !i32 {
+    mut total = 0
+    mut term = 0
+    mut subtract = false
+    mut multiply = false
+    while true {
+        skip_space(data, mut pos)
+        mut negatives = 0
+        while pos < data.len and data[pos] == 45 {
+            negatives += 1
+            if depth + negatives > 32 { return fail("error") }
+            pos += 1
+            skip_space(data, mut pos)
+        }
+        if pos == data.len { return fail("error") }
+        mut value = 0
+        if data[pos] == 40 {
+            if depth + negatives >= 32 { return fail("error") }
+            pos += 1
+            value = try expression(data, mut pos, depth + negatives + 1)
+            if pos == data.len or data[pos] != 41 { return fail("error") }
+            pos += 1
+        } else {
+            if data[pos] < 48 or data[pos] > 57 { return fail("error") }
+            while pos < data.len and data[pos] >= 48 and data[pos] <= 57 {
+                let digit = (data[pos] - 48) as i64
+                value = try checked((value as i64) * 10 + digit)
+                pos += 1
+            }
+        }
+        if negatives > 0 {
+            if value == -2147483648 { return fail("error") }
+            if negatives % 2 == 1 { value = -value }
+        }
+        if multiply { term = try checked((term as i64) * (value as i64)) }
+        else { term = value }
+        skip_space(data, mut pos)
+        multiply = pos < data.len and data[pos] == 42
+        if multiply { pos += 1 }
+        else {
+            if subtract { total = try checked((total as i64) - (term as i64)) }
+            else { total = try checked((total as i64) + (term as i64)) }
+            if pos == data.len or data[pos] == 10 or data[pos] == 41 { return total }
+            subtract = data[pos] == 45
+            if !subtract and data[pos] != 43 { return fail("error") }
+            pos += 1
+        }
+    }
+    return fail("error")
+}
+
+fn evaluate(data: []u8) -> !void {
+    if data.len > 1048576 { return fail("error") }
+    mut pos: usize = 0
+    mut count = 0
+    mut sum = 0
+    while pos < data.len {
+        skip_space(data, mut pos)
+        if pos == data.len { break }
+        if data[pos] != 10 {
+            let value = try expression(data, mut pos, 0)
+            sum = try checked((sum as i64) + (value as i64))
+            count += 1
+            if pos == data.len { break }
+            if data[pos] != 10 { return fail("error") }
+        }
+        pos += 1
+    }
+    print(count, sum)
+    return
+}
+
+fn evaluate_stdin() -> !i32 using IO {
+    let data = try read_stdin()
+    try evaluate(data)
+    return 0
+}
+
+fn main() -> !i32 {
+    with IO = IO {} {
+        let status = evaluate_stdin() catch 1
+        if status != 0 { return fail("error") }
+    }
+    return 0
+}

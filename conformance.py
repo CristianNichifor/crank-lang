@@ -16,6 +16,8 @@ ROOT=Path(__file__).resolve().parent
 
 # Proven direct-backend coverage must not silently regress into unsupported skips.
 DIRECT_REQUIRED = {
+    "examples/expression-evaluator.uni", "examples/packet-report.uni",
+    "tests/pass/private-runtime-names.uni",
     "examples/direct-scalar.uni", "tests/pass/numeric-boundaries.uni",
     "tests/pass/shift-width.uni", "tests/pass/wide-multiply.uni",
     "tests/trap/overflow.uni", "tests/trap/wide-multiply-overflow.uni",
@@ -95,7 +97,7 @@ def verify():
         detail = run.stderr.decode() if run.returncode else "no executable entries" if not compared else ""
         record(label + " direct/Clang Wasm differential", okay, detail)
         if okay: direct_coverage["comparisons"] += compared
-    unit = command([sys.executable,"-m","unittest","discover","-s",ROOT/"tests","-p","test_*.py"], timeout=60)
+    unit = command([sys.executable,"-m","unittest","discover","-s",ROOT/"tests","-p","test_*.py"], timeout=240)
     record("compiler unit tests",unit.returncode==0,unit.stderr.decode() if unit.returncode else "")
     for path in [*sorted((ROOT/"examples"/"invalid").glob("*.uni")),*sorted((ROOT/"tests"/"reject").rglob("main.uni")),*sorted((ROOT/"tests"/"reject").glob("*.uni"))]:
         expected=path.read_text().splitlines()[0].removeprefix("// expect: ").strip()

@@ -1,0 +1,46 @@
+"""Small independent checks on the benchmark generator and result gate."""
+import ast
+import operator
+import unittest
+
+from benchmark_programs import Case, check_outcome, expressions, packet_case, packets, summarize
+
+
+def expression_value(node):
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        return -expression_value(node.operand)
+    ops = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul}
+    return ops[type(node.op)](expression_value(node.left), expression_value(node.right))
+
+
+class ProgramBenchmarkTests(unittest.TestCase):
+    def test_expression_oracle_and_runtime_sizes(self):
+        small, medium, large = expressions()[:3]
+        values = [expression_value(ast.parse(line, mode='eval').body) for line in small.data.splitlines()]
+        self.assertEqual(small.stdout, f'{len(values)} {sum(values)}\n'.encode())
+        self.assertLess(len(small.data), len(medium.data))
+        self.assertLess(len(medium.data), len(large.data))
+        self.assertLessEqual(len(large.data), 2**20)
+
+    def test_wire_digest_includes_header_and_trailer(self):
+        case = packet_case('known', [(1, b'\xff')])
+        self.assertEqual(case.data, bytes([1, 1, 0, 255, 1]))
+        self.assertEqual(case.stdout, b'frames 1 bytes 1 tags 1 0 0 digest 54404\n')
+        self.assertEqual(packet_case('empty', []).stdout, b'frames 0 bytes 0 tags 0 0 0 digest 1\n')
+
+    def test_packet_generation_repeats_and_keeps_failures_distinct(self):
+        cases = packets()
+        self.assertEqual([c.metadata() for c in cases], [c.metadata() for c in packets()])
+        self.assertEqual(len({c.name for c in cases}), len(cases))
+        self.assertEqual({c.stdout for c in cases if c.status},
+                         {b'truncated frame\n', b'checksum mismatch\n', b'invalid tag\n'})
+
+    def test_exit_status_and_entire_stdout_are_mandatory(self):
+        case = Case('invalid', b'?', b'error\n', 1)
+        check_outcome(case, 1, b'error\n', 'test')
+        for status, output in [(0, b'error\n'), (1, b'error'), (1, b'error\nextra')]:
+            with self.assertRaises(ValueError):
+                check_outcome(case, status, output, 'test')
+        self.assertEqual(summarize([5, 1, 2]), {'median_ms': 2, 'samples_ms': [5, 1, 2]})

@@ -1,0 +1,2991 @@
+{
+  "system": {
+    "platform": "Linux-7.2.4-arch1-2-x86_64-with-glibc2.44",
+    "cpu": "Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz",
+    "python": "3.14.0 (main, Oct 31 2025, 23:03:06) [Clang 21.1.4 ]",
+    "tools": {
+      "clang": "/usr/bin/clang",
+      "rustc": "/home/cristianvn/.cargo/bin/rustc",
+      "go": "/home/cristianvn/.local/share/mise/installs/go/1.27.4/bin/go",
+      "node": "/home/cristianvn/.local/share/mise/installs/node/25.1.0/bin/node",
+      "zig": "/home/cristianvn/.local/share/mise/shims/zig"
+    },
+    "versions": {
+      "clang": "clang version 22.1.8\nTarget: x86_64-pc-linux-gnu\nThread model: posix\nInstalledDir: /usr/bin",
+      "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
+      "go": "go version go1.27.4 linux/amd64",
+      "node": "v25.1.0",
+      "zig": "0.17.1"
+    },
+    "node_flags": [
+      "--no-wasm-lazy-compilation"
+    ],
+    "zig_available": true,
+    "cpu_affinity": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15
+    ],
+    "git_head": "9de070c4c06bd8d3e0dad2697bc2b00ebc0cf852"
+  },
+  "inputs": {
+    "expressions": {
+      "small": {
+        "bytes": 559,
+        "sha256": "d4f9fc2bb2bf55affb602ae97cdb364e934c1b110a6e5051866d2659537733d1",
+        "expected_stdout": "32 -36384\n",
+        "expected_status": 0
+      },
+      "medium": {
+        "bytes": 36160,
+        "sha256": "0f84b3429232ed468935b6dcb4c6fb4bc61f91ed0c9530a53e41110fb2695fbf",
+        "expected_stdout": "2048 -2565930\n",
+        "expected_status": 0
+      },
+      "large": {
+        "bytes": 577947,
+        "sha256": "fc7eb75fb86a3a53aadac28f0d816365c503a644e4237319be420922bff7568d",
+        "expected_stdout": "32768 -39712943\n",
+        "expected_status": 0
+      },
+      "empty": {
+        "bytes": 7,
+        "sha256": "2fab421c6ceb1f79ae7ab6e9d2751f1e30cbc9940887e02dcb3be4f967251b4c",
+        "expected_stdout": "0 0\n",
+        "expected_status": 0
+      },
+      "minimum": {
+        "bytes": 13,
+        "sha256": "169254f593621bcc4c79c2d9fd7513649dbe2f81492abd99e9befb016d08b680",
+        "expected_stdout": "1 -2147483648\n",
+        "expected_status": 0
+      },
+      "missing-close": {
+        "bytes": 8,
+        "sha256": "4d34e3e647b5c3d84467198a0c6f407ac4cf1611204f4b89efb65eb492fa2974",
+        "expected_stdout": "error\n",
+        "expected_status": 1
+      },
+      "missing-operand": {
+        "bytes": 2,
+        "sha256": "c447393f378381b309742022aeb17f8ce8462ab8a54ac53057a654671792cc82",
+        "expected_stdout": "error\n",
+        "expected_status": 1
+      },
+      "non-ascii": {
+        "bytes": 3,
+        "sha256": "1b45ad06cffbe998b5244ac3e18ae7f3a0baccc11e7dd6e3709d84b78f5e5694",
+        "expected_stdout": "error\n",
+        "expected_status": 1
+      },
+      "literal-overflow": {
+        "bytes": 11,
+        "sha256": "56bb3b3a6aa1747def7c225256374c5e73f2fc46555adc47ea16e2d782159387",
+        "expected_stdout": "error\n",
+        "expected_status": 1
+      },
+      "add-overflow": {
+        "bytes": 14,
+        "sha256": "49008ba4a66c0d306d6167ecd4ad4984e9fdd3027fbeab4ed663d77b0e5a2c97",
+        "expected_stdout": "error\n",
+        "expected_status": 1
+      },
+      "mul-overflow": {
+        "bytes": 11,
+        "sha256": "de5021cd4bf62387ceac9edc532e30d641e6cab7138a21d653069f8d9987dc29",
+        "expected_stdout": "error\n",
+        "expected_status": 1
+      },
+      "unary-overflow": {
+        "bytes": 16,
+        "sha256": "c6a7b6d1663f5886446bb2835256f26cec54a6764e4cdaa54b8f48adb31ea098",
+        "expected_stdout": "error\n",
+        "expected_status": 1
+      },
+      "sum-overflow": {
+        "bytes": 12,
+        "sha256": "a822e52d33829a7282fc048877defef1d02b52caba6ae89264af28f0e114c31d",
+        "expected_stdout": "error\n",
+        "expected_status": 1
+      },
+      "depth": {
+        "bytes": 67,
+        "sha256": "2a29743a92e8b80502d4b3546bca5664ec062947edf4901fcbe02f7433e1f639",
+        "expected_stdout": "error\n",
+        "expected_status": 1
+      },
+      "input-limit": {
+        "bytes": 1048577,
+        "sha256": "9d78de4e5b12fc166bed811cd230621ea1e1e353553fe31b92a73bfbf45d68ee",
+        "expected_stdout": "error\n",
+        "expected_status": 1
+      }
+    },
+    "packets": {
+      "small": {
+        "bytes": 1510,
+        "sha256": "05c2072e4634223148ab74df1d6b2b4c6a737431c8c2e265578cd3cddd37742b",
+        "expected_stdout": "frames 12 bytes 1462 tags 6 4 2 digest 3605\n",
+        "expected_status": 0
+      },
+      "medium": {
+        "bytes": 68363,
+        "sha256": "6b158b9100859cdd914e0c8c115efab12fae7ce445985b36f4b2138ec94626be",
+        "expected_stdout": "frames 512 bytes 66315 tags 166 169 177 digest 56848\n",
+        "expected_status": 0
+      },
+      "large": {
+        "bytes": 1084120,
+        "sha256": "be3c07cd5c2222280a8d50a8e28694a127d283cf058a95e2b210905063ae3913",
+        "expected_stdout": "frames 8192 bytes 1051352 tags 2739 2787 2666 digest 5374\n",
+        "expected_status": 0
+      },
+      "empty": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "expected_stdout": "frames 0 bytes 0 tags 0 0 0 digest 1\n",
+        "expected_status": 0
+      },
+      "zero-length": {
+        "bytes": 4,
+        "sha256": "5daf15b9427f77223a8a11d417ec5c85823449f99182a1b11f92b2763aa37b9e",
+        "expected_stdout": "frames 1 bytes 0 tags 0 0 1 digest 30665\n",
+        "expected_status": 0
+      },
+      "max-length": {
+        "bytes": 65539,
+        "sha256": "dbac66483e0fd747f6f103937db689856f749a91394fdd8751a517ac02a8bf91",
+        "expected_stdout": "frames 1 bytes 65535 tags 0 1 0 digest 55971\n",
+        "expected_status": 0
+      },
+      "short-header": {
+        "bytes": 1512,
+        "sha256": "beb4433d7e4aaaa9774e53d93fb955ffbd9c005704781cc8aea27ccfe3b9ca32",
+        "expected_stdout": "truncated frame\n",
+        "expected_status": 1
+      },
+      "unknown-tag": {
+        "bytes": 1513,
+        "sha256": "785948c7671f867289928e467160aa15cb2d02894c87531e9ed0cbf8fc2bfb11",
+        "expected_stdout": "invalid tag\n",
+        "expected_status": 1
+      },
+      "partial-payload": {
+        "bytes": 1514,
+        "sha256": "7f49d85bb8f4eec83ed5ef50b8e13e44a12060c1926faf2c8bfb7ebfdf5483aa",
+        "expected_stdout": "truncated frame\n",
+        "expected_status": 1
+      },
+      "missing-checksum": {
+        "bytes": 1513,
+        "sha256": "021d8ec71b372b88bb6f056928e84168cd8349ae0364f90ff93b6de0340176e9",
+        "expected_stdout": "truncated frame\n",
+        "expected_status": 1
+      },
+      "bad-checksum": {
+        "bytes": 1515,
+        "sha256": "084ddad19b849a92087cc978ce8fb8241814e40993381b829d4f614be6462cc9",
+        "expected_stdout": "checksum mismatch\n",
+        "expected_status": 1
+      }
+    }
+  },
+  "source_sha256": {
+    "affine.py": "56b65d7fcface33eb57bdc48556064d1f547654a87f1a21f485c21ddc739de01",
+    "backend.py": "01242dbaf119b9448e3f23af89d0715f52f4b47a109c710d4298385a2156de73",
+    "backend_access.py": "9a8010dbb84b837b0469ba17995d26cf8c06fc0d37073945badf12214082f299",
+    "backend_cleanup.py": "8fa1b7d727e2dc49271023a1a5289e9d78e89f9d4e7b568fa4e0a6dfa5a0c79d",
+    "backend_layouts.py": "57109cb2ebd3d6ed47e6704e9177fba8938c7a8b27629195d0c55cbb20fe4006",
+    "backend_ops.py": "6130476d44ff7eef3b8406c347b3a0af858db22e25ddc6a7ddde437f2805a082",
+    "backend_sequence.py": "2205378c8ac580d51991f106e563d368d2042676c0b4df18293fdddb71151cca",
+    "benchmark_programs.py": "81e3d9bb13d3765768f65c3b3bac41209cdb6bf85ca06d3d02d3a0df4dd8065c",
+    "benchmark_programs_wasm.mjs": "b612bee549553bdc507757d11b3d7268cac1b4ae06efd8caa66ed6850865a7ac",
+    "benchmarks/programs/expressions/main.c": "d31a1ea1ab336f467f5e2959582faebdcab3d79113b4f51d9625c1fa9e686a5f",
+    "benchmarks/programs/expressions/main.go": "f8a3ac824860ac92f31c521b11e215ee230148a5e75d7f763f2e174266738376",
+    "benchmarks/programs/expressions/main.rs": "e701a1fbd7fd1a3125fb5ba7692b019b1ed669101cb90b76d9e0440fa776c133",
+    "benchmarks/programs/expressions/main.zig": "35fa49dc971eebfa9217a6283e26d8b9ab56e78b4f139e7e494d346e969d262c",
+    "benchmarks/programs/packets/main.c": "91768c7b852d28c165032ad4f5e2925a62a56fcb46d0192fccd77ed0ebc2a990",
+    "benchmarks/programs/packets/main.go": "5249ac20883960bd160b1d2c059cc5dc4b534de24f267b903a1fdfbf8bd7eb82",
+    "benchmarks/programs/packets/main.rs": "7cc0540e00f3f9cd98d10416ed255fa52cbf79a37158951fe8a0ed783bb1aa89",
+    "benchmarks/programs/packets/main.zig": "9fe18d919235c1081264c0836da78b09941637d9fc57081f208e1422bce2b308",
+    "c_runtime.h": "dd923979f89ea8b36d6d8a77be42695170b973a7af9beb1fcd436840565c46d9",
+    "core/bytes.uni": "b4b56e3429f15fac1d0d08f8c86af790778f8cddc674a0fd9aaefe449f952b5c",
+    "core/io.uni": "ea97382ee224442c46e601a1120349743c3fc238eab69a0424ffbcf54d7ded98",
+    "core/shapes.uni": "708b1a15acf5b67662baea589377432feab09cc2517a4d4b847b07409f8a699e",
+    "core/views.uni": "28ce2c61b1951819a9b498afff26fe367335e3944d5849b71790a07b43f230dc",
+    "direct_wasm.py": "6cc2386f1839a8dcb87323e1317d8bb6ed1ae2550a26d150112325fc69033fe5",
+    "direct_wasm_io.py": "2a67d7388a5be11d2fa2dcb62788f5c8db09c795821c42defcf619ddd16a701a",
+    "direct_wasm_memory.py": "7a9d56dee9f44d0cf2d5e07afc32e5ed786bcc5d55a38ce89dfe0b4892bf8755",
+    "enum_lowering.py": "eeb07fb68c2983ba5df7ab71a6f6f997e7bf69bf310a06dab255f328fecd5c7c",
+    "examples/expression-evaluator.uni": "5b24f67541c362d232b54b0b0a2596c539ea88a40a9404a8f4c326c82cea55da",
+    "examples/packet-report.uni": "7814d81a08816dda6da6169e0bae0e5cae922d7d81ae6843c3208618206dcf2c",
+    "frontend.py": "cff4ccf5b303044f393c83894749eaaf6fd520245e7715773ef3d61393feec9a",
+    "ir.py": "3069fb9a7b6c10bcfcff5ba235d53f6392bd9ffc574b7fcda20e023639fac81c",
+    "liveness.py": "6bf0cfc2ce3e5b361e6a406495e2d6748b0f36b8d5fde9296acb03ed30a04cf4",
+    "modules.py": "389cc98923ffb9dbbc1da8ed093e57706b932109b8e1bcb54ed4c82055455626",
+    "origins.py": "22c507fe48aedc97a9a420ad59a1741a4956acbaa6caf5ebc0426b062be6c612",
+    "ownership.py": "dbce50cf39e935dde0931e10e4f680e544a2bf67f87ebe8c99f315843f0e7cbd",
+    "runtime.py": "a8c4c2a013d89a62c65c4cf40c3266681eb9485967846a829028117ed2f73024",
+    "uni.py": "258120e53b938505e4c209ad0a847fd3c20bd945dc834f6573a90f806bf9ffab",
+    "wasm-runtime.mjs": "bc0381e3383d5e5eb3c73ac89b7df880f4b1ca4c6d48a249e9feeb25ffbda7f6",
+    "wasm_abi.py": "37352ef0fcc48b467b752b75451deba2e3e6e494da9d857acf8cf101178b10eb",
+    "wasm_allocator.py": "d39f5355df6f05db7611601387a252d25f7084bb1f0be24be1c78aed9a9f6419",
+    "wasm_binary.py": "258daafbf60a2f25420fd12058bc126d592df381d2482fad04fc28aa4cecf44e",
+    "wasm_numeric.py": "ab80dc2dddbe5b14b4c74cd37a0c8e93d98bd7444f8048152bd7bc01222ebeb3"
+  },
+  "seed": 173205,
+  "workloads": {
+    "expressions": {
+      "commands": {
+        "unified-debug": [
+          "/home/cristianvn/.rostr/venv/bin/python3",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+          "build",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/expression-evaluator.uni",
+          "--target",
+          "native",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/expressions/unified-debug"
+        ],
+        "unified-release": [
+          "/home/cristianvn/.rostr/venv/bin/python3",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+          "build",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/expression-evaluator.uni",
+          "--target",
+          "native",
+          "--release",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/expressions/unified-release"
+        ],
+        "clang-wasm": [
+          "/home/cristianvn/.rostr/venv/bin/python3",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+          "build",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/expression-evaluator.uni",
+          "--target",
+          "wasm",
+          "--release",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/expressions/clang-wasm"
+        ],
+        "direct-wasm": [
+          "/home/cristianvn/.rostr/venv/bin/python3",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+          "build",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/expression-evaluator.uni",
+          "--target",
+          "wasm",
+          "--wasm-backend",
+          "direct",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/expressions/direct-wasm"
+        ],
+        "c": [
+          "/usr/bin/clang",
+          "-std=c11",
+          "-O2",
+          "-g",
+          "-Wall",
+          "-Wextra",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/benchmarks/programs/expressions/main.c",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/expressions/c/program"
+        ],
+        "rust": [
+          "/home/cristianvn/.cargo/bin/rustc",
+          "--edition=2021",
+          "-C",
+          "opt-level=2",
+          "-C",
+          "overflow-checks=yes",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/benchmarks/programs/expressions/main.rs",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/expressions/rust/program"
+        ],
+        "go": [
+          "/home/cristianvn/.local/share/mise/installs/go/1.27.4/bin/go",
+          "build",
+          "-trimpath",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/expressions/go/program",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/benchmarks/programs/expressions/main.go"
+        ],
+        "zig": [
+          "/home/cristianvn/.local/share/mise/shims/zig",
+          "build-exe",
+          "-O",
+          "ReleaseSafe",
+          "-lc",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/benchmarks/programs/expressions/main.zig",
+          "-femit-bin=/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/expressions/zig/program"
+        ]
+      },
+      "checks": {
+        "small": {
+          "unified-debug": {
+            "status": 0,
+            "stdout": "32 -36384\n"
+          },
+          "unified-release": {
+            "status": 0,
+            "stdout": "32 -36384\n"
+          },
+          "clang-wasm": {
+            "status": 0,
+            "stdout": "32 -36384\n"
+          },
+          "direct-wasm": {
+            "status": 0,
+            "stdout": "32 -36384\n"
+          },
+          "c": {
+            "status": 0,
+            "stdout": "32 -36384\n"
+          },
+          "rust": {
+            "status": 0,
+            "stdout": "32 -36384\n"
+          },
+          "go": {
+            "status": 0,
+            "stdout": "32 -36384\n"
+          },
+          "zig": {
+            "status": 0,
+            "stdout": "32 -36384\n"
+          }
+        },
+        "medium": {
+          "unified-debug": {
+            "status": 0,
+            "stdout": "2048 -2565930\n"
+          },
+          "unified-release": {
+            "status": 0,
+            "stdout": "2048 -2565930\n"
+          },
+          "clang-wasm": {
+            "status": 0,
+            "stdout": "2048 -2565930\n"
+          },
+          "direct-wasm": {
+            "status": 0,
+            "stdout": "2048 -2565930\n"
+          },
+          "c": {
+            "status": 0,
+            "stdout": "2048 -2565930\n"
+          },
+          "rust": {
+            "status": 0,
+            "stdout": "2048 -2565930\n"
+          },
+          "go": {
+            "status": 0,
+            "stdout": "2048 -2565930\n"
+          },
+          "zig": {
+            "status": 0,
+            "stdout": "2048 -2565930\n"
+          }
+        },
+        "large": {
+          "unified-debug": {
+            "status": 0,
+            "stdout": "32768 -39712943\n"
+          },
+          "unified-release": {
+            "status": 0,
+            "stdout": "32768 -39712943\n"
+          },
+          "clang-wasm": {
+            "status": 0,
+            "stdout": "32768 -39712943\n"
+          },
+          "direct-wasm": {
+            "status": 0,
+            "stdout": "32768 -39712943\n"
+          },
+          "c": {
+            "status": 0,
+            "stdout": "32768 -39712943\n"
+          },
+          "rust": {
+            "status": 0,
+            "stdout": "32768 -39712943\n"
+          },
+          "go": {
+            "status": 0,
+            "stdout": "32768 -39712943\n"
+          },
+          "zig": {
+            "status": 0,
+            "stdout": "32768 -39712943\n"
+          }
+        },
+        "empty": {
+          "unified-debug": {
+            "status": 0,
+            "stdout": "0 0\n"
+          },
+          "unified-release": {
+            "status": 0,
+            "stdout": "0 0\n"
+          },
+          "clang-wasm": {
+            "status": 0,
+            "stdout": "0 0\n"
+          },
+          "direct-wasm": {
+            "status": 0,
+            "stdout": "0 0\n"
+          },
+          "c": {
+            "status": 0,
+            "stdout": "0 0\n"
+          },
+          "rust": {
+            "status": 0,
+            "stdout": "0 0\n"
+          },
+          "go": {
+            "status": 0,
+            "stdout": "0 0\n"
+          },
+          "zig": {
+            "status": 0,
+            "stdout": "0 0\n"
+          }
+        },
+        "minimum": {
+          "unified-debug": {
+            "status": 0,
+            "stdout": "1 -2147483648\n"
+          },
+          "unified-release": {
+            "status": 0,
+            "stdout": "1 -2147483648\n"
+          },
+          "clang-wasm": {
+            "status": 0,
+            "stdout": "1 -2147483648\n"
+          },
+          "direct-wasm": {
+            "status": 0,
+            "stdout": "1 -2147483648\n"
+          },
+          "c": {
+            "status": 0,
+            "stdout": "1 -2147483648\n"
+          },
+          "rust": {
+            "status": 0,
+            "stdout": "1 -2147483648\n"
+          },
+          "go": {
+            "status": 0,
+            "stdout": "1 -2147483648\n"
+          },
+          "zig": {
+            "status": 0,
+            "stdout": "1 -2147483648\n"
+          }
+        },
+        "missing-close": {
+          "unified-debug": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "unified-release": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "clang-wasm": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "direct-wasm": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "c": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "rust": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "go": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "zig": {
+            "status": 1,
+            "stdout": "error\n"
+          }
+        },
+        "missing-operand": {
+          "unified-debug": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "unified-release": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "clang-wasm": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "direct-wasm": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "c": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "rust": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "go": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "zig": {
+            "status": 1,
+            "stdout": "error\n"
+          }
+        },
+        "non-ascii": {
+          "unified-debug": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "unified-release": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "clang-wasm": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "direct-wasm": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "c": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "rust": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "go": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "zig": {
+            "status": 1,
+            "stdout": "error\n"
+          }
+        },
+        "literal-overflow": {
+          "unified-debug": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "unified-release": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "clang-wasm": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "direct-wasm": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "c": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "rust": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "go": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "zig": {
+            "status": 1,
+            "stdout": "error\n"
+          }
+        },
+        "add-overflow": {
+          "unified-debug": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "unified-release": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "clang-wasm": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "direct-wasm": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "c": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "rust": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "go": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "zig": {
+            "status": 1,
+            "stdout": "error\n"
+          }
+        },
+        "mul-overflow": {
+          "unified-debug": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "unified-release": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "clang-wasm": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "direct-wasm": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "c": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "rust": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "go": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "zig": {
+            "status": 1,
+            "stdout": "error\n"
+          }
+        },
+        "unary-overflow": {
+          "unified-debug": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "unified-release": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "clang-wasm": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "direct-wasm": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "c": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "rust": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "go": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "zig": {
+            "status": 1,
+            "stdout": "error\n"
+          }
+        },
+        "sum-overflow": {
+          "unified-debug": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "unified-release": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "clang-wasm": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "direct-wasm": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "c": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "rust": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "go": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "zig": {
+            "status": 1,
+            "stdout": "error\n"
+          }
+        },
+        "depth": {
+          "unified-debug": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "unified-release": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "clang-wasm": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "direct-wasm": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "c": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "rust": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "go": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "zig": {
+            "status": 1,
+            "stdout": "error\n"
+          }
+        },
+        "input-limit": {
+          "unified-debug": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "unified-release": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "clang-wasm": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "direct-wasm": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "c": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "rust": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "go": {
+            "status": 1,
+            "stdout": "error\n"
+          },
+          "zig": {
+            "status": 1,
+            "stdout": "error\n"
+          }
+        }
+      },
+      "interpreter": {
+        "small": {
+          "status": 0,
+          "stdout": "32 -36384\n"
+        },
+        "empty": {
+          "status": 0,
+          "stdout": "0 0\n"
+        },
+        "minimum": {
+          "status": 0,
+          "stdout": "1 -2147483648\n"
+        },
+        "missing-close": {
+          "status": 1,
+          "stdout": "error\n"
+        },
+        "missing-operand": {
+          "status": 1,
+          "stdout": "error\n"
+        },
+        "non-ascii": {
+          "status": 1,
+          "stdout": "error\n"
+        },
+        "literal-overflow": {
+          "status": 1,
+          "stdout": "error\n"
+        },
+        "add-overflow": {
+          "status": 1,
+          "stdout": "error\n"
+        },
+        "mul-overflow": {
+          "status": 1,
+          "stdout": "error\n"
+        },
+        "unary-overflow": {
+          "status": 1,
+          "stdout": "error\n"
+        },
+        "sum-overflow": {
+          "status": 1,
+          "stdout": "error\n"
+        },
+        "depth": {
+          "status": 1,
+          "stdout": "error\n"
+        }
+      },
+      "artifacts": {
+        "unified-debug": {
+          "bytes": 46016,
+          "sha256": "52b81790e52efe5396c4752e0bd109f80b913fd0e8afb89266429035ae89ff92"
+        },
+        "unified-release": {
+          "bytes": 38024,
+          "sha256": "217411cf257065acf1618fb9857436e96562ced1c19e1154fe00f24ca03fa438"
+        },
+        "clang-wasm": {
+          "bytes": 26733,
+          "sha256": "a253bf65b53a71ad6d284a97f157235b84e24bd1ab57f3790482e7aee52717f1"
+        },
+        "direct-wasm": {
+          "bytes": 7775,
+          "sha256": "1af6bb91747a234db3072ac0148806b3ab9b3c3b7688f4914f4da66a27b9d2e9"
+        },
+        "c": {
+          "bytes": 22800,
+          "sha256": "c2f0633690864f1a2b4a0e4256fbc722f6818516dbd4dcee13d7270b332d5050"
+        },
+        "rust": {
+          "bytes": 4546968,
+          "sha256": "1dce54b6f2977d6ab7edc4006f9bca31c246edbc863d3aecdd4669e112231c01"
+        },
+        "go": {
+          "bytes": 2370829,
+          "sha256": "4a5d6c26b0d847d4e0db3b9a213e232df44ba77e88ece3c0508f586b4989dc4b"
+        },
+        "zig": {
+          "bytes": 3512680,
+          "sha256": "8191debf02316a1faf406b7c14682ce475efcb82b0e53c0e69082f5d7adef53e"
+        }
+      },
+      "runtime": {
+        "small": {
+          "unified-release": {
+            "process_ms": {
+              "median_ms": 1.330951,
+              "samples_ms": [
+                1.850057,
+                1.330951,
+                1.346579,
+                0.875592,
+                0.636198
+              ]
+            }
+          },
+          "c": {
+            "process_ms": {
+              "median_ms": 0.587501,
+              "samples_ms": [
+                1.345372,
+                0.54558,
+                0.564754,
+                0.630892,
+                0.587501
+              ]
+            }
+          },
+          "rust": {
+            "process_ms": {
+              "median_ms": 0.85565,
+              "samples_ms": [
+                0.85565,
+                1.447751,
+                0.702511,
+                0.953144,
+                0.75833
+              ]
+            }
+          },
+          "go": {
+            "process_ms": {
+              "median_ms": 1.460001,
+              "samples_ms": [
+                1.453817,
+                2.360171,
+                1.460001,
+                1.404482,
+                1.47144
+              ]
+            }
+          },
+          "zig": {
+            "process_ms": {
+              "median_ms": 0.758418,
+              "samples_ms": [
+                2.4092,
+                0.759679,
+                0.758418,
+                0.606893,
+                0.660601
+              ]
+            }
+          },
+          "clang-wasm": {
+            "process_ms": {
+              "median_ms": 57.611855,
+              "samples_ms": [
+                51.460738,
+                103.986681,
+                61.091135,
+                57.611855,
+                42.567935
+              ]
+            },
+            "node_start_to_entry_ms": {
+              "median_ms": 32.424714,
+              "samples_ms": [
+                28.020478,
+                50.236836,
+                38.670723,
+                32.424714,
+                24.26791
+              ]
+            },
+            "adapter_load_and_read_ms": {
+              "median_ms": 12.644726999999996,
+              "samples_ms": [
+                10.706059,
+                30.62413500000001,
+                12.644726999999996,
+                15.214143999999997,
+                9.830981000000001
+              ]
+            },
+            "compile_ms": {
+              "median_ms": 0.44951799999999764,
+              "samples_ms": [
+                0.44951799999999764,
+                0.561955999999995,
+                0.344885000000005,
+                0.5837369999999993,
+                0.3723320000000001
+              ]
+            },
+            "instantiate_ms": {
+              "median_ms": 0.3078310000000002,
+              "samples_ms": [
+                0.4165350000000032,
+                0.40051800000000526,
+                0.23074099999999476,
+                0.3078310000000002,
+                0.21230099999999652
+              ]
+            },
+            "guest_ms": {
+              "median_ms": 0.24648799999999937,
+              "samples_ms": [
+                0.25719499999999584,
+                0.5663339999999977,
+                0.24648799999999937,
+                0.22225699999999904,
+                0.22849099999999822
+              ]
+            }
+          },
+          "direct-wasm": {
+            "process_ms": {
+              "median_ms": 53.652852,
+              "samples_ms": [
+                54.5752,
+                79.089197,
+                53.652852,
+                49.620792,
+                50.981775
+              ]
+            },
+            "node_start_to_entry_ms": {
+              "median_ms": 29.219471,
+              "samples_ms": [
+                29.929392,
+                46.68238,
+                28.521068,
+                29.219471,
+                28.61285
+              ]
+            },
+            "adapter_load_and_read_ms": {
+              "median_ms": 11.841147999999997,
+              "samples_ms": [
+                12.478409,
+                17.618564,
+                11.841147999999997,
+                10.882043000000003,
+                9.672294999999998
+              ]
+            },
+            "compile_ms": {
+              "median_ms": 1.3011520000000019,
+              "samples_ms": [
+                1.0616449999999986,
+                1.3011520000000019,
+                3.5201240000000027,
+                0.6791319999999956,
+                3.7450970000000012
+              ]
+            },
+            "instantiate_ms": {
+              "median_ms": 0.2175280000000015,
+              "samples_ms": [
+                0.2615780000000001,
+                0.7777710000000013,
+                0.2175280000000015,
+                0.20787100000000436,
+                0.17584199999999583
+              ]
+            },
+            "guest_ms": {
+              "median_ms": 0.32234600000000313,
+              "samples_ms": [
+                0.3458960000000033,
+                0.5903399999999976,
+                0.3197229999999962,
+                0.3145839999999964,
+                0.32234600000000313
+              ]
+            }
+          }
+        },
+        "medium": {
+          "unified-release": {
+            "process_ms": {
+              "median_ms": 0.896662,
+              "samples_ms": [
+                0.813416,
+                1.352145,
+                0.896662,
+                1.13087,
+                0.837923
+              ]
+            }
+          },
+          "c": {
+            "process_ms": {
+              "median_ms": 0.648344,
+              "samples_ms": [
+                0.612496,
+                0.614913,
+                0.662839,
+                0.65971,
+                0.648344
+              ]
+            }
+          },
+          "rust": {
+            "process_ms": {
+              "median_ms": 1.089146,
+              "samples_ms": [
+                1.060409,
+                2.045941,
+                1.349825,
+                1.089146,
+                1.028386
+              ]
+            }
+          },
+          "go": {
+            "process_ms": {
+              "median_ms": 1.72888,
+              "samples_ms": [
+                1.72888,
+                1.589614,
+                3.276419,
+                1.838531,
+                1.507864
+              ]
+            }
+          },
+          "zig": {
+            "process_ms": {
+              "median_ms": 0.885927,
+              "samples_ms": [
+                0.885927,
+                0.806569,
+                0.934689,
+                0.856495,
+                0.950683
+              ]
+            }
+          },
+          "clang-wasm": {
+            "process_ms": {
+              "median_ms": 46.783629,
+              "samples_ms": [
+                62.012246,
+                46.783629,
+                46.255581,
+                52.898116,
+                43.17653
+              ]
+            },
+            "node_start_to_entry_ms": {
+              "median_ms": 26.052683,
+              "samples_ms": [
+                37.571878,
+                26.052683,
+                25.986827,
+                32.744195,
+                24.003944
+              ]
+            },
+            "adapter_load_and_read_ms": {
+              "median_ms": 10.525530999999997,
+              "samples_ms": [
+                13.295259999999999,
+                11.206337999999999,
+                10.525530999999997,
+                9.832957,
+                10.102890999999996
+              ]
+            },
+            "compile_ms": {
+              "median_ms": 0.3164939999999987,
+              "samples_ms": [
+                0.3889770000000041,
+                0.32828500000000105,
+                0.25494700000000137,
+                0.3164939999999987,
+                0.27306600000000003
+              ]
+            },
+            "instantiate_ms": {
+              "median_ms": 0.22212900000000246,
+              "samples_ms": [
+                0.2852139999999963,
+                0.22212900000000246,
+                0.2047189999999972,
+                0.3094420000000042,
+                0.2206160000000068
+              ]
+            },
+            "guest_ms": {
+              "median_ms": 0.7541489999999982,
+              "samples_ms": [
+                0.912499000000004,
+                0.7541489999999982,
+                0.7579800000000034,
+                0.7166390000000007,
+                0.7060209999999998
+              ]
+            }
+          },
+          "direct-wasm": {
+            "process_ms": {
+              "median_ms": 57.887531,
+              "samples_ms": [
+                52.919681,
+                59.823886,
+                57.887531,
+                63.652866,
+                52.390491
+              ]
+            },
+            "node_start_to_entry_ms": {
+              "median_ms": 28.155509,
+              "samples_ms": [
+                28.155509,
+                32.663306,
+                26.57628,
+                31.476884,
+                24.668347
+              ]
+            },
+            "adapter_load_and_read_ms": {
+              "median_ms": 10.934800999999997,
+              "samples_ms": [
+                10.588040000000003,
+                10.564253,
+                12.82881,
+                11.249226,
+                10.934800999999997
+              ]
+            },
+            "compile_ms": {
+              "median_ms": 3.6469080000000034,
+              "samples_ms": [
+                0.6243629999999953,
+                3.306715000000004,
+                3.8332240000000013,
+                3.717037000000005,
+                3.6469080000000034
+              ]
+            },
+            "instantiate_ms": {
+              "median_ms": 0.2843119999999999,
+              "samples_ms": [
+                0.26783500000000515,
+                0.18232499999999874,
+                0.2843119999999999,
+                0.3139319999999941,
+                0.3531019999999998
+              ]
+            },
+            "guest_ms": {
+              "median_ms": 4.4850840000000005,
+              "samples_ms": [
+                4.4850840000000005,
+                4.112479999999998,
+                4.488149,
+                6.0725710000000035,
+                4.457487999999998
+              ]
+            }
+          }
+        },
+        "large": {
+          "unified-release": {
+            "process_ms": {
+              "median_ms": 4.035355,
+              "samples_ms": [
+                3.949074,
+                8.706073,
+                3.817983,
+                4.215475,
+                4.035355
+              ]
+            }
+          },
+          "c": {
+            "process_ms": {
+              "median_ms": 2.985558,
+              "samples_ms": [
+                2.985558,
+                4.645,
+                2.669862,
+                3.170649,
+                2.658283
+              ]
+            }
+          },
+          "rust": {
+            "process_ms": {
+              "median_ms": 3.389282,
+              "samples_ms": [
+                3.614414,
+                3.387322,
+                3.546523,
+                3.389282,
+                3.388233
+              ]
+            }
+          },
+          "go": {
+            "process_ms": {
+              "median_ms": 4.736136,
+              "samples_ms": [
+                4.736136,
+                7.442539,
+                4.004427,
+                5.635348,
+                3.890083
+              ]
+            }
+          },
+          "zig": {
+            "process_ms": {
+              "median_ms": 3.93353,
+              "samples_ms": [
+                4.643757,
+                3.367668,
+                3.977022,
+                3.93353,
+                3.388718
+              ]
+            }
+          },
+          "clang-wasm": {
+            "process_ms": {
+              "median_ms": 56.508737,
+              "samples_ms": [
+                55.435583,
+                56.508737,
+                64.75752,
+                57.562526,
+                55.084243
+              ]
+            },
+            "node_start_to_entry_ms": {
+              "median_ms": 28.938403,
+              "samples_ms": [
+                30.253463,
+                23.93253,
+                32.099493,
+                28.374203,
+                28.938403
+              ]
+            },
+            "adapter_load_and_read_ms": {
+              "median_ms": 12.425833999999995,
+              "samples_ms": [
+                10.677587999999997,
+                14.967365000000001,
+                12.425833999999995,
+                12.973332,
+                11.365251999999998
+              ]
+            },
+            "compile_ms": {
+              "median_ms": 0.350282,
+              "samples_ms": [
+                0.3167500000000061,
+                0.350282,
+                3.6769700000000043,
+                0.3970769999999959,
+                0.2941240000000036
+              ]
+            },
+            "instantiate_ms": {
+              "median_ms": 0.2514810000000054,
+              "samples_ms": [
+                0.19707400000000064,
+                0.3168489999999977,
+                0.2519709999999975,
+                0.2514810000000054,
+                0.22300399999999598
+              ]
+            },
+            "guest_ms": {
+              "median_ms": 5.708548,
+              "samples_ms": [
+                5.163117,
+                7.927925999999999,
+                5.305464999999998,
+                6.257083999999999,
+                5.708548
+              ]
+            }
+          },
+          "direct-wasm": {
+            "process_ms": {
+              "median_ms": 71.017383,
+              "samples_ms": [
+                71.017383,
+                84.28953,
+                95.609781,
+                67.177895,
+                66.624198
+              ]
+            },
+            "node_start_to_entry_ms": {
+              "median_ms": 27.428302,
+              "samples_ms": [
+                27.428302,
+                36.329104,
+                37.550571,
+                25.129388,
+                24.035672
+              ]
+            },
+            "adapter_load_and_read_ms": {
+              "median_ms": 11.584734999999998,
+              "samples_ms": [
+                11.584734999999998,
+                12.686562000000002,
+                18.002402000000004,
+                11.041322999999998,
+                11.340602
+              ]
+            },
+            "compile_ms": {
+              "median_ms": 3.7371009999999956,
+              "samples_ms": [
+                3.555461000000001,
+                4.051479999999998,
+                3.876647999999996,
+                3.6373730000000037,
+                3.7371009999999956
+              ]
+            },
+            "instantiate_ms": {
+              "median_ms": 0.30169200000000274,
+              "samples_ms": [
+                0.30169200000000274,
+                1.4344430000000017,
+                0.5551349999999999,
+                0.19259100000000018,
+                0.1965770000000049
+              ]
+            },
+            "guest_ms": {
+              "median_ms": 19.311109000000002,
+              "samples_ms": [
+                19.311109000000002,
+                20.625268999999996,
+                20.104405000000007,
+                18.204319999999996,
+                18.721545999999996
+              ]
+            }
+          }
+        }
+      },
+      "build_commands": {
+        "unified-release": [
+          "/home/cristianvn/.rostr/venv/bin/python3",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+          "build",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/expression-evaluator.uni",
+          "--target",
+          "native",
+          "--release",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/build-timing/expressions/unified-release"
+        ],
+        "clang-wasm": [
+          "/home/cristianvn/.rostr/venv/bin/python3",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+          "build",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/expression-evaluator.uni",
+          "--target",
+          "wasm",
+          "--release",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/build-timing/expressions/clang-wasm"
+        ],
+        "direct-wasm": [
+          "/home/cristianvn/.rostr/venv/bin/python3",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+          "build",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/expression-evaluator.uni",
+          "--target",
+          "wasm",
+          "--wasm-backend",
+          "direct",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/build-timing/expressions/direct-wasm"
+        ],
+        "c": [
+          "/usr/bin/clang",
+          "-std=c11",
+          "-O2",
+          "-g",
+          "-Wall",
+          "-Wextra",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/benchmarks/programs/expressions/main.c",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/build-timing/expressions/c/program"
+        ],
+        "rust": [
+          "/home/cristianvn/.cargo/bin/rustc",
+          "--edition=2021",
+          "-C",
+          "opt-level=2",
+          "-C",
+          "overflow-checks=yes",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/benchmarks/programs/expressions/main.rs",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/build-timing/expressions/rust/program"
+        ],
+        "go": [
+          "/home/cristianvn/.local/share/mise/installs/go/1.27.4/bin/go",
+          "build",
+          "-trimpath",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/build-timing/expressions/go/program",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/benchmarks/programs/expressions/main.go"
+        ],
+        "zig": [
+          "/home/cristianvn/.local/share/mise/shims/zig",
+          "build-exe",
+          "-O",
+          "ReleaseSafe",
+          "-lc",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/benchmarks/programs/expressions/main.zig",
+          "-femit-bin=/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/build-timing/expressions/zig/program"
+        ]
+      },
+      "build": {
+        "frontend_through_typed_ir": {
+          "median_ms": 14.741146,
+          "samples_ms": [
+            11.990583,
+            15.932429,
+            12.879198,
+            15.20233,
+            14.741146
+          ]
+        },
+        "direct_binary_and_manifest_in_memory": {
+          "median_ms": 8.054552,
+          "samples_ms": [
+            9.377482,
+            7.186033,
+            8.413183,
+            8.054552,
+            7.242076
+          ]
+        },
+        "direct_artifacts_from_typed_ir": {
+          "median_ms": 11.234123,
+          "samples_ms": [
+            13.671523,
+            11.234123,
+            84.511772,
+            9.255917,
+            9.377787
+          ]
+        },
+        "unified-release_full_command": {
+          "median_ms": 534.392052,
+          "samples_ms": [
+            497.820843,
+            556.802569,
+            538.770357,
+            500.360151,
+            534.392052
+          ]
+        },
+        "clang-wasm_full_command": {
+          "median_ms": 354.79898,
+          "samples_ms": [
+            354.79898,
+            358.611684,
+            376.873961,
+            331.687541,
+            296.081372
+          ]
+        },
+        "direct-wasm_full_command": {
+          "median_ms": 105.931486,
+          "samples_ms": [
+            134.194116,
+            101.738268,
+            119.546497,
+            102.12297,
+            105.931486
+          ]
+        },
+        "c_full_command": {
+          "median_ms": 87.789518,
+          "samples_ms": [
+            84.895949,
+            83.375507,
+            91.966546,
+            87.789518,
+            95.702083
+          ]
+        },
+        "rust_full_command": {
+          "median_ms": 162.631007,
+          "samples_ms": [
+            162.417685,
+            161.240479,
+            167.366576,
+            162.631007,
+            164.252897
+          ]
+        },
+        "go_full_command": {
+          "median_ms": 37.988781,
+          "samples_ms": [
+            102.604488,
+            37.988781,
+            37.592948,
+            37.0931,
+            40.425947
+          ]
+        },
+        "zig_full_command": {
+          "median_ms": 15587.348153,
+          "samples_ms": [
+            15371.378769,
+            15431.833147,
+            15587.348153,
+            15833.859811,
+            15838.580553
+          ]
+        }
+      }
+    },
+    "packets": {
+      "commands": {
+        "unified-debug": [
+          "/home/cristianvn/.rostr/venv/bin/python3",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+          "build",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/packet-report.uni",
+          "--target",
+          "native",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/packets/unified-debug"
+        ],
+        "unified-release": [
+          "/home/cristianvn/.rostr/venv/bin/python3",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+          "build",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/packet-report.uni",
+          "--target",
+          "native",
+          "--release",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/packets/unified-release"
+        ],
+        "clang-wasm": [
+          "/home/cristianvn/.rostr/venv/bin/python3",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+          "build",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/packet-report.uni",
+          "--target",
+          "wasm",
+          "--release",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/packets/clang-wasm"
+        ],
+        "direct-wasm": [
+          "/home/cristianvn/.rostr/venv/bin/python3",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+          "build",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/packet-report.uni",
+          "--target",
+          "wasm",
+          "--wasm-backend",
+          "direct",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/packets/direct-wasm"
+        ],
+        "c": [
+          "/usr/bin/clang",
+          "-std=c11",
+          "-O2",
+          "-g",
+          "-Wall",
+          "-Wextra",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/benchmarks/programs/packets/main.c",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/packets/c/program"
+        ],
+        "rust": [
+          "/home/cristianvn/.cargo/bin/rustc",
+          "--edition=2021",
+          "-C",
+          "opt-level=2",
+          "-C",
+          "overflow-checks=yes",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/benchmarks/programs/packets/main.rs",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/packets/rust/program"
+        ],
+        "go": [
+          "/home/cristianvn/.local/share/mise/installs/go/1.27.4/bin/go",
+          "build",
+          "-trimpath",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/packets/go/program",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/benchmarks/programs/packets/main.go"
+        ],
+        "zig": [
+          "/home/cristianvn/.local/share/mise/shims/zig",
+          "build-exe",
+          "-O",
+          "ReleaseSafe",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/benchmarks/programs/packets/main.zig",
+          "-femit-bin=/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/packets/zig/program"
+        ]
+      },
+      "checks": {
+        "small": {
+          "unified-debug": {
+            "status": 0,
+            "stdout": "frames 12 bytes 1462 tags 6 4 2 digest 3605\n"
+          },
+          "unified-release": {
+            "status": 0,
+            "stdout": "frames 12 bytes 1462 tags 6 4 2 digest 3605\n"
+          },
+          "clang-wasm": {
+            "status": 0,
+            "stdout": "frames 12 bytes 1462 tags 6 4 2 digest 3605\n"
+          },
+          "direct-wasm": {
+            "status": 0,
+            "stdout": "frames 12 bytes 1462 tags 6 4 2 digest 3605\n"
+          },
+          "c": {
+            "status": 0,
+            "stdout": "frames 12 bytes 1462 tags 6 4 2 digest 3605\n"
+          },
+          "rust": {
+            "status": 0,
+            "stdout": "frames 12 bytes 1462 tags 6 4 2 digest 3605\n"
+          },
+          "go": {
+            "status": 0,
+            "stdout": "frames 12 bytes 1462 tags 6 4 2 digest 3605\n"
+          },
+          "zig": {
+            "status": 0,
+            "stdout": "frames 12 bytes 1462 tags 6 4 2 digest 3605\n"
+          }
+        },
+        "medium": {
+          "unified-debug": {
+            "status": 0,
+            "stdout": "frames 512 bytes 66315 tags 166 169 177 digest 56848\n"
+          },
+          "unified-release": {
+            "status": 0,
+            "stdout": "frames 512 bytes 66315 tags 166 169 177 digest 56848\n"
+          },
+          "clang-wasm": {
+            "status": 0,
+            "stdout": "frames 512 bytes 66315 tags 166 169 177 digest 56848\n"
+          },
+          "direct-wasm": {
+            "status": 0,
+            "stdout": "frames 512 bytes 66315 tags 166 169 177 digest 56848\n"
+          },
+          "c": {
+            "status": 0,
+            "stdout": "frames 512 bytes 66315 tags 166 169 177 digest 56848\n"
+          },
+          "rust": {
+            "status": 0,
+            "stdout": "frames 512 bytes 66315 tags 166 169 177 digest 56848\n"
+          },
+          "go": {
+            "status": 0,
+            "stdout": "frames 512 bytes 66315 tags 166 169 177 digest 56848\n"
+          },
+          "zig": {
+            "status": 0,
+            "stdout": "frames 512 bytes 66315 tags 166 169 177 digest 56848\n"
+          }
+        },
+        "large": {
+          "unified-debug": {
+            "status": 0,
+            "stdout": "frames 8192 bytes 1051352 tags 2739 2787 2666 digest 5374\n"
+          },
+          "unified-release": {
+            "status": 0,
+            "stdout": "frames 8192 bytes 1051352 tags 2739 2787 2666 digest 5374\n"
+          },
+          "clang-wasm": {
+            "status": 0,
+            "stdout": "frames 8192 bytes 1051352 tags 2739 2787 2666 digest 5374\n"
+          },
+          "direct-wasm": {
+            "status": 0,
+            "stdout": "frames 8192 bytes 1051352 tags 2739 2787 2666 digest 5374\n"
+          },
+          "c": {
+            "status": 0,
+            "stdout": "frames 8192 bytes 1051352 tags 2739 2787 2666 digest 5374\n"
+          },
+          "rust": {
+            "status": 0,
+            "stdout": "frames 8192 bytes 1051352 tags 2739 2787 2666 digest 5374\n"
+          },
+          "go": {
+            "status": 0,
+            "stdout": "frames 8192 bytes 1051352 tags 2739 2787 2666 digest 5374\n"
+          },
+          "zig": {
+            "status": 0,
+            "stdout": "frames 8192 bytes 1051352 tags 2739 2787 2666 digest 5374\n"
+          }
+        },
+        "empty": {
+          "unified-debug": {
+            "status": 0,
+            "stdout": "frames 0 bytes 0 tags 0 0 0 digest 1\n"
+          },
+          "unified-release": {
+            "status": 0,
+            "stdout": "frames 0 bytes 0 tags 0 0 0 digest 1\n"
+          },
+          "clang-wasm": {
+            "status": 0,
+            "stdout": "frames 0 bytes 0 tags 0 0 0 digest 1\n"
+          },
+          "direct-wasm": {
+            "status": 0,
+            "stdout": "frames 0 bytes 0 tags 0 0 0 digest 1\n"
+          },
+          "c": {
+            "status": 0,
+            "stdout": "frames 0 bytes 0 tags 0 0 0 digest 1\n"
+          },
+          "rust": {
+            "status": 0,
+            "stdout": "frames 0 bytes 0 tags 0 0 0 digest 1\n"
+          },
+          "go": {
+            "status": 0,
+            "stdout": "frames 0 bytes 0 tags 0 0 0 digest 1\n"
+          },
+          "zig": {
+            "status": 0,
+            "stdout": "frames 0 bytes 0 tags 0 0 0 digest 1\n"
+          }
+        },
+        "zero-length": {
+          "unified-debug": {
+            "status": 0,
+            "stdout": "frames 1 bytes 0 tags 0 0 1 digest 30665\n"
+          },
+          "unified-release": {
+            "status": 0,
+            "stdout": "frames 1 bytes 0 tags 0 0 1 digest 30665\n"
+          },
+          "clang-wasm": {
+            "status": 0,
+            "stdout": "frames 1 bytes 0 tags 0 0 1 digest 30665\n"
+          },
+          "direct-wasm": {
+            "status": 0,
+            "stdout": "frames 1 bytes 0 tags 0 0 1 digest 30665\n"
+          },
+          "c": {
+            "status": 0,
+            "stdout": "frames 1 bytes 0 tags 0 0 1 digest 30665\n"
+          },
+          "rust": {
+            "status": 0,
+            "stdout": "frames 1 bytes 0 tags 0 0 1 digest 30665\n"
+          },
+          "go": {
+            "status": 0,
+            "stdout": "frames 1 bytes 0 tags 0 0 1 digest 30665\n"
+          },
+          "zig": {
+            "status": 0,
+            "stdout": "frames 1 bytes 0 tags 0 0 1 digest 30665\n"
+          }
+        },
+        "max-length": {
+          "unified-debug": {
+            "status": 0,
+            "stdout": "frames 1 bytes 65535 tags 0 1 0 digest 55971\n"
+          },
+          "unified-release": {
+            "status": 0,
+            "stdout": "frames 1 bytes 65535 tags 0 1 0 digest 55971\n"
+          },
+          "clang-wasm": {
+            "status": 0,
+            "stdout": "frames 1 bytes 65535 tags 0 1 0 digest 55971\n"
+          },
+          "direct-wasm": {
+            "status": 0,
+            "stdout": "frames 1 bytes 65535 tags 0 1 0 digest 55971\n"
+          },
+          "c": {
+            "status": 0,
+            "stdout": "frames 1 bytes 65535 tags 0 1 0 digest 55971\n"
+          },
+          "rust": {
+            "status": 0,
+            "stdout": "frames 1 bytes 65535 tags 0 1 0 digest 55971\n"
+          },
+          "go": {
+            "status": 0,
+            "stdout": "frames 1 bytes 65535 tags 0 1 0 digest 55971\n"
+          },
+          "zig": {
+            "status": 0,
+            "stdout": "frames 1 bytes 65535 tags 0 1 0 digest 55971\n"
+          }
+        },
+        "short-header": {
+          "unified-debug": {
+            "status": 1,
+            "stdout": "truncated frame\n"
+          },
+          "unified-release": {
+            "status": 1,
+            "stdout": "truncated frame\n"
+          },
+          "clang-wasm": {
+            "status": 1,
+            "stdout": "truncated frame\n"
+          },
+          "direct-wasm": {
+            "status": 1,
+            "stdout": "truncated frame\n"
+          },
+          "c": {
+            "status": 1,
+            "stdout": "truncated frame\n"
+          },
+          "rust": {
+            "status": 1,
+            "stdout": "truncated frame\n"
+          },
+          "go": {
+            "status": 1,
+            "stdout": "truncated frame\n"
+          },
+          "zig": {
+            "status": 1,
+            "stdout": "truncated frame\n"
+          }
+        },
+        "unknown-tag": {
+          "unified-debug": {
+            "status": 1,
+            "stdout": "invalid tag\n"
+          },
+          "unified-release": {
+            "status": 1,
+            "stdout": "invalid tag\n"
+          },
+          "clang-wasm": {
+            "status": 1,
+            "stdout": "invalid tag\n"
+          },
+          "direct-wasm": {
+            "status": 1,
+            "stdout": "invalid tag\n"
+          },
+          "c": {
+            "status": 1,
+            "stdout": "invalid tag\n"
+          },
+          "rust": {
+            "status": 1,
+            "stdout": "invalid tag\n"
+          },
+          "go": {
+            "status": 1,
+            "stdout": "invalid tag\n"
+          },
+          "zig": {
+            "status": 1,
+            "stdout": "invalid tag\n"
+          }
+        },
+        "partial-payload": {
+          "unified-debug": {
+            "status": 1,
+            "stdout": "truncated frame\n"
+          },
+          "unified-release": {
+            "status": 1,
+            "stdout": "truncated frame\n"
+          },
+          "clang-wasm": {
+            "status": 1,
+            "stdout": "truncated frame\n"
+          },
+          "direct-wasm": {
+            "status": 1,
+            "stdout": "truncated frame\n"
+          },
+          "c": {
+            "status": 1,
+            "stdout": "truncated frame\n"
+          },
+          "rust": {
+            "status": 1,
+            "stdout": "truncated frame\n"
+          },
+          "go": {
+            "status": 1,
+            "stdout": "truncated frame\n"
+          },
+          "zig": {
+            "status": 1,
+            "stdout": "truncated frame\n"
+          }
+        },
+        "missing-checksum": {
+          "unified-debug": {
+            "status": 1,
+            "stdout": "truncated frame\n"
+          },
+          "unified-release": {
+            "status": 1,
+            "stdout": "truncated frame\n"
+          },
+          "clang-wasm": {
+            "status": 1,
+            "stdout": "truncated frame\n"
+          },
+          "direct-wasm": {
+            "status": 1,
+            "stdout": "truncated frame\n"
+          },
+          "c": {
+            "status": 1,
+            "stdout": "truncated frame\n"
+          },
+          "rust": {
+            "status": 1,
+            "stdout": "truncated frame\n"
+          },
+          "go": {
+            "status": 1,
+            "stdout": "truncated frame\n"
+          },
+          "zig": {
+            "status": 1,
+            "stdout": "truncated frame\n"
+          }
+        },
+        "bad-checksum": {
+          "unified-debug": {
+            "status": 1,
+            "stdout": "checksum mismatch\n"
+          },
+          "unified-release": {
+            "status": 1,
+            "stdout": "checksum mismatch\n"
+          },
+          "clang-wasm": {
+            "status": 1,
+            "stdout": "checksum mismatch\n"
+          },
+          "direct-wasm": {
+            "status": 1,
+            "stdout": "checksum mismatch\n"
+          },
+          "c": {
+            "status": 1,
+            "stdout": "checksum mismatch\n"
+          },
+          "rust": {
+            "status": 1,
+            "stdout": "checksum mismatch\n"
+          },
+          "go": {
+            "status": 1,
+            "stdout": "checksum mismatch\n"
+          },
+          "zig": {
+            "status": 1,
+            "stdout": "checksum mismatch\n"
+          }
+        }
+      },
+      "interpreter": {
+        "small": {
+          "status": 0,
+          "stdout": "frames 12 bytes 1462 tags 6 4 2 digest 3605\n"
+        },
+        "empty": {
+          "status": 0,
+          "stdout": "frames 0 bytes 0 tags 0 0 0 digest 1\n"
+        },
+        "zero-length": {
+          "status": 0,
+          "stdout": "frames 1 bytes 0 tags 0 0 1 digest 30665\n"
+        },
+        "short-header": {
+          "status": 1,
+          "stdout": "truncated frame\n"
+        },
+        "unknown-tag": {
+          "status": 1,
+          "stdout": "invalid tag\n"
+        },
+        "partial-payload": {
+          "status": 1,
+          "stdout": "truncated frame\n"
+        },
+        "missing-checksum": {
+          "status": 1,
+          "stdout": "truncated frame\n"
+        },
+        "bad-checksum": {
+          "status": 1,
+          "stdout": "checksum mismatch\n"
+        }
+      },
+      "artifacts": {
+        "unified-debug": {
+          "bytes": 32944,
+          "sha256": "0e0c92a4680306473cd43733ae77cca2180edbbc944c5a0953ca7498ec2fb47d"
+        },
+        "unified-release": {
+          "bytes": 33648,
+          "sha256": "2ec35abdd5f4425d8a2bbb6a8ecbfcdb5186e70be9840688a30da22ce63f3b05"
+        },
+        "clang-wasm": {
+          "bytes": 20003,
+          "sha256": "5379568c9d0b269159104e448ae631d8595d2a9de35078b9a22045fd662c125b"
+        },
+        "direct-wasm": {
+          "bytes": 4310,
+          "sha256": "01e5d168df922e5681699544b30bf26e4f174b535e2f5ce643d7ed23970c2e97"
+        },
+        "c": {
+          "bytes": 22168,
+          "sha256": "f94bb8df53bb78b86c3ec75102ef55cc9c247d096d5cb1291a8f796d67358ae7"
+        },
+        "rust": {
+          "bytes": 4546248,
+          "sha256": "d03f4eb809b9615749a76f9973525ca1dc871fc5298139a77708c6fe88ce7aca"
+        },
+        "go": {
+          "bytes": 2370227,
+          "sha256": "d31c2a7a0fd379fae38c93a8d6ce25b5dc896292153d39d3f99f445b24af3622"
+        },
+        "zig": {
+          "bytes": 3995440,
+          "sha256": "cdb4abed1f17deca1c8d97e2a50edbe3ca924ce90ec2e901050ae80f58ef64c0"
+        }
+      },
+      "runtime": {
+        "small": {
+          "unified-release": {
+            "process_ms": {
+              "median_ms": 0.73071,
+              "samples_ms": [
+                0.681479,
+                0.610568,
+                0.788443,
+                0.807973,
+                0.73071
+              ]
+            }
+          },
+          "c": {
+            "process_ms": {
+              "median_ms": 0.769258,
+              "samples_ms": [
+                0.624681,
+                0.769258,
+                0.651776,
+                1.417267,
+                2.205312
+              ]
+            }
+          },
+          "rust": {
+            "process_ms": {
+              "median_ms": 0.958192,
+              "samples_ms": [
+                0.75288,
+                0.958192,
+                0.77296,
+                1.411614,
+                1.007637
+              ]
+            }
+          },
+          "go": {
+            "process_ms": {
+              "median_ms": 1.439496,
+              "samples_ms": [
+                1.490406,
+                1.068864,
+                1.329688,
+                3.05275,
+                1.439496
+              ]
+            }
+          },
+          "zig": {
+            "process_ms": {
+              "median_ms": 0.576474,
+              "samples_ms": [
+                0.520235,
+                0.576474,
+                0.686199,
+                1.001114,
+                0.519151
+              ]
+            }
+          },
+          "clang-wasm": {
+            "process_ms": {
+              "median_ms": 49.193371,
+              "samples_ms": [
+                43.078706,
+                45.395205,
+                49.193371,
+                51.7102,
+                51.081597
+              ]
+            },
+            "node_start_to_entry_ms": {
+              "median_ms": 27.360065,
+              "samples_ms": [
+                24.397353,
+                25.158798,
+                27.360065,
+                31.942628,
+                29.783006
+              ]
+            },
+            "adapter_load_and_read_ms": {
+              "median_ms": 10.490905999999999,
+              "samples_ms": [
+                9.895078000000002,
+                10.490905999999999,
+                11.540091000000004,
+                10.293562999999999,
+                11.356437
+              ]
+            },
+            "compile_ms": {
+              "median_ms": 0.2346730000000008,
+              "samples_ms": [
+                0.2509159999999966,
+                0.23268300000000153,
+                0.23756699999999853,
+                0.2346730000000008,
+                0.2256190000000018
+              ]
+            },
+            "instantiate_ms": {
+              "median_ms": 0.1938299999999984,
+              "samples_ms": [
+                0.1746830000000017,
+                0.19467399999999913,
+                0.222332999999999,
+                0.1938299999999984,
+                0.18491900000000072
+              ]
+            },
+            "guest_ms": {
+              "median_ms": 0.3315599999999961,
+              "samples_ms": [
+                0.34694100000000105,
+                0.3067830000000029,
+                0.3636279999999985,
+                0.30338600000000326,
+                0.3315599999999961
+              ]
+            }
+          },
+          "direct-wasm": {
+            "process_ms": {
+              "median_ms": 52.796262,
+              "samples_ms": [
+                51.040045,
+                48.334612,
+                52.796262,
+                59.998158,
+                57.670117
+              ]
+            },
+            "node_start_to_entry_ms": {
+              "median_ms": 27.228217,
+              "samples_ms": [
+                27.228217,
+                25.918975,
+                26.917027,
+                33.457082,
+                30.990668
+              ]
+            },
+            "adapter_load_and_read_ms": {
+              "median_ms": 11.239227,
+              "samples_ms": [
+                14.295366000000001,
+                11.766046999999997,
+                10.999199999999998,
+                10.957523000000002,
+                11.239227
+              ]
+            },
+            "compile_ms": {
+              "median_ms": 0.45323699999999434,
+              "samples_ms": [
+                0.45323699999999434,
+                0.38814400000000404,
+                0.3596280000000007,
+                3.531692999999997,
+                3.9775160000000014
+              ]
+            },
+            "instantiate_ms": {
+              "median_ms": 0.20596900000000318,
+              "samples_ms": [
+                0.19218900000000616,
+                0.2030419999999964,
+                0.20596900000000318,
+                0.26167200000000435,
+                0.4955399999999983
+              ]
+            },
+            "guest_ms": {
+              "median_ms": 0.3432109999999966,
+              "samples_ms": [
+                0.3226359999999957,
+                0.3404780000000045,
+                0.3432109999999966,
+                0.3780299999999954,
+                0.4723240000000004
+              ]
+            }
+          }
+        },
+        "medium": {
+          "unified-release": {
+            "process_ms": {
+              "median_ms": 1.160905,
+              "samples_ms": [
+                1.018364,
+                1.039309,
+                2.776042,
+                1.724048,
+                1.160905
+              ]
+            }
+          },
+          "c": {
+            "process_ms": {
+              "median_ms": 1.0848,
+              "samples_ms": [
+                0.753729,
+                0.768913,
+                1.299143,
+                1.125377,
+                1.0848
+              ]
+            }
+          },
+          "rust": {
+            "process_ms": {
+              "median_ms": 1.234581,
+              "samples_ms": [
+                1.234581,
+                1.229581,
+                1.144516,
+                2.882599,
+                1.866621
+              ]
+            }
+          },
+          "go": {
+            "process_ms": {
+              "median_ms": 1.995054,
+              "samples_ms": [
+                1.843548,
+                3.321718,
+                1.710074,
+                1.995054,
+                2.599549
+              ]
+            }
+          },
+          "zig": {
+            "process_ms": {
+              "median_ms": 0.968426,
+              "samples_ms": [
+                0.936583,
+                0.841887,
+                0.968426,
+                1.671033,
+                1.428229
+              ]
+            }
+          },
+          "clang-wasm": {
+            "process_ms": {
+              "median_ms": 48.38969,
+              "samples_ms": [
+                48.38969,
+                45.929495,
+                44.289099,
+                55.494879,
+                52.343283
+              ]
+            },
+            "node_start_to_entry_ms": {
+              "median_ms": 28.491392,
+              "samples_ms": [
+                29.282004,
+                25.236603,
+                24.431305,
+                33.214584,
+                28.491392
+              ]
+            },
+            "adapter_load_and_read_ms": {
+              "median_ms": 10.513708999999999,
+              "samples_ms": [
+                9.756845999999996,
+                10.661365,
+                9.997556,
+                10.513708999999999,
+                10.8402
+              ]
+            },
+            "compile_ms": {
+              "median_ms": 0.2620190000000022,
+              "samples_ms": [
+                0.24967100000000642,
+                0.2620190000000022,
+                0.24371299999999962,
+                0.31036799999999687,
+                0.2684730000000002
+              ]
+            },
+            "instantiate_ms": {
+              "median_ms": 0.2095559999999992,
+              "samples_ms": [
+                0.19348600000000005,
+                0.2095559999999992,
+                0.18405200000000121,
+                0.21895900000000523,
+                0.22804800000000114
+              ]
+            },
+            "guest_ms": {
+              "median_ms": 1.0776770000000013,
+              "samples_ms": [
+                1.0354519999999994,
+                1.0776770000000013,
+                0.9857730000000018,
+                1.259729,
+                1.477725999999997
+              ]
+            }
+          },
+          "direct-wasm": {
+            "process_ms": {
+              "median_ms": 56.45593,
+              "samples_ms": [
+                58.263255,
+                54.042325,
+                50.008616,
+                56.45593,
+                60.066614
+              ]
+            },
+            "node_start_to_entry_ms": {
+              "median_ms": 29.519275,
+              "samples_ms": [
+                32.113267,
+                29.072375,
+                26.602547,
+                29.519275,
+                30.741441
+              ]
+            },
+            "adapter_load_and_read_ms": {
+              "median_ms": 11.406154,
+              "samples_ms": [
+                11.303266,
+                10.454689000000002,
+                11.406154,
+                11.746366000000002,
+                13.113394000000003
+              ]
+            },
+            "compile_ms": {
+              "median_ms": 3.5599889999999945,
+              "samples_ms": [
+                3.683821000000002,
+                3.5599889999999945,
+                0.35423799999999517,
+                3.8082689999999957,
+                0.39306200000000047
+              ]
+            },
+            "instantiate_ms": {
+              "median_ms": 0.2588620000000006,
+              "samples_ms": [
+                0.2721429999999998,
+                0.2588620000000006,
+                0.1919730000000044,
+                0.3218300000000056,
+                0.23211200000000076
+              ]
+            },
+            "guest_ms": {
+              "median_ms": 2.357244999999999,
+              "samples_ms": [
+                2.357244999999999,
+                2.230172000000003,
+                2.3538659999999965,
+                2.4860009999999946,
+                3.194597999999999
+              ]
+            }
+          }
+        },
+        "large": {
+          "unified-release": {
+            "process_ms": {
+              "median_ms": 5.457321,
+              "samples_ms": [
+                5.188899,
+                5.110641,
+                6.029494,
+                6.269902,
+                5.457321
+              ]
+            }
+          },
+          "c": {
+            "process_ms": {
+              "median_ms": 4.846922,
+              "samples_ms": [
+                4.98683,
+                4.846922,
+                5.614716,
+                4.754758,
+                4.699729
+              ]
+            }
+          },
+          "rust": {
+            "process_ms": {
+              "median_ms": 5.738747,
+              "samples_ms": [
+                5.738747,
+                5.378077,
+                5.675003,
+                6.503482,
+                7.613055
+              ]
+            }
+          },
+          "go": {
+            "process_ms": {
+              "median_ms": 6.869614,
+              "samples_ms": [
+                7.718201,
+                6.330485,
+                6.869614,
+                6.834065,
+                7.635589
+              ]
+            }
+          },
+          "zig": {
+            "process_ms": {
+              "median_ms": 5.166894,
+              "samples_ms": [
+                5.07919,
+                4.974397,
+                5.166894,
+                6.908536,
+                6.390157
+              ]
+            }
+          },
+          "clang-wasm": {
+            "process_ms": {
+              "median_ms": 63.434806,
+              "samples_ms": [
+                63.420062,
+                57.110979,
+                63.434806,
+                69.605846,
+                68.125736
+              ]
+            },
+            "node_start_to_entry_ms": {
+              "median_ms": 28.750633,
+              "samples_ms": [
+                29.997992,
+                24.556916,
+                28.53807,
+                31.137533,
+                28.750633
+              ]
+            },
+            "adapter_load_and_read_ms": {
+              "median_ms": 11.480689999999996,
+              "samples_ms": [
+                10.834021000000003,
+                11.480689999999996,
+                11.161137999999998,
+                14.363727999999998,
+                15.087178000000002
+              ]
+            },
+            "compile_ms": {
+              "median_ms": 0.2482439999999997,
+              "samples_ms": [
+                0.2482439999999997,
+                0.2479849999999999,
+                0.23785000000000167,
+                0.264127000000002,
+                0.2569090000000003
+              ]
+            },
+            "instantiate_ms": {
+              "median_ms": 0.20394100000000037,
+              "samples_ms": [
+                0.19120399999999904,
+                0.20394100000000037,
+                0.19897900000000135,
+                0.22838899999999995,
+                0.22341300000000075
+              ]
+            },
+            "guest_ms": {
+              "median_ms": 12.801189999999998,
+              "samples_ms": [
+                11.733934999999995,
+                12.197036000000004,
+                12.891371999999997,
+                13.140574,
+                12.801189999999998
+              ]
+            }
+          },
+          "direct-wasm": {
+            "process_ms": {
+              "median_ms": 75.101945,
+              "samples_ms": [
+                66.282038,
+                75.101945,
+                70.045306,
+                77.51838,
+                81.644218
+              ]
+            },
+            "node_start_to_entry_ms": {
+              "median_ms": 27.995931,
+              "samples_ms": [
+                24.452948,
+                27.48759,
+                28.939448,
+                28.214088,
+                27.995931
+              ]
+            },
+            "adapter_load_and_read_ms": {
+              "median_ms": 11.620501,
+              "samples_ms": [
+                10.656832000000001,
+                11.620501,
+                10.635243000000003,
+                12.956475000000001,
+                16.18506
+              ]
+            },
+            "compile_ms": {
+              "median_ms": 0.35170699999999755,
+              "samples_ms": [
+                0.33050200000000274,
+                3.464788999999996,
+                0.29451199999999744,
+                0.35170699999999755,
+                3.4424550000000025
+              ]
+            },
+            "instantiate_ms": {
+              "median_ms": 0.2105540000000019,
+              "samples_ms": [
+                0.19918099999999583,
+                0.2105540000000019,
+                0.18020299999999878,
+                0.26736999999999966,
+                0.3047740000000019
+              ]
+            },
+            "guest_ms": {
+              "median_ms": 21.839793,
+              "samples_ms": [
+                21.839793,
+                21.414308000000005,
+                20.704999,
+                23.430236999999998,
+                23.795054999999998
+              ]
+            }
+          }
+        }
+      },
+      "build_commands": {
+        "unified-release": [
+          "/home/cristianvn/.rostr/venv/bin/python3",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+          "build",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/packet-report.uni",
+          "--target",
+          "native",
+          "--release",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/build-timing/packets/unified-release"
+        ],
+        "clang-wasm": [
+          "/home/cristianvn/.rostr/venv/bin/python3",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+          "build",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/packet-report.uni",
+          "--target",
+          "wasm",
+          "--release",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/build-timing/packets/clang-wasm"
+        ],
+        "direct-wasm": [
+          "/home/cristianvn/.rostr/venv/bin/python3",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+          "build",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/packet-report.uni",
+          "--target",
+          "wasm",
+          "--wasm-backend",
+          "direct",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/build-timing/packets/direct-wasm"
+        ],
+        "c": [
+          "/usr/bin/clang",
+          "-std=c11",
+          "-O2",
+          "-g",
+          "-Wall",
+          "-Wextra",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/benchmarks/programs/packets/main.c",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/build-timing/packets/c/program"
+        ],
+        "rust": [
+          "/home/cristianvn/.cargo/bin/rustc",
+          "--edition=2021",
+          "-C",
+          "opt-level=2",
+          "-C",
+          "overflow-checks=yes",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/benchmarks/programs/packets/main.rs",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/build-timing/packets/rust/program"
+        ],
+        "go": [
+          "/home/cristianvn/.local/share/mise/installs/go/1.27.4/bin/go",
+          "build",
+          "-trimpath",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/build-timing/packets/go/program",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/benchmarks/programs/packets/main.go"
+        ],
+        "zig": [
+          "/home/cristianvn/.local/share/mise/shims/zig",
+          "build-exe",
+          "-O",
+          "ReleaseSafe",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/benchmarks/programs/packets/main.zig",
+          "-femit-bin=/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/build-timing/packets/zig/program"
+        ]
+      },
+      "build": {
+        "frontend_through_typed_ir": {
+          "median_ms": 5.644036,
+          "samples_ms": [
+            7.005322,
+            4.973651,
+            5.601861,
+            6.984636,
+            5.644036
+          ]
+        },
+        "direct_binary_and_manifest_in_memory": {
+          "median_ms": 3.768298,
+          "samples_ms": [
+            3.266673,
+            4.06947,
+            3.768298,
+            3.924184,
+            3.154114
+          ]
+        },
+        "direct_artifacts_from_typed_ir": {
+          "median_ms": 6.270168,
+          "samples_ms": [
+            6.270168,
+            5.447495,
+            77.562842,
+            8.505044,
+            5.622901
+          ]
+        },
+        "unified-release_full_command": {
+          "median_ms": 486.04959,
+          "samples_ms": [
+            486.04959,
+            515.511469,
+            461.497996,
+            507.386416,
+            458.969516
+          ]
+        },
+        "clang-wasm_full_command": {
+          "median_ms": 229.598699,
+          "samples_ms": [
+            267.493096,
+            229.598699,
+            226.115877,
+            265.132815,
+            227.765556
+          ]
+        },
+        "direct-wasm_full_command": {
+          "median_ms": 102.148239,
+          "samples_ms": [
+            92.058387,
+            102.148239,
+            104.310426,
+            104.008311,
+            98.965941
+          ]
+        },
+        "c_full_command": {
+          "median_ms": 93.448743,
+          "samples_ms": [
+            95.905077,
+            82.473721,
+            86.970745,
+            97.567288,
+            93.448743
+          ]
+        },
+        "rust_full_command": {
+          "median_ms": 185.835101,
+          "samples_ms": [
+            199.232152,
+            197.593324,
+            185.835101,
+            184.591735,
+            185.208675
+          ]
+        },
+        "go_full_command": {
+          "median_ms": 41.874592,
+          "samples_ms": [
+            150.846563,
+            44.055641,
+            37.736266,
+            41.874592,
+            37.209142
+          ]
+        },
+        "zig_full_command": {
+          "median_ms": 17545.897598,
+          "samples_ms": [
+            18204.841672,
+            17545.897598,
+            17127.474519,
+            17054.844743,
+            17608.98303
+          ]
+        }
+      }
+    }
+  },
+  "complete": true,
+  "measurement_system": {
+    "platform": "Linux-7.2.4-arch1-2-x86_64-with-glibc2.44",
+    "cpu": "Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz",
+    "python": "3.14.0 (main, Oct 31 2025, 23:03:06) [Clang 21.1.4 ]",
+    "tools": {
+      "clang": "/usr/bin/clang",
+      "rustc": "/home/cristianvn/.cargo/bin/rustc",
+      "go": "/home/cristianvn/.local/share/mise/installs/go/1.27.4/bin/go",
+      "node": "/home/cristianvn/.local/share/mise/installs/node/25.1.0/bin/node",
+      "zig": "/home/cristianvn/.local/share/mise/shims/zig"
+    },
+    "versions": {
+      "clang": "clang version 22.1.8\nTarget: x86_64-pc-linux-gnu\nThread model: posix\nInstalledDir: /usr/bin",
+      "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
+      "go": "go version go1.27.4 linux/amd64",
+      "node": "v25.1.0",
+      "zig": "0.17.1"
+    },
+    "node_flags": [
+      "--no-wasm-lazy-compilation"
+    ],
+    "zig_available": true,
+    "cpu_affinity": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15
+    ],
+    "git_head": "2ca108eb35d7d6f7c755d2c700aa197774ae7345"
+  },
+  "utc_start": "2026-12-04T09:29:18.103501+00:00",
+  "samples": 5,
+  "methodology": {
+    "cache_state": "Validation precedes measurement. OS cache uncontrolled. Go and Zig use persistent per-output build caches. No cache eviction.",
+    "native": "Fresh process per invocation; same input pipe and captured stdout/status. Includes startup, reading, computation, formatting, exit.",
+    "wasm": "Fresh Node process, module and instance. Input preloaded before compilation. Guest time includes synchronous host byte copies and formatting. No deliberate guest warmup.",
+    "build": "First two in-process stages omit output writes. Direct artifact API starts at typed IR. Full commands include process startup and normal artifact writes; native Unified produces executable and shared library. Go/Zig cache hits may reuse compiled work.",
+    "order": "Five to seven sequential, deterministically shuffled rounds per workload. Runtime samples finish before any timed build command."
+  },
+  "utc_end": "2026-12-04T09:32:20.340858+00:00"
+}
