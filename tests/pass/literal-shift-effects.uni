@@ -1,0 +1,29 @@
+type Row { value: i32, calls: i32 }
+fn take(row: mut Row) -> i32 {
+    row.calls += 1
+    return row.value
+}
+fn get(x: i32) -> !i32 {
+    if x < 0 { return fail("left operand") }
+    return x
+}
+fn bad_count(x: i32) -> !i32 { return (try get(x)) >> 32 }
+fn bad_negative(x: i32) -> !i32 { return (try get(x)) << -1 }
+fn left(trace: mut i32) -> i32 { trace = trace * 10 + 1 return 8 }
+fn count(trace: mut i32) -> i32 { trace = trace * 10 + 2 return 1 }
+fn main() {}
+test "a shifted aggregate field is evaluated exactly once" {
+    mut row = Row {value: -3, calls: 0}
+    assert_eq(take(mut row) << 0, -3)
+    assert_eq(take(mut row) >> 0, -3)
+    assert_eq(take(mut row) << 3, -24)
+    assert_eq(take(mut row) >> 1, -2)
+    assert_eq(row.calls, 4)
+}
+test "failed left operand precedes an invalid count and dynamic operands stay ordered" {
+    assert_eq(bad_count(-1) catch 42, 42)
+    assert_eq(bad_negative(-1) catch 21, 21)
+    mut trace = 0
+    assert_eq(left(mut trace) >> count(mut trace), 4)
+    assert_eq(trace, 12)
+}

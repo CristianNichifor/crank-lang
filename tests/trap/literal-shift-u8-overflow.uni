@@ -1,0 +1,3 @@
+// expect: R002
+fn source() -> u8 { print("left") return 128 }
+fn main() { print(source() << 1) }

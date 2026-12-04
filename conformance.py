@@ -21,6 +21,7 @@ DIRECT_REQUIRED = {
     "tests/pass/private-runtime-names.uni",
     "examples/direct-scalar.uni", "tests/pass/numeric-boundaries.uni",
     "tests/pass/shift-width.uni", "tests/pass/wide-multiply.uni",
+    "tests/pass/literal-shift-effects.uni", "tests/trap/literal-shift-u8-overflow.uni",
     "tests/trap/overflow.uni", "tests/trap/wide-multiply-overflow.uni",
     "examples/direct-aggregates.uni",
     "tests/pass/eager-aggregate-values.uni",
