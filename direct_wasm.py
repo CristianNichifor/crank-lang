@@ -110,13 +110,13 @@ class DirectWasmBackend:
                 self.fail(n, f"unsupported prefix {n.value}")
             if n.kind == "call":
                 name, args = self.ir.call_parts(n)
-                supported = {"assert", "assert_eq", "sqrt", "view", "fail", "buffer", "clone", "live_allocations"}
+                supported = {"assert", "assert_eq", "sqrt", "view", "fail", "buffer", "buffer_fill", "clone", "live_allocations"}
                 if name in IO_INTRINSICS:
                     self.memory = True
                     self.io_calls.append((name, n, args))
                 elif name not in self.ir.functions and name not in supported:
                     self.fail(n, f"unsupported intrinsic {name}")
-                if name in {"buffer", "clone", "live_allocations"}:
+                if name in {"buffer", "buffer_fill", "clone", "live_allocations"}:
                     self.needs_allocator = True
                     self.memory = True
                 runtime_args = args[1:] if name == "buffer" else args

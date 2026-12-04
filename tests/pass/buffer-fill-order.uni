@@ -1,0 +1,51 @@
+type Row { prefix: u8, large: i64, last: u8 }
+fn tick_count(n: usize, reject: bool, trace: mut i32) -> !usize {
+    trace = trace * 10 + 1
+    if reject { return fail("count") }
+    return n
+}
+fn make_seed(reject: bool, trace: mut i32) -> !Row {
+    trace = trace * 10 + 2
+    if reject { return fail("seed") }
+    return Row {prefix: 8, large: 991, last: 2}
+}
+fn measured(n: usize, mode: i32, trace: mut i32) -> !usize {
+    let rows = try buffer_fill(try tick_count(n, mode == 1, mut trace), try make_seed(mode == 2, mut trace))
+    if n == 0 { assert_eq(live_allocations(), 0) }
+    if n > 0 { assert_eq(rows[n - 1].large, 991) }
+    return rows.len
+}
+fn overwrite(n: mut usize, trace: mut i32) -> i32 { n = 8 trace += 1 return 31 }
+fn captured_count() -> !usize {
+    mut n: usize = 2
+    mut trace = 0
+    let rows = try buffer_fill(n, overwrite(mut n, mut trace))
+    assert_eq(rows[1], 31)
+    assert_eq(n, 8)
+    assert_eq(trace, 1)
+    return rows.len
+}
+fn expected(s: str) -> !usize { return fail(s) }
+fn main() {}
+test "count then seed execute once before allocation and propagation preserves their errors" {
+    mut trace = 0
+    assert_eq(measured(4, 0, mut trace) catch 99, 4)
+    assert_eq(trace, 12)
+    trace = 0
+    assert_eq(measured(0, 0, mut trace) catch 99, 0)
+    assert_eq(trace, 12)
+    trace = 0
+    assert(measured(18446744073709551615, 1, mut trace) == expected("count"))
+    assert_eq(trace, 1)
+    trace = 0
+    assert(measured(18446744073709551615, 2, mut trace) == expected("seed"))
+    assert_eq(trace, 12)
+    trace = 0
+    assert(measured(2796203, 0, mut trace) == expected("allocation failed"))
+    assert_eq(trace, 12)
+    trace = 0
+    assert(measured(9223372036854775808, 0, mut trace) == expected("allocation failed"))
+    assert_eq(trace, 12)
+    assert_eq(captured_count() catch 99, 2)
+    assert_eq(live_allocations(), 0)
+}

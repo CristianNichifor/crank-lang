@@ -31,7 +31,7 @@ cases, checked runtime failures, and ownership/lifetime sanitizer coverage.
 | 1. Scalars and control flow | Implemented, experimental | Direct binary encoding; all numeric scalars, bool/void, checked arithmetic/casts, local bindings, calls/recursion, if/while, break/continue, short circuits, scalar assertions and sqrt. Differential tests against Clang. |
 | 2. Aggregates and addressable storage | Implemented, experimental | Fixed arrays, non-owning records/enums, exhaustive matching and structural equality, mutable references, slice views/ranges, and for-loops. Internal aggregate arguments use snapshot pointers; results use a hidden out-pointer. Addressable frames use a bounded, 16-byte-aligned shadow stack; bounds checks precede address narrowing. Normal returns restore frames; public scalar entry wrappers reset the stack for reuse after traps. |
 | 3. Error unions | Implemented, experimental | Non-owning `!T`/`!void`, nested unions, implicit successes, `fail`, `try` propagation and lazy `catch`, with tagged memory results through the existing out-pointer ABI. Immutable UTF-8 strings live above the reserved stack. Error-returning main preserves output/status through a minimal diagnostic import; bounds/arithmetic traps remain uncatchable. |
-| 4. Ownership and cleanup | Implemented, experimental | Numeric buffers and clones, checked growable heap with first-fit free-list reuse, explicit moves, recursive owner destruction and deferred calls. Shared cleanup plans cover normal exits, returns, break/continue and try propagation; traps bypass cleanup. |
+| 4. Ownership and cleanup | Implemented, experimental | Numeric zero-initialized buffers, explicitly filled copyable aggregate buffers and independent clones, checked growable heap with first-fit free-list reuse, explicit moves, recursive owner destruction and deferred calls. Shared cleanup plans cover normal exits, returns, break/continue and try propagation; traps bypass cleanup. |
 | 5. Capabilities and host I/O | Implemented, experimental | Hidden trailing context pointers, scoped value frames, captured deferred contexts, print and synchronous byte input/output through the existing env host contract. Host callbacks reject same-instance reentry; browser input/output and a SpiderMonkey harness validate portability. WASI remains a separate integration choice. |
 
 Checks accompany the feature that needs them: arithmetic overflow/division/shift/
@@ -144,3 +144,18 @@ ordering. [Profiling](benchmarks/programs/error-results-profile/README.md) confi
 either workload. [Paired measurements](benchmarks/programs/ERROR-RESULTS.md) establish
 smaller code and frames, but do not establish a runtime speedup; medium first-call
 performance and Node module-compilation variance remain unresolved.
+
+## Collection storage: first slice
+
+`buffer_fill(count, value)` now extends owning buffer storage to concrete copyable
+records, fixed arrays and bool as well as numeric scalars. Each element and clone
+is independent; the numeric zero constructor and existing origin/destruction rules
+remain intact. The [byte histogram](examples/record-buffer.uni) uses record buffers
+across the interpreter, native code and both Wasm backends.
+
+This does not complete arbitrary owning-element storage or generic collections.
+The next storage step needs initialized-prefix tracking, typed rollback and safe
+element transfer/replacement before admitting owners. Generic records/enums and
+borrowed matching remain separate work. [Buffer contract](docs/BUFFER-FOUNDATION.md)
+and [proposed resource profiles](docs/RESOURCE-PROFILES.md) distinguish this delivered
+slice from those future requirements.

@@ -443,10 +443,17 @@ class CBackend:
             self.line(f"if (uni_output({value}.data,(uni_u32){self.length(value,self.ty(args[0]))})) {{ {result}.failed=1; {result}.error={self.text('output write failed')}; }}")
             return result
         if name == "live_allocations": return self.temporary(ty,"uni_live_allocations")
-        if name in {"buffer", "clone"}:
-            element=ty.elem.elem
-            source=self.expr(args[0]) if name=="clone" else None
-            length=self.temporary(Ty("usize"),f"{source}.len") if source else self.expr(args[1])
+        if name in {"buffer", "buffer_fill", "clone"}:
+            element = ty.elem.elem
+            i = self.fresh("alloc")
+            if name == "clone":
+                source = self.expr(args[0])
+                length = self.temporary(Ty("usize"), f"{source}.len")
+                initial = f"{source}.data[{i}]"
+            elif name == "buffer_fill":
+                length, initial = self.eager(args)
+            else:
+                length, initial = self.expr(args[1]), "0"
             result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
             self.line(f"if ({length} > UNI_ALLOCATION_LIMIT / sizeof({self.ctype(element)})) {{")
             self.indent+=1; self.line(f"{result}.failed=1; {result}.error={self.text('allocation failed')};")
@@ -455,8 +462,7 @@ class CBackend:
             self.line(f"{result}.value.data=uni_allocate({length} * sizeof({self.ctype(element)}));")
             self.line(f"if ({length} && !{result}.value.data) {{ {result}.failed=1; {result}.error={self.text('allocation failed')}; }}")
             self.line("else {"); self.indent+=1
-            i=self.fresh("alloc")
-            self.line(f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {result}.value.data[{i}]="+(f"{source}.data[{i}];" if source else "0;"))
+            self.line(f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {result}.value.data[{i}]={initial};")
             self.indent-=1; self.line("}"); self.indent-=1; self.line("}")
             return result
         if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:

@@ -352,7 +352,7 @@ class Checker:
         self.fail("E101", f"Unknown name {name!r}", node, f"Did you mean {suggestion[0]!r}?" if suggestion else "Declare the name before using it.")
     def valid_type(self, ty, node, allow_slice=False):
         if ty.name == "buffer":
-            if ty.elem.name not in NUMBERS: self.fail("E122", "Buffer elements must be concrete numeric types", node)
+            self.check_buffer_element(ty.elem, node)
         elif ty.name == "slice":
             if not allow_slice: self.fail("E120", "Views cannot be embedded in records, arrays, or error unions", node, "Use []T for read-only local views, parameters, and inferred-origin returns.")
             self.valid_type(ty.elem, node)
@@ -364,6 +364,23 @@ class Checker:
             self.valid_type(ty.elem, node)
         elif ty.name not in TYPES | set(self.records) | self.generics:
             self.fail("E102", f"Unknown type {ty}", node)
+
+    def check_buffer_element(self, element, node):
+        """Only concrete plain data can be replicated and cloned by value."""
+        pending = [element]
+        seen = set()
+        while pending:
+            ty = pending.pop()
+            if ty in seen or ty.name in NUMBERS or ty == BOOL:
+                continue
+            seen.add(ty)
+            if ty.name == "array" and type(ty.size) is int:
+                affine.concrete(affine.as_affine(ty.size), node.token, affine.MAX_ARRAY)
+                pending.append(ty.elem)
+            elif ty.name not in self.generics and ty.name in self.records and self.records[ty.name].kind == "type":
+                pending.extend(field.attrs["type"] for field in self.records[ty.name].children)
+            else:
+                self.fail("E122", f"Unsupported Buffer element {element}: {ty} is not concrete copyable data", node)
     def compatible(self, want, got):
         if want == got: return True
         if want.name == "slice" and got.name in {"array", "slice", "buffer"}:
@@ -411,7 +428,7 @@ class Checker:
         names = set()
         for n in self.program.children:
             if n.kind in {"fn", "type", "context", "enum"}:
-                if n.value in TYPES | {"print", "assert", "assert_eq", "fail", "sqrt", "context", "buffer", "clone", "live_allocations", "Buffer", "read_stdin", "write_stdout", "view"} or (n.value=="IO" and not n.attrs.get("intrinsic")):
+                if n.value in TYPES | {"print", "assert", "assert_eq", "fail", "sqrt", "context", "buffer", "buffer_fill", "clone", "live_allocations", "Buffer", "read_stdin", "write_stdout", "view"} or (n.value=="IO" and not n.attrs.get("intrinsic")):
                     self.diagnostics.append(Diagnostic("E104", f"Reserved declaration name {n.value}", n.token)); continue
                 if n.value in names:
                     self.diagnostics.append(Diagnostic("E104", f"Duplicate declaration {n.value}", n.token)); continue
@@ -725,6 +742,13 @@ class Checker:
                 self.fail("E108", "buffer expects a numeric type and a length", n)
             self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
             return Ty("error", Ty("buffer", Ty(args[0].value)))
+        if name == "buffer_fill":
+            if len(args) != 2:
+                self.fail("E108", "buffer_fill expects a length and an initial value", n)
+            self.expect_type(Ty("usize"), self.expr(args[0]), args[0])
+            element = self.expr(args[1])
+            self.check_buffer_element(element, args[1])
+            return Ty("error", Ty("buffer", element))
         if name == "clone":
             if len(args) != 1: self.fail("E108", "clone expects one buffer", n)
             ty = self.expr(args[0])

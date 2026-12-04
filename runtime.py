@@ -5,6 +5,7 @@ import copy
 import math
 import struct
 from frontend import Ty, Fault, VOID, NUMBERS
+from backend_layouts import BackendLayouts
 from ownership import owns
 
 @dataclass
@@ -93,6 +94,7 @@ class Continue(Exception): pass
 class Interpreter:
     def __init__(self, checker, output=print, limit=200_000, input_reader=None, byte_writer=None):
         self.checker = checker
+        self.layouts = BackendLayouts(checker.records)
         self.output = output
         self.input_reader = input_reader
         self.byte_writer = byte_writer
@@ -411,14 +413,28 @@ class Interpreter:
             except OSError: return Result(error="output write failed")
             return Result()
         if name == "live_allocations": return self.live
-        if name in {"buffer", "clone"}:
-            if name == "buffer":
-                element=Ty(args[0].value); length=self.expr(args[1]); original=None
+        if name in {"buffer", "buffer_fill", "clone"}:
+            element = self.resolve(n.attrs["resolved"].elem.elem)
+            if name == "clone":
+                original = self.expr(args[0])
+                length = len(original)
+            elif name == "buffer_fill":
+                length = self.expr(args[0])
+                seed = self.expr(args[1])
             else:
-                original=self.expr(args[0]); length=len(original); element=n.attrs["resolved"].elem.elem
-            size=8 if element.name in {"i64","u64","f64","usize"} else 1 if element.name=="u8" else 4
+                length = self.expr(args[1])
+                seed = self.coerce(0, element, n)
+            size = self.layouts.layout(element, "native64").size
             if length > (64*1024*1024)//size: return Result(error="allocation failed")
-            try: data=list(original.data) if original is not None else [self.coerce(0,element,n)]*length
+            scalar = element.name in NUMBERS or element.name == "bool"
+            try:
+                if name == "clone":
+                    data = list(original.data) if scalar else copy.deepcopy(original.data)
+                elif scalar:
+                    data = [seed] * length
+                else:
+                    seed = copy.deepcopy(seed)
+                    data = [copy.deepcopy(seed) for _ in range(length)]
             except MemoryError: return Result(error="allocation failed")
             result=Buffer(data)
             if length: self.live+=1

@@ -1,0 +1,81 @@
+type Row { tag: u8, weight: i64, pair: [2]i32, active: bool }
+type Empty {}
+type Bundle { rows: [2]Buffer(Row) }
+enum Delivery { No, Yes(!Bundle) }
+
+fn row(n: i32) -> Row {
+    return Row {tag: 255, weight: 4294967297, pair: [2]i32 {n, n + 1}, active: true}
+}
+fn pair_at(rows: []Row, i: usize) -> []i32 { return rows[i].pair }
+fn update(rows: mut []Row) { rows[0].pair[1] = 44 }
+
+fn snapshots() -> !i32 {
+    mut seed = row(10)
+    mut rows = try buffer_fill(3, seed)
+    seed.pair[0] = 99
+    rows[1].pair[0] = 21
+    mut copy = try clone(rows)
+    copy[1].pair[0] = 32
+    let before = rows[1]
+    update(mut rows)
+    for mut item in rows { item.weight += 1 }
+    let view = pair_at(rows[0..2], 0)
+    assert_eq(view[1], 44)
+    assert_eq(before.pair[0], 21)
+    assert_eq(before.weight, 4294967297)
+    assert_eq(seed.pair[0], 99)
+    assert_eq(copy[0].pair[1], 11)
+    assert_eq(copy[2].weight, 4294967297)
+    assert_eq(rows[2].weight, 4294967298)
+    assert(rows[2].active)
+    assert_eq(rows[2].tag, 255)
+    return rows[0].pair[0] * 10000 + rows[1].pair[0] * 100 + copy[1].pair[0]
+}
+
+fn small_shapes() -> !i32 {
+    mut flags = try buffer_fill(3, true)
+    flags[0] = false
+    mut arrays = try buffer_fill(2, [2]Row {row(3), row(5)})
+    arrays[1][1].pair[0] = 33
+    assert_eq(arrays[0][1].pair[0], 5)
+    let empty = try buffer_fill(2, Empty {})
+    assert_eq(empty[0], Empty {})
+    assert_eq(empty[1], empty[0])
+    let zeros = try buffer_fill(2, [0]i64 {})
+    assert_eq(zeros[0].len, 0)
+    assert_eq(zeros[1].len, 0)
+    assert(flags[2] and !flags[0])
+    return arrays[1][1].pair[0]
+}
+
+fn make_bundle(count: usize) -> !Bundle {
+    let first = try buffer_fill(1, row(5))
+    let entries = [2]Buffer(Row) {move first, try buffer_fill(count, row(7))}
+    return Bundle {rows: move entries}
+}
+fn receive(delivery: Delivery) -> !i32 {
+    match move delivery {
+        Delivery.No { return 0 }
+        Delivery.Yes(attempt) {
+            let parcel = try move attempt
+            assert_eq(live_allocations(), 2)
+            return parcel.rows[0][0].pair[0] + parcel.rows[1][0].pair[0]
+        }
+    }
+}
+export fn transfer_rows(count: usize) -> i32 {
+    let sum = receive(Delivery.Yes(make_bundle(count))) catch 91
+    assert_eq(live_allocations(), 0)
+    return sum
+}
+fn main() {}
+test "fill and clone preserve nested snapshots and mutable backing views" {
+    assert_eq(snapshots() catch 0, 102132)
+    assert_eq(small_shapes() catch 0, 33)
+    assert_eq(live_allocations(), 0)
+}
+test "failure during owning array construction releases the first buffer" {
+    assert_eq(transfer_rows(1), 12)
+    assert_eq(transfer_rows(2097153), 91)
+    assert_eq(transfer_rows(2), 12)
+}

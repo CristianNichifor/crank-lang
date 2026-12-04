@@ -139,7 +139,8 @@ are supported too. The reserved stack is bounded to `[1024, 65536)`; exhaustion 
 Stage 3 adds non-owning error unions (including nested unions and `!void`), `fail`,
 `try`, lazy `catch`, and immutable UTF-8 strings. Error-returning main prints its
 unhandled error and returns 1; runtime traps remain uncatchable.
-Stage 4 adds numeric buffers, independent clones, explicit moves, recursive owner
+Stage 4 adds numeric zero-initialized buffers and explicitly filled copyable aggregate
+buffers, independent clones, explicit moves, recursive owner
 destruction, and deferred calls on normal and early exits. Freed blocks are reused;
 allocation failures return language errors. Traps do not run cleanup.
 Stage 5 adds lexical `using`/`with` contexts, formatted `print`, and synchronous
@@ -245,8 +246,17 @@ fn example() -> !usize {
   They evaluate their arguments at scope exit, use bindings resolved where they
   were declared, return `void`, and cannot propagate or transfer ownership.
 
-Owned buffers currently contain numeric elements. Allocation is explicit through
-`buffer(T, length) -> !Buffer(T)`, with zero-initialized elements. The allocator has
+`buffer(T, length) -> !Buffer(T)` allocates zero-initialized numeric elements.
+`buffer_fill(length, value) -> !Buffer(T)` infers the element type and initializes
+each element with an independent copy of the value. It supports numeric scalars,
+bool, concrete fixed arrays and ordinary records recursively of those types.
+Count and value evaluate once, in that order, even for empty or oversized requests;
+an error from either operand propagates before allocation. Strings, slices, enums,
+errors, contexts, generic element types and owning elements remain excluded.
+`clone` creates independent backing storage, including nested record/array values.
+Try the [record-buffer byte histogram](examples/record-buffer.uni).
+
+The allocator has
 process/instance lifetime: native storage uses malloc/free; Wasm uses linear-memory
 blocks with a reusable free list. A deterministic 64 MiB **per-allocation** limit
 makes failures testable. This is not a custom scoped allocator API, a total heap
@@ -330,7 +340,8 @@ Returning a view into a local array, temporary, or consumed buffer is rejected.
 Only read-only slice parameters can supply returned views. Local views use `let`;
 stored views and mutable returned views remain unsupported. Slice elements cannot
 contain owners (`E122`): borrowing an array of owning enums or buffers is not yet
-supported. Borrowing a numeric buffer as `[]u8` or `[]i32` remains supported.
+supported. Buffers of admitted copyable elements can be borrowed as `[]T`, including
+record and fixed-array elements, under the same origin rules.
 
 `core.views` supplies generic `take` and byte-oriented `trim_ascii`. Try:
 

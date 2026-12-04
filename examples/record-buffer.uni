@@ -1,0 +1,51 @@
+module demo.record_buffer
+
+type Bucket {
+    count: usize
+    first_offset: usize
+}
+
+// Group bytes by their high nibble and remember where each group first appeared.
+fn histogram(bytes: []u8) -> !Buffer(Bucket) {
+    mut buckets = try buffer_fill(16, Bucket { count: 0, first_offset: 0 })
+    mut offset: usize = 0
+    for byte in bytes {
+        let group = (byte as usize) / 16
+        if buckets[group].count == 0 { buckets[group].first_offset = offset }
+        buckets[group].count += 1
+        offset += 1
+    }
+    return move buckets
+}
+
+fn report() -> !void using IO {
+    let bytes = try read_stdin()
+    let buckets = try histogram(bytes)
+    mut group: usize = 0
+    for bucket in buckets {
+        if bucket.count > 0 {
+            print("group", group, "count", bucket.count, "first offset", bucket.first_offset)
+        }
+        group += 1
+    }
+    return
+}
+
+fn main() -> !void {
+    with IO = IO {} { try report() }
+    return
+}
+
+fn check_histogram() -> !void {
+    let input = [4]u8 { 16, 255, 31, 0 }
+    let buckets = try histogram(input)
+    assert_eq(buckets[1].count, 2)
+    assert_eq(buckets[15].first_offset, 1)
+    assert_eq(buckets[0].first_offset, 3)
+    return
+}
+
+test "histogram counts bytes and keeps the first offset per group" {
+    check_histogram() catch assert(false)
+    assert_eq(live_allocations(), 0)
+}

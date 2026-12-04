@@ -507,18 +507,21 @@ class MemoryEmitter(FunctionEmitter):
             return code + self.read(local_get(place), ty) + self.clear(local_get(place), ty)
         return super().expr(n)
 
-    def allocate_buffer(self, n, args, clone):
+    def allocate_buffer(self, n, args, name):
         ty = n.attrs["resolved"]
         buffer_ty = ty.elem
         width = self.layout(buffer_ty.elem).size
         code = b""
-        if clone:
+        if name == "clone":
             code, source = self.capture(self.expr(args[0]), buffer_ty)
             count = self.length(local_get(source), buffer_ty)
         else:
-            count = self.expr(args[1])
+            count = self.expr(args[0] if name == "buffer_fill" else args[1])
         part, length = self.capture(count, Ty("usize"))
         code += part
+        if name == "buffer_fill":
+            part, seed = self.capture(self.expr(args[1]), buffer_ty.elem)
+            code += part
         result = self.slot(ty)
         payload = add_offset(result, self.layout(ty).offset("value"))
         code += self.zero(result, ty)
@@ -533,11 +536,20 @@ class MemoryEmitter(FunctionEmitter):
         code += local_get(pointer) + OP["if"] + BLOCK_VOID
         code += payload + local_get(pointer) + memory_op("i32.store", offset=self.layout(buffer_ty).offset("data"))
         code += payload + local_get(length) + store(Ty("usize"), self.layout(buffer_ty).offset("len"))
-        code += local_get(pointer)
-        if clone:
-            code += self.data(local_get(source), buffer_ty) + size + OP["i32.wrap_i64"] + memory_copy()
+        if name == "clone":
+            code += local_get(pointer) + self.data(local_get(source), buffer_ty) + size + OP["i32.wrap_i64"] + memory_copy()
+        elif name == "buffer_fill":
+            # Allocation succeeded and length > 0. Both addresses fit wasm32.
+            cursor = self.local(Ty("u32"))
+            end = self.local(Ty("u32"))
+            code += local_get(pointer) + local_set(cursor)
+            code += local_get(pointer) + size + OP["i32.wrap_i64"] + OP["i32.add"] + local_set(end)
+            code += OP["loop"] + BLOCK_VOID
+            code += self.write(local_get(cursor), local_get(seed), buffer_ty.elem)
+            code += local_get(cursor) + const(width, "i32") + OP["i32.add"] + local_set(cursor)
+            code += local_get(cursor) + local_get(end) + OP["i32.ne"] + OP["br_if"] + uleb(0) + OP["end"]
         else:
-            code += const(0, "i32") + size + OP["i32.wrap_i64"] + memory_fill()
+            code += local_get(pointer) + const(0, "i32") + size + OP["i32.wrap_i64"] + memory_fill()
         message, length_bytes = self.backend.intern_string("allocation failed", n)
         error = add_offset(result, self.layout(ty).offset("error"))
         string = self.layout(Ty("str"))
@@ -558,8 +570,8 @@ class MemoryEmitter(FunctionEmitter):
             return self.error_value(ty, self.expr(args[0]))
         if name == "live_allocations":
             return global_get(self.backend.allocator.live)
-        if name in {"buffer", "clone"}:
-            return self.allocate_buffer(n, args, clone=name == "clone")
+        if name in {"buffer", "buffer_fill", "clone"}:
+            return self.allocate_buffer(n, args, name)
         if name not in self.backend.functions:
             if name == "assert_eq" and is_aggregate(args[0].attrs["resolved"]):
                 code = self.equal_values(*args, n)

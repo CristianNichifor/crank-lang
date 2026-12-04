@@ -1,0 +1,8 @@
+// expect: E122
+type Owned { field: [1]Buffer(u8) }
+fn main() -> !void {
+    let data = try buffer(u8, 1)
+    let item = Owned {field: [1]Buffer(u8) {move data}}
+    let invalid = try buffer_fill(0, move item)
+    return
+}

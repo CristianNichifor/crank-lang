@@ -92,7 +92,10 @@ stable. These rules are conservative: disjoint indices are not proven independen
 
 ## Ownership
 
-`Buffer(T)` owns numeric storage. Fixed arrays, records, and enums recursively
+`Buffer(T)` owns storage of concrete copyable elements: numeric scalars, bool,
+fixed arrays and ordinary records recursively containing only these types.
+Strings, slices, errors, enums, contexts, unresolved generic types and owning
+elements are excluded, including inside zero-length arrays. Fixed arrays, records, and enums recursively
 containing buffers are owners too. Plain values copy; owners move. A transfer of a named
 owner requires `move name`; freshly constructed owning values transfer directly.
 Consumed parameters own their values; slice parameters and mutable parameters
@@ -102,6 +105,18 @@ No partial moves, implicit owner duplication, replacement of owning bindings,
 stored slices (record/array fields, enum payloads, or error payloads), owning contexts, or iteration
 over owning elements. Mutable returned views are not supported.
 `clone(buffer)` explicitly allocates an independent owner and returns `!Buffer(T)`.
+
+`buffer(T, count)` remains a numeric-only zero constructor.
+`buffer_fill(count: usize, value: T) -> !Buffer(T)` infers `T` from its initializer.
+It evaluates and captures count before evaluating value exactly once, including
+for zero or oversized counts. Error propagation from count skips value; an error
+from value precedes allocation or size failure. Each stored element and cloned
+buffer has independent value semantics. No default or all-zero aggregate value
+is assumed. Allocation checks use the target's padded physical element stride,
+including the sentinels for empty records and zero-length arrays, and compare
+count against the allocation limit divided by stride before multiplication.
+Zero count has no backing allocation. Oversize, overflow and unavailable storage
+return `allocation failed`. See [construction contract](docs/BUFFER-FOUNDATION.md).
 
 The ownership checker tracks live/moved states and conservatively joins branches.
 Outer owners cannot move inside loops. Moves cannot invalidate a pending deferred
@@ -171,7 +186,7 @@ Invalid bounds trap. Local views use immutable `let` bindings.
 
 Slice element types cannot contain owning buffer storage (`E122`). For example,
 `[]Buffer(u8)` and a view of an array of owning enums are rejected until borrowing
-of owning elements is specified. A view of a numeric buffer remains supported:
+of owning elements is specified. Views of admitted buffer elements are supported:
 `bytes.view()` for `bytes: Buffer(u8)` produces `[]u8`, whose elements do not own
 storage.
 
@@ -231,7 +246,7 @@ one declared context; different contexts may be nested. User contexts cannot own
 buffers yet. Mutable fields require `mut`. `IO` is a built-in empty context.
 
 `read_stdin() -> !Buffer(u8)` and `write_stdout([]u8) -> !void` require `IO`.
-`buffer(T, usize)` and `clone` explicitly allocate; their allocator has
+`buffer(T, usize)`, `buffer_fill(usize, value)` and `clone` explicitly allocate; their allocator has
 process/Wasm-instance lifetime. A per-allocation 64 MiB ceiling provides predictable
 failure. Native uses malloc/free; Wasm uses a reusable free list over linear memory.
 There is no user allocator interface or total memory quota yet.
@@ -317,7 +332,8 @@ descriptor; equality and `.len` preserve embedded NULs and UTF-8 byte lengths.
 Initial memory is sized at compilation to fit this static data; the reserved
 stack bounds stay unchanged. There is no runtime string allocation.
 
-Stage 4 supports numeric `Buffer(T)` allocation, independent `clone` storage,
+Stage 4 supports numeric zero-initialized buffers and explicitly filled buffers of
+the concrete copyable element types above, independent `clone` storage,
 explicit moves, owning arrays/records/enums/error payloads, and `live_allocations`.
 The private allocator uses 16-byte-aligned blocks above the static data, first-fit
 reuse of released blocks, and checked `memory.grow`. It retains whole blocks without
