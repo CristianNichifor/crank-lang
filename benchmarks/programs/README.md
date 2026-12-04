@@ -29,3 +29,11 @@ With the archived foundation workload artifacts under `outputs/program-benchmark
 In a project quiet window, run `python3 benchmark_scalar_locals.py measure`. The two revisions share the input bytes, Node flags, driver and host adapter. Each fresh sample starts a new Node process and records the first guest call. Each warmed sample also starts a new process, checks three preliminary calls on the same instance and measures the fourth. Host input and output reset between calls. Large workloads use 15 fresh and 10 warmed samples per module. Small and medium use five each. The harness shuffles jobs within rounds. Group the fresh module-compilation observations by exact module SHA-256 across all three input sizes to see variation when Node receives identical bytes.
 
 After guest measurements, the harness interleaves five samples of each compiler operation. Source to typed IR, direct emission from pre-lowered IR, and direct artifact writing from that IR have separate timers. Full compiler commands include Python startup, all requested outputs and any Clang invocations. The two candidate native commands differ only in artifact selection and output directory. Their ordinary outputs include C and metadata in both cases. Scheduling, filesystem caches and V8 tiering remain uncontrolled. [Paired measurement results](SCALAR-LOCALS.md)
+
+## Error-result construction
+
+The next experiment uses the scalar-local compiler as its baseline. See
+[error-result measurements and reproduction](ERROR-RESULTS.md) for the frozen
+comparison and [per-function profiling evidence](error-results-profile/README.md)
+for operation counts and exploratory V8 samples. Instrumented counts and sampled
+profiles are separate from the uninstrumented benchmark timings.

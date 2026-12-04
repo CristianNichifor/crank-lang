@@ -126,21 +126,23 @@ class MemoryEmitter(FunctionEmitter):
     def zero(self, address, ty):
         return address + const(0, "i32") + const(self.layout(ty).size, "i32") + memory_fill()
 
+    def write_success(self, result, ty, payload):
+        # Evaluate before touching the destination: the expression can call,
+        # propagate an error, or depend on a value that cleanup will mutate.
+        if ty.elem == VOID:
+            return payload + self.zero(result, ty)
+        code, slot = self.capture(payload, ty.elem)
+        value = add_offset(result, self.layout(ty).offset("value"))
+        return code + self.zero(result, ty) + self.write(value, local_get(slot), ty.elem)
+
     def adapt(self, value, source, target):
         """Adapt a pre-evaluated value, preserving recursively typed successes."""
         if source == target:
             return value
         if target.name == "error":
             payload = self.adapt(value, source, target.elem)
-            if target.elem == VOID:
-                evaluated, slot = payload, None
-            else:
-                evaluated, slot = self.capture(payload, target.elem)
             result = self.slot(target)
-            code = evaluated + self.zero(result, target)
-            if slot is not None:
-                code += self.write(add_offset(result, self.layout(target).offset("value")), local_get(slot), target.elem)
-            return code + result
+            return self.write_success(result, target, payload) + result
         if source.name == target.name == "array" and source.size == target.size:
             code, original = self.capture(value, source)
             result = self.slot(target)
@@ -160,13 +162,16 @@ class MemoryEmitter(FunctionEmitter):
             return self.borrow(node, target)
         return self.adapt(self.expr(node), node.attrs["resolved"], target)
 
-    def error_value(self, ty, message):
+    def write_failure(self, result, ty, message):
         code, text = self.capture(message, Ty("str"))
-        result = self.slot(ty)
         code += self.zero(result, ty)
         code += result + const(1, "i32") + store(Ty("i32"), self.layout(ty).offset("failed"))
         code += self.write(add_offset(result, self.layout(ty).offset("error")), local_get(text), Ty("str"))
-        return code + result
+        return code
+
+    def error_value(self, ty, message):
+        result = self.slot(ty)
+        return self.write_failure(result, ty, message) + result
 
     def equal_values(self, left, right, node):
         left_type, right_type = left.attrs["resolved"], right.attrs["resolved"]
@@ -361,6 +366,17 @@ class MemoryEmitter(FunctionEmitter):
         code, original = self.capture(self.expr(n), source)
         address = local_get(original)
         return code + self.write(destination, self.adapt(address, source, target), target) + self.clear(address, source)
+
+    def return_aggregate(self, node, ty):
+        destination = local_get(0)
+        if ty.name == "error" and not is_aggregate(ty.elem):
+            if node.attrs["resolved"] == ty.elem:
+                return self.write_success(destination, ty, self.expr(node))
+            if node.kind == "call":
+                name, args = self.backend.ir.call_parts(node)
+                if name == "fail":
+                    return self.write_failure(destination, ty, self.expr(args[0]))
+        return self.transfer(destination, node, ty)
 
     def emit_expr(self, n):
         ty, k = n.attrs["resolved"], n.kind
@@ -677,7 +693,7 @@ class MemoryEmitter(FunctionEmitter):
                 # Slice results borrow the original backing before the descriptor
                 # is copied out; an array snapshot would die with this frame.
                 if is_aggregate(ty):
-                    code = self.transfer(local_get(0), n.children[0], ty)
+                    code = self.return_aggregate(n.children[0], ty)
                 else:
                     code = self.expression_as(n.children[0], ty)
             elif ty.name == "error":

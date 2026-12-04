@@ -1,0 +1,131 @@
+variant,workload,index,name,reachable,body_bytes,instruction_bytes,locals,guest_calls_received,memory.copy_sites,memory.copy_count,memory.copy_bytes,memory.fill_sites,memory.fill_count,memory.fill_bytes,liftoff_trace_ms,liftoff_code_bytes,liftoff_leaf_samples,turbofan_trace_ms,turbofan_code_bytes,turbofan_leaf_samples
+a7bfcfa,expressions,0,env.write,True,,,,2,0,0,0,0,0,0,,,,,,
+a7bfcfa,expressions,1,env.integer,True,,,,2,0,0,0,0,0,0,,,,,,
+a7bfcfa,expressions,2,env.read,True,,,,10,0,0,0,0,0,0,,,,,,
+a7bfcfa,expressions,3,print:i32,True,9,7,0,2,0,0,0,0,0,0,0.0,100,0,0.0,92,0
+a7bfcfa,expressions,4,heap:allocate,True,216,208,6,9,0,0,0,0,0,0,0.0,556,0,0.0,656,0
+a7bfcfa,expressions,5,heap:release,True,52,48,1,13,0,0,0,0,0,0,0.0,164,0,0.0,112,0
+a7bfcfa,expressions,6,io:read_all,True,283,279,5,1,1,9,1044480,0,0,0,0.0,940,5,0.0,2144,0
+a7bfcfa,expressions,7,fn:space,True,106,102,9,491518,0,0,0,0,0,0,0.0,328,214,0.0,148,0
+a7bfcfa,expressions,8,fn:skip_space,True,194,176,12,401408,1,401408,6422528,0,0,0,0.0,600,356,0.0,580,35
+a7bfcfa,expressions,9,fn:checked,True,228,220,8,446877,3,446877,14300064,3,446877,14300064,0.0,1044,373,0.0,568,101
+a7bfcfa,expressions,10,fn:expression,True,3484,3344,175,65536,37,532480,9568256,22,65536,2097152,0.0,12928,863,7.0,24056,230
+a7bfcfa,expressions,11,fn:evaluate,True,1028,980,49,1,13,65537,1048592,7,1,32,0.0,3976,129,3.0,10496,0
+a7bfcfa,expressions,12,fn:evaluate_stdin,True,573,569,12,1,9,3,64,13,8,192,0.0,2848,13,2.0,7140,46
+a7bfcfa,expressions,13,fn:main,True,287,283,9,1,3,1,32,4,2,33,0.0,1136,0,1.0,4472,0
+a7bfcfa,expressions,14,numeric:comparison == u8,True,7,5,0,2195448,0,0,0,0,0,0,0.0,80,66,0.0,36,14
+a7bfcfa,expressions,15,numeric:comparison < usize,True,7,5,0,1274268,0,0,0,0,0,0,0.0,76,30,0.0,36,11
+a7bfcfa,expressions,16,numeric:arithmetic + usize,True,22,18,1,577947,0,0,0,0,0,0,0.0,100,25,0.0,64,9
+a7bfcfa,expressions,17,numeric:comparison < i64,True,7,5,0,446877,0,0,0,0,0,0,0.0,76,24,0.0,36,0
+a7bfcfa,expressions,18,numeric:comparison > i64,True,7,5,0,446877,0,0,0,0,0,0,0.0,76,17,0.0,36,0
+a7bfcfa,expressions,19,numeric:cast i64 i32,True,31,29,0,446877,0,0,0,0,0,0,0.0,132,23,0.0,100,0
+a7bfcfa,expressions,20,numeric:arithmetic + i32,True,42,38,1,212992,0,0,0,0,0,0,0.0,148,17,0.0,112,0
+a7bfcfa,expressions,21,numeric:comparison > i32,True,7,5,0,204800,0,0,0,0,0,0,0.0,80,6,0.0,36,5
+a7bfcfa,expressions,22,numeric:comparison == usize,True,7,5,0,393216,0,0,0,0,0,0,0.0,76,11,0.0,36,5
+a7bfcfa,expressions,23,numeric:comparison >= i32,True,7,5,0,32768,0,0,0,0,0,0,0.0,80,3,0.0,36,0
+a7bfcfa,expressions,24,numeric:comparison != u8,True,7,5,0,131071,0,0,0,0,0,0,0.0,80,3,0.0,36,0
+a7bfcfa,expressions,25,numeric:comparison < u8,True,7,5,0,131072,0,0,0,0,0,0,0.0,80,2,0.0,36,1
+a7bfcfa,expressions,26,numeric:comparison > u8,True,7,5,0,131072,0,0,0,0,0,0,0.0,80,5,0.0,36,3
+a7bfcfa,expressions,27,numeric:comparison >= u8,True,7,5,0,381341,0,0,0,0,0,0,0.0,80,14,0.0,36,6
+a7bfcfa,expressions,28,numeric:comparison <= u8,True,7,5,0,250269,0,0,0,0,0,0,0.0,80,8,0.0,36,3
+a7bfcfa,expressions,29,numeric:arithmetic - u8,True,26,22,1,250269,0,0,0,0,0,0,0.0,112,14,0.0,68,6
+a7bfcfa,expressions,30,numeric:cast u8 i64,True,5,3,0,250269,0,0,0,0,0,0,0.0,72,9,0.0,28,8
+a7bfcfa,expressions,31,numeric:cast i32 i64,True,5,3,0,643485,0,0,0,0,0,0,0.0,72,16,0.0,28,20
+a7bfcfa,expressions,32,numeric:arithmetic * i64,True,101,97,3,283037,0,0,0,0,0,0,0.0,312,98,0.0,192,52
+a7bfcfa,expressions,33,numeric:arithmetic + i64,True,31,27,1,381341,0,0,0,0,0,0,0.0,116,17,0.0,72,12
+a7bfcfa,expressions,34,numeric:comparison == i32,True,7,5,0,65536,0,0,0,0,0,0,0.0,80,5,0.0,36,0
+a7bfcfa,expressions,35,numeric:arithmetic % i32,True,7,5,0,32768,0,0,0,0,0,0,0.0,116,12,0.0,64,5
+a7bfcfa,expressions,36,numeric:arithmetic - i32,True,42,38,1,24576,0,0,0,0,0,0,0.0,148,5,0.0,112,2
+a7bfcfa,expressions,37,numeric:arithmetic - i64,True,31,27,1,32768,0,0,0,0,0,0,0.0,120,0,0.0,72,2
+a7bfcfa,expressions,38,numeric:comparison > usize,True,7,5,0,1,0,0,0,0,0,0,0.0,76,0,0.0,36,0
+a7bfcfa,expressions,39,numeric:comparison != i32,True,7,5,0,1,0,0,0,0,0,0,0.0,80,0,0.0,36,0
+a7bfcfa,expressions,40,export:uni_run,True,83,79,4,0,0,0,0,0,0,0,0.0,256,0,0.0,796,1
+a7bfcfa,packets,0,env.write,True,,,,14,0,0,0,0,0,0,,,,,,
+a7bfcfa,packets,1,env.integer,True,,,,6,0,0,0,0,0,0,,,,,,
+a7bfcfa,packets,2,env.read,True,,,,11,0,0,0,0,0,0,,,,,,
+a7bfcfa,packets,3,print:str,True,15,13,0,4,0,0,0,0,0,0,0.0,112,1,0.0,112,0
+a7bfcfa,packets,4,print:usize,True,8,6,0,5,0,0,0,0,0,0,0.0,104,0,0.0,92,0
+a7bfcfa,packets,5,print:u32,True,9,7,0,1,0,0,0,0,0,0,0.0,108,0,0.0,96,0
+a7bfcfa,packets,6,heap:allocate,True,216,208,6,10,0,0,0,0,0,0,0.0,556,0,0.0,656,0
+a7bfcfa,packets,7,heap:release,True,52,48,1,14,0,0,0,0,0,0,0.0,164,0,0.0,112,0
+a7bfcfa,packets,8,io:read_all,True,283,279,5,1,1,10,2093056,0,0,0,0.0,940,8,0.0,2144,0
+a7bfcfa,packets,9,fn:summarize,True,1641,1581,101,1,15,8198,131280,11,3,144,0.0,6116,278,1.0,3780,0
+a7bfcfa,packets,10,fn:main,True,1097,1073,28,1,10,4,128,17,13,257,0.0,4776,135,2.0,9176,118
+a7bfcfa,packets,11,numeric:comparison < usize,True,7,5,0,24577,0,0,0,0,0,0,0.0,76,2,0.0,36,0
+a7bfcfa,packets,12,numeric:arithmetic - usize,True,22,18,1,16384,0,0,0,0,0,0,0.0,100,0,0.0,64,0
+a7bfcfa,packets,13,numeric:comparison < u8,True,7,5,0,8192,0,0,0,0,0,0,0.0,80,0,0.0,36,0
+a7bfcfa,packets,14,numeric:comparison > u8,True,7,5,0,8192,0,0,0,0,0,0,0.0,80,0,0.0,36,0
+a7bfcfa,packets,15,numeric:arithmetic + usize,True,22,18,1,81920,0,0,0,0,0,0,0.0,100,4,0.0,64,0
+a7bfcfa,packets,16,numeric:cast u8 usize,True,5,3,0,24576,0,0,0,0,0,0,0.0,72,0,0.0,28,0
+a7bfcfa,packets,17,numeric:arithmetic * usize,True,41,37,3,8192,0,0,0,0,0,0,0.0,224,2,0.0,100,0
+a7bfcfa,packets,18,numeric:cast u8 u32,True,4,2,0,2160048,0,0,0,0,0,0,0.0,64,61,0.0,28,0
+a7bfcfa,packets,19,numeric:arithmetic + u32,True,29,25,1,2160048,0,0,0,0,0,0,0.0,112,112,0.0,68,0
+a7bfcfa,packets,20,numeric:arithmetic * u32,True,29,25,1,1084120,0,0,0,0,0,0,0.0,112,53,0.0,72,0
+a7bfcfa,packets,21,numeric:arithmetic % u32,True,7,5,0,1092312,0,0,0,0,0,0,0.0,100,124,0.0,52,0
+a7bfcfa,packets,22,numeric:comparison != u32,True,7,5,0,8192,0,0,0,0,0,0,0.0,80,1,0.0,36,0
+a7bfcfa,packets,23,export:uni_run,True,74,70,4,0,0,0,0,0,0,0,0.0,248,0,0.0,220,0
+scalar-sret,expressions,0,env.write,True,,,,2,0,0,0,0,0,0,,,,,,
+scalar-sret,expressions,1,env.integer,True,,,,2,0,0,0,0,0,0,,,,,,
+scalar-sret,expressions,2,env.read,True,,,,10,0,0,0,0,0,0,,,,,,
+scalar-sret,expressions,3,print:i32,True,9,7,0,2,0,0,0,0,0,0,0.0,100,0,0.0,92,0
+scalar-sret,expressions,4,heap:allocate,True,216,208,6,9,0,0,0,0,0,0,0.0,556,0,0.0,656,0
+scalar-sret,expressions,5,heap:release,True,52,48,1,13,0,0,0,0,0,0,0.0,164,0,0.0,112,0
+scalar-sret,expressions,6,io:read_all,True,283,279,5,1,1,9,1044480,0,0,0,0.0,940,3,1.0,2144,0
+scalar-sret,expressions,7,fn:space,True,106,102,9,491518,0,0,0,0,0,0,0.0,328,239,0.0,148,0
+scalar-sret,expressions,8,fn:skip_space,True,194,176,12,401408,1,401408,6422528,0,0,0,0.0,600,330,0.0,580,38
+scalar-sret,expressions,9,fn:checked,True,185,177,8,446877,1,0,0,3,446877,14300064,0.0,812,282,0.0,460,45
+scalar-sret,expressions,10,fn:expression,True,3256,3116,175,65536,28,466944,7471104,22,65536,2097152,0.0,11744,825,7.0,22580,255
+scalar-sret,expressions,11,fn:evaluate,True,967,919,49,1,11,65537,1048592,7,1,32,0.0,3708,115,3.0,9780,0
+scalar-sret,expressions,12,fn:evaluate_stdin,True,551,547,12,1,8,2,32,13,8,192,0.0,2724,12,2.0,6804,51
+scalar-sret,expressions,13,fn:main,True,239,235,9,1,1,0,0,4,2,33,0.0,900,0,1.0,3848,0
+scalar-sret,expressions,14,numeric:comparison == u8,True,7,5,0,2195448,0,0,0,0,0,0,0.0,80,76,0.0,36,10
+scalar-sret,expressions,15,numeric:comparison < usize,True,7,5,0,1274268,0,0,0,0,0,0,0.0,76,56,0.0,36,14
+scalar-sret,expressions,16,numeric:arithmetic + usize,True,22,18,1,577947,0,0,0,0,0,0,0.0,100,16,0.0,64,13
+scalar-sret,expressions,17,numeric:comparison < i64,True,7,5,0,446877,0,0,0,0,0,0,0.0,76,16,0.0,36,0
+scalar-sret,expressions,18,numeric:comparison > i64,True,7,5,0,446877,0,0,0,0,0,0,0.0,76,17,0.0,36,0
+scalar-sret,expressions,19,numeric:cast i64 i32,True,31,29,0,446877,0,0,0,0,0,0,0.0,132,24,0.0,100,0
+scalar-sret,expressions,20,numeric:arithmetic + i32,True,42,38,1,212992,0,0,0,0,0,0,0.0,148,16,0.0,112,0
+scalar-sret,expressions,21,numeric:comparison > i32,True,7,5,0,204800,0,0,0,0,0,0,0.0,80,7,0.0,36,7
+scalar-sret,expressions,22,numeric:comparison == usize,True,7,5,0,393216,0,0,0,0,0,0,0.0,76,5,0.0,36,7
+scalar-sret,expressions,23,numeric:comparison >= i32,True,7,5,0,32768,0,0,0,0,0,0,0.0,80,1,0.0,36,0
+scalar-sret,expressions,24,numeric:comparison != u8,True,7,5,0,131071,0,0,0,0,0,0,0.0,80,2,0.0,36,0
+scalar-sret,expressions,25,numeric:comparison < u8,True,7,5,0,131072,0,0,0,0,0,0,0.0,80,4,0.0,36,1
+scalar-sret,expressions,26,numeric:comparison > u8,True,7,5,0,131072,0,0,0,0,0,0,0.0,80,10,0.0,36,4
+scalar-sret,expressions,27,numeric:comparison >= u8,True,7,5,0,381341,0,0,0,0,0,0,0.0,80,21,0.0,36,8
+scalar-sret,expressions,28,numeric:comparison <= u8,True,7,5,0,250269,0,0,0,0,0,0,0.0,80,9,0.0,36,5
+scalar-sret,expressions,29,numeric:arithmetic - u8,True,26,22,1,250269,0,0,0,0,0,0,0.0,112,12,0.0,68,10
+scalar-sret,expressions,30,numeric:cast u8 i64,True,5,3,0,250269,0,0,0,0,0,0,0.0,72,5,0.0,28,5
+scalar-sret,expressions,31,numeric:cast i32 i64,True,5,3,0,643485,0,0,0,0,0,0,0.0,72,14,0.0,28,18
+scalar-sret,expressions,32,numeric:arithmetic * i64,True,101,97,3,283037,0,0,0,0,0,0,0.0,312,109,0.0,192,83
+scalar-sret,expressions,33,numeric:arithmetic + i64,True,31,27,1,381341,0,0,0,0,0,0,0.0,116,20,0.0,72,14
+scalar-sret,expressions,34,numeric:comparison == i32,True,7,5,0,65536,0,0,0,0,0,0,0.0,80,2,0.0,36,1
+scalar-sret,expressions,35,numeric:arithmetic % i32,True,7,5,0,32768,0,0,0,0,0,0,0.0,116,7,0.0,64,7
+scalar-sret,expressions,36,numeric:arithmetic - i32,True,42,38,1,24576,0,0,0,0,0,0,0.0,148,1,0.0,112,2
+scalar-sret,expressions,37,numeric:arithmetic - i64,True,31,27,1,32768,0,0,0,0,0,0,0.0,120,4,0.0,72,2
+scalar-sret,expressions,38,numeric:comparison > usize,True,7,5,0,1,0,0,0,0,0,0,0.0,76,0,0.0,36,0
+scalar-sret,expressions,39,numeric:comparison != i32,True,7,5,0,1,0,0,0,0,0,0,0.0,80,0,0.0,36,0
+scalar-sret,expressions,40,export:uni_run,True,83,79,4,0,0,0,0,0,0,0,0.0,256,0,0.0,672,0
+scalar-sret,packets,0,env.write,True,,,,14,0,0,0,0,0,0,,,,,,
+scalar-sret,packets,1,env.integer,True,,,,6,0,0,0,0,0,0,,,,,,
+scalar-sret,packets,2,env.read,True,,,,11,0,0,0,0,0,0,,,,,,
+scalar-sret,packets,3,print:str,True,15,13,0,4,0,0,0,0,0,0,0.0,112,0,0.0,112,0
+scalar-sret,packets,4,print:usize,True,8,6,0,5,0,0,0,0,0,0,0.0,104,0,0.0,92,0
+scalar-sret,packets,5,print:u32,True,9,7,0,1,0,0,0,0,0,0,0.0,108,0,0.0,96,0
+scalar-sret,packets,6,heap:allocate,True,216,208,6,10,0,0,0,0,0,0,0.0,556,0,0.0,656,0
+scalar-sret,packets,7,heap:release,True,52,48,1,14,0,0,0,0,0,0,0.0,164,1,0.0,112,0
+scalar-sret,packets,8,io:read_all,True,283,279,5,1,1,10,2093056,0,0,0,0.0,940,6,0.0,2144,0
+scalar-sret,packets,9,fn:summarize,True,1641,1581,101,1,15,8198,131280,11,3,144,0.0,6116,292,1.0,3780,0
+scalar-sret,packets,10,fn:main,True,1097,1073,28,1,10,4,128,17,13,257,0.0,4776,137,2.0,9176,118
+scalar-sret,packets,11,numeric:comparison < usize,True,7,5,0,24577,0,0,0,0,0,0,0.0,76,1,0.0,36,0
+scalar-sret,packets,12,numeric:arithmetic - usize,True,22,18,1,16384,0,0,0,0,0,0,0.0,100,0,0.0,64,0
+scalar-sret,packets,13,numeric:comparison < u8,True,7,5,0,8192,0,0,0,0,0,0,0.0,80,0,0.0,36,0
+scalar-sret,packets,14,numeric:comparison > u8,True,7,5,0,8192,0,0,0,0,0,0,0.0,80,1,0.0,36,0
+scalar-sret,packets,15,numeric:arithmetic + usize,True,22,18,1,81920,0,0,0,0,0,0,0.0,100,2,0.0,64,0
+scalar-sret,packets,16,numeric:cast u8 usize,True,5,3,0,24576,0,0,0,0,0,0,0.0,72,0,0.0,28,0
+scalar-sret,packets,17,numeric:arithmetic * usize,True,41,37,3,8192,0,0,0,0,0,0,0.0,224,2,0.0,100,0
+scalar-sret,packets,18,numeric:cast u8 u32,True,4,2,0,2160048,0,0,0,0,0,0,0.0,64,50,0.0,28,0
+scalar-sret,packets,19,numeric:arithmetic + u32,True,29,25,1,2160048,0,0,0,0,0,0,0.0,112,88,0.0,68,0
+scalar-sret,packets,20,numeric:arithmetic * u32,True,29,25,1,1084120,0,0,0,0,0,0,0.0,112,68,0.0,72,0
+scalar-sret,packets,21,numeric:arithmetic % u32,True,7,5,0,1092312,0,0,0,0,0,0,0.0,100,116,0.0,52,0
+scalar-sret,packets,22,numeric:comparison != u32,True,7,5,0,8192,0,0,0,0,0,0,0.0,80,0,0.0,36,0
+scalar-sret,packets,23,export:uni_run,True,74,70,4,0,0,0,0,0,0,0,0.0,248,0,0.0,220,0

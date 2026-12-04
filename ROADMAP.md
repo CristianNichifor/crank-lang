@@ -134,5 +134,13 @@ addressable storage, and deferred reads preserve lexical binding identity.
 Native builds can select only the executable with `--native-artifact exe`.
 See [the paired measurements](benchmarks/programs/SCALAR-LOCALS.md) for fresh and
 warmed execution, build times and remaining variation. The next performance step
-is profiling the expression workload and investigating module-compilation variance
-before choosing inlining or further memory-traffic reductions.
+is investigating module-compilation variance and measuring small-helper inlining
+or further memory-traffic reductions against the expression workload.
+
+Scalar error returns now construct eligible successes and failures directly in
+the caller's existing result slot, preserving the ABI and evaluation-before-cleanup
+ordering. [Profiling](benchmarks/programs/error-results-profile/README.md) confirms
+512,415 fewer copies per large expression input and no unreachable functions in
+either workload. [Paired measurements](benchmarks/programs/ERROR-RESULTS.md) establish
+smaller code and frames, but do not establish a runtime speedup; medium first-call
+performance and Node module-compilation variance remain unresolved.

@@ -1,0 +1,50 @@
+{
+  "a7bfcfa": {
+    "commit": "a7bfcfa22b1af948b442bd822e2b45f26d4e724e",
+    "source_sha256": {
+      "direct_wasm.py": "6cc2386f1839a8dcb87323e1317d8bb6ed1ae2550a26d150112325fc69033fe5",
+      "direct_wasm_memory.py": "e3274a479ae24777724e234b02931008eb8284638d204d96d072c955416df901",
+      "direct_wasm_io.py": "2a67d7388a5be11d2fa2dcb62788f5c8db09c795821c42defcf619ddd16a701a",
+      "wasm_binary.py": "258daafbf60a2f25420fd12058bc126d592df381d2482fad04fc28aa4cecf44e",
+      "benchmark_programs.py": "81e3d9bb13d3765768f65c3b3bac41209cdb6bf85ca06d3d02d3a0df4dd8065c",
+      "examples/expression-evaluator.uni": "5b24f67541c362d232b54b0b0a2596c539ea88a40a9404a8f4c326c82cea55da",
+      "examples/packet-report.uni": "7814d81a08816dda6da6169e0bae0e5cae922d7d81ae6843c3208618206dcf2c"
+    },
+    "workloads": {
+      "expressions": {
+        "original.wasm": "fb6fbc987bed1cbc284a04df454d6d6d5f40f22b997d4e9533f4eed1fb158420",
+        "counted.wasm": "6e94193363f86ea963e3bae0f0a56a9266a3cddeaf80546433869750a4c1632c",
+        "large.bin": "fc7eb75fb86a3a53aadac28f0d816365c503a644e4237319be420922bff7568d"
+      },
+      "packets": {
+        "original.wasm": "133f53acefdf184bd43daf3991d9b36d3ea31dac8db6788410b16362b3e8aff8",
+        "counted.wasm": "df16fcae9a0aeb094ae481f7ed6c1e969f61cf7d20f7a3511a5233192f29c095",
+        "large.bin": "be3c07cd5c2222280a8d50a8e28694a127d283cf058a95e2b210905063ae3913"
+      }
+    }
+  },
+  "scalar-sret": {
+    "commit": "d91e52b92d33491a51c5d9dac4a2d33b8fc4638d",
+    "source_sha256": {
+      "direct_wasm.py": "6cc2386f1839a8dcb87323e1317d8bb6ed1ae2550a26d150112325fc69033fe5",
+      "direct_wasm_memory.py": "066b51c223efd9933b151e81e6cebccd12a43db2c1f5b055a9a22ae6faf54423",
+      "direct_wasm_io.py": "2a67d7388a5be11d2fa2dcb62788f5c8db09c795821c42defcf619ddd16a701a",
+      "wasm_binary.py": "258daafbf60a2f25420fd12058bc126d592df381d2482fad04fc28aa4cecf44e",
+      "benchmark_programs.py": "81e3d9bb13d3765768f65c3b3bac41209cdb6bf85ca06d3d02d3a0df4dd8065c",
+      "examples/expression-evaluator.uni": "5b24f67541c362d232b54b0b0a2596c539ea88a40a9404a8f4c326c82cea55da",
+      "examples/packet-report.uni": "7814d81a08816dda6da6169e0bae0e5cae922d7d81ae6843c3208618206dcf2c"
+    },
+    "workloads": {
+      "expressions": {
+        "original.wasm": "73791d11515c9aa228512c7e7318ed721c19d1ac04184163081bfb4c10872f7e",
+        "counted.wasm": "b6ce5adf7b4c62906bcd7165fdeeb9b6506b441e959256c4f80a929c906311eb",
+        "large.bin": "fc7eb75fb86a3a53aadac28f0d816365c503a644e4237319be420922bff7568d"
+      },
+      "packets": {
+        "original.wasm": "133f53acefdf184bd43daf3991d9b36d3ea31dac8db6788410b16362b3e8aff8",
+        "counted.wasm": "df16fcae9a0aeb094ae481f7ed6c1e969f61cf7d20f7a3511a5233192f29c095",
+        "large.bin": "be3c07cd5c2222280a8d50a8e28694a127d283cf058a95e2b210905063ae3913"
+      }
+    }
+  }
+}
