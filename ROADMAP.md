@@ -146,7 +146,7 @@ either workload. [Paired measurements](benchmarks/programs/ERROR-RESULTS.md) est
 smaller code and frames, but do not establish a runtime speedup; medium first-call
 performance and Node module-compilation variance remain unresolved.
 
-## Collection storage: copyable and fixed-capacity owning slices
+## Collection storage: copyable and owning buffers
 
 `buffer_fill(count, value)` now extends owning buffer storage to concrete copyable
 records, fixed arrays and bool as well as numeric scalars. Each element and clone
@@ -160,8 +160,11 @@ typed destruction and consuming insertion preserve ownership on success and
 failure. The [chunk collection](examples/owning-buffer.uni) demonstrates transfer
 and read-only scalar projection. [Owning-buffer contract](docs/OWNING-BUFFER-TEST-CONTRACT.md)
 
+`buffer_pop` now transfers the last initialized owner, while explicit `buffer_grow`
+relocates the committed prefix and preserves the source on allocation failure.
+The [growth example](examples/owning-buffer-growth.uni) exercises both primitives.
 This does not complete arbitrary owning-element storage or generic collections.
-Growth, replacement, nested owning-element buffers and
+Replacement, nested owning-element buffers and
 deep clone remain future work. Scoped borrowed enum matching and read-only owning
 buffer traversal now expose contents without consumption. Explicit concrete generic
 records/enums now share those rules. [Buffer contract](docs/BUFFER-FOUNDATION.md) and
@@ -181,7 +184,8 @@ without changing the allocator ABI. Scoped borrowed collection elements and
 matching now have a [visitor example](examples/borrowed-visitor.uni). Concrete generic records/enums now have a [numeric and owning example](examples/generic-data.uni)
 and a [bounded contract](docs/GENERIC-DATA-CONTRACT.md). Generic functions over these data shapes now support the library-defined
 [FixedBuffer](core/fixed_buffers.uni), with filled construction and checked copying
-access for eligible copyable elements. Next prioritize the ownership primitives
-needed for extraction and failure-safe growth, demonstrated by a real collection. Lexically replaceable allocators need owner-domain
+access for eligible copyable elements. Owning buffers now provide last-element extraction and failure-safe explicit growth.
+Next integrate these primitives into a library-owned collection with a documented
+growth policy, then exercise it in a larger real program. Lexically replaceable allocators need owner-domain
 provenance and domain lifetime checks. Reflection and application libraries should
 follow these foundations rather than become compiler-specific services.

@@ -259,12 +259,16 @@ Try the [record-buffer byte histogram](examples/record-buffer.uni).
 
 For records that own buffers, `buffer_reserve(Item, capacity)` creates a valid
 empty collection and `buffer_push(mut items, move item)` transfers one item into
-it. Capacity is fixed; a full push consumes and destroys the offered item, returns
+it. Push never grows implicitly; a full push consumes and destroys the offered item, returns
 `buffer full`, and preserves the existing prefix. Cleanup visits only committed
 elements. Read-only scalar projections are supported; element mutation, views of owning elements,
 cloning and buffers nested inside owning-element buffers are excluded. Read-only
 iteration uses scoped aliases; views of copyable inner storage remain tied to the
 original owner.
+`buffer_pop(mut items)` transfers the last owner or returns `buffer empty`, retaining
+reserved backing. `buffer_grow(mut items, minimum)` explicitly increases capacity;
+allocation failure leaves all existing elements intact. Growth temporarily needs
+both old and new backing. Try the [pop and growth example](examples/owning-buffer-growth.uni).
 Try the [owning chunk collection](examples/owning-buffer.uni), and see the
 [precise admission and transfer contract](docs/OWNING-BUFFER-TEST-CONTRACT.md).
 

@@ -129,7 +129,7 @@ Zero count has no backing allocation. Oversize, overflow and unavailable storage
 return `allocation failed`. See [construction contract](docs/BUFFER-FOUNDATION.md).
 
 `buffer_reserve(Item, capacity: usize) -> !Buffer(Item)` creates an empty,
-fixed-capacity owning-element buffer. Positive capacity owns backing storage even
+owning-element buffer with explicitly reserved capacity. Positive capacity owns backing storage even
 at length zero; zero capacity does not allocate. The same stride and allocation
 limit checks apply. `buffer_push(mut items, item) -> !void` captures the destination
 place before evaluating the item once, retaining exclusive access across that
@@ -138,9 +138,19 @@ increments length. A full push destroys the offered item and returns `buffer ful
 leaving the committed prefix unchanged. Argument propagation occurs before push.
 Cleanup destroys committed elements in ascending order, then releases backing.
 Only read-only scalar projections through initialized elements are supported;
-whole-element extraction, mutation, replacement, owning-element views and clone
+arbitrary indexed extraction, mutation, replacement, owning-element views and clone
 are rejected. Scoped read-only iteration is supported as described below. Capacity is private to the owning-element descriptor. See the
 [owning-buffer contract](docs/OWNING-BUFFER-TEST-CONTRACT.md).
+
+`buffer_pop(mut items) -> !Item` transfers the last initialized owner, disarms its
+slot and shrinks length without releasing backing; empty returns `buffer empty`
+and retains the reservation. `buffer_grow(mut items, min_capacity) -> !void`
+captures the exclusive destination before evaluating capacity once. Requests at
+or below capacity are no-ops. Larger requests allocate a new slab while the old
+one is live, relocate only the committed prefix, publish the descriptor and
+raw-release the old slab without destroying children. Failed allocation preserves
+the entire collection. These operations apply only to eligible owning-record
+buffers, retain existing borrow rules and are unavailable in freestanding builds.
 
 The ownership checker tracks live/moved states and conservatively joins branches.
 Outer owners cannot move inside loops. Moves cannot invalidate a pending deferred
