@@ -449,6 +449,7 @@ class Interpreter:
             except OSError: return Result(error="output write failed")
             return Result()
         if name == "live_allocations": return self.live
+        if name == "buffer_capacity": return len(self.expr(args[0]).data)
         if name == "buffer_reserve":
             element = self.resolve(n.attrs["resolved"].elem.elem)
             capacity = self.expr(args[1])

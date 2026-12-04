@@ -87,6 +87,8 @@ def prepare_freestanding(ir):
                         pending.append(callee)
                 elif callee in _ALLOCATION_INTRINSICS:
                     reject(node, f"allocation intrinsic {callee} is unavailable")
+                elif callee == "buffer_capacity":
+                    reject(node, "buffer capacity inspection is unavailable")
                 elif callee in _HOST_INTRINSICS:
                     reject(node, f"host intrinsic {callee} is unavailable")
                 elif callee not in _PURE_INTRINSICS:

@@ -82,7 +82,8 @@ BUFFER_TYPE_OPERANDS = {"buffer", "buffer_reserve"}
 BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow"}
 RESERVED_DECLARATIONS = TYPES | {"print", "assert", "assert_eq", "fail", "sqrt", "context",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
-                                 "Buffer", "read_stdin", "write_stdout", "view", "IO"} | BUFFER_MUTATION_INTRINSICS
+                                 "buffer_capacity", "Buffer", "read_stdin", "write_stdout",
+                                 "view", "IO"} | BUFFER_MUTATION_INTRINSICS
 
 
 def type_operand(node):
@@ -962,6 +963,13 @@ class Checker:
                 self.fail("E122", "buffer_reserve requires a concrete record owning copyable-element buffers", args[0])
             self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
             return Ty("error", Ty("buffer", element))
+        if name == "buffer_capacity":
+            if len(args) != 1:
+                self.fail("E108", "buffer_capacity expects one buffer", n)
+            ty = self.expr(args[0], projection_base=True)
+            if ty.name != "buffer" or self.buffer_element_kind(ty.elem) not in {"owning", "dependent"}:
+                self.fail("E122", "buffer_capacity requires a buffer of owning records", args[0])
+            return Ty("usize")
         if name in BUFFER_MUTATION_INTRINSICS:
             if len(args) != (1 if name == "buffer_pop" else 2):
                 expected = {"buffer_push": "a mutable buffer and an item",

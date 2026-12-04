@@ -660,6 +660,9 @@ class MemoryEmitter(FunctionEmitter):
             return self.error_value(ty, self.expr(args[0]))
         if name == "live_allocations":
             return global_get(self.backend.allocator.live)
+        if name == "buffer_capacity":
+            buffer_type = args[0].attrs["resolved"]
+            return self.base_place(args[0]) + load(ty, self.layout(buffer_type).offset("capacity"))
         if name in {"buffer", "buffer_fill", "buffer_reserve", "clone"}:
             return self.allocate_buffer(n, args, name)
         if name == "buffer_push":

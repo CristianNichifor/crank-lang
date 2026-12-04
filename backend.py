@@ -467,6 +467,9 @@ class CBackend:
             self.line(f"if (uni_output({value}.data,(uni_u32){self.length(value,self.ty(args[0]))})) {{ {result}.failed=1; {result}.error={self.text('output write failed')}; }}")
             return result
         if name == "live_allocations": return self.temporary(ty,"uni_live_allocations")
+        if name == "buffer_capacity":
+            buffer = self.base_place(args[0])
+            return self.temporary(ty, f"({buffer}).capacity")
         if name == "buffer_reserve":
             return self.reserve_buffer(ty, args[1])
         if name == "buffer_push":

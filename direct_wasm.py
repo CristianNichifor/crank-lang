@@ -110,7 +110,7 @@ class DirectWasmBackend:
                        "enum_is", "enum_take", "enum_borrow"}
         allocation_calls = {"buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations"}
         allocation_calls |= BUFFER_MUTATION_INTRINSICS
-        supported = {"assert", "assert_eq", "sqrt", "view", "fail"} | allocation_calls
+        supported = {"assert", "assert_eq", "sqrt", "view", "fail", "buffer_capacity"} | allocation_calls
         def expression(n):
             if n.kind not in expressions:
                 self.fail(n, f"unsupported expression {n.kind}")
