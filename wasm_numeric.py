@@ -13,7 +13,7 @@ Reference: https://webassembly.github.io/spec/core/exec/numerics.html
 from dataclasses import dataclass
 
 from backend_ops import CheckKind as C, numeric_type, plan_arithmetic, plan_cast
-from wasm_binary import OP, const, local_get, local_set
+from wasm_binary import OP, const, local_get, local_set, local_tee
 
 
 @dataclass(frozen=True)
@@ -55,6 +55,39 @@ def _binary(ty, op, a=0, b=1):
 
 def _compare_const(ty, op, index, value):
     return local_get(index) + _c(value, ty) + _op(f"{ty}.{op}")
+
+
+def _checked_left_shift(ty, count, lhs, result):
+    """Consume the left operand on the stack and leave the checked result."""
+    w = _type(ty)
+    code = count + _op(f"{w}.shl") + local_set(result)
+    if ty.bits == 8:
+        # A u8 shift fits the i32 representation, but can exceed the u8 range.
+        bad = _compare_const(w, "gt_u", result, ty.bounds.upper - 1)
+    else:
+        # Reversing with the matching signedness detects lost value or sign bits.
+        suffix = "s" if ty.signed else "u"
+        bad = local_get(result) + count + _op(f"{w}.shr_{suffix}") + local_get(lhs) + _op(f"{w}.ne")
+    return code + _trap(bad) + local_get(result)
+
+
+def literal_shift(op, type_name, count, new_local):
+    """Return inline code for an in-range raw literal, or None for the helper path."""
+    ty = numeric_type(type_name)
+    if type(count) is not int or ty.signed is None or not 0 <= count < ty.bits:
+        return None
+    w = _type(ty)
+    immediate = _c(count, w)
+    if op == ">>":
+        suffix = "s" if ty.signed else "u"
+        return immediate + _op(f"{w}.shr_{suffix}")
+    if count == 0:
+        return b""
+    result = new_local()
+    if ty.bits == 8:
+        return _checked_left_shift(ty, immediate, None, result)
+    lhs = new_local()
+    return local_tee(lhs) + _checked_left_shift(ty, immediate, lhs, result)
 
 
 def _wide_arithmetic(op, ty):
@@ -107,14 +140,8 @@ def arithmetic(op: str, type_name: str) -> Helper:
         code = _trap(_compare_const(w, "ge_u", 1, checks[C.SHIFT_COUNT].bounds.upper))
         if C.OVERFLOW not in checks:
             return Helper((w, w), w, (), code + _binary(w, f"shr_{suffix}"))
-        code += _binary(w, "shl") + local_set(2)
-        if ty.bits == 8:
-            bad = _compare_const(w, "gt_u", 2, checks[C.OVERFLOW].bounds.upper - 1)
-        else:
-            # Recovering the original with the matching right shift proves that
-            # no significant/sign bits were lost, including negative lhs values.
-            bad = _binary(w, f"shr_{suffix}", 2, 1) + local_get(0) + _op(f"{w}.ne")
-        return Helper((w, w), w, (w,), code + _trap(bad) + local_get(2))
+        code += local_get(0) + _checked_left_shift(ty, local_get(1), 0, 2)
+        return Helper((w, w), w, (w,), code)
     if C.OVERFLOW in checks:
         if ty.bits == 64:
             return _wide_arithmetic(op, ty)

@@ -337,6 +337,11 @@ class FunctionEmitter:
                 else: code += const(1, "i32") + OP["else"] + self.expr(right)
                 self.labels.pop()
                 return code + OP["end"]
+            if n.value in {"<<", ">>"} and right.kind == "literal":
+                shift = wasm_numeric.literal_shift(n.value, ty.name, right.value,
+                                                   lambda: self.local(ty))
+                if shift is not None:
+                    return self.expr(left) + shift
             code, slots = self.eager(n.children)
             code += b"".join(local_get(i) for i in slots)
             operand_type = left.attrs["resolved"].name
