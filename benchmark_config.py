@@ -197,16 +197,19 @@ def render(report):
                 cells=[cell([r[m] for r in rows]) if m in rows[0] else '—'
                        for m in ['process_ms','guest_ms','compile_ms','instantiate_ms']]
                 lines.append(f'| {size} | {key} | {mode} | '+ ' | '.join(cells)+' |')
-    lines += ['', '| Variant | Large-input process peak RSS (KiB) |', '| --- | ---: |']
-    for key, value in report.get('rss_kib', {}).items():
-        lines.append(f'| {key} | {value} |')
+    if report.get('rss_kib'):
+        lines += ['', '| Variant | Large-input process peak RSS (KiB) |', '| --- | ---: |']
+        for key, value in report['rss_kib'].items():
+            lines.append(f'| {key} | {value} |')
+    else:
+        lines += ['', 'Peak RSS was not collected: `/usr/bin/time` was unavailable. No memory-footprint comparison is established.']
     lines += ['', '## Method and limitations', '',
               f'- {report["rounds"]} seeded randomized rounds; independent build and execution orders. Every result checked against an independent oracle; fourth-call samples have three checked warmups on a fresh instance.',
               '- Warm, unmanaged OS/toolchain caches. Full build means the complete command invocation, including artifact generation; cached Go/Zig builds may reuse compiler work.',
               '- Project-only quiet window, no machine-wide isolation. Range is observed min–max, not a confidence interval. No causal V8 tiering or universal speedup claim.',
               '- Linear duplicate detection is quadratic in entry count for every port. Unicode validator implementations and allocator/runtime behavior differ; Go includes GC. No equal-OOM or equal-peak-memory guarantee across language runtimes.',
               '- Artifact sizes are as-built, unstripped and include differing debug metadata/runtime payloads. Clang Wasm and native Unified retain default debug settings; see exact commands.',
-              '- RSS is a separate single process peak observation in KiB, includes runtime/Node and is not live parser heap usage. RSS runs are outside timed samples.',
+              '- When available, RSS is a separate single process peak observation in KiB, includes runtime/Node and is not live parser heap usage. RSS runs are outside timed samples.',
               '- Fourth-mode process wall includes all four calls; guest_ms times only the fourth. Native process wall and Wasm first/fourth guest time are distinct metrics. Fourth-call timing may include tiering and allocator reuse; it is not guaranteed steady state.',
               '', 'Exact commands, tool versions, source/artifact/input hashes, all samples and separate RSS observations are in raw.json.', '']
     return '\n'.join(lines)
