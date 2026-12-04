@@ -39,3 +39,6 @@ process wall and duplicate search. These are local results for one workload.
 `raw.json` includes each observation, the execution order, exact build
 commands, input and artifact hashes, and tool versions. `verification.json`
 contains the untimed checks and the pins required by measurement.
+
+See the [completed paired results and correctness gate](RESULTS.md). Use the same
+Python executable for verification and measurement; tool paths are pinned.

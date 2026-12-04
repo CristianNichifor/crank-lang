@@ -208,9 +208,12 @@ and exact oracle checks. The [experimental source package](docs/MVP-QUICKSTART.m
 provides minimal reproducible archive and build/smoke commands; it is not a stable
 release. The [native diagnostic profile](benchmarks/config/profile/FINDINGS.md)
 now localizes most of the measured native gap to duplicate comparison, with
-allocation/read/UTF-8 costs much smaller in these probes. Next test an isolated,
-semantics-preserving native byte-slice equality lowering before broader optimizer
-changes; hashed collections remain a route out of quadratic duplicate lookup.
+allocation/read/UTF-8 costs much smaller in these probes. Native `[]u8` equality
+now uses length-guarded, empty-safe memcmp while Wasm retains its existing loop.
+The [paired experiment](benchmarks/config/native-byte-equality/RESULTS.md) records
+a 1.744× median paired native process speed ratio on the configuration workload
+after the full sanitizer gate. Hashed collections remain a route out of quadratic
+duplicate lookup; Wasm allocator profiling remains a separate experiment.
 Introduce an owned Text type only with enforceable construction and mutation rules.
 Measure the collection policy against real workloads before making throughput claims. Lexically replaceable allocators need owner-domain
 provenance and domain lifetime checks. Reflection and application libraries should

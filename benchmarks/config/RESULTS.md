@@ -58,3 +58,8 @@ No optimizer, hash map or parser rewrite is included in these results.
 The subsequent [native diagnostic profile](profile/FINDINGS.md) localizes most
 of the measured native discrepancy to duplicate comparison, without modifying
 production parser semantics or claiming an explanation for the Wasm ordering.
+
+The subsequent [native byte-equality optimization](native-byte-equality/RESULTS.md)
+passed the full correctness/sanitizer gate and measured a 1.744× median paired
+process speed ratio on the same large configuration workload. The original
+results above remain unchanged historical evidence.
