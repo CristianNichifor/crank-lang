@@ -149,18 +149,18 @@ performance and Node module-compilation variance remain unresolved.
 ## Collection storage: copyable and owning buffers
 
 `buffer_fill(count, value)` now extends owning buffer storage to concrete copyable
-records, fixed arrays and bool as well as numeric scalars. Each element and clone
+records, fixed arrays, copyable enums and bool as well as numeric scalars. Each element and clone
 is independent; the numeric zero constructor and existing origin/destruction rules
 remain intact. The [byte histogram](examples/record-buffer.uni) uses record buffers
 across the interpreter, native code and both Wasm backends.
 
 `buffer_reserve(Item, capacity)` and `buffer_push(mut items, item)` add fixed-capacity
-collections of concrete records owning copyable buffers. An initialized prefix,
+collections of admitted copyable elements and concrete records owning copyable buffers. An initialized prefix,
 typed destruction and consuming insertion preserve ownership on success and
 failure. The [chunk collection](examples/owning-buffer.uni) demonstrates transfer
 and read-only scalar projection. [Owning-buffer contract](docs/OWNING-BUFFER-TEST-CONTRACT.md)
 
-`buffer_pop` now transfers the last initialized owner, while explicit `buffer_grow`
+`buffer_pop` now returns the last initialized element, while explicit `buffer_grow`
 relocates the committed prefix and preserves the source on allocation failure.
 The [growth example](examples/owning-buffer-growth.uni) exercises both primitives.
 This does not complete arbitrary owning-element storage or generic collections.
@@ -186,11 +186,15 @@ and a [bounded contract](docs/GENERIC-DATA-CONTRACT.md). Generic functions over 
 [FixedBuffer](core/fixed_buffers.uni), with filled construction and checked copying
 access for eligible copyable elements. Owning buffers now provide last-element extraction and failure-safe explicit growth.
 The library-defined [List](core/owned_list.uni) now wraps these primitives for
-eligible owning records. Its checked geometric growth policy retries the exact
+admitted copyable elements and eligible owning records. Its checked geometric growth policy retries the exact
 minimum once after a larger allocation fails, preserving the existing collection
 and releasing the offered owner on final failure. Repeated exact fallback can
 still cause quadratic relocation. Capacity inspection reads the existing logical
-descriptor without adding layout or allocator state.
+descriptor. The storage extension migrates every Buffer to data/length/capacity,
+while slices and public scalar exports retain their existing ABI. Call-scoped
+mutable projections lock the containing root; deferred projections resolve their
+address at cleanup. Complete-local copyable moves preserve their source.
+See the [operational contract](docs/OPERATIONAL-CONTRACT.md).
 The [owned packet reporter](docs/OWNED-PACKET-REPORT.md) validates binary input,
 borrows the collected payloads and consumes records in reverse order. No compiler
 changes were needed for this library/program slice. The [ByteBuf foundation](docs/BYTEBUF.md) now supports owned binary construction,

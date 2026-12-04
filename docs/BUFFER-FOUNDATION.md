@@ -1,5 +1,11 @@
 # Buffer construction and element lifetime
 
+> Historical slice contract. The [storage operational contract](OPERATIONAL-CONTRACT.md)
+> supersedes the earlier element-admission, descriptor and move restrictions below:
+> copyable enums are admitted, every Buffer has capacity, complete-local copyable
+> moves preserve the source, and explicit call-scoped mutable projections are supported.
+> Owning enums and nested owning-element buffers remain excluded.
+
 ## Baseline and approved first slice
 
 At baseline `82e824d`, `buffer(T, n)` zero-initializes numeric elements. `clone` borrows the source buffer and creates an independent owner. A buffer's destruction plan releases its backing allocation and clears the descriptor. Records, fixed arrays, enums and error unions containing owners already use typed destruction of their live contents. Baseline buffers contain only numeric elements, so release alone suffices for their backing storage. [Frontend](../frontend.py) · [Destruction plans](../backend_cleanup.py)

@@ -255,22 +255,24 @@ fn example() -> !usize {
 `buffer(T, length) -> !Buffer(T)` allocates zero-initialized numeric elements.
 `buffer_fill(length, value) -> !Buffer(T)` infers the element type and initializes
 each element with an independent copy of the value. It supports numeric scalars,
-bool, concrete fixed arrays and ordinary records recursively of those types.
+bool, concrete fixed arrays, ordinary records and copyable enums recursively of those types.
 Count and value evaluate once, in that order, even for empty or oversized requests;
-an error from either operand propagates before allocation. Strings, slices, enums,
+an error from either operand propagates before allocation. Strings, slices, owning enums,
 errors, contexts, generic element types and owning elements remain excluded.
 `clone` creates independent backing storage, including nested record/array values.
 Try the [record-buffer byte histogram](examples/record-buffer.uni).
 
-For records that own buffers, `buffer_reserve(Item, capacity)` creates a valid
+For admitted copyable elements and eligible records that own buffers,
+`buffer_reserve(Item, capacity)` creates a valid
 empty collection and `buffer_push(mut items, move item)` transfers one item into
 it. Push never grows implicitly; a full push consumes and destroys the offered item, returns
 `buffer full`, and preserves the existing prefix. Cleanup visits only committed
-elements. Read-only scalar projections are supported; element mutation, views of owning elements,
-cloning and buffers nested inside owning-element buffers are excluded. Read-only
+elements. Scalar projections and call-scoped mutable field/inner-buffer arguments
+are supported. Owner replacement, views or clones of owning elements, and nested
+owning-element buffers remain excluded. Read-only
 iteration uses scoped aliases; views of copyable inner storage remain tied to the
 original owner.
-`buffer_pop(mut items)` transfers the last owner or returns `buffer empty`, retaining
+`buffer_pop(mut items)` returns the last element or returns `buffer empty`, retaining
 reserved backing. `buffer_grow(mut items, minimum)` explicitly increases capacity;
 allocation failure leaves all existing elements intact. Growth temporarily needs
 both old and new backing. Try the [pop and growth example](examples/owning-buffer-growth.uni).
@@ -361,10 +363,14 @@ filled fixed buffers and checked copying access in Unified itself. Run the
 [definition and specialization rules](docs/GENERIC-FUNCTIONS.md).
 
 [core.owned_list](core/owned_list.uni) adds library-defined construction, append and
-LIFO extraction for eligible owning records. Append normally doubles full capacity
+LIFO extraction for admitted copyable elements and eligible owning records. Append normally doubles full capacity
 with checked arithmetic, retrying the exact minimum once if the larger allocation
 fails. Repeated fallback can still cause quadratic relocation; reserve known counts.
-`buffer_capacity` reads logical owning-buffer capacity without consuming the owner.
+`buffer_capacity` reads logical buffer capacity without consuming the owner.
+Every buffer now carries capacity; legacy constructors expose capacity equal to
+length. `move` of a complete copyable local copies and preserves its source.
+The [storage example](examples/storage-collections.uni) prints `123` and checks
+that all allocations are released; see the [operational contract](docs/OPERATIONAL-CONTRACT.md).
 The [owned packet reporter](docs/OWNED-PACKET-REPORT.md) parses real binary frames,
 visits their owned payloads and consumes them in reverse frame order. Failed append
 preserves existing entries and destroys the offered owner once. This library uses

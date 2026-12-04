@@ -1,0 +1,172 @@
+# Operational contract: access, initialization, cleanup and failure
+
+Status: implemented first storage slice. Final gate: 889/889 conformance cases,
+compiler unit tests passed, 83 native ASan/UBSan/LSan cases, and 488 Direct/Clang
+entry comparisons across 115 supported fixtures (230 differential gate checks).
+All 47 frozen paths matched after verification. **[existing]** marks behavior
+already present at baseline `38eaaf6`; **[slice 1]** marks this extension;
+**[next]** remains deferred. This slice does not support arbitrary `T`.
+
+Engines: typed-IR interpreter (`runtime.py`), native C through Clang (`backend.py`), Clang Wasm, and direct Wasm (`direct_wasm*.py`). Where this contract is silent, [SPEC.md](../SPEC.md) applies.
+
+## 1. Aliases, origins and reborrows
+
+### Existing guarantees
+
+- **Binding granularity.** Loans, origins and liveness are tracked per lexical binding identity (`liveness.Bindings`), not per field or index. Disjoint fields and indices are never proven independent. [existing]
+- **Shared and exclusive access.** `let` forbids mutation through the binding. A `mut` parameter borrows exclusively. Overlapping argument roots are rejected when one is exclusive. Buffer and ByteBuf mutation intrinsics capture the destination place first, then protect its roots while their remaining operands evaluate (`ownership.py` `protected`). [existing]
+- **Transitive origins.** A view carries the set of backing bindings it may originate from. That set propagates through projections, local view bindings, helper calls that forward a slice, branches and recursion (`origins.py`). `effective_live` keeps every possible backing root alive while the view is live. A view escapes through a return only when every possible root is a read-only slice parameter. [existing]
+- **Scoped read-only aliases.** `match borrow PLACE` and `for item in PLACE` over owning-record buffers evaluate the place and its indices once. They bind a non-owning alias that is never a drop candidate (`borrow_alias`) and freeze the whole original root against mutation, moves, push, pop and grow until the arm or iteration scope and its defers finish. A later change to an index does not redirect the alias. [existing]
+- **Mutable slice descriptors.** Rebinding a `mut []T` parameter redirects its local descriptor. Writes require writable backing on every possible path. Redirect sets are joined at branches, loop heads and breaks. A redirected descriptor therefore can alias another parameter's backing, so blanket `restrict` or `noalias` lowering is unsound. [existing]
+
+### Slice 1: call-scoped mutable projection (decision D)
+
+The slice adds no new alias binding or syntax. It admits the existing call-argument form `f(mut stablePlace[index].field)` where the place reaches an initialized element of capacity storage, including an eligible owning-record element.
+
+1. **Single evaluation.** The root place, each index and the field path are evaluated exactly once, left to right in argument order. The index is bounds-checked against `len` (not capacity) at capture time. An index in spare capacity traps before anything changes.
+2. **Reservation span.** The whole transitive root is reserved exclusively from the moment that argument's place is captured, through the evaluation of every later argument and through the call itself. A later argument that propagates with `try` releases the reservation during unwinding. No element value has changed at that point, because the call has not started.
+3. **Rejected while reserved.** The same root cannot be reached through another route during the span: a later or earlier argument reading the root or a sibling field, a helper call taking the root, a redirected `mut []T` descriptor, push, pop, grow, or a move of the root or its owner. Detection works at binding granularity, as for existing mutable arguments.
+4. **No owner replacement.** Through the projected `mut` parameter, the callee can mutate scalar fields and the elements of an inner copyable buffer. It cannot replace or move an owning field. The existing "Replacing an owning binding" and partial-move rejections apply unchanged. No borrowed owner value escapes.
+5. **No alias lifetime.** The reservation ends when the call returns. There is no drop candidate, and cleanup timing is unchanged.
+6. **Deferred projections (reviewer ruling).** `defer f(mut items[i].field)` keeps existing defer semantics. The binding identities of `items` and `i` are captured at registration. The place, the index and the bounds check are evaluated at cleanup, against the backing and `len` current at that moment. Registration does not reserve the root, so push, pop and grow between registration and exit stay legal. Moving the root is rejected, as for any deferred use. An index that is out of range at cleanup traps during cleanup. A backend must not compute an element address at registration: after a relocating grow, the deferred write must land in the new slab (matrix row M6). If a backend cannot meet this, the deferred form is rejected in slice 1 rather than captured early.
+
+### Next slices
+
+Scoped mutable aliases that outlive a call, replace and extract, `for mut` over owning elements, and views of owning elements. [next]
+
+## 2. Initialization states and destructor obligations
+
+### States
+
+Each owning slot is in exactly one state: **Uninit** (no value, no obligation), **Init** (one complete value, exactly one destruction obligation), or **MovedFrom** (statically consumed, no obligation). The ownership checker models local bindings as `(type, live, borrowed)` and joins branches conservatively: a binding is live only when it is live on both paths. Collection slots are tracked at run time by the initialized prefix `[0, len)`. Slots at or beyond `len` are Uninit regardless of their bytes. A tag of zero is not proof of initialization. [existing]
+
+### Transitions
+
+| Transition | Ordering requirement | Status |
+| --- | --- | --- |
+| reserve | Check stride against 64 MiB before multiplying. Publish `len = 0`. A positive capacity owns one allocation. | existing |
+| push | Capture the destination, then evaluate the item once. When full, destroy the offered item once and return `buffer full`. Otherwise transfer the item into slot `len`, disarm it, then increment `len`, with no fallible step in between. | existing |
+| pop | When empty, return `buffer empty` and keep the reservation. Otherwise transfer slot `len-1` out, disarm it, then decrement `len`. Never allocate or release. | existing |
+| grow | Allocate the new slab while the old slab is live. Relocate only `[0, len)` bytewise, publish the new data and capacity, then release the old slab raw, without its children's destruction plans. On failure, change nothing. | existing |
+| `List.push` | Keep the item until the push succeeds. On growth failure, preserve the list and destroy the item once. | existing |
+| replace, extract, swap-remove | Not in slice 1. | next |
+| copyable element reserve, push, pop, grow | The same prefix rules apply with no destruction plan. A full push returns `buffer full`. Popping a copyable element copies it out. | slice 1 |
+| legacy constructors (`buffer`, `buffer_fill`, `clone`, `read_stdin`) | Publish `capacity = len`. Zero length publishes a null pointer with capacity 0. | slice 1 |
+| `bytebuf_into_bytes` | Zero-copy pointer handoff, with no shrink and no copy. The published capacity is `len`, as for every legacy constructor. Release is by pointer only, so the builder's larger physical block is still freed correctly. | slice 1 |
+
+### Partial initialization and rollback
+
+A fallible builder keeps `0 <= k <= capacity`. When a language error unwinds the builder, the in-progress element's temporaries unwind first. Each committed element is then destroyed exactly once in ascending order, and the backing is released through its original domain ([BUFFER-FOUNDATION.md](BUFFER-FOUNDATION.md)). Pending owning call arguments are released if a later argument propagates (`tests/pass/argument-cleanup.uni`). [existing] The same rule for partially built record and array literal fields is specified in SPEC but is not directly covered by a named test. Matrix row 8 must cover it. [verify]
+
+### Ownership transfer
+
+A named owner moves only with `move name`. A fresh owning expression transfers directly. A whole-buffer move carries the prefix and release obligation together. Partial moves of fields or elements, replacement of owning bindings, and shadowing an owning binding are rejected. [existing]
+
+### Copyable move (decision B)
+
+`move x` on a complete local of a concrete copyable type is a by-value copy. The source binding stays live and unchanged. A copyable aggregate (record, fixed array, copyable enum) is copied deeply, so later mutation of either side is invisible to the other in every engine. The interpreter must not share Python `dict` or `list` objects. Owners still consume their source. The existing rejections stay: partial moves, moves while protected or deferred, moves of borrowed bindings, and outer moves in loops for owners. No backend may clear, zero or retag the source of a non-owner move. [slice 1]
+
+### Storage admission (decision C)
+
+Admitted for reserve, push, pop, grow and capacity: numeric scalars, bool, copyable fixed arrays, copyable ordinary records, copyable enums, and the existing eligible owning records. `buffer(T, n)` stays numeric-only. Fill and clone admit copyable enums. Owning enums, buffers or fixed arrays of owners as direct elements, nested owning-element containers, ByteBuf, `str`, views, contexts, error unions and recursive forms are rejected in slice 1. [next] Raw fixed arrays remain excluded as generic `Type` arguments; array fields in admitted records remain supported.
+
+## 3. Cleanup timing
+
+### Existing rules, to be preserved exactly
+
+- **ASAP drops.** After liveness analysis, `insert_last_use_drops` places a `drop` for each owning local and consumed owning parameter at the first full-statement boundary after its last established use, within its declaring block. Branches and loops are handled conservatively. A live view or a pending defer extends the lifetime of every effective backing root. When several owners die at the same statement, they drop in descending binding identity, which is reverse declaration order.
+- **Structured exits.** Return, break and continue do not insert drops. Structured cleanup handles them, and return values are captured before cleanup.
+- **Scope exit.** Per scope, from inner to outer: deferred calls run in reverse registration order (LIFO), then the remaining registered owners are destroyed in reverse registration order (`CleanupScheduler.unwind`, `Interpreter.block`).
+- **Defers.** Names and context bindings bind at registration, and values are read at exit. A defer must return `void`, cannot use `try`, and cannot move an owner.
+- **Temporaries.** An unconsumed temporary dies at the end of its full statement. Each evaluation of a `while` condition has its own temporary boundary. Pending call arguments remain caller-owned until all arguments are evaluated.
+- **Typed destruction order.** Record fields are destroyed in reverse declaration order, through `DestroyField` over the reversed field list. Fixed arrays and initialized buffer prefixes are destroyed in ascending index order (`ForEach`, `ForEachBuffer`). An enum destroys only its active variant, then clears its tag. An error union destroys its payload only on success.
+
+Step 1 must not replace ASAP drops with uniform lexical LIFO, and must not reverse element order. An interior alias never changes these timings. It only extends the root's lifetime under the view rule.
+
+### Observability
+
+Destruction order is only indirectly observable from source. Tests can watch `live_allocations()` deltas between statements and inside defers, and printing from defers. Element and field ordering therefore needs structural evidence: emitted C or IR `drop` sequences and destruction-plan actions, checked by unit tests.
+
+## 4. Errors, traps and instances
+
+- **Language errors** (`fail`, `buffer full`, `buffer empty`, `allocation failed`, and host I/O errors in Wasm) are ordinary values. `try` propagation runs every defer and owner cleanup between the failure and the handler. The four engines must agree on output and live-allocation counts. [existing]
+- **Traps** (bounds, overflow, division, cast, shift, stack exhaustion, an uninitialized index) and **host aborts** (exceptions, invalid callback results, reentry) bypass guest cleanup. Native terminates the process. A Wasm public entry resets the stack on the next call but does not reclaim heap blocks abandoned by the trapped invocation. Only a fresh instance guarantees complete reclamation. [existing]
+- **Repeated instances.** A Wasm instance has one implicit allocator domain with process or instance lifetime. Repeated calls on one instance after *language errors* must return to the same live count and must be able to reuse freed blocks. After a *trap*, the next call may proceed, but a leak-free state is not promised. Allocation success depends on fragmentation, not on total free bytes. [existing]
+- **Slice 1.** No new operation may trap where an equivalent error exists: running out of memory and hitting a capacity limit remain errors. An out-of-range mutable projection traps, as indexing does, including at deferred cleanup. After a trap there is no promise about the container. [slice 1]
+
+## 5. Slice 1 test matrix
+
+Row kinds:
+- `+`: an accepted program. Every `.uni` fixture runs under `conformance.py`, which requires identical stdout on the interpreter, native, Clang Wasm and direct Wasm, and clean native ASan, UBSan and LSan. Each fixture asserts its live-allocation count.
+- `−`: a reject test with the expected code on its first line.
+- `E`: error recovery.
+- `T`: a trap.
+- `S`: a structural or unit check.
+
+The new `.uni` fixtures and `examples/storage-collections.uni` are listed in `DIRECT_REQUIRED`.
+
+| # | Kind | Evidence | Trace |
+| --- | --- | --- | --- |
+| C1 | + | `tests/pass/storage-copyable-elements.uni` | Reserve, push to `buffer full`, grow, LIFO pop, `buffer empty`, and capacity that never shrinks. Covers u8, i64 (pop values, a scalar regression), bool, a copyable record with a `[2]u32` field, and a copyable enum with unit, scalar and record payloads. Copy independence holds after push and pop. |
+| C2 | + | `tests/pass/storage-legacy-capacity.uni` | `buffer`, `buffer_fill`, `clone`, zero-length `buffer` and zero-count fill give `capacity == len`. Zero length adds no live allocation. A full legacy buffer rejects push with `buffer full`, grows, then accepts push. A view, a range and a `mut []u8` argument work after relocation. |
+| C3 | + | `tests/pass/copyable-move.uni` | `move` of a scalar, record, fixed array or enum, and of a unit enum through `match move`, leaves the source live. Deep independence holds after mutating either side. Covered as an argument, a field initializer and a return. |
+| C4 | + | `tests/pass/owned-list-copyable.uni`, `examples/storage-collections.uni` | `core.owned_list` over u8, i32, copyable records and copyable enums: growth from zero and from one, LIFO pop, and `buffer empty`. The caller's value survives a copy-in. The example's exact stdout (`123`) and zero live allocations are checked in `tests/test_storage_slice.py`. |
+| C5 | E | C1 | A grow to an oversized request returns `allocation failed` and preserves `len`, capacity and values. |
+| O1 | + | `tests/exit/storage-destination-order.uni` | Exact trace on legacy-constructed copyable buffers. Each indexed push, pop or grow destination is evaluated exactly once, before later operands. A `try` failure in a later item or capacity operand exits after the destination has been evaluated, and the buffer is unchanged. |
+| M1 | + | `tests/pass/storage-mut-projection.uni` | `bump(mut items[index()].n)` on owning-record storage: a counter shows a single evaluation, and the write is visible. `poke(mut items[i].bytes)` mutates an inner byte. On copyable-record storage, the index is captured before it later changes. |
+| M2 | E | M1 | `add(mut items[index()].n, try bad())`: the index is evaluated once, propagation leaves the element and the live count unchanged. |
+| M3 | − | `tests/reject/storage-mut-projection-{read,helper,push,sibling}.uni` | E112 for a projection combined with any of: a later read of the root, a helper taking the root, the whole root as a second `mut`, or a sibling element's owning field. |
+| M4 | − | `tests/reject/storage-mut-projection-owner.uni` | E160: a callee replaces the projected owning field. |
+| M5 | − | `tests/reject/storage-deferred-projection-move.uni` | E160: a deferred projection blocks moving the root. |
+| M6 | + | `tests/pass/storage-deferred-projection.uni` | `defer bump(mut items[i].n)`, then a relocating grow, a push and a change to `i`. The write lands at cleanup at the new index, in the new slab, on both the return path and the `try`-failure path. |
+| M7 | T | `tests/trap/storage-projection-spare.uni` | A projection at `items.len` inside spare capacity traps (R004). |
+| M8 | T | `tests/trap/storage-deferred-projection-shortened.uni` | A deferred projection registered in bounds, followed by a pop that shortens the prefix, traps at cleanup (R004). |
+| R1 | − | `tests/reject/storage-{owning-enum-element,str-element,nested-owning-element,context-element}.uni` | E122 for a direct owning enum, `str`, a nested owning-element buffer, and a context. |
+| R2 | − | `tests/reject/copyable-move-owner-consumed.uni`, `enum-extra-unit-move.uni`, existing `use-after-move`, `partial-move`, `defer-move` | E160: owners still consume, and a field projection is still a partial move. |
+| A1 | S | `tests/test_owning_buffer_construction.py` (`test_reserve_element_admission`, `test_reserve_rejects_context_buffer_field`), `tests/test_buffer_foundation.py` (`test_fill_type_boundary`) | Admits scalars, records with arrays, copyable enums, and a record with a copyable enum field and an owner. Rejects an owning enum, a context, and a context nested in a record field, a fixed array, an enum payload or a `Buffer` field, for both reserve and fill. |
+| W1 | E | `tests/test_storage_slice.py` (`test_copyable_growth_oom_recovers_on_a_two_page_instance`), `tests/test_owned_list.py` (`test_geometric_failure_exact_retry_and_both_fail_recovery`) | Real two-page Wasm instances on Clang and direct. A 4100-slot `List(i64)` cannot grow, preserves its prefix and recovers, three times on the same instance. An owning list fits 1001 slots and fails at 1002. |
+| W2 | S | `tests/test_storage_slice.py` (`test_copyable_pop_returns_values_not_addresses`) | Clang and direct Wasm return popped i64 values, not addresses. |
+| S1 | S | `tests/test_backend_layouts.py` (`test_descriptors_keep_64_bit_length`), `tests/test_owning_buffer_construction.py` (`test_capacity_layout_and_typed_cleanup`), `tests/test_bytebuf.py` (`test_descriptor_layout_cleanup_and_resource_profile`) | `Buffer(T)` is 24 bytes with `len` at offset 8 and `capacity` at offset 16 on native64 and wasm32. `[]T` and `str` stay at 16 bytes with no capacity. Owning buffers plan `ForEachBuffer` then `ReleaseBuffer`. |
+| S2 | S | `tests/test_owning_buffer_construction.py`, `tests/test_owned_list.py` | Byte limits come from the target stride: 2796202 slots of a 24-byte element, 64 MiB divided by 32, and a 16000024-byte record. |
+| S3 | S | existing `tests/test_backend_cleanup.py` | Field, array, enum and unwind order is unchanged. The slice adds no new cleanup structure test. ASAP timing is evidenced only through live-allocation assertions placed before last uses in C1 and C2. |
+
+The post-gate audit found and fixed nested owning-enum admission: enum payload
+paths now require copyable data even when the containing record owns buffers.
+`tests/reject/storage-nested-owning-enum-field.uni` and unit vectors cover nested
+fields, arrays and owning-record payloads; `Tagged {mode: Mode, item: Item}` stays
+admitted. Interpreter adoption is now allocation-free and preserves the backing
+object. Private logical capacity metadata keeps ByteBuf finish at `capacity=len`
+without copying its spare-capacity slab. The storage transition fixture and
+interpreter identity test cover no-op growth, failed growth, pop and push.
+
+## 6. Slice 1 acceptance criteria
+
+1. One `Buffer(T)` descriptor `{data, len, capacity}` exists per target for every admitted element type. `[]T`, the public scalar export ABI, `mut []T` redirect semantics and ByteBuf behavior are unchanged. Every constructor and adaptation path sets capacity per section 2.
+2. Admission is exactly decision C. Everything else is rejected with a diagnostic.
+3. Copyable `move` copies and never clears its source on any engine. Owners still consume.
+4. Call-scoped mutable projection satisfies section 1 items 1–6.
+5. Cleanup timing (section 3) and the error/trap boundary (section 4) are unchanged.
+6. Layout-budget tests are recomputed from the target stride, and the real out-of-memory and recovery assertions stay.
+7. The original 822-case baseline is kept as history. The new rows are added. The full conformance, unit and native sanitizer gate runs after implementation and tests freeze; fixes require a new freeze and verification. There are no timed benchmarks.
+
+## 7. Target validation inventory (read-only, 2026-12-04)
+
+- **Host:** x86_64 only. No ARM64 hardware.
+- **ARM64 emulation available:** `qemu-aarch64-static`, registered through binfmt_misc. `zig cc -target aarch64-linux-musl -static` produces static AArch64 binaries that run under emulation. A malloc and stdio smoke test passed. No glibc AArch64 sysroot or `aarch64-linux-gnu-gcc` is present, and Clang alone lacks a sysroot. AArch64 sanitizer runs have not been checked and should be assumed unavailable. Emulated execution is evidence of behavior, not of performance or exact hardware memory-model behavior.
+- **Wasm:** node 25 (V8) and `gjs` (SpiderMonkey, used by `tests/wasm-spidermonkey.mjs`) are available, as are `wasm-ld` and Clang's `wasm32` target. Standalone runtimes (wasmtime, wasmer, wasm3, iwasm, WasmEdge), `wasm-opt` and `wasm2wat` are absent. No WASI sysroot is present. Standalone-runtime validation is blocked without installation, which is out of scope.
+
+### Storage-specific ARM64 smoke
+
+Generated C for `examples/storage-collections.uni` and
+`tests/pass/storage-deferred-projection.uni` was compiled with Zig 0.17.1:
+
+```sh
+ZIG_GLOBAL_CACHE_DIR=/tmp/zigc ZIG_LOCAL_CACHE_DIR=/tmp/zigl \
+  zig cc -target aarch64-linux-musl -std=c11 -O1 -static module.c -lm -o arm
+qemu-aarch64-static ./arm
+```
+
+QEMU 11.1.1 produced exact output `123\n` and `recovered\n26\n`, respectively,
+with exit 0 and embedded allocation-count assertions passing. These were static
+AArch64 ELF binaries under user-mode emulation, not real hardware tests. No ARM
+sanitizers or performance measurements were run.

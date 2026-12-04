@@ -1,5 +1,11 @@
 # Buffers of owners
 
+> Historical slice contract. The [storage operational contract](OPERATIONAL-CONTRACT.md)
+> supersedes the earlier element-admission, descriptor and move restrictions below:
+> copyable enums are admitted, every Buffer has capacity, complete-local copyable
+> moves preserve the source, and explicit call-scoped mutable projections are supported.
+> Owning enums and nested owning-element buffers remain excluded.
+
 `buffer_reserve(Item, capacity: usize) -> !Buffer(Item)` allocates uninitialized backing storage for a concrete named record. The record must contain at least one existing `Buffer(copyable)` leaf, directly or through ordinary records and concrete fixed arrays. Other leaves follow the concrete copyable-data restrictions. Strings, views, contexts, enums, error unions, unresolved generic forms, recursive types and buffers of owning elements are excluded from the element graph. Ordinary arrays, records, variants and error unions may still carry a whole supported buffer through existing ownership transfers.
 
 Reservation checks the target’s padded element stride against the 64 MiB request limit before multiplication. Zero capacity yields a null, empty owner and adds zero live allocations. Positive capacity owns one allocation immediately, even when its logical length is zero. Allocation failure returns the ordinary `allocation failed` error.

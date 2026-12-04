@@ -98,14 +98,16 @@ stable. These rules are conservative: disjoint indices are not proven independen
 ## Ownership
 
 Copyable `Buffer(T)` storage admits numeric scalars, bool,
-fixed arrays and ordinary records recursively containing only these types.
-Strings, slices, errors, enums, contexts, unresolved generic types and owning
+fixed arrays, ordinary records and copyable enums recursively containing only these types.
+Strings, slices, errors, contexts, unresolved generic types and owning
 elements are excluded from this copyable subset, including inside zero-length arrays.
 Fixed-capacity owning-element buffers additionally admit concrete named ordinary
 records containing `Buffer(copyable)` leaves through records and fixed arrays.
 Nested buffers of owning elements remain excluded. Fixed arrays, records, and enums recursively
 containing buffers are owners too. Plain values copy; owners move. A transfer of a named
 owner requires `move name`; freshly constructed owning values transfer directly.
+`move name` on a complete copyable local copies its value and leaves the source live,
+including after generic specialization. Copyable aggregates retain independent value semantics.
 Consumed parameters own their values; slice parameters and mutable parameters
 borrow. A borrowed parameter cannot be moved out.
 
@@ -129,32 +131,35 @@ Zero count has no backing allocation. Oversize, overflow and unavailable storage
 return `allocation failed`. See [construction contract](docs/BUFFER-FOUNDATION.md).
 
 `buffer_reserve(Item, capacity: usize) -> !Buffer(Item)` creates an empty,
-owning-element buffer with explicitly reserved capacity. Positive capacity owns backing storage even
+buffer of any admitted copyable element or eligible owning record with explicitly reserved capacity. Positive capacity owns backing storage even
 at length zero; zero capacity does not allocate. The same stride and allocation
 limit checks apply. `buffer_push(mut items, item) -> !void` captures the destination
 place before evaluating the item once, retaining exclusive access across that
-evaluation. Named items require `move`. Success transfers the complete item and
+evaluation. Named owning items require `move`; copyable items copy. Success transfers the complete item and
 increments length. A full push destroys the offered item and returns `buffer full`,
 leaving the committed prefix unchanged. Argument propagation occurs before push.
 Cleanup destroys committed elements in ascending order, then releases backing.
-Only read-only scalar projections through initialized elements are supported;
-arbitrary indexed extraction, mutation, replacement, owning-element views and clone
-are rejected. Scoped read-only iteration is supported as described below. Only the
-owning-element descriptor stores capacity. See the
+Owning-element projections support scalar reads and explicit call-scoped mutable
+arguments, including fields and inner buffers. Arbitrary indexed owner extraction,
+owner replacement, owning-element views and owning-element clone remain rejected.
+Scoped read-only iteration is supported as described below. Every buffer descriptor
+stores data, length and capacity; slice descriptors remain data and length. Legacy
+constructors, clone, input reads and ByteBuf finish publish capacity equal to length.
+ByteBuf finish still transfers its allocation without copying. This is an internal
+layout migration; the public scalar ABI is unchanged. See the
 [owning-buffer contract](docs/OWNING-BUFFER-TEST-CONTRACT.md).
 
-`buffer_pop(mut items) -> !Item` transfers the last initialized owner, disarms its
+`buffer_pop(mut items) -> !Item` returns the last initialized element, disarms its
 slot and shrinks length without releasing backing; empty returns `buffer empty`
 and retains the reservation. `buffer_grow(mut items, min_capacity) -> !void`
 captures the exclusive destination before evaluating capacity once. Requests at
 or below capacity are no-ops. Larger requests allocate a new slab while the old
 one is live, relocate only the committed prefix, publish the descriptor and
 raw-release the old slab without destroying children. Failed allocation preserves
-the entire collection. These operations apply only to eligible owning-record
-buffers, retain existing borrow rules and are unavailable in freestanding builds.
+the entire collection. These operations apply to all admitted buffer elements, retain existing borrow rules and are unavailable in freestanding builds.
 
 `buffer_capacity(items) -> usize` reads the reserved element count of an
-eligible owning-record buffer. It evaluates its operand once, borrows it for
+supported buffer. It evaluates its operand once, borrows it for
 the read, and follows existing alias and temporary cleanup rules. This count
 includes initialized slots and spare slots. Allocator rounding does not change
 it. Pop leaves capacity unchanged. The query is unavailable in freestanding
@@ -163,13 +168,23 @@ builds.
 The `core.owned_list` library doubles a full list's capacity when the larger
 request is representable and exceeds the exact minimum. If the larger request
 fails, it tries the exact minimum once. Repeated exact fallback can relocate a
-quadratic number of elements. Append consumes the offered item at call time.
-If growth ultimately fails, the list survives and the call destroys the item.
+quadratic number of elements. Append consumes an offered owner at call time and
+copies a copyable item. If growth ultimately fails, the list survives and the call
+destroys an offered owner.
 
 The ownership checker tracks live/moved states and conservatively joins branches.
 Outer owners cannot move inside loops. Moves cannot invalidate a pending deferred
 use, an earlier operand/argument, or an active assignment destination. The analysis
 may reject valid programs whose safety requires path-sensitive reasoning.
+
+Call-scoped `mut items[index].field` captures the place and checks the index once
+against length. The whole transitive root stays exclusive through later argument
+evaluation and the call; disjoint indices are conservatively overlapping. A callee
+cannot move or replace a borrowed owning field. For a deferred call, lexical binding
+identities are retained at registration, but place, index and bounds evaluate at
+cleanup against the current backing. Intervening growth is allowed; moving a root
+with a pending deferred use is rejected. A shortened prefix can therefore trap at
+cleanup. See [operational contract](docs/OPERATIONAL-CONTRACT.md).
 
 ## Enums and exhaustive matching
 
@@ -493,7 +508,7 @@ Arguments admit numeric types, bool, str, ordinary records/enums, nested concret
 Generic functions may use their Type parameters in data applications in signatures,
 constructors and match arms. Specializations share the concrete data-instance interner
 with the base program. Existing move rules apply after substitution: `move` on
-copyable T is rejected, and an owning T requires explicit transfer. See the
+copyable T copies without consuming its source, and an owning T requires explicit transfer. See the
 [generic function contract](docs/GENERIC-FUNCTIONS.md).
 
 A compilation admits 256 distinct instances, at most 64 concrete storage levels for a layout involving generic data, and 4096 characters per generic display name. Exceeding these bounds produces E183. Declaration cycles, including expanding dependencies in unused templates, are rejected. The [generic data contract](docs/GENERIC-DATA-CONTRACT.md) specifies identity, admission and storage behavior.
