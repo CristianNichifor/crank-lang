@@ -238,7 +238,7 @@ class BackendLayouts:
             return Struct((Field('data', Array(Reference(ty.elem), max(1, ty.size))),))
         if ty.name in {'slice', 'buffer'}:
             fields = (Field('data', Pointer(ty.elem)), Field('len', SCALARS['u64']))
-            if ty.name == 'buffer' and self._destruction.plan(ty.elem).owns:
+            if ty.name == 'buffer':
                 fields += (Field('capacity', SCALARS['u64']),)
             return Struct(fields)
         if ty.name == 'error':

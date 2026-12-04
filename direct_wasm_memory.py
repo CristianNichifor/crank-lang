@@ -543,8 +543,9 @@ class MemoryEmitter(FunctionEmitter):
         code += self.checked_buffer_allocation(local_get(length), width) + local_set(pointer)
         code += local_get(pointer) + OP["if"] + BLOCK_VOID
         code += payload + local_get(pointer) + memory_op("i32.store", offset=self.layout(buffer_ty).offset("data"))
-        count_field = "capacity" if name == "buffer_reserve" else "len"
-        code += payload + local_get(length) + store(Ty("usize"), self.layout(buffer_ty).offset(count_field))
+        code += payload + local_get(length) + store(Ty("usize"), self.layout(buffer_ty).offset("capacity"))
+        if name != "buffer_reserve":
+            code += payload + local_get(length) + store(Ty("usize"), self.layout(buffer_ty).offset("len"))
         if name == "clone":
             code += local_get(pointer) + self.data(local_get(source), buffer_ty) + size + OP["i32.wrap_i64"] + memory_copy()
         elif name == "buffer_fill":
@@ -616,7 +617,7 @@ class MemoryEmitter(FunctionEmitter):
         part, element = self.capture(self.element(buffer, buffer_ty, local_get(index)), Ty("u32"))
         code += part
         payload = add_offset(result, self.layout(ty).offset("value"))
-        code += self.write(payload, local_get(element), ty.elem)
+        code += self.write(payload, self.read(local_get(element), ty.elem) if not is_aggregate(ty.elem) else local_get(element), ty.elem)
         code += self.clear(local_get(element), ty.elem)
         code += buffer + local_get(index) + store(Ty("usize"), self.layout(buffer_ty).offset("len"))
         return code + OP["end"] + result
@@ -741,6 +742,7 @@ class MemoryEmitter(FunctionEmitter):
         code += local_get(length) + const(0, "i64") + OP["i64.ne"] + OP["if"] + BLOCK_VOID
         code += result + self.data(address, source_ty) + store(Ty("u32"), layout.offset("data"))
         code += result + local_get(length) + store(Ty("usize"), layout.offset("len"))
+        code += result + local_get(length) + store(Ty("usize"), layout.offset("capacity"))
         code += OP["else"] + self.data(address, source_ty) + call(self.backend.allocator.release)
         return code + OP["end"] + self.clear(address, source_ty) + result
 

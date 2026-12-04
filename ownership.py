@@ -37,7 +37,10 @@ class Ownership:
             target=n.children[0]
             if target.kind!="name" or target.value not in self.env: self.fail(n,"Only complete local bindings may be moved; partial moves are not supported")
             name=target.value; ty,live,borrowed=self.env[name]
-            if not owns(ty,self.ir.records): self.fail(n,"move requires an owning value")
+            if not owns(ty,self.ir.records):
+                # A plain value is copied: the source stays live and unrestricted.
+                if not live: self.fail(n,f"Use of moved or possibly moved value {name!r}")
+                return
             if not consume: self.fail(n,"move is only valid where ownership is transferred")
             if not live: self.fail(n,f"Value {name!r} was already moved")
             if borrowed: self.fail(n,f"Cannot move borrowed binding {name!r}")

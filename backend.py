@@ -470,6 +470,7 @@ class CBackend:
         if name == "read_stdin":
             result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
             self.line(f"{result}.error=uni_read_all(&{result}.value.data,&{result}.value.len);")
+            self.line(f"{result}.value.capacity={result}.value.len;")
             self.line(f"{result}.failed={result}.error.len != 0;")
             return result
         if name == "write_stdout":
@@ -518,7 +519,7 @@ class CBackend:
             self.line(f"if ({length} > UNI_ALLOCATION_LIMIT / sizeof({self.ctype(element)})) {{")
             self.indent+=1; self.line(f"{result}.failed=1; {result}.error={self.text('allocation failed')};")
             self.indent-=1; self.line("} else {"); self.indent+=1
-            self.line(f"{result}.value.len={length};")
+            self.line(f"{result}.value.len={length}; {result}.value.capacity={length};")
             self.line(f"{result}.value.data=uni_allocate({length} * sizeof({self.ctype(element)}));")
             self.line(f"if ({length} && !{result}.value.data) {{ {result}.failed=1; {result}.error={self.text('allocation failed')}; }}")
             self.line("else {"); self.indent+=1
@@ -611,7 +612,7 @@ class CBackend:
     def finish_bytebuf(self, ty, operand):
         source = self.expr(operand)
         result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
-        self.line(f"if ({source}.len) {{ {result}.data = {source}.data; {result}.len = {source}.len; }}")
+        self.line(f"if ({source}.len) {{ {result}.data = {source}.data; {result}.len = {source}.len; {result}.capacity = {source}.len; }}")
         self.line(f"else uni_release({source}.data);")
         self.clear(source, self.ty(operand))
         return result

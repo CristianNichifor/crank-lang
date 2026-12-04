@@ -48,6 +48,9 @@ class Buffer:
     initialized: int = 0
     # ByteBuf and the Buffer(u8) produced by into_bytes share a slab.
     prefix_length: int | None = None
+    # Interpreter-private logical capacity; None means the physical len(data).
+    capacity: int | None = None
+    def logical_capacity(self): return len(self.data) if self.capacity is None else self.capacity
     def __deepcopy__(self, memo): return self
     def __len__(self):
         if self.prefix_length is not None: return self.prefix_length
@@ -190,6 +193,14 @@ class Interpreter:
             if source.tag != n.attrs["tag"]: raise Fault("R006","Invalid enum payload access",n.token)
             return EnumPayloadRef(source)
         raise Fault("R003", "Expression is not assignable", n.token)
+    def adopt(self, buffer, element):
+        """Give a densely constructed buffer the prefix/capacity model (capacity == length)."""
+        if buffer.element_type is None:
+            length = len(buffer)
+            if buffer.capacity is None: buffer.capacity = length
+            buffer.prefix_length = None
+            buffer.element_type = self.resolve(element)
+            buffer.initialized = length
     def transfer(self, value, owner):
         if isinstance(value, Buffer):
             value.owner = owner
@@ -384,7 +395,10 @@ class Interpreter:
         if k == "cast": return self.coerce(self.expr(n.children[0]), n.attrs["type"], n)
         if k == "prefix":
             if n.value == "move":
-                cell=self.ref(n.children[0]); value=cell.get(); cell.set(None)
+                cell=self.ref(n.children[0]); value=cell.get()
+                if not owns(n.children[0].attrs["resolved"], self.checker.records):
+                    return copy.deepcopy(value)  # plain data is copied; the source stays live
+                cell.set(None)
                 self.mark_bound(value,False)
                 return value
             if n.value == "-" and n.children[0].kind == "literal":
@@ -526,7 +540,7 @@ class Interpreter:
             source = self.expr(args[0])
             length = len(source)
             if length:
-                result = Buffer(source.data, prefix_length=length)
+                result = Buffer(source.data, prefix_length=length, capacity=length)
                 source.data = []
                 source.prefix_length = 0
             else:
@@ -534,7 +548,10 @@ class Interpreter:
             self.release(source)
             self.transfer(result, self.resource_scopes[-1])
             return result
-        if name == "buffer_capacity": return len(self.expr(args[0]).data)
+        if name == "buffer_capacity":
+            buffer = self.expr(args[0])
+            # Legacy constructors reserve exactly their logical length.
+            return buffer.logical_capacity() if buffer.element_type is not None else len(buffer)
         if name == "buffer_reserve":
             element = self.resolve(n.attrs["resolved"].elem.elem)
             capacity = self.expr(args[1])
@@ -548,11 +565,14 @@ class Interpreter:
             if capacity: self.live += 1
             self.transfer(result, self.resource_scopes[-1])
             return Result(result)
+        if name in {"buffer_push", "buffer_pop", "buffer_grow"}:
+            destination = self.ref(args[0].children[0]).get()  # place captured once
+            self.adopt(destination, args[0].children[0].attrs["resolved"].elem)
         if name == "buffer_push":
-            destination = self.ref(args[0].children[0]).get()
             item = self.expr(args[1])
+            if not owns(destination.element_type, self.checker.records): item = copy.deepcopy(item)
             slot = destination.initialized
-            if slot == len(destination.data):
+            if slot == destination.logical_capacity():
                 self.release(item, destination.element_type)
                 return Result(error="buffer full")
             destination.data[slot] = item
@@ -562,7 +582,6 @@ class Interpreter:
             destination.initialized += 1
             return Result()
         if name == "buffer_pop":
-            destination = self.ref(args[0].children[0]).get()
             if not destination.initialized:
                 return Result(error="buffer empty")
             index = destination.initialized - 1
@@ -570,13 +589,13 @@ class Interpreter:
             result = Result(item)
             self.transfer(item, self.resource_scopes[-1])
             self.mark_bound(item, False)
-            destination.data[index] = None
+            # A bytearray slab cannot hold None; the slot is beyond the prefix either way.
+            destination.data[index] = 0 if isinstance(destination.data, bytearray) else None
             destination.initialized = index
             return result
         if name == "buffer_grow":
-            destination = self.ref(args[0].children[0]).get()
             minimum = self.expr(args[1])
-            if minimum <= len(destination.data):
+            if minimum <= destination.logical_capacity():
                 return Result()
             stride = self.layouts.layout(destination.element_type, "native64").size
             if minimum > (64 * 1024 * 1024) // stride:
@@ -590,6 +609,7 @@ class Interpreter:
             except MemoryError:
                 return Result(error="allocation failed")
             destination.data = slots
+            destination.capacity = minimum
             self.live = live
             return result
         if name in {"buffer", "buffer_fill", "clone"}:
@@ -608,7 +628,7 @@ class Interpreter:
             scalar = element.name in NUMBERS or element.name == "bool"
             try:
                 if name == "clone":
-                    data = list(original) if scalar else copy.deepcopy(original.data)
+                    data = list(original) if scalar else copy.deepcopy(list(original))
                 elif scalar:
                     data = [seed] * length
                 else:

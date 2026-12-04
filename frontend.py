@@ -464,37 +464,39 @@ class Checker:
         """Classify an element, tracking unknown copyability of Type parameters."""
         if element is None:
             return None
-        pending = [element]
+        # Each entry records whether an enum is on the path: owners may not sit under one.
+        pending = [(element, False)]
         seen = set()
         owning = False
         dependent = False
         declaration = self.nominal_declaration(element, node)
         allow_owners = allow_owners and declaration is not None and declaration.kind == "type"
         while pending:
-            ty = pending.pop()
+            ty, in_enum = pending.pop()
             if ty is None:
                 return None
             if ty.args and ty.name not in self.data.templates:
                 if node is not None:
                     self.fail("E130", f"{ty.name} is not a generic record or enum", node)
                 return None
-            if ty in seen or ty.name in NUMBERS or ty == BOOL:
+            if (ty, in_enum) in seen or ty.name in NUMBERS or ty == BOOL:
                 continue
-            seen.add(ty)
+            seen.add((ty, in_enum))
             if ty.name in self.generics:
                 dependent = True
             elif ty.name == "array" and (
                     type(ty.size) is int and 0 <= ty.size <= affine.MAX_ARRAY
                     or isinstance(ty.size, affine.Affine) and self.data.depends(ty, self.generics)):
-                pending.append(ty.elem)
-            elif allow_owners and ty.name == "buffer" and self.buffer_element_kind(
+                pending.append((ty.elem, in_enum))
+            elif allow_owners and not in_enum and ty.name == "buffer" and self.buffer_element_kind(
                     ty.elem, allow_owners=False, node=node) in {"copy", "dependent"}:
                 owning = True
             else:
                 declaration = self.nominal_declaration(ty, node)
-                if declaration is None or declaration.kind != "type":
+                if declaration is None or declaration.kind not in {"type", "enum"}:
                     return None
-                pending.extend(field.attrs["type"] for field in declaration.children)
+                pending.extend((field.attrs["type"], in_enum or declaration.kind == "enum")
+                               for field in declaration.children if field.attrs["type"] != VOID)
         return "owning" if owning else "dependent" if dependent else "copy"
 
     def contains_owning_buffer(self, ty, seen=None, *, include_bytebuf=False):
@@ -675,8 +677,8 @@ class Checker:
         root = self.root(n)
         if root is None or root == "context" or (n.kind == "prefix" and n.value == "mut"):
             self.fail("E122", "A borrow requires a stable local, parameter, or alias place", n)
-    def mutable(self, n):
-        if n.attrs.get("owning_element_projection"):
+    def mutable(self, n, owning_ok=False):
+        if n.attrs.get("owning_element_projection") and not owning_ok:
             self.fail("E110", "Owning buffer element projections are read-only", n)
         if n.kind == "member" and n.value == "len" and n.children[0].attrs.get("resolved", VOID).name in {"array", "slice", "buffer", "str"}:
             self.fail("E110", "Length is a read-only property", n)
@@ -779,10 +781,10 @@ class Checker:
             self.caps.append(n.value); self.block(n.attrs["body"]); self.caps.pop()
         elif n.kind in {"break", "continue"}:
             if not self.loop: self.fail("E106", f"{n.kind} outside a loop", n)
-    def check_projection(self, n, ty, readonly_slice=False):
+    def check_projection(self, n, ty, readonly_slice=False, owning_ok=False):
         if ty.name in NUMBERS | {"bool"} | self.generics:
             return
-        if n.attrs.get("owning_element_projection"):
+        if n.attrs.get("owning_element_projection") and not owning_ok:
             self.fail("E122", "Owning buffer elements expose only read-only scalar projections", n)
         if n.attrs.get("borrowed_projection") and not (readonly_slice and ty.name in {"array", "buffer"}):
             self.fail("E122", "A borrowed aggregate requires a projection or a read-only view", n)
@@ -971,16 +973,16 @@ class Checker:
             if len(args) != 2 or args[0].kind != "name":
                 self.fail("E108", "buffer_reserve expects an element type and a capacity", n)
             element = args[0].attrs.get("comptime_type", Ty(args[0].value))
-            if self.buffer_element_kind(element) not in {"owning", "dependent"}:
-                self.fail("E122", "buffer_reserve requires a concrete record owning copyable-element buffers", args[0])
+            if self.buffer_element_kind(element) not in {"owning", "copy", "dependent"}:
+                self.fail("E122", "buffer_reserve requires a copyable or eligible owning element type", args[0])
             self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
             return Ty("error", Ty("buffer", element))
         if name == "buffer_capacity":
             if len(args) != 1:
                 self.fail("E108", "buffer_capacity expects one buffer", n)
             ty = self.expr(args[0], projection_base=True)
-            if ty.name != "buffer" or self.buffer_element_kind(ty.elem) not in {"owning", "dependent"}:
-                self.fail("E122", "buffer_capacity requires a buffer of owning records", args[0])
+            if ty.name != "buffer" or self.buffer_element_kind(ty.elem) not in {"owning", "copy", "dependent"}:
+                self.fail("E122", "buffer_capacity requires a buffer with copyable or eligible owning elements", args[0])
             return Ty("usize")
         if name in BUFFER_MUTATION_INTRINSICS:
             if len(args) != (1 if name == "buffer_pop" else 2):
@@ -992,10 +994,11 @@ class Checker:
             if target.kind != "prefix" or target.value != "mut":
                 self.fail("E111", f"{name} requires an explicit mut buffer argument", target)
             place = target.children[0]
-            ty = self.expr(place)
-            if ty.name != "buffer" or self.buffer_element_kind(ty.elem) not in {"owning", "dependent"}:
-                self.fail("E122", f"{name} requires a buffer of owning records", place)
-            self.mutable(place)
+            ty = self.expr(place, projection_base=True)
+            self.check_projection(place, ty, owning_ok=True)
+            if ty.name != "buffer" or self.buffer_element_kind(ty.elem) not in {"owning", "copy", "dependent"}:
+                self.fail("E122", f"{name} requires a buffer with copyable or eligible owning elements", place)
+            self.mutable(place, owning_ok=True)
             if name == "buffer_pop":
                 return Ty("error", ty.elem)
             argument = args[1]
@@ -1064,12 +1067,18 @@ class Checker:
             if p.attrs["mutable"] != explicit:
                 self.fail("E111", f"Parameter {p.value} {'requires' if p.attrs['mutable'] else 'does not accept'} an explicit mut argument", arg)
             want = self.substitute(p.attrs["type"], mapping)
-            got = self.expr(actual, readonly_slice=want.name == "slice" and not explicit)
+            if explicit:
+                # A call-scoped mut place may project through owning elements; the
+                # callee gets a borrowed reference and no owner can escape the call.
+                got = self.expr(actual, projection_base=True)
+                self.check_projection(actual, got, owning_ok=True)
+            else:
+                got = self.expr(actual, readonly_slice=want.name == "slice")
             self.expect_type(want, got, actual)
             if explicit and want.name != "slice" and not self.compatible(got, want):
                 self.fail("E103", "Mutable arguments require the parameter's storage type", actual,
                           "Construct an explicitly typed value before borrowing it mutably.")
-            if explicit: self.mutable(actual)
+            if explicit: self.mutable(actual, owning_ok=True)
             if explicit and self.root(actual) == "context" and cap:
                 self.fail("E112", "A mutable context field cannot also be accessed through a using capability in the same call", arg)
             root = self.root(actual)

@@ -187,6 +187,7 @@ def install_io_helpers(backend):
     code += local_get(used) + OP["if"] + BLOCK_VOID
     code += local_get(out) + local_get(data) + memory_op("i32.store", offset=payload + layout.offset("data"))
     code += local_get(out) + local_get(used) + OP["i64.extend_i32_u"] + memory_op("i64.store", offset=payload + layout.offset("len"))
+    code += local_get(out) + local_get(used) + OP["i64.extend_i32_u"] + memory_op("i64.store", offset=payload + layout.offset("capacity"))
     code += OP["else"] + release + OP["end"]
     backend.read_all = backend.module.declare_function(("i32", "i32"), None)
     backend.module.define_function(backend.read_all, ("i32",) * 5, code)
