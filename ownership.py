@@ -4,7 +4,7 @@ No partial moves: a move consumes a complete local/parameter binding. Loops may
 borrow owners but may not transfer an owner declared outside the loop. Branches
 join with 'possibly moved'; later use requires a definitely live binding.
 """
-from frontend import Ty, Fault, expression_children
+from frontend import Ty, Fault, BUFFER_MUTATION_INTRINSICS, expression_children
 
 def owns(ty, records):
     if ty.name == "buffer": return True
@@ -59,11 +59,12 @@ class Ownership:
                     if p.attrs["mutable"]: self.expr(a.children[0])
                     else: self.expr(a,owns(p.attrs["type"],self.ir.records))
                     self.protected |= self.roots(a)
-            elif name == "buffer_push":
+            elif name in BUFFER_MUTATION_INTRINSICS:
                 place = args[0].children[0]
                 self.expr(place)
                 self.protected |= self.roots(place)
-                self.expr(args[1], consume=True)
+                for operand in args[1:]:
+                    self.expr(operand, consume=name == "buffer_push")
             else:
                 for a in expression_children(n):
                     self.expr(a)

@@ -79,9 +79,10 @@ STRING = Ty("str")
 NUMBERS = {"i32", "i64", "u8", "u32", "u64", "usize", "f32", "f64"}
 TYPES = NUMBERS | {"bool", "str", "void", "Type"}
 BUFFER_TYPE_OPERANDS = {"buffer", "buffer_reserve"}
+BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow"}
 RESERVED_DECLARATIONS = TYPES | {"print", "assert", "assert_eq", "fail", "sqrt", "context",
-                                 "buffer", "buffer_fill", "buffer_reserve", "buffer_push", "clone",
-                                 "live_allocations", "Buffer", "read_stdin", "write_stdout", "view", "IO"}
+                                 "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
+                                 "Buffer", "read_stdin", "write_stdout", "view", "IO"} | BUFFER_MUTATION_INTRINSICS
 
 
 def type_operand(node):
@@ -961,18 +962,25 @@ class Checker:
                 self.fail("E122", "buffer_reserve requires a concrete record owning copyable-element buffers", args[0])
             self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
             return Ty("error", Ty("buffer", element))
-        if name == "buffer_push":
-            if len(args) != 2:
-                self.fail("E108", "buffer_push expects a mutable buffer and an item", n)
-            target, item = args
+        if name in BUFFER_MUTATION_INTRINSICS:
+            if len(args) != (1 if name == "buffer_pop" else 2):
+                expected = {"buffer_push": "a mutable buffer and an item",
+                            "buffer_pop": "one mutable buffer",
+                            "buffer_grow": "a mutable buffer and a minimum capacity"}
+                self.fail("E108", f"{name} expects {expected[name]}", n)
+            target = args[0]
             if target.kind != "prefix" or target.value != "mut":
-                self.fail("E111", "buffer_push requires an explicit mut buffer argument", target)
+                self.fail("E111", f"{name} requires an explicit mut buffer argument", target)
             place = target.children[0]
             ty = self.expr(place)
             if ty.name != "buffer" or self.buffer_element_kind(ty.elem) not in {"owning", "dependent"}:
-                self.fail("E122", "buffer_push requires a buffer of owning records", place)
+                self.fail("E122", f"{name} requires a buffer of owning records", place)
             self.mutable(place)
-            self.expect_type(ty.elem, self.expr(item), item)
+            if name == "buffer_pop":
+                return Ty("error", ty.elem)
+            argument = args[1]
+            expected = ty.elem if name == "buffer_push" else Ty("usize")
+            self.expect_type(expected, self.expr(argument), argument)
             return Ty("error", VOID)
         if name == "clone":
             if len(args) != 1: self.fail("E108", "clone expects one buffer", n)

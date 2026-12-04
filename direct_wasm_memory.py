@@ -539,10 +539,8 @@ class MemoryEmitter(FunctionEmitter):
         # count before multiplication, including counts that would wrap to zero.
         code += local_get(length) + const(0, "i64") + OP["i64.ne"] + OP["if"] + BLOCK_VOID
         pointer = self.local(Ty("u32"))
-        code += local_get(length) + const(CAP // width, "i64") + OP["i64.le_u"] + OP["if"] + VALTYPE["i32"]
         size = local_get(length) + const(width, "i64") + OP["i64.mul"]
-        code += size + call(self.backend.allocator.allocate)
-        code += OP["else"] + const(0, "i32") + OP["end"] + local_set(pointer)
+        code += self.checked_buffer_allocation(local_get(length), width) + local_set(pointer)
         code += local_get(pointer) + OP["if"] + BLOCK_VOID
         code += payload + local_get(pointer) + memory_op("i32.store", offset=self.layout(buffer_ty).offset("data"))
         count_field = "capacity" if name == "buffer_reserve" else "len"
@@ -563,6 +561,11 @@ class MemoryEmitter(FunctionEmitter):
             code += local_get(pointer) + const(0, "i32") + size + OP["i32.wrap_i64"] + memory_fill()
         code += OP["else"] + self.write_static_failure(result, ty, "allocation failed", n)
         return code + OP["end"] + OP["end"] + result
+
+    def checked_buffer_allocation(self, capacity, width):
+        code = capacity + const(CAP // width, "i64") + OP["i64.le_u"] + OP["if"] + VALTYPE["i32"]
+        code += capacity + const(width, "i64") + OP["i64.mul"] + call(self.backend.allocator.allocate)
+        return code + OP["else"] + const(0, "i32") + OP["end"]
 
     def write_static_failure(self, result, ty, text, n):
         message, length_bytes = self.backend.intern_string(text, n)
@@ -597,6 +600,54 @@ class MemoryEmitter(FunctionEmitter):
         code += buffer + length + const(1, "i64") + OP["i64.add"] + store(Ty("usize"), layout.offset("len"))
         return code + OP["end"] + result
 
+    def pop_buffer(self, n, destination):
+        ty, buffer_ty = n.attrs["resolved"], destination.attrs["resolved"]
+        code, address = self.capture(self.place(destination), Ty("u32"))
+        buffer = local_get(address)
+        part, length = self.capture(self.length(buffer, buffer_ty), Ty("usize"))
+        code += part
+        result = self.slot(ty)
+        code += self.zero(result, ty)
+        code += local_get(length) + OP["i64.eqz"] + OP["if"] + BLOCK_VOID
+        code += self.write_static_failure(result, ty, "buffer empty", n)
+        code += OP["else"]
+        part, index = self.capture(local_get(length) + const(1, "i64") + OP["i64.sub"], Ty("usize"))
+        code += part
+        part, element = self.capture(self.element(buffer, buffer_ty, local_get(index)), Ty("u32"))
+        code += part
+        payload = add_offset(result, self.layout(ty).offset("value"))
+        code += self.write(payload, local_get(element), ty.elem)
+        code += self.clear(local_get(element), ty.elem)
+        code += buffer + local_get(index) + store(Ty("usize"), self.layout(buffer_ty).offset("len"))
+        return code + OP["end"] + result
+
+    def grow_buffer(self, n, destination, count):
+        ty, buffer_ty = n.attrs["resolved"], destination.attrs["resolved"]
+        code, address = self.capture(self.place(destination), Ty("u32"))
+        part, requested = self.capture(self.expr(count), Ty("usize"))
+        code += part
+        buffer, capacity = local_get(address), local_get(requested)
+        layout = self.layout(buffer_ty)
+        width = self.layout(buffer_ty.elem).size
+        result = self.slot(ty)
+        code += self.zero(result, ty)
+        code += capacity + buffer + load(Ty("usize"), layout.offset("capacity"))
+        code += OP["i64.gt_u"] + OP["if"] + BLOCK_VOID
+        part, fresh = self.capture(self.checked_buffer_allocation(capacity, width), Ty("u32"))
+        code += part + local_get(fresh) + OP["if"] + BLOCK_VOID
+        part, old = self.capture(self.data(buffer, buffer_ty), Ty("u32"))
+        code += part
+        part, length = self.capture(self.length(buffer, buffer_ty), Ty("usize"))
+        code += part
+        code += local_get(length) + const(0, "i64") + OP["i64.ne"] + OP["if"] + BLOCK_VOID
+        code += local_get(fresh) + local_get(old) + local_get(length) + const(width, "i64")
+        code += OP["i64.mul"] + OP["i32.wrap_i64"] + memory_copy() + OP["end"]
+        code += buffer + local_get(fresh) + store(Ty("u32"), layout.offset("data"))
+        code += buffer + capacity + store(Ty("usize"), layout.offset("capacity"))
+        code += local_get(old) + call(self.backend.allocator.release)
+        code += OP["else"] + self.write_static_failure(result, ty, "allocation failed", n)
+        return code + OP["end"] + OP["end"] + result
+
     def invoke(self, n):
         name, args = self.backend.ir.call_parts(n)
         ty = n.attrs["resolved"]
@@ -613,6 +664,10 @@ class MemoryEmitter(FunctionEmitter):
             return self.allocate_buffer(n, args, name)
         if name == "buffer_push":
             return self.push_buffer(n, args[0].children[0], args[1])
+        if name == "buffer_pop":
+            return self.pop_buffer(n, args[0].children[0])
+        if name == "buffer_grow":
+            return self.grow_buffer(n, args[0].children[0], args[1])
         if name not in self.backend.functions:
             if name == "assert_eq" and is_aggregate(args[0].attrs["resolved"]):
                 code = self.equal_values(*args, n)

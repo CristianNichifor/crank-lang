@@ -475,6 +475,37 @@ class Interpreter:
             self.transfer(item, None)
             destination.initialized += 1
             return Result()
+        if name == "buffer_pop":
+            destination = self.ref(args[0].children[0]).get()
+            if not destination.initialized:
+                return Result(error="buffer empty")
+            index = destination.initialized - 1
+            item = destination.data[index]
+            result = Result(item)
+            self.transfer(item, self.resource_scopes[-1])
+            self.mark_bound(item, False)
+            destination.data[index] = None
+            destination.initialized = index
+            return result
+        if name == "buffer_grow":
+            destination = self.ref(args[0].children[0]).get()
+            minimum = self.expr(args[1])
+            if minimum <= len(destination.data):
+                return Result()
+            stride = self.layouts.layout(destination.element_type, "native64").size
+            if minimum > (64 * 1024 * 1024) // stride:
+                return Result(error="allocation failed")
+            try:
+                slots = [None] * minimum
+                for index in range(destination.initialized):
+                    slots[index] = destination.data[index]
+                live = self.live + (not destination.data)
+                result = Result()
+            except MemoryError:
+                return Result(error="allocation failed")
+            destination.data = slots
+            self.live = live
+            return result
         if name in {"buffer", "buffer_fill", "clone"}:
             element = self.resolve(n.attrs["resolved"].elem.elem)
             if name == "clone":

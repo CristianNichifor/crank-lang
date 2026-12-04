@@ -8,7 +8,7 @@ import json
 import math
 import struct
 from tempfile import TemporaryDirectory
-from frontend import BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL
+from frontend import BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL
 from ir import lower
 from backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
 from wasm_binary import Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, const, call
@@ -108,6 +108,9 @@ class DirectWasmBackend:
         expressions = {"literal", "name", "binary", "prefix", "cast", "call",
                        "array", "record", "variant", "member", "index", "slice",
                        "enum_is", "enum_take", "enum_borrow"}
+        allocation_calls = {"buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations"}
+        allocation_calls |= BUFFER_MUTATION_INTRINSICS
+        supported = {"assert", "assert_eq", "sqrt", "view", "fail"} | allocation_calls
         def expression(n):
             if n.kind not in expressions:
                 self.fail(n, f"unsupported expression {n.kind}")
@@ -121,18 +124,18 @@ class DirectWasmBackend:
                 self.fail(n, f"unsupported prefix {n.value}")
             if n.kind == "call":
                 name, args = self.ir.call_parts(n)
-                supported = {"assert", "assert_eq", "sqrt", "view", "fail", "buffer", "buffer_fill",
-                             "buffer_reserve", "buffer_push", "clone", "live_allocations"}
                 if name in IO_INTRINSICS:
                     self.memory = True
                     self.io_calls.append((name, n, args))
                 elif name not in self.ir.functions and name not in supported:
                     self.fail(n, f"unsupported intrinsic {name}")
-                if name in {"buffer", "buffer_fill", "buffer_reserve", "buffer_push", "clone", "live_allocations"}:
+                if name in allocation_calls:
                     self.needs_allocator = True
                     self.memory = True
                 if name == "buffer_push":
                     self.intern_string("buffer full", n)
+                elif name == "buffer_pop":
+                    self.intern_string("buffer empty", n)
                 runtime_args = args[1:] if name in BUFFER_TYPE_OPERANDS else args
                 for arg in runtime_args: expression(arg)
             else:

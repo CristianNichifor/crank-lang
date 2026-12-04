@@ -471,6 +471,10 @@ class CBackend:
             return self.reserve_buffer(ty, args[1])
         if name == "buffer_push":
             return self.push_buffer(ty, args[0].children[0], args[1])
+        if name == "buffer_pop":
+            return self.pop_buffer(ty, args[0].children[0])
+        if name == "buffer_grow":
+            return self.grow_buffer(ty, args[0].children[0], args[1])
         if name in {"buffer", "buffer_fill", "clone"}:
             element = ty.elem.elem
             i = self.fresh("alloc")
@@ -548,6 +552,51 @@ class CBackend:
         self.line(f"{buffer}->data[{buffer}->len] = {offered};")
         self.clear(offered, element)
         self.line(f"++{buffer}->len;")
+        self.indent -= 1
+        self.line("}")
+        return result
+    def pop_buffer(self, ty, destination):
+        buffer = self.capture_place(self.place(destination), self.ty(destination), "buffer")
+        result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+        self.line(f"if ({buffer}.len == 0) {{")
+        self.indent += 1
+        self.line(f"{result}.failed = 1; {result}.error = {self.text('buffer empty')};")
+        self.indent -= 1
+        self.line("} else {")
+        self.indent += 1
+        index = self.temporary(Ty("usize"), f"{buffer}.len - 1")
+        element = f"{buffer}.data[{index}]"
+        self.line(f"{result}.value = {element};")
+        self.clear(element, ty.elem)
+        self.line(f"{buffer}.len = {index};")
+        self.indent -= 1
+        self.line("}")
+        return result
+    def grow_buffer(self, ty, destination, count):
+        buffer_type = self.ty(destination)
+        buffer = self.capture_place(self.place(destination), buffer_type, "buffer")
+        capacity = self.expr(count)
+        element = self.ctype(buffer_type.elem)
+        result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+        self.line(f"if ({capacity} > {buffer}.capacity) {{")
+        self.indent += 1
+        fresh = self.fresh("fresh")
+        self.line(f"{element} *{fresh} = 0;")
+        self.line(f"if ({capacity} <= UNI_ALLOCATION_LIMIT / sizeof({element}))")
+        self.line(f"    {fresh} = uni_allocate({capacity} * sizeof({element}));")
+        self.line(f"if (!{fresh}) {{")
+        self.indent += 1
+        self.line(f"{result}.failed = 1; {result}.error = {self.text('allocation failed')};")
+        self.indent -= 1
+        self.line("} else {")
+        self.indent += 1
+        old = self.fresh("old")
+        self.line(f"{element} *{old} = {buffer}.data;")
+        self.line(f"if ({buffer}.len) memcpy({fresh}, {old}, {buffer}.len * sizeof({element}));")
+        self.line(f"{buffer}.data = {fresh}; {buffer}.capacity = {capacity};")
+        self.line(f"uni_release({old});")
+        self.indent -= 1
+        self.line("}")
         self.indent -= 1
         self.line("}")
         return result

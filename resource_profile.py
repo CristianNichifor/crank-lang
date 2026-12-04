@@ -3,14 +3,14 @@ from dataclasses import replace
 from hashlib import sha256
 import json
 
-from frontend import Fault, Ty, expression_children
+from frontend import BUFFER_MUTATION_INTRINSICS, Fault, Ty, expression_children
 
 
 PROFILES = ("hosted", "freestanding")
 _PURE_INTRINSICS = {"assert", "assert_eq", "fail", "sqrt", "view"}
 _ALLOCATION_INTRINSICS = {
-    "buffer", "buffer_fill", "buffer_reserve", "buffer_push", "clone", "live_allocations",
-}
+    "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
+} | BUFFER_MUTATION_INTRINSICS
 _HOST_INTRINSICS = {"print", "read_stdin", "write_stdout"}
 PROFILE_ARTIFACT = "module.profile.json"
 MEMORY_ARTIFACT = "module.memory.json"
