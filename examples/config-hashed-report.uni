@@ -1,0 +1,80 @@
+module examples.config_hashed_report
+
+import core.config_hashed.{parse,ParseResult,Entry,Diagnostic,DiagnosticKind}
+import core.owned_list.{List}
+
+type Summary {
+    entries: usize,
+    section_bytes: usize,
+    key_bytes: usize,
+    value_bytes: usize,
+    digest: u32
+}
+
+enum ReportResult { Ready(Summary), Invalid(Diagnostic) }
+
+fn fold_field(seed: u32, bytes: []u8) -> u32 {
+    mut digest = seed
+    for byte in bytes { digest = (digest * 257 + (byte as u32)) % 65521 }
+    return (digest * 257) % 65521
+}
+
+fn summarize(entries: List(Entry)) -> Summary {
+    mut summary = Summary {
+        entries: entries.storage.len,
+        section_bytes: 0,
+        key_bytes: 0,
+        value_bytes: 0,
+        digest: 1
+    }
+    for item in entries.storage {
+        summary.section_bytes += item.section.len
+        summary.key_bytes += item.key.len
+        summary.value_bytes += item.value.len
+        summary.digest = fold_field(summary.digest, item.section)
+        summary.digest = fold_field(summary.digest, item.key)
+        summary.digest = fold_field(summary.digest, item.value)
+    }
+    return summary
+}
+
+fn read_report() -> !ReportResult using IO {
+    let input = try read_stdin()
+    let parsed = try parse(input)
+    match move parsed {
+        ParseResult.Parsed(entries) { return ReportResult.Ready(summarize(move entries)) }
+        ParseResult.Invalid(problem) { return ReportResult.Invalid(problem) }
+    }
+}
+
+fn diagnostic_name(kind: DiagnosticKind) -> str {
+    match kind {
+        DiagnosticKind.InvalidUtf8 { return "invalid-utf8" }
+        DiagnosticKind.Syntax { return "syntax" }
+        DiagnosticKind.InvalidEscape { return "invalid-escape" }
+        DiagnosticKind.DuplicateKey { return "duplicate-key" }
+    }
+}
+
+fn emit(report: ReportResult) -> i32 {
+    match report {
+        ReportResult.Ready(summary) {
+            print("entries", summary.entries, "section-bytes", summary.section_bytes,
+                  "key-bytes", summary.key_bytes, "value-bytes", summary.value_bytes,
+                  "digest", summary.digest)
+            return 0
+        }
+        ReportResult.Invalid(problem) {
+            print("error", diagnostic_name(problem.kind), "bytes", problem.start, problem.end)
+            return 1
+        }
+    }
+}
+
+fn main() -> !i32 {
+    with IO = IO {} {
+        let report = read_report()
+        assert_eq(live_allocations(), 0)
+        return emit(try report)
+    }
+}

@@ -376,3 +376,26 @@ The library contracts are `docs/MAP.md` and `docs/TEXT.md`, owned by pA. This sl
 - **Code audit of `core/map.uni`.** `catch assert(true)` wraps only `rehash`. That function can return only pass-1 or pass-2 allocation errors, before any entry moves. Every move-phase pop is preceded by an `assert` on its length, and every push uses `catch assert(false)`, so a broken invariant traps and is never swallowed. Pass 1 is idempotent over leftovers of a failed rehash. Bucket growth is geometric with an exact retry, and is atomic.
 
 `tests/pass/map.uni` (24, 2, 0) and `examples/map-words.uni` are in the direct-Wasm required list.
+
+## 15. Hashed configuration parser (independent checks)
+
+pA owns the parser contract (`docs/CONFIG-HASHED.md`). The linear parser, its ports and the earlier benchmark archives are unchanged. Evidence is in `tests/test_config_hashed.py`.
+
+- **Equivalence.** The hashed program matches the linear oracle on all 217 linear vectors, the three `benchmark_config_hashed.collision_cases()` documents and twelve independent documents. Native hashed and linear programs run every case at full depth (300 and 240 keys). The interpreter (exact live count 0) runs the 217 vectors and the same twelve document shapes at depth 40. Before that reduction, the interpreter passed every case at full depth, including the three harness 240-key documents (`test_config_hashed` 7/7). That run is earlier evidence; the gated suite runs depth 40. The same grammar, UTF-8 rule, diagnostic order and digest apply.
+- **Collisions and precedence.**
+  - 300 keys whose `section NUL key` share a hash residue mod 1024.
+  - Late duplicates, of both the first and the last key, including a CRLF and tab-spaced form.
+  - A bad escape before or on the duplicate line wins: the escape is reported first and decoding happens after the duplicate check.
+  - A later syntax error loses to an earlier duplicate.
+  - Invalid UTF-8 anywhere wins.
+  - Reopened sections keep their keys, the same key in another section is distinct, and keys before any header belong to the empty section.
+- **Error discrimination.** Only `duplicate key` from `Map.add` becomes a diagnostic. Every other error propagates as `allocation failed`.
+- **Memory.** The index costs memory: a temporary composite, an owned Text copy and buckets.
+  - Two-page guests (Clang and direct) reproduce all 217 vectors on one reused instance.
+  - The 300-key documents need more memory. On a fresh two-page instance each gives either the oracle result or `allocation failed`, and the instance stays exact afterwards.
+  - A tight budget can turn a linear `duplicate-key` into `allocation failed`, because the composite is allocated before the duplicate check; this is disclosed.
+  - Repeated large documents on one 64-page instance stay exact. Smaller instances fragment, because the allocators are first-fit and do not coalesce.
+- **Ports.** The C, Rust, Go and Zig ports, built with the exact harness commands, match the oracle on the collision and precedence documents. This test builds four toolchains and runs only with `UNIFIED_PORT_TESTS=1`, so it is the one skip in the gated unit suite. It passed when run separately with the flag, and the harness's seven-variant verify checks the ports on all 223 inputs. The shared corpus is the harness `verify` run.
+- **Comparison limitation, not a defect.** The ports partition chains in place and use a slot struct. Unified relocates through a reserved scratch buffer and copies the composite into a Text. Work, peak storage and out-of-memory points therefore differ, and the README must say so. No equal-allocation or compiler-only claim is made.
+
+`examples/config-hashed-report.uni` is in the direct-Wasm required list. The first gate for this slice failed at the old 240 s unit timeout before conformance ran. Its log is kept, and its leftover `report.json` from the Map gate is labelled stale and is not evidence.
