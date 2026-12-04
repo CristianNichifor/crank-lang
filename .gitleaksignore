@@ -6,3 +6,5 @@ benchmarks/programs/results/error-results-2026-12-04.json:generic-api-key:43
 benchmarks/freestanding/results/ad7a5b1/raw.json:generic-api-key:31
 benchmarks/freestanding/literal-shifts/results/ce92248/raw.json:generic-api-key:43
 benchmarks/freestanding/literal-shifts/results/ce92248/raw.json:generic-api-key:74
+# Verified source SHA-256 for backend_access.py in the unchanged config raw archive.
+benchmarks/config/results/e357677/raw.json:generic-api-key:102
