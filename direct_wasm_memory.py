@@ -862,7 +862,7 @@ def equality_helper(backend, left, right, node):
     return tuple(locals_), code + local_get(result)
 
 
-def error_main_wrapper(backend, main):
+def error_main_wrapper(backend, main, *, report_errors=True):
     """Unwind guest frames and capture static output pointers before host calls.
 
     The wrapper owns one return slot. It resets the stack before entering main
@@ -876,6 +876,15 @@ def error_main_wrapper(backend, main):
         backend.fail(main, "main error result exceeds the bounded stack")
     code = const(address, "i32") + global_set(backend.stack_global)
     code += const(address, "i32") + call(backend.functions["main"])
+    if not report_errors:
+        code += const(STACK_TOP, "i32") + global_set(backend.stack_global)
+        code += const(address, "i32") + load(Ty("i32"), layout.offset("failed"))
+        code += OP["if"] + VALTYPE["i32"] + const(1, "i32") + OP["else"]
+        if ty.elem != VOID:
+            code += const(address, "i32") + load(Ty("i32"), layout.offset("value"))
+        else:
+            code += const(0, "i32")
+        return (), code + OP["end"]
     # Local 0: failed, 1: message pointer, 2: message byte length, 3: exit code.
     code += const(address, "i32") + load(Ty("i32"), layout.offset("failed")) + local_set(0)
     error_offset = layout.offset("error")

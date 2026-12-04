@@ -7,6 +7,7 @@ from pathlib import Path
 import json
 import math
 import struct
+from tempfile import TemporaryDirectory
 from frontend import BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL
 from ir import lower
 from backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
@@ -14,14 +15,20 @@ from wasm_binary import Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_
 from backend_layouts import BackendLayouts
 from wasm_abi import SCALARS, is_aggregate, signature, align, STACK_TOP, MEMORY_PAGES
 from backend_cleanup import DestructionPlans
+from resource_profile import (PROFILE_ARTIFACT, prepare_freestanding, validate_profile,
+                              verify_freestanding_wasm, write_profile_evidence)
 import wasm_numeric
 
 IO_INTRINSICS = {"print", "read_stdin", "write_stdout"}
 
 
 class DirectWasmBackend:
-    def __init__(self, checker):
+    def __init__(self, checker, *, profile="hosted"):
         self.ir = checker if hasattr(checker, "exports") else lower(checker)
+        self.profile = profile
+        self.reachability = None
+        if profile == "freestanding":
+            self.ir, self.reachability = prepare_freestanding(self.ir)
         self.module = Module()
         self.functions = {}
         self.helpers = {}
@@ -156,7 +163,7 @@ class DirectWasmBackend:
             main_results = {VOID, Ty("i32"), Ty("error", VOID), Ty("error", Ty("i32"))}
             if fn.attrs["params"] or fn.attrs.get("using") or fn.attrs["return"] not in main_results:
                 self.fail(fn, "main must take no parameters or capability and return void, i32, !void or !i32")
-            if fn.attrs["return"].name == "error":
+            if fn.attrs["return"].name == "error" and self.profile == "hosted":
                 self.intern_string("\n", fn)
         if self.needs_allocator:
             self.intern_string("allocation failed", next(iter(self.ir.functions.values())))
@@ -176,7 +183,10 @@ class DirectWasmBackend:
     def generate(self):
         self.validate()
         main = self.ir.functions.get("main")
-        needs_host = bool(self.io_calls) or (main is not None and main.attrs["return"].name == "error")
+        hosted = self.profile == "hosted"
+        if not hosted and (self.io_calls or self.needs_allocator):
+            raise ValueError("Freestanding profile selected a hosted runtime dependency")
+        needs_host = hosted and (bool(self.io_calls) or (main is not None and main.attrs["return"].name == "error"))
         if needs_host:
             from direct_wasm_io import install_io_imports, install_io_helpers
             # Intern formatting data and declare imports before fixing the heap base
@@ -220,7 +230,7 @@ class DirectWasmBackend:
             index = self.module.declare_function((), "i32", export="uni_run")
             if main.attrs["return"].name == "error":
                 from direct_wasm_memory import error_main_wrapper
-                locals_, code = error_main_wrapper(self, main)
+                locals_, code = error_main_wrapper(self, main, report_errors=hosted)
             else:
                 locals_ = ()
                 code = call(self.functions["main"])
@@ -405,13 +415,29 @@ class FunctionEmitter:
         self.backend.fail(n, f"unsupported statement {k}")
 
 
-def build(checker, output):
-    emitter = DirectWasmBackend(checker)
+def build(checker, output, *, profile="hosted"):
+    validate_profile(profile, "wasm")
+    emitter = DirectWasmBackend(checker, profile=profile)
     binary, manifest = emitter.generate()
+    if profile == "freestanding":
+        verified = verify_freestanding_wasm(binary)
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
+    if profile == "freestanding":
+        with TemporaryDirectory(dir=output, prefix=".freestanding-") as staging:
+            staging = Path(staging)
+            artifacts = _write_artifacts(staging, binary, manifest, emitter.ir)
+            artifacts.append(write_profile_evidence(staging, "direct", emitter.reachability, binary, verified))
+            artifacts = [artifact.replace(output / artifact.name) for artifact in artifacts]
+    else:
+        artifacts = _write_artifacts(output, binary, manifest, emitter.ir)
+        (output / PROFILE_ARTIFACT).unlink(missing_ok=True)
+    return artifacts, manifest
+
+
+def _write_artifacts(output, binary, manifest, ir):
     artifacts = [output / "module.wasm", output / "module.json", output / "module.ir.json"]
     artifacts[0].write_bytes(binary)
     artifacts[1].write_text(json.dumps(manifest, indent=2) + "\n")
-    artifacts[2].write_text(json.dumps(emitter.ir.dump(), indent=2) + "\n")
-    return artifacts, manifest
+    artifacts[2].write_text(json.dumps(ir.dump(), indent=2) + "\n")
+    return artifacts

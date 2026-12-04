@@ -8,6 +8,7 @@ typedef unsigned long long uni_u64;
 typedef struct { const char *data; uni_u64 len; } uni_str;
 
 #ifdef __wasm__
+#ifndef UNI_FREESTANDING
 __attribute__((import_module("env"), import_name("write")))
 extern void uni_host_write(const char *, uni_u32);
 __attribute__((import_module("env"), import_name("number")))
@@ -17,6 +18,7 @@ extern void uni_host_integer(uni_i64, int);
 static void uni_write(uni_str s) { uni_host_write(s.data, (uni_u32)s.len); }
 static void uni_float(double x, int precision) { uni_host_number(x, precision); }
 static void uni_integer(uni_i64 x, int is_unsigned) { uni_host_integer(x, is_unsigned); }
+#endif
 void *memcpy(void *dst, const void *src, __SIZE_TYPE__ n) {
     unsigned char *d = dst; const unsigned char *s = src;
     for (__SIZE_TYPE__ i = 0; i < n; ++i) d[i] = s[i];
@@ -47,6 +49,7 @@ static int uni_str_eq(uni_str a, uni_str b) {
 
 /* Explicit buffer allocation uses a process/instance-lifetime allocator. A
    deterministic ceiling makes allocation failure testable on every platform. */
+#ifndef UNI_FREESTANDING
 #define UNI_ALLOCATION_LIMIT (64ULL * 1024ULL * 1024ULL)
 static uni_u64 uni_live_allocations = 0;
 #ifdef __wasm__
@@ -135,3 +138,4 @@ static uni_str uni_read_all(uni_u8 **out, uni_u64 *length) {
     *out=data; *length=used;
     return (uni_str){0};
 }
+#endif

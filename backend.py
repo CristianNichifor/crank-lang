@@ -4,6 +4,7 @@ import ctypes
 import json
 import shutil
 import subprocess
+from tempfile import TemporaryDirectory
 from frontend import Fault, Ty, VOID, BOOL, NUMBERS
 from ir import lower
 from ownership import owns
@@ -15,13 +16,19 @@ from backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constr
                               plan_condition, plan_move)
 from backend_access import plan_index, plan_range
 from backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast
+from resource_profile import (PROFILE_ARTIFACT, prepare_freestanding, validate_profile,
+                              verify_freestanding_wasm, write_profile_evidence)
 
 CTYPES = {name: scalar.ctype for name, scalar in SCALARS.items()} | {"str": "uni_str"}
 PYCTYPES = {"i32": ctypes.c_int32, "u32": ctypes.c_uint32, "i64": ctypes.c_int64, "u64": ctypes.c_uint64, "usize": ctypes.c_uint64, "u8": ctypes.c_uint8, "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
 
 class CBackend:
-    def __init__(self, checker):
+    def __init__(self, checker, *, profile="hosted"):
         self.ir = lower(checker) if not hasattr(checker, "exports") else checker
+        self.profile = profile
+        self.reachability = None
+        if profile == "freestanding":
+            self.ir, self.reachability = prepare_freestanding(self.ir)
         external = set(self.ir.exports.values()) | {fn.value for fn in self.ir.tests}
         self.external_functions = external
         self.function_symbols = {name: "uni_" + name if name in external else f"u_function_{i}"
@@ -728,7 +735,9 @@ class CBackend:
             ret=fn.attrs["return"]
             main_call = self.function_symbols["main"] + "()"
             if ret == VOID: entry=main_call + "; return 0;"
-            elif ret.name=="error": entry=f"{self.ctype(ret)} r={main_call}; if(r.failed) {{ uni_write(r.error); uni_write({self.text(chr(10))}); return 1; }} return " + ("r.value;" if ret.elem!=VOID else "0;")
+            elif ret.name=="error":
+                report = "" if self.profile == "freestanding" else f" uni_write(r.error); uni_write({self.text(chr(10))});"
+                entry=f"{self.ctype(ret)} r={main_call}; if(r.failed) {{{report} return 1; }} return " + ("r.value;" if ret.elem!=VOID else "0;")
             else: entry="return " + main_call + ";"
             bodies.append("int uni_run(void) { " + entry + " }")
             bodies.append("#ifndef __wasm__\nint main(void) { return uni_run(); }\n#endif")
@@ -736,23 +745,40 @@ class CBackend:
         for i,fn in enumerate(self.ir.tests):
             manifest[f"__test_{i}"]={"symbol":"uni_"+fn.value,"params":[],"return":"void","test_name":fn.attrs["test_name"]}
         header=(Path(__file__).parent/"c_runtime.h").read_text()
+        if self.profile == "freestanding":
+            header = "#define UNI_FREESTANDING 1\n" + header
         source="/* Generated from unified.typed-ir.v2. */\n"+header+"\n"+"\n".join(v[1] for v in self.types.values())+"\n"+self.layout_assertions()+"\n"+self.access_helpers()+"\n"+self.helper_source()+"\n"+"\n".join(signatures+bodies)+"\n"
         return source,manifest
 
-def build(checker, output, target="both", optimize=False, *, native_artifact=None):
+def build(checker, output, target="both", optimize=False, *, native_artifact=None, profile="hosted"):
     if target not in {"both", "native", "wasm"}:
         raise ValueError(f"Unknown build target: {target}")
+    validate_profile(profile, target)
     if native_artifact not in {None, "exe", "shared", "both"}:
         raise ValueError("native_artifact must be exe, shared, or both")
     if native_artifact is not None and target == "wasm":
         raise ValueError("--native-artifact requires --target native or both")
     compiler=shutil.which("clang")
     if not compiler: raise ValueError("clang is required for compilation")
-    emitter=CBackend(checker)
+    emitter=CBackend(checker, profile=profile)
     source,manifest=emitter.generate()
     if native_artifact in {"exe", "both"} and "__run" not in manifest:
         raise ValueError(f"--native-artifact {native_artifact} requires a main entry point")
-    output=Path(output).resolve(); output.mkdir(parents=True,exist_ok=True)
+    output = Path(output).resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    if profile == "freestanding":
+        with TemporaryDirectory(dir=output, prefix=".freestanding-") as staging:
+            staged = _build_artifacts(emitter, source, manifest, compiler, Path(staging),
+                                      target, optimize, native_artifact, debug_dir=output)
+            artifacts = [artifact.replace(output / artifact.name) for artifact in staged]
+    else:
+        artifacts = _build_artifacts(emitter, source, manifest, compiler, output,
+                                     target, optimize, native_artifact)
+    return artifacts, manifest
+
+
+def _build_artifacts(emitter, source, manifest, compiler, output, target, optimize,
+                     native_artifact, *, debug_dir=None):
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
     (output/"module.ir.json").write_text(json.dumps(emitter.ir.dump(),indent=2)+"\n")
@@ -777,9 +803,21 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
             artifacts.append(dest)
     if target in {"wasm","both"}:
         dest=output/"module.wasm"
-        subprocess.run([*common,"--target=wasm32","-ffreestanding","-fno-builtin","-nostdlib","-Wl,--no-entry","-Wl,--export-memory",*[f'-Wl,--export={v["symbol"]}' for v in manifest.values()],"-o",str(dest)],check=True,capture_output=True,text=True,timeout=60)
+        wasm_command = [*common, "--target=wasm32", "-ffreestanding", "-fno-builtin", "-nostdlib",
+                        "-Wl,--no-entry", "-Wl,--export-memory",
+                        *(f'-Wl,--export={v["symbol"]}' for v in manifest.values())]
+        if debug_dir is not None:
+            wasm_command.append(f"-fdebug-prefix-map={output}={debug_dir}")
+        subprocess.run([*wasm_command, "-o", str(dest)], check=True,
+                       capture_output=True, text=True, timeout=60)
         artifacts.append(dest)
-    return artifacts,manifest
+        if emitter.profile == "freestanding":
+            binary = dest.read_bytes()
+            verified = verify_freestanding_wasm(binary)
+            artifacts.append(write_profile_evidence(output, "clang", emitter.reachability, binary, verified))
+        else:
+            (output / PROFILE_ARTIFACT).unlink(missing_ok=True)
+    return artifacts
 
 def native_call(directory,name,args):
     directory=Path(directory).resolve(); manifest=json.loads((directory/"module.json").read_text())
