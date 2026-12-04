@@ -9,7 +9,7 @@ cases, checked runtime failures, and ownership/lifetime sanitizer coverage.
 2. **Implemented: enums and exhaustive statement matching.** Tagged unit/payload
    variants, structural equality, consuming matches for owners, and immutable arm
    bindings. Matches lower through the existing ownership/origin/cleanup passes.
-   Generic enum declarations, guards, and match expressions remain
+   Guards and match expressions remain
    outside this subset; see SPEC.md.
 3. **Implemented: structured backend planning primitives.** Storage schemas drive
    C declarations, native64/wasm32 layout metadata, and compile-time ABI assertions.
@@ -125,7 +125,7 @@ The programs exposed a C backend private-symbol collision, now fixed by isolatin
 private function identifiers from runtime symbols. Public export ABI naming is
 unchanged. Fixed-capacity owning buffers now track initialized prefixes, and scoped
 borrowed matching/traversal support read-only visitors. General growing collections
-and generic records/enums remain foundational design/implementation work.
+remain foundational design/implementation work; concrete generic records/enums are implemented.
 Use the measured runtime gap between direct and Clang Wasm to guide profiling and
 shared lowering improvements; preserve checked semantics and the differential gates.
 
@@ -163,8 +163,8 @@ and read-only scalar projection. [Owning-buffer contract](docs/OWNING-BUFFER-TES
 This does not complete arbitrary owning-element storage or generic collections.
 Growth, replacement, nested owning-element buffers and
 deep clone remain future work. Scoped borrowed enum matching and read-only owning
-buffer traversal now expose contents without consumption. Generic records/enums
-remain a separate foundation. [Buffer contract](docs/BUFFER-FOUNDATION.md) and
+buffer traversal now expose contents without consumption. Explicit concrete generic
+records/enums now share those rules. [Buffer contract](docs/BUFFER-FOUNDATION.md) and
 [proposed resource profiles](docs/RESOURCE-PROFILES.md) distinguish the implemented
 slices from future requirements.
 
@@ -178,7 +178,8 @@ remains the default.
 
 The fixed [Wasm memory budget](docs/BOUNDED-MEMORY.md) bounds one instance domain
 without changing the allocator ABI. Scoped borrowed collection elements and
-matching now have a [visitor example](examples/borrowed-visitor.uni). Next prioritize
-generic records/enums and a library-defined collection. Lexically replaceable allocators need owner-domain
+matching now have a [visitor example](examples/borrowed-visitor.uni). Concrete generic records/enums now have a [numeric and owning example](examples/generic-data.uni)
+and a [bounded contract](docs/GENERIC-DATA-CONTRACT.md). Next prioritize
+generic functions over these data shapes, then a library-defined collection. Lexically replaceable allocators need owner-domain
 provenance and domain lifetime checks. Reflection and application libraries should
 follow these foundations rather than become compiler-specific services.

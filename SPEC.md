@@ -9,8 +9,9 @@ the original proposal or the later v2 suggestions.
 program      = { declaration } ;
 declaration  = module-line | import-line | ["export"] (record | enum-decl | context | function)
              | test ;
-record       = "type" identifier "{" { field [","] } "}" ;
-enum-decl    = "enum" identifier "{" { variant [","] } "}" ;
+record       = "type" identifier [data-params] "{" { field [","] } "}" ;
+enum-decl    = "enum" identifier [data-params] "{" { variant [","] } "}" ;
+data-params  = "(" "comptime" identifier ":" "Type" {"," "comptime" identifier ":" "Type"} ")" ;
 variant      = identifier ["(" type ")"] ;
 context      = "context" identifier "{" { field [","] } "}" ;
 field        = identifier ":" ["mut"] type ;
@@ -20,7 +21,7 @@ function     = "fn" identifier "(" [parameters] ")"
 parameter    = ["comptime"] identifier ":" ["mut"] type ;
 test         = "test" string block ;
 type         = identifier | "[" affine-integer "]" type | "[]" type | "!" type
-             | "Buffer" "(" type ")" ;
+             | "Buffer" "(" type ")" | identifier "(" type {"," type} ")" ;
 block        = "{" { statement [";"] } "}" ;
 statement    = ("let" | "mut") identifier [":" type] "=" expression
              | lvalue assignment-op expression
@@ -455,3 +456,11 @@ signed zero. NaN payload bits are unspecified; compare NaN classification. A tra
 compared as a trap outcome, not by runtime-specific diagnostic text. Current execution
 uses Node, with additional host/capability checks through SpiderMonkey when GJS is
 available. A larger fuzz corpus and Wasmtime/WASI integration remain future work.
+
+## Concrete generic data
+
+Records and enums can declare explicit type parameters: `type Box(comptime T: Type) { value: T }` and `enum Choice(comptime T: Type) { Empty, Value(T) }`. Construct them with `Box(i32) {value: 7}` and `Choice(i32).Value(7)`; match arms name the concrete enum. Templates elaborate to distinct concrete nominal types before ordinary ownership, origin and layout checks. Type names resolve in their lexical module, not a caller’s merged namespace.
+
+Arguments admit numeric types, bool, str, ordinary records/enums, nested concrete applications and supported Buffer types. Arrays and error unions may appear in fields, but raw arrays, errors, slices, void, Type and contexts are not generic arguments in this slice. Arguments are explicit; inference, defaults, integer data parameters and symbolic data applications in generic function signatures are deferred.
+
+A compilation admits 256 distinct instances, at most 64 concrete storage levels for a layout involving generic data, and 4096 characters per generic display name. Exceeding these bounds produces E183. Declaration cycles, including expanding dependencies in unused templates, are rejected. The [generic data contract](docs/GENERIC-DATA-CONTRACT.md) specifies identity, admission and storage behavior.
