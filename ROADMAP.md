@@ -198,8 +198,13 @@ clear/reuse and zero-copy finish, demonstrated by the binary chunk joiner.
 The [UTF-8 validation library](docs/UTF8.md) now checks byte slices without heap or
 host dependencies, with a byte-preserving CLI/Wasm witness. Validation alone does
 not establish a persistent Text invariant: mutable backing can change afterward.
-Next use these byte/text boundaries in the configuration-parser reference program;
-introduce an owned Text type only with enforceable construction and mutation rules.
+The [configuration-parser reference program](docs/CONFIG-FORMAT.md) now combines
+these libraries without compiler changes: owned source-order entries, decoded
+values, typed original-byte spans and bounded-memory error recovery. Its format
+is deliberately smaller than TOML; duplicate checking is currently quadratic.
+Next benchmark equivalent implementations against a frozen input/output contract,
+then package a reproducible experimental CLI/Wasm release. Introduce an owned
+Text type only with enforceable construction and mutation rules.
 Measure the collection policy against real workloads before making throughput claims. Lexically replaceable allocators need owner-domain
 provenance and domain lifetime checks. Reflection and application libraries should
 follow these foundations rather than become compiler-specific services.

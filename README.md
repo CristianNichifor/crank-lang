@@ -374,6 +374,13 @@ allocation. The [UTF-8 echo example](examples/utf8-echo.uni) preserves valid byt
 exactly and rejects malformed input before echoing it. Validation does not create
 an immutable Text type or protect bytes from later mutation.
 
+The [configuration parser](docs/CONFIG-FORMAT.md) combines UTF-8 validation,
+ByteBuf decoding and an owned List into a source-library application. It supports
+sections and quoted values, reports typed original-byte spans, and rejects duplicate
+section/key pairs. Run `python3 uni.py run examples/config-report.uni < examples/config/sample.cfg`.
+This deliberately small format is not TOML. Duplicate detection currently scans
+prior entries and has quadratic worst-case work; performance measurements remain pending.
+
 ### Read-only views without lifetime annotations
 
 ```text

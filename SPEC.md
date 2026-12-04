@@ -520,3 +520,13 @@ Empty input, ASCII NUL, BOM bytes and Unicode noncharacters are valid. Validatio
 performs no normalization or BOM removal and reports no byte offset. It does not
 introduce a Text type or guarantee validity after later mutation of the backing.
 See the [library and echo protocol](docs/UTF8.md).
+
+## Configuration reference library
+
+`core.config.parse(input: []u8) -> !ParseResult` demonstrates library composition
+without additional language syntax. It validates UTF-8 first, parses a strict
+sectioned quoted-value format, and returns either owned source-order entries or
+a typed diagnostic with original-byte half-open spans. Allocation failures use
+the outer error union. Results retain no borrow of the input. The [format and
+report protocol](docs/CONFIG-FORMAT.md) define syntax, precedence and output;
+this is not a TOML implementation or a persistent validated Text abstraction.
