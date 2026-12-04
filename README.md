@@ -421,7 +421,12 @@ process termination, or host exceptions. The test runner disables child core dum
 - `module.layouts.json`: internal native64/wasm32 sizes, alignments, and field offsets.
 - `module.c`: inspectable generated C.
 
-`--target native|wasm|both` selects targets. `--release` enables Clang `-O2`.
+`--target native|wasm|both` selects targets. For example, `--target native --native-artifact exe`
+links only `program`. Use `shared` for `module.so` or `both` for both native binaries.
+Explicit `exe` and `both` require `main`. By default, native builds link the shared library
+and add the executable when `main` exists. With `--target both`, Wasm is built as well.
+The CLI lists the artifacts produced by the current build. Use a fresh output directory
+to exclude artifacts from earlier builds. `--release` enables Clang `-O2`.
 Both modes use Clang; there is no separate fast debug backend. Storage schemas
 drive the C declarations and compile-time layout assertions. Native builds currently
 require 8-byte pointer size/alignment and the modeled scalar alignments; unsupported

@@ -690,11 +690,19 @@ class CBackend:
         source="/* Generated from unified.typed-ir.v2. */\n"+header+"\n"+"\n".join(v[1] for v in self.types.values())+"\n"+self.layout_assertions()+"\n"+self.access_helpers()+"\n"+self.helper_source()+"\n"+"\n".join(signatures+bodies)+"\n"
         return source,manifest
 
-def build(checker, output, target="both", optimize=False):
+def build(checker, output, target="both", optimize=False, *, native_artifact=None):
+    if target not in {"both", "native", "wasm"}:
+        raise ValueError(f"Unknown build target: {target}")
+    if native_artifact not in {None, "exe", "shared", "both"}:
+        raise ValueError("native_artifact must be exe, shared, or both")
+    if native_artifact is not None and target == "wasm":
+        raise ValueError("--native-artifact requires --target native or both")
     compiler=shutil.which("clang")
     if not compiler: raise ValueError("clang is required for compilation")
     emitter=CBackend(checker)
     source,manifest=emitter.generate()
+    if native_artifact in {"exe", "both"} and "__run" not in manifest:
+        raise ValueError(f"--native-artifact {native_artifact} requires a main entry point")
     output=Path(output).resolve(); output.mkdir(parents=True,exist_ok=True)
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
@@ -710,10 +718,11 @@ def build(checker, output, target="both", optimize=False):
     common=[compiler,"-std=c11","-O2" if optimize else "-O0","-g","-ffp-contract=off","-fno-fast-math","-Wall","-Werror","-Wno-unused-variable","-Wno-unused-function",str(cfile)]
     artifacts=[cfile,output/"module.h",output/"module.json",output/"module.ir.json",output/"module.layouts.json"]
     if target in {"native","both"}:
-        dest=output/"module.so"
-        subprocess.run([*common,"-shared","-fPIC","-lm","-o",str(dest)],check=True,capture_output=True,text=True,timeout=60)
-        artifacts.append(dest)
-        if "__run" in manifest:
+        if native_artifact != "exe":
+            dest=output/"module.so"
+            subprocess.run([*common,"-shared","-fPIC","-lm","-o",str(dest)],check=True,capture_output=True,text=True,timeout=60)
+            artifacts.append(dest)
+        if native_artifact != "shared" and "__run" in manifest:
             dest=output/"program"
             subprocess.run([*common,"-lm","-o",str(dest)],check=True,capture_output=True,text=True,timeout=60)
             artifacts.append(dest)

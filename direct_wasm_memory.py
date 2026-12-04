@@ -9,6 +9,7 @@ reset it. Host I/O can run with active guest frames. The supplied host adapter
 guards against synchronous reentry into the same instance.
 """
 from frontend import Ty, VOID, BOOL
+from liveness import expression_children
 from backend_sequence import plan_call, Parameter, StepKind
 from wasm_abi import SCALARS, is_aggregate, signature, align, STACK_BOTTOM, STACK_TOP, ALIGNMENT
 from wasm_binary import (OP, BLOCK_VOID, VALTYPE, uleb, const, call, local_get,
@@ -38,12 +39,31 @@ def trap_if(condition):
     return condition + OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
 
 
+def address_taken_bindings(fn):
+    """Find named places whose address is requested anywhere in this function."""
+    taken = set()
+    pending = list(fn.children)
+    while pending:
+        node = pending.pop()
+        if node.kind == "prefix" and node.value in {"mut", "move"}:
+            target = node.children[0]
+            if target.kind == "name" and "binding" in target.attrs:
+                taken.add(target.attrs["binding"])
+        pending.extend(expression_children(node))
+        pending.extend(node.attrs.get("body", ()))
+        pending.extend(node.attrs.get("else", ()))
+    return taken
+
+
 class MemoryEmitter(FunctionEmitter):
     def __init__(self, backend, fn):
         self.backend, self.fn = backend, fn
         self.params = fn.attrs["params"]
         self.param_count = len(signature(fn)[0])
         self.locals, self.labels, self.env = [], [], {}
+        # env holds either a Wasm local index or bytecode for a memory address.
+        # Both survive the shallow environment snapshot used by deferred calls.
+        self.address_taken = address_taken_bindings(fn)
         self.frame_size = 0
         self.frame = self.local(Ty("u32"))
         self.setup = b""
@@ -59,6 +79,8 @@ class MemoryEmitter(FunctionEmitter):
             ty = p.attrs["type"]
             if p.attrs["mutable"] and ty.name != "slice":
                 self.env[p.value] = local_get(i)
+            elif self.can_promote(p, ty):
+                self.env[p.value] = i
             else:
                 # Slice descriptors copy even for mutable parameters; their data
                 # pointer still refers to the caller's backing storage.
@@ -68,6 +90,9 @@ class MemoryEmitter(FunctionEmitter):
                 if self.owns(ty):
                     self.cleanup.current.add_owner(address, ty)
                     self.bindings[p.attrs["binding"]] = address
+
+    def can_promote(self, binding, ty):
+        return ty.name in SCALARS and binding.attrs["binding"] not in self.address_taken
 
     def local(self, ty):
         index = self.param_count + len(self.locals)
@@ -254,11 +279,17 @@ class MemoryEmitter(FunctionEmitter):
     def base_place(self, n):
         return self.place(n) if n.kind in {"name", "member", "index"} else self.expr(n)
 
+    def name_storage(self, name):
+        if name == "context":
+            return self.capabilities[-1][1]
+        return self.env[name]
+
     def place(self, n):
         if n.kind == "name":
-            if n.value == "context":
-                return self.capabilities[-1][1]
-            return self.env[n.value]
+            address = self.name_storage(n.value)
+            if isinstance(address, int):
+                self.backend.fail(n, "expected addressable storage for a scalar local")
+            return address
         if n.kind == "member":
             source = n.children[0]
             offset = self.layout(source.attrs["resolved"]).offset("f_" + n.value)
@@ -381,7 +412,10 @@ class MemoryEmitter(FunctionEmitter):
                 return code + rhs + OP["else"] + const(0, "i32") + OP["end"]
             return code + const(1, "i32") + OP["else"] + rhs + OP["end"]
         if k == "name":
-            return self.read(self.place(n), ty)
+            storage = self.name_storage(n.value)
+            if isinstance(storage, int):
+                return local_get(storage)
+            return self.read(storage, ty)
         if k in {"array", "record", "variant"}:
             operands = list(n.attrs["fields"].values()) if k == "record" else n.children
             if k == "array":
@@ -607,6 +641,8 @@ class MemoryEmitter(FunctionEmitter):
             return b""
         if k == "bind":
             ty = n.attrs["resolved"]
+            if self.can_promote(n, ty):
+                return super().statement(n)
             address = self.slot(ty)
             code = self.transfer(address, n.children[0], ty)
             # Generate initializer before shadowing its name.
@@ -617,6 +653,8 @@ class MemoryEmitter(FunctionEmitter):
             return code
         if k == "assign":
             lhs, rhs = n.children
+            if lhs.kind == "name" and isinstance(self.name_storage(lhs.value), int):
+                return super().statement(n)
             ty = lhs.attrs["resolved"]
             code, dest = self.capture(self.place(lhs), Ty("u32"))
             if n.value != "=":
@@ -673,6 +711,10 @@ class MemoryEmitter(FunctionEmitter):
         if n.attrs["mutable"]:
             part, pointer = self.capture(address, Ty("u32")); code += part
             self.env[n.value] = local_get(pointer)
+        elif self.can_promote(n, ty.elem):
+            part, slot = self.capture(self.read(address, ty.elem), ty.elem)
+            code += part
+            self.env[n.value] = slot
         else:
             slot = self.slot(ty.elem)
             code += self.write(slot, self.read(address, ty.elem), ty.elem)

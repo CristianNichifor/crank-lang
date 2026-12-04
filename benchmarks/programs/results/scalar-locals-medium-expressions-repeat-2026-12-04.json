@@ -1,0 +1,751 @@
+{
+  "original_archive": "scalar-locals-2026-12-04.json",
+  "original_archive_sha256": "34b3d5ebb1844d3eb1b410bcd15f42635444d4a398f36f0dd626b56110d0b971",
+  "baseline_revision": "8dd12936f081912ca57be2afe8955cc5a69cf4d3",
+  "candidate_revision": "45909fc1438f09bce5e03c93f4dc30d311296dd1",
+  "system": {
+    "platform": "Linux-7.2.4-arch1-2-x86_64-with-glibc2.44",
+    "cpu": "Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz",
+    "python": "3.14.0 (main, Oct 31 2025, 23:03:06) [Clang 21.1.4 ]",
+    "tools": {
+      "node": "/home/cristianvn/.local/share/mise/installs/node/25.1.0/bin/node",
+      "clang": "/usr/bin/clang"
+    },
+    "versions": {
+      "node": "v25.1.0",
+      "clang": "clang version 22.1.8\nTarget: x86_64-pc-linux-gnu\nThread model: posix\nInstalledDir: /usr/bin"
+    },
+    "node_flags": [
+      "--no-wasm-lazy-compilation"
+    ],
+    "cpu_affinity": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15
+    ],
+    "git_head": "45909fc1438f09bce5e03c93f4dc30d311296dd1"
+  },
+  "source_sha256": {
+    "benchmark_scalar_locals.py": "c8622d0db4d8dbb44896726aa33b7af48a568e6cfd58e930f1dad0baee74a185",
+    "benchmark_programs.py": "81e3d9bb13d3765768f65c3b3bac41209cdb6bf85ca06d3d02d3a0df4dd8065c",
+    "benchmark_programs_wasm.mjs": "1eba1dbe0a8205fa97584336eb750953c8e2ee0924c98de64573ac22b4fef6cb",
+    "wasm-runtime.mjs": "bc0381e3383d5e5eb3c73ac89b7df880f4b1ca4c6d48a249e9feeb25ffbda7f6"
+  },
+  "modules": {
+    "baseline/clang-wasm": {
+      "sha256": "a253bf65b53a71ad6d284a97f157235b84e24bd1ab57f3790482e7aee52717f1",
+      "bytes": 26733,
+      "standard_sections_sha256": "15c78bdf2996ee7eb46e40f4284e31b2f008bd640c76952c46b73558e13fd317"
+    },
+    "candidate/clang-wasm": {
+      "sha256": "9476d2573cf77dfdcbfcd24425c81b4f1c42de11d7076bcf1d381517940f3e18",
+      "bytes": 26743,
+      "standard_sections_sha256": "15c78bdf2996ee7eb46e40f4284e31b2f008bd640c76952c46b73558e13fd317"
+    },
+    "baseline/direct-wasm": {
+      "sha256": "1af6bb91747a234db3072ac0148806b3ab9b3c3b7688f4914f4da66a27b9d2e9",
+      "bytes": 7775,
+      "standard_sections_sha256": "afa4711e910dcc934b3052b47e87d8ef7a5328e1b77d67f119289492122412a6"
+    },
+    "candidate/direct-wasm": {
+      "sha256": "fb6fbc987bed1cbc284a04df454d6d6d5f40f22b997d4e9533f4eed1fb158420",
+      "bytes": 7329,
+      "standard_sections_sha256": "e6aeb2def7edd0b78f35543cb5af91343f0c19a076b89bf0f053bde56f495aee"
+    }
+  },
+  "input": {
+    "bytes": 36160,
+    "sha256": "0f84b3429232ed468935b6dcb4c6fb4bc61f91ed0c9530a53e41110fb2695fbf",
+    "expected_stdout": "2048 -2565930\n",
+    "expected_status": 0
+  },
+  "workload": "expressions",
+  "size": "medium",
+  "rounds": 15,
+  "warmups": 0,
+  "shuffle_seed": 173205,
+  "initial_round_order": [
+    "baseline/clang-wasm",
+    "baseline/direct-wasm",
+    "candidate/clang-wasm",
+    "candidate/direct-wasm"
+  ],
+  "method": "Each round resets the variant list and shuffles once using one seeded Python Random stream. Each job runs the frozen Node driver in a fresh process and checks stdout, exit status and consumed input bytes.",
+  "utc_start": "2026-12-04T10:33:54.349504+00:00",
+  "samples": [
+    {
+      "round": 1,
+      "position": 1,
+      "module": "baseline/direct-wasm",
+      "process_ms": 54.321205,
+      "node_start_to_entry_ms": 24.51165,
+      "adapter_load_and_read_ms": 10.527479000000003,
+      "compile_ms": 3.908254999999997,
+      "instantiate_ms": 0.1970409999999987,
+      "guest_ms": 5.749444000000004
+    },
+    {
+      "round": 1,
+      "position": 2,
+      "module": "baseline/clang-wasm",
+      "process_ms": 46.885414,
+      "node_start_to_entry_ms": 27.637108,
+      "adapter_load_and_read_ms": 9.704486,
+      "compile_ms": 0.2520409999999984,
+      "instantiate_ms": 0.16787800000000175,
+      "guest_ms": 0.7614459999999994
+    },
+    {
+      "round": 1,
+      "position": 3,
+      "module": "candidate/clang-wasm",
+      "process_ms": 44.45302,
+      "node_start_to_entry_ms": 25.613738,
+      "adapter_load_and_read_ms": 9.919155999999997,
+      "compile_ms": 0.2140020000000007,
+      "instantiate_ms": 0.17475000000000307,
+      "guest_ms": 0.7540620000000047
+    },
+    {
+      "round": 1,
+      "position": 4,
+      "module": "candidate/direct-wasm",
+      "process_ms": 49.016506,
+      "node_start_to_entry_ms": 25.940986,
+      "adapter_load_and_read_ms": 9.884229000000001,
+      "compile_ms": 0.6267789999999991,
+      "instantiate_ms": 0.2180450000000036,
+      "guest_ms": 4.026827000000004
+    },
+    {
+      "round": 2,
+      "position": 1,
+      "module": "candidate/direct-wasm",
+      "process_ms": 54.831192,
+      "node_start_to_entry_ms": 23.983631,
+      "adapter_load_and_read_ms": 10.097024000000001,
+      "compile_ms": 3.689435000000003,
+      "instantiate_ms": 0.2893179999999944,
+      "guest_ms": 4.415424999999999
+    },
+    {
+      "round": 2,
+      "position": 2,
+      "module": "candidate/clang-wasm",
+      "process_ms": 53.202538,
+      "node_start_to_entry_ms": 28.920657,
+      "adapter_load_and_read_ms": 10.148828000000002,
+      "compile_ms": 3.5037809999999965,
+      "instantiate_ms": 0.2573370000000068,
+      "guest_ms": 0.7657349999999994
+    },
+    {
+      "round": 2,
+      "position": 3,
+      "module": "baseline/direct-wasm",
+      "process_ms": 52.096654,
+      "node_start_to_entry_ms": 27.50383,
+      "adapter_load_and_read_ms": 10.193348,
+      "compile_ms": 0.5779449999999997,
+      "instantiate_ms": 0.18962199999999996,
+      "guest_ms": 4.428809999999999
+    },
+    {
+      "round": 2,
+      "position": 4,
+      "module": "baseline/clang-wasm",
+      "process_ms": 46.125077,
+      "node_start_to_entry_ms": 23.401623,
+      "adapter_load_and_read_ms": 10.140923,
+      "compile_ms": 3.450201,
+      "instantiate_ms": 0.17828199999999583,
+      "guest_ms": 0.6411370000000005
+    },
+    {
+      "round": 3,
+      "position": 1,
+      "module": "baseline/direct-wasm",
+      "process_ms": 52.12241,
+      "node_start_to_entry_ms": 26.029591,
+      "adapter_load_and_read_ms": 9.865134000000001,
+      "compile_ms": 3.682175000000001,
+      "instantiate_ms": 0.18009599999999892,
+      "guest_ms": 3.9840719999999976
+    },
+    {
+      "round": 3,
+      "position": 2,
+      "module": "baseline/clang-wasm",
+      "process_ms": 43.90173,
+      "node_start_to_entry_ms": 24.342193,
+      "adapter_load_and_read_ms": 10.149324999999997,
+      "compile_ms": 0.22104300000000165,
+      "instantiate_ms": 0.17769400000000246,
+      "guest_ms": 0.7038639999999958
+    },
+    {
+      "round": 3,
+      "position": 3,
+      "module": "candidate/clang-wasm",
+      "process_ms": 49.137927,
+      "node_start_to_entry_ms": 29.736925,
+      "adapter_load_and_read_ms": 9.943911,
+      "compile_ms": 0.2798170000000013,
+      "instantiate_ms": 0.1826819999999998,
+      "guest_ms": 0.7081599999999995
+    },
+    {
+      "round": 3,
+      "position": 4,
+      "module": "candidate/direct-wasm",
+      "process_ms": 48.708034,
+      "node_start_to_entry_ms": 22.781487,
+      "adapter_load_and_read_ms": 9.651400000000002,
+      "compile_ms": 3.6389020000000016,
+      "instantiate_ms": 0.27465999999999724,
+      "guest_ms": 4.077466999999999
+    },
+    {
+      "round": 4,
+      "position": 1,
+      "module": "baseline/clang-wasm",
+      "process_ms": 47.829218,
+      "node_start_to_entry_ms": 28.759444,
+      "adapter_load_and_read_ms": 9.905076000000005,
+      "compile_ms": 0.2130510000000001,
+      "instantiate_ms": 0.18394099999999725,
+      "guest_ms": 0.6437659999999994
+    },
+    {
+      "round": 4,
+      "position": 2,
+      "module": "candidate/direct-wasm",
+      "process_ms": 46.274105,
+      "node_start_to_entry_ms": 23.570066,
+      "adapter_load_and_read_ms": 9.794419999999999,
+      "compile_ms": 0.5564290000000014,
+      "instantiate_ms": 0.17119499999999732,
+      "guest_ms": 4.167451
+    },
+    {
+      "round": 4,
+      "position": 3,
+      "module": "candidate/clang-wasm",
+      "process_ms": 48.023121,
+      "node_start_to_entry_ms": 29.224892,
+      "adapter_load_and_read_ms": 9.62877,
+      "compile_ms": 0.23548000000000258,
+      "instantiate_ms": 0.19330699999999723,
+      "guest_ms": 0.6455449999999985
+    },
+    {
+      "round": 4,
+      "position": 4,
+      "module": "baseline/direct-wasm",
+      "process_ms": 56.56173,
+      "node_start_to_entry_ms": 31.123878,
+      "adapter_load_and_read_ms": 9.501021999999995,
+      "compile_ms": 3.5793510000000026,
+      "instantiate_ms": 0.28482600000000247,
+      "guest_ms": 3.9675299999999964
+    },
+    {
+      "round": 5,
+      "position": 1,
+      "module": "candidate/clang-wasm",
+      "process_ms": 50.75015,
+      "node_start_to_entry_ms": 27.679713,
+      "adapter_load_and_read_ms": 12.091014000000001,
+      "compile_ms": 0.21446699999999908,
+      "instantiate_ms": 0.17488699999999824,
+      "guest_ms": 0.6426429999999996
+    },
+    {
+      "round": 5,
+      "position": 2,
+      "module": "baseline/direct-wasm",
+      "process_ms": 54.385345,
+      "node_start_to_entry_ms": 26.72959,
+      "adapter_load_and_read_ms": 9.677523999999998,
+      "compile_ms": 3.6553240000000002,
+      "instantiate_ms": 0.1829880000000017,
+      "guest_ms": 3.847761999999996
+    },
+    {
+      "round": 5,
+      "position": 3,
+      "module": "candidate/direct-wasm",
+      "process_ms": 50.029294,
+      "node_start_to_entry_ms": 27.212668,
+      "adapter_load_and_read_ms": 10.050367999999999,
+      "compile_ms": 0.5061109999999971,
+      "instantiate_ms": 0.1758310000000023,
+      "guest_ms": 3.8122830000000008
+    },
+    {
+      "round": 5,
+      "position": 4,
+      "module": "baseline/clang-wasm",
+      "process_ms": 55.731206,
+      "node_start_to_entry_ms": 36.556515,
+      "adapter_load_and_read_ms": 9.716339000000005,
+      "compile_ms": 0.24762799999999885,
+      "instantiate_ms": 0.18900000000000006,
+      "guest_ms": 0.669753
+    },
+    {
+      "round": 6,
+      "position": 1,
+      "module": "candidate/direct-wasm",
+      "process_ms": 50.630688,
+      "node_start_to_entry_ms": 26.803671,
+      "adapter_load_and_read_ms": 10.107050000000001,
+      "compile_ms": 0.6479809999999944,
+      "instantiate_ms": 0.20778400000000374,
+      "guest_ms": 4.368701999999999
+    },
+    {
+      "round": 6,
+      "position": 2,
+      "module": "baseline/clang-wasm",
+      "process_ms": 43.344648,
+      "node_start_to_entry_ms": 24.185156,
+      "adapter_load_and_read_ms": 9.681739,
+      "compile_ms": 0.2800409999999971,
+      "instantiate_ms": 0.17833300000000207,
+      "guest_ms": 0.640036000000002
+    },
+    {
+      "round": 6,
+      "position": 3,
+      "module": "candidate/clang-wasm",
+      "process_ms": 45.448832,
+      "node_start_to_entry_ms": 26.381018,
+      "adapter_load_and_read_ms": 10.092387999999996,
+      "compile_ms": 0.21565400000000068,
+      "instantiate_ms": 0.17694600000000094,
+      "guest_ms": 0.6433359999999979
+    },
+    {
+      "round": 6,
+      "position": 4,
+      "module": "baseline/direct-wasm",
+      "process_ms": 51.99415,
+      "node_start_to_entry_ms": 26.347548,
+      "adapter_load_and_read_ms": 9.74945,
+      "compile_ms": 3.626348,
+      "instantiate_ms": 0.22550600000000287,
+      "guest_ms": 3.9215190000000035
+    },
+    {
+      "round": 7,
+      "position": 1,
+      "module": "baseline/direct-wasm",
+      "process_ms": 52.5252,
+      "node_start_to_entry_ms": 24.228683,
+      "adapter_load_and_read_ms": 10.113653000000003,
+      "compile_ms": 3.6270139999999955,
+      "instantiate_ms": 0.24753199999999964,
+      "guest_ms": 5.757334999999998
+    },
+    {
+      "round": 7,
+      "position": 2,
+      "module": "candidate/direct-wasm",
+      "process_ms": 56.355198,
+      "node_start_to_entry_ms": 28.168843,
+      "adapter_load_and_read_ms": 10.828294000000003,
+      "compile_ms": 3.6080149999999946,
+      "instantiate_ms": 0.19886400000000037,
+      "guest_ms": 4.759015000000005
+    },
+    {
+      "round": 7,
+      "position": 3,
+      "module": "baseline/clang-wasm",
+      "process_ms": 47.574894,
+      "node_start_to_entry_ms": 27.862703,
+      "adapter_load_and_read_ms": 9.987393999999998,
+      "compile_ms": 0.4518230000000045,
+      "instantiate_ms": 0.23600199999999916,
+      "guest_ms": 0.9204289999999986
+    },
+    {
+      "round": 7,
+      "position": 4,
+      "module": "candidate/clang-wasm",
+      "process_ms": 40.977994,
+      "node_start_to_entry_ms": 22.234813,
+      "adapter_load_and_read_ms": 9.900611999999999,
+      "compile_ms": 0.22350899999999996,
+      "instantiate_ms": 0.19219900000000223,
+      "guest_ms": 0.6694229999999948
+    },
+    {
+      "round": 8,
+      "position": 1,
+      "module": "baseline/direct-wasm",
+      "process_ms": 59.156346,
+      "node_start_to_entry_ms": 28.264028,
+      "adapter_load_and_read_ms": 11.983732999999997,
+      "compile_ms": 3.4876980000000017,
+      "instantiate_ms": 0.21724499999999836,
+      "guest_ms": 4.0948100000000025
+    },
+    {
+      "round": 8,
+      "position": 2,
+      "module": "candidate/clang-wasm",
+      "process_ms": 46.668806,
+      "node_start_to_entry_ms": 26.453309,
+      "adapter_load_and_read_ms": 9.433176,
+      "compile_ms": 0.2164980000000014,
+      "instantiate_ms": 0.1737019999999987,
+      "guest_ms": 0.6928759999999983
+    },
+    {
+      "round": 8,
+      "position": 3,
+      "module": "candidate/direct-wasm",
+      "process_ms": 47.607292,
+      "node_start_to_entry_ms": 24.192759,
+      "adapter_load_and_read_ms": 10.033493000000004,
+      "compile_ms": 0.5596320000000006,
+      "instantiate_ms": 0.17499600000000015,
+      "guest_ms": 4.057664000000003
+    },
+    {
+      "round": 8,
+      "position": 4,
+      "module": "baseline/clang-wasm",
+      "process_ms": 41.990142,
+      "node_start_to_entry_ms": 22.793234,
+      "adapter_load_and_read_ms": 10.147746999999999,
+      "compile_ms": 0.21526000000000067,
+      "instantiate_ms": 0.1935140000000004,
+      "guest_ms": 0.6926890000000014
+    },
+    {
+      "round": 9,
+      "position": 1,
+      "module": "candidate/direct-wasm",
+      "process_ms": 52.099701,
+      "node_start_to_entry_ms": 28.609398,
+      "adapter_load_and_read_ms": 10.122517000000002,
+      "compile_ms": 0.5321859999999958,
+      "instantiate_ms": 0.19441100000000233,
+      "guest_ms": 4.657103999999997
+    },
+    {
+      "round": 9,
+      "position": 2,
+      "module": "candidate/clang-wasm",
+      "process_ms": 50.616073,
+      "node_start_to_entry_ms": 28.05516,
+      "adapter_load_and_read_ms": 10.139991000000002,
+      "compile_ms": 3.768671999999995,
+      "instantiate_ms": 0.18866900000000442,
+      "guest_ms": 0.6853679999999969
+    },
+    {
+      "round": 9,
+      "position": 3,
+      "module": "baseline/direct-wasm",
+      "process_ms": 45.646095,
+      "node_start_to_entry_ms": 22.897297,
+      "adapter_load_and_read_ms": 9.587632000000003,
+      "compile_ms": 0.5797669999999968,
+      "instantiate_ms": 0.174547000000004,
+      "guest_ms": 4.332543000000001
+    },
+    {
+      "round": 9,
+      "position": 4,
+      "module": "baseline/clang-wasm",
+      "process_ms": 45.042733,
+      "node_start_to_entry_ms": 26.483794,
+      "adapter_load_and_read_ms": 9.548343,
+      "compile_ms": 0.2212689999999995,
+      "instantiate_ms": 0.19008099999999928,
+      "guest_ms": 0.6665169999999989
+    },
+    {
+      "round": 10,
+      "position": 1,
+      "module": "baseline/clang-wasm",
+      "process_ms": 48.710797,
+      "node_start_to_entry_ms": 25.584424,
+      "adapter_load_and_read_ms": 10.521,
+      "compile_ms": 3.501902000000001,
+      "instantiate_ms": 0.2615959999999973,
+      "guest_ms": 0.6918379999999971
+    },
+    {
+      "round": 10,
+      "position": 2,
+      "module": "candidate/clang-wasm",
+      "process_ms": 44.026089,
+      "node_start_to_entry_ms": 24.396059,
+      "adapter_load_and_read_ms": 10.345084,
+      "compile_ms": 0.3289359999999988,
+      "instantiate_ms": 0.19639600000000002,
+      "guest_ms": 0.7253340000000037
+    },
+    {
+      "round": 10,
+      "position": 3,
+      "module": "candidate/direct-wasm",
+      "process_ms": 55.122428,
+      "node_start_to_entry_ms": 29.155227,
+      "adapter_load_and_read_ms": 9.866086,
+      "compile_ms": 3.684518000000004,
+      "instantiate_ms": 0.19256199999999524,
+      "guest_ms": 3.8065640000000016
+    },
+    {
+      "round": 10,
+      "position": 4,
+      "module": "baseline/direct-wasm",
+      "process_ms": 51.543524,
+      "node_start_to_entry_ms": 25.961501,
+      "adapter_load_and_read_ms": 10.066292000000004,
+      "compile_ms": 3.4805339999999987,
+      "instantiate_ms": 0.18720100000000173,
+      "guest_ms": 3.776674
+    },
+    {
+      "round": 11,
+      "position": 1,
+      "module": "baseline/clang-wasm",
+      "process_ms": 46.032587,
+      "node_start_to_entry_ms": 26.759451,
+      "adapter_load_and_read_ms": 9.667438000000004,
+      "compile_ms": 0.38133200000000045,
+      "instantiate_ms": 0.1986879999999971,
+      "guest_ms": 0.8978270000000066
+    },
+    {
+      "round": 11,
+      "position": 2,
+      "module": "candidate/clang-wasm",
+      "process_ms": 51.18917,
+      "node_start_to_entry_ms": 31.750051,
+      "adapter_load_and_read_ms": 9.567655000000002,
+      "compile_ms": 0.27158099999999763,
+      "instantiate_ms": 0.19049300000000358,
+      "guest_ms": 0.6596309999999974
+    },
+    {
+      "round": 11,
+      "position": 3,
+      "module": "candidate/direct-wasm",
+      "process_ms": 55.143447,
+      "node_start_to_entry_ms": 26.533996,
+      "adapter_load_and_read_ms": 10.265667000000004,
+      "compile_ms": 3.653925000000001,
+      "instantiate_ms": 0.19412199999999302,
+      "guest_ms": 4.227960000000003
+    },
+    {
+      "round": 11,
+      "position": 4,
+      "module": "baseline/direct-wasm",
+      "process_ms": 55.362548,
+      "node_start_to_entry_ms": 30.05538,
+      "adapter_load_and_read_ms": 9.404018999999998,
+      "compile_ms": 3.4823179999999994,
+      "instantiate_ms": 0.22539700000000096,
+      "guest_ms": 3.986332999999995
+    },
+    {
+      "round": 12,
+      "position": 1,
+      "module": "baseline/direct-wasm",
+      "process_ms": 50.270061,
+      "node_start_to_entry_ms": 25.180043,
+      "adapter_load_and_read_ms": 9.269338000000001,
+      "compile_ms": 3.765616999999999,
+      "instantiate_ms": 0.23362699999999847,
+      "guest_ms": 4.020985000000003
+    },
+    {
+      "round": 12,
+      "position": 2,
+      "module": "baseline/clang-wasm",
+      "process_ms": 46.00203,
+      "node_start_to_entry_ms": 27.790832,
+      "adapter_load_and_read_ms": 9.408352999999998,
+      "compile_ms": 0.22207300000000174,
+      "instantiate_ms": 0.2614319999999992,
+      "guest_ms": 0.6326570000000018
+    },
+    {
+      "round": 12,
+      "position": 3,
+      "module": "candidate/direct-wasm",
+      "process_ms": 53.99597,
+      "node_start_to_entry_ms": 28.518419,
+      "adapter_load_and_read_ms": 9.194936999999996,
+      "compile_ms": 3.7773670000000052,
+      "instantiate_ms": 0.23609299999999678,
+      "guest_ms": 4.389122999999998
+    },
+    {
+      "round": 12,
+      "position": 4,
+      "module": "candidate/clang-wasm",
+      "process_ms": 43.478676,
+      "node_start_to_entry_ms": 24.933983,
+      "adapter_load_and_read_ms": 9.295827999999997,
+      "compile_ms": 0.2784559999999985,
+      "instantiate_ms": 0.18350800000000334,
+      "guest_ms": 0.6984179999999967
+    },
+    {
+      "round": 13,
+      "position": 1,
+      "module": "candidate/clang-wasm",
+      "process_ms": 41.987384,
+      "node_start_to_entry_ms": 23.240648,
+      "adapter_load_and_read_ms": 9.927197,
+      "compile_ms": 0.21544200000000302,
+      "instantiate_ms": 0.17781799999999492,
+      "guest_ms": 0.6472400000000036
+    },
+    {
+      "round": 13,
+      "position": 2,
+      "module": "baseline/clang-wasm",
+      "process_ms": 45.20707,
+      "node_start_to_entry_ms": 26.649153,
+      "adapter_load_and_read_ms": 9.582472000000003,
+      "compile_ms": 0.2737899999999982,
+      "instantiate_ms": 0.19213299999999833,
+      "guest_ms": 0.7568320000000028
+    },
+    {
+      "round": 13,
+      "position": 3,
+      "module": "candidate/direct-wasm",
+      "process_ms": 50.445685,
+      "node_start_to_entry_ms": 24.570741,
+      "adapter_load_and_read_ms": 9.786352999999995,
+      "compile_ms": 3.738742000000002,
+      "instantiate_ms": 0.18327500000000185,
+      "guest_ms": 4.305291999999994
+    },
+    {
+      "round": 13,
+      "position": 4,
+      "module": "baseline/direct-wasm",
+      "process_ms": 49.133009,
+      "node_start_to_entry_ms": 23.823417,
+      "adapter_load_and_read_ms": 9.236586000000003,
+      "compile_ms": 3.4573430000000016,
+      "instantiate_ms": 0.177152999999997,
+      "guest_ms": 4.343423000000001
+    },
+    {
+      "round": 14,
+      "position": 1,
+      "module": "baseline/direct-wasm",
+      "process_ms": 51.586958,
+      "node_start_to_entry_ms": 25.993635,
+      "adapter_load_and_read_ms": 9.647657999999996,
+      "compile_ms": 3.437508000000001,
+      "instantiate_ms": 0.2286229999999989,
+      "guest_ms": 4.064788
+    },
+    {
+      "round": 14,
+      "position": 2,
+      "module": "candidate/direct-wasm",
+      "process_ms": 53.011918,
+      "node_start_to_entry_ms": 26.379954,
+      "adapter_load_and_read_ms": 10.132000000000001,
+      "compile_ms": 3.7812669999999997,
+      "instantiate_ms": 0.24475299999999578,
+      "guest_ms": 4.554331000000005
+    },
+    {
+      "round": 14,
+      "position": 3,
+      "module": "candidate/clang-wasm",
+      "process_ms": 42.921932,
+      "node_start_to_entry_ms": 24.410246,
+      "adapter_load_and_read_ms": 9.506140000000002,
+      "compile_ms": 0.22068900000000014,
+      "instantiate_ms": 0.26222399999999624,
+      "guest_ms": 0.7186840000000032
+    },
+    {
+      "round": 14,
+      "position": 4,
+      "module": "baseline/clang-wasm",
+      "process_ms": 40.326158,
+      "node_start_to_entry_ms": 21.706978,
+      "adapter_load_and_read_ms": 9.90316,
+      "compile_ms": 0.22234200000000115,
+      "instantiate_ms": 0.18071399999999826,
+      "guest_ms": 0.6796969999999973
+    },
+    {
+      "round": 15,
+      "position": 1,
+      "module": "candidate/clang-wasm",
+      "process_ms": 42.068281,
+      "node_start_to_entry_ms": 23.29343,
+      "adapter_load_and_read_ms": 9.555037999999996,
+      "compile_ms": 0.3127540000000053,
+      "instantiate_ms": 0.1940090000000012,
+      "guest_ms": 0.7041550000000001
+    },
+    {
+      "round": 15,
+      "position": 2,
+      "module": "baseline/direct-wasm",
+      "process_ms": 51.787786,
+      "node_start_to_entry_ms": 26.257229,
+      "adapter_load_and_read_ms": 9.603696000000003,
+      "compile_ms": 3.521256000000001,
+      "instantiate_ms": 0.17708899999999517,
+      "guest_ms": 4.449379999999998
+    },
+    {
+      "round": 15,
+      "position": 3,
+      "module": "candidate/direct-wasm",
+      "process_ms": 50.654082,
+      "node_start_to_entry_ms": 28.232181,
+      "adapter_load_and_read_ms": 9.321971000000001,
+      "compile_ms": 0.5463359999999966,
+      "instantiate_ms": 0.19064800000000304,
+      "guest_ms": 4.457636999999998
+    },
+    {
+      "round": 15,
+      "position": 4,
+      "module": "baseline/clang-wasm",
+      "process_ms": 44.404042,
+      "node_start_to_entry_ms": 25.435277,
+      "adapter_load_and_read_ms": 9.354319000000004,
+      "compile_ms": 0.24902199999999652,
+      "instantiate_ms": 0.16804799999999886,
+      "guest_ms": 0.6599179999999976
+    }
+  ],
+  "utc_end": "2026-12-04T10:33:57.298433+00:00"
+}

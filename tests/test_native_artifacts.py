@@ -1,0 +1,90 @@
+"""Public build selection, link commands and the files reported to callers."""
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from backend import build, native_call
+from frontend import compile_source
+
+ROOT = Path(__file__).resolve().parents[1]
+LIBRARY = 'export fn twice(n: i32) -> i32 { return n * 2 }'
+PROGRAM = LIBRARY + ' fn main() -> i32 { return twice(11) }'
+BINARIES = {'program', 'module.so', 'module.wasm'}
+
+
+@unittest.skipUnless(shutil.which('clang'), 'Clang required for native builds')
+class NativeArtifactTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.directory = Path(tmp.name)
+
+    def cli(self, source, *args):
+        path = self.directory / 'input.uni'
+        path.write_text(source)
+        return subprocess.run([sys.executable, ROOT / 'uni.py', 'build', path, '-o',
+                               self.directory / 'out', *args], capture_output=True, text=True, timeout=30)
+
+    def test_exe_only_cli_runs_and_leaves_existing_library_untouched(self):
+        dest = self.directory / 'out'
+        dest.mkdir()
+        (dest / 'module.so').write_bytes(b'previous build')
+        result = self.cli(PROGRAM, '--target', 'native', '--native-artifact', 'exe', '--release')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        reported = {Path(p).name for p in result.stdout.splitlines()}
+        self.assertEqual(reported & BINARIES, {'program'})
+        self.assertEqual((dest / 'module.so').read_bytes(), b'previous build')
+        self.assertEqual(subprocess.run([dest / 'program'], timeout=5).returncode, 22)
+
+    def test_requested_link_steps_defaults_and_shared_export(self):
+        for target, choice, source, expected in [
+            ('native', None, PROGRAM, {'program', 'module.so'}),
+            ('native', None, LIBRARY, {'module.so'}),
+            ('native', 'exe', PROGRAM, {'program'}),
+            ('native', 'both', PROGRAM, {'program', 'module.so'}),
+            ('both', 'exe', PROGRAM, {'program', 'module.wasm'}),
+            ('both', 'shared', PROGRAM, {'module.so', 'module.wasm'}),
+        ]:
+            with self.subTest(target=target, choice=choice, source=source):
+                _, _, checked, errors = compile_source(source)
+                self.assertFalse(errors)
+                with tempfile.TemporaryDirectory(dir=self.directory) as tmp:
+                    with patch('backend.subprocess.run', wraps=subprocess.run) as link:
+                        artifacts, _ = build(checked, tmp, target, True, native_artifact=choice)
+                    self.assertEqual({p.name for p in artifacts} & BINARIES, expected)
+                    self.assertEqual({p.name for p in Path(tmp).iterdir()} & BINARIES, expected)
+                    commands = [c.args[0] for c in link.call_args_list]
+                    self.assertCountEqual([Path(c[c.index('-o') + 1]).name for c in commands], expected)
+                    for args in commands:
+                        self.assertIn('-O2', args)
+                        self.assertEqual('-shared' in args, Path(args[-1]).name == 'module.so')
+                    if 'module.so' in expected:
+                        self.assertEqual(native_call(tmp, 'twice', ['5']), 10)
+
+    def test_invalid_cli_combinations_fail_before_output(self):
+        for source, args, diagnostic in [
+            (LIBRARY, ['--target', 'native', '--native-artifact', 'exe'], 'main'),
+            (LIBRARY, ['--target', 'both', '--native-artifact', 'both'], 'main'),
+            (PROGRAM, ['--target', 'wasm', '--native-artifact', 'shared'], '--native-artifact'),
+            (PROGRAM, ['--target', 'wasm', '--wasm-backend', 'direct', '--native-artifact', 'exe'],
+             '--native-artifact'),
+            (PROGRAM, ['--native-artifact', 'invalid'], 'invalid choice'),
+        ]:
+            with self.subTest(args=args):
+                result = self.cli(source, *args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(diagnostic, result.stderr)
+                self.assertFalse((self.directory / 'out').exists())
+
+    def test_invalid_api_selection_fails_before_link(self):
+        _, _, checker, _ = compile_source(LIBRARY)
+        for target, choice in [('native', 'dll'), ('native', 'exe'), ('both', 'both'),
+                               ('wasm', 'shared'), ('invalid', None)]:
+            with self.subTest(target=target, choice=choice), patch('backend.subprocess.run') as link:
+                with self.assertRaises(ValueError):
+                    build(checker, self.directory / 'out', target, native_artifact=choice)
+                link.assert_not_called()

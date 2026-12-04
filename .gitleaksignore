@@ -1,2 +1,3 @@
 # Verified source SHA-256, not a credential: source_sha256/backend_access.py.
 benchmarks/programs/results/local-2026-12-04.json:generic-api-key:209
+benchmarks/programs/results/scalar-locals-2026-12-04.json:generic-api-key:42

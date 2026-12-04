@@ -170,6 +170,8 @@ def main():
     s = sub.add_parser("build", help="Compile a complete program and scalar exports through C/Clang")
     s.add_argument("file"); s.add_argument("-o", "--output", default=str(ROOT / "outputs"))
     s.add_argument("--target", choices=["both", "native", "wasm"], default="both")
+    s.add_argument("--native-artifact", choices=["exe", "shared", "both"],
+                   help="Select native link products (default: shared library plus executable when main exists)")
     s.add_argument("--release", action="store_true", help="Use Clang -O2 instead of -O0")
     s.add_argument("--wasm-backend", choices=["clang", "direct"], default="clang",
                    help="Experimental direct emitter requires --target wasm and no --release")
@@ -207,11 +209,14 @@ def main():
             if args.wasm_backend == "direct":
                 if args.target != "wasm" or args.release:
                     raise ValueError("Direct Wasm requires --target wasm and does not support --release")
+                if args.native_artifact is not None:
+                    raise ValueError("--native-artifact requires --target native or both")
                 from direct_wasm import build
                 artifacts, _ = build(checker, args.output)
             else:
                 from backend import build
-                artifacts, _ = build(checker, args.output, args.target, args.release)
+                artifacts, _ = build(checker, args.output, args.target, args.release,
+                                     native_artifact=args.native_artifact)
             for path in artifacts: print(path)
             return 0
         ast, checker, diagnostics, _ = compile_path(args.file)
