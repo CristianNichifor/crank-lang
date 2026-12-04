@@ -1,0 +1,39 @@
+module core.bytebuf
+
+export fn new() -> !ByteBuf {
+    return with_capacity(0)
+}
+
+export fn with_capacity(requested: usize) -> !ByteBuf {
+    return bytebuf_with_capacity(requested)
+}
+
+// Reserve room for additional bytes beyond the current initialized prefix.
+export fn reserve(buf: mut ByteBuf, additional: usize) -> !void {
+    return bytebuf_reserve(mut buf, additional)
+}
+
+export fn append_byte(buf: mut ByteBuf, value: u8) -> !void {
+    let one = [1]u8{value}
+    return bytebuf_append_slice(mut buf, one)
+}
+
+export fn append_slice(buf: mut ByteBuf, source: []u8) -> !void {
+    return bytebuf_append_slice(mut buf, source)
+}
+
+export fn clear(buf: mut ByteBuf) {
+    bytebuf_clear(mut buf)
+}
+
+export fn into_bytes(buf: ByteBuf) -> Buffer(u8) {
+    return bytebuf_into_bytes(move buf)
+}
+
+export fn len(buf: mut ByteBuf) -> usize {
+    return bytebuf_len(buf)
+}
+
+export fn capacity(buf: mut ByteBuf) -> usize {
+    return bytebuf_capacity(buf)
+}
