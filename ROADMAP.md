@@ -185,7 +185,12 @@ matching now have a [visitor example](examples/borrowed-visitor.uni). Concrete g
 and a [bounded contract](docs/GENERIC-DATA-CONTRACT.md). Generic functions over these data shapes now support the library-defined
 [FixedBuffer](core/fixed_buffers.uni), with filled construction and checked copying
 access for eligible copyable elements. Owning buffers now provide last-element extraction and failure-safe explicit growth.
-Next integrate these primitives into a library-owned collection with a documented
-growth policy, then exercise it in a larger real program. Lexically replaceable allocators need owner-domain
+The library-defined [List](core/owned_list.uni) now wraps these primitives for
+eligible owning records. Its exact-minimum growth policy favors simple failure
+semantics; repeated unreserved appends have worst-case quadratic relocation.
+The [owned packet reporter](docs/OWNED-PACKET-REPORT.md) validates binary input,
+borrows the collected payloads and consumes records in reverse order. No compiler
+changes were needed for this library/program slice. Next evaluate an efficient
+reserve/growth policy against real workloads before making throughput claims. Lexically replaceable allocators need owner-domain
 provenance and domain lifetime checks. Reflection and application libraries should
 follow these foundations rather than become compiler-specific services.

@@ -355,6 +355,14 @@ filled fixed buffers and checked copying access in Unified itself. Run the
 [importing example](examples/generic-functions.uni); see the
 [definition and specialization rules](docs/GENERIC-FUNCTIONS.md).
 
+[core.owned_list](core/owned_list.uni) adds library-defined construction, append and
+LIFO extraction for eligible owning records. Append grows explicitly to the exact
+needed capacity; reserve known counts to avoid worst-case quadratic relocation.
+The [owned packet reporter](docs/OWNED-PACKET-REPORT.md) parses real binary frames,
+visits their owned payloads and consumes them in reverse frame order. Failed append
+preserves existing entries and destroys the offered owner once. This library uses
+the existing compiler primitives without new syntax or code-generation changes.
+
 ### Read-only views without lifetime annotations
 
 ```text
