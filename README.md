@@ -256,6 +256,15 @@ errors, contexts, generic element types and owning elements remain excluded.
 `clone` creates independent backing storage, including nested record/array values.
 Try the [record-buffer byte histogram](examples/record-buffer.uni).
 
+For records that own buffers, `buffer_reserve(Item, capacity)` creates a valid
+empty collection and `buffer_push(mut items, move item)` transfers one item into
+it. Capacity is fixed; a full push consumes and destroys the offered item, returns
+`buffer full`, and preserves the existing prefix. Cleanup visits only committed
+elements. Read-only scalar projections are supported; element mutation, views,
+iteration, cloning and buffers nested inside owning-element buffers are excluded.
+Try the [owning chunk collection](examples/owning-buffer.uni), and see the
+[precise admission and transfer contract](docs/OWNING-BUFFER-TEST-CONTRACT.md).
+
 The allocator has
 process/instance lifetime: native storage uses malloc/free; Wasm uses linear-memory
 blocks with a reusable free list. A deterministic 64 MiB **per-allocation** limit

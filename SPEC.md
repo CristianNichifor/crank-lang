@@ -92,10 +92,13 @@ stable. These rules are conservative: disjoint indices are not proven independen
 
 ## Ownership
 
-`Buffer(T)` owns storage of concrete copyable elements: numeric scalars, bool,
+Copyable `Buffer(T)` storage admits numeric scalars, bool,
 fixed arrays and ordinary records recursively containing only these types.
 Strings, slices, errors, enums, contexts, unresolved generic types and owning
-elements are excluded, including inside zero-length arrays. Fixed arrays, records, and enums recursively
+elements are excluded from this copyable subset, including inside zero-length arrays.
+Fixed-capacity owning-element buffers additionally admit concrete named ordinary
+records containing `Buffer(copyable)` leaves through records and fixed arrays.
+Nested buffers of owning elements remain excluded. Fixed arrays, records, and enums recursively
 containing buffers are owners too. Plain values copy; owners move. A transfer of a named
 owner requires `move name`; freshly constructed owning values transfer directly.
 Consumed parameters own their values; slice parameters and mutable parameters
@@ -104,7 +107,8 @@ borrow. A borrowed parameter cannot be moved out.
 No partial moves, implicit owner duplication, replacement of owning bindings,
 stored slices (record/array fields, enum payloads, or error payloads), owning contexts, or iteration
 over owning elements. Mutable returned views are not supported.
-`clone(buffer)` explicitly allocates an independent owner and returns `!Buffer(T)`.
+`clone(buffer)` explicitly allocates an independent owner of copyable elements
+and returns `!Buffer(T)`.
 
 `buffer(T, count)` remains a numeric-only zero constructor.
 `buffer_fill(count: usize, value: T) -> !Buffer(T)` infers `T` from its initializer.
@@ -117,6 +121,20 @@ including the sentinels for empty records and zero-length arrays, and compare
 count against the allocation limit divided by stride before multiplication.
 Zero count has no backing allocation. Oversize, overflow and unavailable storage
 return `allocation failed`. See [construction contract](docs/BUFFER-FOUNDATION.md).
+
+`buffer_reserve(Item, capacity: usize) -> !Buffer(Item)` creates an empty,
+fixed-capacity owning-element buffer. Positive capacity owns backing storage even
+at length zero; zero capacity does not allocate. The same stride and allocation
+limit checks apply. `buffer_push(mut items, item) -> !void` captures the destination
+place before evaluating the item once, retaining exclusive access across that
+evaluation. Named items require `move`. Success transfers the complete item and
+increments length. A full push destroys the offered item and returns `buffer full`,
+leaving the committed prefix unchanged. Argument propagation occurs before push.
+Cleanup destroys committed elements in ascending order, then releases backing.
+Only read-only scalar projections through initialized elements are supported;
+whole-element extraction, mutation, replacement, iteration, views and clone are
+rejected. Capacity is private to the owning-element descriptor. See the
+[owning-buffer contract](docs/OWNING-BUFFER-TEST-CONTRACT.md).
 
 The ownership checker tracks live/moved states and conservatively joins branches.
 Outer owners cannot move inside loops. Moves cannot invalidate a pending deferred
@@ -246,7 +264,8 @@ one declared context; different contexts may be nested. User contexts cannot own
 buffers yet. Mutable fields require `mut`. `IO` is a built-in empty context.
 
 `read_stdin() -> !Buffer(u8)` and `write_stdout([]u8) -> !void` require `IO`.
-`buffer(T, usize)`, `buffer_fill(usize, value)` and `clone` explicitly allocate; their allocator has
+`buffer(T, usize)`, `buffer_fill(usize, value)`, `buffer_reserve(Item, usize)`
+and `clone` explicitly allocate; their allocator has
 process/Wasm-instance lifetime. A per-allocation 64 MiB ceiling provides predictable
 failure. Native uses malloc/free; Wasm uses a reusable free list over linear memory.
 There is no user allocator interface or total memory quota yet.

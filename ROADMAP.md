@@ -145,7 +145,7 @@ either workload. [Paired measurements](benchmarks/programs/ERROR-RESULTS.md) est
 smaller code and frames, but do not establish a runtime speedup; medium first-call
 performance and Node module-compilation variance remain unresolved.
 
-## Collection storage: first slice
+## Collection storage: copyable and fixed-capacity owning slices
 
 `buffer_fill(count, value)` now extends owning buffer storage to concrete copyable
 records, fixed arrays and bool as well as numeric scalars. Each element and clone
@@ -153,9 +153,15 @@ is independent; the numeric zero constructor and existing origin/destruction rul
 remain intact. The [byte histogram](examples/record-buffer.uni) uses record buffers
 across the interpreter, native code and both Wasm backends.
 
+`buffer_reserve(Item, capacity)` and `buffer_push(mut items, item)` add fixed-capacity
+collections of concrete records owning copyable buffers. An initialized prefix,
+typed destruction and consuming insertion preserve ownership on success and
+failure. The [chunk collection](examples/owning-buffer.uni) demonstrates transfer
+and read-only scalar projection. [Owning-buffer contract](docs/OWNING-BUFFER-TEST-CONTRACT.md)
+
 This does not complete arbitrary owning-element storage or generic collections.
-The next storage step needs initialized-prefix tracking, typed rollback and safe
-element transfer/replacement before admitting owners. Generic records/enums and
-borrowed matching remain separate work. [Buffer contract](docs/BUFFER-FOUNDATION.md)
-and [proposed resource profiles](docs/RESOURCE-PROFILES.md) distinguish this delivered
-slice from those future requirements.
+Growth, replacement, borrowed element access, nested owning-element buffers and
+deep clone remain future work. Generic records/enums and borrowed matching remain
+separate foundations. [Buffer contract](docs/BUFFER-FOUNDATION.md) and
+[proposed resource profiles](docs/RESOURCE-PROFILES.md) distinguish the implemented
+slices from future requirements.
