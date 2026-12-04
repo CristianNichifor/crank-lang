@@ -1,0 +1,8 @@
+// expect: E171
+type Box(comptime T: Type) { value: T }
+enum Event(comptime T: Type) { Data(T) }
+fn leak(e: Event(Box(Buffer(u8)))) -> []u8 {
+    match borrow e {
+        Event(Box(Buffer(u8))).Data(boxed) { return view(boxed.value) }
+    }
+}

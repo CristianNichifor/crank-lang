@@ -1,0 +1,32 @@
+type Pair(comptime A: Type, comptime B: Type) { first: A, last: B }
+type Nest(comptime T: Type) { values: [2]Pair(T, bool), checked: !T }
+enum Message(comptime T: Type) { Idle, Value(T), End }
+type Plain { first: i32 }
+fn tally(n: Nest(u8)) -> !i32 {
+    assert(n.values[1].last)
+    return (n.values[0].first as i32) + ((try n.checked) as i32)
+}
+fn verify() -> !i32 {
+    let a = Pair(u8, bool) {first: 7, last: false}
+    let b = Pair(u8, bool) {first: 9, last: true}
+    let data = Nest(u8) {values: [2]Pair(u8, bool) {a, b}, checked: 5 as u8}
+    mut originals = try buffer_fill(2, b)
+    mut clone_values = try clone(originals)
+    clone_values[1].first = 88
+    assert_eq(originals[1].first, 9)
+    let msg = Message(Nest(u8)).Value(data)
+    match msg {
+        Message(Nest(u8)).End { return -1 }
+        Message(Nest(u8)).Value(v) { return try tally(v) }
+        Message(Nest(u8)).Idle { return -2 }
+    }
+}
+fn main() {
+    print(Pair(str, Plain) {first: "ok", last: Plain {first: 3}})
+    print(Message(i32).Idle())
+    print(Plain {first: 5})
+}
+test "nested substitution preserves value semantics and checked fields" {
+    assert_eq(verify() catch -3, 12)
+    assert_eq(live_allocations(), 0)
+}

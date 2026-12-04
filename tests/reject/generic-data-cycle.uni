@@ -1,0 +1,5 @@
+// expect: E121
+type Box(comptime T: Type) { value: T }
+enum Left(comptime T: Type) { End, More(Right(Box(T))) }
+type Right(comptime T: Type) { peer: Left(T) }
+fn main() {}

@@ -1,0 +1,46 @@
+type Box(comptime T: Type) { value: T }
+enum Reply(comptime T: Type) { Empty, Ready(T) }
+
+fn sum(input: []u8) -> i32 {
+    mut value = 0
+    for byte in input { value += byte as i32 }
+    return value
+}
+fn owned(n: usize, capacity: usize) -> !i32 {
+    mut values = try buffer_reserve(Box(Buffer(u8)), capacity)
+    mut i: usize = 0
+    while i < n {
+        let bytes = try buffer_fill(2, (i + 1) as u8)
+        try buffer_push(mut values, Box(Buffer(u8)) {value: move bytes})
+        i += 1
+    }
+    let reply = Reply(Buffer(Box(Buffer(u8)))).Ready(move values)
+    mut score = 0
+    match borrow reply {
+        Reply(Buffer(Box(Buffer(u8)))).Empty { return -9 }
+        Reply(Buffer(Box(Buffer(u8)))).Ready(rows) {
+            for row in rows { score += sum(row.value) }
+        }
+    }
+    assert_eq(live_allocations(), n + 1)
+    match move reply {
+        Reply(Buffer(Box(Buffer(u8)))).Empty { return -8 }
+        Reply(Buffer(Box(Buffer(u8)))).Ready(rows) { return score * 10 + (rows.len as i32) }
+    }
+}
+fn full() -> !i32 { return fail("buffer full") }
+export fn check(n: usize, capacity: usize) -> i32 {
+    let result = owned(n, capacity)
+    if n > capacity { assert(result == full()) }
+    assert_eq(live_allocations(), 0)
+    return result catch -1
+}
+fn main() {}
+test "concrete owner fields survive borrowed traversal and drop once on each exit" {
+    assert_eq(check(0, 3), 0)
+    assert_eq(check(1, 3), 21)
+    assert_eq(check(2, 3), 62)
+    assert_eq(check(4, 3), -1)
+    assert_eq(check(1, 0), -1)
+    assert_eq(check(3, 3), 123)
+}
