@@ -242,24 +242,31 @@ class GenericDataTests(unittest.TestCase):
         library = 'type Hidden(comptime T:Type){ x:T } export fn ok()->i32{return Hidden(i32){x:7}.x}'
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp)
-            for name in ('Hidden', 'm1__Hidden'):
+            # Forged module-private spellings are reserved since the privacy slice (E207).
+            for name, codes in (('Hidden', ('E102', 'E130', 'E204')), ('m1__Hidden', ('E207',))):
                 with self.subTest(name=name):
                     _, ds = self.load_modules(path, {'lib': library, 'main':
                         'import lib.{ok}\nfn sneaky(x:' + name + '(i32))->i32{return x.x}'})
                     self.assertTrue(ds)
-                    self.assertIn(ds[0].code, ('E102', 'E130', 'E204'))
+                    self.assertIn(ds[0].code, codes)
                     self.assertEqual((Path(ds[0].token.file).name, ds[0].token.line), ('main.uni', 2))
+            _, ds = self.load_modules(path, {'lib': library, 'main': '''import lib.{ok}
+                type m1__Hidden(comptime A:Type){y:A}
+                export fn read()->i32{return ok()}
+            '''})
+            self.assertEqual([d.code for d in ds][:1], ['E207'])
+            # A still-legal look-alike of the template spelling does not collide.
             checker, ds = self.load_modules(path, {'lib': library, 'main': '''import lib.{ok}
                 type T { id:i32 }
-                type m1__Hidden(comptime A:Type){y:A}
-                fn keep(x:m1__Hidden(T)) -> i32 { return x.y.id }
+                type template_1_Hidden(comptime A:Type){y:A}
+                fn keep(x:template_1_Hidden(T)) -> i32 { return x.y.id }
                 export fn read()->i32{return ok()}
             '''})
             self.assertEqual(ds, [])
             ir = lower(checker)
             self.assertEqual(Interpreter(ir).invoke(ir.functions[ir.exports['read']]), 7)
             self.assertEqual({r.attrs['display_name'] for r in ir.records.values() if 'display_name' in r.attrs},
-                             {'Hidden(i32)', 'm1__Hidden(T)'})
+                             {'Hidden(i32)', 'template_1_Hidden(T)'})
 
     def test_template_fields_and_arguments_resolve_in_the_source_module(self):
         cases = [

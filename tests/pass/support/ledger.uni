@@ -1,0 +1,59 @@
+module support.ledger
+
+// Private fields are reachable only from code defined in this module.
+export enum Kind { Open, Frozen(i32) }
+export type Account {
+    owner: i32,
+    private balance: i32,
+    private history: Buffer(u8),
+    private kind: Kind
+}
+export type Stamp { private serial: u32 }
+
+fn checked_amount(value: i32) -> !i32 {
+    if value < 0 { return fail("negative amount") }
+    return value
+}
+fn bump(value: mut i32, by: i32) { value += by }
+
+export fn open(owner: i32, initial: i32) -> !Account {
+    let amount = try checked_amount(initial)
+    mut history = try buffer_reserve(u8, 4)
+    try buffer_push(mut history, 1)
+    return Account {owner: owner, balance: amount, history: move history, kind: Kind.Open()}
+}
+export fn stamp(value: u32) -> Stamp { return Stamp {serial: value} }
+export fn serial(s: Stamp) -> u32 { return s.serial }
+export fn balance(a: mut Account) -> i32 { return a.balance }
+export fn entries(a: mut Account) -> usize { return a.history.len }
+export fn deposit(a: mut Account, amount: i32) -> !void {
+    bump(mut a.balance, try checked_amount(amount))
+    defer bump(mut a.balance, 0)
+    try buffer_push(mut a.history, 2)
+    return
+}
+export fn freeze(a: mut Account, code: i32) {
+    match borrow a.kind { Kind.Open {} Kind.Frozen(_) {} }
+    for entry in a.history { assert(entry > 0) }
+    a.kind = Kind.Frozen(code)
+}
+export fn frozen(a: mut Account) -> i32 {
+    match borrow a.kind {
+        Kind.Open { return 0 }
+        Kind.Frozen(code) { return code }
+    }
+}
+export fn same(a: mut Account, b: mut Account) -> bool {
+    return a.balance == b.balance and a.history.len == b.history.len
+}
+export fn stamps_equal(a: Stamp, b: Stamp) -> bool { return a == b }
+// A template defined here keeps this module's access wherever it is specialized.
+export fn weighted(comptime T: Type, a: mut Account, extra: T) -> i32 {
+    return a.balance * 2
+}
+
+test "private fields are visible to tests in their defining module" {
+    let s = Stamp {serial: 4}
+    assert_eq(s.serial, 4)
+    print(s)
+}

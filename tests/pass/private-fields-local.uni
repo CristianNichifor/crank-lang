@@ -1,0 +1,28 @@
+// Within the defining module, private fields behave like ordinary fields.
+type Point { x: i32, private y: i32 }
+type Box { private bytes: Buffer(u8), label: u8 }
+enum Shape { Dot(Point), Empty }
+
+fn make(x: i32, y: i32) -> Point { return Point {x: x, y: y} }
+fn grow(b: mut Box) -> !void {
+    try buffer_grow(mut b.bytes, 2)
+    try buffer_push(mut b.bytes, 7)
+    return
+}
+
+fn main() -> !void {
+    mut p = make(1, 2)
+    p.y += 3
+    let q = move p
+    assert(p == q)
+    print(q)
+    let shape = Shape.Dot(q)
+    match borrow shape { Shape.Dot(d) { assert_eq(d.y, 5) } Shape.Empty {} }
+    mut b = Box {bytes: try buffer(u8, 0), label: 1}
+    defer print(b.bytes.len)
+    try grow(mut b)
+    for v in b.bytes { assert_eq(v, 7) }
+    let private = b.bytes[0] as i32 + q.y
+    print(private)
+    return
+}

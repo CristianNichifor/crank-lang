@@ -1,0 +1,52 @@
+// Module-private fields: external code uses exported factories and methods, and
+// may still copy, move, store and drop whole values.
+import support.ledger.{Account,Kind,Stamp,open,stamp,serial,balance,entries,deposit,freeze,frozen,same,stamps_equal,weighted}
+import core.owned_list.{List,new,push,pop,len}
+
+// An ordinary field and function may still be named private.
+type Legacy { private: i32 }
+fn private(value: Legacy) -> i32 { return value.private }
+type Holder { account: Account, note: i32 }
+
+fn handoff(a: Account) -> Account { return move a }
+
+fn work() -> !i32 {
+    mut a = try open(1, 10)
+    try deposit(mut a, 5)
+    assert(deposit(mut a, -1) == negative())
+    freeze(mut a, 7)
+    assert_eq(frozen(mut a), 7)
+    assert_eq(balance(mut a), 15)
+    assert_eq(entries(mut a), 2)
+    assert_eq(weighted(u8, mut a, 3), 30)
+    assert_eq(weighted(bool, mut a, true), 30)
+    mut b = handoff(move a)
+    mut c = try open(2, 15)
+    try deposit(mut c, 0)
+    assert(same(mut b, mut c))
+    // Two buffers plus the stored account's buffer and the list slab.
+    mut held = Holder {account: move c, note: 3}
+    mut rows = try buffer_reserve(Account, 1)
+    try buffer_push(mut rows, try open(3, 1))
+    mut list = try new(Account)
+    try push(Account, mut list, move b)
+    assert_eq(live_allocations(), 5)
+    let back = try pop(Account, mut list)
+    assert_eq(live_allocations(), 5)
+    let s = stamp(9)
+    let t = move s
+    assert(stamps_equal(s, t))
+    assert_eq(serial(t), 9)
+    let legacy = Legacy {private: 4}
+    let named = private(legacy)
+    mut back_mut = move back
+    return balance(mut back_mut) + held.note + named + (rows.len as i32) + (len(Account, mut list) as i32)
+}
+fn negative() -> !void { return fail("negative amount") }
+
+fn main() -> !void {
+    let total = try work()
+    assert_eq(live_allocations(), 0)
+    print(total)
+    return
+}
