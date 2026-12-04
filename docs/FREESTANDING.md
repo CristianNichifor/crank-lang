@@ -56,3 +56,34 @@ Lexically switchable allocators require a further lifetime and provenance design
 An owner returned from a scope must release through its original domain, and that
 domain must outlive both the owner and its loans. Adding a hidden context pointer
 alone does not establish either property. See [resource profiles](RESOURCE-PROFILES.md).
+
+## CI verification
+
+Compile with the profile in CI rather than trusting a previously copied sidecar:
+
+```sh
+python3 uni.py build examples/freestanding-kernel.uni --target wasm --profile freestanding --wasm-backend direct -o outputs/ci-kernel
+python3 - outputs/ci-kernel <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import sys
+from resource_profile import verify_freestanding_wasm
+
+output = Path(sys.argv[1])
+binary = (output / "module.wasm").read_bytes()
+evidence = json.loads((output / "module.profile.json").read_text())
+assert evidence["format"] == "unified.resource-profile.v1"
+assert evidence["profile"] == "freestanding"
+assert evidence["wasm"]["sha256"] == hashlib.sha256(binary).hexdigest()
+assert evidence["wasm"]["allocator"] is False
+assert verify_freestanding_wasm(binary) == {"imports": 0, "memory_grow": 0}
+PY
+```
+
+The hash binds evidence to the artifact and catches accidental drift; it does not
+authenticate the producer. Allocator absence also relies on the trusted compiler's
+reachable-type and effect checks. The structural scanner is scoped to the Wasm
+instructions produced by these backends and is not a general-purpose validator.
+The independent `test_freestanding_profile.py` suite checks both backends and is
+included in `python3 uni.py verify`.
