@@ -1,0 +1,35 @@
+type Parcel { items: [2]Buffer(u8), marker: i32 }
+enum Attempt { Empty, Value(!Parcel) }
+
+fn make(size: usize) -> !Parcel {
+    mut first = try buffer(u8, 2)
+    first[0] = 37
+    // A failing second element must clean the first moved element.
+    let items = [2]Buffer(u8) {move first, try buffer(u8, size)}
+    return Parcel {items: move items, marker: 5}
+}
+fn read(parcel: Parcel) -> i32 {
+    assert(live_allocations() == 2)
+    return parcel.marker + (parcel.items[0][0] as i32)
+}
+fn unwrap(choice: Attempt) -> !i32 {
+    match move choice {
+        Attempt.Empty { return 0 }
+        Attempt.Value(result) {
+            let parcel = try move result
+            return read(move parcel)
+        }
+    }
+}
+export fn transfer(size: usize) -> i32 {
+    let a = Attempt.Value(make(size))
+    let answer = unwrap(move a) catch 17
+    assert(live_allocations() == 0)
+    return answer
+}
+fn main() {}
+test "moving nested success and failure payloads releases exactly once" {
+    assert(transfer(2) == 42)
+    assert(transfer(67108865) == 17)
+    assert(transfer(3) == 42)
+}

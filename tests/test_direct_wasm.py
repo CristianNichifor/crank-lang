@@ -325,9 +325,9 @@ class DirectWasmTests(unittest.TestCase):
             'print': 'fn unused() { print(1) }',
             'after return': 'fn unused() { return print(1) }',
             'dead print': 'fn unused() { if false { print(1) } }',
-            'buffer': 'fn unused() -> !void { let x = try buffer(u8, 2) return }',
+            'public buffer': 'export fn consume(x: Buffer(u8)) {}',
             'capability': 'context C { x: i32 } fn unused() -> i32 using C { return context.x }',
-            'defer': 'fn noop() {} fn unused() { defer noop() }',
+            'deferred print': 'fn unused() { defer print(1) }',
         }
         from direct_wasm import DirectWasmBackend
         for label, source in sources.items():

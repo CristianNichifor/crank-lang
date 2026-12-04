@@ -383,9 +383,8 @@ class WasmErrorTests(unittest.TestCase):
         sources = [
             'export fn value() -> !i32 { return 1 }',
             'export fn value(x: !i32) -> i32 { return x catch 0 }',
-            'fn unused() -> !void { let b = try buffer(u8, 2) return }',
+            'export fn bytes() -> !Buffer(u8) { return buffer(u8, 2) }',
             'context C { x: i32 } fn unused() -> i32 using C { return context.x }',
-            'fn noop() {} fn unused() { defer noop() }',
             'fn unused() { if false { print("still unsupported") } }',
         ]
         for source in sources:

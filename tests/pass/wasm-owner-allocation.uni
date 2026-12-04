@@ -1,0 +1,29 @@
+fn allocation_probe(length: usize) -> !i32 {
+    mut source = try buffer(i64, length)
+    if source.len == 0 {
+        assert(live_allocations() == 0)
+        return 0
+    }
+    assert_eq(source[0], 0)
+    source[0] = 31
+    mut copy = try clone(source)
+    assert(live_allocations() == 2)
+    copy[0] += 11
+    assert_eq(source[0], 31)
+    return copy[0] as i32
+}
+export fn allocation(length: usize) -> i32 {
+    let answer = allocation_probe(length) catch 7
+    assert(live_allocations() == 0)
+    return answer
+}
+fn expected_failure() -> !i32 { return fail("allocation failed") }
+fn main() {}
+test "zero length, zero initialization on reuse, independent clone and size overflow" {
+    assert(allocation(0) == 0)
+    assert(allocation(257) == 42)
+    assert(allocation(257) == 42)
+    assert(allocation_probe(8388609) == expected_failure())
+    assert(allocation(8388609) == 7)
+    assert(allocation(2305843009213693953) == 7)
+}

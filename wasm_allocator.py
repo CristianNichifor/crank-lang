@@ -1,0 +1,83 @@
+"""Dependency-free allocator helpers for direct Wasm modules."""
+
+from wasm_binary import OP, BLOCK_VOID, const, local_get, local_set, local_tee, global_get, global_set, memory_op
+
+CAP = 64 * 1024 * 1024
+PAGE = 65536
+
+
+class AllocatorHandles:
+    def __init__(self, allocate, release, live):
+        self.allocate = allocate
+        self.release = release
+        self.live = live
+
+
+def install_allocator(module, heap_base):
+    """Install allocate(i64)->i32, release(i32)->void and a live-count global."""
+    if type(heap_base) is not int or heap_base < PAGE or heap_base >= 1 << 32 or heap_base % 16:
+        raise ValueError("heap_base must be 16-aligned wasm32 and at least 65536")
+    live = module.declare_global("i64", 0, mutable=True)
+    top = module.declare_global("i32", heap_base, mutable=True)
+    # Free-list nodes are stored in 16-byte headers (next pointer, payload capacity, free flag).
+    head = module.declare_global("i32", 0, mutable=True)
+    allocate = module.declare_function(("i64",), "i32")
+    release = module.declare_function(("i32",), None)
+    code = bytearray()
+    # Null release is a no-op.
+    code += local_get(0) + OP["i32.eqz"] + OP["if"] + BLOCK_VOID + OP["return"] + OP["end"]
+    # Header occupies the 16 bytes immediately before the returned pointer.
+    code += local_get(0) + const(16, "i32") + OP["i32.sub"] + local_set(1)
+    # The flag detects repeated release of a valid allocated pointer.
+    code += local_get(1) + memory_op("i32.load", 2, 8) + OP["if"] + BLOCK_VOID
+    code += OP["unreachable"] + OP["end"]
+    code += local_get(1) + const(1, "i32") + memory_op("i32.store", 2, 8)
+    # Push the block onto the free-list and decrement the live allocation count.
+    code += local_get(1) + global_get(head) + memory_op("i32.store", 2, 0)
+    code += local_get(1) + global_set(head)
+    code += global_get(live) + const(1, "i64") + OP["i64.sub"] + global_set(live)
+    module.define_function(release, ("i32",), bytes(code))
+    # Validate the full i64 request before narrowing it.
+    end, capacity, node, previous, required_pages, current_pages = range(1, 7)
+    c = bytearray()
+    c += local_get(0) + OP["i64.eqz"] + OP["if"] + BLOCK_VOID + const(0, "i32") + OP["return"] + OP["end"]
+    c += local_get(0) + const(CAP, "i64") + OP["i64.gt_u"] + OP["if"] + BLOCK_VOID + const(0, "i32") + OP["return"] + OP["end"]
+    c += local_get(0) + const(15, "i64") + OP["i64.add"] + const(-16, "i64") + OP["i64.and"] + local_set(capacity)
+    # Find the first released block large enough for the aligned request.
+    # previous starts at zero, so a match there updates the head.
+    c += global_get(head) + local_set(node)
+    c += OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
+    c += local_get(node) + OP["i32.eqz"] + OP["br_if"] + b"\x01"
+    c += local_get(node) + memory_op("i32.load", 2, 4)
+    c += local_get(capacity) + OP["i32.wrap_i64"] + OP["i32.ge_u"] + OP["br_if"] + b"\x01"
+    c += local_get(node) + local_set(previous)
+    c += local_get(node) + memory_op("i32.load", 2, 0) + local_set(node)
+    c += OP["br"] + b"\x00" + OP["end"] + OP["end"]
+
+    c += local_get(node) + OP["if"] + BLOCK_VOID
+    successor = local_get(node) + memory_op("i32.load", 2, 0)
+    c += local_get(previous) + OP["if"] + BLOCK_VOID
+    c += local_get(previous) + successor + memory_op("i32.store", 2, 0)
+    c += OP["else"] + successor + global_set(head) + OP["end"]
+    c += OP["else"]
+    # No fit. Compute the bump in i64 and commit only after growth succeeds.
+    c += global_get(top) + local_tee(node) + OP["i64.extend_i32_u"]
+    c += const(16, "i64") + OP["i64.add"] + local_get(capacity) + OP["i64.add"] + local_tee(end)
+    c += const(1 << 32, "i64") + OP["i64.ge_u"] + OP["if"] + BLOCK_VOID + const(0, "i32") + OP["return"] + OP["end"]
+    c += local_get(end) + const(PAGE - 1, "i64") + OP["i64.add"] + const(16, "i64") + OP["i64.shr_u"] + local_set(required_pages)
+    c += OP["memory.size"] + b"\x00" + OP["i64.extend_i32_u"] + local_set(current_pages)
+    c += local_get(required_pages) + local_get(current_pages) + OP["i64.gt_u"] + OP["if"] + BLOCK_VOID
+    c += local_get(required_pages) + local_get(current_pages) + OP["i64.sub"] + OP["i32.wrap_i64"]
+    c += OP["memory.grow"] + b"\x00" + const(-1, "i32") + OP["i32.eq"]
+    c += OP["if"] + BLOCK_VOID + const(0, "i32") + OP["return"] + OP["end"] + OP["end"]
+    c += local_get(end) + OP["i32.wrap_i64"] + global_set(top)
+    c += local_get(node) + local_get(capacity) + OP["i32.wrap_i64"] + memory_op("i32.store", 2, 4)
+    c += OP["end"]
+
+    # Both paths now own the entire block, including its original capacity.
+    c += local_get(node) + const(0, "i32") + memory_op("i32.store", 2, 0)
+    c += local_get(node) + const(0, "i32") + memory_op("i32.store", 2, 8)
+    c += global_get(live) + const(1, "i64") + OP["i64.add"] + global_set(live)
+    c += local_get(node) + const(16, "i32") + OP["i32.add"]
+    module.define_function(allocate, ("i64", "i64", "i32", "i32", "i64", "i64"), bytes(c))
+    return AllocatorHandles(allocate, release, live)

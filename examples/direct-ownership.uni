@@ -1,0 +1,53 @@
+module demo.direct_ownership
+
+fn clone_value(length: usize) -> !i32 {
+    mut original = try buffer(i32, length)
+    if original.len == 0 { return 0 }
+    original[0] = 31
+    mut copy = try clone(original)
+    copy[0] += 11
+    assert_eq(original[0], 31)
+    return copy[0]
+}
+export fn allocation(length: usize) -> i32 {
+    let result = clone_value(length) catch -1
+    assert_eq(live_allocations(), 0)
+    return result
+}
+
+fn append(trace: mut i32, digit: i32) { trace = trace * 10 + digit }
+fn scoped(trace: mut i32, fail_now: bool) -> !i32 {
+    defer append(mut trace, 9)
+    let data = try buffer(u8, 8)
+    defer append(mut trace, 2)
+    assert_eq(data.len, 8)
+    if fail_now { return fail("requested failure") }
+    return 42
+}
+export fn cleanup(fail_now: bool) -> i32 {
+    mut trace = 0
+    let value = scoped(mut trace, fail_now) catch 7
+    assert_eq(trace, 29)
+    assert_eq(live_allocations(), 0)
+    return value
+}
+export fn repeated(count: i32) -> i32 {
+    mut total = 0
+    mut i = 0
+    while i < count {
+        total += allocation(16)
+        i += 1
+    }
+    return total
+}
+fn main() {}
+test "allocation, cloning and reuse leave no live owners" {
+    assert_eq(allocation(0), 0)
+    assert_eq(allocation(16), 42)
+    assert_eq(allocation(16777217), -1)
+    assert_eq(repeated(100), 4200)
+}
+test "deferred calls run on success and propagation" {
+    assert_eq(cleanup(false), 42)
+    assert_eq(cleanup(true), 7)
+}

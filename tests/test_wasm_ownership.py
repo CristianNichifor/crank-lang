@@ -1,0 +1,225 @@
+"""Stage 4 allocator contract and source-language ownership differential tests."""
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from backend import build
+from ir import lower
+from runtime import Cell, Interpreter
+import test_direct_wasm as scalar
+from wasm_binary import Module, global_get
+
+FIXTURES = Path(__file__).resolve().parent / 'pass'
+
+
+class WasmOwnershipTests(unittest.TestCase):
+    checked = scalar.DirectWasmTests.checked
+    generate = scalar.DirectWasmTests.generate
+    execute = scalar.DirectWasmTests.execute
+    direct = scalar.DirectWasmTests.direct
+
+    def compare_fixture(self, filename, cases, values):
+        checker = self.checked((FIXTURES / filename).read_text())
+        typed = lower(checker)
+        vm = Interpreter(typed, limit=200000)
+        self.assertTrue(typed.tests)
+        for test in typed.tests:
+            vm.test(test)
+            self.assertEqual(vm.live, 0)
+        for (name, args), value in zip(cases, values, strict=True):
+            fn = typed.functions[typed.exports[name]]
+            bindings = {p.value: Cell(int(arg)) for p, arg in zip(fn.attrs['params'], args, strict=True)}
+            self.assertEqual(vm.invoke(fn, bindings), value)
+            self.assertEqual(vm.live, 0)
+        # Each runner keeps one instance across the whole sequence of exports.
+        cases = cases + [(f'__test_{i}', []) for i in range(len(typed.tests))]
+        expected = [{'value': str(v)} for v in values] + [{'value': None}] * len(typed.tests)
+        self.compare_engines(checker, cases, expected)
+
+    def compare_engines(self, checker, cases, expected):
+        if scalar.CLANG and scalar.NODE:
+            with tempfile.TemporaryDirectory() as temp:
+                build(checker, temp, target='wasm')
+                self.assertEqual(self.execute(Path(temp), cases), expected)
+        self.assertEqual(self.direct(checker, cases), expected)
+
+    def test_size_checks_and_clone_on_reused_storage(self):
+        lengths = [0, 257, 129, 8388609, 2**61 + 1, 2**64 - 1, 257]
+        self.compare_fixture('wasm-owner-allocation.uni',
+                             [('allocation', [str(n)]) for n in lengths],
+                             [0, 42, 42, 7, 7, 7, 42])
+
+    def test_transfer_through_result_enum_record_array(self):
+        lengths = [2, 67108865, 3, 2**64 - 1] * 8
+        self.compare_fixture('wasm-owner-transfer.uni',
+                             [('transfer', [str(n)]) for n in lengths], [42, 17, 42, 17] * 8)
+
+    def test_return_capture_and_lifo_defers_without_heap(self):
+        checker = self.checked("""
+            fn append(x: mut i32, digit: i32) { x = x * 10 + digit }
+            fn inner(x: mut i32) -> i32 {
+                mut digit = 8
+                defer append(mut x, digit)
+                defer append(mut x, 2)
+                digit = 1
+                return x
+            }
+            export fn value() -> i32 {
+                mut x = 3
+                let captured = inner(mut x)
+                return x * 10 + captured
+            }
+        """)
+        self.assertEqual(Interpreter(lower(checker)).run('value'), 3213)
+        cases = [('value', [])] * 2
+        expected = [{'value': '3213'}] * 2
+        self.compare_engines(checker, cases, expected)
+
+    def test_loop_and_try_unwind_without_heap(self):
+        checker = self.checked("""
+            fn digit(x: mut i32, d: i32) { x = x * 10 + d }
+            fn stop() -> !i32 { return fail("expected") }
+            fn inner(x: mut i32, fail_last: bool) -> !i32 {
+                defer digit(mut x, 9)
+                mut n = 0
+                while n < 3 {
+                    n += 1
+                    defer digit(mut x, n)
+                    if n == 1 { continue }
+                    if fail_last { return try stop() }
+                    break
+                }
+                return x
+            }
+            export fn value() -> i32 {
+                mut x = 0
+                let captured = inner(mut x, false) catch 0
+                assert_eq(x, 129)
+                assert_eq(captured, 12)
+                x = 0
+                let recovered = inner(mut x, true) catch 7
+                return x * 10 + recovered
+            }
+        """)
+        self.assertEqual(Interpreter(lower(checker)).run('value'), 1297)
+        self.compare_engines(checker, [('value', [])], [{'value': '1297'}])
+
+    def test_nested_defers_on_fallthrough_return_break_continue_propagation(self):
+        self.compare_fixture('wasm-owner-exits.uni',
+                             [('check_exits', [str(i)]) for i in list(range(5)) * 4],
+                             [142491424, 1490000, 1490014, 142491424, 1490007] * 4)
+
+    def test_owning_catch_and_shadowed_defer_bindings(self):
+        cases = [('branches', [str(i)]) for i in [1, 0] * 8]
+        self.compare_fixture('wasm-owner-branches.uni', cases, [3, 9] * 8)
+
+    def test_condition_temporaries_and_pending_argument_ownership(self):
+        self.compare_fixture('condition-cleanup.uni', [], [])
+
+    def test_failed_clone_preserves_source_and_reclaims_heap(self):
+        checker = self.checked("""
+            fn copy_head(data: mut Buffer(u8)) -> !i32 {
+                let fresh = try clone(data)
+                return fresh[0] as i32
+            }
+            fn expected_error() -> !i32 { return fail("allocation failed") }
+            fn probe(length: usize) -> !i32 {
+                mut data = try buffer(u8, length)
+                data[0] = 23
+                let result = copy_head(mut data)
+                if length > 32000 { assert(result == expected_error()) }
+                assert(live_allocations() == 1)
+                return (result catch 7) + (data[0] as i32)
+            }
+            export fn value(length: usize) -> i32 {
+                let result = probe(length) catch 0
+                assert(live_allocations() == 0)
+                return result
+            }
+        """)
+        # Give the emitted program one heap page so the first clone really
+        # fails at memory.grow, independently of the per-allocation limit.
+        declare_memory = Module.declare_memory
+
+        def bounded(module, min_pages, max_pages=None, export=None):
+            return declare_memory(module, min_pages, 2, export)
+
+        cases = [('value', [str(n)]) for n in [48000, 256] * 4]
+        with patch.object(Module, 'declare_memory', bounded):
+            actual = self.direct(checker, cases)
+        self.assertEqual(actual, [{'value': str(v)} for v in [30, 46] * 4])
+
+    @unittest.skipUnless(scalar.NODE, 'Node required for bounded-memory allocator harness')
+    def test_allocator_under_actual_memory_growth_failure(self):
+        from wasm_allocator import install_allocator
+
+        module = Module()
+        module.declare_memory(2, max_pages=3, export='memory')
+        marker = bytes(range(32))
+        module.add_data(65536, marker)
+        heap_base = 65536 + len(marker)
+        handles = install_allocator(module, heap_base)
+        module.export_function('alloc', handles.allocate)
+        module.export_function('free', handles.release)
+        live = module.declare_function((), 'i64', export='live')
+        module.define_function(live, (), global_get(handles.live))
+        script = """
+        import assert from 'node:assert/strict';
+        import {readFileSync} from 'node:fs';
+        const {instance} = await WebAssembly.instantiate(readFileSync(process.argv[1]));
+        const {alloc, free, live, memory} = instance.exports;
+        const heap = Number(process.argv[2]);
+        assert.equal(alloc(0n), 0);
+        free(0);
+        assert.equal(live(), 0n);
+        const first = alloc(65000n);
+        assert.ok(first >= heap && first % 16 === 0);
+        new Uint8Array(memory.buffer)[first + 64999] = 123;
+        const second = alloc(4096n);
+        assert.ok(second >= first + 65000 && second % 16 === 0);
+        assert.equal(memory.buffer.byteLength, 3 * 65536);
+        for (const size of [65536n, 67108865n, -1n]) {
+            assert.equal(alloc(size), 0);
+            assert.equal(live(), 2n);
+        }
+        // A failed bump must leave the usable tail of the heap intact.
+        const tail = alloc(128n);
+        assert.ok(tail >= second + 4096 && tail % 16 === 0);
+        free(second);
+        free(tail);
+        assert.equal(live(), 1n);
+        assert.throws(() => free(second), WebAssembly.RuntimeError);
+        assert.equal(live(), 1n);
+        for (let i = 0; i < 128; i++) {
+            const reused = alloc(4096n);
+            assert.ok(reused >= heap && reused % 16 === 0);
+            assert.equal(live(), 2n);
+            new Uint8Array(memory.buffer).fill(91, reused, reused + 4096);
+            free(reused);
+        }
+        // A smaller reuse retains the full capacity for the next request.
+        const small = alloc(256n);
+        assert.equal(small, second);
+        free(small);
+        assert.equal(alloc(4096n), second);
+        const tiny = alloc(128n);
+        assert.equal(tiny, tail);
+        assert.notEqual(tiny, second);
+        free(tiny);
+        free(second);
+        const bytes = new Uint8Array(memory.buffer);
+        assert.equal(bytes[first + 64999], 123);
+        assert.deepEqual([...bytes.slice(65536, heap)], JSON.parse(process.argv[3]));
+        free(first);
+        assert.equal(live(), 0n);
+        """
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'allocator.wasm'
+            path.write_bytes(module.encode())
+            result = subprocess.run([scalar.NODE, '--input-type=module', '-e', script,
+                                     str(path), str(heap_base), json.dumps(list(marker))],
+                                    text=True, capture_output=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)

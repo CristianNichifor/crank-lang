@@ -283,7 +283,7 @@ adapter named `uni_run`. Primitive widths and overflow semantics match both
 backends; `usize` is fixed at 64 bits. Runtime traps fail the process/guest.
 
 
-## Experimental direct-Wasm stages 1–3
+## Experimental direct-Wasm stages 1–4
 
 `--backend direct-wasm` and `build --target wasm --wasm-backend direct` opt into
 binary emission without Clang. The default remains the full-language C/Clang
@@ -314,19 +314,37 @@ success payload or failure string.
 Immutable string literals are deduplicated UTF-8 byte sequences in active data
 segments at or above address 65536. String values use a pointer/64-bit-byte-length
 descriptor; equality and `.len` preserve embedded NULs and UTF-8 byte lengths.
-Initial/maximum memory grows at compilation to fit this static data; the reserved
+Initial memory is sized at compilation to fit this static data; the reserved
 stack bounds stay unchanged. There is no runtime string allocation.
+
+Stage 4 supports numeric `Buffer(T)` allocation, independent `clone` storage,
+explicit moves, owning arrays/records/enums/error payloads, and `live_allocations`.
+The private allocator uses 16-byte-aligned blocks above the static data, first-fit
+reuse of released blocks, and checked `memory.grow`. It retains whole blocks without
+splitting or coalescing them; memory is not returned to the host. The 64 MiB limit
+applies to each allocation request, not the whole heap. Size overflow, oversized
+requests, and failed growth produce the ordinary allocation error. Empty buffers
+own no allocation.
+
+Shared destruction and lexical cleanup plans release active owner payloads and
+run deferred calls in reverse order on scope exit, return, break, continue, and
+`try` propagation. Return values are captured before cleanup; pending arguments
+remain caller-owned until handoff. Runtime traps bypass cleanup. Stack reset on
+reentry does not reclaim allocations abandoned by a trapped invocation; use a fresh
+instance when complete reclamation after a trap is required.
 
 Every concrete function body and signature is checked, including unused functions
 and dead branches. Unsupported types, operations, capabilities,
-owning values, allocation, defer and print produce `W001`. Templates
+print and general host I/O produce `W001`. Templates
 that are never instantiated are frontend-checked but have no concrete backend body.
 There is no silent fallback to Clang and no direct-backend release/optimization mode.
 
 The module uses scalar Wasm values, function-local slots, structured branches, and
 helper functions for checked numeric operations. Scalar-only programs need no linear
 memory. Addressable programs use a stack page and a mutable stack-pointer global,
-plus any pages needed for static strings. No heap allocator is emitted. Only
+plus any pages needed for static strings. Modules using buffers or the allocation
+counter include allocator helpers and growable memory; other modules retain fixed
+memory. Only
 error-returning main imports `env.write(i32, i32)` for unhandled-error diagnostics.
 
 The private calling convention passes aggregates by i32 addresses of caller-owned

@@ -12,7 +12,8 @@ from ir import lower
 from backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
 from wasm_binary import Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, const, call
 from backend_layouts import BackendLayouts
-from wasm_abi import SCALARS, is_aggregate, signature, STACK_TOP, MEMORY_PAGES
+from wasm_abi import SCALARS, is_aggregate, signature, align, STACK_TOP, MEMORY_PAGES
+from backend_cleanup import DestructionPlans
 import wasm_numeric
 
 class DirectWasmBackend:
@@ -27,6 +28,9 @@ class DirectWasmBackend:
         self.equalities = {}
         self.strings = {}
         self.pool_end = STACK_TOP
+        self.needs_allocator = False
+        self.destruction = DestructionPlans(self.ir.records)
+        self.allocator = None
 
     def intern_string(self, text, node):
         try:
@@ -58,7 +62,9 @@ class DirectWasmBackend:
         if ty in active:
             self.fail(node, f"recursive storage type {ty}")
         active.add(ty)
-        if ty.name in {"array", "slice", "error"}:
+        if ty.name == "buffer":
+            self.needs_allocator = True
+        if ty.name in {"array", "slice", "error", "buffer"}:
             self.check_type(ty.elem, node, active)
         elif ty.name == "str":
             pass
@@ -69,7 +75,7 @@ class DirectWasmBackend:
             for field in record.children:
                 self.check_type(field.attrs["type"], node, active)
         else:
-            self.fail(node, f"unsupported type {ty}; owners and capabilities are later stages")
+            self.fail(node, f"unsupported type {ty}; capabilities are not supported yet")
         active.remove(ty)
         try:
             layout = self.layouts.layout(ty, "wasm32")
@@ -79,8 +85,14 @@ class DirectWasmBackend:
             self.fail(node, f"storage layout exceeds wasm32 address space: {ty}")
         self.memory = True
 
+    def install_allocator(self):
+        """Install the shared allocator after static data has fixed its heap base."""
+        from wasm_allocator import install_allocator
+        heap_base = align(self.pool_end)
+        self.allocator = install_allocator(self.module, heap_base)
+
     def validate(self):
-        statements = {"bind", "assign", "return", "expr", "if", "while", "for", "break", "continue"}
+        statements = {"bind", "assign", "return", "expr", "defer", "drop", "if", "while", "for", "break", "continue"}
         expressions = {"literal", "name", "binary", "prefix", "cast", "call",
                        "array", "record", "variant", "member", "index", "slice", "enum_is", "enum_take"}
         def expression(n):
@@ -92,15 +104,20 @@ class DirectWasmBackend:
             self.type(n.attrs["resolved"], n, allow_void=True)
             if n.kind == "literal" and n.attrs["resolved"].name == "str":
                 self.intern_string(n.value, n)
-            if n.kind == "prefix" and n.value not in {"-", "!", "mut", "try"}:
+            if n.kind == "prefix" and n.value not in {"-", "!", "mut", "try", "move"}:
                 self.fail(n, f"unsupported prefix {n.value}")
             if n.kind == "name" and n.value == "context":
                 self.fail(n, "capabilities are not supported yet")
             if n.kind == "call":
                 name, args = self.ir.call_parts(n)
-                if name not in self.ir.functions and name not in {"assert", "assert_eq", "sqrt", "view", "fail"}:
+                supported = {"assert", "assert_eq", "sqrt", "view", "fail", "buffer", "clone", "live_allocations"}
+                if name not in self.ir.functions and name not in supported:
                     self.fail(n, f"unsupported intrinsic {name}")
-                for arg in args: expression(arg)
+                if name in {"buffer", "clone", "live_allocations"}:
+                    self.needs_allocator = True
+                    self.memory = True
+                runtime_args = args[1:] if name == "buffer" else args
+                for arg in runtime_args: expression(arg)
             else:
                 for child in n.children: expression(child)
             for child in n.attrs.get("fields", {}).values(): expression(child)
@@ -109,6 +126,7 @@ class DirectWasmBackend:
                 if n.kind not in statements:
                     self.fail(n, f"unsupported statement {n.kind}")
                 if n.kind == "bind": self.type(n.attrs["resolved"], n)
+                if n.kind == "defer": self.memory = True
                 for child in n.children: expression(child)
                 for key in ("body", "else"):
                     block(n.attrs.get(key, ()))
@@ -133,6 +151,8 @@ class DirectWasmBackend:
                 self.fail(fn, "main must take no parameters and return void, i32, !void or !i32")
             if fn.attrs["return"].name == "error":
                 self.intern_string("\n", fn)
+        if self.needs_allocator:
+            self.intern_string("allocation failed", next(iter(self.ir.functions.values())))
 
     def helper(self, category, *args, node):
         key = (category, *args)
@@ -153,11 +173,13 @@ class DirectWasmBackend:
             self.write_import = self.module.import_function("env", "write", ("i32", "i32"), None)
         if self.memory:
             pages = max(MEMORY_PAGES, (self.pool_end + 65535) // 65536)
-            self.module.declare_memory(pages, max_pages=pages, export="memory")
+            self.module.declare_memory(pages, max_pages=None if self.needs_allocator else pages, export="memory")
             self.stack_global = self.module.declare_global("i32", STACK_TOP)
             for data, offset in self.strings.items():
                 if data:
                     self.module.add_data(offset, data)
+            if self.needs_allocator:
+                self.install_allocator()
         # Reserve all language-function indices before generating any helper.
         for name, fn in self.ir.functions.items():
             params, result = signature(fn)
@@ -301,6 +323,9 @@ class FunctionEmitter:
                 return code + OP["i32.eqz"] + OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
         self.backend.fail(n, f"unsupported expression {n.kind}")
 
+    def loop_condition(self, node):
+        return self.expr(node)
+
     def block(self, body):
         previous = self.env.copy()
         code = b"".join(self.statement(n) for n in body)
@@ -357,7 +382,7 @@ class FunctionEmitter:
             break_label, continue_label = object(), object()
             code = OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
             self.labels.extend([(break_label, "break"), (continue_label, "continue")])
-            code += self.expr(n.children[0]) + OP["i32.eqz"] + OP["br_if"] + uleb(1)
+            code += self.loop_condition(n.children[0]) + OP["i32.eqz"] + OP["br_if"] + uleb(1)
             code += self.block(n.attrs["body"]) + OP["br"] + uleb(0) + OP["end"] + OP["end"]
             self.labels.pop(); self.labels.pop()
             return code

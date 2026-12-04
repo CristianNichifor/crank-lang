@@ -1,0 +1,67 @@
+fn record(trace: mut i32, digit: i32) { trace = trace * 10 + digit }
+fn observe(trace: mut i32, data: []u8) {
+    assert(live_allocations() == 1)
+    record(mut trace, data[0] as i32)
+}
+fn stop() -> !i32 { return fail("expected") }
+fn exits(mode: i32, trace: mut i32) -> !i32 {
+    defer record(mut trace, 9)
+    mut iteration = 0
+    while iteration < 2 {
+        assert(live_allocations() == 0)
+        iteration += 1
+        mut data = try buffer(u8, 1)
+        data[0] = 3
+        defer observe(mut trace, data)
+        defer record(mut trace, iteration)
+        data[0] = 4
+        if mode == 1 { return trace }
+        if mode == 2 { break }
+        if mode == 3 { continue }
+        if mode == 4 { return try stop() }
+    }
+    assert(live_allocations() == 0)
+    return trace
+}
+export fn check_exits(mode: i32) -> i32 {
+    mut trace = 0
+    let captured = exits(mode, mut trace) catch 7
+    assert(live_allocations() == 0)
+    return trace * 10000 + captured
+}
+fn main() {}
+test "nested defers preserve return values and read borrowed data before free" {
+    assert(check_exits(0) == 142491424)
+    assert(check_exits(1) == 1490000)
+    assert(check_exits(2) == 1490014)
+    assert(check_exits(3) == 142491424)
+    assert(check_exits(4) == 1490007)
+}
+
+fn consume_clone(result: !Buffer(u8)) -> !i32 {
+    let bytes = try move result
+    assert(live_allocations() == 2)
+    return bytes[0] as i32
+}
+fn inspect_clone(result: !Buffer(u8), trace: mut i32) {
+    trace = consume_clone(move result) catch 0
+}
+fn make_deferred_clone(trace: mut i32, fail_last: bool) -> !void {
+    mut bytes = try buffer(u8, 1)
+    bytes[0] = 3
+    defer inspect_clone(clone(bytes), mut trace)
+    assert(live_allocations() == 1)
+    bytes[0] = 7
+    if fail_last { let ignored = try stop() }
+    return
+}
+test "an owner created by a deferred argument transfers at unwind time" {
+    mut trace = 0
+    make_deferred_clone(mut trace, false) catch assert(false)
+    assert_eq(trace, 7)
+    assert_eq(live_allocations(), 0)
+    trace = 0
+    make_deferred_clone(mut trace, true) catch assert(true)
+    assert_eq(trace, 7)
+    assert_eq(live_allocations(), 0)
+}

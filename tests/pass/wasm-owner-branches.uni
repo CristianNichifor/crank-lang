@@ -1,0 +1,48 @@
+enum Maybe { Empty, Bytes(!Buffer(u8)) }
+fn require_live(expected: usize) { assert(live_allocations() == expected) }
+
+fn payload(ok: bool) -> !Buffer(u8) {
+    if ok { return buffer(u8, 3) }
+    return fail("expected")
+}
+fn exercise(ok: bool) -> !i32 {
+    let choice = Maybe.Bytes(payload(ok))
+    match move choice {
+        Maybe.Empty { return 0 }
+        Maybe.Bytes(outcome) {
+            let bytes = (move outcome) catch try buffer(u8, 9)
+            require_live(1)
+            return bytes.len as i32
+        }
+    }
+}
+fn observe_length(data: []u8, expected: usize) { assert(data.len == expected) }
+fn branch_lifetime(run: bool) -> !void {
+    let before = try buffer(u8, 5)
+    let length: usize = 5
+    defer observe_length(before, length)
+    if run {
+        let after = try buffer(u8, 7)
+        let length: usize = 7
+        defer observe_length(after, length)
+        require_live(2)
+        // Discard an active owning payload, followed by its inactive alternative.
+        Maybe.Bytes(payload(true))
+        Maybe.Bytes(payload(false))
+        require_live(2)
+    }
+    require_live(1)
+    return
+}
+export fn branches(run: bool) -> i32 {
+    branch_lifetime(run) catch assert(false)
+    require_live(0)
+    let result = exercise(run) catch 0
+    require_live(0)
+    return result
+}
+fn main() {}
+test "catch transfers only the selected owner and defers bind shadowed names" {
+    assert(branches(true) == 3)
+    assert(branches(false) == 9)
+}

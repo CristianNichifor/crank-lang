@@ -81,7 +81,7 @@ directly executing a generated binary has no language-level instruction budget.
 
 ## Experimental direct Wasm
 
-The scalar, aggregate and error-handling subset can emit `.wasm` directly from Python, without Clang or WAT
+The scalar, aggregate, error-handling and ownership subset can emit `.wasm` directly from Python, without Clang or WAT
 conversion tools. The default Wasm backend still uses Clang and supports the full
 current language.
 
@@ -93,6 +93,7 @@ node wasm-call.mjs outputs/direct-scalar factorial 5
 python3 benchmark_direct.py stage1
 python3 uni.py test examples/direct-aggregates.uni --backend direct-wasm
 python3 uni.py test examples/direct-errors.uni --backend direct-wasm
+python3 uni.py test examples/direct-ownership.uni --backend direct-wasm
 ```
 
 This supports every numeric scalar plus bool/void, checked arithmetic/casts,
@@ -105,8 +106,10 @@ are supported too. The reserved stack is bounded to `[1024, 65536)`; exhaustion 
 Stage 3 adds non-owning error unions (including nested unions and `!void`), `fail`,
 `try`, lazy `catch`, and immutable UTF-8 strings. Error-returning main prints its
 unhandled error and returns 1; runtime traps remain uncatchable.
-It rejects print, owning buffers, capabilities and defer with
-`W001`. Every concrete function is checked,
+Stage 4 adds numeric buffers, independent clones, explicit moves, recursive owner
+destruction, and deferred calls on normal and early exits. Freed blocks are reused;
+allocation failures return language errors. Traps do not run cleanup.
+It rejects print, capabilities and general host I/O with `W001`. Every concrete function is checked,
 including unused functions and dead branches; uninstantiated generic templates
 remain outside concrete IR. Direct builds do not accept `--release`.
 
@@ -115,6 +118,8 @@ C. Only error-returning main imports `env.write` for its failure diagnostic.
 Aggregate/addressable programs use a bounded shadow stack in
 linear memory; scalar-only programs retain the memory-free representation.
 Static string bytes occupy additional memory above the stack, sized at compilation.
+Owning programs allocate from a growable heap above the static data; non-owning
+programs retain fixed memory. See `examples/direct-ownership.uni` for reuse and cleanup.
 The aggregate calling convention is internal; public exports remain scalar.
 `test --backend all` retains the three full-language
 reference execution paths. `verify` additionally compares every supported fixture

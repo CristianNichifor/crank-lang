@@ -27,6 +27,11 @@ DIRECT_REQUIRED = {
     "tests/exit/direct-error-main.uni", "tests/exit/direct-error-status.uni",
     "tests/exit/direct-error-nul.uni", "tests/trap/direct-error-overflow.uni",
     "tests/trap/direct-error-bounds.uni",
+    "examples/direct-ownership.uni",
+    "tests/pass/buffer-fallback.uni", "tests/pass/condition-cleanup.uni",
+    "tests/pass/origins.uni", "tests/pass/ownership.uni",
+    "tests/pass/wasm-owner-allocation.uni", "tests/pass/wasm-owner-branches.uni",
+    "tests/pass/wasm-owner-exits.uni", "tests/pass/wasm-owner-transfer.uni",
     "tests/trap/direct-index-end.uni", "tests/trap/direct-index-negative.uni",
     "tests/trap/direct-index-wide.uni", "tests/trap/direct-index-empty.uni",
 }

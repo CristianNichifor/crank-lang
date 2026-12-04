@@ -21,7 +21,7 @@ cases, checked runtime failures, and ownership/lifetime sanitizer coverage.
    These are reusable per-operation recipes, not a fully lowered target-independent
    program, flat indexed IR, or stable aggregate ABI. Control-flow and intrinsic
    rendering still live in the C emitter.
-4. **In progress: incremental direct Wasm.** Stages 1–3 are implemented as an opt-in
+4. **In progress: incremental direct Wasm.** Stages 1–4 are implemented as an opt-in
    backend; Clang remains the full-language reference and default. Follow the stages
    below, rejecting unsupported concrete functions with `W001` rather than silently
    falling back. Full-subset compatibility gates any change of default.
@@ -31,8 +31,8 @@ cases, checked runtime failures, and ownership/lifetime sanitizer coverage.
 | 1. Scalars and control flow | Implemented, experimental | Direct binary encoding; all numeric scalars, bool/void, checked arithmetic/casts, local bindings, calls/recursion, if/while, break/continue, short circuits, scalar assertions and sqrt. Differential tests against Clang. |
 | 2. Aggregates and addressable storage | Implemented, experimental | Fixed arrays, non-owning records/enums, exhaustive matching and structural equality, mutable references, slice views/ranges, and for-loops. Internal aggregate arguments use snapshot pointers; results use a hidden out-pointer. Addressable frames use a bounded, 16-byte-aligned shadow stack; bounds checks precede address narrowing. Normal returns restore frames; public scalar entry wrappers reset the stack for reuse after traps. |
 | 3. Error unions | Implemented, experimental | Non-owning `!T`/`!void`, nested unions, implicit successes, `fail`, `try` propagation and lazy `catch`, with tagged memory results through the existing out-pointer ABI. Immutable UTF-8 strings live above the reserved stack. Error-returning main preserves output/status through a minimal diagnostic import; bounds/arithmetic traps remain uncatchable. |
-| 4. Ownership and cleanup | Next | Allocation/free-list memory, buffers, moves, deferred calls, deterministic cleanup on normal and early exits. |
-| 5. Capabilities and host I/O | Planned | Hidden context pointers, scoped capability frames and host imports. Preserve the existing JS env host contract first; WASI remains a separate integration choice. |
+| 4. Ownership and cleanup | Implemented, experimental | Numeric buffers and clones, checked growable heap with first-fit free-list reuse, explicit moves, recursive owner destruction and deferred calls. Shared cleanup plans cover normal exits, returns, break/continue and try propagation; traps bypass cleanup. |
+| 5. Capabilities and host I/O | Next | Hidden context pointers, scoped capability frames and host imports. Preserve the existing JS env host contract first; WASI remains a separate integration choice. |
 
 Checks accompany the feature that needs them: arithmetic overflow/division/shift/
 cast checks are in Stage 1; indexing/range checks arrive with Stage 2 arrays and
@@ -40,8 +40,11 @@ views. Scalar-only modules still omit linear memory and the stack-pointer global
 Stage 2 reserves `[1024, 65536)` in one fixed memory page; exhaustion traps.
 Stage 3 extends initial memory above that page for immutable string data. Its only
 host import is `env.write` when main returns an error union, for unhandled-error
-diagnostics. General host I/O, a heap allocator, and a public aggregate ABI remain
-future work.
+diagnostics. Stage 4 places a growable heap above static data and reuses freed
+blocks without splitting or coalescing. Each allocation is limited to 64 MiB;
+failed growth returns a language error. Traps do not unwind owners, and resetting
+the shadow stack does not reclaim trapped heap allocations. General host I/O and
+a public aggregate ABI remain future work.
 
 ## Differential validation gate
 
@@ -61,6 +64,10 @@ Stage 3 covers nested error conversion, cross-payload propagation, early-exit
 evaluation order, lazy/void catches, repeated internal unwinds, static string bytes,
 and exact failed-main output/status. Exit fixtures check expected nonzero statuses
 as well as output, so a runtime trap cannot substitute for a language error.
+Stage 4 covers actual memory-growth failure, free-list capacity reuse, independent
+clones, recursive owner transfers, pending argument cleanup, deferred calls and
+normal/early exits. Repeated exports check that successful and error-returning
+invocations leave no live allocations.
 
 Compare exact integer results, floating-point bits including signed zero, output,
 and return-versus-trap outcomes. Compare NaN classification rather than payload bits,
