@@ -1,0 +1,2108 @@
+{
+  "format": "unified.freestanding-benchmark.v1",
+  "git_head": "ad7a5b12a1e5306b385ab7d1a3884b59abba602b",
+  "git_status": [],
+  "platform": "Linux-7.2.4-arch1-2-x86_64-with-glibc2.44",
+  "versions": {
+    "python": "3.14.7 (main, Sep  1 2026, 14:18:09) [Clang 22.1.3 ]",
+    "clang": "clang version 22.1.8\nTarget: x86_64-pc-linux-gnu\nThread model: posix\nInstalledDir: /usr/bin",
+    "node": "v25.1.0",
+    "v8": "14.1.146.11-node.11"
+  },
+  "sources_sha256": {
+    "examples/freestanding-kernel.uni": "984de4e1903562befb7b941c66a3c327d6b24c9bc6d7cebfa89e84a49211decc",
+    "benchmarks/freestanding/kernel.c": "a8b2f57e02489b3db7a84c9b03093da70b7956b2b869788d9b447a85514dc144",
+    "benchmarks/freestanding/wasm_runner.mjs": "3e77c160729a937efb4906d5db46396e4668a2540895cf8eb9a8259e0abdf97f",
+    "benchmark_freestanding.py": "1ca5da631d76ae166914c0aa2e4fbce000de27cf548914fbcf4278ba67a5ef3b"
+  },
+  "compiler_sources_sha256": {
+    "uni.py": "823c78ae5919f1ed7dd69a8d6bdc7b155d4f366b78740f4edd807f83dae5d1ad",
+    "modules.py": "389cc98923ffb9dbbc1da8ed093e57706b932109b8e1bcb54ed4c82055455626",
+    "frontend.py": "d5b267e4e0cf5fcea3b98712f3b976729e9886c1a122bd5caac5dfe81c378141",
+    "ir.py": "d3a94219dbaf4015d273582dda5d80cd7bc9806dc8e89a1225595e7b73e8593c",
+    "enum_lowering.py": "eeb07fb68c2983ba5df7ab71a6f6f997e7bf69bf310a06dab255f328fecd5c7c",
+    "ownership.py": "eb31cda028e6c3c98ded8988ce61bc1061ae91e76420cb45505842eba0ffb1ae",
+    "liveness.py": "aac5b4e5d896d9479713ac6e561653d4d9452528813fa4ed0e0e2da2a75a6032",
+    "origins.py": "9498540aaa661bddd38dc165e50e2e5756d10423c394a4a3773279bac132acd4",
+    "affine.py": "56b65d7fcface33eb57bdc48556064d1f547654a87f1a21f485c21ddc739de01",
+    "resource_profile.py": "97cd65a35a9b712f91ab60cce339f43e93ff487f7908d7ce67b1ce4bb6e9291c",
+    "backend.py": "de7c12fa6674f04eb0358706c4bf0515a27eeedf0592275407d57efc1b601378",
+    "c_runtime.h": "d816fdd25acbb4a5716ab46d0eed161833586a4aeb4ed6c0c7c8e025b7408218",
+    "backend_access.py": "9a8010dbb84b837b0469ba17995d26cf8c06fc0d37073945badf12214082f299",
+    "backend_cleanup.py": "eddcd5b6c2eb98ea071240f4b94b226028a307053b300d9a5e9c93adad6653c6",
+    "backend_layouts.py": "325bf6891240f2485edf6170a6380403fff8886fe8b189bf1582844afe669c4a",
+    "backend_ops.py": "6130476d44ff7eef3b8406c347b3a0af858db22e25ddc6a7ddde437f2805a082",
+    "backend_sequence.py": "2205378c8ac580d51991f106e563d368d2042676c0b4df18293fdddb71151cca",
+    "direct_wasm.py": "dd0d09658dd0682241730287b70388863d77770e601c80399acfe4a46c47dff6",
+    "direct_wasm_memory.py": "5bc0e9f6ff13dc0722c2ba7b7681ce1d9896775ab6ce9462a55f04481381c493",
+    "direct_wasm_io.py": "2a67d7388a5be11d2fa2dcb62788f5c8db09c795821c42defcf619ddd16a701a",
+    "wasm_abi.py": "37352ef0fcc48b467b752b75451deba2e3e6e494da9d857acf8cf101178b10eb",
+    "wasm_allocator.py": "d39f5355df6f05db7611601387a252d25f7084bb1f0be24be1c78aed9a9f6419",
+    "wasm_binary.py": "258daafbf60a2f25420fd12058bc126d592df381d2482fad04fc28aa4cecf44e",
+    "wasm_numeric.py": "ab80dc2dddbe5b14b4c74cd37a0c8e93d98bd7444f8048152bd7bc01222ebeb3"
+  },
+  "parameters": {
+    "runs": 9,
+    "seed": 1803,
+    "count": 1048576,
+    "calls": 32,
+    "warmups": 4
+  },
+  "environment": {
+    "quiet_window": "Coordinator-approved project quiet window. Unrelated machine activity is uncontrolled.",
+    "cache_state": "OS caches are left warm and unflushed after verification. Worker processes are fresh."
+  },
+  "verification": {
+    "vectors": [
+      [
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        1,
+        33152
+      ],
+      [
+        0,
+        2,
+        1612795920
+      ],
+      [
+        0,
+        31,
+        1733458777
+      ],
+      [
+        0,
+        256,
+        2643874148
+      ],
+      [
+        0,
+        4097,
+        3530366532
+      ],
+      [
+        1,
+        0,
+        1
+      ],
+      [
+        1,
+        1,
+        536904064
+      ],
+      [
+        1,
+        2,
+        1679904784
+      ],
+      [
+        1,
+        31,
+        1733458769
+      ],
+      [
+        1,
+        256,
+        2643874149
+      ],
+      [
+        1,
+        4097,
+        4067237444
+      ],
+      [
+        16777215,
+        0,
+        16777215
+      ],
+      [
+        16777215,
+        1,
+        3760160897
+      ],
+      [
+        16777215,
+        2,
+        1558392846
+      ],
+      [
+        16777215,
+        31,
+        593235034
+      ],
+      [
+        16777215,
+        256,
+        2547402391
+      ],
+      [
+        16777215,
+        4097,
+        3759788758
+      ],
+      [
+        16777216,
+        0,
+        16777216
+      ],
+      [
+        16777216,
+        1,
+        2130304
+      ],
+      [
+        16777216,
+        2,
+        1613058064
+      ],
+      [
+        16777216,
+        31,
+        1867676505
+      ],
+      [
+        16777216,
+        256,
+        2627096932
+      ],
+      [
+        16777216,
+        4097,
+        3528269380
+      ],
+      [
+        2147483648,
+        0,
+        2147483648
+      ],
+      [
+        2147483648,
+        1,
+        272654624
+      ],
+      [
+        2147483648,
+        2,
+        1655774460
+      ],
+      [
+        2147483648,
+        31,
+        2856382814
+      ],
+      [
+        2147483648,
+        256,
+        4228289544
+      ],
+      [
+        2147483648,
+        4097,
+        3096041569
+      ],
+      [
+        4294967295,
+        0,
+        4294967295
+      ],
+      [
+        4294967295,
+        1,
+        4286594624
+      ],
+      [
+        4294967295,
+        2,
+        2134796280
+      ],
+      [
+        4294967295,
+        31,
+        580155535
+      ],
+      [
+        4294967295,
+        256,
+        3182424531
+      ],
+      [
+        4294967295,
+        4097,
+        4010813497
+      ],
+      [
+        1129949258,
+        3741,
+        2700556994
+      ],
+      [
+        4240671135,
+        4331,
+        1142948152
+      ],
+      [
+        676296894,
+        1144,
+        3987138436
+      ],
+      [
+        272930341,
+        2810,
+        3972429476
+      ],
+      [
+        976177491,
+        3311,
+        4052586964
+      ],
+      [
+        2871201218,
+        3081,
+        4175334220
+      ],
+      [
+        1544611988,
+        419,
+        2075668655
+      ],
+      [
+        3870386269,
+        2088,
+        2381957396
+      ],
+      [
+        399387981,
+        1018,
+        3854459619
+      ],
+      [
+        3249799349,
+        5553,
+        2546017499
+      ],
+      [
+        1859369987,
+        1886,
+        75998774
+      ],
+      [
+        4135208614,
+        7886,
+        2040925849
+      ],
+      [
+        747787920,
+        6901,
+        1515678556
+      ],
+      [
+        3213469626,
+        5775,
+        623223668
+      ],
+      [
+        1977009434,
+        3883,
+        3359183417
+      ],
+      [
+        2551816165,
+        3262,
+        2458795555
+      ],
+      [
+        2216911138,
+        6910,
+        3219632853
+      ],
+      [
+        939459824,
+        3198,
+        3680335077
+      ],
+      [
+        3569743554,
+        1506,
+        172654379
+      ],
+      [
+        2333091741,
+        6737,
+        2710990192
+      ],
+      [
+        238257807,
+        3011,
+        993306098
+      ],
+      [
+        1954440870,
+        1139,
+        678236618
+      ],
+      [
+        2974831377,
+        5629,
+        542097336
+      ],
+      [
+        2214871117,
+        5332,
+        3164143360
+      ],
+      [
+        4220150554,
+        1524,
+        2405555551
+      ],
+      [
+        3149559313,
+        376,
+        3720428513
+      ],
+      [
+        3683736752,
+        3881,
+        3007787291
+      ],
+      [
+        249315127,
+        6347,
+        4250581781
+      ],
+      [
+        2828488909,
+        2963,
+        4276621804
+      ],
+      [
+        3987314383,
+        6880,
+        3173723910
+      ],
+      [
+        1536627162,
+        5082,
+        4219761700
+      ],
+      [
+        4279784561,
+        2184,
+        3389016912
+      ],
+      [
+        2245239269,
+        6516,
+        2388128185
+      ],
+      [
+        785050073,
+        4752,
+        657247158
+      ],
+      [
+        408805940,
+        4610,
+        2059969249
+      ],
+      [
+        1888679497,
+        4447,
+        166295027
+      ],
+      [
+        451024904,
+        8067,
+        184413508
+      ],
+      [
+        3503434745,
+        1022,
+        1804582709
+      ],
+      [
+        1563547649,
+        516,
+        1020754243
+      ],
+      [
+        1242567251,
+        6829,
+        1760731148
+      ],
+      [
+        2322100859,
+        7034,
+        483154983
+      ],
+      [
+        1094799138,
+        6273,
+        2917485379
+      ],
+      [
+        1097046684,
+        4057,
+        898139197
+      ],
+      [
+        3941216003,
+        3318,
+        1274083993
+      ],
+      [
+        313844112,
+        6986,
+        216738730
+      ],
+      [
+        145799559,
+        6353,
+        1525594906
+      ],
+      [
+        3763296861,
+        2895,
+        1128496282
+      ],
+      [
+        3194004755,
+        1899,
+        1712834933
+      ],
+      [
+        0,
+        1048575,
+        3475373502
+      ],
+      [
+        16777216,
+        1048576,
+        3634452901
+      ],
+      [
+        2147483648,
+        1048577,
+        2153631520
+      ],
+      [
+        4294967295,
+        4294967295,
+        4167130759
+      ]
+    ],
+    "artifacts": {
+      "unified-direct-wasm": {
+        "command": [
+          "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+          "build",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/freestanding-kernel.uni",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/freestanding-local/artifacts/unified-direct-wasm",
+          "--profile",
+          "freestanding",
+          "--target",
+          "wasm",
+          "--wasm-backend",
+          "direct"
+        ],
+        "bytes": 590,
+        "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+        "profile_evidence": {
+          "format": "unified.resource-profile.v1",
+          "profile": "freestanding",
+          "target": "wasm",
+          "wasm_backend": "direct",
+          "roots": [
+            "main",
+            "checksum"
+          ],
+          "reachable_functions": [
+            "checksum",
+            "main"
+          ],
+          "excluded_functions": [],
+          "wasm": {
+            "imports": 0,
+            "memory_grow": 0,
+            "allocator": false,
+            "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee"
+          }
+        },
+        "verification": {
+          "checked": 88,
+          "imports": []
+        }
+      },
+      "unified-clang-wasm": {
+        "command": [
+          "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+          "build",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/freestanding-kernel.uni",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/freestanding-local/artifacts/unified-clang-wasm",
+          "--profile",
+          "freestanding",
+          "--target",
+          "wasm",
+          "--wasm-backend",
+          "clang",
+          "--release"
+        ],
+        "bytes": 5651,
+        "sha256": "abd8ef586037dcd1a63f7241eb11c1cb78b33844cdeda2315f6ac27bd19ae210",
+        "profile_evidence": {
+          "format": "unified.resource-profile.v1",
+          "profile": "freestanding",
+          "target": "wasm",
+          "wasm_backend": "clang",
+          "roots": [
+            "main",
+            "checksum"
+          ],
+          "reachable_functions": [
+            "checksum",
+            "main"
+          ],
+          "excluded_functions": [],
+          "wasm": {
+            "imports": 0,
+            "memory_grow": 0,
+            "allocator": false,
+            "sha256": "abd8ef586037dcd1a63f7241eb11c1cb78b33844cdeda2315f6ac27bd19ae210"
+          }
+        },
+        "verification": {
+          "checked": 88,
+          "imports": []
+        }
+      },
+      "unified-native": {
+        "command": [
+          "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+          "build",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/freestanding-kernel.uni",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/freestanding-local/artifacts/unified-native",
+          "--profile",
+          "hosted",
+          "--target",
+          "native",
+          "--native-artifact",
+          "shared",
+          "--release"
+        ],
+        "bytes": 32128,
+        "sha256": "7a6985b51d807450121c6cfdee9502a7452b6669f3b6392d3f80ff530f18931a",
+        "verification": {
+          "checked": 88
+        }
+      },
+      "handwritten-c-native": {
+        "command": [
+          "clang",
+          "-std=c11",
+          "-O2",
+          "-g",
+          "-ffp-contract=off",
+          "-fno-fast-math",
+          "-shared",
+          "-fPIC",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/benchmarks/freestanding/kernel.c",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/freestanding-local/artifacts/handwritten-c-native/module.so"
+        ],
+        "bytes": 17104,
+        "sha256": "934e98b927a5bdac53a167b432f0ceadc1b095b5f1c69a14c7cd76c9cd3f6a81",
+        "verification": {
+          "checked": 88
+        }
+      }
+    }
+  },
+  "rounds": [
+    {
+      "vector": [
+        2216669010,
+        1048576,
+        1881996976
+      ],
+      "build_order": [
+        "unified-clang-wasm",
+        "unified-native",
+        "unified-direct-wasm",
+        "handwritten-c-native"
+      ],
+      "run_order": [
+        "unified-native",
+        "handwritten-c-native",
+        "unified-clang-wasm",
+        "unified-direct-wasm"
+      ],
+      "samples": {
+        "unified-native": {
+          "first_call_ns": 2725553,
+          "warm_batch_ns": 81336616,
+          "warm_calls": 32,
+          "checksum": 1881996976,
+          "observed_clock_step_ns": 128,
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+            "build",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/freestanding-round-h7z9gn6z/unified-native",
+            "--profile",
+            "hosted",
+            "--target",
+            "native",
+            "--native-artifact",
+            "shared",
+            "--release"
+          ],
+          "bytes": 31920,
+          "sha256": "042b12204ba5f35e3feeb976c6d36f8c44431a58fdfc6c7c83a3fe73b080309b",
+          "build_ns": 236821997
+        },
+        "handwritten-c-native": {
+          "first_call_ns": 2544485,
+          "warm_batch_ns": 80081051,
+          "warm_calls": 32,
+          "checksum": 1881996976,
+          "observed_clock_step_ns": 107,
+          "command": [
+            "clang",
+            "-std=c11",
+            "-O2",
+            "-g",
+            "-ffp-contract=off",
+            "-fno-fast-math",
+            "-shared",
+            "-fPIC",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/benchmarks/freestanding/kernel.c",
+            "-o",
+            "/tmp/freestanding-round-h7z9gn6z/handwritten-c-native/module.so"
+          ],
+          "bytes": 17104,
+          "sha256": "934e98b927a5bdac53a167b432f0ceadc1b095b5f1c69a14c7cd76c9cd3f6a81",
+          "build_ns": 61418580
+        },
+        "unified-clang-wasm": {
+          "node_compile_ns": 130394,
+          "node_instantiate_ns": 36004,
+          "first_call_ns": 6405426,
+          "warm_batch_ns": 88355811,
+          "warm_calls": 32,
+          "checksum": 1881996976,
+          "observed_clock_step_ns": 165,
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+            "build",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/freestanding-round-h7z9gn6z/unified-clang-wasm",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "clang",
+            "--release"
+          ],
+          "bytes": 5583,
+          "sha256": "b77b2616b847b4acbb3dbe2bc6cca45d9f3dd5906e8cb7b6e4fc849da0eff728",
+          "build_ns": 209371179,
+          "profile_evidence": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "clang",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "b77b2616b847b4acbb3dbe2bc6cca45d9f3dd5906e8cb7b6e4fc849da0eff728"
+            }
+          }
+        },
+        "unified-direct-wasm": {
+          "node_compile_ns": 386219,
+          "node_instantiate_ns": 50846,
+          "first_call_ns": 53685341,
+          "warm_batch_ns": 103457237,
+          "warm_calls": 32,
+          "checksum": 1881996976,
+          "observed_clock_step_ns": 170,
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+            "build",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/freestanding-round-h7z9gn6z/unified-direct-wasm",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "direct"
+          ],
+          "bytes": 590,
+          "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+          "build_ns": 114372765,
+          "profile_evidence": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "direct",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee"
+            }
+          }
+        }
+      }
+    },
+    {
+      "vector": [
+        3631273749,
+        1048576,
+        130899818
+      ],
+      "build_order": [
+        "handwritten-c-native",
+        "unified-native",
+        "unified-direct-wasm",
+        "unified-clang-wasm"
+      ],
+      "run_order": [
+        "unified-native",
+        "handwritten-c-native",
+        "unified-direct-wasm",
+        "unified-clang-wasm"
+      ],
+      "samples": {
+        "unified-native": {
+          "first_call_ns": 2710758,
+          "warm_batch_ns": 81977926,
+          "warm_calls": 32,
+          "checksum": 130899818,
+          "observed_clock_step_ns": 108,
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+            "build",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/freestanding-round-tregp5l3/unified-native",
+            "--profile",
+            "hosted",
+            "--target",
+            "native",
+            "--native-artifact",
+            "shared",
+            "--release"
+          ],
+          "bytes": 31920,
+          "sha256": "93a7bdbbebd9bad8031e10d3cdff6a4e273ca14f943c95278dee6585f3945848",
+          "build_ns": 228582898
+        },
+        "handwritten-c-native": {
+          "first_call_ns": 2657300,
+          "warm_batch_ns": 85394031,
+          "warm_calls": 32,
+          "checksum": 130899818,
+          "observed_clock_step_ns": 106,
+          "command": [
+            "clang",
+            "-std=c11",
+            "-O2",
+            "-g",
+            "-ffp-contract=off",
+            "-fno-fast-math",
+            "-shared",
+            "-fPIC",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/benchmarks/freestanding/kernel.c",
+            "-o",
+            "/tmp/freestanding-round-tregp5l3/handwritten-c-native/module.so"
+          ],
+          "bytes": 17104,
+          "sha256": "934e98b927a5bdac53a167b432f0ceadc1b095b5f1c69a14c7cd76c9cd3f6a81",
+          "build_ns": 63455833
+        },
+        "unified-direct-wasm": {
+          "node_compile_ns": 188644,
+          "node_instantiate_ns": 22436,
+          "first_call_ns": 53968447,
+          "warm_batch_ns": 104634704,
+          "warm_calls": 32,
+          "checksum": 130899818,
+          "observed_clock_step_ns": 168,
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+            "build",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/freestanding-round-tregp5l3/unified-direct-wasm",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "direct"
+          ],
+          "bytes": 590,
+          "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+          "build_ns": 110175854,
+          "profile_evidence": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "direct",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee"
+            }
+          }
+        },
+        "unified-clang-wasm": {
+          "node_compile_ns": 133734,
+          "node_instantiate_ns": 35361,
+          "first_call_ns": 6410327,
+          "warm_batch_ns": 84314586,
+          "warm_calls": 32,
+          "checksum": 130899818,
+          "observed_clock_step_ns": 156,
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+            "build",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/freestanding-round-tregp5l3/unified-clang-wasm",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "clang",
+            "--release"
+          ],
+          "bytes": 5583,
+          "sha256": "f635ea68945a440a5a0a5aaf815434d4dc7bd2ea6db8f600774f13b78fa62b92",
+          "build_ns": 207371550,
+          "profile_evidence": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "clang",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "f635ea68945a440a5a0a5aaf815434d4dc7bd2ea6db8f600774f13b78fa62b92"
+            }
+          }
+        }
+      }
+    },
+    {
+      "vector": [
+        1284369833,
+        1048576,
+        587294640
+      ],
+      "build_order": [
+        "unified-clang-wasm",
+        "unified-native",
+        "unified-direct-wasm",
+        "handwritten-c-native"
+      ],
+      "run_order": [
+        "handwritten-c-native",
+        "unified-direct-wasm",
+        "unified-clang-wasm",
+        "unified-native"
+      ],
+      "samples": {
+        "handwritten-c-native": {
+          "first_call_ns": 2947386,
+          "warm_batch_ns": 99203526,
+          "warm_calls": 32,
+          "checksum": 587294640,
+          "observed_clock_step_ns": 139,
+          "command": [
+            "clang",
+            "-std=c11",
+            "-O2",
+            "-g",
+            "-ffp-contract=off",
+            "-fno-fast-math",
+            "-shared",
+            "-fPIC",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/benchmarks/freestanding/kernel.c",
+            "-o",
+            "/tmp/freestanding-round-_cl2f_q6/handwritten-c-native/module.so"
+          ],
+          "bytes": 17104,
+          "sha256": "934e98b927a5bdac53a167b432f0ceadc1b095b5f1c69a14c7cd76c9cd3f6a81",
+          "build_ns": 92358300
+        },
+        "unified-direct-wasm": {
+          "node_compile_ns": 134049,
+          "node_instantiate_ns": 20417,
+          "first_call_ns": 49918210,
+          "warm_batch_ns": 119170253,
+          "warm_calls": 32,
+          "checksum": 587294640,
+          "observed_clock_step_ns": 231,
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+            "build",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/freestanding-round-_cl2f_q6/unified-direct-wasm",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "direct"
+          ],
+          "bytes": 590,
+          "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+          "build_ns": 179058724,
+          "profile_evidence": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "direct",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee"
+            }
+          }
+        },
+        "unified-clang-wasm": {
+          "node_compile_ns": 137433,
+          "node_instantiate_ns": 36423,
+          "first_call_ns": 7240118,
+          "warm_batch_ns": 96050916,
+          "warm_calls": 32,
+          "checksum": 587294640,
+          "observed_clock_step_ns": 171,
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+            "build",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/freestanding-round-_cl2f_q6/unified-clang-wasm",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "clang",
+            "--release"
+          ],
+          "bytes": 5583,
+          "sha256": "7b09b2129f81acb82714993ce25a7228fbeff8f7475602d10cf68642208ba11a",
+          "build_ns": 191537202,
+          "profile_evidence": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "clang",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "7b09b2129f81acb82714993ce25a7228fbeff8f7475602d10cf68642208ba11a"
+            }
+          }
+        },
+        "unified-native": {
+          "first_call_ns": 2555170,
+          "warm_batch_ns": 79048389,
+          "warm_calls": 32,
+          "checksum": 587294640,
+          "observed_clock_step_ns": 102,
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+            "build",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/freestanding-round-_cl2f_q6/unified-native",
+            "--profile",
+            "hosted",
+            "--target",
+            "native",
+            "--native-artifact",
+            "shared",
+            "--release"
+          ],
+          "bytes": 31920,
+          "sha256": "b1a0a1dac83715d2ff65cea8fa8dc96a9ff006ccca51a9551bf8afafba7b716c",
+          "build_ns": 286590629
+        }
+      }
+    },
+    {
+      "vector": [
+        3977402222,
+        1048576,
+        1508535966
+      ],
+      "build_order": [
+        "unified-direct-wasm",
+        "unified-clang-wasm",
+        "handwritten-c-native",
+        "unified-native"
+      ],
+      "run_order": [
+        "handwritten-c-native",
+        "unified-clang-wasm",
+        "unified-direct-wasm",
+        "unified-native"
+      ],
+      "samples": {
+        "handwritten-c-native": {
+          "first_call_ns": 2719535,
+          "warm_batch_ns": 81970807,
+          "warm_calls": 32,
+          "checksum": 1508535966,
+          "observed_clock_step_ns": 115,
+          "command": [
+            "clang",
+            "-std=c11",
+            "-O2",
+            "-g",
+            "-ffp-contract=off",
+            "-fno-fast-math",
+            "-shared",
+            "-fPIC",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/benchmarks/freestanding/kernel.c",
+            "-o",
+            "/tmp/freestanding-round-9oi3pd2x/handwritten-c-native/module.so"
+          ],
+          "bytes": 17104,
+          "sha256": "934e98b927a5bdac53a167b432f0ceadc1b095b5f1c69a14c7cd76c9cd3f6a81",
+          "build_ns": 60796611
+        },
+        "unified-clang-wasm": {
+          "node_compile_ns": 242990,
+          "node_instantiate_ns": 45717,
+          "first_call_ns": 6529759,
+          "warm_batch_ns": 89230862,
+          "warm_calls": 32,
+          "checksum": 1508535966,
+          "observed_clock_step_ns": 169,
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+            "build",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/freestanding-round-9oi3pd2x/unified-clang-wasm",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "clang",
+            "--release"
+          ],
+          "bytes": 5583,
+          "sha256": "d0569bed83ad816866885a20681346471b2b06c67e55f61152cf9e081f898fc4",
+          "build_ns": 206840977,
+          "profile_evidence": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "clang",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "d0569bed83ad816866885a20681346471b2b06c67e55f61152cf9e081f898fc4"
+            }
+          }
+        },
+        "unified-direct-wasm": {
+          "node_compile_ns": 302604,
+          "node_instantiate_ns": 25929,
+          "first_call_ns": 50223533,
+          "warm_batch_ns": 99287082,
+          "warm_calls": 32,
+          "checksum": 1508535966,
+          "observed_clock_step_ns": 166,
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+            "build",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/freestanding-round-9oi3pd2x/unified-direct-wasm",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "direct"
+          ],
+          "bytes": 590,
+          "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+          "build_ns": 113801410,
+          "profile_evidence": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "direct",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee"
+            }
+          }
+        },
+        "unified-native": {
+          "first_call_ns": 2637972,
+          "warm_batch_ns": 75921902,
+          "warm_calls": 32,
+          "checksum": 1508535966,
+          "observed_clock_step_ns": 98,
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+            "build",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/freestanding-round-9oi3pd2x/unified-native",
+            "--profile",
+            "hosted",
+            "--target",
+            "native",
+            "--native-artifact",
+            "shared",
+            "--release"
+          ],
+          "bytes": 31920,
+          "sha256": "88f184ec9503f64b1e051571ac4a18e3e24551a053f781c6cba5e0bff76eecc4",
+          "build_ns": 272391812
+        }
+      }
+    },
+    {
+      "vector": [
+        2982664134,
+        1048576,
+        252426676
+      ],
+      "build_order": [
+        "handwritten-c-native",
+        "unified-direct-wasm",
+        "unified-native",
+        "unified-clang-wasm"
+      ],
+      "run_order": [
+        "handwritten-c-native",
+        "unified-clang-wasm",
+        "unified-native",
+        "unified-direct-wasm"
+      ],
+      "samples": {
+        "handwritten-c-native": {
+          "first_call_ns": 2363744,
+          "warm_batch_ns": 72553187,
+          "warm_calls": 32,
+          "checksum": 252426676,
+          "observed_clock_step_ns": 103,
+          "command": [
+            "clang",
+            "-std=c11",
+            "-O2",
+            "-g",
+            "-ffp-contract=off",
+            "-fno-fast-math",
+            "-shared",
+            "-fPIC",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/benchmarks/freestanding/kernel.c",
+            "-o",
+            "/tmp/freestanding-round-0bf0gio8/handwritten-c-native/module.so"
+          ],
+          "bytes": 17104,
+          "sha256": "934e98b927a5bdac53a167b432f0ceadc1b095b5f1c69a14c7cd76c9cd3f6a81",
+          "build_ns": 69195978
+        },
+        "unified-clang-wasm": {
+          "node_compile_ns": 112944,
+          "node_instantiate_ns": 32115,
+          "first_call_ns": 5415399,
+          "warm_batch_ns": 76261308,
+          "warm_calls": 32,
+          "checksum": 252426676,
+          "observed_clock_step_ns": 145,
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+            "build",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/freestanding-round-0bf0gio8/unified-clang-wasm",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "clang",
+            "--release"
+          ],
+          "bytes": 5583,
+          "sha256": "f7447e607bf53f51d1c989af5fadb2b01ac9a697f840f11f9b057ac0bebaf40e",
+          "build_ns": 200721774,
+          "profile_evidence": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "clang",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "f7447e607bf53f51d1c989af5fadb2b01ac9a697f840f11f9b057ac0bebaf40e"
+            }
+          }
+        },
+        "unified-native": {
+          "first_call_ns": 2605731,
+          "warm_batch_ns": 76171425,
+          "warm_calls": 32,
+          "checksum": 252426676,
+          "observed_clock_step_ns": 100,
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+            "build",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/freestanding-round-0bf0gio8/unified-native",
+            "--profile",
+            "hosted",
+            "--target",
+            "native",
+            "--native-artifact",
+            "shared",
+            "--release"
+          ],
+          "bytes": 31920,
+          "sha256": "02413e72aecc1045b5403ba1d72edc43c0673f7704ed7ed4e46bb17b220a28e4",
+          "build_ns": 202753209
+        },
+        "unified-direct-wasm": {
+          "node_compile_ns": 158864,
+          "node_instantiate_ns": 22595,
+          "first_call_ns": 44279906,
+          "warm_batch_ns": 90971606,
+          "warm_calls": 32,
+          "checksum": 252426676,
+          "observed_clock_step_ns": 155,
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+            "build",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/freestanding-round-0bf0gio8/unified-direct-wasm",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "direct"
+          ],
+          "bytes": 590,
+          "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+          "build_ns": 108028461,
+          "profile_evidence": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "direct",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee"
+            }
+          }
+        }
+      }
+    },
+    {
+      "vector": [
+        4175880713,
+        1048576,
+        1236473540
+      ],
+      "build_order": [
+        "handwritten-c-native",
+        "unified-clang-wasm",
+        "unified-native",
+        "unified-direct-wasm"
+      ],
+      "run_order": [
+        "handwritten-c-native",
+        "unified-direct-wasm",
+        "unified-native",
+        "unified-clang-wasm"
+      ],
+      "samples": {
+        "handwritten-c-native": {
+          "first_call_ns": 2602893,
+          "warm_batch_ns": 87236718,
+          "warm_calls": 32,
+          "checksum": 1236473540,
+          "observed_clock_step_ns": 115,
+          "command": [
+            "clang",
+            "-std=c11",
+            "-O2",
+            "-g",
+            "-ffp-contract=off",
+            "-fno-fast-math",
+            "-shared",
+            "-fPIC",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/benchmarks/freestanding/kernel.c",
+            "-o",
+            "/tmp/freestanding-round-18zmw3yg/handwritten-c-native/module.so"
+          ],
+          "bytes": 17104,
+          "sha256": "934e98b927a5bdac53a167b432f0ceadc1b095b5f1c69a14c7cd76c9cd3f6a81",
+          "build_ns": 54491058
+        },
+        "unified-direct-wasm": {
+          "node_compile_ns": 172889,
+          "node_instantiate_ns": 21414,
+          "first_call_ns": 46330929,
+          "warm_batch_ns": 96781797,
+          "warm_calls": 32,
+          "checksum": 1236473540,
+          "observed_clock_step_ns": 165,
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+            "build",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/freestanding-round-18zmw3yg/unified-direct-wasm",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "direct"
+          ],
+          "bytes": 590,
+          "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+          "build_ns": 106302785,
+          "profile_evidence": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "direct",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee"
+            }
+          }
+        },
+        "unified-native": {
+          "first_call_ns": 2565425,
+          "warm_batch_ns": 76194487,
+          "warm_calls": 32,
+          "checksum": 1236473540,
+          "observed_clock_step_ns": 100,
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+            "build",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/freestanding-round-18zmw3yg/unified-native",
+            "--profile",
+            "hosted",
+            "--target",
+            "native",
+            "--native-artifact",
+            "shared",
+            "--release"
+          ],
+          "bytes": 31920,
+          "sha256": "b1d997644be2cbf31e997ec3471848bdde5ac3d6b67acd0ad0f3b24954d4f1a9",
+          "build_ns": 212694851
+        },
+        "unified-clang-wasm": {
+          "node_compile_ns": 132422,
+          "node_instantiate_ns": 36023,
+          "first_call_ns": 5866211,
+          "warm_batch_ns": 83205528,
+          "warm_calls": 32,
+          "checksum": 1236473540,
+          "observed_clock_step_ns": 157,
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+            "build",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/freestanding-round-18zmw3yg/unified-clang-wasm",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "clang",
+            "--release"
+          ],
+          "bytes": 5583,
+          "sha256": "fba5b7200e11db0395c621bfb1d9dd0833b409709cbc432d3cd69c5ab9ece6be",
+          "build_ns": 206992896,
+          "profile_evidence": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "clang",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "fba5b7200e11db0395c621bfb1d9dd0833b409709cbc432d3cd69c5ab9ece6be"
+            }
+          }
+        }
+      }
+    },
+    {
+      "vector": [
+        2291212814,
+        1048576,
+        120856380
+      ],
+      "build_order": [
+        "unified-clang-wasm",
+        "unified-direct-wasm",
+        "unified-native",
+        "handwritten-c-native"
+      ],
+      "run_order": [
+        "handwritten-c-native",
+        "unified-clang-wasm",
+        "unified-native",
+        "unified-direct-wasm"
+      ],
+      "samples": {
+        "handwritten-c-native": {
+          "first_call_ns": 2347972,
+          "warm_batch_ns": 68985878,
+          "warm_calls": 32,
+          "checksum": 120856380,
+          "observed_clock_step_ns": 91,
+          "command": [
+            "clang",
+            "-std=c11",
+            "-O2",
+            "-g",
+            "-ffp-contract=off",
+            "-fno-fast-math",
+            "-shared",
+            "-fPIC",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/benchmarks/freestanding/kernel.c",
+            "-o",
+            "/tmp/freestanding-round-7523pdiz/handwritten-c-native/module.so"
+          ],
+          "bytes": 17104,
+          "sha256": "934e98b927a5bdac53a167b432f0ceadc1b095b5f1c69a14c7cd76c9cd3f6a81",
+          "build_ns": 58884992
+        },
+        "unified-clang-wasm": {
+          "node_compile_ns": 127333,
+          "node_instantiate_ns": 33647,
+          "first_call_ns": 5992156,
+          "warm_batch_ns": 79094566,
+          "warm_calls": 32,
+          "checksum": 120856380,
+          "observed_clock_step_ns": 169,
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+            "build",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/freestanding-round-7523pdiz/unified-clang-wasm",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "clang",
+            "--release"
+          ],
+          "bytes": 5583,
+          "sha256": "9fc51ac8e6d96aa3e9fca2dbf0d3737cbd2eace07640de5fe2c55cf3cce11f29",
+          "build_ns": 208366989,
+          "profile_evidence": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "clang",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "9fc51ac8e6d96aa3e9fca2dbf0d3737cbd2eace07640de5fe2c55cf3cce11f29"
+            }
+          }
+        },
+        "unified-native": {
+          "first_call_ns": 2309876,
+          "warm_batch_ns": 75935832,
+          "warm_calls": 32,
+          "checksum": 120856380,
+          "observed_clock_step_ns": 94,
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+            "build",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/freestanding-round-7523pdiz/unified-native",
+            "--profile",
+            "hosted",
+            "--target",
+            "native",
+            "--native-artifact",
+            "shared",
+            "--release"
+          ],
+          "bytes": 31920,
+          "sha256": "84c7a21b4009fe9cd7178ad5b3384b30deb46227f020d77324d244de9d984f24",
+          "build_ns": 262976069
+        },
+        "unified-direct-wasm": {
+          "node_compile_ns": 154850,
+          "node_instantiate_ns": 19364,
+          "first_call_ns": 44695927,
+          "warm_batch_ns": 91245255,
+          "warm_calls": 32,
+          "checksum": 120856380,
+          "observed_clock_step_ns": 152,
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+            "build",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/freestanding-round-7523pdiz/unified-direct-wasm",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "direct"
+          ],
+          "bytes": 590,
+          "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+          "build_ns": 153564615,
+          "profile_evidence": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "direct",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee"
+            }
+          }
+        }
+      }
+    },
+    {
+      "vector": [
+        2482033332,
+        1048576,
+        4195977939
+      ],
+      "build_order": [
+        "unified-clang-wasm",
+        "unified-native",
+        "handwritten-c-native",
+        "unified-direct-wasm"
+      ],
+      "run_order": [
+        "unified-native",
+        "unified-direct-wasm",
+        "handwritten-c-native",
+        "unified-clang-wasm"
+      ],
+      "samples": {
+        "unified-native": {
+          "first_call_ns": 2290889,
+          "warm_batch_ns": 71435035,
+          "warm_calls": 32,
+          "checksum": 4195977939,
+          "observed_clock_step_ns": 103,
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+            "build",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/freestanding-round-mvi_9vn4/unified-native",
+            "--profile",
+            "hosted",
+            "--target",
+            "native",
+            "--native-artifact",
+            "shared",
+            "--release"
+          ],
+          "bytes": 31920,
+          "sha256": "7cdb9dee0f0162346fa2d2a47f12abaf8a6f7e0d5be64abc32e33bfab48ffec1",
+          "build_ns": 206429694
+        },
+        "unified-direct-wasm": {
+          "node_compile_ns": 158122,
+          "node_instantiate_ns": 19257,
+          "first_call_ns": 46906111,
+          "warm_batch_ns": 96525574,
+          "warm_calls": 32,
+          "checksum": 4195977939,
+          "observed_clock_step_ns": 150,
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+            "build",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/freestanding-round-mvi_9vn4/unified-direct-wasm",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "direct"
+          ],
+          "bytes": 590,
+          "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+          "build_ns": 100631278,
+          "profile_evidence": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "direct",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee"
+            }
+          }
+        },
+        "handwritten-c-native": {
+          "first_call_ns": 2473359,
+          "warm_batch_ns": 76851302,
+          "warm_calls": 32,
+          "checksum": 4195977939,
+          "observed_clock_step_ns": 204,
+          "command": [
+            "clang",
+            "-std=c11",
+            "-O2",
+            "-g",
+            "-ffp-contract=off",
+            "-fno-fast-math",
+            "-shared",
+            "-fPIC",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/benchmarks/freestanding/kernel.c",
+            "-o",
+            "/tmp/freestanding-round-mvi_9vn4/handwritten-c-native/module.so"
+          ],
+          "bytes": 17104,
+          "sha256": "934e98b927a5bdac53a167b432f0ceadc1b095b5f1c69a14c7cd76c9cd3f6a81",
+          "build_ns": 58436453
+        },
+        "unified-clang-wasm": {
+          "node_compile_ns": 136034,
+          "node_instantiate_ns": 37740,
+          "first_call_ns": 5941398,
+          "warm_batch_ns": 80442365,
+          "warm_calls": 32,
+          "checksum": 4195977939,
+          "observed_clock_step_ns": 140,
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+            "build",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/freestanding-round-mvi_9vn4/unified-clang-wasm",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "clang",
+            "--release"
+          ],
+          "bytes": 5583,
+          "sha256": "c7b1fa4226c6477ba21780c8665cbd41e1b4bbe8eea9c91f6a2f2e657a43d1b0",
+          "build_ns": 164434458,
+          "profile_evidence": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "clang",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "c7b1fa4226c6477ba21780c8665cbd41e1b4bbe8eea9c91f6a2f2e657a43d1b0"
+            }
+          }
+        }
+      }
+    },
+    {
+      "vector": [
+        2642591570,
+        1048576,
+        2602924147
+      ],
+      "build_order": [
+        "handwritten-c-native",
+        "unified-direct-wasm",
+        "unified-clang-wasm",
+        "unified-native"
+      ],
+      "run_order": [
+        "unified-clang-wasm",
+        "handwritten-c-native",
+        "unified-native",
+        "unified-direct-wasm"
+      ],
+      "samples": {
+        "unified-clang-wasm": {
+          "node_compile_ns": 119070,
+          "node_instantiate_ns": 34926,
+          "first_call_ns": 5465403,
+          "warm_batch_ns": 81727920,
+          "warm_calls": 32,
+          "checksum": 2602924147,
+          "observed_clock_step_ns": 129,
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+            "build",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/freestanding-round-7ia9bkgo/unified-clang-wasm",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "clang",
+            "--release"
+          ],
+          "bytes": 5583,
+          "sha256": "5c940cca632ccf52c5a50f26540344e3de6c6418d5372460b766aa90f24cea8b",
+          "build_ns": 196514930,
+          "profile_evidence": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "clang",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "5c940cca632ccf52c5a50f26540344e3de6c6418d5372460b766aa90f24cea8b"
+            }
+          }
+        },
+        "handwritten-c-native": {
+          "first_call_ns": 2782394,
+          "warm_batch_ns": 80523227,
+          "warm_calls": 32,
+          "checksum": 2602924147,
+          "observed_clock_step_ns": 112,
+          "command": [
+            "clang",
+            "-std=c11",
+            "-O2",
+            "-g",
+            "-ffp-contract=off",
+            "-fno-fast-math",
+            "-shared",
+            "-fPIC",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/benchmarks/freestanding/kernel.c",
+            "-o",
+            "/tmp/freestanding-round-7ia9bkgo/handwritten-c-native/module.so"
+          ],
+          "bytes": 17104,
+          "sha256": "934e98b927a5bdac53a167b432f0ceadc1b095b5f1c69a14c7cd76c9cd3f6a81",
+          "build_ns": 56288290
+        },
+        "unified-native": {
+          "first_call_ns": 2631348,
+          "warm_batch_ns": 82789867,
+          "warm_calls": 32,
+          "checksum": 2602924147,
+          "observed_clock_step_ns": 100,
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+            "build",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/freestanding-round-7ia9bkgo/unified-native",
+            "--profile",
+            "hosted",
+            "--target",
+            "native",
+            "--native-artifact",
+            "shared",
+            "--release"
+          ],
+          "bytes": 31920,
+          "sha256": "cb209035228d28e87f78859eea69d8a3c7a8d3b357057a6e75b3d5d0d29d06f5",
+          "build_ns": 209338411
+        },
+        "unified-direct-wasm": {
+          "node_compile_ns": 234569,
+          "node_instantiate_ns": 18197,
+          "first_call_ns": 40188254,
+          "warm_batch_ns": 91464117,
+          "warm_calls": 32,
+          "checksum": 2602924147,
+          "observed_clock_step_ns": 146,
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
+            "build",
+            "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/freestanding-round-7ia9bkgo/unified-direct-wasm",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "direct"
+          ],
+          "bytes": 590,
+          "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+          "build_ns": 103304816,
+          "profile_evidence": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "direct",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee"
+            }
+          }
+        }
+      }
+    }
+  ]
+}
