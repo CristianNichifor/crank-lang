@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 import copy
 import affine
 from collections import deque
-from frontend import Node, Ty, VOID, Fault, Checker, NUMBERS
+from frontend import Node, Ty, VOID, Fault, Checker, NUMBERS, BUFFER_TYPE_OPERANDS
 
 @dataclass
 class ProgramIR:
@@ -101,7 +101,7 @@ class Lowerer:
             n.children = [Node("name", n.token, name), *args]
             n.attrs["callee"] = name
             for i, a in enumerate(args):
-                if name == "buffer" and i == 0: a.value = self.subst(Ty(a.value), mapping).name
+                if name in BUFFER_TYPE_OPERANDS and i == 0: a.value = self.subst(Ty(a.value), mapping).name
                 else: self.node(a, mapping)
             return
         for c in n.children: self.node(c, mapping)

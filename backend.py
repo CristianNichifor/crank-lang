@@ -8,7 +8,7 @@ from frontend import Fault, Ty, VOID, BOOL, NUMBERS
 from ir import lower
 from ownership import owns
 from backend_layouts import BackendLayouts, Scalar, Pointer, Reference, Array, Struct, Union, SCALARS
-from backend_cleanup import (DestructionPlans, ReleaseBuffer, OnSuccess, ForEach,
+from backend_cleanup import (DestructionPlans, ReleaseBuffer, OnSuccess, ForEach, ForEachBuffer,
                              DestroyField, OnVariant, ClearTag, CleanupScheduler, Deferred)
 from backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constructor,
                               plan_call, plan_assignment, plan_return, plan_short_circuit,
@@ -141,15 +141,18 @@ class CBackend:
         linkage = "" if fn.value in self.external_functions else "static "
         return f"{linkage}{self.ctype(fn.attrs['return'])} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
     def length(self, value, ty): return str(ty.size) + "ULL" if ty.name == "array" else f"({value}).len"
+    def base_place(self, n):
+        if n.kind in {"name", "member", "index"}:
+            return self.place(n)
+        return self.expr(n)
     def place(self, n):
         if n.kind == "name":
             if n.value == "context": return f"(*{self.caps[-1][1]})"
             return self.env[n.value]
-        if n.kind == "member": return f"({self.place(n.children[0])}).f_{n.value}"
+        if n.kind == "member": return f"({self.base_place(n.children[0])}).f_{n.value}"
         if n.kind == "index":
             base, index = n.children
-            if base.kind in {"name", "member", "index"}: value = self.place(base)
-            else: value = self.expr(base)
+            value = self.base_place(base)
             idx = self.expr(index)
             checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(value, self.ty(base))})")
             return f"({value}).data[{checked}]"
@@ -180,7 +183,7 @@ class CBackend:
         source = self.ty(node)
         if source.name == "slice":
             return self.expr(node)
-        storage = self.place(node) if node.kind in {"name", "member", "index"} else self.expr(node)
+        storage = self.base_place(node)
         target = Ty("slice", source.elem)
         return self.temporary(target, self.adapt(storage, source, target))
 
@@ -299,7 +302,7 @@ class CBackend:
         if k == "member":
             if owns(ty,self.ir.records): return self.place(n)
             child = n.children[0]
-            v = self.place(child) if child.kind in {"name", "member", "index"} else self.expr(child)
+            v = self.base_place(child)
             base = self.ty(child)
             result = self.length(v, base) if n.value == "len" and base.name in {"array", "slice", "buffer", "str"} else f"({v}).f_{n.value}"
             return self.temporary(ty, result)
@@ -443,6 +446,10 @@ class CBackend:
             self.line(f"if (uni_output({value}.data,(uni_u32){self.length(value,self.ty(args[0]))})) {{ {result}.failed=1; {result}.error={self.text('output write failed')}; }}")
             return result
         if name == "live_allocations": return self.temporary(ty,"uni_live_allocations")
+        if name == "buffer_reserve":
+            return self.reserve_buffer(ty, args[1])
+        if name == "buffer_push":
+            return self.push_buffer(ty, args[0].children[0], args[1])
         if name in {"buffer", "buffer_fill", "clone"}:
             element = ty.elem.elem
             i = self.fresh("alloc")
@@ -489,6 +496,40 @@ class CBackend:
             if cap: values.append(next(v for c,v in reversed(self.caps) if c == cap))
             return self.temporary(ty, f"{self.function_symbols[name]}({', '.join(values)})")
         return self.sequence(steps, actuals, invoke=invoke)[0]
+    def reserve_buffer(self, ty, count):
+        length = self.expr(count)
+        element = self.ctype(ty.elem.elem)
+        result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+        self.line(f"if ({length}) {{")
+        self.indent += 1
+        self.line(f"if ({length} <= UNI_ALLOCATION_LIMIT / sizeof({element}))")
+        self.line(f"    {result}.value.data = uni_allocate({length} * sizeof({element}));")
+        self.line(f"if ({result}.value.data) {{ {result}.value.capacity = {length}; }}")
+        self.line(f"else {{ {result}.failed = 1; {result}.error = {self.text('allocation failed')}; }}")
+        self.indent -= 1
+        self.line("}")
+        return result
+    def push_buffer(self, ty, destination, item):
+        buffer = self.fresh("buffer")
+        place = self.place(destination)
+        self.line(f"{self.ctype(self.ty(destination))} *{buffer} = &({place});")
+        offered = self.expr(item)
+        element = self.ty(item)
+        result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+        self.line(f"if ({buffer}->len == {buffer}->capacity) {{")
+        self.indent += 1
+        self.destroy(offered, element)
+        self.clear(offered, element)
+        self.line(f"{result}.failed = 1; {result}.error = {self.text('buffer full')};")
+        self.indent -= 1
+        self.line("} else {")
+        self.indent += 1
+        self.line(f"{buffer}->data[{buffer}->len] = {offered};")
+        self.clear(offered, element)
+        self.line(f"++{buffer}->len;")
+        self.indent -= 1
+        self.line("}")
+        return result
     def clear(self, value, ty):
         if self.destruction.plan(ty).owns:
             self.line(f"{value} = ({self.ctype(ty)}){{0}};")
@@ -497,14 +538,16 @@ class CBackend:
     def emit_destruction(self, value, plan):
         for action in plan.actions:
             if isinstance(action, ReleaseBuffer):
-                self.line(f"uni_release(({value}).data); ({value}).data=0; ({value}).len=0;")
+                self.line(f"uni_release(({value}).data);")
+                self.clear(value, plan.ty)
             elif isinstance(action, OnSuccess):
                 self.line(f"if (!({value}).failed) {{"); self.indent += 1
                 self.emit_destruction(f"({value}).value", action.payload)
                 self.indent -= 1; self.line("}")
-            elif isinstance(action, ForEach):
+            elif isinstance(action, (ForEach, ForEachBuffer)):
                 i = self.fresh("drop")
-                self.line(f"for (uni_u64 {i}=0; {i}<{action.count}; ++{i}) {{"); self.indent += 1
+                count = f"({value}).len" if isinstance(action, ForEachBuffer) else action.count
+                self.line(f"for (uni_u64 {i}=0; {i}<{count}; ++{i}) {{"); self.indent += 1
                 self.emit_destruction(f"({value}).data[{i}]", action.element)
                 self.indent -= 1; self.line("}")
             elif isinstance(action, OnVariant):

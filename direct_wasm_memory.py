@@ -17,7 +17,7 @@ from wasm_binary import (OP, BLOCK_VOID, VALTYPE, uleb, const, call, local_get,
                          memory_copy, memory_fill)
 from direct_wasm import FunctionEmitter, IO_INTRINSICS
 from backend_cleanup import (CleanupScheduler, Deferred, ReleaseBuffer, OnSuccess,
-                             ForEach, DestroyField, OnVariant, ClearTag)
+                             ForEach, ForEachBuffer, DestroyField, OnVariant, ClearTag)
 from wasm_allocator import CAP
 
 
@@ -271,11 +271,12 @@ class MemoryEmitter(FunctionEmitter):
                 code += self.destroy(add_offset(address, offset), action.payload.ty) + OP["end"]
             elif isinstance(action, ClearTag):
                 code += address + const(0, "i32") + store(Ty("u32"))
-            elif isinstance(action, ForEach):
+            elif isinstance(action, (ForEach, ForEachBuffer)):
                 index = self.local(Ty("usize"))
                 code += const(0, "i64") + local_set(index)
                 code += OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
-                code += local_get(index) + const(action.count, "i64") + OP["i64.ge_u"] + OP["br_if"] + uleb(1)
+                count = self.length(address, ty) if isinstance(action, ForEachBuffer) else const(action.count, "i64")
+                code += local_get(index) + count + OP["i64.ge_u"] + OP["br_if"] + uleb(1)
                 code += self.destroy(self.element(address, ty, local_get(index)), action.element.ty)
                 code += local_get(index) + const(1, "i64") + OP["i64.add"] + local_set(index)
                 code += OP["br"] + uleb(0) + OP["end"] + OP["end"]
@@ -535,7 +536,8 @@ class MemoryEmitter(FunctionEmitter):
         code += OP["else"] + const(0, "i32") + OP["end"] + local_set(pointer)
         code += local_get(pointer) + OP["if"] + BLOCK_VOID
         code += payload + local_get(pointer) + memory_op("i32.store", offset=self.layout(buffer_ty).offset("data"))
-        code += payload + local_get(length) + store(Ty("usize"), self.layout(buffer_ty).offset("len"))
+        count_field = "capacity" if name == "buffer_reserve" else "len"
+        code += payload + local_get(length) + store(Ty("usize"), self.layout(buffer_ty).offset(count_field))
         if name == "clone":
             code += local_get(pointer) + self.data(local_get(source), buffer_ty) + size + OP["i32.wrap_i64"] + memory_copy()
         elif name == "buffer_fill":
@@ -548,15 +550,43 @@ class MemoryEmitter(FunctionEmitter):
             code += self.write(local_get(cursor), local_get(seed), buffer_ty.elem)
             code += local_get(cursor) + const(width, "i32") + OP["i32.add"] + local_set(cursor)
             code += local_get(cursor) + local_get(end) + OP["i32.ne"] + OP["br_if"] + uleb(0) + OP["end"]
-        else:
+        elif name == "buffer":
             code += local_get(pointer) + const(0, "i32") + size + OP["i32.wrap_i64"] + memory_fill()
-        message, length_bytes = self.backend.intern_string("allocation failed", n)
+        code += OP["else"] + self.write_static_failure(result, ty, "allocation failed", n)
+        return code + OP["end"] + OP["end"] + result
+
+    def write_static_failure(self, result, ty, text, n):
+        message, length_bytes = self.backend.intern_string(text, n)
         error = add_offset(result, self.layout(ty).offset("error"))
         string = self.layout(Ty("str"))
-        code += OP["else"] + result + const(1, "i32") + store(Ty("u32"), self.layout(ty).offset("failed"))
+        code = result + const(1, "i32") + store(Ty("u32"), self.layout(ty).offset("failed"))
         code += error + const(message, "i32") + store(Ty("u32"), string.offset("data"))
         code += error + const(length_bytes, "i64") + store(Ty("usize"), string.offset("len"))
-        return code + OP["end"] + OP["end"] + result
+        return code
+
+    def push_buffer(self, n, destination, item):
+        buffer_ty = destination.attrs["resolved"]
+        element = item.attrs["resolved"]
+        ty = n.attrs["resolved"]
+        code, address = self.capture(self.place(destination), buffer_ty)
+        part, offered = self.capture(self.expr(item), element)
+        code += part
+        buffer, value = local_get(address), local_get(offered)
+        part, index = self.capture(self.length(buffer, buffer_ty), Ty("usize"))
+        code += part
+        length = local_get(index)
+        layout = self.layout(buffer_ty)
+        capacity = buffer + load(Ty("usize"), layout.offset("capacity"))
+        result = self.slot(ty)
+        code += self.zero(result, ty)
+        code += length + capacity + OP["i64.eq"] + OP["if"] + BLOCK_VOID
+        code += self.destroy(value, element) + self.clear(value, element)
+        code += self.write_static_failure(result, ty, "buffer full", n)
+        code += OP["else"]
+        code += self.write(self.element(buffer, buffer_ty, length), value, element)
+        code += self.clear(value, element)
+        code += buffer + length + const(1, "i64") + OP["i64.add"] + store(Ty("usize"), layout.offset("len"))
+        return code + OP["end"] + result
 
     def invoke(self, n):
         name, args = self.backend.ir.call_parts(n)
@@ -570,8 +600,10 @@ class MemoryEmitter(FunctionEmitter):
             return self.error_value(ty, self.expr(args[0]))
         if name == "live_allocations":
             return global_get(self.backend.allocator.live)
-        if name in {"buffer", "buffer_fill", "clone"}:
+        if name in {"buffer", "buffer_fill", "buffer_reserve", "clone"}:
             return self.allocate_buffer(n, args, name)
+        if name == "buffer_push":
+            return self.push_buffer(n, args[0].children[0], args[1])
         if name not in self.backend.functions:
             if name == "assert_eq" and is_aggregate(args[0].attrs["resolved"]):
                 code = self.equal_values(*args, n)

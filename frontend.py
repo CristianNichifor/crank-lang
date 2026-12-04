@@ -76,6 +76,17 @@ FLOAT = Ty("f64")
 STRING = Ty("str")
 NUMBERS = {"i32", "i64", "u8", "u32", "u64", "usize", "f32", "f64"}
 TYPES = NUMBERS | {"bool", "str", "void", "Type"}
+BUFFER_TYPE_OPERANDS = {"buffer", "buffer_reserve"}
+
+
+def expression_children(node):
+    """Yield runtime operands of a lowered expression, including record fields."""
+    children = node.children
+    if node.kind == "call":
+        children = children[2:] if children[0].value in BUFFER_TYPE_OPERANDS else children[1:]
+    yield from children
+    yield from node.attrs.get("fields", {}).values()
+
 
 _PATTERN = re.compile(r'''(?P<space>[ \t\r]+)|(?P<comment>//[^\n]*)|(?P<nl>\n)|(?P<number>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|(?P<string>"(?:\\.|[^"\\\n])*")|(?P<id>[A-Za-z_][A-Za-z_0-9]*)|(?P<op>->|==|!=|<=|>=|\+=|-=|\*=|/=|<<|>>|\.\.|[{}()\[\],:;.+=*/%<>!&|^\-])|(?P<bad>.)''')
 
@@ -352,7 +363,8 @@ class Checker:
         self.fail("E101", f"Unknown name {name!r}", node, f"Did you mean {suggestion[0]!r}?" if suggestion else "Declare the name before using it.")
     def valid_type(self, ty, node, allow_slice=False):
         if ty.name == "buffer":
-            self.check_buffer_element(ty.elem, node)
+            if self.buffer_element_kind(ty.elem) is None:
+                self.fail("E122", f"Unsupported Buffer element {ty.elem}", node)
         elif ty.name == "slice":
             if not allow_slice: self.fail("E120", "Views cannot be embedded in records, arrays, or error unions", node, "Use []T for read-only local views, parameters, and inferred-origin returns.")
             self.valid_type(ty.elem, node)
@@ -365,22 +377,47 @@ class Checker:
         elif ty.name not in TYPES | set(self.records) | self.generics:
             self.fail("E102", f"Unknown type {ty}", node)
 
-    def check_buffer_element(self, element, node):
-        """Only concrete plain data can be replicated and cloned by value."""
+    def buffer_element_kind(self, element, allow_owners=True):
+        """Classify a concrete element and stop at copyable buffer leaves."""
         pending = [element]
         seen = set()
+        owning = False
+        declaration = self.records.get(element.name)
+        allow_owners = allow_owners and declaration is not None and declaration.kind == "type"
         while pending:
             ty = pending.pop()
             if ty in seen or ty.name in NUMBERS or ty == BOOL:
                 continue
             seen.add(ty)
-            if ty.name == "array" and type(ty.size) is int:
-                affine.concrete(affine.as_affine(ty.size), node.token, affine.MAX_ARRAY)
+            if ty.name == "array" and type(ty.size) is int and 0 <= ty.size <= affine.MAX_ARRAY:
                 pending.append(ty.elem)
             elif ty.name not in self.generics and ty.name in self.records and self.records[ty.name].kind == "type":
                 pending.extend(field.attrs["type"] for field in self.records[ty.name].children)
+            elif allow_owners and ty.name == "buffer" and self.buffer_element_kind(ty.elem, allow_owners=False) == "copy":
+                owning = True
             else:
-                self.fail("E122", f"Unsupported Buffer element {element}: {ty} is not concrete copyable data", node)
+                return None
+        return "owning" if owning else "copy"
+
+    def contains_owning_buffer(self, ty, seen=None):
+        if ty.name == "buffer":
+            return self.buffer_element_kind(ty.elem) == "owning"
+        if ty.elem:
+            return self.contains_owning_buffer(ty.elem, seen)
+        declaration = self.records.get(ty.name)
+        if declaration is None:
+            return False
+        if seen is None:
+            seen = set()
+        if ty in seen:
+            return False
+        seen.add(ty)
+        return any(self.contains_owning_buffer(field.attrs["type"], seen) for field in declaration.children)
+
+    def require_viewable(self, ty, node):
+        if ty.name == "buffer" and self.contains_owning_buffer(ty):
+            self.fail("E122", "Views of owning buffer elements are not supported", node)
+
     def compatible(self, want, got):
         if want == got: return True
         if want.name == "slice" and got.name in {"array", "slice", "buffer"}:
@@ -392,7 +429,8 @@ class Checker:
     def printable(self, ty, visiting=frozenset()):
         """All possible payloads must have a printer, not just the current variant."""
         if ty.name in NUMBERS | self.generics | {"bool", "str"}: return True
-        if ty.name in {"array", "slice", "buffer"}: return self.printable(ty.elem, visiting)
+        if ty.name in {"array", "slice", "buffer"}:
+            return (ty.name != "buffer" or not self.contains_owning_buffer(ty)) and self.printable(ty.elem, visiting)
         declaration = self.records.get(ty.name)
         if declaration is None or ty.name in visiting: return False
         visiting = visiting | {ty.name}
@@ -401,6 +439,8 @@ class Checker:
                    for field in declaration.children)
     def expect_type(self, want, got, node):
         # Unsuffixed numeric literals are context-typed; other conversions are explicit.
+        if want.name == "slice":
+            self.require_viewable(got, node)
         if want.name == "error" and got.name != "error":
             return self.expect_type(want.elem, got, node)
         if node.kind == "prefix" and node.value == "-" and node.children[0].kind == "literal" and type(node.children[0].value) in {int, float} and want.name in NUMBERS:
@@ -428,7 +468,7 @@ class Checker:
         names = set()
         for n in self.program.children:
             if n.kind in {"fn", "type", "context", "enum"}:
-                if n.value in TYPES | {"print", "assert", "assert_eq", "fail", "sqrt", "context", "buffer", "buffer_fill", "clone", "live_allocations", "Buffer", "read_stdin", "write_stdout", "view"} or (n.value=="IO" and not n.attrs.get("intrinsic")):
+                if n.value in TYPES | {"print", "assert", "assert_eq", "fail", "sqrt", "context", "buffer", "buffer_fill", "buffer_reserve", "buffer_push", "clone", "live_allocations", "Buffer", "read_stdin", "write_stdout", "view"} or (n.value=="IO" and not n.attrs.get("intrinsic")):
                     self.diagnostics.append(Diagnostic("E104", f"Reserved declaration name {n.value}", n.token)); continue
                 if n.value in names:
                     self.diagnostics.append(Diagnostic("E104", f"Duplicate declaration {n.value}", n.token)); continue
@@ -518,6 +558,8 @@ class Checker:
         if n.kind in {"member", "index"}: return self.root(n.children[0])
         return n.value if n.kind == "name" else None
     def mutable(self, n):
+        if n.attrs.get("owning_element_projection"):
+            self.fail("E110", "Owning buffer element projections are read-only", n)
         if n.kind == "member" and n.value == "len" and n.children[0].attrs.get("resolved", VOID).name in {"array", "slice", "buffer", "str"}:
             self.fail("E110", "Length is a read-only property", n)
         root = self.root(n)
@@ -589,6 +631,8 @@ class Checker:
             if n.value in self.integer_params | self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
             ty = self.expr(n.children[0])
             if ty.name not in {"array", "slice", "buffer"}: self.fail("E103", "for requires an array or slice", n)
+            if ty.name == "buffer" and self.contains_owning_buffer(ty):
+                self.fail("E160", "Iteration over owning elements is not supported", n)
             if n.attrs["mutable"]: self.mutable(n.children[0])
             root = self.root(n.children[0])
             old_iteration = self.active_iteration.copy()
@@ -604,9 +648,11 @@ class Checker:
             self.caps.append(n.value); self.block(n.attrs["body"]); self.caps.pop()
         elif n.kind in {"break", "continue"}:
             if not self.loop: self.fail("E106", f"{n.kind} outside a loop", n)
-    def expr(self, n):
+    def expr(self, n, projection_base=False):
         ty = self._expr(n)
         n.attrs["resolved"] = ty
+        if n.attrs.get("owning_element_projection") and not projection_base and ty.name not in NUMBERS | {"bool"}:
+            self.fail("E122", "Owning buffer elements expose only read-only scalar projections", n)
         return ty
     def _expr(self, n):
         k = n.kind
@@ -640,7 +686,10 @@ class Checker:
             for f in decl.children: self.expect_type(f.attrs["type"], self.expr(fields[f.value]), fields[f.value])
             return Ty(n.value)
         if k == "member":
-            base = self.expr(n.children[0])
+            source = n.children[0]
+            base = self.expr(source, projection_base=True)
+            if source.attrs.get("owning_element_projection"):
+                n.attrs["owning_element_projection"] = True
             if n.value == "len" and base.name in {"array", "slice", "buffer", "str"}: return Ty("usize")
             if base.name in self.records:
                 if self.records[base.name].kind == "enum": self.fail("E190", "Access enum payloads through an exhaustive match",n)
@@ -650,13 +699,17 @@ class Checker:
         if k == "slice":
             base = self.expr(n.children[0])
             if base.name not in {"array", "slice", "buffer"}: self.fail("E103", "A range requires an array, buffer, or view", n)
+            self.require_viewable(base, n)
             for bound in n.children[1:]:
                 if self.expr(bound).name not in NUMBERS - {"f32", "f64"}: self.fail("E103", "Range bounds must be integers", bound)
             return Ty("slice", base.elem)
         if k == "index":
-            base = self.expr(n.children[0]); idx = self.expr(n.children[1])
+            source = n.children[0]
+            base = self.expr(source, projection_base=True); idx = self.expr(n.children[1])
             if base.name not in {"array", "slice", "buffer"}: self.fail("E103", "Indexing requires an array or slice", n)
             if idx.name not in NUMBERS - {"f32", "f64"}: self.fail("E103", "Index must be an integer", n)
+            if source.attrs.get("owning_element_projection") or (base.name == "buffer" and self.contains_owning_buffer(base)):
+                n.attrs["owning_element_projection"] = True
             return base.elem
         if k == "cast":
             source = self.expr(n.children[0]); target = n.attrs["type"]
@@ -680,6 +733,8 @@ class Checker:
             if n.value == "catch":
                 if at.name != "error": self.fail("E151", "catch requires an error union", n)
                 self.expect_type(at.elem, bt, b); return at.elem
+            if n.value in {"==", "!="} and any(self.contains_owning_buffer(ty) for ty in (at, bt)):
+                self.fail("E122", "Cannot compare values containing owning buffer elements", n)
             if n.value in {"==", "!="} and at.name in {"array","slice","buffer"} and bt.name in {"array","slice","buffer"}:
                 self.expect_type(at.elem, bt.elem, b)
                 return BOOL
@@ -736,6 +791,7 @@ class Checker:
             if len(args) != 1: self.fail("E108", "view expects one array, buffer, or view", n)
             ty = self.expr(args[0])
             if ty.name not in {"array", "buffer", "slice"}: self.fail("E103", "view requires array-like storage", n)
+            self.require_viewable(ty, n)
             return Ty("slice", ty.elem)
         if name == "buffer":
             if len(args) != 2 or args[0].kind != "name" or args[0].value not in NUMBERS:
@@ -747,12 +803,36 @@ class Checker:
                 self.fail("E108", "buffer_fill expects a length and an initial value", n)
             self.expect_type(Ty("usize"), self.expr(args[0]), args[0])
             element = self.expr(args[1])
-            self.check_buffer_element(element, args[1])
+            if self.buffer_element_kind(element) != "copy":
+                self.fail("E122", f"buffer_fill requires a concrete copyable element, found {element}", args[1])
             return Ty("error", Ty("buffer", element))
+        if name == "buffer_reserve":
+            if len(args) != 2 or args[0].kind != "name":
+                self.fail("E108", "buffer_reserve expects an element type and a capacity", n)
+            element = Ty(args[0].value)
+            if self.buffer_element_kind(element) != "owning":
+                self.fail("E122", "buffer_reserve requires a concrete record owning copyable-element buffers", args[0])
+            self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
+            return Ty("error", Ty("buffer", element))
+        if name == "buffer_push":
+            if len(args) != 2:
+                self.fail("E108", "buffer_push expects a mutable buffer and an item", n)
+            target, item = args
+            if target.kind != "prefix" or target.value != "mut":
+                self.fail("E111", "buffer_push requires an explicit mut buffer argument", target)
+            place = target.children[0]
+            ty = self.expr(place)
+            if ty.name != "buffer" or not self.contains_owning_buffer(ty):
+                self.fail("E122", "buffer_push requires a buffer of owning records", place)
+            self.mutable(place)
+            self.expect_type(ty.elem, self.expr(item), item)
+            return Ty("error", VOID)
         if name == "clone":
             if len(args) != 1: self.fail("E108", "clone expects one buffer", n)
             ty = self.expr(args[0])
             if ty.name != "buffer": self.fail("E103", "clone requires a Buffer", n)
+            if self.contains_owning_buffer(ty):
+                self.fail("E122", "clone requires a buffer of copyable elements", args[0])
             return Ty("error", ty)
         if name == "live_allocations":
             if args: self.fail("E108", "live_allocations takes no arguments", n)
@@ -766,7 +846,10 @@ class Checker:
                                   "Handle error unions with try/catch, or match the enum and print its handled payload.")
                 return VOID
             if name == "assert" and len(args) == 1: self.expect_type(BOOL, types[0], args[0]); return VOID
-            if name == "assert_eq" and len(args) == 2: self.expect_type(types[0], types[1], args[1]); return VOID
+            if name == "assert_eq" and len(args) == 2:
+                if any(self.contains_owning_buffer(ty) for ty in types):
+                    self.fail("E122", "Cannot compare values containing owning buffer elements", n)
+                self.expect_type(types[0], types[1], args[1]); return VOID
             if name == "fail" and len(args) == 1:
                 self.expect_type(STRING, types[0], args[0])
                 if self.ret.name != "error": self.fail("E151", "fail requires an error-returning function", n)

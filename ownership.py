@@ -4,7 +4,7 @@ No partial moves: a move consumes a complete local/parameter binding. Loops may
 borrow owners but may not transfer an owner declared outside the loop. Branches
 join with 'possibly moved'; later use requires a definitely live binding.
 """
-from frontend import Ty, Fault
+from frontend import Ty, Fault, expression_children
 
 def owns(ty, records):
     if ty.name == "buffer": return True
@@ -21,7 +21,7 @@ class Ownership:
         self.protected=set()
     def roots(self,n):
         roots={n.value} if n.kind=="name" and n.value in self.env and owns(self.env[n.value][0],self.ir.records) else set()
-        for c in n.children: roots |= self.roots(c)
+        for c in expression_children(n): roots |= self.roots(c)
         return roots
     def fail(self,n,msg): raise Fault("E160",msg,n.token)
     def owned(self,n): return owns(n.attrs.get("resolved",Ty("void")),self.ir.records)
@@ -48,7 +48,7 @@ class Ownership:
             return
         if k in {"member","index"}:
             if consume and self.owned(n): self.fail(n,"Partial moves of fields/elements are not supported; move the whole owner")
-            for c in n.children: self.expr(c)
+            for c in expression_children(n): self.expr(c)
             return
         if k=="call":
             name,args=self.ir.call_parts(n)
@@ -59,18 +59,19 @@ class Ownership:
                     if p.attrs["mutable"]: self.expr(a.children[0])
                     else: self.expr(a,owns(p.attrs["type"],self.ir.records))
                     self.protected |= self.roots(a)
+            elif name == "buffer_push":
+                place = args[0].children[0]
+                self.expr(place)
+                self.protected |= self.roots(place)
+                self.expr(args[1], consume=True)
             else:
-                for a in args:
-                    if a.kind=="name" and a.value in {"i32","i64","u8","u32","u64","usize","f32","f64"}: continue
+                for a in expression_children(n):
                     self.expr(a)
                     self.protected |= self.roots(a)
             self.protected=previous
             return
-        if k=="record":
-            for c in n.attrs["fields"].values(): self.expr(c,self.owned(c))
-            return
-        if k in {"array","variant"}:
-            for c in n.children: self.expr(c,self.owned(c))
+        if k in {"record","array","variant"}:
+            for c in expression_children(n): self.expr(c,self.owned(c))
             return
         if k=="prefix" and n.value=="try":
             self.expr(n.children[0],self.owned(n.children[0])); return
@@ -83,7 +84,7 @@ class Ownership:
         if k=="binary" and n.value in {"and","or"}:
             self.expr(n.children[0]); before=dict(self.env); self.expr(n.children[1]); self.join(before,self.env); return
         previous=set(self.protected)
-        for c in n.children:
+        for c in expression_children(n):
             self.expr(c)
             self.protected |= self.roots(c)
         self.protected=previous
@@ -111,9 +112,7 @@ class Ownership:
             elif n.kind=="defer":
                 old=dict(self.env); self.expr(n.children[0])
                 if old!=self.env: self.fail(n,"Deferred calls may borrow owners but cannot move them")
-                def roots(e):
-                    return ({e.value} if e.kind=="name" else set()).union(*(roots(c) for c in e.children))
-                self.deferred |= roots(n.children[0])
+                self.deferred |= self.roots(n.children[0])
             elif n.kind=="if":
                 self.expr(n.children[0]); branch_initial=dict(self.env)
                 self.block(n.attrs["body"]); yes=dict(self.env)

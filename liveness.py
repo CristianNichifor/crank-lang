@@ -3,14 +3,8 @@
 IDs distinguish shadowed names. Loop liveness is solved to a fixed point, and
 pending deferred expressions remain live through their scope's cleanup boundary.
 """
-from frontend import Node
+from frontend import Node, expression_children
 from ownership import owns
-
-
-def expression_children(node):
-    children = node.children[1:] if node.kind == "call" else node.children
-    yield from children
-    yield from node.attrs.get("fields", {}).values()
 
 
 def uses(node):

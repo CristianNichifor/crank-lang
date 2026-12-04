@@ -1,0 +1,35 @@
+module demo.owning_buffer
+
+type Chunk {
+    offset: usize
+    bytes: Buffer(u8)
+}
+
+fn copy_chunk(offset: usize, source: []u8) -> !Chunk {
+    mut bytes = try buffer(u8, source.len)
+    mut i: usize = 0
+    for byte in source {
+        bytes[i] = byte
+        i += 1
+    }
+    return Chunk { offset: offset, bytes: move bytes }
+}
+
+fn chunk_pair(source: []u8, split: usize) -> !Buffer(Chunk) {
+    mut chunks = try buffer_reserve(Chunk, 2)
+    let first = try copy_chunk(0, source[0..split])
+    try buffer_push(mut chunks, move first)
+    try buffer_push(mut chunks, try copy_chunk(split, source[split..source.len]))
+    return move chunks
+}
+
+fn main() -> !void {
+    let source = [4]u8 { 11, 12, 21, 22 }
+    let chunks = try chunk_pair(source, 2)
+    mut i: usize = 0
+    while i < chunks.len {
+        print("offset", chunks[i].offset, "length", chunks[i].bytes.len, "first byte", chunks[i].bytes[0])
+        i += 1
+    }
+    return
+}

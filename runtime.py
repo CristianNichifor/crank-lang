@@ -2,6 +2,7 @@
 from __future__ import annotations
 from dataclasses import dataclass
 import copy
+from itertools import islice
 import math
 import struct
 from frontend import Ty, Fault, VOID, NUMBERS
@@ -37,15 +38,19 @@ class Buffer:
     owner: object = None
     released: bool = False
     bound: bool = False
+    # Reserved buffers keep capacity in data and own only the initialized prefix.
+    element_type: Ty | None = None
+    initialized: int = 0
     def __deepcopy__(self, memo): return self
-    def __len__(self): return len(self.data)
+    def __len__(self): return len(self.data) if self.element_type is None else self.initialized
     def __getitem__(self, key):
         if self.released: raise ValueError("Use of released buffer")
         return self.data[key]
     def __setitem__(self, key, value):
         if self.released: raise ValueError("Use of released buffer")
         self.data[key] = value
-    def __iter__(self): return iter(self.data)
+    def __iter__(self):
+        return iter(self.data) if self.element_type is None else islice(self.data, self.initialized)
     def __eq__(self, other):
         if isinstance(other, (Buffer, Slice, list)):
             return list(self) == list(other)
@@ -207,18 +212,28 @@ class Interpreter:
         elif isinstance(value, list):
             for child in value: self.mark_bound(child,bound)
 
-    def release(self, value):
+    def release(self, value, ty=None):
+        if ty is not None and not owns(ty, self.checker.records):
+            return
         if isinstance(value, Buffer):
             self.temporaries.pop(id(value),None)
             if not value.released:
-                if len(value.data): self.live -= 1
                 value.released = True
+                if value.element_type is not None:
+                    for index in range(value.initialized):
+                        self.release(value.data[index], value.element_type)
+                    value.initialized = 0
+                if value.data: self.live -= 1
                 value.data.clear()
         elif isinstance(value, (Result, EnumValue)): self.release(value.value)
         elif isinstance(value, dict):
-            for child in value.values(): self.release(child)
+            if ty is None:
+                for child in value.values(): self.release(child)
+            else:
+                for field in reversed(self.checker.records[ty.name].children):
+                    self.release(value[field.value], field.attrs["type"])
         elif isinstance(value, list):
-            for child in value: self.release(child)
+            for child in value: self.release(child, ty.elem if ty is not None else None)
 
     def stmt(self, n):
         scope = self.resource_scopes[-1]
@@ -413,6 +428,32 @@ class Interpreter:
             except OSError: return Result(error="output write failed")
             return Result()
         if name == "live_allocations": return self.live
+        if name == "buffer_reserve":
+            element = self.resolve(n.attrs["resolved"].elem.elem)
+            capacity = self.expr(args[1])
+            stride = self.layouts.layout(element, "native64").size
+            if capacity > (64 * 1024 * 1024) // stride:
+                return Result(error="allocation failed")
+            try:
+                result = Buffer([None] * capacity, element_type=element)
+            except MemoryError:
+                return Result(error="allocation failed")
+            if capacity: self.live += 1
+            self.transfer(result, self.resource_scopes[-1])
+            return Result(result)
+        if name == "buffer_push":
+            destination = self.ref(args[0].children[0]).get()
+            item = self.expr(args[1])
+            slot = destination.initialized
+            if slot == len(destination.data):
+                self.release(item, destination.element_type)
+                return Result(error="buffer full")
+            destination.data[slot] = item
+            self.mark_bound(item, True)
+            # The destination prefix now controls its nested buffers' lifetimes.
+            self.transfer(item, None)
+            destination.initialized += 1
+            return Result()
         if name in {"buffer", "buffer_fill", "clone"}:
             element = self.resolve(n.attrs["resolved"].elem.elem)
             if name == "clone":

@@ -1,7 +1,7 @@
 """Target-neutral destruction policy and lexical cleanup scheduling.
 
 Plans contain language fields/tags, never emitted expressions. The backend renders
-ReleaseBuffer as release plus resetting data/length, and ClearTag as tag zeroing.
+ReleaseBuffer as release plus clearing the descriptor, and ClearTag as tag zeroing.
 Scope entries hold opaque backend values. Unwind is non-consuming: code emission
 may need the same scopes for several control-flow exits. Deferred evaluation and
 restoring its captured environment/capabilities remain the caller's responsibility.
@@ -15,7 +15,7 @@ from frontend import Ty
 
 @dataclass(frozen=True)
 class ReleaseBuffer:
-    """Release buffer storage and clear its pointer and length."""
+    """Release buffer storage and clear its descriptor."""
 
 
 @dataclass(frozen=True)
@@ -27,6 +27,12 @@ class OnSuccess:
 class ForEach:
     """Destroy logical array elements in ascending order, starting at zero."""
     count: int
+    element: 'DestructionPlan'
+
+
+@dataclass(frozen=True)
+class ForEachBuffer:
+    """Destroy committed buffer elements in ascending order."""
     element: 'DestructionPlan'
 
 
@@ -47,7 +53,7 @@ class ClearTag:
     """Set the enum tag to zero after destroying its active owning payload."""
 
 
-DestructionAction: TypeAlias = ReleaseBuffer | OnSuccess | ForEach | DestroyField | OnVariant | ClearTag
+DestructionAction: TypeAlias = ReleaseBuffer | OnSuccess | ForEach | ForEachBuffer | DestroyField | OnVariant | ClearTag
 
 
 @dataclass(frozen=True)
@@ -81,7 +87,9 @@ class DestructionPlans:
         if ty.name == 'buffer':
             if ty.elem is None:
                 raise ValueError('Missing buffer element type')
-            return DestructionPlan(ty, True, (ReleaseBuffer(),))
+            element = self.plan(ty.elem)
+            prefix = (ForEachBuffer(element),) if element.owns else ()
+            return DestructionPlan(ty, True, (*prefix, ReleaseBuffer()))
         if ty.name in {'error', 'array', 'slice'}:
             if ty.elem is None:
                 raise ValueError(f'Missing element type: {ty.name}')

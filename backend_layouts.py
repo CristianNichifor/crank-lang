@@ -9,6 +9,7 @@ Void has a representation but deliberately has no object layout.
 """
 from dataclasses import dataclass
 from typing import TypeAlias
+from backend_cleanup import DestructionPlans
 from frontend import Ty, VOID
 
 
@@ -203,6 +204,7 @@ class BackendLayouts:
     """One registry per concrete IR; do not mutate records after constructing it."""
     def __init__(self, records=None):
         self.records = records if records is not None else {}
+        self._destruction = DestructionPlans(self.records)
         self._representations = {}
         self._layouts = {}
         self._active = set()
@@ -232,7 +234,10 @@ class BackendLayouts:
                 raise ValueError(f'Array length must be concrete and nonnegative: {ty}')
             return Struct((Field('data', Array(Reference(ty.elem), max(1, ty.size))),))
         if ty.name in {'slice', 'buffer'}:
-            return Struct((Field('data', Pointer(ty.elem)), Field('len', SCALARS['u64'])))
+            fields = (Field('data', Pointer(ty.elem)), Field('len', SCALARS['u64']))
+            if ty.name == 'buffer' and self._destruction.plan(ty.elem).owns:
+                fields += (Field('capacity', SCALARS['u64']),)
+            return Struct(fields)
         if ty.name == 'error':
             return Struct((Field('failed', C_INT), Field('error', Reference(Ty('str'))),
                            Field('value', Reference(ty.elem if ty.elem != VOID else Ty('u8')))))
