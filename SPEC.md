@@ -356,6 +356,27 @@ Only exported functions/types/enums/contexts are importable. Private names are q
 by module identity. Cycles, missing exports, conflicts, and local/module-name
 shadowing are rejected. Imports are resolved before type checking.
 
+Imported code resolves declaration names only in its defining module, explicit
+imports and builtins. It cannot reach entry-module declarations through the merged
+program. Source identifiers beginning with `m` followed by digits and `__` are
+reserved for compiler-generated names (E207); this closes forged private-symbol
+access and is a source-compatibility restriction.
+
+Ordinary record fields are public by default. `private name: T` makes a field
+accessible only to code defined in the declaring module. A field literally named
+`private` remains legal (`private: i32`). Private markers on contexts or enum
+variants are rejected. A record with any private field can be constructed only in
+its defining module; exported factory functions provide controlled construction.
+External access, mutation, borrowing and deferred access to a private field produce
+E206. Structural equality, `assert_eq` and printing are also rejected outside the
+module when the value's type graph reaches a private field. Whole-value copying,
+moving, passing, returning, storing and automatic destruction remain legal.
+
+Generic functions retain their defining module's authority after specialization;
+generic data instances retain the template's defining module. Supplying another
+module's type as a type argument grants no private access. These rules are checked
+before lowering and add no runtime representation or calling-convention changes.
+
 Both execution paths consume concrete structured typed IR. Checked matches lower
 to ordinary scoped bindings and branches before ownership, origin, and liveness
 analysis. Target-independent storage schemas drive C declarations. Explicit native64 and

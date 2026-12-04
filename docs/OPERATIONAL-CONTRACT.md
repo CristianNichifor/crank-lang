@@ -189,3 +189,49 @@ Independent tests cover nested buffers, active owning enum variants, grow failur
 pending-argument cleanup, alias rejection and depth/cycle boundaries. Existing
 copy-only fill/clone and numeric-only zero construction remain enforced. No
 replacement primitive, indexed removal, allocator change or benchmark is included.
+
+## 9. Module-private record fields
+
+**Module isolation.** Source identifiers with the prefix `m<digits>__` are reserved
+(E207), preventing callers from forging compiler-qualified private names. Imported
+code resolves names only from its own declarations, imports and builtins; it cannot
+capture unprefixed entry-module functions, types, enum arms or capabilities. Backend
+symbols remain unchanged. The reserved-prefix rule is a compatibility restriction.
+
+**Marker.** A record field is public unless it carries an explicit contextual marker `private name: T`, inside a `type` declaration. Existing programs keep their meaning. Enum payloads, contexts and fixed arrays gain no marker in this phase.
+
+**Module identity.** The loader stamps each top-level function, test, type and generic template with its defining module. Specialization, instantiation and lowering copy that stamp. Access is allowed only when the module of the code containing the access matches the module that declared the field. A template defined in module A keeps A's identity wherever it is specialized. A template defined in B gains no access to A's private fields through a type argument.
+
+**Checked at one place.** Every path that names a field must be checked by member resolution or by record-literal field matching, whether it reads, writes or borrows. Outside the declaring module:
+
+| Path | Outside the defining module |
+| --- | --- |
+| `x.f` read, `x.f = v`, `x.f += v`, `x.f[i]`, `x.f.len`, `x.f[a..b]`, `view(x.f)` | reject |
+| `g(mut x.f)`, call-scoped `mut x[i].f`, `match borrow x.f`, `for v in x.f`, and buffer or ByteBuf intrinsics on `x.f` | reject |
+| Deferred calls naming `x.f` | reject at registration, using the same rule |
+| A record literal `T {...}` for a type with any private field (a controlled constructor) | reject, even when every field is supplied |
+| Structural `==`, `assert_eq` and `print` of a type that reaches a private field | reject. Otherwise they leak or compare hidden state. |
+| Whole-value copy or move, passing by value, returning, storing in aggregates and storage, `match borrow` of the whole value, and automatic cleanup | allowed |
+| UFCS `x.f()`, which is a call to a function named `f` and not a field access | unaffected |
+
+Compiler-generated code (destruction plans, layouts, relocation and equality inside the defining module) is exempt.
+
+**Diagnostic.** E206 "field f of T is private to module M", is reported at the access or literal.
+
+**Validation.** Nine independent privacy tests cover the access paths above,
+generic definition identity, import diamonds, forged names and reverse entry-module
+capture. The full gate passed 935/935 conformance cases, 329 unit tests, 89 native
+sanitizer cases and 502 Direct/Clang entry comparisons over 121 supported fixtures,
+with zero unsupported. All ten frozen paths matched after the gate. The source
+prefix reservation required updating the prior generated-looking-name expectations;
+ordinary public fields and the contextual identifier `private` remain supported.
+
+## 10. Scoped mutable aliases (phase 2, design advice only)
+
+Not approved for implementation until grammar and lifetimes are agreed. Recommended constraints:
+- The binding is lexical and block-scoped. It is never inferred from last use, and it extends the existing read-only `match borrow` alias machinery with write capability instead of adding a reference type.
+- The place and indices are evaluated once at block entry. The whole transitive root is reserved exclusively for the block, including defers registered inside it.
+- The root, every sibling route and redirected `mut []T` descriptors are blocked. Push, pop, grow, replace and move of the root are rejected for the whole block.
+- The alias never escapes: no return, storage, move, capture by a defer outside the block, or view outliving the block.
+- Exits run inner defers before the loan ends.
+- No `restrict` or `noalias` lowering.

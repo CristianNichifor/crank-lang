@@ -206,10 +206,16 @@ provides actual stdin/stdout through the explicit `IO` capability.
 | `!T`, `try`, `catch` | Typed results | Tagged result structs |
 | `defer`, block/return/error/loop cleanup | Yes | Yes |
 | `if`, `while`, `for`, `break`, `continue` | Yes | Yes |
-| Selective imports and private declarations | Yes | Yes |
+| Selective imports, private declarations and record fields | Yes | Yes |
 | Stdin/stdout through `IO` | CLI | Native / Node host |
 | Embedded tests | Yes | Yes |
 | Public foreign ABI | — | Scalar C ABI / core Wasm exports |
+
+Records can declare `private field: T` to enforce module-owned invariants.
+Only the defining module can construct a record with private fields or access
+those fields; callers use exported functions while retaining normal whole-value
+ownership. Generic specialization preserves the defining module's access rights.
+See the [private-field example](tests/pass/private-fields.uni).
 
 Types include `bool`, `i32`, `i64`, `u8`, `u32`, `u64`, `usize`, `f32`, `f64`,
 `str`, fixed arrays `[N]T`, read-only views `[]T`, buffers `Buffer(T)`, records,

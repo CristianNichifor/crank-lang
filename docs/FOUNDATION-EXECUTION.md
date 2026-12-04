@@ -9,11 +9,11 @@ not completed features. Benchmark archives remain historical evidence.
 | --- | --- | --- |
 | 1. Transfer and extraction | Total consuming record destructuring; replacement returning the previous value; indexed extraction without holes | Record destructuring design approved for the slice after privacy. Replacement failure/evaluation semantics await the user's error-versus-trap decision. Indexed removal follows a separately tested contract. |
 | 2. Scoped mutable access | Scoped element aliases, field reborrowing and mutable iteration with parent relocation excluded | Call-scoped mutable projections exist. Longer scoped loans and mutable owning-element iteration remain design work. |
-| 3. Library invariants | Private fields, controlled construction, lexical module isolation | Implementation and independent tests underway. Both directions of forged module-name access must be closed before its gate. |
+| 3. Library invariants | Private fields, controlled construction, lexical module isolation | Implemented and independently verified: private fields, controlled construction and both directions of module-name isolation. Gate: 935/935 conformance, 329 units, 89 sanitizer cases, 502 Wasm entry comparisons. |
 | 4. Foundational libraries | Owned validated Text and Map/Set with failure-safe growth and removal | Depends on privacy and record extraction. Natural owning entry records are preferred over parallel-array workarounds. Generic key protocols must be driven by actual library needs; a byte-key map alone is not full generic Map completion. |
 | 5. Reference application | Hashed config duplicate detection and equivalent cross-language benchmarks | Depends on hashed collections. Preserve linear-parser results and separate algorithm changes from compiler improvements. |
 | 6. Allocation domains | Allocator capabilities, originating deallocator, domain lifetime and reset checks | Design underway. Two instances of the same context type are distinct domains. Cleanup must retain the original domain across capability shadowing. |
-| 7. Portability | Repeatable ARM64 and standalone Wasm validation | ARM64 emulation smoke passed. Wasmtime checks are now runnable. Real ARM64 hardware and ARM sanitizer validation remain outstanding. |
+| 7. Portability | Repeatable ARM64 and standalone Wasm validation | ARM64 emulation smoke passed. Wasmtime checks are now runnable. Real ARM64 hardware and ARM sanitizer validation are deferred to GitHub Actions after repository publication, as requested. |
 
 The two Sonnet implementation workers and Opus independent reviewer share a
 working tree with the coordinator. Changes are divided by owned files. One full
