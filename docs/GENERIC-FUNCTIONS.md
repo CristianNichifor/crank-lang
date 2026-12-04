@@ -4,7 +4,8 @@
 > supersedes the earlier element-admission, descriptor and move restrictions below:
 > copyable enums are admitted, every Buffer has capacity, complete-local copyable
 > moves preserve the source, and explicit call-scoped mutable projections are supported.
-> Owning enums and nested owning-element buffers remain excluded.
+> Owning enums and finite nested owning containers are now admitted by section 8
+> of that contract; replacement and indexed extraction remain deferred.
 
 Functions accept explicit `comptime T: Type` arguments, including admitted nominal and nested generic data types. For example, `fn keep(comptime T: Type, value: Box(T)) -> Box(T) { return value }` supports copyable instances of Box. Type operands resolve in their lexical module; caller-private names cannot fill gaps in a definition.
 

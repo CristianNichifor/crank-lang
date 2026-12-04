@@ -1,11 +1,12 @@
 # Operational contract: access, initialization, cleanup and failure
 
-Status: implemented first storage slice. Final gate: 889/889 conformance cases,
-compiler unit tests passed, 83 native ASan/UBSan/LSan cases, and 488 Direct/Clang
-entry comparisons across 115 supported fixtures (230 differential gate checks).
-All 47 frozen paths matched after verification. **[existing]** marks behavior
-already present at baseline `38eaaf6`; **[slice 1]** marks this extension;
-**[next]** remains deferred. This slice does not support arbitrary `T`.
+Status: implemented storage and nested-admission slices. Latest gate: 923/923
+conformance cases, compiler units passed, 87 native ASan/UBSan/LSan cases and
+496 Direct/Clang entry comparisons across 119 supported fixtures (238 differential
+gate checks), zero unsupported. All 30 frozen paths matched after verification.
+Sections 1–7 record the first storage slice; section 8 supersedes its earlier
+owning-enum and nested-container admission exclusions. Replacement and indexed
+extraction remain deferred. This does not claim support for arbitrary `T`.
 
 Engines: typed-IR interpreter (`runtime.py`), native C through Clang (`backend.py`), Clang Wasm, and direct Wasm (`direct_wasm*.py`). Where this contract is silent, [SPEC.md](../SPEC.md) applies.
 
@@ -170,3 +171,21 @@ QEMU 11.1.1 produced exact output `123\n` and `recovered\n26\n`, respectively,
 with exit 0 and embedded allocation-count assertions passing. These were static
 AArch64 ELF binaries under user-mode emulation, not real hardware tests. No ARM
 sanitizers or performance measurements were run.
+
+## 8. Nested storage admission
+
+A storage element, the `T` of a queried `Buffer(T)`, is a finite composition of numeric scalars, bool, concrete fixed arrays, ordinary records, enums and `Buffer` of storage elements. `str`, views, error unions, contexts, `ByteBuf` and recursive nominal types are excluded (E122). `buffer_fill` and `clone` stay copy-only, and `buffer(T, n)` stays numeric-only.
+
+**Height.** Every child edge counts: a record field, an enum payload, an array element (including zero-length arrays) or a `Buffer` element. Scalars, bool, empty records and unit variants have height 0. A composite's height is one plus the maximum of its children's heights. The element's intrinsic height must be at most 64. The outer queried `Buffer` is not counted. For example, `L0 { bytes: Buffer(u8) }` has height 2, `Lk { rows: Buffer(L(k-1)) }` has height `2k + 2`, `L31` is accepted and `L32` is rejected.
+
+**Overflow.** Exceeding the limit is a deterministic E183 at the element use, reported once per related overflow group; disconnected invalid graphs may each report an error. The verdict depends only on the type graph, not on declaration order, query order or cached state. Storage classification and nominal cycle traversal use explicit stacks. Tests cover 3,000-level chains without a host recursion error.
+
+**Two limits.** The pre-existing generic-data guard independently limits a whole instantiated layout to 64 levels, and the two are counted differently. `core.owned_list.List(T)` adds its own record and `Buffer` levels to that guard. So `buffer_reserve(L31, n)` is accepted, but `new(L31)` from `core.owned_list` is rejected with E183. Not every maximally deep element fits inside `List`. Evidence: `tests/test_nested_storage.py`.
+
+
+The [owning rows example](../examples/owning-rows.uni) retains a popped Group and
+the remaining collection across a live-allocation checkpoint, then uses both.
+Independent tests cover nested buffers, active owning enum variants, grow failure,
+pending-argument cleanup, alias rejection and depth/cycle boundaries. Existing
+copy-only fill/clone and numeric-only zero construction remain enforced. No
+replacement primitive, indexed removal, allocator change or benchmark is included.

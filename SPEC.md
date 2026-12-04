@@ -101,9 +101,10 @@ Copyable `Buffer(T)` storage admits numeric scalars, bool,
 fixed arrays, ordinary records and copyable enums recursively containing only these types.
 Strings, slices, errors, contexts, unresolved generic types and owning
 elements are excluded from this copyable subset, including inside zero-length arrays.
-Fixed-capacity owning-element buffers additionally admit concrete named ordinary
-records containing `Buffer(copyable)` leaves through records and fixed arrays.
-Nested buffers of owning elements remain excluded. Fixed arrays, records, and enums recursively
+Reserved buffers admit finite compositions of these scalar types, fixed arrays,
+ordinary records, enums and nested `Buffer` elements, including owning enum payloads
+and buffers of buffers. Strings, views, error unions, contexts, ByteBuf and recursive
+nominal types remain excluded from element storage. Fixed arrays, records and enums
 containing buffers are owners too. Plain values copy; owners move. A transfer of a named
 owner requires `move name`; freshly constructed owning values transfer directly.
 `move name` on a complete copyable local copies its value and leaves the source live,
@@ -130,8 +131,17 @@ count against the allocation limit divided by stride before multiplication.
 Zero count has no backing allocation. Oversize, overflow and unavailable storage
 return `allocation failed`. See [construction contract](docs/BUFFER-FOUNDATION.md).
 
+Storage element height is bounded at 64 child edges. Scalars, bool, empty records
+and all-unit enums have height zero; each record field, non-unit enum payload,
+array element and Buffer element adds one edge. Zero-length arrays still validate
+and count their element. The outer queried Buffer is not counted. Exceeding this
+bound reports E183 independently of declaration or query order. The existing
+64-level whole-layout limit for generic data also applies: a maximally deep element
+accepted by `buffer_reserve` may not fit inside the additional `List(T)` wrapper.
+See [nested storage admission](docs/OPERATIONAL-CONTRACT.md#8-nested-storage-admission).
+
 `buffer_reserve(Item, capacity: usize) -> !Buffer(Item)` creates an empty,
-buffer of any admitted copyable element or eligible owning record with explicitly reserved capacity. Positive capacity owns backing storage even
+buffer of any admitted storage element with explicitly reserved capacity. Positive capacity owns backing storage even
 at length zero; zero capacity does not allocate. The same stride and allocation
 limit checks apply. `buffer_push(mut items, item) -> !void` captures the destination
 place before evaluating the item once, retaining exclusive access across that
