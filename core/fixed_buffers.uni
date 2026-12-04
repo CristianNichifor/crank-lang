@@ -1,0 +1,17 @@
+module core.fixed_buffers
+
+export type FixedBuffer(comptime T: Type) {
+    storage: Buffer(T)
+}
+
+// Each slot receives an independent copy of the seed value.
+export fn filled(comptime T: Type, count: usize, seed: T) -> !FixedBuffer(T) {
+    let storage = try buffer_fill(count, seed)
+    return FixedBuffer(T) { storage: move storage }
+}
+
+// Copy an element out of a fixed buffer. The buffer keeps its storage.
+export fn get(comptime T: Type, buffer_value: mut FixedBuffer(T), index: usize) -> !T {
+    if index >= buffer_value.storage.len { return fail("index out of range") }
+    return buffer_value.storage[index]
+}

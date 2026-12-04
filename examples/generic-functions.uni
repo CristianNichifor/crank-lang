@@ -1,0 +1,21 @@
+module demo.generic_functions
+import core.fixed_buffers.{filled,get}
+
+type Sample(comptime T: Type) { value: T }
+
+fn index_error() -> !i32 { return fail("index out of range") }
+
+fn main() -> !void {
+    mut numbers = try filled(i32, 3, 7)
+    let first = try get(i32, mut numbers, 0)
+    let last = try get(i32, mut numbers, 2)
+    assert(get(i32, mut numbers, 3) == index_error())
+    print("numbers", first, last)
+
+    mut samples = try filled(Sample(u8), 2, Sample(u8) { value: 9 })
+    let sample = try get(Sample(u8), mut samples, 1)
+    print("sample", sample)
+
+    assert_eq(live_allocations(), 0)
+    return
+}
