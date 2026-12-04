@@ -193,7 +193,10 @@ still cause quadratic relocation. Capacity inspection reads the existing logical
 descriptor without adding layout or allocator state.
 The [owned packet reporter](docs/OWNED-PACKET-REPORT.md) validates binary input,
 borrows the collected payloads and consumes records in reverse order. No compiler
-changes were needed for this library/program slice. Next build the owned-byte builder foundation and explicit UTF-8 validation boundary.
+changes were needed for this library/program slice. The [ByteBuf foundation](docs/BYTEBUF.md) now supports owned binary construction,
+clear/reuse and zero-copy finish, demonstrated by the binary chunk joiner.
+Next implement the explicit UTF-8 validation boundary without introducing stored
+borrowed views or allocator domains.
 Measure the collection policy against real workloads before making throughput claims. Lexically replaceable allocators need owner-domain
 provenance and domain lifetime checks. Reflection and application libraries should
 follow these foundations rather than become compiler-specific services.

@@ -497,3 +497,16 @@ copyable T is rejected, and an owning T requires explicit transfer. See the
 [generic function contract](docs/GENERIC-FUNCTIONS.md).
 
 A compilation admits 256 distinct instances, at most 64 concrete storage levels for a layout involving generic data, and 4096 characters per generic display name. Exceeding these bounds produces E183. Declaration cycles, including expanding dependencies in unused templates, are rejected. The [generic data contract](docs/GENERIC-DATA-CONTRACT.md) specifies identity, admission and storage behavior.
+
+## Owned byte builder
+
+`ByteBuf` is an opaque move-only owning type, with ordinary aggregate/error-result
+cleanup but no direct fields, indexing, views, equality or printing. It is excluded
+from generic Type arguments and Buffer element admission in this slice. The
+[ByteBuf contract](docs/BYTEBUF.md) specifies its library and intrinsic operations.
+Reserve and append use checked additional length, geometric allocation with one
+distinct exact fallback, and unchanged initialized contents on allocation failure.
+Exclusive destination/source overlap is rejected even for empty append. Clear
+retains capacity. Consuming finish is non-fallible: transfer nonempty backing into
+prefix-limited Buffer(u8), or release reserved-empty backing and return canonical
+empty storage. Existing Buffer layouts and scalar export ABI remain unchanged.

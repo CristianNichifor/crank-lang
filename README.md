@@ -365,6 +365,12 @@ visits their owned payloads and consumes them in reverse frame order. Failed app
 preserves existing entries and destroys the offered owner once. This library uses
 the existing compiler primitives without new syntax or code-generation changes.
 
+[ByteBuf](docs/BYTEBUF.md) builds owned bytes with reserve, append and clear/reuse.
+Finishing transfers the initialized bytes into `Buffer(u8)` without copying;
+reserved-empty finish releases its backing. The [binary chunk joiner](examples/bytebuf-join.uni)
+exercises embedded NUL/non-UTF-8 bytes and failure cleanup. UTF-8 validation remains
+separate work.
+
 ### Read-only views without lifetime annotations
 
 ```text
