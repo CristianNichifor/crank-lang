@@ -417,12 +417,27 @@ class Checker:
         names = [k for s in self.scopes for k in s]
         suggestion = difflib.get_close_matches(name, names, n=1)
         self.fail("E101", f"Unknown name {name!r}", node, f"Did you mean {suggestion[0]!r}?" if suggestion else "Declare the name before using it.")
+    def resolve_data_type(self, ty, node):
+        ty = self.data.resolve(ty, node, {}, self.generics)
+        self.records.update(self.data.concrete)
+        return ty
+    def nominal_declaration(self, ty, node=None):
+        if ty.args and ty.name in self.data.templates:
+            declaration = self.data.symbolic_declaration(ty, node or self.current, self.generics)
+            self.records.update(self.data.concrete)
+            return declaration
+        if ty.name in self.generics:
+            return None
+        return self.records.get(ty.name)
     def valid_type(self, ty, node, allow_slice=False):
         if ty.args:
-            self.fail("E130", f"{ty.name} is not a generic record or enum", node)
+            self.resolve_data_type(ty, node)
+            return
         if ty.name in {"buffer", "slice", "array", "error"} and ty.elem is None:
             self.fail("E102", f"Unknown type {ty.name}", node)
         if ty.name == "buffer":
+            if self.data.depends(ty.elem, self.generics):
+                self.valid_type(ty.elem, node)
             if self.buffer_element_kind(ty.elem, node=node) is None:
                 self.fail("E122", f"Unsupported Buffer element {ty.elem}", node)
         elif ty.name == "slice":
@@ -438,42 +453,48 @@ class Checker:
             self.fail("E102", f"Unknown type {ty}", node)
 
     def buffer_element_kind(self, element, allow_owners=True, node=None):
-        """Classify a concrete element and stop at copyable buffer leaves."""
+        """Classify an element, tracking unknown copyability of Type parameters."""
         if element is None:
             return None
         pending = [element]
         seen = set()
         owning = False
-        declaration = self.records.get(element.name)
+        dependent = False
+        declaration = self.nominal_declaration(element, node)
         allow_owners = allow_owners and declaration is not None and declaration.kind == "type"
         while pending:
             ty = pending.pop()
             if ty is None:
                 return None
-            if ty.args:
+            if ty.args and ty.name not in self.data.templates:
                 if node is not None:
                     self.fail("E130", f"{ty.name} is not a generic record or enum", node)
                 return None
             if ty in seen or ty.name in NUMBERS or ty == BOOL:
                 continue
             seen.add(ty)
-            if ty.name == "array" and type(ty.size) is int and 0 <= ty.size <= affine.MAX_ARRAY:
+            if ty.name in self.generics:
+                dependent = True
+            elif ty.name == "array" and (
+                    type(ty.size) is int and 0 <= ty.size <= affine.MAX_ARRAY
+                    or isinstance(ty.size, affine.Affine) and self.data.depends(ty, self.generics)):
                 pending.append(ty.elem)
-            elif ty.name not in self.generics and ty.name in self.records and self.records[ty.name].kind == "type":
-                pending.extend(field.attrs["type"] for field in self.records[ty.name].children)
             elif allow_owners and ty.name == "buffer" and self.buffer_element_kind(
-                    ty.elem, allow_owners=False, node=node) == "copy":
+                    ty.elem, allow_owners=False, node=node) in {"copy", "dependent"}:
                 owning = True
             else:
-                return None
-        return "owning" if owning else "copy"
+                declaration = self.nominal_declaration(ty, node)
+                if declaration is None or declaration.kind != "type":
+                    return None
+                pending.extend(field.attrs["type"] for field in declaration.children)
+        return "owning" if owning else "dependent" if dependent else "copy"
 
     def contains_owning_buffer(self, ty, seen=None):
         if ty.name == "buffer":
             return self.buffer_element_kind(ty.elem) == "owning"
         if ty.elem:
             return self.contains_owning_buffer(ty.elem, seen)
-        declaration = self.records.get(ty.name)
+        declaration = self.nominal_declaration(ty)
         if declaration is None:
             return False
         if seen is None:
@@ -500,9 +521,9 @@ class Checker:
         if ty.name in NUMBERS | self.generics | {"bool", "str"}: return True
         if ty.name in {"array", "slice", "buffer"}:
             return (ty.name != "buffer" or not self.contains_owning_buffer(ty)) and self.printable(ty.elem, visiting)
-        declaration = self.records.get(ty.name)
-        if declaration is None or ty.name in visiting: return False
-        visiting = visiting | {ty.name}
+        declaration = self.nominal_declaration(ty)
+        if declaration is None or ty in visiting: return False
+        visiting = visiting | {ty}
         return all((declaration.kind == "enum" and field.attrs["type"] == VOID)
                    or self.printable(field.attrs["type"], visiting)
                    for field in declaration.children)
@@ -534,7 +555,8 @@ class Checker:
     def check(self):
         from generic_data import GenericData
         try:
-            self.program, data_arguments = GenericData(self.program).run(RESERVED_DECLARATIONS)
+            self.data = GenericData(self.program)
+            self.program, data_arguments = self.data.run(RESERVED_DECLARATIONS)
         except Fault as error:
             self.diagnostics.append(error.diagnostic)
             return self.diagnostics
@@ -696,14 +718,13 @@ class Checker:
             borrowed = n.attrs.get("borrowed", False)
             if borrowed: self.borrow_place(source)
             ty = self.expr(source, projection_base=borrowed)
-            declaration = self.records.get(ty.name)
+            declaration = self.nominal_declaration(ty, n)
             if not declaration or declaration.kind != "enum": self.fail("E190", "match requires an enum value",n)
             variants = {v.value:(i+1,v.attrs["type"]) for i,v in enumerate(declaration.children)}
             seen = set()
             for arm in n.attrs["arms"]:
-                if "enum_type" in arm.attrs:
-                    self.fail("E130", f"{arm.attrs['enum']} is not a generic enum", arm)
-                if arm.attrs["enum"] != ty.name or arm.value not in variants: self.fail("E190", f"Unknown variant {arm.attrs['enum']}.{arm.value} for {ty}",arm)
+                arm_type = self.resolve_data_type(arm.attrs.get("enum_type", Ty(arm.attrs["enum"])), arm)
+                if arm_type != ty or arm.value not in variants: self.fail("E190", f"Unknown variant {arm.attrs['enum']}.{arm.value} for {ty}",arm)
                 if arm.value in seen: self.fail("E191", f"Duplicate match arm {arm.value}",arm)
                 seen.add(arm.value)
                 tag,payload = variants[arm.value]; binding = arm.attrs["payload_name"]
@@ -748,7 +769,7 @@ class Checker:
         elif n.kind in {"break", "continue"}:
             if not self.loop: self.fail("E106", f"{n.kind} outside a loop", n)
     def check_projection(self, n, ty, readonly_slice=False):
-        if ty.name in NUMBERS | {"bool"}:
+        if ty.name in NUMBERS | {"bool"} | self.generics:
             return
         if n.attrs.get("owning_element_projection"):
             self.fail("E122", "Owning buffer elements expose only read-only scalar projections", n)
@@ -787,15 +808,15 @@ class Checker:
             if payload != VOID: self.expect_type(payload,self.expr(n.children[0]),n.children[0])
             return ty
         if k == "record":
-            if "instance_type" in n.attrs:
-                self.fail("E130", f"{n.value} is not a generic record", n)
-            if n.value in self.records and self.records[n.value].kind == "enum": self.fail("E190", "Construct enums with Enum.Variant(payload)",n)
-            if n.value not in self.records: self.fail("E102", f"Unknown record {n.value}", n)
-            decl = self.records[n.value]; fields = n.attrs["fields"]
+            ty = self.resolve_data_type(n.attrs["instance_type"], n) if "instance_type" in n.attrs else Ty(n.value)
+            decl = self.nominal_declaration(ty, n)
+            if decl is not None and decl.kind == "enum": self.fail("E190", "Construct enums with Enum.Variant(payload)",n)
+            if decl is None: self.fail("E102", f"Unknown record {n.value}", n)
+            fields = n.attrs["fields"]
             expected = {f.value for f in decl.children}
             if set(fields) != expected: self.fail("E103", f"Expected fields {', '.join(sorted(expected))}", n)
             for f in decl.children: self.expect_type(f.attrs["type"], self.expr(fields[f.value]), fields[f.value])
-            return Ty(n.value)
+            return ty
         if k == "member":
             source = n.children[0]
             base = self.expr(source, projection_base=True)
@@ -804,9 +825,10 @@ class Checker:
             if source.attrs.get("borrowed_projection"):
                 n.attrs["borrowed_projection"] = True
             if n.value == "len" and base.name in {"array", "slice", "buffer", "str"}: return Ty("usize")
-            if base.name in self.records:
-                if self.records[base.name].kind == "enum": self.fail("E190", "Access enum payloads through an exhaustive match",n)
-                f = next((f for f in self.records[base.name].children if f.value == n.value), None)
+            declaration = self.nominal_declaration(base, n)
+            if declaration is not None:
+                if declaration.kind == "enum": self.fail("E190", "Access enum payloads through an exhaustive match",n)
+                f = next((f for f in declaration.children if f.value == n.value), None)
                 if f: return f.attrs["type"]
             self.fail("E107", f"Type {base} has no field {n.value}", n)
         if k == "slice":
@@ -884,20 +906,24 @@ class Checker:
         if isinstance(size, affine.Affine):
             size = size.substitute(mapping, self.current.token)
             if not size.terms: size = affine.concrete(size,self.current.token,affine.MAX_ARRAY)
-        return Ty(ty.name, self.substitute(ty.elem, mapping) if ty.elem else None, size)
+        result = Ty(ty.name, self.substitute(ty.elem, mapping) if ty.elem else None, size,
+                    tuple(self.substitute(arg, mapping) for arg in ty.args))
+        return self.resolve_data_type(result, self.current) if result.args else result
     def call(self, n):
         callee = n.children[0]
-        if callee.kind == "member" and callee.children[0].kind == "name":
-            owner = callee.children[0].value
-            declaration = self.records.get(owner)
+        if callee.kind == "member" and callee.children[0].kind == "name" and not n.attrs.get("force_ufcs"):
+            target = callee.children[0]
+            owner = target.value
+            owner_type = target.attrs.get("applied_type", Ty(owner))
+            declaration = self.nominal_declaration(owner_type, n)
             if declaration and declaration.kind == "enum":
                 variant = next(((i+1,v) for i,v in enumerate(declaration.children) if v.value == callee.value),None)
                 if variant is None: self.fail("E190", f"Unknown variant {owner}.{callee.value}",n)
                 tag,v = variant; payload = v.attrs["type"]; args = n.children[1:]
                 if len(args) != (0 if payload == VOID else 1): self.fail("E190", "Variant constructor has the wrong payload arity",n)
                 if args: self.expect_type(payload,self.expr(args[0]),args[0])
-                n.attrs.update({"enum_constructor":owner,"tag":tag})
-                return Ty(owner)
+                n.attrs.update({"enum_constructor":owner_type if owner_type.args else owner,"tag":tag})
+                return owner_type
         name, args = self.call_parts(n)
         n.attrs["callee"] = name
         if name in {"read_stdin","write_stdout"}:
@@ -915,7 +941,7 @@ class Checker:
             self.require_viewable(ty, n)
             return Ty("slice", ty.elem)
         if name == "buffer":
-            if len(args) != 2 or args[0].kind != "name" or args[0].value not in NUMBERS:
+            if len(args) != 2 or args[0].kind != "name" or args[0].value not in NUMBERS | self.generics:
                 self.fail("E108", "buffer expects a numeric type and a length", n)
             self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
             return Ty("error", Ty("buffer", Ty(args[0].value)))
@@ -924,14 +950,14 @@ class Checker:
                 self.fail("E108", "buffer_fill expects a length and an initial value", n)
             self.expect_type(Ty("usize"), self.expr(args[0]), args[0])
             element = self.expr(args[1])
-            if self.buffer_element_kind(element) != "copy":
+            if self.buffer_element_kind(element) not in {"copy", "dependent"}:
                 self.fail("E122", f"buffer_fill requires a concrete copyable element, found {element}", args[1])
             return Ty("error", Ty("buffer", element))
         if name == "buffer_reserve":
             if len(args) != 2 or args[0].kind != "name":
                 self.fail("E108", "buffer_reserve expects an element type and a capacity", n)
-            element = Ty(args[0].value)
-            if self.buffer_element_kind(element) != "owning":
+            element = args[0].attrs.get("comptime_type", Ty(args[0].value))
+            if self.buffer_element_kind(element) not in {"owning", "dependent"}:
                 self.fail("E122", "buffer_reserve requires a concrete record owning copyable-element buffers", args[0])
             self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
             return Ty("error", Ty("buffer", element))
@@ -943,7 +969,7 @@ class Checker:
                 self.fail("E111", "buffer_push requires an explicit mut buffer argument", target)
             place = target.children[0]
             ty = self.expr(place)
-            if ty.name != "buffer" or not self.contains_owning_buffer(ty):
+            if ty.name != "buffer" or self.buffer_element_kind(ty.elem) not in {"owning", "dependent"}:
                 self.fail("E122", "buffer_push requires a buffer of owning records", place)
             self.mutable(place)
             self.expect_type(ty.elem, self.expr(item), item)
@@ -998,10 +1024,13 @@ class Checker:
                         self.fail("E181", "Cannot prove compile-time argument is within 0..2147483647; add a where constraint",arg)
                     mapping[p.value] = value
                     continue
-                if arg.kind != "name" or arg.value not in TYPES | self.generics | set(self.records): self.fail("E130", "Expected a compile-time type argument", arg)
-                if arg.value not in NUMBERS | self.generics:
-                    self.fail("E130", "Prototype generic specializations support numeric types only", arg)
-                mapping[p.value] = Ty(arg.value); continue
+                argument_type = type_operand(arg)
+                self.data.check_argument(argument_type, self.generics, arg)
+                argument_type = self.resolve_data_type(argument_type, arg)
+                self.valid_type(argument_type, arg)
+                arg.attrs["comptime_type"] = argument_type
+                mapping[p.value] = argument_type
+                continue
             explicit = arg.kind == "prefix" and arg.value == "mut"
             actual = arg.children[0] if explicit else arg
             if p.attrs["mutable"] != explicit:

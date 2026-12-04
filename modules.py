@@ -6,7 +6,7 @@ declarations are importable; private helpers receive a module-qualified identity
 from pathlib import Path
 import copy
 import re
-from frontend import Parser, Checker, Node, Ty, Fault, Diagnostic, TYPES, type_operand
+from frontend import Parser, Checker, Node, Ty, Fault, Diagnostic, TYPES, RESERVED_DECLARATIONS, type_operand
 
 class ModuleLoader:
     def __init__(self):
@@ -15,6 +15,8 @@ class ModuleLoader:
         self.units = []
         self.sources = {}
         self.type_spellings = {}
+        self.type_operands = {}
+        self.enums = set()
     def error(self, code, message, token, hint=""):
         raise Fault(code, message, token, hint)
     def visit(self, path, entry=False, import_token=None):
@@ -39,6 +41,12 @@ class ModuleLoader:
             for name, node in decls.items()
         }
         public = {name:renamed[name] for name,n in decls.items() if n.attrs.get("export")}
+        for name, node in decls.items():
+            if node.kind == "fn":
+                self.type_operands[renamed[name]] = [i for i, p in enumerate(node.attrs["params"])
+                                                     if p.attrs["comptime"] and p.attrs["type"] == Ty("Type")]
+            elif node.kind == "enum":
+                self.enums.add(renamed[name])
         self.modules[path] = public
         self.active.append(path)
         imported = {}
@@ -72,21 +80,43 @@ class ModuleLoader:
                 head = operand.children[0]
                 if head.kind == "name" and mapping.get(head.value, "").startswith("@template_"):
                     ty(type_operand(operand), operand, parameters)
+        def check_function_operands(callee, arguments, parameters, strict):
+            name = mapping.get(callee.value)
+            if strict and name is None and callee.value not in RESERVED_DECLARATIONS:
+                self.error("E101", f"Unknown function {callee.value} in this module", callee.token)
+            for index in self.type_operands.get(name, ()):
+                if index < len(arguments):
+                    operand = arguments[index]
+                    ty(type_operand(operand), operand, parameters, argument=True)
         def rewrite(n, parameters=frozenset(), strict=False):
             if n.attrs.get("type_params"):
                 parameters = {param.value for param in n.attrs["type_params"]}
                 strict = True
             elif n.kind == "fn":
                 parameters = {param.value for param in n.attrs["params"] if param.attrs["comptime"]}
+                strict = any(param.attrs["comptime"] and param.attrs["type"] == Ty("Type")
+                             for param in n.attrs["params"])
+            if strict and n.kind == "record" and "instance_type" not in n.attrs and (
+                    n.value not in mapping and n.value != "IO"):
+                self.error("E102", f"Unknown record {n.value} in this module", n.token)
             if n.kind in {"fn","type","context","enum","record"}: n.value=mapping.get(n.value,n.value)
             if n.kind == "name": n.value=mapping.get(n.value,n.value)
             if n.kind == "arm": n.attrs["enum"] = mapping.get(n.attrs["enum"],n.attrs["enum"])
             if n.kind == "call":
-                callee = n.children[0]
+                callee, *arguments = n.children
                 if callee.kind == "member":
-                    check_applied_operand(callee.children[0], parameters)
-                elif callee.kind == "name" and callee.value == "buffer_reserve" and len(n.children) == 3:
-                    check_applied_operand(n.children[1], parameters)
+                    owner = callee.children[0]
+                    head = owner.children[0] if owner.kind == "call" else owner
+                    if head.kind == "name" and mapping.get(head.value) in self.enums:
+                        check_applied_operand(owner, parameters)
+                    else:
+                        check_function_operands(callee, [owner, *arguments], parameters, strict)
+                        if strict:
+                            n.attrs["force_ufcs"] = True
+                elif callee.kind == "name":
+                    check_function_operands(callee, arguments, parameters, strict)
+                    if callee.value == "buffer_reserve" and len(arguments) == 2:
+                        check_applied_operand(arguments[0], parameters)
             if n.kind == "call" and n.children[0].kind == "member" and not (n.children[0].children[0].kind == "name" and n.children[0].children[0].value in mapping):
                 n.children[0].value=mapping.get(n.children[0].value,n.children[0].value)
             if n.kind == "with": n.value=mapping.get(n.value,n.value)

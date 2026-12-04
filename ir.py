@@ -34,6 +34,7 @@ class ProgramIR:
 class Lowerer:
     def __init__(self, checker):
         self.checker = checker
+        self.data = checker.data.fork()
         self.ir = ProgramIR(records=copy.deepcopy(checker.records), contexts=copy.deepcopy(checker.contexts))
         self.pending = deque()
         self.specializations = {}
@@ -44,7 +45,9 @@ class Lowerer:
             size = value.size
             if isinstance(size, affine.Affine):
                 size = affine.concrete(size.substitute(mapping,self.token),self.token,affine.MAX_ARRAY)
-            return Ty(value.name, self.subst(value.elem, mapping), size)
+            ty = Ty(value.name, self.subst(value.elem, mapping), size,
+                    tuple(self.subst(argument, mapping) for argument in value.args))
+            return self.data.resolve(ty, Node("type_use", self.token), {}, frozenset()) if ty.args else ty
         if isinstance(value, list): return [self.subst(v, mapping) for v in value]
         if isinstance(value, dict): return {k: self.subst(v, mapping) for k, v in value.items()}
         return value
@@ -81,27 +84,35 @@ class Lowerer:
             n.attrs = {"type":Ty("usize")}
             return
         n.attrs = self.subst(n.attrs, mapping)
+        if n.kind == "record" and "instance_type" in n.attrs:
+            n.value = n.attrs.pop("instance_type").name
+        if n.kind == "arm" and "enum_type" in n.attrs:
+            n.attrs["enum"] = n.attrs.pop("enum_type").name
         if n.kind == "call" and "enum_constructor" in n.attrs:
             n.kind = "variant"
-            n.attrs["type"] = Ty(n.attrs.pop("enum_constructor"))
+            owner = n.attrs.pop("enum_constructor")
+            n.attrs["type"] = owner if isinstance(owner, Ty) else Ty(owner)
             n.children = n.children[1:]
             for child in n.children: self.node(child,mapping)
             return
         if n.kind == "call":
             name, args = self.checker.call_parts(n)
+            n.attrs.pop("force_ufcs", None)
             if name in self.checker.functions:
                 params = self.checker.functions[name].attrs["params"]
                 bindings = {}
                 for p,a in zip(params,args):
                     if not p.attrs["comptime"]: continue
-                    if p.attrs["type"] == Ty("Type"): bindings[p.value] = self.subst(Ty(a.value),mapping)
+                    if p.attrs["type"] == Ty("Type"):
+                        bindings[p.value] = self.subst(a.attrs["comptime_type"], mapping)
                     else: bindings[p.value] = affine.concrete(affine.expression(a).substitute(mapping,a.token),a.token)
                 name = self.specialize(name, bindings)
                 args = [a for p, a in zip(params, args) if not p.attrs["comptime"]]
             n.children = [Node("name", n.token, name), *args]
             n.attrs["callee"] = name
             for i, a in enumerate(args):
-                if name in BUFFER_TYPE_OPERANDS and i == 0: a.value = self.subst(Ty(a.value), mapping).name
+                if name in BUFFER_TYPE_OPERANDS and i == 0:
+                    a.value = self.subst(a.attrs.pop("comptime_type", Ty(a.value)), mapping).name
                 else: self.node(a, mapping)
             return
         for c in n.children: self.node(c, mapping)
@@ -128,13 +139,18 @@ class Lowerer:
             self.node(fn, mapping)
         # Recheck the concrete specializations, including operators whose legality
         # depends on T (e.g. modulo is invalid for a floating-point instantiation).
+        self.ir.records.update(self.data.concrete)
         program = Node("program", self.checker.program.token,
                        children=[*self.ir.records.values(), *self.ir.functions.values()])
+        if self.data.concrete:
+            self.data.check_storage_depth(program)
         checked = Checker(program)
         errors = checked.check()
         if errors:
             d = errors[0]
             raise Fault(d.code, d.message, d.token, d.hint)
+        for ty, node in self.data.checked_arguments:
+            checked.valid_type(ty, node)
         from enum_lowering import lower_matches
         lower_matches(self.ir)
         from ownership import check_ownership, owns

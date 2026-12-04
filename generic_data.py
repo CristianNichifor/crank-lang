@@ -45,16 +45,14 @@ class GenericData:
             self.fail("E130", f"{self.source_name(declaration)} expects {count} type arguments, found {len(ty.args)}", node)
         return declaration
 
-    def check_argument(self, ty, parameters, node, symbolic=frozenset()):
-        if ty.name in symbolic:
-            self.fail("E130", "Generic data arguments outside a data declaration must be concrete", node)
+    def check_argument(self, ty, parameters, node):
         if ty.args:
             self.application(ty, node)
             for argument in ty.args:
-                self.check_argument(argument, parameters, node, symbolic)
+                self.check_argument(argument, parameters, node)
         elif ty.name == "buffer" and ty.elem is not None:
-            self.check_argument(ty.elem, parameters, node, symbolic)
-        elif ty.name not in _DATA_SCALARS | parameters:
+            self.check_argument(ty.elem, parameters, node)
+        elif ty.name not in _DATA_SCALARS and ty.name not in parameters and ty.name not in self.concrete:
             declaration = self.declarations.get(ty.name)
             if declaration is None or declaration.kind not in _DATA_DECLARATIONS or ty.name in self.templates:
                 self.fail("E130", f"{ty} is not an admitted generic data argument", node)
@@ -209,12 +207,30 @@ class GenericData:
             return self.source_name(self.declarations[ty.name])
         return str(ty)
 
+    def depends(self, ty, symbolic):
+        return (ty.name in symbolic
+                or (ty.elem is not None and self.depends(ty.elem, symbolic))
+                or any(self.depends(arg, symbolic) for arg in ty.args))
+
+    def fields(self, declaration, arguments, symbolic):
+        mapping = {param.value: arg for param, arg in zip(self.parameters(declaration), arguments, strict=True)}
+        return [Node(field.kind, field.token, field.value, attrs={
+            **field.attrs, "type": self.resolve(field.attrs["type"], field, mapping, symbolic),
+        }) for field in declaration.children]
+
+    def symbolic_declaration(self, ty, node, symbolic):
+        declaration = self.application(ty, node)
+        fields = self.fields(declaration, ty.args, symbolic)
+        return Node(declaration.kind, declaration.token, declaration.value, fields)
+
     def resolve(self, ty, node, mapping, symbolic):
         if ty.args or ty.name in self.templates:
             declaration = self.application(ty, node)
             for argument in ty.args:
-                self.check_argument(argument, mapping.keys(), node, symbolic)
+                self.check_argument(argument, mapping.keys() | symbolic, node)
             arguments = tuple(self.resolve(arg, node, mapping, symbolic) for arg in ty.args)
+            if any(self.depends(arg, symbolic) for arg in arguments):
+                return Ty(ty.name, args=arguments)
             return self.instantiate(declaration, arguments, node)
         if ty.name in mapping and ty.elem is None:
             return mapping[ty.name]
@@ -235,19 +251,16 @@ class GenericData:
         self.sites[instance.name] = site
         display = self.display_application(self.source_name(declaration),
                                            [self.display_type(arg, site) for arg in arguments], site)
-        mapping = {param.value: arg for param, arg in zip(self.parameters(declaration), arguments, strict=True)}
         self.checked_arguments.extend((argument, site) for argument in arguments)
-        fields = []
-        for field in declaration.children:
-            ty = self.resolve(field.attrs["type"], field, mapping, frozenset())
-            fields.append(Node(field.kind, field.token, field.value, attrs={**field.attrs, "type": ty}))
+        fields = self.fields(declaration, arguments, frozenset())
         self.concrete[instance.name] = Node(declaration.kind, declaration.token, instance.name,
                                             fields, {"display_name": display})
         return instance
 
     def rewrite(self, node, symbolic=frozenset()):
         if node.kind == "fn":
-            symbolic = {param.value for param in node.attrs["params"] if param.attrs["comptime"]}
+            symbolic = {p.value for p in node.attrs["params"]
+                        if p.attrs["comptime"] and p.attrs["type"] == Ty("Type")}
         for key in ("type", "return"):
             ty = node.attrs.get(key)
             if ty is not None:
@@ -257,11 +270,15 @@ class GenericData:
             if instance is not None or node.value in self.templates:
                 ty = self.resolve(instance or Ty(node.value), node, {}, symbolic)
                 node.value = ty.name
+                if ty.args:
+                    node.attrs["instance_type"] = ty
         if node.kind == "arm":
             instance = node.attrs.pop("enum_type", None)
             if instance is not None or node.attrs["enum"] in self.templates:
                 ty = self.resolve(instance or Ty(node.attrs["enum"]), node, {}, symbolic)
                 node.attrs["enum"] = ty.name
+                if ty.args:
+                    node.attrs["enum_type"] = ty
         if node.kind == "call":
             self.rewrite_call(node, symbolic)
         for child in node.children:
@@ -283,12 +300,22 @@ class GenericData:
                     self.fail("E190", f"{self.source_name(declaration)} is not an enum", owner)
                 ty = self.resolve(type_operand(owner), owner, {}, symbolic)
                 callee.value = callee.token.text  # Variant names are local to the enum.
-                callee.children[0] = Node("name", owner.token, ty.name)
+                callee.children[0] = Node("name", owner.token, ty.name,
+                                          attrs={"applied_type": ty} if ty.args else {})
         if callee.kind == "name" and callee.value == "buffer_reserve" and len(node.children) == 3:
             argument = node.children[1]
             if argument.kind == "call" and argument.children[0].value in self.templates:
                 ty = self.resolve(type_operand(argument), argument, {}, symbolic)
-                node.children[1] = Node("name", argument.token, ty.name)
+                node.children[1] = Node("name", argument.token, ty.name,
+                                        attrs={"comptime_type": ty} if ty.args else {})
+
+    def fork(self):
+        result = copy.copy(self)
+        result.instances = self.instances.copy()
+        result.concrete = copy.deepcopy(self.concrete)
+        result.sites = self.sites.copy()
+        result.checked_arguments = self.checked_arguments.copy()
+        return result
 
     def run(self, reserved_names):
         if not self.templates:
