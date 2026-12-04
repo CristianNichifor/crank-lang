@@ -368,8 +368,11 @@ the existing compiler primitives without new syntax or code-generation changes.
 [ByteBuf](docs/BYTEBUF.md) builds owned bytes with reserve, append and clear/reuse.
 Finishing transfers the initialized bytes into `Buffer(u8)` without copying;
 reserved-empty finish releases its backing. The [binary chunk joiner](examples/bytebuf-join.uni)
-exercises embedded NUL/non-UTF-8 bytes and failure cleanup. UTF-8 validation remains
-separate work.
+exercises embedded NUL/non-UTF-8 bytes and failure cleanup.
+[core.utf8.validate](docs/UTF8.md) checks an existing read-only byte slice without
+allocation. The [UTF-8 echo example](examples/utf8-echo.uni) preserves valid bytes
+exactly and rejects malformed input before echoing it. Validation does not create
+an immutable Text type or protect bytes from later mutation.
 
 ### Read-only views without lifetime annotations
 

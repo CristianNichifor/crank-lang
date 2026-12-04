@@ -195,8 +195,11 @@ The [owned packet reporter](docs/OWNED-PACKET-REPORT.md) validates binary input,
 borrows the collected payloads and consumes records in reverse order. No compiler
 changes were needed for this library/program slice. The [ByteBuf foundation](docs/BYTEBUF.md) now supports owned binary construction,
 clear/reuse and zero-copy finish, demonstrated by the binary chunk joiner.
-Next implement the explicit UTF-8 validation boundary without introducing stored
-borrowed views or allocator domains.
+The [UTF-8 validation library](docs/UTF8.md) now checks byte slices without heap or
+host dependencies, with a byte-preserving CLI/Wasm witness. Validation alone does
+not establish a persistent Text invariant: mutable backing can change afterward.
+Next use these byte/text boundaries in the configuration-parser reference program;
+introduce an owned Text type only with enforceable construction and mutation rules.
 Measure the collection policy against real workloads before making throughput claims. Lexically replaceable allocators need owner-domain
 provenance and domain lifetime checks. Reflection and application libraries should
 follow these foundations rather than become compiler-specific services.

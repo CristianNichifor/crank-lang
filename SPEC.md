@@ -510,3 +510,13 @@ Exclusive destination/source overlap is rejected even for empty append. Clear
 retains capacity. Consuming finish is non-fallible: transfer nonempty backing into
 prefix-limited Buffer(u8), or release reserved-empty backing and return canonical
 empty storage. Existing Buffer layouts and scalar export ABI remain unchanged.
+
+## UTF-8 library boundary
+
+`core.utf8.validate(bytes: []u8) -> !void` validates a read-only byte slice without
+allocation, I/O or mutation. It returns `invalid UTF-8` for malformed encoding,
+including truncation, overlong forms, surrogate encodings and values above U+10FFFF.
+Empty input, ASCII NUL, BOM bytes and Unicode noncharacters are valid. Validation
+performs no normalization or BOM removal and reports no byte offset. It does not
+introduce a Text type or guarantee validity after later mutation of the backing.
+See the [library and echo protocol](docs/UTF8.md).
