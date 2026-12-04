@@ -1,0 +1,1122 @@
+{
+  "format": "unified.config-profile.v1",
+  "git_commit": "6751c34c2c04f98f5c9285f3b4b294d4b2e195e6",
+  "git_status": "",
+  "started_utc": "2026-12-04T17:46:36.401248+00:00",
+  "rounds": 9,
+  "seed": 2096128,
+  "source_hashes": {
+    "affine.py": "56b65d7fcface33eb57bdc48556064d1f547654a87f1a21f485c21ddc739de01",
+    "backend.py": "df3d003bb424f8685e851ac6a44585effe8c699258ef31a5baf65b12bbe3945c",
+    "backend_access.py": "9a8010dbb84b837b0469ba17995d26cf8c06fc0d37073945badf12214082f299",
+    "backend_cleanup.py": "b52c627146c73d61ffaeb3b127bf6e163823f390086422cb475a659dfee0892a",
+    "backend_layouts.py": "6543415bc014780b3b7075da49711e7920595108cae76b446dd9e8b8f05347e3",
+    "backend_ops.py": "6130476d44ff7eef3b8406c347b3a0af858db22e25ddc6a7ddde437f2805a082",
+    "backend_sequence.py": "2205378c8ac580d51991f106e563d368d2042676c0b4df18293fdddb71151cca",
+    "benchmark.py": "0d1d6912fe474dd068b5acd7c9f145769b4ca97a0b6d4fd43a268fa8af562d17",
+    "benchmark_config.py": "33dd74d827bbd72f63d52beef262b1182a09dcc4b32a337633e0358f562e6287",
+    "benchmark_direct.py": "1a339425bd07fa71346ebdcee1119190233e99cc20d9c7d18b7fcefd1df521a5",
+    "benchmark_error_results.py": "4db3821942e365b68df2bdae2ff959815f01f8937db9b02365031d3f9f887987",
+    "benchmark_freestanding.py": "1ca5da631d76ae166914c0aa2e4fbce000de27cf548914fbcf4278ba67a5ef3b",
+    "benchmark_literal_shifts.py": "f16ea166fa637e059d8b5d6587c8c1f3e67cf065c090854c236bc708c4928ae0",
+    "benchmark_programs.py": "81e3d9bb13d3765768f65c3b3bac41209cdb6bf85ca06d3d02d3a0df4dd8065c",
+    "benchmark_programs_wasm.mjs": "1eba1dbe0a8205fa97584336eb750953c8e2ee0924c98de64573ac22b4fef6cb",
+    "benchmark_scalar_locals.py": "c8622d0db4d8dbb44896726aa33b7af48a568e6cfd58e930f1dad0baee74a185",
+    "benchmarks/config/main.c": "d17b16512fc106161bdcaaccf85999ce5e8691b7778e93a9338634095213141a",
+    "benchmarks/config/main.go": "7a8d4feae7fb0d816347f2e04b1e4973c36cb318855b662f1f6b0341be0b0f8b",
+    "benchmarks/config/main.rs": "4f0f00734d3386b121ca5a9247393cf2d8f95a4f3f264d0ad50969b09259b870",
+    "benchmarks/config/main.zig": "4b2f5c12c2779c012efb7a83ba4b83d41db11105aa2d3b6f143c8083db029dd3",
+    "c_runtime.h": "d816fdd25acbb4a5716ab46d0eed161833586a4aeb4ed6c0c7c8e025b7408218",
+    "conformance.py": "79365c1017e8e3f8b9fe325c31218385b71aed9e650a1efc818117d8a5a3f5c8",
+    "core/bytebuf.uni": "c223e18530d3c8089b95dd6963951a56798bc8390afc9c7bd73668678b0310e4",
+    "core/bytes.uni": "b4b56e3429f15fac1d0d08f8c86af790778f8cddc674a0fd9aaefe449f952b5c",
+    "core/config.uni": "0e636d274d8371fc92116b3b3d1206eaa63906f9f929f87ed2312e6083b3fe54",
+    "core/fixed_buffers.uni": "b640596751eb59fe55528565a54cbde5c8dd978e5eb06dbf8d3a6456f4df6815",
+    "core/io.uni": "ea97382ee224442c46e601a1120349743c3fc238eab69a0424ffbcf54d7ded98",
+    "core/owned_list.uni": "67e0be939b86a446f0682c0831d8a274dd9f2845a9440223b10add830da1eac0",
+    "core/shapes.uni": "708b1a15acf5b67662baea589377432feab09cc2517a4d4b847b07409f8a699e",
+    "core/utf8.uni": "4617896b1443a7fa02564b9bfacf1b7a11c664dd13beea5bab7fda9fee58708e",
+    "core/views.uni": "28ce2c61b1951819a9b498afff26fe367335e3944d5849b71790a07b43f230dc",
+    "direct_wasm.py": "cc2154048c9fa224244dd95cd68680d7cc9b9edda128a72d6d31ed27eb3d7c82",
+    "direct_wasm_io.py": "4b5c332aac0068a4c52490f5c9880cf40ce83f6b701b563b60ef629228b77612",
+    "direct_wasm_memory.py": "071a9f74709a02a647336121cfe067b83dccacecaa27a9f56b0ab8340b855ce9",
+    "enum_lowering.py": "a73104845afdece9040aedf22e776219f05d363bef923f86b86ac7bd50b7ff08",
+    "examples/config/malformed.cfg": "20c3432d93dc1fb809de470222c236db5a278b7bf59fa373e2f23938d6ecf3ac",
+    "examples/config/sample.cfg": "79820f843dbb70055f9dbb95a5e84081bb57ba41486ed9db0c397e0846d68d99",
+    "examples/config-report.uni": "645504d6716abd667df8d10d47a80be88912337e4203595f70bb8ee8bfbf3b42",
+    "frontend.py": "b902ca78e3f00d96c84e17939441b893982e1447862cd2657c9d18c0566047b9",
+    "generic_data.py": "32ba0a24a70724a26c3a9c4e319d2f31e5b14b72a48528a2ffd984aa7d0ef4ac",
+    "ir.py": "13c50eaa638f8d60005a2d08fd313d503ab096f065066dc9c67802c7e074ac25",
+    "liveness.py": "05275b1e1d1db94b037f188bb62181f0762a52f907c366594bc4a1257809ab7e",
+    "modules.py": "d345bc7f95c127e5a6de287131c130094c01b572288b2f3cc2272e0e59b0438d",
+    "origins.py": "6afa33812117e3abd7c06a74ea4d38e994f50bf5356f77a60cdab60d577a2c20",
+    "ownership.py": "6c6c3a3ba92e61cf23f6442962dff3d7c35b35ce78f8b75ab3468e9aa98c51dc",
+    "playground.py": "f0b5052ce2a76916800b689b822e9423f929eadbddbf3f21c3687ad83c99a9d4",
+    "profile_config.py": "19fd44378fcac4b2440ff09cd4af7ca98c9f3e8dd6ac6afe0fc43a64c95acf5a",
+    "profile_config_native.py": "535d97f0edfba93bd7299de8cb7882e930ae151b883824e2398ec18d4197396c",
+    "profile_config_reference.py": "2dfa11f63236485f5b8184a0f3178cc0aa0805d77c1d818600a751e17b9cff02",
+    "profile_error_results.mjs": "2816b4dd203a8ec176373ca8a3c41b92730136749f77a2c81f88b4e504485d17",
+    "profile_error_results.py": "4e9cddc17588ca27354ad28c0ea81bfacd03866eece8e3636684ed396720419f",
+    "resource_profile.py": "180a3e70eebe1df9f55df86333eb51e32ab74f9587f1322c81122a07b47690a7",
+    "runtime.py": "fa12a8aa72da5ba49ef2e1826c582227027dec5686d43f85f56d61de2f822f0a",
+    "tests/test_config_benchmarks.py": "4fa7e8ad83ee81840eeaf83083f496094c731a796a7a55eb9c3bd15150cd53f3",
+    "tests/test_config_program.py": "c7a7a3f8827f58b16a48c700bc050abf6e91d5647d06e61333a3d13a8315a6d4",
+    "uni.py": "db19e6948f5f9de6a703e64fe2fd5e254bcf58dc65952fb040cebfbee506cbd1",
+    "wasm-call.mjs": "9c0256608fb6c65368ee03055659a9d3f19db6bf9db9c936cc2137b5aa116505",
+    "wasm-differential.mjs": "fa10e9b37c613385c4d88fda77871ec8e2815494d32dfeced0c9d4612f3447ec",
+    "wasm-runtime.mjs": "bc0381e3383d5e5eb3c73ac89b7df880f4b1ca4c6d48a249e9feeb25ffbda7f6",
+    "wasm-worker.mjs": "b7b7c4aaa1b61c441ab8ff188f5604a11eb4c370a2ab19ea756434d4a1de2192",
+    "wasm_abi.py": "37352ef0fcc48b467b752b75451deba2e3e6e494da9d857acf8cf101178b10eb",
+    "wasm_allocator.py": "d39f5355df6f05db7611601387a252d25f7084bb1f0be24be1c78aed9a9f6419",
+    "wasm_binary.py": "258daafbf60a2f25420fd12058bc126d592df381d2482fad04fc28aa4cecf44e",
+    "wasm_numeric.py": "09e04e7a31f1949c5de367234dfbcf8a16df1901ccf5b70c2c9af1d9ed46eaf9",
+    "tests/test_config_profile.py": "332f5fb2c560c69e7dd1c6327a1d22281684382bbb57b7a3a11353d61ee2edfd"
+  },
+  "artifacts": {
+    "unified/baseline": {
+      "sha256": "8fe1fbd4cbefa03f3020182d1b1ddb29c8cde25712dfdfb1d1752a1b7331e10d",
+      "bytes": 107520
+    },
+    "unified/no_duplicates": {
+      "sha256": "a492528a3379a6a1e13d5dbd47f1eae4f710deb8ff5ab9fbb4bfe39424674aa2",
+      "bytes": 98144
+    },
+    "unified/counters": {
+      "sha256": "0bb185ec8a3f2160876d1d21ed8615a2e005e02240a26033f684ff4747497e6b",
+      "bytes": 109456
+    },
+    "unified/phases": {
+      "sha256": "a027b5225696ab38df319c78edc2b5a2c58a89755ab5386a84867dc0a76ae271",
+      "bytes": 111896
+    },
+    "c/baseline": {
+      "sha256": "7485d9cf1b190aeb5da431c372c976d6c35139d27c6d37d9ffaeebe6b61c8b41",
+      "bytes": 36544
+    },
+    "c/no_duplicates": {
+      "sha256": "8effe576af660240ddf994d3425719d00bd01a83b198e6f37dc6703332c7f521",
+      "bytes": 34880
+    },
+    "c/counters": {
+      "sha256": "ad6bacc52a69e5aec2a0c8bf1f273b4915fe1368cc1ed90fbeb283e9f4f68206",
+      "bytes": 39256
+    },
+    "c/phases": {
+      "sha256": "b7986240dc7c7cb6cc469b5877758dd357bb32d810fad229acad3a28767b7aac",
+      "bytes": 39856
+    }
+  },
+  "generated_source_hashes": {
+    "unified/module.ir.json": {
+      "path": "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/unified/module.ir.json",
+      "sha256": "0fa3f02ffe83630f2310210cd4c532b8c18743c92771af8cbed37a456ad37d8c"
+    },
+    "unified/module.json": {
+      "path": "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/unified/module.json",
+      "sha256": "7d44caa4b3899c6afe75e2918da529f0666959e6d6ebda7acfc27eda496d4459"
+    },
+    "unified/module.c": {
+      "path": "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/unified/module.c",
+      "sha256": "339d995b8633eb9f10b915459654dc55487416607a7b546a91de91f67148f0f2"
+    },
+    "unified/no_duplicates.c": {
+      "path": "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/unified/no_duplicates.c",
+      "sha256": "66d8654ac01a60c308d001e15bb8d7825685107bbc7901038b194621cb297e9f"
+    },
+    "unified/counters.c": {
+      "path": "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/unified/counters.c",
+      "sha256": "0a1678cd212115f2dbe2d55d6fc1dea8ebea53db763e91d08d8f4b2bbb786218"
+    },
+    "unified/phases.c": {
+      "path": "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/unified/phases.c",
+      "sha256": "b1957177bc92c4a72cae8438234d902da494cc03bfcdcd010c6fb4c2006feb01"
+    },
+    "c/benchmarks/config/main.c": {
+      "path": "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/benchmarks/config/main.c",
+      "sha256": "d17b16512fc106161bdcaaccf85999ce5e8691b7778e93a9338634095213141a"
+    },
+    "c/baseline/main.c": {
+      "path": "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/c/baseline/main.c",
+      "sha256": "d17b16512fc106161bdcaaccf85999ce5e8691b7778e93a9338634095213141a"
+    },
+    "c/no_duplicates/main.c": {
+      "path": "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/c/no_duplicates/main.c",
+      "sha256": "347d9c8d9be7c89665ef3eb076ebd9142a8aed4bf1bba41bf77348e1a2fa40cb"
+    },
+    "c/counters/main.c": {
+      "path": "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/c/counters/main.c",
+      "sha256": "184897cda240af9a125d56b38a7d07537ba272e654b194964996908a50bb2291"
+    },
+    "c/phases/main.c": {
+      "path": "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/c/phases/main.c",
+      "sha256": "5a1539bcb3c9d553e255b4f7232127917b68eceec05ea678707062455029f515"
+    }
+  },
+  "prepared": {
+    "unified": {
+      "executables": {
+        "baseline": "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/unified/baseline",
+        "no_duplicates": "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/unified/no_duplicates",
+        "counters": "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/unified/counters",
+        "phases": "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/unified/phases"
+      },
+      "commands": {
+        "baseline": [
+          "/usr/bin/clang",
+          "-std=c11",
+          "-O2",
+          "-g",
+          "-ffp-contract=off",
+          "-fno-fast-math",
+          "-Wall",
+          "-Werror",
+          "-Wno-unused-variable",
+          "-Wno-unused-function",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/unified/module.c",
+          "-lm",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/unified/baseline"
+        ],
+        "no_duplicates": [
+          "/usr/bin/clang",
+          "-std=c11",
+          "-O2",
+          "-g",
+          "-ffp-contract=off",
+          "-fno-fast-math",
+          "-Wall",
+          "-Werror",
+          "-Wno-unused-variable",
+          "-Wno-unused-function",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/unified/no_duplicates.c",
+          "-lm",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/unified/no_duplicates"
+        ],
+        "counters": [
+          "/usr/bin/clang",
+          "-std=c11",
+          "-O2",
+          "-g",
+          "-ffp-contract=off",
+          "-fno-fast-math",
+          "-Wall",
+          "-Werror",
+          "-Wno-unused-variable",
+          "-Wno-unused-function",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/unified/counters.c",
+          "-lm",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/unified/counters"
+        ],
+        "phases": [
+          "/usr/bin/clang",
+          "-std=c11",
+          "-O2",
+          "-g",
+          "-ffp-contract=off",
+          "-fno-fast-math",
+          "-Wall",
+          "-Werror",
+          "-Wno-unused-variable",
+          "-Wno-unused-function",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/unified/phases.c",
+          "-lm",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/unified/phases"
+        ]
+      },
+      "sources": {
+        "module.ir.json": "0fa3f02ffe83630f2310210cd4c532b8c18743c92771af8cbed37a456ad37d8c",
+        "module.json": "7d44caa4b3899c6afe75e2918da529f0666959e6d6ebda7acfc27eda496d4459",
+        "module.c": "339d995b8633eb9f10b915459654dc55487416607a7b546a91de91f67148f0f2",
+        "no_duplicates.c": "66d8654ac01a60c308d001e15bb8d7825685107bbc7901038b194621cb297e9f",
+        "counters.c": "0a1678cd212115f2dbe2d55d6fc1dea8ebea53db763e91d08d8f4b2bbb786218",
+        "phases.c": "b1957177bc92c4a72cae8438234d902da494cc03bfcdcd010c6fb4c2006feb01"
+      },
+      "notes": [
+        "Baseline is ordinary CBackend output compiled with the native release flags.",
+        "no_duplicates omits only the prior-entry loop. It is for known-unique input and accepts duplicate keys.",
+        "Allocation requests count all calls entering uni_allocate, including zero and over-limit requests. malloc_calls counts only calls passing that guard and excludes other libc internal allocations. Both counters exclude source-level size rejections before uni_allocate. Frees count non-null uni_release calls.",
+        "Copy counts are input growth loop bytes and explicit generated memcpy request bytes. They exclude compiler-generated copies and implementation details of libc.",
+        "Phase clocks are monotonic, non-nested elapsed intervals inclusive of callees and the failure cleanup contained in the duplicates and growth regions. Input includes buffering; growth measures the full-list branch before entry push. The phases build has no counters.",
+        "Unified measures each of the three field calls separately. The C reference measures one field block, so clock overhead differs and the field times are not exactly comparable.",
+        "Diagnostic builds can change optimizer output. Unmeasured parser work and clock overhead prevent interpreting the phase sum as an uninstrumented end-to-end timing."
+      ]
+    },
+    "c": {
+      "executables": {
+        "baseline": "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/c/baseline/program",
+        "no_duplicates": "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/c/no_duplicates/program",
+        "counters": "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/c/counters/program",
+        "phases": "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/c/phases/program"
+      },
+      "commands": {
+        "baseline": [
+          "/usr/bin/clang",
+          "-std=c11",
+          "-O2",
+          "-g",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/c/baseline/main.c",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/c/baseline/program"
+        ],
+        "no_duplicates": [
+          "/usr/bin/clang",
+          "-std=c11",
+          "-O2",
+          "-g",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/c/no_duplicates/main.c",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/c/no_duplicates/program"
+        ],
+        "counters": [
+          "/usr/bin/clang",
+          "-std=c11",
+          "-O2",
+          "-g",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/c/counters/main.c",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/c/counters/program"
+        ],
+        "phases": [
+          "/usr/bin/clang",
+          "-std=c11",
+          "-O2",
+          "-g",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/c/phases/main.c",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/config-profile/c/phases/program"
+        ]
+      },
+      "sources": {
+        "benchmarks/config/main.c": "d17b16512fc106161bdcaaccf85999ce5e8691b7778e93a9338634095213141a",
+        "baseline/main.c": "d17b16512fc106161bdcaaccf85999ce5e8691b7778e93a9338634095213141a",
+        "no_duplicates/main.c": "347d9c8d9be7c89665ef3eb076ebd9142a8aed4bf1bba41bf77348e1a2fa40cb",
+        "counters/main.c": "184897cda240af9a125d56b38a7d07537ba272e654b194964996908a50bb2291",
+        "phases/main.c": "5a1539bcb3c9d553e255b4f7232127917b68eceec05ea678707062455029f515"
+      },
+      "notes": [
+        "No-duplicates skips the duplicate scan for known-unique workload diagnostics. It accepts duplicate keys.",
+        "Allocation counters cover explicit malloc, including entry storage and fields. Reallocation counters cover stdin buffer requests (including its initial allocation) and record requested capacities.",
+        "Frees counts explicit free calls with non-null pointers. Realloc may internally resize, move or release allocation storage. Those libc operations are unobserved, and there is no explicit C input-growth copy to count.",
+        "Memcpy bytes count requested source-level copies of fields and entry storage. Decoded value bytes count writes in the value-decoding loop separately.",
+        "Monotonic phase intervals are disjoint and include callees. Input includes reading and realloc. Growth is entry storage only. Line scanning, bookkeeping, summary and cleanup are outside these scopes."
+      ]
+    }
+  },
+  "verification": {
+    "case_counts": {
+      "unified/baseline": 220,
+      "unified/counters": 220,
+      "unified/phases": 220,
+      "unified/no_duplicates": 4,
+      "c/baseline": 220,
+      "c/counters": 220,
+      "c/phases": 220,
+      "c/no_duplicates": 4
+    },
+    "counters": {
+      "unified": {
+        "small": {
+          "allocation_requests": 103,
+          "malloc_calls": 103,
+          "allocation_successes": 103,
+          "allocation_requested_bytes": 9056,
+          "allocation_successful_bytes": 9056,
+          "frees": 103,
+          "input_growth_copied_bytes": 0,
+          "memcpy_requested_bytes": 2816,
+          "prior_entry_visits": 496,
+          "key_comparisons": 496
+        },
+        "medium": {
+          "allocation_requests": 781,
+          "malloc_calls": 781,
+          "allocation_successes": 781,
+          "allocation_requested_bytes": 108691,
+          "allocation_successful_bytes": 108691,
+          "frees": 781,
+          "input_growth_copied_bytes": 28672,
+          "memcpy_requested_bytes": 30099,
+          "prior_entry_visits": 32640,
+          "key_comparisons": 3968
+        },
+        "large": {
+          "allocation_requests": 6163,
+          "malloc_calls": 6163,
+          "allocation_successes": 6163,
+          "allocation_requested_bytes": 908471,
+          "allocation_successful_bytes": 908471,
+          "frees": 6163,
+          "input_growth_copied_bytes": 258048,
+          "memcpy_requested_bytes": 249335,
+          "prior_entry_visits": 2096128,
+          "key_comparisons": 31744
+        }
+      },
+      "c": {
+        "small": {
+          "allocation_requests": 102,
+          "allocation_successes": 102,
+          "allocation_requested_bytes": 4960,
+          "allocation_successful_bytes": 4960,
+          "frees": 103,
+          "reallocation_requests": 1,
+          "reallocation_successes": 1,
+          "reallocation_requested_bytes": 4096,
+          "reallocation_successful_bytes": 4096,
+          "input_growth_copied_bytes": 0,
+          "memcpy_requested_bytes": 2096,
+          "entry_growth_copied_bytes": 1488,
+          "decoded_value_bytes": 1328,
+          "prior_entry_visits": 496,
+          "key_comparisons": 496
+        },
+        "medium": {
+          "allocation_requests": 777,
+          "allocation_successes": 777,
+          "allocation_requested_bytes": 47251,
+          "allocation_successful_bytes": 47251,
+          "frees": 778,
+          "reallocation_requests": 4,
+          "reallocation_successes": 4,
+          "reallocation_requested_bytes": 61440,
+          "reallocation_successful_bytes": 61440,
+          "input_growth_copied_bytes": 0,
+          "memcpy_requested_bytes": 17104,
+          "entry_growth_copied_bytes": 12240,
+          "decoded_value_bytes": 17859,
+          "prior_entry_visits": 32640,
+          "key_comparisons": 3968
+        },
+        "large": {
+          "allocation_requests": 6156,
+          "allocation_successes": 6156,
+          "allocation_requested_bytes": 388279,
+          "allocation_successful_bytes": 388279,
+          "frees": 6157,
+          "reallocation_requests": 7,
+          "reallocation_successes": 7,
+          "reallocation_requested_bytes": 520192,
+          "reallocation_successful_bytes": 520192,
+          "input_growth_copied_bytes": 0,
+          "memcpy_requested_bytes": 138896,
+          "entry_growth_copied_bytes": 98256,
+          "decoded_value_bytes": 151079,
+          "prior_entry_visits": 2096128,
+          "key_comparisons": 31744
+        }
+      }
+    },
+    "counter_captures": 6,
+    "duplicate_disabled_is_non_equivalent": true
+  },
+  "clang_version": "clang version 22.1.8\nTarget: x86_64-pc-linux-gnu\nThread model: posix\nInstalledDir: /usr/bin\n",
+  "input": {
+    "bytes": 194973,
+    "sha256": "495f099d3bae569c186c44f90ea59e67277f58a2dc5ab493879c38214bb2fe0b",
+    "expected_status": 0,
+    "expected_stdout": "entries 2048 section-bytes 20160 key-bytes 20480 value-bytes 151079 digest 59394\n"
+  },
+  "perf_available": false,
+  "samples": [
+    {
+      "round": 0,
+      "backend": "c",
+      "mode": "baseline",
+      "metrics": {
+        "process_ms": 12.161392,
+        "profile": null
+      }
+    },
+    {
+      "round": 0,
+      "backend": "unified",
+      "mode": "phases",
+      "metrics": {
+        "process_ms": 18.399444,
+        "profile": {
+          "backend": "unified",
+          "mode": "phases",
+          "counters": {},
+          "phase_ns": {
+            "input": 240549,
+            "utf8": 186159,
+            "duplicates": 14529478,
+            "fields": 679636,
+            "growth": 31837
+          }
+        }
+      }
+    },
+    {
+      "round": 0,
+      "backend": "c",
+      "mode": "phases",
+      "metrics": {
+        "process_ms": 11.526686,
+        "profile": {
+          "backend": "c",
+          "mode": "phases",
+          "counters": {},
+          "phase_ns": {
+            "input": 305422,
+            "utf8": 128855,
+            "duplicates": 8191885,
+            "fields": 390356,
+            "growth": 47790
+          }
+        }
+      }
+    },
+    {
+      "round": 0,
+      "backend": "c",
+      "mode": "no_duplicates",
+      "metrics": {
+        "process_ms": 2.873026,
+        "profile": null
+      }
+    },
+    {
+      "round": 0,
+      "backend": "unified",
+      "mode": "no_duplicates",
+      "metrics": {
+        "process_ms": 3.158821,
+        "profile": null
+      }
+    },
+    {
+      "round": 0,
+      "backend": "unified",
+      "mode": "baseline",
+      "metrics": {
+        "process_ms": 19.127047,
+        "profile": null
+      }
+    },
+    {
+      "round": 1,
+      "backend": "unified",
+      "mode": "no_duplicates",
+      "metrics": {
+        "process_ms": 3.321013,
+        "profile": null
+      }
+    },
+    {
+      "round": 1,
+      "backend": "c",
+      "mode": "baseline",
+      "metrics": {
+        "process_ms": 11.778796,
+        "profile": null
+      }
+    },
+    {
+      "round": 1,
+      "backend": "c",
+      "mode": "no_duplicates",
+      "metrics": {
+        "process_ms": 2.99171,
+        "profile": null
+      }
+    },
+    {
+      "round": 1,
+      "backend": "c",
+      "mode": "phases",
+      "metrics": {
+        "process_ms": 11.097966,
+        "profile": {
+          "backend": "c",
+          "mode": "phases",
+          "counters": {},
+          "phase_ns": {
+            "input": 234002,
+            "utf8": 119614,
+            "duplicates": 8067199,
+            "fields": 358501,
+            "growth": 38405
+          }
+        }
+      }
+    },
+    {
+      "round": 1,
+      "backend": "unified",
+      "mode": "phases",
+      "metrics": {
+        "process_ms": 18.250084,
+        "profile": {
+          "backend": "unified",
+          "mode": "phases",
+          "counters": {},
+          "phase_ns": {
+            "input": 225507,
+            "utf8": 169630,
+            "duplicates": 14476105,
+            "fields": 621918,
+            "growth": 31285
+          }
+        }
+      }
+    },
+    {
+      "round": 1,
+      "backend": "unified",
+      "mode": "baseline",
+      "metrics": {
+        "process_ms": 18.874367,
+        "profile": null
+      }
+    },
+    {
+      "round": 2,
+      "backend": "unified",
+      "mode": "baseline",
+      "metrics": {
+        "process_ms": 18.301748,
+        "profile": null
+      }
+    },
+    {
+      "round": 2,
+      "backend": "c",
+      "mode": "no_duplicates",
+      "metrics": {
+        "process_ms": 2.768376,
+        "profile": null
+      }
+    },
+    {
+      "round": 2,
+      "backend": "c",
+      "mode": "baseline",
+      "metrics": {
+        "process_ms": 10.244761,
+        "profile": null
+      }
+    },
+    {
+      "round": 2,
+      "backend": "c",
+      "mode": "phases",
+      "metrics": {
+        "process_ms": 10.406063,
+        "profile": {
+          "backend": "c",
+          "mode": "phases",
+          "counters": {},
+          "phase_ns": {
+            "input": 247846,
+            "utf8": 112865,
+            "duplicates": 7497730,
+            "fields": 342090,
+            "growth": 40499
+          }
+        }
+      }
+    },
+    {
+      "round": 2,
+      "backend": "unified",
+      "mode": "no_duplicates",
+      "metrics": {
+        "process_ms": 2.98624,
+        "profile": null
+      }
+    },
+    {
+      "round": 2,
+      "backend": "unified",
+      "mode": "phases",
+      "metrics": {
+        "process_ms": 16.573442,
+        "profile": {
+          "backend": "unified",
+          "mode": "phases",
+          "counters": {},
+          "phase_ns": {
+            "input": 217490,
+            "utf8": 147982,
+            "duplicates": 13170453,
+            "fields": 579495,
+            "growth": 30809
+          }
+        }
+      }
+    },
+    {
+      "round": 3,
+      "backend": "unified",
+      "mode": "baseline",
+      "metrics": {
+        "process_ms": 18.154863,
+        "profile": null
+      }
+    },
+    {
+      "round": 3,
+      "backend": "unified",
+      "mode": "phases",
+      "metrics": {
+        "process_ms": 14.775303,
+        "profile": {
+          "backend": "unified",
+          "mode": "phases",
+          "counters": {},
+          "phase_ns": {
+            "input": 236231,
+            "utf8": 146314,
+            "duplicates": 11523698,
+            "fields": 554913,
+            "growth": 39039
+          }
+        }
+      }
+    },
+    {
+      "round": 3,
+      "backend": "unified",
+      "mode": "no_duplicates",
+      "metrics": {
+        "process_ms": 2.725053,
+        "profile": null
+      }
+    },
+    {
+      "round": 3,
+      "backend": "c",
+      "mode": "phases",
+      "metrics": {
+        "process_ms": 9.122975,
+        "profile": {
+          "backend": "c",
+          "mode": "phases",
+          "counters": {},
+          "phase_ns": {
+            "input": 215851,
+            "utf8": 97551,
+            "duplicates": 6631685,
+            "fields": 272574,
+            "growth": 32608
+          }
+        }
+      }
+    },
+    {
+      "round": 3,
+      "backend": "c",
+      "mode": "no_duplicates",
+      "metrics": {
+        "process_ms": 2.550719,
+        "profile": null
+      }
+    },
+    {
+      "round": 3,
+      "backend": "c",
+      "mode": "baseline",
+      "metrics": {
+        "process_ms": 9.910081,
+        "profile": null
+      }
+    },
+    {
+      "round": 4,
+      "backend": "c",
+      "mode": "phases",
+      "metrics": {
+        "process_ms": 9.861514,
+        "profile": {
+          "backend": "c",
+          "mode": "phases",
+          "counters": {},
+          "phase_ns": {
+            "input": 246157,
+            "utf8": 116031,
+            "duplicates": 7048411,
+            "fields": 310423,
+            "growth": 31818
+          }
+        }
+      }
+    },
+    {
+      "round": 4,
+      "backend": "unified",
+      "mode": "no_duplicates",
+      "metrics": {
+        "process_ms": 3.196262,
+        "profile": null
+      }
+    },
+    {
+      "round": 4,
+      "backend": "c",
+      "mode": "no_duplicates",
+      "metrics": {
+        "process_ms": 2.706267,
+        "profile": null
+      }
+    },
+    {
+      "round": 4,
+      "backend": "c",
+      "mode": "baseline",
+      "metrics": {
+        "process_ms": 10.410325,
+        "profile": null
+      }
+    },
+    {
+      "round": 4,
+      "backend": "unified",
+      "mode": "baseline",
+      "metrics": {
+        "process_ms": 17.923043,
+        "profile": null
+      }
+    },
+    {
+      "round": 4,
+      "backend": "unified",
+      "mode": "phases",
+      "metrics": {
+        "process_ms": 16.886071,
+        "profile": {
+          "backend": "unified",
+          "mode": "phases",
+          "counters": {},
+          "phase_ns": {
+            "input": 281177,
+            "utf8": 159973,
+            "duplicates": 13360196,
+            "fields": 576124,
+            "growth": 27424
+          }
+        }
+      }
+    },
+    {
+      "round": 5,
+      "backend": "c",
+      "mode": "no_duplicates",
+      "metrics": {
+        "process_ms": 2.691936,
+        "profile": null
+      }
+    },
+    {
+      "round": 5,
+      "backend": "unified",
+      "mode": "no_duplicates",
+      "metrics": {
+        "process_ms": 2.98229,
+        "profile": null
+      }
+    },
+    {
+      "round": 5,
+      "backend": "c",
+      "mode": "baseline",
+      "metrics": {
+        "process_ms": 10.187561,
+        "profile": null
+      }
+    },
+    {
+      "round": 5,
+      "backend": "unified",
+      "mode": "baseline",
+      "metrics": {
+        "process_ms": 18.202921,
+        "profile": null
+      }
+    },
+    {
+      "round": 5,
+      "backend": "unified",
+      "mode": "phases",
+      "metrics": {
+        "process_ms": 17.083437,
+        "profile": {
+          "backend": "unified",
+          "mode": "phases",
+          "counters": {},
+          "phase_ns": {
+            "input": 285382,
+            "utf8": 160070,
+            "duplicates": 13532331,
+            "fields": 591405,
+            "growth": 29821
+          }
+        }
+      }
+    },
+    {
+      "round": 5,
+      "backend": "c",
+      "mode": "phases",
+      "metrics": {
+        "process_ms": 10.431033,
+        "profile": {
+          "backend": "c",
+          "mode": "phases",
+          "counters": {},
+          "phase_ns": {
+            "input": 252083,
+            "utf8": 115720,
+            "duplicates": 7523889,
+            "fields": 328237,
+            "growth": 34824
+          }
+        }
+      }
+    },
+    {
+      "round": 6,
+      "backend": "c",
+      "mode": "phases",
+      "metrics": {
+        "process_ms": 10.486762,
+        "profile": {
+          "backend": "c",
+          "mode": "phases",
+          "counters": {},
+          "phase_ns": {
+            "input": 245150,
+            "utf8": 120081,
+            "duplicates": 7628913,
+            "fields": 330332,
+            "growth": 33287
+          }
+        }
+      }
+    },
+    {
+      "round": 6,
+      "backend": "unified",
+      "mode": "baseline",
+      "metrics": {
+        "process_ms": 18.638587,
+        "profile": null
+      }
+    },
+    {
+      "round": 6,
+      "backend": "unified",
+      "mode": "phases",
+      "metrics": {
+        "process_ms": 17.206757,
+        "profile": {
+          "backend": "unified",
+          "mode": "phases",
+          "counters": {},
+          "phase_ns": {
+            "input": 331964,
+            "utf8": 169729,
+            "duplicates": 13611542,
+            "fields": 562771,
+            "growth": 30043
+          }
+        }
+      }
+    },
+    {
+      "round": 6,
+      "backend": "unified",
+      "mode": "no_duplicates",
+      "metrics": {
+        "process_ms": 3.041615,
+        "profile": null
+      }
+    },
+    {
+      "round": 6,
+      "backend": "c",
+      "mode": "no_duplicates",
+      "metrics": {
+        "process_ms": 2.659918,
+        "profile": null
+      }
+    },
+    {
+      "round": 6,
+      "backend": "c",
+      "mode": "baseline",
+      "metrics": {
+        "process_ms": 10.464776,
+        "profile": null
+      }
+    },
+    {
+      "round": 7,
+      "backend": "c",
+      "mode": "baseline",
+      "metrics": {
+        "process_ms": 10.753701,
+        "profile": null
+      }
+    },
+    {
+      "round": 7,
+      "backend": "unified",
+      "mode": "baseline",
+      "metrics": {
+        "process_ms": 18.495784,
+        "profile": null
+      }
+    },
+    {
+      "round": 7,
+      "backend": "c",
+      "mode": "no_duplicates",
+      "metrics": {
+        "process_ms": 2.739858,
+        "profile": null
+      }
+    },
+    {
+      "round": 7,
+      "backend": "unified",
+      "mode": "phases",
+      "metrics": {
+        "process_ms": 16.880679,
+        "profile": {
+          "backend": "unified",
+          "mode": "phases",
+          "counters": {},
+          "phase_ns": {
+            "input": 226636,
+            "utf8": 164189,
+            "duplicates": 13455823,
+            "fields": 595788,
+            "growth": 27810
+          }
+        }
+      }
+    },
+    {
+      "round": 7,
+      "backend": "c",
+      "mode": "phases",
+      "metrics": {
+        "process_ms": 11.925828,
+        "profile": {
+          "backend": "c",
+          "mode": "phases",
+          "counters": {},
+          "phase_ns": {
+            "input": 212343,
+            "utf8": 113168,
+            "duplicates": 8955135,
+            "fields": 384536,
+            "growth": 33436
+          }
+        }
+      }
+    },
+    {
+      "round": 7,
+      "backend": "unified",
+      "mode": "no_duplicates",
+      "metrics": {
+        "process_ms": 3.148909,
+        "profile": null
+      }
+    },
+    {
+      "round": 8,
+      "backend": "c",
+      "mode": "phases",
+      "metrics": {
+        "process_ms": 10.126795,
+        "profile": {
+          "backend": "c",
+          "mode": "phases",
+          "counters": {},
+          "phase_ns": {
+            "input": 217839,
+            "utf8": 115993,
+            "duplicates": 7384589,
+            "fields": 333791,
+            "growth": 38074
+          }
+        }
+      }
+    },
+    {
+      "round": 8,
+      "backend": "unified",
+      "mode": "baseline",
+      "metrics": {
+        "process_ms": 18.429438,
+        "profile": null
+      }
+    },
+    {
+      "round": 8,
+      "backend": "c",
+      "mode": "baseline",
+      "metrics": {
+        "process_ms": 10.435443,
+        "profile": null
+      }
+    },
+    {
+      "round": 8,
+      "backend": "unified",
+      "mode": "phases",
+      "metrics": {
+        "process_ms": 16.776248,
+        "profile": {
+          "backend": "unified",
+          "mode": "phases",
+          "counters": {},
+          "phase_ns": {
+            "input": 310186,
+            "utf8": 164169,
+            "duplicates": 13267740,
+            "fields": 570703,
+            "growth": 27652
+          }
+        }
+      }
+    },
+    {
+      "round": 8,
+      "backend": "unified",
+      "mode": "no_duplicates",
+      "metrics": {
+        "process_ms": 3.085054,
+        "profile": null
+      }
+    },
+    {
+      "round": 8,
+      "backend": "c",
+      "mode": "no_duplicates",
+      "metrics": {
+        "process_ms": 2.762456,
+        "profile": null
+      }
+    }
+  ],
+  "post_hashes_verified": true
+}

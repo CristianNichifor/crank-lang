@@ -206,8 +206,11 @@ is deliberately smaller than TOML; duplicate checking is currently quadratic.
 C, Rust, Go, Zig and all compiled Unified backends with frozen source/input hashes
 and exact oracle checks. The [experimental source package](docs/MVP-QUICKSTART.md)
 provides minimal reproducible archive and build/smoke commands; it is not a stable
-release. Next profile the measured native gap and separate duplicate lookup,
-byte processing and allocation costs before choosing further foundation changes.
+release. The [native diagnostic profile](benchmarks/config/profile/FINDINGS.md)
+now localizes most of the measured native gap to duplicate comparison, with
+allocation/read/UTF-8 costs much smaller in these probes. Next test an isolated,
+semantics-preserving native byte-slice equality lowering before broader optimizer
+changes; hashed collections remain a route out of quadratic duplicate lookup.
 Introduce an owned Text type only with enforceable construction and mutation rules.
 Measure the collection policy against real workloads before making throughput claims. Lexically replaceable allocators need owner-domain
 provenance and domain lifetime checks. Reflection and application libraries should

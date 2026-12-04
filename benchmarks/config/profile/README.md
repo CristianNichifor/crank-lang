@@ -57,3 +57,5 @@ Both Wasm backends use custom allocation here. Clang Wasm's implementation in
 `c_runtime.h` scans all allocation headers, whereas direct allocation tracks a
 free list. The native experiment does not quantify those Wasm paths or establish
 why direct Wasm was faster in the archived benchmark.
+
+The completed [findings](FINDINGS.md) link the exact raw archive and all measured ranges.

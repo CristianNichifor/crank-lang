@@ -8,3 +8,5 @@ benchmarks/freestanding/literal-shifts/results/ce92248/raw.json:generic-api-key:
 benchmarks/freestanding/literal-shifts/results/ce92248/raw.json:generic-api-key:74
 # Verified source SHA-256 for backend_access.py in the unchanged config raw archive.
 benchmarks/config/results/e357677/raw.json:generic-api-key:102
+# Verified backend_access.py source SHA-256 in the unchanged diagnostic archive.
+benchmarks/config/profile/results/6751c34/raw.json:generic-api-key:11

@@ -54,3 +54,7 @@ The next foundation decision should follow profiling of this application:
 separate duplicate-search cost from byte validation/copying and allocation,
 then isolate the native overhead before changing compiler or library behavior.
 No optimizer, hash map or parser rewrite is included in these results.
+
+The subsequent [native diagnostic profile](profile/FINDINGS.md) localizes most
+of the measured native discrepancy to duplicate comparison, without modifying
+production parser semantics or claiming an explanation for the Wasm ordering.
