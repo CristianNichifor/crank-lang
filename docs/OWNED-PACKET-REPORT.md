@@ -20,9 +20,10 @@ frame remain in wire order for both passes. Each digest starts at 1 and applies
 `digest = (257 * digest + byte) % 65521` for every header, payload and checksum
 byte. These digests are noncryptographic.
 
-This example exercises relocation and cleanup. Unreserved append grows to the
-exact requested capacity, so repeated appends can relocate a quadratic number
-of records in the worst case. Use `with_capacity` when the frame count is known.
+This example exercises relocation and cleanup. A full list normally tries to
+double its capacity, with an exact-minimum retry if the larger allocation
+fails. Repeated exact-minimum growth can still relocate a quadratic number of
+records in the worst case. Use `with_capacity` when the frame count is known.
 
 ## Run
 

@@ -139,7 +139,8 @@ leaving the committed prefix unchanged. Argument propagation occurs before push.
 Cleanup destroys committed elements in ascending order, then releases backing.
 Only read-only scalar projections through initialized elements are supported;
 arbitrary indexed extraction, mutation, replacement, owning-element views and clone
-are rejected. Scoped read-only iteration is supported as described below. Capacity is private to the owning-element descriptor. See the
+are rejected. Scoped read-only iteration is supported as described below. Only the
+owning-element descriptor stores capacity. See the
 [owning-buffer contract](docs/OWNING-BUFFER-TEST-CONTRACT.md).
 
 `buffer_pop(mut items) -> !Item` transfers the last initialized owner, disarms its
@@ -151,6 +152,19 @@ one is live, relocate only the committed prefix, publish the descriptor and
 raw-release the old slab without destroying children. Failed allocation preserves
 the entire collection. These operations apply only to eligible owning-record
 buffers, retain existing borrow rules and are unavailable in freestanding builds.
+
+`buffer_capacity(items) -> usize` reads the reserved element count of an
+eligible owning-record buffer. It evaluates its operand once, borrows it for
+the read, and follows existing alias and temporary cleanup rules. This count
+includes initialized slots and spare slots. Allocator rounding does not change
+it. Pop leaves capacity unchanged. The query is unavailable in freestanding
+builds.
+
+The `core.owned_list` library doubles a full list's capacity when the larger
+request is representable and exceeds the exact minimum. If the larger request
+fails, it tries the exact minimum once. Repeated exact fallback can relocate a
+quadratic number of elements. Append consumes the offered item at call time.
+If growth ultimately fails, the list survives and the call destroys the item.
 
 The ownership checker tracks live/moved states and conservatively joins branches.
 Outer owners cannot move inside loops. Moves cannot invalidate a pending deferred

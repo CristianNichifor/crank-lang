@@ -356,8 +356,10 @@ filled fixed buffers and checked copying access in Unified itself. Run the
 [definition and specialization rules](docs/GENERIC-FUNCTIONS.md).
 
 [core.owned_list](core/owned_list.uni) adds library-defined construction, append and
-LIFO extraction for eligible owning records. Append grows explicitly to the exact
-needed capacity; reserve known counts to avoid worst-case quadratic relocation.
+LIFO extraction for eligible owning records. Append normally doubles full capacity
+with checked arithmetic, retrying the exact minimum once if the larger allocation
+fails. Repeated fallback can still cause quadratic relocation; reserve known counts.
+`buffer_capacity` reads logical owning-buffer capacity without consuming the owner.
 The [owned packet reporter](docs/OWNED-PACKET-REPORT.md) parses real binary frames,
 visits their owned payloads and consumes them in reverse frame order. Failed append
 preserves existing entries and destroys the offered owner once. This library uses

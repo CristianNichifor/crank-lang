@@ -186,11 +186,14 @@ and a [bounded contract](docs/GENERIC-DATA-CONTRACT.md). Generic functions over 
 [FixedBuffer](core/fixed_buffers.uni), with filled construction and checked copying
 access for eligible copyable elements. Owning buffers now provide last-element extraction and failure-safe explicit growth.
 The library-defined [List](core/owned_list.uni) now wraps these primitives for
-eligible owning records. Its exact-minimum growth policy favors simple failure
-semantics; repeated unreserved appends have worst-case quadratic relocation.
+eligible owning records. Its checked geometric growth policy retries the exact
+minimum once after a larger allocation fails, preserving the existing collection
+and releasing the offered owner on final failure. Repeated exact fallback can
+still cause quadratic relocation. Capacity inspection reads the existing logical
+descriptor without adding layout or allocator state.
 The [owned packet reporter](docs/OWNED-PACKET-REPORT.md) validates binary input,
 borrows the collected payloads and consumes records in reverse order. No compiler
-changes were needed for this library/program slice. Next evaluate an efficient
-reserve/growth policy against real workloads before making throughput claims. Lexically replaceable allocators need owner-domain
+changes were needed for this library/program slice. Next build the owned-byte builder foundation and explicit UTF-8 validation boundary.
+Measure the collection policy against real workloads before making throughput claims. Lexically replaceable allocators need owner-domain
 provenance and domain lifetime checks. Reflection and application libraries should
 follow these foundations rather than become compiler-specific services.
