@@ -1,0 +1,51 @@
+import core.owned_list.{List,new,push,pop,len}
+
+type Item { code: u8, bytes: Buffer(u8) }
+
+fn item(code: u8) -> !Item {
+    mut bytes = try buffer(u8, 2)
+    bytes[1] = code
+    return Item {code: code, bytes: move bytes}
+}
+fn handoff(list: List(Item)) -> !List(Item) { return move list }
+fn take(list: mut List(Item)) -> !u8 {
+    let owned = try pop(Item, mut list)
+    assert_eq(owned.bytes[1], owned.code)
+    return owned.code
+}
+fn empty() -> !u8 { return fail("buffer empty") }
+fn missing() -> !Item { return fail("missing item") }
+fn declined() -> !void { return fail("missing item") }
+fn late(list: mut List(Item)) -> !void {
+    try push(Item, mut list, try missing())
+    return
+}
+fn work() -> !i32 {
+    mut original = try new(Item)
+    assert_eq(live_allocations(), 0)
+    try push(Item, mut original, try item(2))
+    let three = try item(3)
+    try push(Item, mut original, move three)
+    mut list = try handoff(move original)
+    assert(late(mut list) == declined())
+    assert_eq(len(Item, mut list), 2)
+    mut sum = 0
+    for row in list.storage { sum += row.bytes[1] as i32 }
+    assert_eq(sum, 5)
+    assert_eq(try take(mut list), 3)
+    assert_eq(try take(mut list), 2)
+    assert(take(mut list) == empty())
+    assert_eq(live_allocations(), 1)
+    try push(Item, mut list, try item(9))
+    return (try take(mut list)) as i32
+}
+export fn probe() -> i32 {
+    let value = work() catch -1
+    assert_eq(live_allocations(), 0)
+    return value
+}
+fn main() {}
+test "move a grown list, traverse borrowed elements, then reuse the empty reservation" {
+    assert_eq(probe(), 9)
+    assert_eq(probe(), 9)
+}
