@@ -4,10 +4,10 @@ No partial moves: a move consumes a complete local/parameter binding. Loops may
 borrow owners but may not transfer an owner declared outside the loop. Branches
 join with 'possibly moved'; later use requires a definitely live binding.
 """
-from frontend import Ty, Fault, BUFFER_MUTATION_INTRINSICS, expression_children
+from frontend import Ty, Fault, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS, expression_children
 
 def owns(ty, records):
-    if ty.name == "buffer": return True
+    if ty.name in {"buffer", "ByteBuf"}: return True
     if ty.elem: return owns(ty.elem,records)
     if ty.name in records: return any(owns(f.attrs["type"],records) for f in records[ty.name].children)
     return False
@@ -37,7 +37,7 @@ class Ownership:
             target=n.children[0]
             if target.kind!="name" or target.value not in self.env: self.fail(n,"Only complete local bindings may be moved; partial moves are not supported")
             name=target.value; ty,live,borrowed=self.env[name]
-            if not owns(ty,self.ir.records): self.fail(n,"move requires an owning buffer or a value containing one")
+            if not owns(ty,self.ir.records): self.fail(n,"move requires an owning value")
             if not consume: self.fail(n,"move is only valid where ownership is transferred")
             if not live: self.fail(n,f"Value {name!r} was already moved")
             if borrowed: self.fail(n,f"Cannot move borrowed binding {name!r}")
@@ -59,12 +59,14 @@ class Ownership:
                     if p.attrs["mutable"]: self.expr(a.children[0])
                     else: self.expr(a,owns(p.attrs["type"],self.ir.records))
                     self.protected |= self.roots(a)
-            elif name in BUFFER_MUTATION_INTRINSICS:
+            elif name in BUFFER_MUTATION_INTRINSICS | BYTEBUF_MUTATION_INTRINSICS:
                 place = args[0].children[0]
                 self.expr(place)
                 self.protected |= self.roots(place)
                 for operand in args[1:]:
                     self.expr(operand, consume=name == "buffer_push")
+            elif name == "bytebuf_into_bytes":
+                self.expr(args[0], consume=True)
             else:
                 for a in expression_children(n):
                     self.expr(a)

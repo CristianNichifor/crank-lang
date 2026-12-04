@@ -648,6 +648,102 @@ class MemoryEmitter(FunctionEmitter):
         code += OP["else"] + self.write_static_failure(result, ty, "allocation failed", n)
         return code + OP["end"] + OP["end"] + result
 
+    def make_bytebuf(self, n, count):
+        ty = n.attrs["resolved"]
+        layout = self.layout(ty.elem)
+        code, capacity = self.capture(self.expr(count), Ty("usize"))
+        result = self.slot(ty)
+        payload = add_offset(result, self.layout(ty).offset("value"))
+        code += self.zero(result, ty)
+        code += local_get(capacity) + const(0, "i64") + OP["i64.ne"] + OP["if"] + BLOCK_VOID
+        part, pointer = self.capture(self.checked_buffer_allocation(local_get(capacity), 1), Ty("u32"))
+        code += part + local_get(pointer) + OP["if"] + BLOCK_VOID
+        code += payload + local_get(pointer) + store(Ty("u32"), layout.offset("data"))
+        code += payload + local_get(capacity) + store(Ty("usize"), layout.offset("capacity"))
+        code += OP["else"] + self.write_static_failure(result, ty, "allocation failed", n)
+        return code + OP["end"] + OP["end"] + result
+
+    def bytebuf_geometric_capacity(self, capacity, needed):
+        code = local_get(capacity) + OP["i64.eqz"] + OP["if"] + BLOCK_VOID
+        code += const(8, "i64") + local_set(capacity) + OP["else"]
+        code += local_get(capacity) + const(CAP // 2, "i64") + OP["i64.le_u"] + OP["if"] + BLOCK_VOID
+        code += local_get(capacity) + const(2, "i64") + OP["i64.mul"] + local_set(capacity)
+        code += OP["end"] + OP["end"]
+        code += local_get(capacity) + local_get(needed) + OP["i64.lt_u"] + OP["if"] + BLOCK_VOID
+        return code + local_get(needed) + local_set(capacity) + OP["end"]
+
+    def extend_bytebuf(self, n, destination, operand, *, append):
+        ty, buffer_ty = n.attrs["resolved"], destination.attrs["resolved"]
+        code, address = self.capture(self.place(destination), Ty("u32"))
+        buffer = local_get(address)
+        if append:
+            slice_ty = Ty("slice", Ty("u8"))
+            part, source = self.capture(self.borrow(operand, slice_ty), slice_ty)
+            code += part
+            incoming = self.length(local_get(source), slice_ty)
+        else:
+            incoming = self.expr(operand)
+        part, additional = self.capture(incoming, Ty("usize"))
+        code += part
+        part, length = self.capture(self.length(buffer, buffer_ty), Ty("usize"))
+        code += part
+        result = self.slot(ty)
+        code += self.zero(result, ty)
+        code += local_get(additional) + const(CAP, "i64") + local_get(length) + OP["i64.sub"]
+        code += OP["i64.gt_u"] + OP["if"] + BLOCK_VOID
+        code += self.write_static_failure(result, ty, "allocation failed", n) + OP["else"]
+        code += local_get(additional) + const(0, "i64") + OP["i64.ne"] + OP["if"] + BLOCK_VOID
+        part, needed = self.capture(local_get(length) + local_get(additional) + OP["i64.add"], Ty("usize"))
+        code += part
+        layout = self.layout(buffer_ty)
+        part, capacity = self.capture(buffer + load(Ty("usize"), layout.offset("capacity")), Ty("usize"))
+        code += part
+        part, old = self.capture(self.data(buffer, buffer_ty), Ty("u32"))
+        code += part
+        part, data = self.capture(local_get(old), Ty("u32"))
+        code += part
+        part, growing = self.capture(local_get(needed) + local_get(capacity) + OP["i64.gt_u"], BOOL)
+        code += part + local_get(growing) + OP["if"] + BLOCK_VOID
+        code += self.bytebuf_geometric_capacity(capacity, needed)
+        code += local_get(capacity) + call(self.backend.allocator.allocate) + local_set(data)
+        retry = (local_get(data) + OP["i32.eqz"]
+                 + local_get(capacity) + local_get(needed) + OP["i64.ne"] + OP["i32.and"])
+        code += retry + OP["if"] + BLOCK_VOID
+        code += local_get(needed) + local_set(capacity)
+        code += local_get(needed) + call(self.backend.allocator.allocate) + local_set(data)
+        code += OP["end"] + OP["end"]
+        code += local_get(data) + OP["if"] + BLOCK_VOID
+        copy_prefix = local_get(growing) + local_get(length) + OP["i64.eqz"] + OP["i32.eqz"] + OP["i32.and"]
+        code += copy_prefix + OP["if"] + BLOCK_VOID
+        code += local_get(data) + local_get(old) + local_get(length) + OP["i32.wrap_i64"] + memory_copy() + OP["end"]
+        if append:
+            code += local_get(data) + local_get(length) + OP["i32.wrap_i64"] + OP["i32.add"]
+            code += self.data(local_get(source), slice_ty) + local_get(additional) + OP["i32.wrap_i64"] + memory_copy()
+        code += local_get(growing) + OP["if"] + BLOCK_VOID
+        code += buffer + local_get(data) + store(Ty("u32"), layout.offset("data"))
+        code += buffer + local_get(capacity) + store(Ty("usize"), layout.offset("capacity")) + OP["end"]
+        if append:
+            code += buffer + local_get(needed) + store(Ty("usize"), layout.offset("len"))
+        code += local_get(growing) + OP["if"] + BLOCK_VOID
+        code += local_get(old) + call(self.backend.allocator.release) + OP["end"]
+        code += OP["else"] + self.write_static_failure(result, ty, "allocation failed", n)
+        return code + OP["end"] + OP["end"] + OP["end"] + result
+
+    def finish_bytebuf(self, n, operand):
+        ty, source_ty = n.attrs["resolved"], operand.attrs["resolved"]
+        code, source = self.capture(self.expr(operand), source_ty)
+        address = local_get(source)
+        part, length = self.capture(self.length(address, source_ty), Ty("usize"))
+        code += part
+        result = self.slot(ty)
+        code += self.zero(result, ty)
+        layout = self.layout(ty)
+        code += local_get(length) + const(0, "i64") + OP["i64.ne"] + OP["if"] + BLOCK_VOID
+        code += result + self.data(address, source_ty) + store(Ty("u32"), layout.offset("data"))
+        code += result + local_get(length) + store(Ty("usize"), layout.offset("len"))
+        code += OP["else"] + self.data(address, source_ty) + call(self.backend.allocator.release)
+        return code + OP["end"] + self.clear(address, source_ty) + result
+
     def invoke(self, n):
         name, args = self.backend.ir.call_parts(n)
         ty = n.attrs["resolved"]
@@ -660,6 +756,19 @@ class MemoryEmitter(FunctionEmitter):
             return self.error_value(ty, self.expr(args[0]))
         if name == "live_allocations":
             return global_get(self.backend.allocator.live)
+        if name == "bytebuf_with_capacity":
+            return self.make_bytebuf(n, args[0])
+        if name in {"bytebuf_reserve", "bytebuf_append_slice"}:
+            return self.extend_bytebuf(n, args[0].children[0], args[1],
+                                       append=name == "bytebuf_append_slice")
+        if name == "bytebuf_clear":
+            value = args[0].children[0]
+            return self.place(value) + const(0, "i64") + store(Ty("usize"), self.layout(value.attrs["resolved"]).offset("len"))
+        if name == "bytebuf_into_bytes":
+            return self.finish_bytebuf(n, args[0])
+        if name in {"bytebuf_len", "bytebuf_capacity"}:
+            field = "len" if name == "bytebuf_len" else "capacity"
+            return self.base_place(args[0]) + load(ty, self.layout(args[0].attrs["resolved"]).offset(field))
         if name == "buffer_capacity":
             buffer_type = args[0].attrs["resolved"]
             return self.base_place(args[0]) + load(ty, self.layout(buffer_type).offset("capacity"))

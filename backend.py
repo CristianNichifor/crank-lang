@@ -467,6 +467,21 @@ class CBackend:
             self.line(f"if (uni_output({value}.data,(uni_u32){self.length(value,self.ty(args[0]))})) {{ {result}.failed=1; {result}.error={self.text('output write failed')}; }}")
             return result
         if name == "live_allocations": return self.temporary(ty,"uni_live_allocations")
+        if name == "bytebuf_with_capacity":
+            return self.make_bytebuf(ty, args[0])
+        if name in {"bytebuf_reserve", "bytebuf_append_slice"}:
+            return self.extend_bytebuf(ty, args[0].children[0], args[1],
+                                       append=name == "bytebuf_append_slice")
+        if name == "bytebuf_clear":
+            value = self.place(args[0].children[0])
+            self.line(f"({value}).len = 0;")
+            return "0"
+        if name == "bytebuf_into_bytes":
+            return self.finish_bytebuf(ty, args[0])
+        if name in {"bytebuf_len", "bytebuf_capacity"}:
+            value = self.base_place(args[0])
+            field = "len" if name == "bytebuf_len" else "capacity"
+            return self.temporary(ty, f"({value}).{field}")
         if name == "buffer_capacity":
             buffer = self.base_place(args[0])
             return self.temporary(ty, f"({buffer}).capacity")
@@ -524,6 +539,72 @@ class CBackend:
             if cap: values.append(next(v for c,v in reversed(self.caps) if c == cap))
             return self.temporary(ty, f"{self.function_symbols[name]}({', '.join(values)})")
         return self.sequence(steps, actuals, invoke=invoke)[0]
+    def make_bytebuf(self, ty, count):
+        capacity = self.expr(count)
+        result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+        self.line(f"if ({capacity}) {{")
+        self.indent += 1
+        self.line(f"{result}.value.data = uni_allocate({capacity});")
+        self.line(f"if ({result}.value.data) {{ {result}.value.capacity = {capacity}; }}")
+        self.line(f"else {{ {result}.failed = 1; {result}.error = {self.text('allocation failed')}; }}")
+        self.indent -= 1
+        self.line("}")
+        return result
+    def extend_bytebuf(self, ty, destination, operand, *, append):
+        buffer = self.capture_place(self.place(destination), self.ty(destination), "bytebuf")
+        if append:
+            source = self.borrow(operand)
+            additional = f"{source}.len"
+        else:
+            additional = self.expr(operand)
+        result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+        failure = f"{result}.failed = 1; {result}.error = {self.text('allocation failed')};"
+        self.line(f"if ({additional} > UNI_ALLOCATION_LIMIT - {buffer}.len) {{ {failure} }}")
+        self.line(f"else if ({additional}) {{")
+        self.indent += 1
+        needed = self.temporary(Ty("usize"), f"{buffer}.len + {additional}")
+        capacity = self.temporary(Ty("usize"), f"{buffer}.capacity")
+        old = self.fresh("old")
+        data = self.fresh("data")
+        self.line(f"uni_u8 *{old} = {buffer}.data;")
+        self.line(f"uni_u8 *{data} = {old};")
+        growing = self.temporary(BOOL, f"{needed} > {capacity}")
+        self.line(f"if ({growing}) {{")
+        self.indent += 1
+        self.line(f"if (!{capacity}) {capacity} = 8;")
+        self.line(f"else if ({capacity} <= UNI_ALLOCATION_LIMIT / 2) {capacity} *= 2;")
+        self.line(f"if ({capacity} < {needed}) {capacity} = {needed};")
+        self.line(f"{data} = uni_allocate({capacity});")
+        self.line(f"if (!{data} && {capacity} != {needed}) {{")
+        self.indent += 1
+        self.line(f"{capacity} = {needed};")
+        self.line(f"{data} = uni_allocate({capacity});")
+        self.indent -= 1
+        self.line("}")
+        self.indent -= 1
+        self.line("}")
+        self.line(f"if (!{data}) {{ {failure} }}")
+        self.line("else {")
+        self.indent += 1
+        self.line(f"if ({growing} && {buffer}.len) memcpy({data}, {old}, {buffer}.len);")
+        if append:
+            self.line(f"memcpy({data} + {buffer}.len, {source}.data, {additional});")
+        self.line(f"if ({growing}) {{ {buffer}.data = {data}; {buffer}.capacity = {capacity}; }}")
+        if append:
+            self.line(f"{buffer}.len = {needed};")
+        self.line(f"if ({growing}) uni_release({old});")
+        self.indent -= 1
+        self.line("}")
+        self.indent -= 1
+        self.line("}")
+        return result
+    def finish_bytebuf(self, ty, operand):
+        source = self.expr(operand)
+        result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+        self.line(f"if ({source}.len) {{ {result}.data = {source}.data; {result}.len = {source}.len; }}")
+        self.line(f"else uni_release({source}.data);")
+        self.clear(source, self.ty(operand))
+        return result
     def reserve_buffer(self, ty, count):
         length = self.expr(count)
         element = self.ctype(ty.elem.elem)

@@ -76,14 +76,20 @@ BOOL = Ty("bool")
 INT = Ty("i32")
 FLOAT = Ty("f64")
 STRING = Ty("str")
+BYTEBUF = Ty("ByteBuf")
 NUMBERS = {"i32", "i64", "u8", "u32", "u64", "usize", "f32", "f64"}
-TYPES = NUMBERS | {"bool", "str", "void", "Type"}
+TYPES = NUMBERS | {"bool", "str", "void", "Type", "ByteBuf"}
 BUFFER_TYPE_OPERANDS = {"buffer", "buffer_reserve"}
 BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow"}
+BYTEBUF_MUTATION_INTRINSICS = {"bytebuf_reserve", "bytebuf_append_slice", "bytebuf_clear"}
+BYTEBUF_INSPECTION_INTRINSICS = {"bytebuf_len", "bytebuf_capacity"}
+BYTEBUF_INTRINSICS = BYTEBUF_MUTATION_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS | {
+    "bytebuf_with_capacity", "bytebuf_into_bytes",
+}
 RESERVED_DECLARATIONS = TYPES | {"print", "assert", "assert_eq", "fail", "sqrt", "context",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
                                  "buffer_capacity", "Buffer", "read_stdin", "write_stdout",
-                                 "view", "IO"} | BUFFER_MUTATION_INTRINSICS
+                                 "view", "IO"} | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS
 
 
 def type_operand(node):
@@ -491,11 +497,13 @@ class Checker:
                 pending.extend(field.attrs["type"] for field in declaration.children)
         return "owning" if owning else "dependent" if dependent else "copy"
 
-    def contains_owning_buffer(self, ty, seen=None):
+    def contains_owning_buffer(self, ty, seen=None, *, include_bytebuf=False):
+        if include_bytebuf and ty == BYTEBUF:
+            return True
         if ty.name == "buffer":
             return self.buffer_element_kind(ty.elem) == "owning"
         if ty.elem:
-            return self.contains_owning_buffer(ty.elem, seen)
+            return self.contains_owning_buffer(ty.elem, seen, include_bytebuf=include_bytebuf)
         declaration = self.nominal_declaration(ty)
         if declaration is None:
             return False
@@ -504,7 +512,8 @@ class Checker:
         if ty in seen:
             return False
         seen.add(ty)
-        return any(self.contains_owning_buffer(field.attrs["type"], seen) for field in declaration.children)
+        return any(self.contains_owning_buffer(field.attrs["type"], seen, include_bytebuf=include_bytebuf)
+                   for field in declaration.children)
 
     def require_viewable(self, ty, node):
         if ty.name == "buffer" and self.contains_owning_buffer(ty):
@@ -878,8 +887,9 @@ class Checker:
             if n.value == "catch":
                 if at.name != "error": self.fail("E151", "catch requires an error union", n)
                 self.expect_type(at.elem, bt, b); return at.elem
-            if n.value in {"==", "!="} and any(self.contains_owning_buffer(ty) for ty in (at, bt)):
-                self.fail("E122", "Cannot compare values containing owning buffer elements", n)
+            if n.value in {"==", "!="} and any(
+                    self.contains_owning_buffer(ty, include_bytebuf=True) for ty in (at, bt)):
+                self.fail("E122", "Cannot compare values containing ByteBuf or owning buffer elements", n)
             if n.value in {"==", "!="} and at.name in {"array","slice","buffer"} and bt.name in {"array","slice","buffer"}:
                 self.expect_type(at.elem, bt.elem, b)
                 return BOOL
@@ -928,6 +938,8 @@ class Checker:
                 return owner_type
         name, args = self.call_parts(n)
         n.attrs["callee"] = name
+        if name in BYTEBUF_INTRINSICS:
+            return self.bytebuf_call(name, args, n)
         if name in {"read_stdin","write_stdout"}:
             if "IO" not in self.caps: self.fail("E140",f"{name} requires using IO or a with IO block",n)
             if name=="read_stdin":
@@ -1010,8 +1022,8 @@ class Checker:
                 return VOID
             if name == "assert" and len(args) == 1: self.expect_type(BOOL, types[0], args[0]); return VOID
             if name == "assert_eq" and len(args) == 2:
-                if any(self.contains_owning_buffer(ty) for ty in types):
-                    self.fail("E122", "Cannot compare values containing owning buffer elements", n)
+                if any(self.contains_owning_buffer(ty, include_bytebuf=True) for ty in types):
+                    self.fail("E122", "Cannot compare values containing ByteBuf or owning buffer elements", n)
                 self.expect_type(types[0], types[1], args[1]); return VOID
             if name == "fail" and len(args) == 1:
                 self.expect_type(STRING, types[0], args[0])
@@ -1077,6 +1089,33 @@ class Checker:
                           f"Required: {declaration}. Supply valid arguments or strengthen the caller's where constraints.")
         if mapping: self.instances.add((name, tuple(str(mapping.get(p.value, "")) for p in params if p.attrs["comptime"])))
         return self.substitute(fn.attrs["return"], mapping)
+    def bytebuf_call(self, name, args, node):
+        arity = 2 if name in {"bytebuf_reserve", "bytebuf_append_slice"} else 1
+        if len(args) != arity:
+            self.fail("E108", f"{name} expects {arity} argument{'s' if arity != 1 else ''}", node)
+        usize = Ty("usize")
+        if name == "bytebuf_with_capacity":
+            self.expect_type(usize, self.expr(args[0]), args[0])
+            return Ty("error", BYTEBUF)
+        target = args[0]
+        if name in BYTEBUF_MUTATION_INTRINSICS:
+            if target.kind != "prefix" or target.value != "mut":
+                self.fail("E111", f"{name} requires an explicit mut ByteBuf argument", target)
+            place = target.children[0]
+            self.expect_type(BYTEBUF, self.expr(place), place)
+            self.mutable(place)
+            if name == "bytebuf_clear":
+                return VOID
+            argument = args[1]
+            if name == "bytebuf_append_slice":
+                self.expect_type(Ty("slice", Ty("u8")), self.expr(argument, readonly_slice=True), argument)
+            else:
+                self.expect_type(usize, self.expr(argument), argument)
+            return Ty("error", VOID)
+        readonly = name in BYTEBUF_INSPECTION_INTRINSICS
+        self.expect_type(BYTEBUF, self.expr(target, projection_base=readonly), target)
+        return usize if readonly else Ty("buffer", Ty("u8"))
+
     def read_roots(self, n):
         root = self.root(n)
         if root: return {root}

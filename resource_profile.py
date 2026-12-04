@@ -3,7 +3,7 @@ from dataclasses import replace
 from hashlib import sha256
 import json
 
-from frontend import BUFFER_MUTATION_INTRINSICS, Fault, Ty, expression_children
+from frontend import BUFFER_MUTATION_INTRINSICS, BYTEBUF_INTRINSICS, Fault, Ty, expression_children
 
 
 PROFILES = ("hosted", "freestanding")
@@ -61,6 +61,8 @@ def prepare_freestanding(ir):
             checked_types.add(current)
             if current.name == "buffer":
                 reject(node, f"Buffer storage ({current}) is unavailable")
+            if current.name == "ByteBuf":
+                reject(node, "ByteBuf storage is unavailable")
             if current.name == "IO":
                 reject(node, "IO context is unavailable")
             if current.elem is not None:
@@ -87,6 +89,8 @@ def prepare_freestanding(ir):
                         pending.append(callee)
                 elif callee in _ALLOCATION_INTRINSICS:
                     reject(node, f"allocation intrinsic {callee} is unavailable")
+                elif callee in BYTEBUF_INTRINSICS:
+                    reject(node, f"ByteBuf intrinsic {callee} is unavailable")
                 elif callee == "buffer_capacity":
                     reject(node, "buffer capacity inspection is unavailable")
                 elif callee in _HOST_INTRINSICS:

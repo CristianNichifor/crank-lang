@@ -5,7 +5,7 @@ import affine
 from frontend import Fault, Node, Ty, TYPES, VOID, type_operand
 
 
-_DATA_SCALARS = TYPES - {"void", "Type"}
+_DATA_SCALARS = TYPES - {"void", "Type", "ByteBuf"}
 _DATA_DECLARATIONS = {"type", "enum"}
 _MAX_STORAGE_DEPTH = 64
 _MAX_DISPLAY_LENGTH = 4096
@@ -76,7 +76,7 @@ class GenericData:
             self.check_field_type(ty.elem, parameters, node)
         else:
             declaration = self.declarations.get(ty.name)
-            if ty.name not in _DATA_SCALARS | parameters | {"IO"} and (
+            if ty.name not in _DATA_SCALARS | parameters | {"IO", "ByteBuf"} and (
                     declaration is None or declaration.kind == "fn"):
                 self.fail("E102", f"Unknown or non-storable field type {ty}", node)
 

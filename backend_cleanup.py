@@ -84,6 +84,8 @@ class DestructionPlans:
             self._active.remove(ty)
 
     def _plan(self, ty):
+        if ty.name == 'ByteBuf':
+            return DestructionPlan(ty, True, (ReleaseBuffer(),))
         if ty.name == 'buffer':
             if ty.elem is None:
                 raise ValueError('Missing buffer element type')

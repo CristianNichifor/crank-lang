@@ -39,23 +39,33 @@ class EnumPayloadRef:
 
 @dataclass
 class Buffer:
-    data: list
+    data: list | bytearray
     owner: object = None
     released: bool = False
     bound: bool = False
     # Reserved buffers keep capacity in data and own only the initialized prefix.
     element_type: Ty | None = None
     initialized: int = 0
+    # ByteBuf and the Buffer(u8) produced by into_bytes share a slab.
+    prefix_length: int | None = None
     def __deepcopy__(self, memo): return self
-    def __len__(self): return len(self.data) if self.element_type is None else self.initialized
+    def __len__(self):
+        if self.prefix_length is not None: return self.prefix_length
+        return len(self.data) if self.element_type is None else self.initialized
     def __getitem__(self, key):
         if self.released: raise ValueError("Use of released buffer")
+        if self.prefix_length is not None and not 0 <= key < self.prefix_length:
+            raise IndexError("Index outside the initialized buffer prefix")
         return self.data[key]
     def __setitem__(self, key, value):
         if self.released: raise ValueError("Use of released buffer")
+        if self.prefix_length is not None and not 0 <= key < self.prefix_length:
+            raise IndexError("Index outside the initialized buffer prefix")
         self.data[key] = value
     def __iter__(self):
-        return iter(self.data) if self.element_type is None else islice(self.data, self.initialized)
+        if self.prefix_length is not None or self.element_type is not None:
+            return islice(self.data, len(self))
+        return iter(self.data)
     def __eq__(self, other):
         if isinstance(other, (Buffer, Slice, list)):
             return list(self) == list(other)
@@ -428,6 +438,45 @@ class Interpreter:
         if op == "<<": return a << b
         if op == ">>": return a >> b
         raise Fault("R099", f"Unknown operator {op}", n.token)
+    def extend_bytebuf(self, destination, additional, source=None):
+        limit = 64 * 1024 * 1024
+        length = len(destination)
+        if additional > limit - length:
+            return Result(error="allocation failed")
+        needed = length + additional
+        capacity = len(destination.data)
+        if needed <= capacity and (source is None or not additional):
+            return Result()
+        if needed <= capacity:
+            targets = (capacity,)
+        else:
+            geometric = max(8, needed) if capacity == 0 else needed
+            if 0 < capacity <= limit // 2:
+                geometric = max(capacity * 2, needed)
+            targets = (geometric, needed) if geometric != needed else (needed,)
+        for target in targets:
+            try:
+                result = Result()
+                slab = destination.data
+                live = self.live
+                if target != capacity:
+                    slab = bytearray(target)
+                    if length:
+                        memoryview(slab)[:length] = memoryview(destination.data)[:length]
+                    live += capacity == 0
+                # With spare capacity, only the unpublished tail changes.
+                if source is not None:
+                    for index, value in enumerate(source, length):
+                        slab[index] = value
+            except MemoryError:
+                continue
+            destination.data = slab
+            self.live = live
+            if source is not None:
+                destination.prefix_length = needed
+            return result
+        return Result(error="allocation failed")
+
     def call(self, n):
         name, args = self.checker.call_parts(n)
         if name == "view": return view_of(self.expr(args[0]))
@@ -449,6 +498,42 @@ class Interpreter:
             except OSError: return Result(error="output write failed")
             return Result()
         if name == "live_allocations": return self.live
+        if name == "bytebuf_with_capacity":
+            capacity = self.expr(args[0])
+            if capacity > 64 * 1024 * 1024:
+                return Result(error="allocation failed")
+            try:
+                result = Result(Buffer(bytearray(capacity), prefix_length=0))
+            except MemoryError:
+                return Result(error="allocation failed")
+            self.transfer(result.value, self.resource_scopes[-1])
+            if capacity: self.live += 1
+            return result
+        if name in {"bytebuf_reserve", "bytebuf_append_slice", "bytebuf_clear"}:
+            destination = self.ref(args[0].children[0]).get()
+            if name == "bytebuf_clear":
+                destination.prefix_length = 0
+                return None
+            operand = self.expr(args[1])
+            if name == "bytebuf_reserve":
+                return self.extend_bytebuf(destination, operand)
+            source = view_of(operand)
+            return self.extend_bytebuf(destination, len(source), source)
+        if name in {"bytebuf_len", "bytebuf_capacity"}:
+            source = self.expr(args[0])
+            return len(source) if name == "bytebuf_len" else len(source.data)
+        if name == "bytebuf_into_bytes":
+            source = self.expr(args[0])
+            length = len(source)
+            if length:
+                result = Buffer(source.data, prefix_length=length)
+                source.data = []
+                source.prefix_length = 0
+            else:
+                result = Buffer([])
+            self.release(source)
+            self.transfer(result, self.resource_scopes[-1])
+            return result
         if name == "buffer_capacity": return len(self.expr(args[0]).data)
         if name == "buffer_reserve":
             element = self.resolve(n.attrs["resolved"].elem.elem)
@@ -523,7 +608,7 @@ class Interpreter:
             scalar = element.name in NUMBERS or element.name == "bool"
             try:
                 if name == "clone":
-                    data = list(original.data) if scalar else copy.deepcopy(original.data)
+                    data = list(original) if scalar else copy.deepcopy(original.data)
                 elif scalar:
                     data = [seed] * length
                 else:

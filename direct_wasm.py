@@ -8,7 +8,7 @@ import json
 import math
 import struct
 from tempfile import TemporaryDirectory
-from frontend import BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL
+from frontend import BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL
 from ir import lower
 from backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
 from wasm_binary import Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, const, call
@@ -76,11 +76,11 @@ class DirectWasmBackend:
         if ty in active:
             self.fail(node, f"recursive storage type {ty}")
         active.add(ty)
-        if ty.name == "buffer":
+        if ty.name in {"buffer", "ByteBuf"}:
             self.needs_allocator = True
         if ty.name in {"array", "slice", "error", "buffer"}:
             self.check_type(ty.elem, node, active)
-        elif ty.name == "str":
+        elif ty.name in {"str", "ByteBuf"}:
             pass
         elif ty.name in self.ir.records:
             record = self.ir.records[ty.name]
@@ -109,7 +109,7 @@ class DirectWasmBackend:
                        "array", "record", "variant", "member", "index", "slice",
                        "enum_is", "enum_take", "enum_borrow"}
         allocation_calls = {"buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations"}
-        allocation_calls |= BUFFER_MUTATION_INTRINSICS
+        allocation_calls |= BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS
         supported = {"assert", "assert_eq", "sqrt", "view", "fail", "buffer_capacity"} | allocation_calls
         def expression(n):
             if n.kind not in expressions:
