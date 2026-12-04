@@ -1,0 +1,71 @@
+import core.config.{parse,ParseResult,DiagnosticKind}
+
+fn inspect() -> !i32 {
+    // [s] LF k="A\n" with no final LF.
+    mut input = [11]u8 {91,115,93,10,107,61,34,65,92,110,34}
+    let parsed = try parse(input)
+    // The parsed result must own all three fields independently of the input.
+    input[1] = 88
+    input[4] = 89
+    input[7] = 90
+    match move parsed {
+        ParseResult.Invalid(_) { return -1 }
+        ParseResult.Parsed(list) {
+            assert_eq(list.storage.len, 1)
+            for entry in list.storage {
+                assert_eq(entry.section.len, 1)
+                assert_eq(entry.section[0], 115)
+                assert_eq(entry.key.len, 1)
+                assert_eq(entry.key[0], 107)
+                assert_eq(entry.value.len, 2)
+                assert_eq(entry.value[0], 65)
+                assert_eq(entry.value[1], 10)
+            }
+            return 1
+        }
+    }
+}
+
+fn first_error() -> !usize {
+    // Bad syntax in the first physical line; invalid UTF-8 later wins.
+    let bytes = [6]u8 {33,10,35,32,192,128}
+    let parsed = try parse(bytes)
+    match move parsed {
+        ParseResult.Parsed(_) { return 0 }
+        ParseResult.Invalid(d) {
+            assert(d.kind == DiagnosticKind.InvalidUtf8())
+            assert_eq(d.start, 0)
+            return d.end
+        }
+    }
+}
+export fn probe() -> i32 {
+    assert_eq(inspect() catch -2, 1)
+    assert_eq(live_allocations(), 0)
+    assert_eq(first_error() catch 0, 6)
+    assert_eq(live_allocations(), 0)
+    return 17
+}
+fn main() {}
+test "parsed fields own their bytes and malformed UTF-8 takes precedence" {
+    assert_eq(probe(),17)
+    assert_eq(probe(),17)
+}
+
+fn late_duplicate() -> !usize {
+    // a="x" CRLF a="y"; the first entry has live key/value storage.
+    let bytes = [12]u8 {97,61,34,120,34,13,10,97,61,34,121,34}
+    let parsed = try parse(bytes)
+    match move parsed {
+        ParseResult.Parsed(_) { return 0 }
+        ParseResult.Invalid(d) {
+            assert(d.kind == DiagnosticKind.DuplicateKey())
+            assert_eq(d.start,7)
+            return d.end
+        }
+    }
+}
+test "a duplicate after CRLF releases previously committed entries" {
+    assert_eq(late_duplicate() catch 0,8)
+    assert_eq(live_allocations(),0)
+}
