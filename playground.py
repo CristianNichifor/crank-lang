@@ -2,6 +2,7 @@
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 import json
+import io
 import base64
 import tempfile
 import subprocess
@@ -59,7 +60,10 @@ class Handler(BaseHTTPRequestHandler):
                         artifacts,manifest=build(checker,tmp,target="wasm")
                     wasm=(Path(tmp)/"module.wasm").read_bytes()
                 return self.respond(200,{"ok":True,"backend":backend,"manifest":manifest,"wasm":base64.b64encode(wasm).decode(),"bytes":len(wasm)})
-            result = evaluate(source, action)
+            input_text = data.get("input", "")
+            if not isinstance(input_text, str): raise ValueError("Input must be UTF-8 text")
+            input_stream = io.BytesIO(input_text.encode("utf-8"))
+            result = evaluate(source, action, input_reader=input_stream.read)
             return self.respond(200, result)
         except Fault as e: return self.respond(200,{"ok":False,"diagnostics":[e.diagnostic.render(source,"editor.uni")]})
         except subprocess.CalledProcessError as e: return self.respond(500,{"error":e.stderr})
