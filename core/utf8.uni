@@ -1,0 +1,38 @@
+module core.utf8
+
+fn is_continuation(byte: u8) -> bool {
+    return byte >= 128 and byte <= 191
+}
+
+export fn validate(bytes: []u8) -> !void {
+    mut index: usize = 0
+    while index < bytes.len {
+        let lead = bytes[index]
+        if lead < 128 {
+            index += 1
+            continue
+        }
+        // The allowed non-ASCII lead ranges are C2–DF, E0–EF and F0–F4.
+        if lead < 194 or lead > 244 { return fail("invalid UTF-8") }
+        mut width: usize = 2
+        if lead >= 240 { width = 4 }
+        else if lead >= 224 { width = 3 }
+        if width > bytes.len - index { return fail("invalid UTF-8") }
+
+        let second = bytes[index + 1]
+        if !is_continuation(second) { return fail("invalid UTF-8") }
+        // E0 and F0 reject overlong forms. ED excludes surrogates.
+        // F4 stops at U+10FFFF.
+        if (lead == 224 and second < 160) or (lead == 237 and second > 159)
+            or (lead == 240 and second < 144) or (lead == 244 and second > 143) {
+            return fail("invalid UTF-8")
+        }
+        let end = index + width
+        index += 2
+        while index < end {
+            if !is_continuation(bytes[index]) { return fail("invalid UTF-8") }
+            index += 1
+        }
+    }
+    return
+}
