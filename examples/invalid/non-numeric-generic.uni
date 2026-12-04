@@ -1,3 +1,3 @@
-// expect: E130
+// expect: E103
 fn scale(comptime T: Type, value: T) -> T { return value * value }
 fn main() { print(scale(str, "hello")) }

@@ -51,7 +51,7 @@ class BufferFoundationTests(unittest.TestCase):
             ('', 'a: Buffer([0]Buffer(u8))'),
             ('type Item { a: [2]Buffer(i32) } type Nested { rows: Buffer(Item) }',
              'a: Buffer(Nested)'),
-            ('', 'comptime T: Type, a: Buffer(T)'),
+            ('', 'comptime T: Type, a: Buffer(!T)'),
             ('', 'comptime N: usize, a: Buffer([N]u8)'),
         ]:
             with self.subTest(params=params):
@@ -59,6 +59,22 @@ class BufferFoundationTests(unittest.TestCase):
                 self.assertEqual([d.code for d in errors], ['E122'])
 
         self.checked('type Owner { a: [2]Buffer(i32) } fn use(a: Buffer(Owner)) {}')
+
+    def test_symbolic_buffer_signatures_recheck_specialized_element(self):
+        source = """
+            fn consume(comptime T:Type, b:Buffer(T)) {}
+            fn empty(comptime T:Type)->!Buffer(T) { return fail("empty") }
+            fn use(comptime T:Type)->!void {
+                let b = try empty(T)
+                consume(T, move b)
+                return
+            }
+        """
+        lower(self.checked(source + 'fn main()->!void { try use(u8) return }'))
+        checker = self.checked(source + 'fn main()->!void { try use(str) return }')
+        with self.assertRaises(Fault) as err:
+            lower(checker)
+        self.assertEqual(err.exception.diagnostic.code, 'E122')
 
     def test_value_and_evaluation_fixtures_on_reused_instances(self):
         for name in ('buffer-fill-order.uni', 'buffer-fill-values.uni'):
