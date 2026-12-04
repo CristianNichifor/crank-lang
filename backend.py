@@ -16,8 +16,10 @@ from backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constr
                               plan_condition, plan_move)
 from backend_access import plan_index, plan_range
 from backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast
-from resource_profile import (PROFILE_ARTIFACT, prepare_freestanding, validate_profile,
-                              verify_freestanding_wasm, write_profile_evidence)
+from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
+                              has_wasm_evidence, prepare_freestanding, validate_profile, validate_wasm_memory_pages,
+                              verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
+                              write_profile_evidence)
 
 CTYPES = {name: scalar.ctype for name, scalar in SCALARS.items()} | {"str": "uni_str"}
 PYCTYPES = {"i32": ctypes.c_int32, "u32": ctypes.c_uint32, "i64": ctypes.c_int64, "u64": ctypes.c_uint64, "usize": ctypes.c_uint64, "u8": ctypes.c_uint8, "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
@@ -750,10 +752,12 @@ class CBackend:
         source="/* Generated from unified.typed-ir.v2. */\n"+header+"\n"+"\n".join(v[1] for v in self.types.values())+"\n"+self.layout_assertions()+"\n"+self.access_helpers()+"\n"+self.helper_source()+"\n"+"\n".join(signatures+bodies)+"\n"
         return source,manifest
 
-def build(checker, output, target="both", optimize=False, *, native_artifact=None, profile="hosted"):
+def build(checker, output, target="both", optimize=False, *, native_artifact=None,
+          profile="hosted", wasm_memory_pages=None):
     if target not in {"both", "native", "wasm"}:
         raise ValueError(f"Unknown build target: {target}")
     validate_profile(profile, target)
+    validate_wasm_memory_pages(wasm_memory_pages, target)
     if native_artifact not in {None, "exe", "shared", "both"}:
         raise ValueError("native_artifact must be exe, shared, or both")
     if native_artifact is not None and target == "wasm":
@@ -766,19 +770,26 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         raise ValueError(f"--native-artifact {native_artifact} requires a main entry point")
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
-    if profile == "freestanding":
-        with TemporaryDirectory(dir=output, prefix=".freestanding-") as staging:
+    preserve_previous = target in {"wasm", "both"} and has_wasm_evidence(output)
+    if profile == "freestanding" or wasm_memory_pages is not None or preserve_previous:
+        with TemporaryDirectory(dir=output, prefix=".wasm-build-") as staging:
             staged = _build_artifacts(emitter, source, manifest, compiler, Path(staging),
-                                      target, optimize, native_artifact, debug_dir=output)
+                                      target, optimize, native_artifact, debug_dir=output,
+                                      wasm_memory_pages=wasm_memory_pages)
             artifacts = [artifact.replace(output / artifact.name) for artifact in staged]
     else:
         artifacts = _build_artifacts(emitter, source, manifest, compiler, output,
                                      target, optimize, native_artifact)
+    if target in {"wasm", "both"}:
+        if profile == "hosted":
+            (output / PROFILE_ARTIFACT).unlink(missing_ok=True)
+        if wasm_memory_pages is None:
+            (output / MEMORY_ARTIFACT).unlink(missing_ok=True)
     return artifacts, manifest
 
 
 def _build_artifacts(emitter, source, manifest, compiler, output, target, optimize,
-                     native_artifact, *, debug_dir=None):
+                     native_artifact, *, debug_dir=None, wasm_memory_pages=None):
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
     (output/"module.ir.json").write_text(json.dumps(emitter.ir.dump(),indent=2)+"\n")
@@ -791,6 +802,8 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         declarations.append(f"{public_types[spec['return']]} {spec['symbol']}({parameters});")
     (output/"module.h").write_text("#ifndef UNIFIED_MODULE_H\n#define UNIFIED_MODULE_H\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n"+"\n".join(declarations)+"\n#ifdef __cplusplus\n}\n#endif\n#endif\n")
     common=[compiler,"-std=c11","-O2" if optimize else "-O0","-g","-ffp-contract=off","-fno-fast-math","-Wall","-Werror","-Wno-unused-variable","-Wno-unused-function",str(cfile)]
+    if debug_dir is not None:
+        common.append(f"-fdebug-prefix-map={output}={debug_dir}")
     artifacts=[cfile,output/"module.h",output/"module.json",output/"module.ir.json",output/"module.layouts.json"]
     if target in {"native","both"}:
         if native_artifact != "exe":
@@ -806,17 +819,28 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         wasm_command = [*common, "--target=wasm32", "-ffreestanding", "-fno-builtin", "-nostdlib",
                         "-Wl,--no-entry", "-Wl,--export-memory",
                         *(f'-Wl,--export={v["symbol"]}' for v in manifest.values())]
-        if debug_dir is not None:
-            wasm_command.append(f"-fdebug-prefix-map={output}={debug_dir}")
-        subprocess.run([*wasm_command, "-o", str(dest)], check=True,
-                       capture_output=True, text=True, timeout=60)
+        if wasm_memory_pages is not None:
+            size = wasm_memory_pages * WASM_PAGE_BYTES
+            wasm_command.extend([f"-Wl,--initial-memory={size}", f"-Wl,--max-memory={size}"])
+        try:
+            subprocess.run([*wasm_command, "-o", str(dest)], check=True,
+                           capture_output=True, text=True, timeout=60)
+        except subprocess.CalledProcessError as error:
+            detail = error.stderr or ""
+            if wasm_memory_pages is not None and ("initial memory too small" in detail
+                                                   or "maximum memory too small" in detail):
+                raise ValueError(f"Wasm memory budget of {wasm_memory_pages} pages cannot fit static data "
+                                 f"and the reserved stack.\n{detail.strip()}") from error
+            raise
         artifacts.append(dest)
-        if emitter.profile == "freestanding":
+        if emitter.profile == "freestanding" or wasm_memory_pages is not None:
             binary = dest.read_bytes()
+        if emitter.profile == "freestanding":
             verified = verify_freestanding_wasm(binary)
             artifacts.append(write_profile_evidence(output, "clang", emitter.reachability, binary, verified))
-        else:
-            (output / PROFILE_ARTIFACT).unlink(missing_ok=True)
+        if wasm_memory_pages is not None:
+            verified = verify_wasm_memory(binary, wasm_memory_pages)
+            artifacts.append(write_memory_evidence(output, binary, verified))
     return artifacts
 
 def native_call(directory,name,args):

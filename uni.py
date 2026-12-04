@@ -172,6 +172,8 @@ def main():
     s.add_argument("--target", choices=["both", "native", "wasm"], default="both")
     s.add_argument("--profile", choices=["hosted", "freestanding"], default="hosted",
                    help="Freestanding requires --target wasm and prohibits host I/O and allocation")
+    s.add_argument("--wasm-memory-pages", type=int, metavar="N",
+                   help="Fix initial and maximum Wasm memory to N pages (2–65536), requires --target wasm")
     s.add_argument("--native-artifact", choices=["exe", "shared", "both"],
                    help="Select native link products (default: shared library plus executable when main exists)")
     s.add_argument("--release", action="store_true", help="Use Clang -O2 instead of -O0")
@@ -200,8 +202,9 @@ def main():
             if value is not None: print(format_value(value))
             return 0
         if args.command == "build":
-            from resource_profile import validate_profile
+            from resource_profile import validate_profile, validate_wasm_memory_pages
             validate_profile(args.profile, args.target)
+            validate_wasm_memory_pages(args.wasm_memory_pages, args.target)
         source = Path(args.file).read_text()
         if args.command == "tokens":
             _, parser, _, diagnostics = compile_source(source)
@@ -217,11 +220,13 @@ def main():
                 if args.native_artifact is not None:
                     raise ValueError("--native-artifact requires --target native or both")
                 from direct_wasm import build
-                artifacts, _ = build(checker, args.output, profile=args.profile)
+                artifacts, _ = build(checker, args.output, profile=args.profile,
+                                     wasm_memory_pages=args.wasm_memory_pages)
             else:
                 from backend import build
                 artifacts, _ = build(checker, args.output, args.target, args.release,
-                                     native_artifact=args.native_artifact, profile=args.profile)
+                                     native_artifact=args.native_artifact, profile=args.profile,
+                                     wasm_memory_pages=args.wasm_memory_pages)
             for path in artifacts: print(path)
             return 0
         ast, checker, diagnostics, _ = compile_path(args.file)

@@ -15,17 +15,20 @@ from wasm_binary import Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_
 from backend_layouts import BackendLayouts
 from wasm_abi import SCALARS, is_aggregate, signature, align, STACK_TOP, MEMORY_PAGES
 from backend_cleanup import DestructionPlans
-from resource_profile import (PROFILE_ARTIFACT, prepare_freestanding, validate_profile,
-                              verify_freestanding_wasm, write_profile_evidence)
+from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
+                              has_wasm_evidence, prepare_freestanding, validate_profile, validate_wasm_memory_pages,
+                              verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
+                              write_profile_evidence)
 import wasm_numeric
 
 IO_INTRINSICS = {"print", "read_stdin", "write_stdout"}
 
 
 class DirectWasmBackend:
-    def __init__(self, checker, *, profile="hosted"):
+    def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None):
         self.ir = checker if hasattr(checker, "exports") else lower(checker)
         self.profile = profile
+        self.wasm_memory_pages = wasm_memory_pages
         self.reachability = None
         if profile == "freestanding":
             self.ir, self.reachability = prepare_freestanding(self.ir)
@@ -192,9 +195,16 @@ class DirectWasmBackend:
             # Intern formatting data and declare imports before fixing the heap base
             # and reserving indices for allocator, I/O and language functions.
             install_io_imports(self)
+        if self.memory or self.wasm_memory_pages is not None:
+            pages = max(MEMORY_PAGES, (self.pool_end + WASM_PAGE_BYTES - 1) // WASM_PAGE_BYTES)
+            maximum = None if self.needs_allocator else pages
+            if self.wasm_memory_pages is not None:
+                if self.wasm_memory_pages < pages:
+                    raise ValueError(f"Wasm memory budget of {self.wasm_memory_pages} pages cannot fit static data "
+                                     f"and the reserved stack (needs {pages} pages)")
+                pages = maximum = self.wasm_memory_pages
+            self.module.declare_memory(pages, max_pages=maximum, export="memory")
         if self.memory:
-            pages = max(MEMORY_PAGES, (self.pool_end + 65535) // 65536)
-            self.module.declare_memory(pages, max_pages=None if self.needs_allocator else pages, export="memory")
             self.stack_global = self.module.declare_global("i32", STACK_TOP)
             for data, offset in self.strings.items():
                 if data:
@@ -415,23 +425,32 @@ class FunctionEmitter:
         self.backend.fail(n, f"unsupported statement {k}")
 
 
-def build(checker, output, *, profile="hosted"):
+def build(checker, output, *, profile="hosted", wasm_memory_pages=None):
     validate_profile(profile, "wasm")
-    emitter = DirectWasmBackend(checker, profile=profile)
+    validate_wasm_memory_pages(wasm_memory_pages, "wasm")
+    emitter = DirectWasmBackend(checker, profile=profile, wasm_memory_pages=wasm_memory_pages)
     binary, manifest = emitter.generate()
     if profile == "freestanding":
-        verified = verify_freestanding_wasm(binary)
+        profile_verified = verify_freestanding_wasm(binary)
+    if wasm_memory_pages is not None:
+        memory_verified = verify_wasm_memory(binary, wasm_memory_pages)
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
-    if profile == "freestanding":
-        with TemporaryDirectory(dir=output, prefix=".freestanding-") as staging:
+    if profile == "freestanding" or wasm_memory_pages is not None or has_wasm_evidence(output):
+        with TemporaryDirectory(dir=output, prefix=".wasm-build-") as staging:
             staging = Path(staging)
             artifacts = _write_artifacts(staging, binary, manifest, emitter.ir)
-            artifacts.append(write_profile_evidence(staging, "direct", emitter.reachability, binary, verified))
+            if profile == "freestanding":
+                artifacts.append(write_profile_evidence(staging, "direct", emitter.reachability, binary, profile_verified))
+            if wasm_memory_pages is not None:
+                artifacts.append(write_memory_evidence(staging, binary, memory_verified))
             artifacts = [artifact.replace(output / artifact.name) for artifact in artifacts]
     else:
         artifacts = _write_artifacts(output, binary, manifest, emitter.ir)
+    if profile == "hosted":
         (output / PROFILE_ARTIFACT).unlink(missing_ok=True)
+    if wasm_memory_pages is None:
+        (output / MEMORY_ARTIFACT).unlink(missing_ok=True)
     return artifacts, manifest
 
 

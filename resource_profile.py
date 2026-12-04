@@ -1,4 +1,4 @@
-"""Verify resource effects of lowered IR and the resulting freestanding Wasm."""
+"""Verify resource effects and memory configuration of emitted Wasm."""
 from dataclasses import replace
 from hashlib import sha256
 import json
@@ -13,6 +13,8 @@ _ALLOCATION_INTRINSICS = {
 }
 _HOST_INTRINSICS = {"print", "read_stdin", "write_stdout"}
 PROFILE_ARTIFACT = "module.profile.json"
+MEMORY_ARTIFACT = "module.memory.json"
+WASM_PAGE_BYTES = 65536
 
 
 def validate_profile(profile, target):
@@ -20,6 +22,19 @@ def validate_profile(profile, target):
         raise ValueError(f"Unknown resource profile: {profile}")
     if profile == "freestanding" and target != "wasm":
         raise ValueError("The freestanding profile requires --target wasm")
+
+
+def validate_wasm_memory_pages(pages, target):
+    if pages is None:
+        return
+    if target != "wasm":
+        raise ValueError("--wasm-memory-pages requires --target wasm")
+    if type(pages) is not int or not 2 <= pages <= 65536:
+        raise ValueError("--wasm-memory-pages must be an integer from 2 to 65536")
+
+
+def has_wasm_evidence(output):
+    return (output / PROFILE_ARTIFACT).exists() or (output / MEMORY_ARTIFACT).exists()
 
 
 def prepare_freestanding(ir):
@@ -180,20 +195,25 @@ def _instructions(body):
         raise ValueError("unexpected bytes after Wasm function end")
 
 
+def _sections(binary):
+    reader = _Reader(binary)
+    if reader.take(8) != b"\0asm\x01\0\0\0":
+        raise ValueError("expected a core Wasm module")
+    sections = {}
+    while reader:
+        kind = reader.byte()
+        payload = reader.take(reader.leb())
+        if kind:
+            if kind in sections or kind > 12:
+                raise ValueError(f"unsupported or repeated Wasm section {kind}")
+            sections[kind] = payload
+    return sections
+
+
 def verify_freestanding_wasm(binary):
     """Require zero imports and no memory.grow in any emitted function."""
     try:
-        reader = _Reader(binary)
-        if reader.take(8) != b"\0asm\x01\0\0\0":
-            raise ValueError("expected a core Wasm module")
-        sections = {}
-        while reader:
-            kind = reader.byte()
-            payload = reader.take(reader.leb())
-            if kind:
-                if kind in sections or kind > 12:
-                    raise ValueError(f"unsupported or repeated Wasm section {kind}")
-                sections[kind] = payload
+        sections = _sections(binary)
         if 2 in sections:
             imports = _Reader(sections[2])
             if imports.leb():
@@ -216,6 +236,39 @@ def verify_freestanding_wasm(binary):
     return {"imports": 0, "memory_grow": 0}
 
 
+def verify_wasm_memory(binary, expected_pages):
+    """Verify one local, unshared memory32 with exactly the requested limits."""
+    try:
+        sections = _sections(binary)
+        imports = _Reader(sections.get(2, b"\0"))
+        for _ in range(imports.leb()):
+            imports.take(imports.leb())  # Module name.
+            imports.take(imports.leb())  # Import name.
+            kind = imports.byte()
+            if kind == 2:
+                raise ValueError("Wasm contains imported memory")
+            if kind != 0:
+                raise ValueError(f"unsupported Wasm import kind {kind}")
+            imports.leb()  # Function type index.
+        if imports:
+            raise ValueError("invalid Wasm import section")
+
+        memory = _Reader(sections.get(5, b"\0"))
+        if memory.leb() != 1 or memory.leb() != 1:
+            raise ValueError("expected one local, unshared memory32 with a maximum")
+        initial, maximum = memory.leb(), memory.leb()
+        if memory:
+            raise ValueError("invalid Wasm memory section")
+        if initial != expected_pages or maximum != expected_pages:
+            raise ValueError(f"expected {expected_pages} pages, found initial {initial} and maximum {maximum}")
+    except ValueError as error:
+        raise ValueError(f"Wasm memory budget verification failed: {error}") from error
+    return {
+        "initial_pages": initial, "max_pages": maximum,
+        "initial_bytes": initial * WASM_PAGE_BYTES, "max_bytes": maximum * WASM_PAGE_BYTES,
+    }
+
+
 def write_profile_evidence(output, backend, reachability, binary, verified):
     artifact = output / PROFILE_ARTIFACT
     evidence = {
@@ -223,5 +276,12 @@ def write_profile_evidence(output, backend, reachability, binary, verified):
         "target": "wasm", "wasm_backend": backend, **reachability,
         "wasm": {**verified, "allocator": False, "sha256": sha256(binary).hexdigest()},
     }
+    artifact.write_text(json.dumps(evidence, indent=2) + "\n")
+    return artifact
+
+
+def write_memory_evidence(output, binary, verified):
+    artifact = output / MEMORY_ARTIFACT
+    evidence = {"format": "unified.wasm-memory.v1", **verified, "sha256": sha256(binary).hexdigest()}
     artifact.write_text(json.dumps(evidence, indent=2) + "\n")
     return artifact
