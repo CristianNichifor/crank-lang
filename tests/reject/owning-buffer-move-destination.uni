@@ -1,0 +1,11 @@
+// expect: E160
+type Item { bytes: Buffer(u8) }
+type Table { rows: Buffer(Item) }
+fn replace(table: Table) -> !Item {
+    return Item {bytes: try buffer(u8, table.rows.len)}
+}
+fn main() -> !void {
+    mut table = Table {rows: try buffer_reserve(Item, 1)}
+    try buffer_push(mut table.rows, try replace(move table))
+    return
+}

@@ -1,0 +1,66 @@
+type Item { id: i32, bytes: Buffer(u8) }
+type Table { rows: Buffer(Item) }
+enum Delivery { Empty, Ready(!Table) }
+
+fn dirty() -> !void {
+    mut bytes = try buffer(u8, 256)
+    for mut b in bytes { b = 255 }
+    return
+}
+fn make_table(n: usize) -> !Table {
+    mut rows = try buffer_reserve(Item, 6)
+    mut i: usize = 0
+    while i < n {
+        mut bytes = try buffer(u8, 3)
+        bytes[2] = (i + 2) as u8
+        try buffer_push(mut rows, Item {id: (i as i32) + 1, bytes: move bytes})
+        i += 1
+    }
+    return Table {rows: move rows}
+}
+fn consume(table: Table) -> i32 {
+    assert_eq(live_allocations(), table.rows.len + 1)
+    if table.rows.len == 0 { return 3 }
+    let last = table.rows.len - 1
+    return table.rows[last].id * 100 + (table.rows[last].bytes[2] as i32)
+}
+fn counted_table(n: usize, calls: mut i32) -> !Table {
+    calls += 1
+    return make_table(n)
+}
+fn from_temporary(n: usize, calls: mut i32) -> !i32 {
+    return (try counted_table(n, mut calls)).rows[n - 1].bytes[2] as i32
+}
+fn deliver(d: Delivery) -> !i32 {
+    match move d {
+        Delivery.Empty { return 0 }
+        Delivery.Ready(result) {
+            let table = try move result
+            return consume(move table)
+        }
+    }
+}
+export fn transfer(n: usize) -> i32 {
+    dirty() catch assert(false)
+    assert_eq(live_allocations(), 0)
+    let result = deliver(Delivery.Ready(make_table(n))) catch 91
+    assert_eq(live_allocations(), 0)
+    return result
+}
+fn main() {}
+test "move carries the prefix through a record, result and enum; dirty tail never owns" {
+    assert_eq(transfer(0), 3)
+    assert_eq(transfer(1), 102)
+    assert_eq(transfer(3), 304)
+    assert_eq(transfer(7), 91)
+    assert_eq(transfer(2), 203)
+}
+test "read a scalar from a returned table before dropping its temporary owner" {
+    mut calls = 0
+    assert_eq(from_temporary(3, mut calls) catch 0, 4)
+    assert_eq(calls, 1)
+    assert_eq(live_allocations(), 0)
+    assert_eq(from_temporary(7, mut calls) catch 91, 91)
+    assert_eq(calls, 2)
+    assert_eq(live_allocations(), 0)
+}

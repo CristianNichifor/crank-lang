@@ -1,0 +1,23 @@
+// exit: 0
+// output: "destination\nitem\ndestination\nitem\n"
+type Item { bytes: Buffer(u8) }
+fn slot() -> usize { print("destination") return 1 }
+fn offer() -> !Item {
+    print("item")
+    let b = try buffer(u8, 2)
+    return Item {bytes: move b}
+}
+fn work() -> !void {
+    mut slots = [2]Buffer(Item) {try buffer_reserve(Item, 0), try buffer_reserve(Item, 1)}
+    try buffer_push(mut slots[slot()], try offer())
+    buffer_push(mut slots[slot()], try offer()) catch assert_eq(live_allocations(), 2)
+    assert_eq(slots[0].len, 0)
+    assert_eq(slots[1].len, 1)
+    assert_eq(slots[1][0].bytes.len, 2)
+    return
+}
+fn main() -> !void {
+    try work()
+    assert_eq(live_allocations(), 0)
+    return
+}

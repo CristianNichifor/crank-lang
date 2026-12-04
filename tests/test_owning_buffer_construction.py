@@ -1,0 +1,183 @@
+"""Independent contract checks for fixed-capacity construction of owning records."""
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from backend import build, native_call
+from backend_cleanup import DestructionPlans, ForEachBuffer, ReleaseBuffer
+from backend_layouts import BackendLayouts
+from frontend import Fault, Ty, compile_source
+from ir import lower
+from runtime import Cell, Interpreter
+from wasm_binary import Module
+import test_direct_wasm as scalar
+
+
+FIXTURES = Path(__file__).parent / 'pass'
+ITEM = 'type Item { id: i32, bytes: Buffer(u8) }'
+
+
+class OwningBufferTests(unittest.TestCase):
+    checked = scalar.DirectWasmTests.checked
+    generate = scalar.DirectWasmTests.generate
+    execute = scalar.DirectWasmTests.execute
+    direct = scalar.DirectWasmTests.direct
+
+    def compare_exports(self, checker, name, vectors):
+        ir = lower(checker)
+        vm = Interpreter(ir)
+        fn = ir.functions[ir.exports[name]]
+        parameter = fn.attrs['params'][0].value
+        for n, value in vectors:
+            self.assertEqual(vm.invoke(fn, {parameter: Cell(n)}), value)
+            self.assertEqual(vm.live, 0)
+        cases = [(name, [str(n)]) for n, _ in vectors]
+        expected = [{'value': str(v)} for _, v in vectors]
+        self.assertEqual(self.direct(checker, cases), expected)
+        if scalar.CLANG:
+            with tempfile.TemporaryDirectory() as temp:
+                build(checker, temp, target='both')
+                self.assertEqual(self.execute(Path(temp), cases), expected)
+                for (_, args), (_, value) in zip(cases, vectors, strict=True):
+                    self.assertEqual(native_call(temp, name, args), value)
+
+    def test_partial_construction_and_moves_on_reused_instances(self):
+        for fixture, name, vectors in [
+            ('owning-buffer-construction.uni', 'rollback', [(4, 45), (0, 1), (3, 34), (1, 12)]),
+            ('owning-buffer-transfer.uni', 'transfer', [(7, 91), (0, 3), (3, 304), (1, 102)]),
+        ]:
+            with self.subTest(fixture=fixture):
+                checker = self.checked((FIXTURES / fixture).read_text())
+                self.compare_exports(checker, name, vectors * 3)
+
+    def test_exact_reserve_byte_limit_has_an_empty_prefix(self):
+        # Item's sole field occupies 16 bytes on both targets. An empty prefix
+        # makes the check independent of element initialization or page touching.
+        checker = self.checked("""
+            type Item { bytes: Buffer(u8) }
+            fn reserve(n: usize) -> !i32 {
+                let b = try buffer_reserve(Item, n)
+                assert_eq(b.len, 0)
+                return (live_allocations() + b.len) as i32
+            }
+            export fn probe(n: usize) -> i32 {
+                let result = reserve(n) catch -1
+                assert_eq(live_allocations(), 0)
+                return result
+            }
+        """)
+        self.compare_exports(checker, 'probe', [
+            (4194305, -1), (4194304, 1), (2**60, -1), (0, 0), (1, 1),
+        ])
+
+    def test_real_growth_failure_with_committed_prefix(self):
+        checker = self.checked("""
+            type Item { bytes: Buffer(u8) }
+            fn offer(n: usize) -> !Item {
+                mut b = try buffer(u8, n)
+                b[0] = 17
+                return Item {bytes: move b}
+            }
+            fn insert(rows: mut Buffer(Item), n: usize) -> !void {
+                try buffer_push(mut rows, try offer(n))
+                return
+            }
+            fn work(cap: usize, n: usize) -> !i32 {
+                mut rows = try buffer_reserve(Item, cap)
+                try insert(mut rows, n)
+                let result = insert(mut rows, n)
+                let len = rows.len
+                assert_eq(live_allocations(), 1 + len)
+                assert_eq(rows[0].bytes[0], 17)
+                if len == 1 { assert(result == oom()) }
+                return len as i32
+            }
+            fn oom() -> !void { return fail("allocation failed") }
+            export fn probe(cap: usize, n: usize) -> i32 {
+                let value = work(cap, n) catch -1
+                assert_eq(live_allocations(), 0)
+                return value
+            }
+        """)
+        declare = Module.declare_memory
+
+        def bounded(module, min_pages, max_pages=None, export=None):
+            return declare(module, min_pages, 2, export)
+
+        vectors = [(5000, 1, -1), (2, 48000, 1), (2, 8, 2)] * 4
+        with patch.object(Module, 'declare_memory', bounded):
+            actual = self.direct(checker, [('probe', [str(c), str(n)]) for c, n, _ in vectors])
+        self.assertEqual(actual, [{'value': str(v)} for _, _, v in vectors])
+
+    def test_capacity_layout_and_typed_cleanup(self):
+        checker = self.checked(ITEM + ' fn main() {}')
+        layouts = BackendLayouts(checker.records)
+        plans = DestructionPlans(checker.records)
+        owner = Ty('buffer', Ty('Item'))
+        plain = Ty('buffer', Ty('u8'))
+        for target in ('native64', 'wasm32'):
+            layout = layouts.layout(owner, target)
+            self.assertEqual((layout.size, layout.offset('data'), layout.offset('len'),
+                              layout.offset('capacity')), (24, 0, 8, 16))
+            for ty in (plain, Ty('slice', Ty('u8'))):
+                other = layouts.layout(ty, target)
+                self.assertEqual((other.size, other.offset('len')), (16, 8))
+                with self.assertRaises(KeyError):
+                    other.offset('capacity')
+        self.assertEqual(plans.plan(owner).actions,
+                         (ForEachBuffer(plans.plan(Ty('Item'))), ReleaseBuffer()))
+        self.assertEqual(plans.plan(plain).actions, (ReleaseBuffer(),))
+
+    def test_projection_and_transfer_restrictions(self):
+        declarations = ITEM + """
+            fn touch(x: mut i32) {}
+            fn use_view(x: []u8) {}
+            fn inspect(rows: mut Buffer(Item)) -> i32 { return rows.len as i32 }
+            fn check(rows: mut Buffer(Item), item: Item) -> !void {
+        """
+        for statement, code in [
+            ('let a = rows[0]', 'E122'), ('let a = move rows[0]', 'E122'),
+            ('let a = rows[0].bytes', 'E122'), ('let v = view(rows)', 'E122'),
+            ('let v = rows[0..1]', 'E122'), ('let v = view(rows[0].bytes)', 'E122'),
+            ('let v = rows[0].bytes[0..1]', 'E122'), ('use_view(rows[0].bytes)', 'E122'),
+            ('rows[0].id = 6', 'E110'), ('touch(mut rows[0].id)', 'E110'),
+            ('rows[0].bytes[0] = 5', 'E110'), ('for v in rows {}', 'E160'),
+            ('assert_eq(rows, rows)', 'E122'), ('let c = try clone(rows)', 'E122'),
+            ('let c = try buffer_fill(2, move item)', 'E122'), ('let c = try buffer(Item, 2)', 'E108'),
+            ('try buffer_push(rows, move item)', 'E111'), ('try buffer_push(mut rows, 0)', 'E103'),
+            ('try buffer_push(mut rows, item)', 'E160'),
+            ('buffer_push(mut rows, move item) catch print(item.id)', 'E160'),
+            ('try buffer_push(mut rows, Item {id: rows.len as i32, bytes: try buffer(u8, 1)})', 'E172'),
+            ('try buffer_push(mut rows, Item {id: inspect(mut rows), bytes: try buffer(u8, 1)})', 'E172'),
+        ]:
+            with self.subTest(statement=statement):
+                self.assert_rejected(declarations + statement + ' return }', code)
+
+    def test_reserve_element_admission(self):
+        prefix = ITEM + ' type Data { points: [2]i32 } '
+        self.checked(prefix + """
+            type Leaf { values: Buffer([2]Data) }
+            type Entry { enabled: bool, parts: [2]Leaf }
+            fn make() -> !Buffer(Entry) { return buffer_reserve(Entry, 3) }
+        """)
+        for declarations, ty in [
+            ('', 'Data'), ('', 'u8'),
+            ('type Outer { b: Buffer(Item) }', 'Outer'),
+            ('type Text { item: Item, words: [0]str }', 'Text'),
+            ('type ErrorField { item: Item, code: !bool }', 'ErrorField'),
+            ('enum Choice { None, Value(i32) } type Bad { c: Choice, item: Item }', 'Bad'),
+            ('context C { flag: bool } type Bad { item: Item, c: C }', 'Bad'),
+        ]:
+            with self.subTest(ty=ty):
+                self.assert_rejected(prefix + declarations +
+                                     f' fn main() {{ let r = buffer_reserve({ty}, 2) }}', 'E122')
+
+    def assert_rejected(self, source, code):
+        _, _, checker, diagnostics = compile_source(source)
+        if diagnostics:
+            self.assertEqual([d.code for d in diagnostics], [code])
+        else:
+            with self.assertRaises(Fault) as caught:
+                lower(checker)
+            self.assertEqual(caught.exception.diagnostic.code, code)

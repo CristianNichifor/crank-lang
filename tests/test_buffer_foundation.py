@@ -49,13 +49,16 @@ class BufferFoundationTests(unittest.TestCase):
             ('', 'a: Buffer(!bool)'),
             ('', 'a: Buffer([]u8)'),
             ('', 'a: Buffer([0]Buffer(u8))'),
-            ('type Owner { a: [2]Buffer(i32) }', 'a: Buffer(Owner)'),
+            ('type Item { a: [2]Buffer(i32) } type Nested { rows: Buffer(Item) }',
+             'a: Buffer(Nested)'),
             ('', 'comptime T: Type, a: Buffer(T)'),
             ('', 'comptime N: usize, a: Buffer([N]u8)'),
         ]:
             with self.subTest(params=params):
                 errors = compile_source(declarations + ' fn use(' + params + ') {}')[-1]
                 self.assertEqual([d.code for d in errors], ['E122'])
+
+        self.checked('type Owner { a: [2]Buffer(i32) } fn use(a: Buffer(Owner)) {}')
 
     def test_value_and_evaluation_fixtures_on_reused_instances(self):
         for name in ('buffer-fill-order.uni', 'buffer-fill-values.uni'):

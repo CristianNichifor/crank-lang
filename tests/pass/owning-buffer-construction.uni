@@ -1,0 +1,105 @@
+type Parts { chunks: [2]Buffer(u8) }
+type Item { number: i32, parts: Parts }
+
+fn make_item(number: i32, reject: bool, calls: mut i32) -> !Item {
+    calls += 1
+    mut a = try buffer(u8, 2)
+    a[0] = number as u8
+    if reject { return fail("offered item failed") }
+    mut b = try buffer(u8, 3)
+    b[1] = (number + 10) as u8
+    return Item {number: number, parts: Parts {chunks: [2]Buffer(u8) {move a, move b}}}
+}
+fn expect_count(want: usize) { assert_eq(live_allocations(), want) }
+fn full_error() -> !void { return fail("buffer full") }
+fn check_full(capacity: usize) -> !i32 {
+    mut rows = try buffer_reserve(Item, capacity)
+    assert_eq(rows.len, 0)
+    if capacity == 0 { expect_count(0) } else { expect_count(1) }
+    mut calls = 0
+    mut i: usize = 0
+    while i < capacity {
+        let v = try make_item((i as i32) + 1, false, mut calls)
+        try buffer_push(mut rows, move v)
+        i += 1
+        assert_eq(rows.len, i)
+    }
+    let keep = live_allocations()
+    let named = try make_item(19, false, mut calls)
+    // The fallback observes cleanup before the call's statement boundary.
+    buffer_push(mut rows, move named) catch expect_count(keep)
+    assert(buffer_push(mut rows, try make_item(21, false, mut calls)) == full_error())
+    assert_eq(calls, (capacity as i32) + 2)
+    assert_eq(rows.len, capacity)
+    expect_count(keep)
+    if capacity == 0 { return 7 }
+    return rows[0].number * 100 + (rows[capacity - 1].parts.chunks[1][1] as i32)
+}
+fn note_length(rows: mut Buffer(Item), seen: mut usize) { seen = rows.len }
+fn stop_after(count: usize, seen: mut usize, calls: mut i32) -> !i32 {
+    mut rows = try buffer_reserve(Item, 4)
+    defer note_length(mut rows, mut seen)
+    mut i: usize = 0
+    while i < count {
+        try buffer_push(mut rows, try make_item(i as i32, false, mut calls))
+        i += 1
+    }
+    try buffer_push(mut rows, try make_item(9, true, mut calls))
+    return -100
+}
+fn item_error() -> !i32 { return fail("offered item failed") }
+fn fail_leaf() -> !Buffer(u8) { return fail("missing leaf") }
+fn partial_offer(rows: mut Buffer(Item)) -> !void {
+    try buffer_push(mut rows, Item {number: 7, parts: Parts {
+        chunks: [2]Buffer(u8) {try buffer(u8, 3), try fail_leaf()}
+    }})
+    return
+}
+fn missing_leaf() -> !void { return fail("missing leaf") }
+fn check_partial_offer() -> !i32 {
+    mut rows = try buffer_reserve(Item, 2)
+    mut calls = 0
+    try buffer_push(mut rows, try make_item(8, false, mut calls))
+    assert(partial_offer(mut rows) == missing_leaf())
+    expect_count(3)
+    assert_eq(rows.len, 1)
+    return rows[0].number
+}
+export fn rollback(count: usize) -> i32 {
+    mut seen: usize = 33
+    mut calls = 0
+    assert(stop_after(count, mut seen, mut calls) == item_error())
+    assert_eq(seen, count)
+    assert_eq(calls, (count as i32) + 1)
+    expect_count(0)
+    return (seen as i32) * 10 + calls
+}
+fn reserve_only(count: usize) -> !usize {
+    let rows = try buffer_reserve(Item, count)
+    if count == 0 { expect_count(0) } else { expect_count(1) }
+    return rows.len
+}
+fn alloc_error() -> !usize { return fail("allocation failed") }
+fn main() {}
+test "reserve and full push consume exactly one offered item" {
+    assert_eq(check_full(0) catch 0, 7)
+    expect_count(0)
+    assert_eq(check_full(2) catch 0, 112)
+    expect_count(0)
+}
+test "failed item evaluation unwinds only the committed prefix" {
+    assert_eq(rollback(0), 1)
+    assert_eq(rollback(1), 12)
+    assert_eq(rollback(3), 34)
+    assert_eq(rollback(4), 45)
+    assert_eq(check_partial_offer() catch 0, 8)
+    expect_count(0)
+}
+test "empty reservations and checked count multiplication" {
+    assert_eq(reserve_only(0) catch 9, 0)
+    assert_eq(reserve_only(2) catch 9, 0)
+    expect_count(0)
+    assert(reserve_only(1677722) == alloc_error())
+    assert(reserve_only(9223372036854775808) == alloc_error())
+    expect_count(0)
+}

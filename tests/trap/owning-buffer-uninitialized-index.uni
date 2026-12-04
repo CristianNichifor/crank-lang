@@ -1,0 +1,9 @@
+// expect: R004
+type Item { id: i32, bytes: Buffer(u8) }
+fn main() -> !void {
+    mut rows = try buffer_reserve(Item, 3)
+    let data = try buffer(u8, 1)
+    try buffer_push(mut rows, Item {id: 5, bytes: move data})
+    print(rows[1].id)
+    return
+}
