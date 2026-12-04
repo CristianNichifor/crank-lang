@@ -16,6 +16,9 @@ from wasm_abi import SCALARS, is_aggregate, signature, align, STACK_TOP, MEMORY_
 from backend_cleanup import DestructionPlans
 import wasm_numeric
 
+IO_INTRINSICS = {"print", "read_stdin", "write_stdout"}
+
+
 class DirectWasmBackend:
     def __init__(self, checker):
         self.ir = checker if hasattr(checker, "exports") else lower(checker)
@@ -24,6 +27,7 @@ class DirectWasmBackend:
         self.helpers = {}
         self.manifest = {}
         self.layouts = BackendLayouts(self.ir.records)
+        self.io_calls = []
         self.memory = False
         self.equalities = {}
         self.strings = {}
@@ -70,12 +74,10 @@ class DirectWasmBackend:
             pass
         elif ty.name in self.ir.records:
             record = self.ir.records[ty.name]
-            if record.kind == "context":
-                self.fail(node, "capability storage is not supported yet")
             for field in record.children:
                 self.check_type(field.attrs["type"], node, active)
         else:
-            self.fail(node, f"unsupported type {ty}; capabilities are not supported yet")
+            self.fail(node, f"unsupported type {ty}")
         active.remove(ty)
         try:
             layout = self.layouts.layout(ty, "wasm32")
@@ -92,7 +94,7 @@ class DirectWasmBackend:
         self.allocator = install_allocator(self.module, heap_base)
 
     def validate(self):
-        statements = {"bind", "assign", "return", "expr", "defer", "drop", "if", "while", "for", "break", "continue"}
+        statements = {"bind", "assign", "return", "expr", "with", "defer", "drop", "if", "while", "for", "break", "continue"}
         expressions = {"literal", "name", "binary", "prefix", "cast", "call",
                        "array", "record", "variant", "member", "index", "slice", "enum_is", "enum_take"}
         def expression(n):
@@ -106,12 +108,13 @@ class DirectWasmBackend:
                 self.intern_string(n.value, n)
             if n.kind == "prefix" and n.value not in {"-", "!", "mut", "try", "move"}:
                 self.fail(n, f"unsupported prefix {n.value}")
-            if n.kind == "name" and n.value == "context":
-                self.fail(n, "capabilities are not supported yet")
             if n.kind == "call":
                 name, args = self.ir.call_parts(n)
                 supported = {"assert", "assert_eq", "sqrt", "view", "fail", "buffer", "clone", "live_allocations"}
-                if name not in self.ir.functions and name not in supported:
+                if name in IO_INTRINSICS:
+                    self.memory = True
+                    self.io_calls.append((name, n, args))
+                elif name not in self.ir.functions and name not in supported:
                     self.fail(n, f"unsupported intrinsic {name}")
                 if name in {"buffer", "clone", "live_allocations"}:
                     self.needs_allocator = True
@@ -132,7 +135,7 @@ class DirectWasmBackend:
                     block(n.attrs.get(key, ()))
         for fn in self.ir.functions.values():
             if fn.attrs.get("using"):
-                self.fail(fn, "capability parameters are not supported yet")
+                self.check_type(Ty(fn.attrs["using"]), fn)
             self.type(fn.attrs["return"], fn, allow_void=True)
             for p in fn.attrs["params"]:
                 if p.attrs["mutable"]:
@@ -141,14 +144,15 @@ class DirectWasmBackend:
             block(fn.children)
         for name in self.ir.exports.values():
             fn = self.ir.functions[name]
-            if (is_aggregate(fn.attrs["return"])
+            if (fn.attrs.get("using") or is_aggregate(fn.attrs["return"])
                     or any(p.attrs["mutable"] or is_aggregate(p.attrs["type"])
                            for p in fn.attrs["params"])):
-                self.fail(fn, "public exports require scalar value parameters and results; export a scalar adapter")
+                self.fail(fn, "public exports require scalar parameters/results and no using capability; export a scalar adapter")
         if "main" in self.ir.functions:
             fn = self.ir.functions["main"]
-            if fn.attrs["params"] or fn.attrs["return"] not in {VOID, Ty("i32"), Ty("error", VOID), Ty("error", Ty("i32"))}:
-                self.fail(fn, "main must take no parameters and return void, i32, !void or !i32")
+            main_results = {VOID, Ty("i32"), Ty("error", VOID), Ty("error", Ty("i32"))}
+            if fn.attrs["params"] or fn.attrs.get("using") or fn.attrs["return"] not in main_results:
+                self.fail(fn, "main must take no parameters or capability and return void, i32, !void or !i32")
             if fn.attrs["return"].name == "error":
                 self.intern_string("\n", fn)
         if self.needs_allocator:
@@ -169,8 +173,12 @@ class DirectWasmBackend:
     def generate(self):
         self.validate()
         main = self.ir.functions.get("main")
-        if main and main.attrs["return"].name == "error":
-            self.write_import = self.module.import_function("env", "write", ("i32", "i32"), None)
+        needs_host = bool(self.io_calls) or (main is not None and main.attrs["return"].name == "error")
+        if needs_host:
+            from direct_wasm_io import install_io_imports, install_io_helpers
+            # Intern formatting data and declare imports before fixing the heap base
+            # and reserving indices for allocator, I/O and language functions.
+            install_io_imports(self)
         if self.memory:
             pages = max(MEMORY_PAGES, (self.pool_end + 65535) // 65536)
             self.module.declare_memory(pages, max_pages=None if self.needs_allocator else pages, export="memory")
@@ -180,7 +188,9 @@ class DirectWasmBackend:
                     self.module.add_data(offset, data)
             if self.needs_allocator:
                 self.install_allocator()
-        # Reserve all language-function indices before generating any helper.
+        if needs_host:
+            install_io_helpers(self)
+        # Reserve language indices before emitting bodies, including recursive calls.
         for name, fn in self.ir.functions.items():
             params, result = signature(fn)
             self.functions[name] = self.module.declare_function(params, result)

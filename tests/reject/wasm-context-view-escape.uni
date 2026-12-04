@@ -1,0 +1,3 @@
+// expect: E171
+context State { data: [2]i32 }
+fn escape() -> []i32 using State { return context.data.view() }

@@ -33,6 +33,14 @@ class WasmABITests(unittest.TestCase):
                              (('i32', 'f64', 'i32', 'i32'), None))
         self.assertEqual(signature(fn([(Ty('Record'), True)], Ty('usize'))), (('i32',), 'i64'))
 
+    def test_context_pointer_follows_sret_and_ordinary_arguments(self):
+        params = [(Ty('f64'), False), (Ty('i64'), False)]
+        self.assertEqual(signature(fn(params, Ty('Record'), 'Counter')),
+                         (('i32', 'f64', 'i64', 'i32'), None))
+        self.assertEqual(signature(fn(params, Ty('i64'), 'Counter')),
+                         (('f64', 'i64', 'i32'), 'i64'))
+        self.assertEqual(signature(fn(using='IO')), (('i32',), None))
+
     def test_wasm32_layout_controls_storage_not_value_width(self):
         fields = [SimpleNamespace(value='byte', attrs={'type': Ty('u8')}),
                   SimpleNamespace(value='size', attrs={'type': Ty('usize')})]
@@ -65,7 +73,7 @@ class WasmABITests(unittest.TestCase):
 
     def test_nonconcrete_signatures_fail(self):
         for invalid in (fn([(VOID, False)]), fn([(Ty('Type'), False)]),
-                        fn(result=Ty('Type')), fn(using='IO')):
+                        fn(result=Ty('Type'))):
             with self.assertRaises(ValueError):
                 signature(invalid)
         generic = fn([(Ty('i32'), False)])

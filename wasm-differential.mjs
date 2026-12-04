@@ -45,7 +45,7 @@ async function run(program, name) {
     if (!(error instanceof WebAssembly.RuntimeError)) throw error;
     result = {trap: true};
   }
-  return {...result, output: Buffer.concat(output).toString('base64')};
+  return {...result, consumed: offset, output: Buffer.concat(output).toString('base64')};
 }
 const reference = await load(referenceDirectory), direct = await load(directDirectory);
 assert.deepStrictEqual(reference.manifest, direct.manifest, 'Export manifests differ');

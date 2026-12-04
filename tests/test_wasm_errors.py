@@ -378,14 +378,12 @@ class WasmErrorTests(unittest.TestCase):
                                   {'value': '1', 'output': [message, '\n']},
                                   {'value': str(len(message.encode('utf-8'))), 'output': []}])
 
-    def test_public_error_exports_and_remaining_features_rejected(self):
+    def test_public_error_exports_rejected(self):
         from direct_wasm import DirectWasmBackend
         sources = [
             'export fn value() -> !i32 { return 1 }',
             'export fn value(x: !i32) -> i32 { return x catch 0 }',
             'export fn bytes() -> !Buffer(u8) { return buffer(u8, 2) }',
-            'context C { x: i32 } fn unused() -> i32 using C { return context.x }',
-            'fn unused() { if false { print("still unsupported") } }',
         ]
         for source in sources:
             with self.subTest(source=source):

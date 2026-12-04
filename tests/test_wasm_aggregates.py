@@ -382,12 +382,11 @@ class WasmAggregateTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout), {'imports': 0, 'bytes': size})
 
-    def test_public_owner_abi_and_host_features_rejected(self):
+    def test_public_owner_and_context_abi_rejected(self):
         from direct_wasm import DirectWasmBackend
         sources = [
             'type Owner { data: Buffer(u8) } export fn consume(value: Owner) {}',
-            'context C { x: i32 } fn unused() -> i32 using C { return context.x }',
-            'fn unused() { if false { print(1) } }',
+            'context C { x: i32 } export fn get() -> i32 using C { return context.x }',
         ]
         for source in sources:
             with self.subTest(source=source):

@@ -16,12 +16,13 @@ textarea { display: block; width: 100%; height: 560px; resize: vertical; border:
 pre { font: 13px/1.65 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; padding: 16px; margin: 0; max-height: 560px; overflow: auto; }
 #status { font-size: 13px; margin-left: auto; color: #a4d5c3; } .wasm { margin-top: 20px; padding: 18px; border: 1px solid #2c3946; border-radius: 10px; }
 .wasm h2 { font-size: 16px; margin: 0 0 8px; } #wasmResult { font-family: ui-monospace, monospace; }
+#wasmInput { height: 85px; border: 1px solid #3b4a57; border-radius: 6px; margin: 8px 0; }
 footer { margin-top: 20px; } @media(max-width: 850px) { .grid { grid-template-columns: 1fr; } body { padding: 16px; } header { align-items: start; } }
 </style></head><body>
 <header><div><h1>Unified <span class="muted">/ language lab</span></h1><p class="muted">Edit a program. Check its types. Run it locally.</p></div><span class="badge">EXPERIMENTAL</span></header>
 <div class="toolbar"><label for="example">Example</label><select id="example"></select><button class="primary" data-action="run">Run</button><label for="wasmBackend">Wasm backend</label><select id="wasmBackend"><option value="clang">Clang · full language</option><option value="direct">Direct · experimental</option></select><button id="compile" class="primary">Compile & run Wasm</button><button data-action="check">Check</button><button data-action="test">Test</button><button data-action="ast">Inspect AST</button><span id="status">Ready</span></div>
 <div class="grid"><section class="panel"><div class="label">Source · .uni</div><textarea id="source" aria-label="Source code" spellcheck="false"></textarea></section><section class="panel"><div class="label">Output / diagnostics</div><pre id="output" role="status">Choose an example and press Run. Ctrl+Enter also runs the current program.</pre></section></div>
-<section class="wasm"><h2>Real WebAssembly exports</h2><p class="muted">Compile your editor source with the selected backend, then call its exports below. Try direct-ownership.uni for buffer cloning, reuse and deferred cleanup in Direct Wasm. Execution runs in a worker with a five-second timeout.</p><div class="toolbar"><select id="wasmFunction" aria-label="WebAssembly function"></select><input id="wasmArgs" aria-label="Arguments separated by commas" value="100" placeholder="Arguments, comma-separated"><button id="wasmCall">Call Wasm</button><span id="wasmResult">Loading module…</span></div></section>
+<section class="wasm"><h2>Real WebAssembly exports</h2><p class="muted">Compile your editor source with the selected backend, then call its exports below. Try direct-capabilities.uni for scoped contexts and input/output in Direct Wasm. Execution runs in a worker with a five-second timeout.</p><label for="wasmInput">Wasm input · UTF-8 text</label><textarea id="wasmInput" spellcheck="false" placeholder="Text provided to read_stdin when compiling or calling Wasm"></textarea><div class="toolbar"><select id="wasmFunction" aria-label="WebAssembly function"></select><input id="wasmArgs" aria-label="Arguments separated by commas" value="100" placeholder="Arguments, comma-separated"><button id="wasmCall">Call Wasm</button><span id="wasmResult">Loading module…</span></div></section>
 <footer class="muted">Supported: functions, fixed arrays, read-only views, explicit mutability, type/integer generics, affine shapes, enums, exhaustive matching, UFCS, contexts, errors, loops, and tests.<br>Move-only buffers, deterministic cleanup, native/Wasm compilation, and real module imports through the CLI. Inferred returned views and last-use cleanup; no async; this is an experimental language. Source stays on this machine; examples are not saved.</footer>
 <script>
 const editor = document.querySelector('#source'), output = document.querySelector('#output'), status = document.querySelector('#status');
@@ -32,7 +33,7 @@ function runWasm(bytes, manifest, name, args=[]) {
     const timeout=setTimeout(()=>{worker.terminate();reject(new Error('Wasm execution exceeded five seconds'));},5000);
     worker.onmessage=({data})=>{clearTimeout(timeout);worker.terminate();data.ok?resolve(data):reject(new Error(data.error));};
     worker.onerror=e=>{clearTimeout(timeout);worker.terminate();reject(new Error(e.message));};
-    worker.postMessage({bytes,manifest,name,args});
+    worker.postMessage({bytes,manifest,name,args,input:document.querySelector("#wasmInput").value});
   });
 }
 function loadExports(bytes, exports, preferred) {
@@ -88,6 +89,7 @@ document.querySelector('#wasmCall').onclick = async () => {
     if (parts.length !== spec.params.length) throw new Error(`Expected ${spec.params.length} arguments`);
     const result=await runWasm(wasm,manifest,document.querySelector('#wasmFunction').value,parts);
     document.querySelector('#wasmResult').textContent = '→ ' + String(result.result);
+    if (result.stdout) output.textContent = result.stdout;
   } catch(e) { document.querySelector('#wasmResult').textContent=e.message; }
 };
 document.querySelector('#compile').onclick=async()=>{

@@ -115,6 +115,7 @@ static uni_str uni_read_all(uni_u8 **out, uni_u64 *length) {
             uni_u64 next=capacity ? capacity*2 : 4096;
             if (next>UNI_ALLOCATION_LIMIT) {
                 uni_u8 extra; int count=uni_input(&extra,1);
+                if (count>1) uni_trap();
                 if (!count) break;
                 uni_release(data);
                 return count<0 ? (uni_str){"input read failed",17} : (uni_str){"allocation failed",17};

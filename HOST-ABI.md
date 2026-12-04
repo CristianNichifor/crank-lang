@@ -1,0 +1,69 @@
+# Core Wasm host contract
+
+Both Clang and Direct Wasm use these synchronous `env` imports. This is a private
+core-Wasm integration contract, not WASI or the Component Model canonical ABI.
+Guest `usize` values remain 64-bit; host buffer pointers and lengths below are
+unsigned wasm32 offsets/counts carried in i32 values.
+
+| Import | Core signature | Meaning |
+|---|---|---|
+| `write` | `(i32 pointer, i32 length) -> void` | Append UTF-8 diagnostic or print text, preserving NULs and an initial BOM. |
+| `integer` | `(i64 value, i32 unsigned) -> void` | Append signed or unsigned decimal text. |
+| `number` | `(f64 value, i32 precision) -> void` | Append the existing f32/f64 print representation; precision is 32 or 64. |
+| `read` | `(i32 pointer, i32 capacity) -> i32` | Fill at most capacity bytes; return a count, zero for EOF, or a negative status for failure. |
+| `write_bytes` | `(i32 pointer, i32 length) -> i32` | Write all supplied bytes; return zero for success or nonzero for failure. |
+
+`write_bytes` does not return a partial-write count. Adapters backed by partial-write
+APIs must complete the write or report failure. Binary output must not pass through
+a UTF-8 decoder before delivery. Formatted output and byte output preserve their
+program order. `print` retains its existing capability-free diagnostic behavior;
+`read_stdin` and `write_stdout` require the language's `IO` context.
+
+## JavaScript integration
+
+`instantiate(bytes, write, io)` in `wasm-runtime.mjs` accepts a text callback and
+optional `io.read(view)` / `io.write(view)` callbacks. It returns an instance facade
+whose exports guard against synchronous same-instance reentry. Every entry releases
+the guard in `finally`, including after traps and host exceptions. Custom hosts
+that instantiate modules themselves must enforce the same no-reentry rule: public
+entry wrappers reset the guest shadow stack and are not nested-entry points.
+
+I/O callbacks receive borrowed `Uint8Array` views. Read callbacks fill the view;
+write callbacks read it. Callbacks must not retain these views, mutate unrelated
+guest memory, or grow guest memory. Copy bytes to retain them. The adapter creates
+a fresh view on each call because guest memory growth can invalidate old views.
+Callbacks must complete synchronously; Promise results are rejected. I/O statuses
+must be signed i32 integers, and read counts exceeding capacity are rejected.
+
+Missing read/write-byte callbacks return a failure status, producing `input read
+failed` or `output write failed` language errors. A malformed callback result,
+thrown host exception, or reentry attempt aborts execution instead. Guest cleanup
+does not run on these aborts; discard the instance if abandoned heap allocations
+must be reclaimed. The adapter is a host programming contract, not isolation from
+an embedding application that already has access to guest memory.
+
+## Input ownership and resource limits
+
+`read_stdin` accumulates input in guest-owned storage, growing capacity from 4096
+bytes up to the existing 64 MiB limit. It probes for EOF at the limit: exactly
+64 MiB succeeds, additional input produces `allocation failed`. Read failures and
+allocation failures release partial storage. Empty input returns an empty buffer
+without a live allocation. Successful buffers follow ordinary move/destruction
+rules; no host-owned language objects cross the boundary.
+
+The browser worker supplies preloaded UTF-8 input, accumulates output bytes up to
+64 KiB, and decodes once for display. It returns `stdoutBytes` as well as display
+text. The playground terminates execution after five seconds. These are playground
+limits, not language-level memory quotas or async semantics.
+
+## Scope and future adapters
+
+`using` passes a lexical context pointer; `IO {}` is currently an empty marker.
+It does not select an arbitrary runtime, grant an unforgeable permission, or choose
+an allocator. Authority comes from the embedding application's supplied imports.
+No filesystem or network access is exposed by this contract.
+
+WASI, Component Model interfaces, suspension, task cancellation, resource handles,
+and bounded allocator profiles require their own contracts and validation. They
+can build on this boundary without changing ordinary business logic to manipulate
+host pointers directly.

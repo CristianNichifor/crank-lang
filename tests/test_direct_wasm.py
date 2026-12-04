@@ -277,7 +277,7 @@ class DirectWasmTests(unittest.TestCase):
 
     def test_generic_validation_follows_concrete_ir(self):
         from direct_wasm import DirectWasmBackend
-        template = 'fn template(comptime T: Type, x: T) { print(1) } '
+        template = 'fn template(comptime T: Type, x: T) { let a = [0][1048576][1048576]T {} } '
         checker = self.checked(template + 'export fn answer() -> i32 { return 42 }')
         typed = lower(checker)
         self.assertEqual(self.generate(checker), self.generate(typed))
@@ -320,14 +320,12 @@ class DirectWasmTests(unittest.TestCase):
                     {'value': '1'}, {'trap': True}, {'value': '1'}, {'value': '0'}]
         self.assertEqual(self.differential(self.checked(source), cases), expected)
 
-    def test_unsupported_features_rejected_even_when_uncalled_or_dead(self):
+    def test_unsupported_public_signatures_and_internal_layouts(self):
         sources = {
-            'print': 'fn unused() { print(1) }',
-            'after return': 'fn unused() { return print(1) }',
-            'dead print': 'fn unused() { if false { print(1) } }',
+            'oversize unused argument': 'fn unused(x: [1048576][1048576]i32) {}',
             'public buffer': 'export fn consume(x: Buffer(u8)) {}',
-            'capability': 'context C { x: i32 } fn unused() -> i32 using C { return context.x }',
-            'deferred print': 'fn unused() { defer print(1) }',
+            'public capability': 'export fn requires_io() using IO {}',
+            'capability main': 'fn main() using IO {}',
         }
         from direct_wasm import DirectWasmBackend
         for label, source in sources.items():

@@ -1,12 +1,12 @@
 """Addressable value/error lowering using statically reserved shadow-stack frames.
 
 Plain aggregates evaluate to snapshot addresses. Owning places keep their
-storage identity until an explicit transfer. Frame slots are allocated at compile time, including loop temporaries.
+storage identity until an explicit transfer. Frame slots are allocated at
+compile time, including loop temporaries and scoped context values.
 Frames descend within the single bounded memory; normal returns restore the old
 pointer. Export wrappers in direct_wasm reset it after traps. Internal calls never
-reset it. Scalar-only public exports cannot expose frame pointers. The only host
-callback is fallible-main output, after guest frames unwind and its descriptor is
-captured in Wasm locals. External mutation of exported memory is unsupported.
+reset it. Host I/O can run with active guest frames. The supplied host adapter
+guards against synchronous reentry into the same instance.
 """
 from frontend import Ty, VOID, BOOL
 from backend_sequence import plan_call, Parameter, StepKind
@@ -14,7 +14,7 @@ from wasm_abi import SCALARS, is_aggregate, signature, align, STACK_BOTTOM, STAC
 from wasm_binary import (OP, BLOCK_VOID, VALTYPE, uleb, const, call, local_get,
                          local_set, global_get, global_set, memory_op,
                          memory_copy, memory_fill)
-from direct_wasm import FunctionEmitter
+from direct_wasm import FunctionEmitter, IO_INTRINSICS
 from backend_cleanup import (CleanupScheduler, Deferred, ReleaseBuffer, OnSuccess,
                              ForEach, DestroyField, OnVariant, ClearTag)
 from wasm_allocator import CAP
@@ -51,6 +51,9 @@ class MemoryEmitter(FunctionEmitter):
         self.cleanup.push()
         self.loop_depths = []
         self.bindings = {}
+        self.capabilities = []
+        if fn.attrs.get("using"):
+            self.capabilities.append((fn.attrs["using"], local_get(self.param_count - 1)))
         first = int(is_aggregate(fn.attrs["return"]))
         for i, p in enumerate(self.params, first):
             ty = p.attrs["type"]
@@ -207,12 +210,12 @@ class MemoryEmitter(FunctionEmitter):
         code = b""
         for item in self.cleanup.unwind(depth):
             if isinstance(item, Deferred):
-                previous = self.env
-                self.env = item.environment
+                previous = self.env, self.capabilities
+                self.env, self.capabilities = item.environment, item.capabilities
                 mark = self.cleanup.current.mark()
                 code += self.expr(item.expression)
                 code += self.release_temporaries(mark)
-                self.env = previous
+                self.env, self.capabilities = previous
             else:
                 code += self.destroy(item.value, item.ty)
         return code
@@ -253,6 +256,8 @@ class MemoryEmitter(FunctionEmitter):
 
     def place(self, n):
         if n.kind == "name":
+            if n.value == "context":
+                return self.capabilities[-1][1]
             return self.env[n.value]
         if n.kind == "member":
             source = n.children[0]
@@ -494,6 +499,9 @@ class MemoryEmitter(FunctionEmitter):
     def invoke(self, n):
         name, args = self.backend.ir.call_parts(n)
         ty = n.attrs["resolved"]
+        if name in IO_INTRINSICS:
+            from direct_wasm_io import emit_io
+            return emit_io(self, n)
         if name == "view":
             return self.borrow(args[0])
         if name == "fail":
@@ -558,6 +566,9 @@ class MemoryEmitter(FunctionEmitter):
                 if result is not None:
                     code += result
                 code += b"".join(local_get(values[j]) for j in range(len(args)))
+                required = fn.attrs.get("using")
+                if required:
+                    code += next(address for cap, address in reversed(self.capabilities) if cap == required)
                 code += call(self.backend.functions[name])
                 if result is not None:
                     code += result
@@ -583,8 +594,16 @@ class MemoryEmitter(FunctionEmitter):
             code = self.for_loop(n) if k == "for" else super().statement(n)
             self.loop_depths.pop()
             return code
+        if k == "with":
+            # The initializer produces an aggregate snapshot in this frame, even
+            # for "with C = context". Calls borrow that snapshot for the block.
+            code, address = self.capture(self.expr(n.children[0]), Ty(n.value))
+            self.capabilities.append((n.value, local_get(address)))
+            code += self.block(n.attrs["body"])
+            self.capabilities.pop()
+            return code
         if k == "defer":
-            self.cleanup.current.defer(n.children[0], self.env, {})
+            self.cleanup.current.defer(n.children[0], self.env, self.capabilities)
             return b""
         if k == "bind":
             ty = n.attrs["resolved"]
@@ -745,8 +764,7 @@ def error_main_wrapper(backend, main):
     """Unwind guest frames and capture static output pointers before host calls.
 
     The wrapper owns one return slot. It resets the stack before entering main
-    and releases its slot before env.write, so a host callback can reenter a
-    public scalar export without invalidating the captured message descriptor.
+    and releases its slot before env.write reports the captured error.
     String bytes are immutable static data above STACK_TOP, not frame storage.
     """
     ty = main.attrs["return"]

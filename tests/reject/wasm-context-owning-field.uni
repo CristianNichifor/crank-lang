@@ -1,0 +1,4 @@
+// expect: E122
+type Payload { data: Buffer(u8) }
+context State { nested: Payload }
+fn main() {}

@@ -102,6 +102,8 @@ and borrowed views using a bounded shadow stack and private out-pointer ABI.
 Non-owning error unions, nested success conversion, try/catch, and immutable strings
 are implemented too. Error-main diagnostics use a minimal host import. Numeric
 buffers, clones, ownership transfers and deterministic cleanup now lower directly
-to Wasm. Capabilities and general I/O remain the next stage. See `ROADMAP.md`.
+to Wasm. Synchronous scoped contexts and the current print/byte I/O intrinsics
+also lower directly through the existing host contract. Async, resource-selecting
+capabilities, WASI and Component Model adapters remain separate work. See `ROADMAP.md`.
 Keep origin, destruction, and specialization tests as regression requirements.
 Production compiler scaling and self-hosting remain separate engineering work.

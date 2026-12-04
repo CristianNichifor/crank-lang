@@ -270,7 +270,7 @@ so multiple control-flow paths can share the same cleanup policy.
 The C backend renders these plans and still handles structured control flow,
 capability arguments, and intrinsic operations. The plans are per-operation recipes,
 not a complete target-independent lowered program. Clang emits native or core Wasm.
-There is no SSA optimization pipeline or custom fast backend.
+There is no SSA optimization pipeline or custom native debug backend.
 
 Public external functions currently have scalar signatures and no context. Their
 C ABI declarations are generated in `module.h`; Wasm symbols/signatures appear in
@@ -283,7 +283,7 @@ adapter named `uni_run`. Primitive widths and overflow semantics match both
 backends; `usize` is fixed at 64 bits. Runtime traps fail the process/guest.
 
 
-## Experimental direct-Wasm stages 1–4
+## Experimental direct-Wasm stages 1–5
 
 `--backend direct-wasm` and `build --target wasm --wasm-backend direct` opt into
 binary emission without Clang. The default remains the full-language C/Clang
@@ -333,9 +333,18 @@ remain caller-owned until handoff. Runtime traps bypass cleanup. Stack reset on
 reentry does not reclaim allocations abandoned by a trapped invocation; use a fresh
 instance when complete reclamation after a trap is required.
 
+Stage 5 lowers synchronous lexical contexts and the existing print and byte I/O
+intrinsics. `read_stdin` builds a guest-owned byte buffer, handles chunked input and
+EOF, and releases partial storage on language-level failures. `write_stdout` uses
+a success/error status rather than a partial-write count. Host callbacks borrow
+memory only during a call and must not suspend or reenter the same instance. The
+supplied JavaScript adapter rejects reentry and resets its invocation guard even
+after a trap. Host exceptions and invalid callback results do not run guest cleanup.
+See HOST-ABI.md for signatures, failure conventions and adapter obligations.
+
 Every concrete function body and signature is checked, including unused functions
-and dead branches. Unsupported types, operations, capabilities,
-print and general host I/O produce `W001`. Templates
+and dead branches. Unsupported types, operations and public signatures produce
+`W001`. Templates
 that are never instantiated are frontend-checked but have no concrete backend body.
 There is no silent fallback to Clang and no direct-backend release/optimization mode.
 
@@ -344,13 +353,20 @@ helper functions for checked numeric operations. Scalar-only programs need no li
 memory. Addressable programs use a stack page and a mutable stack-pointer global,
 plus any pages needed for static strings. Modules using buffers or the allocation
 counter include allocator helpers and growable memory; other modules retain fixed
-memory. Only
-error-returning main imports `env.write(i32, i32)` for unhandled-error diagnostics.
+memory. Host imports are selected from `env.write`, `env.integer`, `env.number`,
+`env.read` and `env.write_bytes` according to the program. Error-returning main
+uses `env.write(i32, i32)` for unhandled-error diagnostics.
 
 The private calling convention passes aggregates by i32 addresses of caller-owned
 snapshots; mutable parameters refer to the caller's storage. Aggregate results use
 a hidden first i32 parameter pointing to caller-owned result storage, with no Wasm
 result value. Scalar arguments/results keep their Wasm value representation.
+A function declaring `using C` receives a final hidden i32 context pointer after
+its ordinary parameters. Context frames use the same wasm32 storage layouts.
+`with C = value` evaluates and snapshots the initializer once, then binds that
+scoped storage. Calls select the nearest matching context; deferred calls preserve
+the context bindings at their declaration. Context pointers cannot escape through
+public exports or borrowed returns.
 Storage follows the shared wasm32 layout plans; bool/u8 occupy one byte and usize
 occupies eight bytes. This is not a public aggregate interoperability contract.
 Slice descriptors copy their data pointer and 64-bit length while sharing backing
@@ -377,4 +393,5 @@ then returns 1; success returns 0 or the i32 payload.
 Differential validation compares exact integer results and float bits, preserving
 signed zero. NaN payload bits are unspecified; compare NaN classification. A trap is
 compared as a trap outcome, not by runtime-specific diagnostic text. Current execution
-uses Node; additional Wasm engines and a larger fuzz corpus remain validation work.
+uses Node, with additional host/capability checks through SpiderMonkey when GJS is
+available. A larger fuzz corpus and Wasmtime/WASI integration remain future work.

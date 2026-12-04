@@ -1,0 +1,40 @@
+module demo.direct_capabilities
+
+context Counter { count: mut i32 }
+fn next() -> i32 using Counter {
+    context.count += 1
+    return context.count
+}
+fn finish() using Counter { context.count += 10 }
+fn scoped() -> i32 using Counter {
+    defer finish()
+    return next()
+}
+export fn counters(start: i32) -> i32 {
+    with Counter = Counter { count: start } {
+        let captured = scoped()
+        with Counter = Counter { count: 100 } {
+            assert_eq(next(), 101)
+        }
+        return captured + next()
+    }
+}
+
+fn echo() -> !usize using IO {
+    let bytes = try read_stdin()
+    try write_stdout(bytes)
+    return bytes.len
+}
+fn main() -> !void {
+    print("Scoped counters:", counters(0))
+    with IO = IO {} {
+        let count = try echo()
+        print("\nInput bytes:", count)
+    }
+    assert_eq(live_allocations(), 0)
+    return
+}
+test "nested contexts and deferred calls preserve the outer binding" {
+    assert_eq(counters(0), 13)
+    assert_eq(counters(10), 33)
+}

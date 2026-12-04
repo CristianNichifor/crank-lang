@@ -27,10 +27,10 @@ class WasmDifferentialTests(unittest.TestCase):
         build(checker, directory)
         return directory
 
-    def compare(self, reference, direct):
+    def compare(self, reference, direct, stdin=''):
         return subprocess.run(
             [NODE, ROOT / 'wasm-differential.mjs', reference, direct],
-            input='', capture_output=True, text=True, timeout=10)
+            input=stdin, capture_output=True, text=True, timeout=10)
 
     def assert_mismatch(self, result):
         self.assertNotEqual(result.returncode, 0)
@@ -53,6 +53,14 @@ class WasmDifferentialTests(unittest.TestCase):
         reference = self.fixture('reference', 'export fn value() -> i32 { return 42 }')
         direct = self.fixture('direct', 'export fn value() -> i32 { return 43 }')
         self.assert_mismatch(self.compare(reference, direct))
+
+    def test_input_consumption_is_observable_even_with_identical_output(self):
+        reader = self.fixture('reader', 'export fn value() { with IO = IO {} { '
+                              'let result: !Buffer(u8) = read_stdin() } }')
+        idle = self.fixture('idle', 'export fn value() {}')
+        result = self.compare(reader, idle, stdin='hello')
+        self.assert_mismatch(result)
+        self.assertIn('"consumed":5', result.stderr)
 
     def test_signed_zero_difference_is_rejected(self):
         for ty in ('f32', 'f64'):

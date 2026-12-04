@@ -1,0 +1,63 @@
+context Counter { value: mut i32 }
+context Other { value: mut i32 }
+type Snapshot { first: i32, second: i32 }
+
+fn advance(step: i32) -> i32 using Counter {
+    context.value += step
+    return context.value
+}
+fn recurse(n: i64, step: i32) -> Snapshot using Counter {
+    if n == 0 { return Snapshot {first: advance(step), second: advance(step)} }
+    return recurse(n - 1, step)
+}
+fn different() -> i32 using Other { context.value += 3 return context.value }
+fn note(trace: mut i32) using Counter { trace = trace * 10 + context.value }
+fn failure() -> !i32 { return fail("expected") }
+fn early(trace: mut i32, mode: i32) -> !i32 using Counter {
+    defer note(mut trace)
+    mut i = 0
+    while i < 2 {
+        i += 1
+        with Counter = Counter {value: i} {
+            defer note(mut trace)
+            if mode == 0 { continue }
+            if mode == 1 { break }
+            if mode == 2 { return advance(2) }
+            return try failure()
+        }
+    }
+    return 7
+}
+export fn exits(mode: i32) -> i32 {
+    mut trace = 0
+    with Counter = Counter {value: 4} {
+        let v = early(mut trace, mode) catch 9
+        return trace * 10 + v
+    }
+}
+export fn snapshots() -> i32 {
+    mut original = Counter {value: 8}
+    with Counter = original {
+        original.value = 99
+        with Other = Other {value: 20} {
+            let pair = recurse(3, 2)
+            assert_eq(pair.first, 10)
+            assert_eq(pair.second, 12)
+            assert_eq(different(), 23)
+            with Counter = Counter {value: 30} {
+                assert_eq(advance(1), 31)
+                assert_eq(different(), 26)
+            }
+        }
+        assert_eq(advance(1), 13)
+    }
+    return original.value
+}
+fn main() {}
+test "context snapshots and recursive aggregate results" { assert_eq(snapshots(), 99) }
+test "defers use lexical context on continue break return and propagation" {
+    assert_eq(exits(0), 1247)
+    assert_eq(exits(1), 147)
+    assert_eq(exits(2), 343)
+    assert_eq(exits(3), 149)
+}

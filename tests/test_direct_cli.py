@@ -39,6 +39,9 @@ class DirectCliTests(unittest.TestCase):
             self.assertIn('PASS [direct-wasm] works', result.stdout)
             source.write_text('fn main() { print(1) }')
             result = self.run_cli('run', source, '--backend', 'direct-wasm')
+            self.assertEqual((result.returncode, result.stdout), (0, '1\n'))
+            source.write_text('fn main() using IO {}')
+            result = self.run_cli('run', source, '--backend', 'direct-wasm')
             self.assertEqual(result.returncode, 1)
             self.assertIn('W001', result.stderr)
 

@@ -81,7 +81,7 @@ directly executing a generated binary has no language-level instruction budget.
 
 ## Experimental direct Wasm
 
-The scalar, aggregate, error-handling and ownership subset can emit `.wasm` directly from Python, without Clang or WAT
+The supported scalar, aggregate, error-handling, ownership and capability features can emit `.wasm` directly from Python, without Clang or WAT
 conversion tools. The default Wasm backend still uses Clang and supports the full
 current language.
 
@@ -94,6 +94,7 @@ python3 benchmark_direct.py stage1
 python3 uni.py test examples/direct-aggregates.uni --backend direct-wasm
 python3 uni.py test examples/direct-errors.uni --backend direct-wasm
 python3 uni.py test examples/direct-ownership.uni --backend direct-wasm
+python3 uni.py test examples/direct-capabilities.uni --backend direct-wasm
 ```
 
 This supports every numeric scalar plus bool/void, checked arithmetic/casts,
@@ -109,12 +110,15 @@ unhandled error and returns 1; runtime traps remain uncatchable.
 Stage 4 adds numeric buffers, independent clones, explicit moves, recursive owner
 destruction, and deferred calls on normal and early exits. Freed blocks are reused;
 allocation failures return language errors. Traps do not run cleanup.
-It rejects print, capabilities and general host I/O with `W001`. Every concrete function is checked,
+Stage 5 adds lexical `using`/`with` contexts, formatted `print`, and synchronous
+`read_stdin`/`write_stdout` host I/O. Internal calls pass a hidden context pointer;
+public exports remain scalar and context-free. Unsupported lowering produces `W001`. Every concrete function is checked,
 including unused functions and dead branches; uninstantiated generic templates
 remain outside concrete IR. Direct builds do not accept `--release`.
 
 Direct builds write `module.wasm`, `module.json`, and `module.ir.json`; they emit no
-C. Only error-returning main imports `env.write` for its failure diagnostic.
+C. I/O imports use the existing JavaScript `env` host contract; error-returning main
+also imports `env.write` for its failure diagnostic. See [HOST-ABI.md](HOST-ABI.md).
 Aggregate/addressable programs use a bounded shadow stack in
 linear memory; scalar-only programs retain the memory-free representation.
 Static string bytes occupy additional memory above the stack, sized at compilation.
@@ -126,7 +130,8 @@ reference execution paths. `verify` additionally compares every supported fixtur
 against direct Wasm and records unsupported cases separately. Differential tests
 include aggregate snapshots, borrowed backing, stack recovery, seeded scalar programs,
 numeric boundaries, and exact float bits except
-NaN payloads. Node is the currently tested Wasm engine.
+NaN payloads. Node runs the main differential corpus; the second-engine harness
+uses SpiderMonkey through GJS when available.
 
 ## Browser and terminal playgrounds
 
