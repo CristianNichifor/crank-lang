@@ -362,14 +362,24 @@ class CBackend:
         if left_type.name == "error" and left_type != right_type:
             b = self.temporary(left_type, self.adapt(b, right_type, left_type))
         if left_type.name in {"array","slice","buffer"} and right_type.name in {"array","slice","buffer"}:
-            out = self.temporary(BOOL, f"{self.length(a,left_type)} == {self.length(b,right_type)}")
+            length = self.length(a, left_type)
+            out = self.temporary(BOOL, f"{length} == {self.length(b,right_type)}")
+            byte_slices = left_type == right_type == Ty("slice", Ty("u8"))
+            if byte_slices:
+                self.line("#ifndef __wasm__")
+                self.line('_Static_assert(sizeof(size_t) >= sizeof(uni_u64), "slice length does not fit size_t");')
+                self.line(f"{out} = {out} && ({length} == 0 || "
+                          f"memcmp(({a}).data, ({b}).data, (size_t){length}) == 0);")
+                self.line("#else")
             index = self.fresh("eq")
-            self.line(f"for (uni_u64 {index}=0; {out} && {index}<{self.length(a,left_type)}; ++{index}) {{")
+            self.line(f"for (uni_u64 {index}=0; {out} && {index}<{length}; ++{index}) {{")
             self.indent += 1
             test = self.equal_values(f"{a}.data[{index}]", left_type.elem,
                                      f"{b}.data[{index}]", right_type.elem)
             self.line(f"{out} = {test};")
             self.indent -= 1; self.line("}")
+            if byte_slices:
+                self.line("#endif")
             return out
         return self.equal(a,b,left_type)
 
