@@ -1,0 +1,82 @@
+type Padded { tag: u8, value: u32 }
+
+fn same(left: []u8, right: []u8) -> bool { return left == right }
+fn float_same(left: []f32, right: []f32) -> bool { return left == right }
+fn record_same(left: []Padded, right: []Padded) -> bool { return left == right }
+
+fn mark(data: []u8, log: mut i32, digit: i32) -> []u8 {
+    log = log * 10 + digit
+    return data
+}
+
+fn redirect_and_check(data: mut []u8, expected: []u8) -> bool {
+    data = data[1..3]
+    data[0] = 90
+    return data == expected
+}
+
+fn bytes() -> !void {
+    let empty = try buffer(u8, 0)
+    mut a = try buffer(u8, 256)
+    mut b = try buffer(u8, 256)
+    mut i: usize = 0
+    while i < 256 {
+        a[i] = i as u8
+        b[i] = i as u8
+        i += 1
+    }
+    assert(same(empty, empty))
+    assert(same(empty, a[256..256]))
+    assert(!same(empty, a))
+    assert(!same(a, empty))
+    assert(!same(a, b[0..255]))
+    assert(same(a, b))
+    assert(same(a, a))
+    b[0] = 255
+    assert(!same(a, b))
+    b[0] = 0
+    b[128] = 0
+    assert(!same(a, b))
+    b[128] = 128
+    b[255] = 0
+    assert(!same(a, b))
+    b[255] = 255
+    mut log = 0
+    assert(mark(view(a), mut log, 1) == mark(view(b), mut log, 2))
+    assert(log == 12)
+    assert(mark(a[0..2], mut log, 3) != mark(b[0..1], mut log, 4))
+    assert(log == 1234)
+    mut data = [3]u8 {1,2,3}
+    let expected = [3]u8 {1,90,3}
+    assert(redirect_and_check(mut data, expected[1..3]))
+    assert(same(data, expected))
+    let periodic = [5]u8 {0,255,0,255,0}
+    assert(same(periodic[0..3], periodic[2..5]))
+    assert(!same(periodic[0..3], periodic[1..4]))
+    assert(same(try buffer(u8, 3), try buffer(u8, 3)))
+    return
+}
+
+fn check_elements() {
+    let pos = [1]f32 {0.0}
+    let neg = [1]f32 {-0.0}
+    assert(float_same(pos, neg))
+    let n: f32 = 2000000000.0
+    let fourth = (n * n) * (n * n)
+    let infinity = fourth * fourth
+    let x = [1]f32 {infinity - infinity}
+    let y = [1]f32 {infinity - infinity}
+    assert(!float_same(x, y))
+    let first = [1]Padded {Padded {tag: 1, value: 70000}}
+    let second = [1]Padded {Padded {tag: 1, value: 70000}}
+    assert(record_same(first, second))
+}
+
+fn exercise() -> !i32 {
+    try bytes()
+    assert(live_allocations() == 0)
+    check_elements()
+    return 17
+}
+fn main() { assert((exercise() catch 0) == 17) }
+test "byte slice equality and typed element fallbacks" { main() }

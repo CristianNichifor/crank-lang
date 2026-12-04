@@ -26,6 +26,7 @@ DIRECT_REQUIRED = {
     "examples/direct-aggregates.uni",
     "tests/pass/eager-aggregate-values.uni",
     "tests/pass/mutable-slice-descriptors.uni",
+    "tests/pass/native-byte-equality.uni",
     "tests/pass/nested-array-view-return.uni",
     "examples/direct-errors.uni", "tests/pass/error-adaptation.uni",
     "tests/exit/direct-error-main.uni", "tests/exit/direct-error-status.uni",
