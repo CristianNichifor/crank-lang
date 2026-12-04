@@ -120,7 +120,7 @@ class GenericDataTests(unittest.TestCase):
             ('type Bad(comptime A:Type,comptime A:Type){x:A}', 'E104'),
             ('type Bad(A:Type){x:A}', 'E002'),
             ('type Plain{x:u8} fn f(a:Box(Plain(i32))){}', 'E130'),
-            ('fn f(comptime A:Type,a:Box(A)){}', 'E130'),
+            ('fn f(comptime N:usize,a:Box(N)){}', 'E130'),
             ('fn f(){let x=Box {value:1}}', 'E130'),
             ('fn f(){let x=Box(i32).Value(1)}', 'E190'),
             ('fn f(a:Box(i32))->Box(u32){return a}', 'E103'),

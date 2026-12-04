@@ -1,0 +1,88 @@
+import core.fixed_buffers.{filled,get}
+
+type Box(comptime T: Type) { value: T }
+enum Reply(comptime T: Type) { Empty, Value(T) }
+type Point { x: i32 }
+
+fn wrap(comptime T: Type, value: T) -> Box(T) {
+    return Box(T) {value: value}
+}
+fn choose(comptime T: Type, box: Box(T), fallback: T) -> T {
+    let reply = Reply(Box(T)).Value(box)
+    match reply {
+        Reply(Box(T)).Empty { return fallback }
+        Reply(Box(T)).Value(item) { return item.value }
+    }
+}
+fn repeat(comptime T: Type, x: Box(T), depth: i32) -> Box(T) {
+    if depth == 0 { return x }
+    return repeat(T, x, depth - 1)
+}
+fn project(comptime T: Type, source: []Box(T)) -> []Box(T) {
+    return source[0..1]
+}
+
+fn hold(comptime T: Type, item: T) -> Reply(T) {
+    return Reply(T).Value(move item)
+}
+fn inspect_owned(comptime T: Type, reply: Reply(T), result: i32) -> i32 {
+    match borrow reply {
+        Reply(T).Empty { return 0 }
+        Reply(T).Value(_) { assert_eq(live_allocations(), 1) }
+    }
+    match move reply {
+        Reply(T).Empty { return 0 }
+        Reply(T).Value(_) { return result }
+    }
+}
+fn status(bad: bool) -> !i32 {
+    if bad { return fail("declined") }
+    return 17
+}
+fn owned(bad: bool) -> !i32 {
+    let data = try buffer(u8, 3)
+    return inspect_owned(Buffer(u8), hold(Buffer(u8), move data), try status(bad))
+}
+export fn probe(bad: bool) -> i32 {
+    let score = owned(bad) catch -7
+    assert_eq(live_allocations(), 0)
+    return score
+}
+
+fn main() {}
+
+test "explicit type arguments specialize symbolic record results and enum arms" {
+    let point = Point {x: 41}
+    let box = wrap(Point, point)
+    let nested = wrap(Box(Point), box)
+    let first = choose(Box(Point), repeat(Box(Point), nested, 3), wrap(Point, Point {x: 0}))
+    assert_eq(first.value.x, 41)
+    let rows = [2]Box(str) {wrap(str, "one"), wrap(str, "two")}
+    let view = project(str, rows)
+    assert_eq(view.len, 1)
+    assert_eq(view[0].value, "one")
+    assert_eq(choose(bool, wrap(bool, true), false), true)
+}
+test "owning specialization cleans pending arguments on failure and consumes once" {
+    assert_eq(probe(false), 17)
+    assert_eq(probe(true), -7)
+    assert_eq(probe(false), 17)
+}
+
+fn independent_slots() -> !i32 {
+    mut seed = Box(u8) {value: 9}
+    mut slots = try filled(Box(u8), 2, seed)
+    seed.value = 19
+    mut copy = try get(Box(u8), mut slots, 0)
+    copy.value = 27
+    slots.storage[0].value = 31
+    assert_eq((try get(Box(u8), mut slots, 0)).value, 31)
+    assert_eq((try get(Box(u8), mut slots, 1)).value, 9)
+    assert_eq(copy.value, 27)
+    assert_eq(seed.value, 19)
+    return 1
+}
+test "generic fixed buffers keep independent copies of records" {
+    assert_eq(independent_slots() catch 0, 1)
+    assert_eq(live_allocations(), 0)
+}

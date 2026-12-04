@@ -35,6 +35,8 @@ DIRECT_REQUIRED = {
     "tests/pass/buffer-fill-order.uni", "tests/pass/buffer-fill-values.uni",
     "examples/generic-data.uni", "tests/pass/generic-data-ownership.uni",
     "tests/pass/generic-data-values.uni",
+    "tests/pass/generic-function-specialization.uni",
+    "examples/generic-functions.uni",
     "examples/borrowed-visitor.uni",
     "tests/pass/borrowed-access-exits.uni",
     "tests/pass/borrowed-access-origins.uni",
