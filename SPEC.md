@@ -55,9 +55,12 @@ cannot have `void` or runtime `Type` values. Value-recursive record and enum lay
 rejected. All non-void functions require a syntactically provable return; loops are
 handled conservatively. `!void` functions may return without a payload.
 
-Numeric `comptime T: Type` and bounded `comptime N: usize` arguments are checked
+`comptime T: Type` and bounded `comptime N: usize` arguments are checked
 symbolically, then specialized into concrete functions in typed IR and checked
-again. Compile-time parameters precede runtime parameters, are immutable, and
+again. Type arguments admit the concrete generic-data domain described below.
+Known fields, variants, arity, module visibility and affine contracts are checked
+even in unused definitions. Genuinely type-dependent operations, buffer eligibility
+and ownership/origins are checked after substitution, before backend emission. Compile-time parameters precede runtime parameters, are immutable, and
 cannot be shadowed. Integer parameters may also be read as runtime `usize` values;
 concrete IR replaces those reads with constants. They are erased from the call ABI.
 
@@ -80,7 +83,8 @@ Runtime index/range checks remain; a bound on N does not establish a slice's len
 
 Limits: integer comptime values `0..2147483647`, 128 expression nodes, 32 nonzero
 symbol terms, 63-bit coefficient magnitudes, 32 declared constraints per function,
-and 256 distinct generic specializations per compilation (including imports).
+and 256 distinct generic function specializations per compilation (including imports),
+separate from the 256 concrete generic-data instance limit.
 Forwarded symbolic arguments must be proven within the integer domain. Specialization
 reuses identical type/value argument tuples, including recursive calls. Exceeding
 a limit produces a diagnostic; these limits do not bound total source or build size.
@@ -461,6 +465,11 @@ available. A larger fuzz corpus and Wasmtime/WASI integration remain future work
 
 Records and enums can declare explicit type parameters: `type Box(comptime T: Type) { value: T }` and `enum Choice(comptime T: Type) { Empty, Value(T) }`. Construct them with `Box(i32) {value: 7}` and `Choice(i32).Value(7)`; match arms name the concrete enum. Templates elaborate to distinct concrete nominal types before ordinary ownership, origin and layout checks. Type names resolve in their lexical module, not a caller’s merged namespace.
 
-Arguments admit numeric types, bool, str, ordinary records/enums, nested concrete applications and supported Buffer types. Arrays and error unions may appear in fields, but raw arrays, errors, slices, void, Type and contexts are not generic arguments in this slice. Arguments are explicit; inference, defaults, integer data parameters and symbolic data applications in generic function signatures are deferred.
+Arguments admit numeric types, bool, str, ordinary records/enums, nested concrete applications and supported Buffer types. Arrays and error unions may appear in fields, but raw arrays, errors, slices, void, Type and contexts are not generic arguments in this slice. Arguments are explicit; inference, defaults and integer data parameters are deferred.
+Generic functions may use their Type parameters in data applications in signatures,
+constructors and match arms. Specializations share the concrete data-instance interner
+with the base program. Existing move rules apply after substitution: `move` on
+copyable T is rejected, and an owning T requires explicit transfer. See the
+[generic function contract](docs/GENERIC-FUNCTIONS.md).
 
 A compilation admits 256 distinct instances, at most 64 concrete storage levels for a layout involving generic data, and 4096 characters per generic display name. Exceeding these bounds produces E183. Declaration cycles, including expanding dependencies in unused templates, are rejected. The [generic data contract](docs/GENERIC-DATA-CONTRACT.md) specifies identity, admission and storage behavior.

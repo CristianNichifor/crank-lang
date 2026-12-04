@@ -179,7 +179,9 @@ remains the default.
 The fixed [Wasm memory budget](docs/BOUNDED-MEMORY.md) bounds one instance domain
 without changing the allocator ABI. Scoped borrowed collection elements and
 matching now have a [visitor example](examples/borrowed-visitor.uni). Concrete generic records/enums now have a [numeric and owning example](examples/generic-data.uni)
-and a [bounded contract](docs/GENERIC-DATA-CONTRACT.md). Next prioritize
-generic functions over these data shapes, then a library-defined collection. Lexically replaceable allocators need owner-domain
+and a [bounded contract](docs/GENERIC-DATA-CONTRACT.md). Generic functions over these data shapes now support the library-defined
+[FixedBuffer](core/fixed_buffers.uni), with filled construction and checked copying
+access for eligible copyable elements. Next prioritize the ownership primitives
+needed for extraction and failure-safe growth, demonstrated by a real collection. Lexically replaceable allocators need owner-domain
 provenance and domain lifetime checks. Reflection and application libraries should
 follow these foundations rather than become compiler-specific services.

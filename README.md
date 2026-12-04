@@ -345,6 +345,12 @@ Each instance retains ordinary value, ownership and borrow rules. Try the
 [generic data example](examples/generic-data.uni), which uses numeric and owning
 instances of the same templates. See the [supported subset and limits](docs/GENERIC-DATA-CONTRACT.md).
 
+Generic functions can accept and return these data shapes using explicit
+`comptime T: Type` arguments. [core.fixed_buffers](core/fixed_buffers.uni) implements
+filled fixed buffers and checked copying access in Unified itself. Run the
+[importing example](examples/generic-functions.uni); see the
+[definition and specialization rules](docs/GENERIC-FUNCTIONS.md).
+
 ### Read-only views without lifetime annotations
 
 ```text
@@ -517,7 +523,7 @@ imports for output/input. This is not WASI or a Component Model component.
 ## Boundaries and next steps
 
 No stored or mutable returned views, user-defined destructors, automatic last-use moves, general comptime execution, general symbolic constraint solving,
-raw pointers, user-defined allocators, C imports, async, threads, symbolic generic-data applications in generic function signatures, match expressions, closures, dynamic dispatch,
+raw pointers, user-defined allocators, C imports, async, threads, match expressions, closures, dynamic dispatch,
 package manager, LSP, or self-hosting.
 
 There is no formal safety proof or production stability guarantee. Parser tokens
