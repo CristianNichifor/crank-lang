@@ -1,0 +1,60 @@
+# core.map (staged)
+
+A bounded string-keyed table. Keys are valid UTF-8 stored as
+[`Text`](TEXT.md); lookup is byte equality; buckets are chained. This slice has
+`new`, `len`, `contains`, `get`, `add` and `set`. There is no removal, update,
+iteration or ordering: removal waits for the plain-`T` `replace`/`swap_remove`
+primitives.
+
+| Call | Contract |
+| --- | --- |
+| `new(V, n) -> !Map(V)` | `n == 0` gives one bucket; more than 1048576 fails with `map too large`; otherwise `n` rounds up to a power of two. |
+| `len(V, mut m) -> usize` | Entry count. |
+| `contains(V, mut m, key: []u8) -> bool` | Bytewise lookup, no validation: an invalid slice matches no stored key. |
+| `get(V, mut m, key) -> !V` | Copyable `V` only. `key not found` when absent. |
+| `add(V, mut m, key, value) -> !void` | Any `V`. Validates the key first (`invalid UTF-8`); an existing key is `duplicate key`. The value is dropped once on every error. |
+| `set(V, mut m, key, value) -> !void` | Copyable `V`. Insert or overwrite. |
+
+`allocation failed` and `map too large` (entry count at the integer limit,
+checked before any change) can also occur. Every error leaves the **logical**
+map unchanged.
+
+## Cost and hashing
+
+The hash is [`hash_bytes_unstable`](TEXT.md): unstable, non-cryptographic, no
+collision resistance, no seed. Each operation costs O(chain length). The table
+doubles when `count >= 2 * buckets` (up to 1048576 buckets), which bounds the
+*average* chain only; keys that share a bucket make every operation O(n) and n
+inserts O(n^2). Correctness never depends on the hash. The example generates
+keys that collide for every table size up to 64 to show this.
+
+## Growth and failure
+
+Growth doubles in place, with three passes. Passes 1 and 2 only reserve
+capacity (outer buffer at most `2 * buckets`, each target bucket the exact count
+it will receive, one scratch buffer for the longest bucket). Buckets at an index
+at or above the active count are empty and unreachable. Pass 3 moves whole
+owners into capacity already held and then publishes the new bucket count with
+one store; a violated obligation there **traps** (no unwinding), never returns an
+error. A failed attempt before pass 3 leaves every entry in place, but private
+storage may be larger, so `live_allocations()` may rise. The next insert retries,
+rescanning each entry once, so a table that cannot grow pays that scan on every
+insert; insertion itself still succeeds. At the maximum size growth is skipped.
+
+Bucket slabs grow geometrically (4, then doubling) with one exact retry only
+when the larger request fails.
+
+Lookups take the map as `mut`, an exclusive borrow, so they cannot overlap
+another use of the same map. `Entry` and `Bucket` are module-private.
+
+[Example](../examples/map-words.uni) output, identical on all four engines:
+
+```text
+grow sum 1226 live 0
+collisions sum 36 live 0
+duplicate, live same true
+invalid key, live same true
+owning len 6 live 0
+empty 0
+too large
+```

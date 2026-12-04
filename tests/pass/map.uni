@@ -1,0 +1,33 @@
+// Staged core.map: owning and copyable values, duplicate and missing keys,
+// growth through several rehashes, and cleanup of every key and value.
+import core.map.{Map,new,len,contains,get,add,set}
+
+fn dup() -> !void { return fail("duplicate key") }
+fn missing() -> !i32 { return fail("key not found") }
+fn key(i: u32) -> [3]u8 {
+    return [3]u8 {107, (48 + i / 10 % 10) as u8, (48 + i % 10) as u8}
+}
+
+fn main() -> !void {
+    mut counts = try new(i32, 0)
+    mut i: u32 = 0
+    while i < 20 {
+        let k = key(i)
+        try set(i32, mut counts, k, i as i32)
+        i += 1
+    }
+    let k3 = key(3)
+    try set(i32, mut counts, k3, 4)
+    assert(get(i32, mut counts, [2]u8 {120, 121}) == missing())
+    mut owned = try new(Buffer(u8), 2)
+    let name = [4]u8 {110, 97, 109, 101}
+    try add(Buffer(u8), mut owned, name, try buffer(u8, 2))
+    assert(add(Buffer(u8), mut owned, name, try buffer(u8, 9)) == dup())
+    let empty = [0]u8 {}
+    try add(Buffer(u8), mut owned, empty, try buffer(u8, 0))
+    assert(contains(Buffer(u8), mut owned, empty))
+    print(len(i32, mut counts) as i32 + (try get(i32, mut counts, k3)))
+    print(len(Buffer(u8), mut owned))
+    print(live_allocations())
+    return
+}

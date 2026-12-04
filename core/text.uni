@@ -42,6 +42,26 @@ export fn eq_slice(text: mut Text, other: []u8) -> bool {
     return text.bytes.view() == other
 }
 
+// One fold step. h stays below 1000000007, so h * 31 + 255 < 2^64 and the
+// checked arithmetic never traps.
+fn mix(h: u64, byte: u8) -> u64 {
+    return (h * 31 + byte as u64) % 1000000007
+}
+
+// Internal hashing for library tables. Unstable: no compatibility, distribution,
+// ordering or security guarantee, not an ABI, and callers must not persist it.
+// Both functions fold the same bytes through the same step, so a Text and an
+// equal byte slice always hash alike.
+export fn hash_bytes_unstable(bytes: []u8) -> u64 {
+    mut h: u64 = 7
+    for byte in bytes { h = mix(h, byte) }
+    return h
+}
+
+export fn hash_unstable(text: mut Text) -> u64 {
+    return hash_bytes_unstable(text.bytes.view())
+}
+
 export fn into_bytes(text: Text) -> Buffer(u8) {
     let Text { bytes: bytes } = move text
     return move bytes

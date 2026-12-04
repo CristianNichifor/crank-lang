@@ -38,3 +38,14 @@ round trip 14 0 live 1
 The live count stays at the one buffer owned by `t` across every rejected
 constructor and out-of-range read, then at the one returned buffer after
 `into_bytes`. Validation and copying are byte loops; no performance claim is made.
+
+## Internal hashing
+
+`hash_unstable(text: mut Text) -> u64` and `hash_bytes_unstable(bytes: []u8) -> u64`
+exist so library tables (see [MAP.md](MAP.md)) can hash keys they cannot read.
+They fold the bytes with `h = (h * 31 + byte) % 1000000007` from `h = 7`. Because
+`h` stays below 1000000007, the largest intermediate value is 31000000441, far
+below 2^64, so checked arithmetic never traps. A `Text` and an equal byte slice
+hash alike. The result is **unstable**: no compatibility, distribution, ordering
+or security guarantee, not part of any ABI or serialization format; do not
+persist it or use it against adversarial input.
