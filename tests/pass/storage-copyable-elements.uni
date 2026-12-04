@@ -1,0 +1,94 @@
+// Slice 1: reserve/push/pop/grow/capacity over copyable elements.
+type Point { x: i32, pair: [2]u32, on: bool }
+enum Tone { Off, Level(u8), Shape(Point) }
+
+fn full() -> !void { return fail("buffer full") }
+fn empty_u8() -> !u8 { return fail("buffer empty") }
+fn oom() -> !void { return fail("allocation failed") }
+fn point(n: i32) -> Point { return Point {x: n, pair: [2]u32 {n as u32, (n + 1) as u32}, on: n > 0} }
+
+fn bytes() -> !i32 {
+    mut data = try buffer_reserve(u8, 2)
+    assert_eq(data.len, 0)
+    assert_eq(buffer_capacity(data), 2)
+    assert_eq(live_allocations(), 1)
+    try buffer_push(mut data, 7)
+    try buffer_push(mut data, 8)
+    assert(buffer_push(mut data, 9) == full())
+    assert_eq(data.len, 2)
+    assert(buffer_grow(mut data, 18446744073709551615) == oom())
+    assert_eq(data.len, 2)
+    assert_eq(buffer_capacity(data), 2)
+    assert_eq(data[1], 8)
+    try buffer_grow(mut data, 1)
+    assert_eq(buffer_capacity(data), 2)
+    try buffer_grow(mut data, 5)
+    assert_eq(buffer_capacity(data), 5)
+    try buffer_push(mut data, 9)
+    assert_eq(try buffer_pop(mut data), 9)
+    assert_eq(try buffer_pop(mut data), 8)
+    assert_eq(try buffer_pop(mut data), 7)
+    assert(buffer_pop(mut data) == empty_u8())
+    // data is still used by the capacity read below, so its slab stays live.
+    assert_eq(live_allocations(), 1)
+    assert_eq(buffer_capacity(data), 5)
+    return 1
+}
+
+fn wide_and_flags() -> !i32 {
+    mut wide = try buffer_reserve(i64, 0)
+    assert_eq(live_allocations(), 0)
+    try buffer_grow(mut wide, 2)
+    try buffer_push(mut wide, 4294967297)
+    mut flags = try buffer_reserve(bool, 1)
+    try buffer_push(mut flags, true)
+    assert(try buffer_pop(mut flags))
+    try buffer_push(mut wide, -5)
+    assert_eq(wide[0], 4294967297)
+    assert_eq(try buffer_pop(mut wide), -5)
+    assert_eq(try buffer_pop(mut wide), 4294967297)
+    assert_eq(wide.len, 0)
+    return 2
+}
+
+fn records() -> !i32 {
+    mut points = try buffer_reserve(Point, 1)
+    mut p = point(3)
+    try buffer_push(mut points, p)
+    p.pair[0] = 99
+    assert_eq(points[0].pair[0], 3)
+    points[0].x = 40
+    assert_eq(p.x, 3)
+    try buffer_grow(mut points, 2)
+    try buffer_push(mut points, point(0))
+    mut back = try buffer_pop(mut points)
+    back.pair[1] = 77
+    assert_eq(back.x, 0)
+    assert(!back.on)
+    assert_eq(points[0].x, 40)
+    assert_eq(points[0].pair[1], 4)
+    assert_eq(points.len, 1)
+    return 3
+}
+
+fn tones() -> !i32 {
+    mut list = try buffer_reserve(Tone, 3)
+    try buffer_push(mut list, Tone.Off())
+    try buffer_push(mut list, Tone.Level(5))
+    let shaped = Tone.Shape(point(6))
+    try buffer_push(mut list, shaped)
+    assert(list[0] == Tone.Off())
+    assert(list[1] == Tone.Level(5))
+    let top = try buffer_pop(mut list)
+    assert(top == shaped)
+    assert(top == Tone.Shape(point(6)))
+    assert_eq(list.len, 2)
+    return 4
+}
+
+fn main() -> !void {
+    let total = (try bytes()) + (try wide_and_flags()) + (try records()) + (try tones())
+    assert_eq(live_allocations(), 0)
+    print(total)
+    return
+}

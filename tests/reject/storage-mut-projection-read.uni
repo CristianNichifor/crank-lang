@@ -1,0 +1,9 @@
+// expect: E112
+type Item { n: i32, bytes: Buffer(u8) }
+fn f(value: mut i32, len: usize) {}
+fn main() -> !void {
+    mut items = try buffer_reserve(Item, 1)
+    try buffer_push(mut items, Item {n: 1, bytes: try buffer(u8, 1)})
+    f(mut items[0].n, items.len)
+    return
+}

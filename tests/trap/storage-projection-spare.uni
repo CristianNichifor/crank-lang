@@ -1,0 +1,9 @@
+// expect: R004
+type Item { n: i32, bytes: Buffer(u8) }
+fn bump(value: mut i32) { value += 1 }
+fn main() -> !void {
+    mut items = try buffer_reserve(Item, 2)
+    try buffer_push(mut items, Item {n: 1, bytes: try buffer(u8, 1)})
+    bump(mut items[items.len].n)
+    return
+}

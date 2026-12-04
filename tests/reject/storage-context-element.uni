@@ -1,0 +1,6 @@
+// expect: E122
+context C { x: i32 }
+fn main() -> !void {
+    let rows = try buffer_reserve(C, 1)
+    return
+}

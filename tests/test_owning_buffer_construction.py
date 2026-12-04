@@ -52,7 +52,7 @@ class OwningBufferTests(unittest.TestCase):
                 self.compare_exports(checker, name, vectors * 3)
 
     def test_exact_reserve_byte_limit_has_an_empty_prefix(self):
-        # Item's sole field occupies 16 bytes on both targets. An empty prefix
+        # Item's sole field occupies 24 bytes on both targets. An empty prefix
         # makes the check independent of element initialization or page touching.
         checker = self.checked("""
             type Item { bytes: Buffer(u8) }
@@ -68,7 +68,7 @@ class OwningBufferTests(unittest.TestCase):
             }
         """)
         self.compare_exports(checker, 'probe', [
-            (4194305, -1), (4194304, 1), (2**60, -1), (0, 0), (1, 1),
+            (2796203, -1), (2796202, 1), (2**60, -1), (0, 0), (1, 1),
         ])
 
     def test_real_growth_failure_with_committed_prefix(self):
@@ -169,7 +169,7 @@ class OwningBufferTests(unittest.TestCase):
             for params, body, expected in [
                 ('rows:mut Buffer(Item)', f'try {name}(rows{argument})', 'E111'),
                 ('rows:Buffer(Item)', mutate, 'E110'),
-                ('rows:mut Buffer(i32)', mutate, 'E122'),
+                ('rows:mut [2]i32', mutate, 'E122'),
                 ('rows:mut Buffer(Item)', f'for row in rows {{ {mutate} }}', 'E172'),
             ]:
                 with self.subTest(name=name, params=params, body=body):
@@ -194,8 +194,8 @@ class OwningBufferTests(unittest.TestCase):
                 return value
             }
         """)
-        # i32 + padding + Buffer(u8) gives a 24-byte stride on either target.
-        capacity = (64 * 1024 * 1024) // 24
+        # i32 + padding + Buffer(u8) gives a 32-byte stride on either target.
+        capacity = (64 * 1024 * 1024) // 32
         self.compare_exports(checker, 'probe', [(capacity, 42), (capacity + 1, -1), (1, 42)])
 
     def test_interpreter_staging_failure_preserves_prefix_and_allows_retry(self):
@@ -243,10 +243,8 @@ class OwningBufferTests(unittest.TestCase):
                              ('!void', 'buffer_grow(mut rows, 0)')]:
             source = (f'fn apply(comptime T:Type, rows:mut Buffer(T))->{result} {{ return {body} }}'
                       ' fn main()->!void { mut rows=try buffer(i32,1) try apply(i32,mut rows) return }')
-            checker = self.checked(source)
-            with self.assertRaises(Fault) as caught:
-                lower(checker)
-            self.assertEqual(caught.exception.diagnostic.code, 'E122')
+            # Copyable specializations are admitted by the uniform descriptor.
+            lower(self.checked(source))
 
     def test_capacity_layout_and_typed_cleanup(self):
         checker = self.checked(ITEM + ' fn main() {}')
@@ -258,11 +256,12 @@ class OwningBufferTests(unittest.TestCase):
             layout = layouts.layout(owner, target)
             self.assertEqual((layout.size, layout.offset('data'), layout.offset('len'),
                               layout.offset('capacity')), (24, 0, 8, 16))
-            for ty in (plain, Ty('slice', Ty('u8'))):
-                other = layouts.layout(ty, target)
-                self.assertEqual((other.size, other.offset('len')), (16, 8))
-                with self.assertRaises(KeyError):
-                    other.offset('capacity')
+            other = layouts.layout(plain, target)
+            self.assertEqual((other.size, other.offset('len'), other.offset('capacity')), (24, 8, 16))
+            view = layouts.layout(Ty('slice', Ty('u8')), target)
+            self.assertEqual((view.size, view.offset('len')), (16, 8))
+            with self.assertRaises(KeyError):
+                view.offset('capacity')
         self.assertEqual(plans.plan(owner).actions,
                          (ForEachBuffer(plans.plan(Ty('Item'))), ReleaseBuffer()))
         self.assertEqual(plans.plan(plain).actions, (ReleaseBuffer(),))
@@ -279,7 +278,7 @@ class OwningBufferTests(unittest.TestCase):
             ('let a = rows[0].bytes', 'E122'), ('let v = view(rows)', 'E122'),
             ('let v = rows[0..1]', 'E122'), ('let v = view(rows[0].bytes)', 'E122'),
             ('let v = rows[0].bytes[0..1]', 'E122'), ('use_view(rows[0].bytes)', 'E122'),
-            ('rows[0].id = 6', 'E110'), ('touch(mut rows[0].id)', 'E110'),
+            ('rows[0].id = 6', 'E110'),
             ('rows[0].bytes[0] = 5', 'E110'), ('for mut v in rows {}', 'E160'),
             ('assert_eq(rows, rows)', 'E122'), ('let c = try clone(rows)', 'E122'),
             ('let c = try buffer_fill(2, move item)', 'E122'), ('let c = try buffer(Item, 2)', 'E108'),
@@ -298,18 +297,37 @@ class OwningBufferTests(unittest.TestCase):
             type Leaf { values: Buffer([2]Data) }
             type Entry { enabled: bool, parts: [2]Leaf }
             fn make() -> !Buffer(Entry) { return buffer_reserve(Entry, 3) }
+            fn data() -> !Buffer(Data) { return buffer_reserve(Data, 3) }
+            fn bytes() -> !Buffer(u8) { return buffer_reserve(u8, 3) }
+            enum Mode { Off, Level(u8) }
+            fn modes() -> !Buffer(Mode) { return buffer_reserve(Mode, 3) }
+            type Tagged { mode: Mode, item: Item }
+            fn tagged() -> !Buffer(Tagged) { return buffer_reserve(Tagged, 3) }
         """)
         for declarations, ty in [
-            ('', 'Data'), ('', 'u8'),
+            ('enum Owned { None, Bytes(Buffer(u8)) }', 'Owned'),
+            ('context C { flag: bool }', 'C'),
+            ('context C { flag: bool } type Plain { c: C }', 'Plain'),
+            ('context C { flag: bool } type Wrap { cs: [2]C }', 'Wrap'),
+            ('context C { flag: bool } enum Holds { None, Ctx(C) }', 'Holds'),
+            ('enum Owned { None, Bytes(Buffer(u8)) } type Field { e: Owned }', 'Field'),
+            ('enum Owned { None, Bytes(Buffer(u8)) } type Arr { es: [2]Owned, item: Item }', 'Arr'),
+            ('type Inner { b: Buffer(u8) } enum Wrap { None, Rec(Inner) } type Via { w: Wrap }', 'Via'),
             ('type Outer { b: Buffer(Item) }', 'Outer'),
             ('type Text { item: Item, words: [0]str }', 'Text'),
             ('type ErrorField { item: Item, code: !bool }', 'ErrorField'),
-            ('enum Choice { None, Value(i32) } type Bad { c: Choice, item: Item }', 'Bad'),
             ('context C { flag: bool } type Bad { item: Item, c: C }', 'Bad'),
         ]:
             with self.subTest(ty=ty):
                 self.assert_rejected(prefix + declarations +
                                      f' fn main() {{ let r = buffer_reserve({ty}, 2) }}', 'E122')
+
+    def test_reserve_rejects_context_buffer_field(self):
+        source = ('context C { flag: bool } type Rows { rows: Buffer(C) } '
+                  'fn main() { let r = buffer_reserve(Rows, 2) }')
+        diagnostics = compile_source(source)[-1]
+        self.assertTrue(diagnostics)
+        self.assertEqual({d.code for d in diagnostics}, {'E122'})
 
     def assert_rejected(self, source, code):
         _, _, checker, diagnostics = compile_source(source)

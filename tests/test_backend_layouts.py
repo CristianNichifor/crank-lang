@@ -46,8 +46,13 @@ class BackendLayoutTests(unittest.TestCase):
         for target in ('wasm32', 'native64'):
             for ty in (Ty('str'), Ty('slice', Ty('u8')), Ty('buffer', Ty('i64'))):
                 layout = self.layouts.layout(ty, target)
-                self.assertEqual((layout.size, layout.alignment, layout.offset('len')), (16, 8, 8))
+                # Every Buffer(T) shares one {data, len, capacity} descriptor;
+                # views and strings keep {data, len}.
+                size = 24 if ty.name == 'buffer' else 16
+                self.assertEqual((layout.size, layout.alignment, layout.offset('len')), (size, 8, 8))
                 self.assertEqual(layout.fields[0].layout.size, 4 if target == 'wasm32' else 8)
+                if ty.name == 'buffer':
+                    self.assertEqual(layout.offset('capacity'), 16)
 
     def test_empty_storage_and_padding(self):
         for target in ('wasm32', 'native64'):

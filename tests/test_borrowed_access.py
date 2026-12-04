@@ -163,7 +163,7 @@ class BorrowedAccessTests(unittest.TestCase):
             ('let copy = try clone(row.bytes)', 'E122'), ('row.bytes[0] = 9', 'E110'),
             ('set(mut row.id)', 'E110'), ('let v = view(rows)', 'E122'),
             ('try buffer_push(mut rows, Row {id: 1, bytes: try buffer(u8, 1)})', 'E172'),
-            ('defer set(mut rows[0].id)', 'E110'),
+            ('defer set(mut rows[0].id)', 'E172'),
         ]:
             with self.subTest(statement=statement):
                 self.rejected(ROWS + 'fn take(x:Row) {} fn set(n:mut i32) {} '

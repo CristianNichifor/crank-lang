@@ -1,0 +1,6 @@
+// expect: E122
+enum Packet { Empty, Bytes(Buffer(u8)) }
+fn main() -> !void {
+    let rows = try buffer_reserve(Packet, 1)
+    return
+}

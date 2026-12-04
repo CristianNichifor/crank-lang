@@ -1,0 +1,53 @@
+// Slice 1: call-scoped mut projection into initialized storage elements.
+type Item { n: i32, bytes: Buffer(u8) }
+type Plain { n: i32, pair: [2]u8 }
+
+fn bump(value: mut i32) { value += 1 }
+fn poke(bytes: mut Buffer(u8)) { bytes[0] = bytes[0] + 5 }
+fn index(calls: mut i32, at: usize) -> usize { calls += 1 return at }
+fn bad() -> !i32 { return fail("late argument") }
+fn add(value: mut i32, extra: i32) { value += extra }
+fn late(items: mut Buffer(Item), calls: mut i32) -> !void {
+    add(mut items[index(mut calls, 0)].n, try bad())
+    return
+}
+fn item(n: i32) -> !Item { return Item {n: n, bytes: try buffer(u8, 1)} }
+
+fn owning() -> !i32 {
+    mut items = try buffer_reserve(Item, 3)
+    try buffer_push(mut items, try item(1))
+    try buffer_push(mut items, try item(2))
+    mut calls = 0
+    bump(mut items[index(mut calls, 1)].n)
+    assert_eq(calls, 1)
+    poke(mut items[index(mut calls, 0)].bytes)
+    assert_eq(calls, 2)
+    let before = live_allocations()
+    assert(late(mut items, mut calls) == bad_void())
+    assert_eq(calls, 3)
+    assert_eq(live_allocations(), before)
+    assert_eq(items[0].n, 1)
+    assert_eq(items[0].bytes[0], 5)
+    assert_eq(items[1].n, 3)
+    assert_eq(items[1].bytes[0], 0)
+    assert_eq(items.len, 2)
+    return items[0].n + items[1].n
+}
+fn bad_void() -> !void { return fail("late argument") }
+
+fn copyable() -> !i32 {
+    mut rows = try buffer_reserve(Plain, 2)
+    try buffer_push(mut rows, Plain {n: 4, pair: [2]u8 {0, 0}})
+    mut i: usize = 0
+    bump(mut rows[i].n)
+    i = 1
+    assert_eq(rows[0].n, 5)
+    return rows[0].n
+}
+
+fn main() -> !void {
+    let total = (try owning()) + (try copyable())
+    assert_eq(live_allocations(), 0)
+    print(total)
+    return
+}

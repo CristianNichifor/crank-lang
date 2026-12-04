@@ -57,22 +57,22 @@ class OwnedListTests(unittest.TestCase):
             fn oom()->!void {return fail("allocation failed")}
             fn transfer(list:List(Item))->List(Item) {return move list}
             fn work()->!i32 {
-                mut original=try with_capacity(Item,1500)
+                mut original=try with_capacity(Item,1000)
                 mut head=try buffer(u8,1)
                 head[0]=29
                 try push(Item,mut original,Item{bytes:move head})
                 mut i:usize=1
-                while i<1500 {try push(Item,mut original,try blank()) i+=1}
+                while i<1000 {try push(Item,mut original,try blank()) i+=1}
                 mut list=transfer(move original)
-                // 1500 and 1501 slots fit together; a doubled slab would fail.
+                // 1000 and 1001 slots (24-byte stride) fit together; a doubled slab would fail.
                 try push(Item,mut list,try blank())
-                assert_eq(buffer_capacity(list.storage),1501)
-                // A 1502-slot slab cannot coexist with the committed 1501.
+                assert_eq(buffer_capacity(list.storage),1001)
+                // A 1002-slot slab cannot coexist with the committed 1001.
                 let offered=Item{bytes:try buffer(u8,1)}
                 assert(push(Item,mut list,move offered)==oom())
                 assert_eq(live_allocations(),2)
-                assert_eq(len(Item,mut list),1501)
-                assert_eq(buffer_capacity(list.storage),1501)
+                assert_eq(len(Item,mut list),1001)
+                assert_eq(buffer_capacity(list.storage),1001)
                 assert_eq(list.storage[0].bytes[0],29)
                 try pop(Item,mut list)
                 try push(Item,mut list,try blank())
@@ -107,7 +107,7 @@ class OwnedListTests(unittest.TestCase):
                 else:
                     build_direct(ir, out, wasm_memory_pages=2)
                 self.assertEqual(scalar.DirectWasmTests.execute(self, out, [('probe', []), ('recover', []), ('recover', [])]),
-                                 [{'value': str(v)} for v in (1530,3,3)])
+                                 [{'value': str(v)} for v in (1030,3,3)])
 
     def test_growth_attempt_order_and_checked_usize_boundaries(self):
         ir = self.check_module("""
@@ -181,7 +181,7 @@ class OwnedListTests(unittest.TestCase):
             }
         """)
         vm = Interpreter(ir)
-        self.assertEqual(vm.layouts.layout(Ty('Large'),'native64').size, 16000016)
+        self.assertEqual(vm.layouts.layout(Ty('Large'),'native64').size, 16000024)
         real_call, requests = vm.call, []
         def monitor(node):
             name, args = vm.checker.call_parts(node)
@@ -196,7 +196,7 @@ class OwnedListTests(unittest.TestCase):
     def test_capacity_inspection_preserves_mutable_argument_exclusion(self):
         for body, code in [
             ('return consume(mut rows,buffer_capacity(rows))', 'E112'),
-            ('let b=try buffer(u8,3) return buffer_capacity(b)', 'E122'),
+            ('let b=[2]u8{1,2} return buffer_capacity(b)', 'E122'),
         ]:
             with self.subTest(body=body), self.assertRaises(Fault) as err:
                 self.check_module('type Item {b:Buffer(u8)} '
@@ -215,11 +215,11 @@ class OwnedListTests(unittest.TestCase):
             with self.subTest(body=body), self.assertRaises(Fault) as err:
                 self.check_module(item + f'fn use(list:mut List(Item), incoming:Item)->!void {{{body} return}}')
             self.assertEqual(err.exception.diagnostic.code, code)
+        # Copyable elements are admitted since the uniform capacity descriptor.
         for statement in ['let fresh=try new(i32)', 'let fresh=try with_capacity(i32,1)',
                           'try push(i32,mut list,4)', 'try pop(i32,mut list)']:
-            with self.subTest(statement=statement), self.assertRaises(Fault) as err:
+            with self.subTest(statement=statement):
                 self.check_module(f'fn use(list:mut List(i32))->!void {{{statement} return}}')
-            self.assertEqual(err.exception.diagnostic.code, 'E122')
 
     def test_structural_len_works_for_a_copyable_element(self):
         ir = self.check_module("""

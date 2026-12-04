@@ -1,0 +1,41 @@
+// Slice 1: legacy constructors publish capacity == len; legacy buffers join push/grow.
+type Row { a: u8, b: i32 }
+fn full() -> !void { return fail("buffer full") }
+fn sum(values: []u8) -> i32 {
+    mut total = 0
+    for value in values { total += value as i32 }
+    return total
+}
+fn bump(values: mut []u8) { values[0] = values[0] + 1 }
+
+fn main() -> !void {
+    mut zero = try buffer(u8, 3)
+    assert_eq(buffer_capacity(zero), 3)
+    let none = try buffer(u8, 0)
+    assert_eq(buffer_capacity(none), 0)
+    assert_eq(live_allocations(), 1)
+    let rows = try buffer_fill(2, Row {a: 1, b: 2})
+    assert_eq(buffer_capacity(rows), 2)
+    let copy = try clone(zero)
+    assert_eq(buffer_capacity(copy), 3)
+    let empty_fill = try buffer_fill(0, Row {a: 0, b: 0})
+    assert_eq(buffer_capacity(empty_fill), 0)
+    assert_eq(live_allocations(), 3)
+
+    zero[2] = 5
+    assert(buffer_push(mut zero, 1) == full())
+    assert_eq(zero.len, 3)
+    try buffer_grow(mut zero, 6)
+    assert_eq(buffer_capacity(zero), 6)
+    assert_eq(zero.len, 3)
+    try buffer_push(mut zero, 9)
+    bump(mut zero)
+    assert_eq(sum(zero.view()), 15)
+    assert_eq(sum(zero[2..4]), 14)
+    // zero, rows and copy are still used below, so all three remain live here.
+    assert_eq(live_allocations(), 3)
+    assert_eq(copy[2], 0)
+    assert_eq(rows[1].b, 2)
+    print(sum(zero.view()))
+    return
+}

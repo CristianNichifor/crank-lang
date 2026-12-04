@@ -1,0 +1,8 @@
+// expect: E122
+// Owning enums stay excluded from storage elements even inside a record field.
+enum Owned { None, Bytes(Buffer(u8)) }
+type Row { n: i32, e: Owned, b: Buffer(u8) }
+fn main() -> !void {
+    let rows = try buffer_reserve(Row, 1)
+    return
+}

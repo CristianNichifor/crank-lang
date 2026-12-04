@@ -289,7 +289,7 @@ class ByteBufTests(unittest.TestCase):
             layout = layouts.layout(bytebuf, target)
             self.assertEqual((layout.size,layout.offset('data'),layout.offset('len'),
                               layout.offset('capacity')), (24,0,8,16))
-            self.assertEqual(layouts.layout(plain, target).size, 16)
+            self.assertEqual(layouts.layout(plain, target).size, 24)
         self.assertEqual(DestructionPlans({}).plan(bytebuf).actions, (ReleaseBuffer(),))
         ir = self.program('fn main()->!void {let b=try new() return}')
         for engine in ('clang','direct'):

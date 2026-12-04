@@ -55,8 +55,6 @@ class GenericFunctionTests(unittest.TestCase):
     def test_concrete_checks_preserve_move_buffer_operator_and_origin_rules(self):
         for definitions, invocation, codes in [
             (IDENTITY, 'fn f(x:Buffer(u8)) { let y=keep(Buffer(u8),move x) }', ('E160',)),
-            ('fn take(comptime T:Type,x:T)->T{return move x}',
-             'fn f(){let x=take(i32,7)}', ('E160',)),
             ('fn rem(comptime T:Type,x:T,y:T)->T{return x%y}',
              'fn f(){let x=rem(f64,3.0,2.0)}', ('E103',)),
             ('fn fill(comptime T:Type,x:T)->!void{let b=try buffer_fill(1,x) return}',

@@ -1,0 +1,5 @@
+// expect: E122
+fn main() -> !void {
+    let rows = try buffer_reserve(str, 1)
+    return
+}

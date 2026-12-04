@@ -1,0 +1,49 @@
+// Slice 1: move of a complete copyable local copies and leaves the source live.
+type Inner { values: [2]i32 }
+type Outer { tag: u8, inner: Inner }
+enum Choice { None, Some(Outer) }
+
+fn take(value: Outer) -> i32 { return value.inner.values[1] }
+fn give(value: Outer) -> Outer { return move value }
+fn wrap(value: Outer) -> Choice { return Choice.Some(move value) }
+
+fn main() {
+    let n: i32 = 5
+    let m = move n
+    assert_eq(n + m, 10)
+
+    mut a = Outer {tag: 1, inner: Inner {values: [2]i32 {2, 3}}}
+    mut b = move a
+    b.inner.values[0] = 20
+    a.inner.values[1] = 30
+    assert_eq(a.inner.values[0], 2)
+    assert_eq(b.inner.values[1], 3)
+
+    mut arr = [2]i32 {7, 8}
+    let kept = move arr
+    arr[0] = 70
+    assert_eq(kept[0], 7)
+
+    assert_eq(take(move a), 30)
+    assert_eq(a.tag, 1)
+    let held = Holder {outer: move b}
+    b.tag = 9
+    assert_eq(held.outer.tag, 1)
+    let echoed = give(move b)
+    assert_eq(echoed.tag, 9)
+    let choice = wrap(move a)
+    let again = move choice
+    assert(choice == again)
+    assert(choice == Choice.Some(a))
+    print(a.inner.values[1] + b.inner.values[0])
+}
+type Holder { outer: Outer }
+enum Flag { Yes }
+fn flag(value: Flag) -> i32 { match move value { Flag.Yes { return 1 } } }
+test "a complete copyable unit enum can be moved and stays live" {
+    let f = Flag.Yes()
+    assert_eq(flag(move f), 1)
+    assert_eq(flag(f), 1)
+    let g = move f
+    assert(g == f)
+}

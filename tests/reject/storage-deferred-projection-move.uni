@@ -1,0 +1,11 @@
+// expect: E160
+type Item { n: i32, bytes: Buffer(u8) }
+fn bump(value: mut i32) { value += 1 }
+fn consume(items: Buffer(Item)) {}
+fn main() -> !void {
+    mut items = try buffer_reserve(Item, 1)
+    try buffer_push(mut items, Item {n: 1, bytes: try buffer(u8, 1)})
+    defer bump(mut items[0].n)
+    consume(move items)
+    return
+}

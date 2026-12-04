@@ -1,0 +1,38 @@
+// exit: 0
+// output: "0\nc\n0\nv\n1\nc\n1\nv\n1\nc!\ncaught\n0\nv!\ncaught\n1\n9\n7\n"
+// Indexed destinations of push/pop/grow evaluate exactly once and before later
+// operands, on legacy-constructed copyable buffers, including try exits.
+fn at(i: usize) -> usize { print(i) return i }
+fn val(v: u8) -> u8 { print("v") return v }
+fn cap(n: usize) -> !usize { print("c") return n }
+fn bad_u8() -> !u8 { print("v!") return fail("late") }
+fn bad_cap() -> !usize { print("c!") return fail("late") }
+fn late_grow(slots: mut [2]Buffer(u8)) -> !void {
+    try buffer_grow(mut slots[at(1)], try bad_cap())
+    return
+}
+fn late_push(slots: mut [2]Buffer(u8)) -> !void {
+    try buffer_push(mut slots[at(0)], try bad_u8())
+    return
+}
+fn work() -> !void {
+    mut slots = [2]Buffer(u8) {try buffer(u8, 1), try buffer(u8, 0)}
+    try buffer_grow(mut slots[at(0)], try cap(3))
+    try buffer_push(mut slots[at(0)], val(7))
+    try buffer_grow(mut slots[at(1)], try cap(2))
+    try buffer_push(mut slots[at(1)], val(9))
+    late_grow(mut slots) catch print("caught")
+    late_push(mut slots) catch print("caught")
+    print(try buffer_pop(mut slots[at(1)]))
+    assert_eq(slots[0].len, 2)
+    assert_eq(slots[1].len, 0)
+    assert_eq(buffer_capacity(slots[0]), 3)
+    assert_eq(buffer_capacity(slots[1]), 2)
+    print(slots[0][1])
+    return
+}
+fn main() -> !void {
+    try work()
+    assert_eq(live_allocations(), 0)
+    return
+}

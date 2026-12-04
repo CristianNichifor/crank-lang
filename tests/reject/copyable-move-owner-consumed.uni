@@ -1,0 +1,8 @@
+// expect: E160
+type Mixed { n: i32, bytes: Buffer(u8) }
+fn main() -> !void {
+    let a = Mixed {n: 1, bytes: try buffer(u8, 1)}
+    let b = move a
+    print(a.n)
+    return
+}

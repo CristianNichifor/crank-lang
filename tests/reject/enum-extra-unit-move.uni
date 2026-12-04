@@ -1,4 +1,7 @@
 // expect: E160
+// A copyable unit enum may be moved (copied) as a complete binding since the
+// storage slice, but a field projection is still a partial move.
 enum Flag { Yes }
-fn bad(value: Flag) { match move value { Flag.Yes {} } }
+type Holder { flag: Flag }
+fn bad(holder: Holder) { match move holder.flag { Flag.Yes {} } }
 fn main() {}

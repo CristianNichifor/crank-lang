@@ -1,0 +1,13 @@
+// expect: R004
+type Item { n: i32, bytes: Buffer(u8) }
+fn bump(value: mut i32) { value += 1 }
+fn item(n: i32) -> !Item { return Item {n: n, bytes: try buffer(u8, 1)} }
+fn main() -> !void {
+    mut items = try buffer_reserve(Item, 2)
+    try buffer_push(mut items, try item(1))
+    try buffer_push(mut items, try item(2))
+    defer bump(mut items[1].n)
+    let gone = try buffer_pop(mut items)
+    assert_eq(gone.n, 2)
+    return
+}

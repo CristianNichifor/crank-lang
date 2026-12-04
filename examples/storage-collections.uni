@@ -1,0 +1,61 @@
+// Copyable-element collections: List over scalars, records and enums, plus a
+// legacy-constructed buffer that grows through the same capacity descriptor.
+import core.owned_list.{List,new,with_capacity,push,pop,len}
+
+type Reading { id: i32, bins: [2]u8 }
+enum Level { Idle, Active(u32) }
+
+fn scalars() -> !i32 {
+    mut list = try new(i32)
+    mut i: i32 = 1
+    while i <= 5 {
+        try push(i32, mut list, i * i)
+        i += 1
+    }
+    assert_eq(len(i32, mut list), 5)
+    mut total: i32 = 0
+    while len(i32, mut list) > 0 { total += try pop(i32, mut list) }
+    return total
+}
+
+fn records() -> !i32 {
+    mut list = try with_capacity(Reading, 1)
+    mut r = Reading {id: 3, bins: [2]u8 {1, 2}}
+    try push(Reading, mut list, r)
+    r.id = 40
+    r.bins[0] = 9
+    try push(Reading, mut list, r)
+    let top = try pop(Reading, mut list)
+    let first = try pop(Reading, mut list)
+    assert_eq(first.bins[0], 1)
+    assert_eq(r.id, 40)
+    return top.id + first.id + top.bins[0] as i32
+}
+
+fn levels() -> !i32 {
+    mut list = try new(Level)
+    try push(Level, mut list, Level.Idle())
+    try push(Level, mut list, Level.Active(7))
+    assert(try pop(Level, mut list) == Level.Active(7))
+    assert(try pop(Level, mut list) == Level.Idle())
+    return 1
+}
+
+fn legacy() -> !i32 {
+    mut data = try buffer(u8, 2)
+    data[0] = 4
+    data[1] = 5
+    assert_eq(buffer_capacity(data), 2)
+    try buffer_grow(mut data, 4)
+    try buffer_push(mut data, 6)
+    assert_eq(data.len, 3)
+    assert_eq(buffer_capacity(data), 4)
+    return data[0] as i32 + data[1] as i32 + try buffer_pop(mut data) as i32
+}
+
+fn main() -> !void {
+    let total = (try scalars()) + (try records()) + (try levels()) + (try legacy())
+    assert_eq(live_allocations(), 0)
+    print(total)
+    return
+}

@@ -1,0 +1,12 @@
+// expect: E160
+type Item { n: i32, bytes: Buffer(u8) }
+fn swap(bytes: mut Buffer(u8)) -> !void {
+    bytes = try buffer(u8, 3)
+    return
+}
+fn main() -> !void {
+    mut items = try buffer_reserve(Item, 1)
+    try buffer_push(mut items, Item {n: 1, bytes: try buffer(u8, 1)})
+    try swap(mut items[0].bytes)
+    return
+}
