@@ -1,0 +1,97 @@
+type Parcel { tag: u8, parts: [2]Buffer(u8) }
+
+fn pop_owned(comptime T: Type, rows: mut Buffer(T)) -> !T {
+    return buffer_pop(mut rows)
+}
+
+fn parcel(tag: u8) -> !Parcel {
+    mut first = try buffer(u8, 1)
+    first[0] = tag
+    mut second = try buffer(u8, 1)
+    second[0] = tag + 1
+    return Parcel {tag: tag, parts: [2]Buffer(u8) {move first, move second}}
+}
+
+fn pop_tag(rows: mut Buffer(Parcel)) -> !u8 {
+    let owned = try pop_owned(Parcel, mut rows)
+    assert_eq(owned.parts[0][0], owned.tag)
+    assert_eq(owned.parts[1][0], owned.tag + 1)
+    return owned.tag
+}
+fn empty() -> !u8 { return fail("buffer empty") }
+fn full() -> !void { return fail("buffer full") }
+fn oom() -> !void { return fail("allocation failed") }
+fn missing() -> !usize { return fail("missing capacity") }
+fn missing_grow() -> !void { return fail("missing capacity") }
+fn capacity(trace: mut i32, fail_now: bool) -> !usize {
+    trace = trace * 10 + 2
+    if fail_now { return missing() }
+    return 3
+}
+fn index(trace: mut i32) -> usize {
+    trace = trace * 10 + 1
+    return 1
+}
+fn grow_at(pair: mut [2]Buffer(Parcel), trace: mut i32, bad: bool) -> !void {
+    try buffer_grow(mut pair[index(mut trace)], try capacity(mut trace, bad))
+    return
+}
+
+fn replay() -> !i32 {
+    mut pair = [2]Buffer(Parcel) {try buffer_reserve(Parcel, 0), try buffer_reserve(Parcel, 1)}
+    assert_eq(live_allocations(), 1)
+    try buffer_grow(mut pair[0], 0)
+    assert(pop_tag(mut pair[0]) == empty())
+    try buffer_push(mut pair[1], try parcel(1))
+    mut trace = 0
+    assert(grow_at(mut pair, mut trace, true) == missing_grow())
+    assert_eq(trace, 12)
+    assert(buffer_push(mut pair[1], try parcel(90)) == full())
+    try grow_at(mut pair, mut trace, false)
+    assert_eq(trace, 1212)
+    try buffer_grow(mut pair[1], 0)
+    try buffer_grow(mut pair[1], 3)
+    try buffer_push(mut pair[1], try parcel(2))
+    try buffer_push(mut pair[1], try parcel(3))
+    assert_eq(live_allocations(), 7)
+    assert(buffer_push(mut pair[1], try parcel(90)) == full())
+    assert(buffer_grow(mut pair[1], 18446744073709551615) == oom())
+    assert_eq(live_allocations(), 7)
+    let top = try buffer_pop(mut pair[1])
+    buffer_push(mut pair[0], move top) catch assert_eq(live_allocations(), 5)
+    assert_eq(try pop_tag(mut pair[1]), 2)
+    assert_eq(try pop_tag(mut pair[1]), 1)
+    assert(pop_tag(mut pair[1]) == empty())
+    assert_eq(live_allocations(), 1)
+    try buffer_grow(mut pair[0], 1)
+    try buffer_push(mut pair[0], try parcel(7))
+    try buffer_pop(mut pair[0])
+    assert_eq(live_allocations(), 2)
+    try buffer_push(mut pair[1], try parcel(11))
+    return (try pop_tag(mut pair[1])) as i32
+}
+fn consume(p: Parcel, count: usize) -> usize { return count + (p.tag as usize) }
+fn late_fail(rows: mut Buffer(Parcel)) -> !usize {
+    return consume(try buffer_pop(mut rows), try missing())
+}
+fn error_path() -> !i32 {
+    mut rows = try buffer_reserve(Parcel, 2)
+    try buffer_push(mut rows, try parcel(4))
+    try buffer_push(mut rows, try parcel(6))
+    assert(late_fail(mut rows) == missing())
+    assert_eq(rows.len, 1)
+    assert_eq(live_allocations(), 3)
+    return (try pop_tag(mut rows)) as i32
+}
+export fn probe() -> i32 {
+    let result = replay() catch -1
+    assert_eq(live_allocations(), 0)
+    let after_error = error_path() catch -2
+    assert_eq(live_allocations(), 0)
+    return result * 10 + after_error
+}
+fn main() {}
+test "pop transfers the last owner and grow preserves the committed prefix" {
+    assert_eq(probe(), 114)
+    assert_eq(probe(), 114)
+}

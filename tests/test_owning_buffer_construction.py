@@ -9,7 +9,7 @@ from backend_cleanup import DestructionPlans, ForEachBuffer, ReleaseBuffer
 from backend_layouts import BackendLayouts
 from frontend import Fault, Ty, compile_source
 from ir import lower
-from runtime import Cell, Interpreter
+from runtime import Cell, Interpreter, Result
 from wasm_binary import Module
 import test_direct_wasm as scalar
 
@@ -109,6 +109,144 @@ class OwningBufferTests(unittest.TestCase):
         with patch.object(Module, 'declare_memory', bounded):
             actual = self.direct(checker, [('probe', [str(c), str(n)]) for c, n, _ in vectors])
         self.assertEqual(actual, [{'value': str(v)} for _, _, v in vectors])
+
+    def test_grow_oom_requires_old_and_new_slabs_to_coexist(self):
+        from direct_wasm import build as build_direct
+
+        checker = self.checked("""
+            type Item { bytes: Buffer(u8) }
+            fn oom() -> !void { return fail("allocation failed") }
+            fn work() -> !i32 {
+                // Both slabs fit separately in the heap of a two-page guest.
+                // With a 16-byte stride their combined size exceeds one page.
+                mut rows = try buffer_reserve(Item, 2000)
+                mut bytes = try buffer(u8, 1)
+                bytes[0] = 37
+                try buffer_push(mut rows, Item {bytes: move bytes})
+                let failed = buffer_grow(mut rows, 2400)
+                assert(failed == oom())
+                assert_eq(rows.len, 1)
+                assert_eq(live_allocations(), 2)
+                try buffer_grow(mut rows, 2000)
+                try buffer_push(mut rows, Item {bytes: try buffer(u8, 0)})
+                try buffer_pop(mut rows)
+                let owned = try buffer_pop(mut rows)
+                return owned.bytes[0] as i32
+            }
+            export fn probe() -> i32 {
+                let value = work() catch -1
+                assert_eq(live_allocations(), 0)
+                return value
+            }
+            fn fresh() -> !i32 {
+                mut rows = try buffer_reserve(Item, 0)
+                try buffer_grow(mut rows, 2400)
+                try buffer_push(mut rows, Item {bytes: try buffer(u8, 0)})
+                return rows.len as i32
+            }
+            export fn recovery() -> i32 {
+                let value = fresh() catch -1
+                assert_eq(live_allocations(), 0)
+                return value
+            }
+        """)
+        ir = lower(checker)
+        for engine in ('direct', 'clang'):
+            with self.subTest(engine=engine), tempfile.TemporaryDirectory() as temp:
+                if engine == 'direct':
+                    build_direct(ir, temp, wasm_memory_pages=2)
+                else:
+                    build(ir, temp, target='wasm', optimize=True, wasm_memory_pages=2)
+                # Prime a reusable large slab so that recovery after failure
+                # does not depend on heap compaction or free-block coalescing.
+                cases = [('recovery', []), ('probe', []), ('recovery', [])] * 3
+                self.assertEqual(self.execute(Path(temp), cases),
+                                 [{'value': str(v)} for v in [1, 37, 1] * 3])
+
+    def test_pop_grow_mutation_and_type_restrictions(self):
+        for name, argument in [('buffer_pop', ''), ('buffer_grow', ', 2')]:
+            mutate = f'try {name}(mut rows{argument})'
+            for params, body, expected in [
+                ('rows:mut Buffer(Item)', f'try {name}(rows{argument})', 'E111'),
+                ('rows:Buffer(Item)', mutate, 'E110'),
+                ('rows:mut Buffer(i32)', mutate, 'E122'),
+                ('rows:mut Buffer(Item)', f'for row in rows {{ {mutate} }}', 'E172'),
+            ]:
+                with self.subTest(name=name, params=params, body=body):
+                    self.assert_rejected(ITEM + f' fn check({params})->!void {{ {body} return }}',
+                                         expected)
+        for capacity, code in [('rows.len', 'E172'), ('2 as i32', 'E103')]:
+            with self.subTest(capacity=capacity):
+                self.assert_rejected(ITEM + ' fn check(rows:mut Buffer(Item))->!void {'
+                                     f'try buffer_grow(mut rows,{capacity}) return }}', code)
+
+    def test_grow_uses_padded_stride_at_byte_limit(self):
+        checker = self.checked(ITEM + """
+            fn grow(n: usize) -> !i32 {
+                mut items = try buffer_reserve(Item, 0)
+                try buffer_grow(mut items, n)
+                try buffer_push(mut items, Item {id: 42, bytes: try buffer(u8, 0)})
+                return items[0].id
+            }
+            export fn probe(n: usize) -> i32 {
+                let value = grow(n) catch -1
+                assert_eq(live_allocations(), 0)
+                return value
+            }
+        """)
+        # i32 + padding + Buffer(u8) gives a 24-byte stride on either target.
+        capacity = (64 * 1024 * 1024) // 24
+        self.compare_exports(checker, 'probe', [(capacity, 42), (capacity + 1, -1), (1, 42)])
+
+    def test_interpreter_staging_failure_preserves_prefix_and_allows_retry(self):
+        checker = self.checked(ITEM + """
+            fn make() -> !Buffer(Item) {
+                mut rows = try buffer_reserve(Item, 2)
+                try buffer_push(mut rows, Item {id: 1, bytes: try buffer(u8, 1)})
+                try buffer_push(mut rows, Item {id: 2, bytes: try buffer(u8, 2)})
+                return move rows
+            }
+            fn grow(rows: mut Buffer(Item)) -> !void { return buffer_grow(mut rows, 4) }
+            fn discard(rows: Buffer(Item)) {}
+        """)
+        vm = Interpreter(lower(checker))
+        rows = vm.run('make').value
+        originals = tuple(rows)
+        class FailSecondRead(list):
+            def __getitem__(self, index):
+                if index == 1 and self.fail:
+                    self.fail = False
+                    raise MemoryError('staging second owner')
+                return super().__getitem__(index)
+
+        storage = FailSecondRead(rows.data)
+        storage.fail = True
+        rows.data = storage
+        def grow():
+            return vm.invoke(vm.checker.functions['grow'], {'rows': Cell(rows)})
+        self.assertEqual(grow(), Result(error='allocation failed'))
+        self.assertFalse(storage.fail)
+        self.assertIs(rows.data, storage)
+        self.assertEqual((len(rows), len(rows.data), vm.live), (2, 2, 3))
+        self.assertEqual(grow(), Result())
+        self.assertIsNot(rows.data, storage)
+        self.assertEqual((len(rows), len(rows.data), vm.live), (2, 4, 3))
+        for index, owner in enumerate(originals):
+            self.assertIs(rows[index], owner)
+            self.assertFalse(owner['bytes'].released)
+        vm.invoke(vm.checker.functions['discard'], {'rows': Cell(rows)})
+        self.assertEqual(vm.live, 0)
+        self.assertTrue(all(owner['bytes'].released for owner in originals))
+
+    def test_generic_pop_grow_recheck_copyable_elements(self):
+        for result, body in [('!T', 'buffer_pop(mut rows)'),
+                             ('!void', 'buffer_grow(mut rows, 0)')]:
+            source = (f'fn apply(comptime T:Type, rows:mut Buffer(T))->{result} {{ return {body} }}'
+                      ' fn main()->!void { mut rows=try buffer(i32,1) try apply(i32,mut rows) return }')
+            checker = self.checked(source)
+            with self.assertRaises(Fault) as caught:
+                lower(checker)
+            self.assertEqual(caught.exception.diagnostic.code, 'E122')
 
     def test_capacity_layout_and_typed_cleanup(self):
         checker = self.checked(ITEM + ' fn main() {}')

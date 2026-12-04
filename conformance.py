@@ -43,6 +43,8 @@ DIRECT_REQUIRED = {
     "tests/pass/borrowed-access-lifetimes.uni",
     "tests/trap/borrowed-access-index.uni",
     "examples/owning-buffer.uni",
+    "examples/owning-buffer-growth.uni",
+    "tests/pass/owning-buffer-pop-grow.uni",
     "tests/pass/owning-buffer-construction.uni",
     "tests/pass/owning-buffer-transfer.uni",
     "tests/trap/owning-buffer-uninitialized-index.uni",

@@ -1,0 +1,36 @@
+module demo.owning_buffer_growth
+
+type Row {
+    id: i32,
+    bytes: Buffer(u8)
+}
+
+fn make_row(id: i32) -> !Row {
+    let bytes = try buffer_fill(2, id as u8)
+    return Row { id: id, bytes: move bytes }
+}
+
+fn pop_id(rows: mut Buffer(Row)) -> !i32 {
+    let row = try buffer_pop(mut rows)
+    return row.id
+}
+
+fn empty() -> !i32 { return fail("buffer empty") }
+fn allocation_failure() -> !void { return fail("allocation failed") }
+
+fn main() -> !void {
+    mut rows = try buffer_reserve(Row, 1)
+    try buffer_push(mut rows, try make_row(4))
+    try buffer_grow(mut rows, 2)
+    try buffer_push(mut rows, try make_row(7))
+    assert(buffer_grow(mut rows, 18446744073709551615) == allocation_failure())
+
+    let last = try buffer_pop(mut rows)
+    print("popped", last.id, "byte", last.bytes[0])
+    assert_eq(rows.len, 1)
+    print("remaining", rows[0].id, "bytes", rows[0].bytes.len)
+    assert_eq(pop_id(mut rows) catch -1, 4)
+    assert(pop_id(mut rows) == empty())
+    assert_eq(live_allocations(), 0)
+    return
+}
