@@ -1,0 +1,2702 @@
+{
+  "format": "unified.literal-shifts-benchmark.v1",
+  "historical_anchor": {
+    "git_head": "ad7a5b12a1e5306b385ab7d1a3884b59abba602b",
+    "workload_sha256": "984de4e1903562befb7b941c66a3c327d6b24c9bc6d7cebfa89e84a49211decc",
+    "raw_sha256": "aab984d3fd96ceeec2cf93d3cc49780ad7625f0fa8afc9646f8f5e6e26b96d05",
+    "direct_bytes": 590,
+    "direct_sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+    "clang_prior_full_sha256": "abd8ef586037dcd1a63f7241eb11c1cb78b33844cdeda2315f6ac27bd19ae210",
+    "clang_standard_sha256": "4a7c1b67a3221a9dacc03288bb1cbc6a116d187d9ade946939dd23032a3fe88f"
+  },
+  "platform": "Linux-7.2.4-arch1-2-x86_64-with-glibc2.44",
+  "versions": {
+    "python": "3.14.7 (main, Sep  1 2026, 14:18:09) [Clang 22.1.3 ]",
+    "clang": "clang version 22.1.8\nTarget: x86_64-pc-linux-gnu\nThread model: posix\nInstalledDir: /usr/bin",
+    "node": "v25.1.0",
+    "v8": "14.1.146.11-node.11"
+  },
+  "harness_sha256": {
+    "benchmark_literal_shifts.py": "f16ea166fa637e059d8b5d6587c8c1f3e67cf065c090854c236bc708c4928ae0",
+    "benchmark_freestanding.py": "1ca5da631d76ae166914c0aa2e4fbce000de27cf548914fbcf4278ba67a5ef3b",
+    "benchmarks/freestanding/wasm_runner.mjs": "3e77c160729a937efb4906d5db46396e4668a2540895cf8eb9a8259e0abdf97f",
+    "resource_profile.py": "b1cbbefb1ef6868a4aab3f06845cb62302c51ccf2ba4f9ed6f2e3486d3118eed",
+    "wasm_binary.py": "258daafbf60a2f25420fd12058bc126d592df381d2482fad04fc28aa4cecf44e"
+  },
+  "snapshots": {
+    "baseline": {
+      "commit": "78d6b11c60c1f38c409fb6e81f8dd7e42197289e",
+      "git_archive_sha256": "57c180722c5afdcd29a24c2a2fae7366f748358ad592977e115da289e040a83b",
+      "sources_sha256": {
+        "uni.py": "db19e6948f5f9de6a703e64fe2fd5e254bcf58dc65952fb040cebfbee506cbd1",
+        "modules.py": "389cc98923ffb9dbbc1da8ed093e57706b932109b8e1bcb54ed4c82055455626",
+        "frontend.py": "d5b267e4e0cf5fcea3b98712f3b976729e9886c1a122bd5caac5dfe81c378141",
+        "ir.py": "d3a94219dbaf4015d273582dda5d80cd7bc9806dc8e89a1225595e7b73e8593c",
+        "enum_lowering.py": "eeb07fb68c2983ba5df7ab71a6f6f997e7bf69bf310a06dab255f328fecd5c7c",
+        "ownership.py": "eb31cda028e6c3c98ded8988ce61bc1061ae91e76420cb45505842eba0ffb1ae",
+        "liveness.py": "aac5b4e5d896d9479713ac6e561653d4d9452528813fa4ed0e0e2da2a75a6032",
+        "origins.py": "9498540aaa661bddd38dc165e50e2e5756d10423c394a4a3773279bac132acd4",
+        "affine.py": "56b65d7fcface33eb57bdc48556064d1f547654a87f1a21f485c21ddc739de01",
+        "resource_profile.py": "b1cbbefb1ef6868a4aab3f06845cb62302c51ccf2ba4f9ed6f2e3486d3118eed",
+        "backend.py": "75ab3004ba662039cbb55f87849b4e7b002cbb0ac4bb4c38167a9bbbed973523",
+        "c_runtime.h": "d816fdd25acbb4a5716ab46d0eed161833586a4aeb4ed6c0c7c8e025b7408218",
+        "backend_access.py": "9a8010dbb84b837b0469ba17995d26cf8c06fc0d37073945badf12214082f299",
+        "backend_cleanup.py": "eddcd5b6c2eb98ea071240f4b94b226028a307053b300d9a5e9c93adad6653c6",
+        "backend_layouts.py": "325bf6891240f2485edf6170a6380403fff8886fe8b189bf1582844afe669c4a",
+        "backend_ops.py": "6130476d44ff7eef3b8406c347b3a0af858db22e25ddc6a7ddde437f2805a082",
+        "backend_sequence.py": "2205378c8ac580d51991f106e563d368d2042676c0b4df18293fdddb71151cca",
+        "direct_wasm.py": "87748b39899db749bb3af011c354102ffc816c356e6f197c999a8c7b4b11e20b",
+        "direct_wasm_memory.py": "5bc0e9f6ff13dc0722c2ba7b7681ce1d9896775ab6ce9462a55f04481381c493",
+        "direct_wasm_io.py": "2a67d7388a5be11d2fa2dcb62788f5c8db09c795821c42defcf619ddd16a701a",
+        "wasm_abi.py": "37352ef0fcc48b467b752b75451deba2e3e6e494da9d857acf8cf101178b10eb",
+        "wasm_allocator.py": "d39f5355df6f05db7611601387a252d25f7084bb1f0be24be1c78aed9a9f6419",
+        "wasm_binary.py": "258daafbf60a2f25420fd12058bc126d592df381d2482fad04fc28aa4cecf44e",
+        "wasm_numeric.py": "ab80dc2dddbe5b14b4c74cd37a0c8e93d98bd7444f8048152bd7bc01222ebeb3",
+        "examples/freestanding-kernel.uni": "984de4e1903562befb7b941c66a3c327d6b24c9bc6d7cebfa89e84a49211decc"
+      }
+    },
+    "candidate": {
+      "commit": "ce922482c29474f921263372faa7fa914d1053d2",
+      "git_archive_sha256": "e0958b468f8564e5e95acc1fe508ce411d7037eb796ff6a17c21903ad0ce51ec",
+      "sources_sha256": {
+        "uni.py": "db19e6948f5f9de6a703e64fe2fd5e254bcf58dc65952fb040cebfbee506cbd1",
+        "modules.py": "389cc98923ffb9dbbc1da8ed093e57706b932109b8e1bcb54ed4c82055455626",
+        "frontend.py": "d5b267e4e0cf5fcea3b98712f3b976729e9886c1a122bd5caac5dfe81c378141",
+        "ir.py": "d3a94219dbaf4015d273582dda5d80cd7bc9806dc8e89a1225595e7b73e8593c",
+        "enum_lowering.py": "eeb07fb68c2983ba5df7ab71a6f6f997e7bf69bf310a06dab255f328fecd5c7c",
+        "ownership.py": "eb31cda028e6c3c98ded8988ce61bc1061ae91e76420cb45505842eba0ffb1ae",
+        "liveness.py": "aac5b4e5d896d9479713ac6e561653d4d9452528813fa4ed0e0e2da2a75a6032",
+        "origins.py": "9498540aaa661bddd38dc165e50e2e5756d10423c394a4a3773279bac132acd4",
+        "affine.py": "56b65d7fcface33eb57bdc48556064d1f547654a87f1a21f485c21ddc739de01",
+        "resource_profile.py": "b1cbbefb1ef6868a4aab3f06845cb62302c51ccf2ba4f9ed6f2e3486d3118eed",
+        "backend.py": "75ab3004ba662039cbb55f87849b4e7b002cbb0ac4bb4c38167a9bbbed973523",
+        "c_runtime.h": "d816fdd25acbb4a5716ab46d0eed161833586a4aeb4ed6c0c7c8e025b7408218",
+        "backend_access.py": "9a8010dbb84b837b0469ba17995d26cf8c06fc0d37073945badf12214082f299",
+        "backend_cleanup.py": "eddcd5b6c2eb98ea071240f4b94b226028a307053b300d9a5e9c93adad6653c6",
+        "backend_layouts.py": "325bf6891240f2485edf6170a6380403fff8886fe8b189bf1582844afe669c4a",
+        "backend_ops.py": "6130476d44ff7eef3b8406c347b3a0af858db22e25ddc6a7ddde437f2805a082",
+        "backend_sequence.py": "2205378c8ac580d51991f106e563d368d2042676c0b4df18293fdddb71151cca",
+        "direct_wasm.py": "adb9f98ccbdd5adddfe5aeb54297552f638c82ead157799792a8009909513715",
+        "direct_wasm_memory.py": "5bc0e9f6ff13dc0722c2ba7b7681ce1d9896775ab6ce9462a55f04481381c493",
+        "direct_wasm_io.py": "2a67d7388a5be11d2fa2dcb62788f5c8db09c795821c42defcf619ddd16a701a",
+        "wasm_abi.py": "37352ef0fcc48b467b752b75451deba2e3e6e494da9d857acf8cf101178b10eb",
+        "wasm_allocator.py": "d39f5355df6f05db7611601387a252d25f7084bb1f0be24be1c78aed9a9f6419",
+        "wasm_binary.py": "258daafbf60a2f25420fd12058bc126d592df381d2482fad04fc28aa4cecf44e",
+        "wasm_numeric.py": "09e04e7a31f1949c5de367234dfbcf8a16df1901ccf5b70c2c9af1d9ed46eaf9",
+        "examples/freestanding-kernel.uni": "984de4e1903562befb7b941c66a3c327d6b24c9bc6d7cebfa89e84a49211decc"
+      }
+    }
+  },
+  "verification": {
+    "vectors": [
+      [
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        1,
+        33152
+      ],
+      [
+        0,
+        2,
+        1612795920
+      ],
+      [
+        0,
+        31,
+        1733458777
+      ],
+      [
+        0,
+        256,
+        2643874148
+      ],
+      [
+        0,
+        4097,
+        3530366532
+      ],
+      [
+        1,
+        0,
+        1
+      ],
+      [
+        1,
+        1,
+        536904064
+      ],
+      [
+        1,
+        2,
+        1679904784
+      ],
+      [
+        1,
+        31,
+        1733458769
+      ],
+      [
+        1,
+        256,
+        2643874149
+      ],
+      [
+        1,
+        4097,
+        4067237444
+      ],
+      [
+        16777215,
+        0,
+        16777215
+      ],
+      [
+        16777215,
+        1,
+        3760160897
+      ],
+      [
+        16777215,
+        2,
+        1558392846
+      ],
+      [
+        16777215,
+        31,
+        593235034
+      ],
+      [
+        16777215,
+        256,
+        2547402391
+      ],
+      [
+        16777215,
+        4097,
+        3759788758
+      ],
+      [
+        16777216,
+        0,
+        16777216
+      ],
+      [
+        16777216,
+        1,
+        2130304
+      ],
+      [
+        16777216,
+        2,
+        1613058064
+      ],
+      [
+        16777216,
+        31,
+        1867676505
+      ],
+      [
+        16777216,
+        256,
+        2627096932
+      ],
+      [
+        16777216,
+        4097,
+        3528269380
+      ],
+      [
+        2147483648,
+        0,
+        2147483648
+      ],
+      [
+        2147483648,
+        1,
+        272654624
+      ],
+      [
+        2147483648,
+        2,
+        1655774460
+      ],
+      [
+        2147483648,
+        31,
+        2856382814
+      ],
+      [
+        2147483648,
+        256,
+        4228289544
+      ],
+      [
+        2147483648,
+        4097,
+        3096041569
+      ],
+      [
+        4294967295,
+        0,
+        4294967295
+      ],
+      [
+        4294967295,
+        1,
+        4286594624
+      ],
+      [
+        4294967295,
+        2,
+        2134796280
+      ],
+      [
+        4294967295,
+        31,
+        580155535
+      ],
+      [
+        4294967295,
+        256,
+        3182424531
+      ],
+      [
+        4294967295,
+        4097,
+        4010813497
+      ],
+      [
+        1129949258,
+        3741,
+        2700556994
+      ],
+      [
+        4240671135,
+        4331,
+        1142948152
+      ],
+      [
+        676296894,
+        1144,
+        3987138436
+      ],
+      [
+        272930341,
+        2810,
+        3972429476
+      ],
+      [
+        976177491,
+        3311,
+        4052586964
+      ],
+      [
+        2871201218,
+        3081,
+        4175334220
+      ],
+      [
+        1544611988,
+        419,
+        2075668655
+      ],
+      [
+        3870386269,
+        2088,
+        2381957396
+      ],
+      [
+        399387981,
+        1018,
+        3854459619
+      ],
+      [
+        3249799349,
+        5553,
+        2546017499
+      ],
+      [
+        1859369987,
+        1886,
+        75998774
+      ],
+      [
+        4135208614,
+        7886,
+        2040925849
+      ],
+      [
+        747787920,
+        6901,
+        1515678556
+      ],
+      [
+        3213469626,
+        5775,
+        623223668
+      ],
+      [
+        1977009434,
+        3883,
+        3359183417
+      ],
+      [
+        2551816165,
+        3262,
+        2458795555
+      ],
+      [
+        2216911138,
+        6910,
+        3219632853
+      ],
+      [
+        939459824,
+        3198,
+        3680335077
+      ],
+      [
+        3569743554,
+        1506,
+        172654379
+      ],
+      [
+        2333091741,
+        6737,
+        2710990192
+      ],
+      [
+        238257807,
+        3011,
+        993306098
+      ],
+      [
+        1954440870,
+        1139,
+        678236618
+      ],
+      [
+        2974831377,
+        5629,
+        542097336
+      ],
+      [
+        2214871117,
+        5332,
+        3164143360
+      ],
+      [
+        4220150554,
+        1524,
+        2405555551
+      ],
+      [
+        3149559313,
+        376,
+        3720428513
+      ],
+      [
+        3683736752,
+        3881,
+        3007787291
+      ],
+      [
+        249315127,
+        6347,
+        4250581781
+      ],
+      [
+        2828488909,
+        2963,
+        4276621804
+      ],
+      [
+        3987314383,
+        6880,
+        3173723910
+      ],
+      [
+        1536627162,
+        5082,
+        4219761700
+      ],
+      [
+        4279784561,
+        2184,
+        3389016912
+      ],
+      [
+        2245239269,
+        6516,
+        2388128185
+      ],
+      [
+        785050073,
+        4752,
+        657247158
+      ],
+      [
+        408805940,
+        4610,
+        2059969249
+      ],
+      [
+        1888679497,
+        4447,
+        166295027
+      ],
+      [
+        451024904,
+        8067,
+        184413508
+      ],
+      [
+        3503434745,
+        1022,
+        1804582709
+      ],
+      [
+        1563547649,
+        516,
+        1020754243
+      ],
+      [
+        1242567251,
+        6829,
+        1760731148
+      ],
+      [
+        2322100859,
+        7034,
+        483154983
+      ],
+      [
+        1094799138,
+        6273,
+        2917485379
+      ],
+      [
+        1097046684,
+        4057,
+        898139197
+      ],
+      [
+        3941216003,
+        3318,
+        1274083993
+      ],
+      [
+        313844112,
+        6986,
+        216738730
+      ],
+      [
+        145799559,
+        6353,
+        1525594906
+      ],
+      [
+        3763296861,
+        2895,
+        1128496282
+      ],
+      [
+        3194004755,
+        1899,
+        1712834933
+      ],
+      [
+        0,
+        1048575,
+        3475373502
+      ],
+      [
+        16777216,
+        1048576,
+        3634452901
+      ],
+      [
+        2147483648,
+        1048577,
+        2153631520
+      ],
+      [
+        4294967295,
+        4294967295,
+        4167130759
+      ]
+    ],
+    "artifacts": {
+      "baseline-direct": {
+        "bytes": 590,
+        "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+        "standard_bytes": 590,
+        "standard_sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+        "command": [
+          "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+          "/tmp/literal-shift-snapshots-tdiydq07/baseline/uni.py",
+          "build",
+          "/tmp/literal-shift-snapshots-tdiydq07/baseline/examples/freestanding-kernel.uni",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/literal-shifts-local/artifacts/baseline-direct",
+          "--profile",
+          "freestanding",
+          "--target",
+          "wasm",
+          "--wasm-backend",
+          "direct"
+        ],
+        "profile": {
+          "format": "unified.resource-profile.v1",
+          "profile": "freestanding",
+          "target": "wasm",
+          "wasm_backend": "direct",
+          "roots": [
+            "main",
+            "checksum"
+          ],
+          "reachable_functions": [
+            "checksum",
+            "main"
+          ],
+          "excluded_functions": [],
+          "wasm": {
+            "imports": 0,
+            "memory_grow": 0,
+            "allocator": false,
+            "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee"
+          }
+        },
+        "verification": {
+          "checked": 88,
+          "imports": []
+        }
+      },
+      "candidate-direct": {
+        "bytes": 536,
+        "sha256": "ba3bddfd387cbfb7cc054bdfd0933b8fece71269facd2adddc677ccc863c754f",
+        "standard_bytes": 536,
+        "standard_sha256": "ba3bddfd387cbfb7cc054bdfd0933b8fece71269facd2adddc677ccc863c754f",
+        "command": [
+          "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+          "/tmp/literal-shift-snapshots-tdiydq07/candidate/uni.py",
+          "build",
+          "/tmp/literal-shift-snapshots-tdiydq07/candidate/examples/freestanding-kernel.uni",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/literal-shifts-local/artifacts/candidate-direct",
+          "--profile",
+          "freestanding",
+          "--target",
+          "wasm",
+          "--wasm-backend",
+          "direct"
+        ],
+        "profile": {
+          "format": "unified.resource-profile.v1",
+          "profile": "freestanding",
+          "target": "wasm",
+          "wasm_backend": "direct",
+          "roots": [
+            "main",
+            "checksum"
+          ],
+          "reachable_functions": [
+            "checksum",
+            "main"
+          ],
+          "excluded_functions": [],
+          "wasm": {
+            "imports": 0,
+            "memory_grow": 0,
+            "allocator": false,
+            "sha256": "ba3bddfd387cbfb7cc054bdfd0933b8fece71269facd2adddc677ccc863c754f"
+          }
+        },
+        "verification": {
+          "checked": 88,
+          "imports": []
+        }
+      },
+      "baseline-clang": {
+        "bytes": 5647,
+        "sha256": "789ab4fcfc856903fe2a73a5fb84ad78c3dbbba574fe57d47aa12cfbbe4d94a6",
+        "standard_bytes": 199,
+        "standard_sha256": "4a7c1b67a3221a9dacc03288bb1cbc6a116d187d9ade946939dd23032a3fe88f",
+        "command": [
+          "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+          "/tmp/literal-shift-snapshots-tdiydq07/baseline/uni.py",
+          "build",
+          "/tmp/literal-shift-snapshots-tdiydq07/baseline/examples/freestanding-kernel.uni",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/literal-shifts-local/artifacts/baseline-clang",
+          "--profile",
+          "freestanding",
+          "--target",
+          "wasm",
+          "--wasm-backend",
+          "clang",
+          "--release"
+        ],
+        "profile": {
+          "format": "unified.resource-profile.v1",
+          "profile": "freestanding",
+          "target": "wasm",
+          "wasm_backend": "clang",
+          "roots": [
+            "main",
+            "checksum"
+          ],
+          "reachable_functions": [
+            "checksum",
+            "main"
+          ],
+          "excluded_functions": [],
+          "wasm": {
+            "imports": 0,
+            "memory_grow": 0,
+            "allocator": false,
+            "sha256": "789ab4fcfc856903fe2a73a5fb84ad78c3dbbba574fe57d47aa12cfbbe4d94a6"
+          }
+        },
+        "verification": {
+          "checked": 88,
+          "imports": []
+        }
+      },
+      "candidate-clang": {
+        "bytes": 5649,
+        "sha256": "028dea5be18a046f4fd099cb2491ac726d116ab43baf5dd2863d12004f936ae8",
+        "standard_bytes": 199,
+        "standard_sha256": "4a7c1b67a3221a9dacc03288bb1cbc6a116d187d9ade946939dd23032a3fe88f",
+        "command": [
+          "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+          "/tmp/literal-shift-snapshots-tdiydq07/candidate/uni.py",
+          "build",
+          "/tmp/literal-shift-snapshots-tdiydq07/candidate/examples/freestanding-kernel.uni",
+          "-o",
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/literal-shifts-local/artifacts/candidate-clang",
+          "--profile",
+          "freestanding",
+          "--target",
+          "wasm",
+          "--wasm-backend",
+          "clang",
+          "--release"
+        ],
+        "profile": {
+          "format": "unified.resource-profile.v1",
+          "profile": "freestanding",
+          "target": "wasm",
+          "wasm_backend": "clang",
+          "roots": [
+            "main",
+            "checksum"
+          ],
+          "reachable_functions": [
+            "checksum",
+            "main"
+          ],
+          "excluded_functions": [],
+          "wasm": {
+            "imports": 0,
+            "memory_grow": 0,
+            "allocator": false,
+            "sha256": "028dea5be18a046f4fd099cb2491ac726d116ab43baf5dd2863d12004f936ae8"
+          }
+        },
+        "verification": {
+          "checked": 88,
+          "imports": []
+        }
+      }
+    }
+  },
+  "parameters": {
+    "rounds": 9,
+    "seed": 1803,
+    "count": 1048576,
+    "calls": 32,
+    "warmups": 4
+  },
+  "environment": {
+    "quiet_window": "Coordinator-approved project quiet window. Unrelated machine activity is uncontrolled.",
+    "cache_state": "OS caches are left warm and unflushed after verification. Worker processes are fresh."
+  },
+  "rounds": [
+    {
+      "vector": [
+        2216669010,
+        1048576,
+        1881996976
+      ],
+      "build_order": [
+        "candidate-direct",
+        "baseline-clang",
+        "baseline-direct",
+        "candidate-clang"
+      ],
+      "run_order": [
+        "baseline-clang",
+        "candidate-clang",
+        "candidate-direct",
+        "baseline-direct"
+      ],
+      "samples": {
+        "baseline-clang": {
+          "bytes": 5577,
+          "sha256": "899c306516ba1a0dd42246562b2771e76d5343219f783c93636d03930fdeb650",
+          "standard_bytes": 199,
+          "standard_sha256": "4a7c1b67a3221a9dacc03288bb1cbc6a116d187d9ade946939dd23032a3fe88f",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-ewr4cyfx/baseline-clang",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "clang",
+            "--release"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "clang",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "899c306516ba1a0dd42246562b2771e76d5343219f783c93636d03930fdeb650"
+            }
+          },
+          "build_ns": 166611675,
+          "node_compile_ns": 115402,
+          "node_instantiate_ns": 28838,
+          "first_call_ns": 5465281,
+          "warm_batch_ns": 72302334,
+          "warm_calls": 32,
+          "checksum": 1881996976,
+          "observed_clock_step_ns": 133
+        },
+        "candidate-clang": {
+          "bytes": 5579,
+          "sha256": "cea97651a131ff8334f6719cb6910e315a88e2aa11931a137abc23275ad3e3fe",
+          "standard_bytes": 199,
+          "standard_sha256": "4a7c1b67a3221a9dacc03288bb1cbc6a116d187d9ade946939dd23032a3fe88f",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-ewr4cyfx/candidate-clang",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "clang",
+            "--release"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "clang",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "cea97651a131ff8334f6719cb6910e315a88e2aa11931a137abc23275ad3e3fe"
+            }
+          },
+          "build_ns": 180186935,
+          "node_compile_ns": 125382,
+          "node_instantiate_ns": 33145,
+          "first_call_ns": 5587085,
+          "warm_batch_ns": 70416399,
+          "warm_calls": 32,
+          "checksum": 1881996976,
+          "observed_clock_step_ns": 129
+        },
+        "candidate-direct": {
+          "bytes": 536,
+          "sha256": "ba3bddfd387cbfb7cc054bdfd0933b8fece71269facd2adddc677ccc863c754f",
+          "standard_bytes": 536,
+          "standard_sha256": "ba3bddfd387cbfb7cc054bdfd0933b8fece71269facd2adddc677ccc863c754f",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-ewr4cyfx/candidate-direct",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "direct"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "direct",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "ba3bddfd387cbfb7cc054bdfd0933b8fece71269facd2adddc677ccc863c754f"
+            }
+          },
+          "build_ns": 84598106,
+          "node_compile_ns": 408904,
+          "node_instantiate_ns": 44231,
+          "first_call_ns": 30608382,
+          "warm_batch_ns": 86717960,
+          "warm_calls": 32,
+          "checksum": 1881996976,
+          "observed_clock_step_ns": 145
+        },
+        "baseline-direct": {
+          "bytes": 590,
+          "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+          "standard_bytes": 590,
+          "standard_sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-ewr4cyfx/baseline-direct",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "direct"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "direct",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee"
+            }
+          },
+          "build_ns": 95404137,
+          "node_compile_ns": 103323,
+          "node_instantiate_ns": 14695,
+          "first_call_ns": 37342270,
+          "warm_batch_ns": 82503727,
+          "warm_calls": 32,
+          "checksum": 1881996976,
+          "observed_clock_step_ns": 139
+        }
+      }
+    },
+    {
+      "vector": [
+        3631273749,
+        1048576,
+        130899818
+      ],
+      "build_order": [
+        "candidate-clang",
+        "baseline-clang",
+        "baseline-direct",
+        "candidate-direct"
+      ],
+      "run_order": [
+        "baseline-clang",
+        "candidate-clang",
+        "baseline-direct",
+        "candidate-direct"
+      ],
+      "samples": {
+        "baseline-clang": {
+          "bytes": 5577,
+          "sha256": "a8bd2d3d8b4644dc8b2845d4a62137e617d12125fdfdf0f774ccc306c2df8d6c",
+          "standard_bytes": 199,
+          "standard_sha256": "4a7c1b67a3221a9dacc03288bb1cbc6a116d187d9ade946939dd23032a3fe88f",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-k1f3iieq/baseline-clang",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "clang",
+            "--release"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "clang",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "a8bd2d3d8b4644dc8b2845d4a62137e617d12125fdfdf0f774ccc306c2df8d6c"
+            }
+          },
+          "build_ns": 159472377,
+          "node_compile_ns": 116079,
+          "node_instantiate_ns": 31320,
+          "first_call_ns": 5296208,
+          "warm_batch_ns": 76554683,
+          "warm_calls": 32,
+          "checksum": 130899818,
+          "observed_clock_step_ns": 123
+        },
+        "candidate-clang": {
+          "bytes": 5579,
+          "sha256": "60a25ae3138df191a2f0ffcfc919963dd823babc965499eeff9bd1cb120b423a",
+          "standard_bytes": 199,
+          "standard_sha256": "4a7c1b67a3221a9dacc03288bb1cbc6a116d187d9ade946939dd23032a3fe88f",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-k1f3iieq/candidate-clang",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "clang",
+            "--release"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "clang",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "60a25ae3138df191a2f0ffcfc919963dd823babc965499eeff9bd1cb120b423a"
+            }
+          },
+          "build_ns": 152283216,
+          "node_compile_ns": 106938,
+          "node_instantiate_ns": 28459,
+          "first_call_ns": 5608506,
+          "warm_batch_ns": 67251260,
+          "warm_calls": 32,
+          "checksum": 130899818,
+          "observed_clock_step_ns": 125
+        },
+        "baseline-direct": {
+          "bytes": 590,
+          "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+          "standard_bytes": 590,
+          "standard_sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-k1f3iieq/baseline-direct",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "direct"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "direct",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee"
+            }
+          },
+          "build_ns": 86716695,
+          "node_compile_ns": 112568,
+          "node_instantiate_ns": 15915,
+          "first_call_ns": 39921698,
+          "warm_batch_ns": 83576803,
+          "warm_calls": 32,
+          "checksum": 130899818,
+          "observed_clock_step_ns": 140
+        },
+        "candidate-direct": {
+          "bytes": 536,
+          "sha256": "ba3bddfd387cbfb7cc054bdfd0933b8fece71269facd2adddc677ccc863c754f",
+          "standard_bytes": 536,
+          "standard_sha256": "ba3bddfd387cbfb7cc054bdfd0933b8fece71269facd2adddc677ccc863c754f",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-k1f3iieq/candidate-direct",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "direct"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "direct",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "ba3bddfd387cbfb7cc054bdfd0933b8fece71269facd2adddc677ccc863c754f"
+            }
+          },
+          "build_ns": 82253484,
+          "node_compile_ns": 101196,
+          "node_instantiate_ns": 47951,
+          "first_call_ns": 27201371,
+          "warm_batch_ns": 83743912,
+          "warm_calls": 32,
+          "checksum": 130899818,
+          "observed_clock_step_ns": 142
+        }
+      }
+    },
+    {
+      "vector": [
+        1284369833,
+        1048576,
+        587294640
+      ],
+      "build_order": [
+        "candidate-direct",
+        "baseline-clang",
+        "baseline-direct",
+        "candidate-clang"
+      ],
+      "run_order": [
+        "candidate-clang",
+        "baseline-direct",
+        "candidate-direct",
+        "baseline-clang"
+      ],
+      "samples": {
+        "candidate-clang": {
+          "bytes": 5579,
+          "sha256": "ccc4918028ac791e81f5c33c1bbd2bb13ed7e21522dadbd43884223f2824499c",
+          "standard_bytes": 199,
+          "standard_sha256": "4a7c1b67a3221a9dacc03288bb1cbc6a116d187d9ade946939dd23032a3fe88f",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-t9qlv1rm/candidate-clang",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "clang",
+            "--release"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "clang",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "ccc4918028ac791e81f5c33c1bbd2bb13ed7e21522dadbd43884223f2824499c"
+            }
+          },
+          "build_ns": 185110916,
+          "node_compile_ns": 109850,
+          "node_instantiate_ns": 29934,
+          "first_call_ns": 5043845,
+          "warm_batch_ns": 65146113,
+          "warm_calls": 32,
+          "checksum": 587294640,
+          "observed_clock_step_ns": 120
+        },
+        "baseline-direct": {
+          "bytes": 590,
+          "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+          "standard_bytes": 590,
+          "standard_sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-t9qlv1rm/baseline-direct",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "direct"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "direct",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee"
+            }
+          },
+          "build_ns": 108865257,
+          "node_compile_ns": 114396,
+          "node_instantiate_ns": 16714,
+          "first_call_ns": 38296872,
+          "warm_batch_ns": 79036227,
+          "warm_calls": 32,
+          "checksum": 587294640,
+          "observed_clock_step_ns": 137
+        },
+        "candidate-direct": {
+          "bytes": 536,
+          "sha256": "ba3bddfd387cbfb7cc054bdfd0933b8fece71269facd2adddc677ccc863c754f",
+          "standard_bytes": 536,
+          "standard_sha256": "ba3bddfd387cbfb7cc054bdfd0933b8fece71269facd2adddc677ccc863c754f",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-t9qlv1rm/candidate-direct",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "direct"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "direct",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "ba3bddfd387cbfb7cc054bdfd0933b8fece71269facd2adddc677ccc863c754f"
+            }
+          },
+          "build_ns": 106960896,
+          "node_compile_ns": 115684,
+          "node_instantiate_ns": 15977,
+          "first_call_ns": 28355584,
+          "warm_batch_ns": 81574282,
+          "warm_calls": 32,
+          "checksum": 587294640,
+          "observed_clock_step_ns": 129
+        },
+        "baseline-clang": {
+          "bytes": 5577,
+          "sha256": "b4a901efbcdca2ccbc907f0099046540739bd638ffd8c0e07e70f698a3fd73c5",
+          "standard_bytes": 199,
+          "standard_sha256": "4a7c1b67a3221a9dacc03288bb1cbc6a116d187d9ade946939dd23032a3fe88f",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-t9qlv1rm/baseline-clang",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "clang",
+            "--release"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "clang",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "b4a901efbcdca2ccbc907f0099046540739bd638ffd8c0e07e70f698a3fd73c5"
+            }
+          },
+          "build_ns": 150983926,
+          "node_compile_ns": 110351,
+          "node_instantiate_ns": 28567,
+          "first_call_ns": 5201782,
+          "warm_batch_ns": 69449366,
+          "warm_calls": 32,
+          "checksum": 587294640,
+          "observed_clock_step_ns": 128
+        }
+      }
+    },
+    {
+      "vector": [
+        3977402222,
+        1048576,
+        1508535966
+      ],
+      "build_order": [
+        "baseline-direct",
+        "candidate-direct",
+        "candidate-clang",
+        "baseline-clang"
+      ],
+      "run_order": [
+        "candidate-clang",
+        "candidate-direct",
+        "baseline-direct",
+        "baseline-clang"
+      ],
+      "samples": {
+        "candidate-clang": {
+          "bytes": 5579,
+          "sha256": "421a8392dc7b6a21980442664dea6abdf82c6604b70736d2f754e47781afebbe",
+          "standard_bytes": 199,
+          "standard_sha256": "4a7c1b67a3221a9dacc03288bb1cbc6a116d187d9ade946939dd23032a3fe88f",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-hdy1fuvd/candidate-clang",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "clang",
+            "--release"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "clang",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "421a8392dc7b6a21980442664dea6abdf82c6604b70736d2f754e47781afebbe"
+            }
+          },
+          "build_ns": 218148813,
+          "node_compile_ns": 134186,
+          "node_instantiate_ns": 37749,
+          "first_call_ns": 5974130,
+          "warm_batch_ns": 73062451,
+          "warm_calls": 32,
+          "checksum": 1508535966,
+          "observed_clock_step_ns": 133
+        },
+        "candidate-direct": {
+          "bytes": 536,
+          "sha256": "ba3bddfd387cbfb7cc054bdfd0933b8fece71269facd2adddc677ccc863c754f",
+          "standard_bytes": 536,
+          "standard_sha256": "ba3bddfd387cbfb7cc054bdfd0933b8fece71269facd2adddc677ccc863c754f",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-hdy1fuvd/candidate-direct",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "direct"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "direct",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "ba3bddfd387cbfb7cc054bdfd0933b8fece71269facd2adddc677ccc863c754f"
+            }
+          },
+          "build_ns": 122017387,
+          "node_compile_ns": 122888,
+          "node_instantiate_ns": 17864,
+          "first_call_ns": 31559873,
+          "warm_batch_ns": 89914696,
+          "warm_calls": 32,
+          "checksum": 1508535966,
+          "observed_clock_step_ns": 140
+        },
+        "baseline-direct": {
+          "bytes": 590,
+          "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+          "standard_bytes": 590,
+          "standard_sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-hdy1fuvd/baseline-direct",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "direct"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "direct",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee"
+            }
+          },
+          "build_ns": 100974692,
+          "node_compile_ns": 122699,
+          "node_instantiate_ns": 16702,
+          "first_call_ns": 38515248,
+          "warm_batch_ns": 83422236,
+          "warm_calls": 32,
+          "checksum": 1508535966,
+          "observed_clock_step_ns": 140
+        },
+        "baseline-clang": {
+          "bytes": 5577,
+          "sha256": "deb2adff197e1576c4875c4ee4fd1bec1cd43acf13a650b55d67897c1f29e0f8",
+          "standard_bytes": 199,
+          "standard_sha256": "4a7c1b67a3221a9dacc03288bb1cbc6a116d187d9ade946939dd23032a3fe88f",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-hdy1fuvd/baseline-clang",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "clang",
+            "--release"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "clang",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "deb2adff197e1576c4875c4ee4fd1bec1cd43acf13a650b55d67897c1f29e0f8"
+            }
+          },
+          "build_ns": 233462065,
+          "node_compile_ns": 118442,
+          "node_instantiate_ns": 33669,
+          "first_call_ns": 5403766,
+          "warm_batch_ns": 78057388,
+          "warm_calls": 32,
+          "checksum": 1508535966,
+          "observed_clock_step_ns": 217
+        }
+      }
+    },
+    {
+      "vector": [
+        2982664134,
+        1048576,
+        252426676
+      ],
+      "build_order": [
+        "candidate-clang",
+        "baseline-direct",
+        "baseline-clang",
+        "candidate-direct"
+      ],
+      "run_order": [
+        "candidate-clang",
+        "candidate-direct",
+        "baseline-clang",
+        "baseline-direct"
+      ],
+      "samples": {
+        "candidate-clang": {
+          "bytes": 5579,
+          "sha256": "3ccb431ee57adb0253309a0b998dd4798077adaf23c1b855c55062cb36203da9",
+          "standard_bytes": 199,
+          "standard_sha256": "4a7c1b67a3221a9dacc03288bb1cbc6a116d187d9ade946939dd23032a3fe88f",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-3ttaghjy/candidate-clang",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "clang",
+            "--release"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "clang",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "3ccb431ee57adb0253309a0b998dd4798077adaf23c1b855c55062cb36203da9"
+            }
+          },
+          "build_ns": 210390308,
+          "node_compile_ns": 154863,
+          "node_instantiate_ns": 39632,
+          "first_call_ns": 5515867,
+          "warm_batch_ns": 68922003,
+          "warm_calls": 32,
+          "checksum": 252426676,
+          "observed_clock_step_ns": 127
+        },
+        "candidate-direct": {
+          "bytes": 536,
+          "sha256": "ba3bddfd387cbfb7cc054bdfd0933b8fece71269facd2adddc677ccc863c754f",
+          "standard_bytes": 536,
+          "standard_sha256": "ba3bddfd387cbfb7cc054bdfd0933b8fece71269facd2adddc677ccc863c754f",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-3ttaghjy/candidate-direct",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "direct"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "direct",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "ba3bddfd387cbfb7cc054bdfd0933b8fece71269facd2adddc677ccc863c754f"
+            }
+          },
+          "build_ns": 111279530,
+          "node_compile_ns": 116647,
+          "node_instantiate_ns": 53436,
+          "first_call_ns": 29402564,
+          "warm_batch_ns": 84684484,
+          "warm_calls": 32,
+          "checksum": 252426676,
+          "observed_clock_step_ns": 135
+        },
+        "baseline-clang": {
+          "bytes": 5577,
+          "sha256": "31f1abfd8e4b2f33b17d4b50ff2bba680664befdd646899583e1460d1b257232",
+          "standard_bytes": 199,
+          "standard_sha256": "4a7c1b67a3221a9dacc03288bb1cbc6a116d187d9ade946939dd23032a3fe88f",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-3ttaghjy/baseline-clang",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "clang",
+            "--release"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "clang",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "31f1abfd8e4b2f33b17d4b50ff2bba680664befdd646899583e1460d1b257232"
+            }
+          },
+          "build_ns": 197894740,
+          "node_compile_ns": 138198,
+          "node_instantiate_ns": 28653,
+          "first_call_ns": 4942559,
+          "warm_batch_ns": 68289038,
+          "warm_calls": 32,
+          "checksum": 252426676,
+          "observed_clock_step_ns": 123
+        },
+        "baseline-direct": {
+          "bytes": 590,
+          "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+          "standard_bytes": 590,
+          "standard_sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-3ttaghjy/baseline-direct",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "direct"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "direct",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee"
+            }
+          },
+          "build_ns": 115695384,
+          "node_compile_ns": 110744,
+          "node_instantiate_ns": 16029,
+          "first_call_ns": 40345803,
+          "warm_batch_ns": 80989925,
+          "warm_calls": 32,
+          "checksum": 252426676,
+          "observed_clock_step_ns": 137
+        }
+      }
+    },
+    {
+      "vector": [
+        4175880713,
+        1048576,
+        1236473540
+      ],
+      "build_order": [
+        "candidate-clang",
+        "candidate-direct",
+        "baseline-clang",
+        "baseline-direct"
+      ],
+      "run_order": [
+        "candidate-clang",
+        "baseline-direct",
+        "baseline-clang",
+        "candidate-direct"
+      ],
+      "samples": {
+        "candidate-clang": {
+          "bytes": 5579,
+          "sha256": "9cc7a7cc6088e07a373bc35a4b9856782302803314ccc8a5307be8b54bacb4d8",
+          "standard_bytes": 199,
+          "standard_sha256": "4a7c1b67a3221a9dacc03288bb1cbc6a116d187d9ade946939dd23032a3fe88f",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-vsxrmqm1/candidate-clang",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "clang",
+            "--release"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "clang",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "9cc7a7cc6088e07a373bc35a4b9856782302803314ccc8a5307be8b54bacb4d8"
+            }
+          },
+          "build_ns": 176585465,
+          "node_compile_ns": 168056,
+          "node_instantiate_ns": 28024,
+          "first_call_ns": 5161165,
+          "warm_batch_ns": 71649178,
+          "warm_calls": 32,
+          "checksum": 1236473540,
+          "observed_clock_step_ns": 141
+        },
+        "baseline-direct": {
+          "bytes": 590,
+          "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+          "standard_bytes": 590,
+          "standard_sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-vsxrmqm1/baseline-direct",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "direct"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "direct",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee"
+            }
+          },
+          "build_ns": 118528932,
+          "node_compile_ns": 119605,
+          "node_instantiate_ns": 17029,
+          "first_call_ns": 41862997,
+          "warm_batch_ns": 83213958,
+          "warm_calls": 32,
+          "checksum": 1236473540,
+          "observed_clock_step_ns": 139
+        },
+        "baseline-clang": {
+          "bytes": 5577,
+          "sha256": "ab24602daede7e1ba999a9aa7992b8f7208fe415935cf8fe3025d38eed32a535",
+          "standard_bytes": 199,
+          "standard_sha256": "4a7c1b67a3221a9dacc03288bb1cbc6a116d187d9ade946939dd23032a3fe88f",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-vsxrmqm1/baseline-clang",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "clang",
+            "--release"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "clang",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "ab24602daede7e1ba999a9aa7992b8f7208fe415935cf8fe3025d38eed32a535"
+            }
+          },
+          "build_ns": 205265246,
+          "node_compile_ns": 102090,
+          "node_instantiate_ns": 28779,
+          "first_call_ns": 4764196,
+          "warm_batch_ns": 68058851,
+          "warm_calls": 32,
+          "checksum": 1236473540,
+          "observed_clock_step_ns": 121
+        },
+        "candidate-direct": {
+          "bytes": 536,
+          "sha256": "ba3bddfd387cbfb7cc054bdfd0933b8fece71269facd2adddc677ccc863c754f",
+          "standard_bytes": 536,
+          "standard_sha256": "ba3bddfd387cbfb7cc054bdfd0933b8fece71269facd2adddc677ccc863c754f",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-vsxrmqm1/candidate-direct",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "direct"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "direct",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "ba3bddfd387cbfb7cc054bdfd0933b8fece71269facd2adddc677ccc863c754f"
+            }
+          },
+          "build_ns": 84442150,
+          "node_compile_ns": 100522,
+          "node_instantiate_ns": 39238,
+          "first_call_ns": 26521032,
+          "warm_batch_ns": 80727956,
+          "warm_calls": 32,
+          "checksum": 1236473540,
+          "observed_clock_step_ns": 131
+        }
+      }
+    },
+    {
+      "vector": [
+        2291212814,
+        1048576,
+        120856380
+      ],
+      "build_order": [
+        "candidate-direct",
+        "baseline-direct",
+        "baseline-clang",
+        "candidate-clang"
+      ],
+      "run_order": [
+        "candidate-clang",
+        "candidate-direct",
+        "baseline-clang",
+        "baseline-direct"
+      ],
+      "samples": {
+        "candidate-clang": {
+          "bytes": 5579,
+          "sha256": "09227507303310baeaa72cbf9023a518befa0e6103b6761c6f7aa30b90750518",
+          "standard_bytes": 199,
+          "standard_sha256": "4a7c1b67a3221a9dacc03288bb1cbc6a116d187d9ade946939dd23032a3fe88f",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-uwkwsnfw/candidate-clang",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "clang",
+            "--release"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "clang",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "09227507303310baeaa72cbf9023a518befa0e6103b6761c6f7aa30b90750518"
+            }
+          },
+          "build_ns": 239058863,
+          "node_compile_ns": 330307,
+          "node_instantiate_ns": 80215,
+          "first_call_ns": 7144259,
+          "warm_batch_ns": 76686675,
+          "warm_calls": 32,
+          "checksum": 120856380,
+          "observed_clock_step_ns": 131
+        },
+        "candidate-direct": {
+          "bytes": 536,
+          "sha256": "ba3bddfd387cbfb7cc054bdfd0933b8fece71269facd2adddc677ccc863c754f",
+          "standard_bytes": 536,
+          "standard_sha256": "ba3bddfd387cbfb7cc054bdfd0933b8fece71269facd2adddc677ccc863c754f",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-uwkwsnfw/candidate-direct",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "direct"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "direct",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "ba3bddfd387cbfb7cc054bdfd0933b8fece71269facd2adddc677ccc863c754f"
+            }
+          },
+          "build_ns": 86118498,
+          "node_compile_ns": 159612,
+          "node_instantiate_ns": 38802,
+          "first_call_ns": 28771357,
+          "warm_batch_ns": 88622217,
+          "warm_calls": 32,
+          "checksum": 120856380,
+          "observed_clock_step_ns": 140
+        },
+        "baseline-clang": {
+          "bytes": 5577,
+          "sha256": "d940e96cf7192d1ba8ae33a92ccaa1d303309c4f7aff91e08da3a30cfe0cd4cf",
+          "standard_bytes": 199,
+          "standard_sha256": "4a7c1b67a3221a9dacc03288bb1cbc6a116d187d9ade946939dd23032a3fe88f",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-uwkwsnfw/baseline-clang",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "clang",
+            "--release"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "clang",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "d940e96cf7192d1ba8ae33a92ccaa1d303309c4f7aff91e08da3a30cfe0cd4cf"
+            }
+          },
+          "build_ns": 154711366,
+          "node_compile_ns": 362136,
+          "node_instantiate_ns": 57043,
+          "first_call_ns": 5530108,
+          "warm_batch_ns": 75444063,
+          "warm_calls": 32,
+          "checksum": 120856380,
+          "observed_clock_step_ns": 126
+        },
+        "baseline-direct": {
+          "bytes": 590,
+          "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+          "standard_bytes": 590,
+          "standard_sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-uwkwsnfw/baseline-direct",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "direct"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "direct",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee"
+            }
+          },
+          "build_ns": 91262894,
+          "node_compile_ns": 201176,
+          "node_instantiate_ns": 24207,
+          "first_call_ns": 42893381,
+          "warm_batch_ns": 84112072,
+          "warm_calls": 32,
+          "checksum": 120856380,
+          "observed_clock_step_ns": 143
+        }
+      }
+    },
+    {
+      "vector": [
+        2482033332,
+        1048576,
+        4195977939
+      ],
+      "build_order": [
+        "candidate-direct",
+        "baseline-clang",
+        "candidate-clang",
+        "baseline-direct"
+      ],
+      "run_order": [
+        "baseline-clang",
+        "baseline-direct",
+        "candidate-clang",
+        "candidate-direct"
+      ],
+      "samples": {
+        "baseline-clang": {
+          "bytes": 5577,
+          "sha256": "f9dba0ab2bd6b2384c70e432bca2ab3cd9353c2839cb5ec310a2a09a290dba7e",
+          "standard_bytes": 199,
+          "standard_sha256": "4a7c1b67a3221a9dacc03288bb1cbc6a116d187d9ade946939dd23032a3fe88f",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-12zalw2m/baseline-clang",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "clang",
+            "--release"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "clang",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "f9dba0ab2bd6b2384c70e432bca2ab3cd9353c2839cb5ec310a2a09a290dba7e"
+            }
+          },
+          "build_ns": 160708053,
+          "node_compile_ns": 107195,
+          "node_instantiate_ns": 32462,
+          "first_call_ns": 4842259,
+          "warm_batch_ns": 68487745,
+          "warm_calls": 32,
+          "checksum": 4195977939,
+          "observed_clock_step_ns": 126
+        },
+        "baseline-direct": {
+          "bytes": 590,
+          "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+          "standard_bytes": 590,
+          "standard_sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-12zalw2m/baseline-direct",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "direct"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "direct",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee"
+            }
+          },
+          "build_ns": 87347852,
+          "node_compile_ns": 119678,
+          "node_instantiate_ns": 15611,
+          "first_call_ns": 39926993,
+          "warm_batch_ns": 80654166,
+          "warm_calls": 32,
+          "checksum": 4195977939,
+          "observed_clock_step_ns": 140
+        },
+        "candidate-clang": {
+          "bytes": 5579,
+          "sha256": "0ba3d824793f8da9a276741b112b53855d9ae15e94cb67a6c25cfc35faed2ebb",
+          "standard_bytes": 199,
+          "standard_sha256": "4a7c1b67a3221a9dacc03288bb1cbc6a116d187d9ade946939dd23032a3fe88f",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-12zalw2m/candidate-clang",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "clang",
+            "--release"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "clang",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "0ba3d824793f8da9a276741b112b53855d9ae15e94cb67a6c25cfc35faed2ebb"
+            }
+          },
+          "build_ns": 158682526,
+          "node_compile_ns": 109018,
+          "node_instantiate_ns": 28876,
+          "first_call_ns": 5438869,
+          "warm_batch_ns": 72152591,
+          "warm_calls": 32,
+          "checksum": 4195977939,
+          "observed_clock_step_ns": 128
+        },
+        "candidate-direct": {
+          "bytes": 536,
+          "sha256": "ba3bddfd387cbfb7cc054bdfd0933b8fece71269facd2adddc677ccc863c754f",
+          "standard_bytes": 536,
+          "standard_sha256": "ba3bddfd387cbfb7cc054bdfd0933b8fece71269facd2adddc677ccc863c754f",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-12zalw2m/candidate-direct",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "direct"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "direct",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "ba3bddfd387cbfb7cc054bdfd0933b8fece71269facd2adddc677ccc863c754f"
+            }
+          },
+          "build_ns": 92470122,
+          "node_compile_ns": 172399,
+          "node_instantiate_ns": 23845,
+          "first_call_ns": 33765429,
+          "warm_batch_ns": 113436564,
+          "warm_calls": 32,
+          "checksum": 4195977939,
+          "observed_clock_step_ns": 166
+        }
+      }
+    },
+    {
+      "vector": [
+        2642591570,
+        1048576,
+        2602924147
+      ],
+      "build_order": [
+        "candidate-clang",
+        "baseline-direct",
+        "candidate-direct",
+        "baseline-clang"
+      ],
+      "run_order": [
+        "candidate-direct",
+        "candidate-clang",
+        "baseline-clang",
+        "baseline-direct"
+      ],
+      "samples": {
+        "candidate-direct": {
+          "bytes": 536,
+          "sha256": "ba3bddfd387cbfb7cc054bdfd0933b8fece71269facd2adddc677ccc863c754f",
+          "standard_bytes": 536,
+          "standard_sha256": "ba3bddfd387cbfb7cc054bdfd0933b8fece71269facd2adddc677ccc863c754f",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-h5wrzef8/candidate-direct",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "direct"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "direct",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "ba3bddfd387cbfb7cc054bdfd0933b8fece71269facd2adddc677ccc863c754f"
+            }
+          },
+          "build_ns": 92591952,
+          "node_compile_ns": 154814,
+          "node_instantiate_ns": 25706,
+          "first_call_ns": 33712400,
+          "warm_batch_ns": 92674594,
+          "warm_calls": 32,
+          "checksum": 2602924147,
+          "observed_clock_step_ns": 148
+        },
+        "candidate-clang": {
+          "bytes": 5579,
+          "sha256": "bd5dd044fa1f4f51d63a2e4274d0786c9b1c22c0120a1096a70990cb270d2b71",
+          "standard_bytes": 199,
+          "standard_sha256": "4a7c1b67a3221a9dacc03288bb1cbc6a116d187d9ade946939dd23032a3fe88f",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/candidate/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-h5wrzef8/candidate-clang",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "clang",
+            "--release"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "clang",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "bd5dd044fa1f4f51d63a2e4274d0786c9b1c22c0120a1096a70990cb270d2b71"
+            }
+          },
+          "build_ns": 158742043,
+          "node_compile_ns": 129608,
+          "node_instantiate_ns": 32051,
+          "first_call_ns": 5761246,
+          "warm_batch_ns": 75166207,
+          "warm_calls": 32,
+          "checksum": 2602924147,
+          "observed_clock_step_ns": 139
+        },
+        "baseline-clang": {
+          "bytes": 5577,
+          "sha256": "1f8075f1b58e7b2c7a16576070b4b5b17b8caa525c84c2f8bce9acf5576ab9e4",
+          "standard_bytes": 199,
+          "standard_sha256": "4a7c1b67a3221a9dacc03288bb1cbc6a116d187d9ade946939dd23032a3fe88f",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-h5wrzef8/baseline-clang",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "clang",
+            "--release"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "clang",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "1f8075f1b58e7b2c7a16576070b4b5b17b8caa525c84c2f8bce9acf5576ab9e4"
+            }
+          },
+          "build_ns": 234255774,
+          "node_compile_ns": 110974,
+          "node_instantiate_ns": 28685,
+          "first_call_ns": 4947833,
+          "warm_batch_ns": 68807609,
+          "warm_calls": 32,
+          "checksum": 2602924147,
+          "observed_clock_step_ns": 124
+        },
+        "baseline-direct": {
+          "bytes": 590,
+          "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+          "standard_bytes": 590,
+          "standard_sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee",
+          "command": [
+            "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/uni.py",
+            "build",
+            "/tmp/literal-shift-snapshots-tdiydq07/baseline/examples/freestanding-kernel.uni",
+            "-o",
+            "/tmp/literal-shift-round-h5wrzef8/baseline-direct",
+            "--profile",
+            "freestanding",
+            "--target",
+            "wasm",
+            "--wasm-backend",
+            "direct"
+          ],
+          "profile": {
+            "format": "unified.resource-profile.v1",
+            "profile": "freestanding",
+            "target": "wasm",
+            "wasm_backend": "direct",
+            "roots": [
+              "main",
+              "checksum"
+            ],
+            "reachable_functions": [
+              "checksum",
+              "main"
+            ],
+            "excluded_functions": [],
+            "wasm": {
+              "imports": 0,
+              "memory_grow": 0,
+              "allocator": false,
+              "sha256": "520707dbcd309050fb75e83fb2463e1ee83fd6265fcb521c7d03222a6f565dee"
+            }
+          },
+          "build_ns": 91914865,
+          "node_compile_ns": 105333,
+          "node_instantiate_ns": 14991,
+          "first_call_ns": 39518231,
+          "warm_batch_ns": 85913601,
+          "warm_calls": 32,
+          "checksum": 2602924147,
+          "observed_clock_step_ns": 149
+        }
+      }
+    }
+  ]
+}

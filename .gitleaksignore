@@ -4,3 +4,5 @@ benchmarks/programs/results/scalar-locals-2026-12-04.json:generic-api-key:42
 benchmarks/programs/results/error-results-2026-12-04.json:generic-api-key:7
 benchmarks/programs/results/error-results-2026-12-04.json:generic-api-key:43
 benchmarks/freestanding/results/ad7a5b1/raw.json:generic-api-key:31
+benchmarks/freestanding/literal-shifts/results/ce92248/raw.json:generic-api-key:43
+benchmarks/freestanding/literal-shifts/results/ce92248/raw.json:generic-api-key:74
