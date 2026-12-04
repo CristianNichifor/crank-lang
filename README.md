@@ -228,8 +228,9 @@ fn example() -> !usize {
 - Scalars, fixed arrays, records, and enums without owners copy by value.
 - Buffers and aggregates containing buffers are move-only. `move value` transfers
   the complete binding; `clone(buffer)` explicitly duplicates storage and can fail.
-- Array/record/enum construction can take moved owners. Partial field/element moves,
-  replacing owning bindings, and iterating owning elements are currently rejected.
+- Array/record/enum construction can take moved owners. Partial field/element moves
+  and replacing owning bindings are rejected. Owning buffers support scoped
+  read-only element iteration without copying owners.
 - Parameters of owning types consume their arguments. Slice parameters borrow;
   mutable parameters require an explicit `mut` call argument.
 - A moved or possibly moved binding cannot be used. Moving outer owners in loops
@@ -260,8 +261,10 @@ For records that own buffers, `buffer_reserve(Item, capacity)` creates a valid
 empty collection and `buffer_push(mut items, move item)` transfers one item into
 it. Capacity is fixed; a full push consumes and destroys the offered item, returns
 `buffer full`, and preserves the existing prefix. Cleanup visits only committed
-elements. Read-only scalar projections are supported; element mutation, views,
-iteration, cloning and buffers nested inside owning-element buffers are excluded.
+elements. Read-only scalar projections are supported; element mutation, views of owning elements,
+cloning and buffers nested inside owning-element buffers are excluded. Read-only
+iteration uses scoped aliases; views of copyable inner storage remain tied to the
+original owner.
 Try the [owning chunk collection](examples/owning-buffer.uni), and see the
 [precise admission and transfer contract](docs/OWNING-BUFFER-TEST-CONTRACT.md).
 
@@ -297,7 +300,8 @@ Enums copy when all their payload types are plain values. If any variant contain
 an owner, the entire enum is move-only, including its unit variants. `match move`
 consumes a named owning enum and transfers its active payload into the arm. Nested
 matches handle nested enums. Equality compares the variant and its active payload.
-There are no borrowed matches, wildcard arms, guards, or match expressions yet.
+`match borrow place` inspects a stable enum without consuming it. Wildcard arms,
+guards and match expressions remain unsupported.
 `print` rejects enums and other aggregates containing an error union (`E193`),
 regardless of the active variant. Match and handle the error before printing its
 supported payload. Structural equality has no general constant-cost guarantee.
@@ -326,6 +330,14 @@ execution; [SPEC.md](SPEC.md) defines the limits and proof rules.
 python3 uni.py run examples/comptime.uni --backend wasm
 python3 uni.py test tests/pass/comptime.uni --backend all
 ```
+
+Scoped borrowed access allows `match borrow value` to inspect an enum without
+consuming it, and `for row in rows` to visit owning-buffer elements without copying
+them. Aliases are immutable and keep their original root alive and frozen until
+scope cleanup completes. Inner copyable buffers can feed read-only slice helpers;
+returned views still require a read-only slice-parameter origin. Try the
+[length-prefixed row visitor](examples/borrowed-visitor.uni), which visits an owning
+enum twice before consuming it. See the [borrow contract](docs/BORROWED-ACCESS-CONTRACT.md).
 
 ### Read-only views without lifetime annotations
 
@@ -500,7 +512,7 @@ imports for output/input. This is not WASI or a Component Model component.
 
 No stored or mutable returned views, user-defined destructors, automatic last-use moves, general comptime execution, general symbolic constraint solving,
 raw pointers, user-defined allocators, C imports, async, threads, generic enum
-declarations, borrowed matching, match expressions, closures, dynamic dispatch,
+declarations, match expressions, closures, dynamic dispatch,
 package manager, LSP, or self-hosting.
 
 There is no formal safety proof or production stability guarantee. Parser tokens

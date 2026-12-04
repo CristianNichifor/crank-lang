@@ -9,7 +9,7 @@ cases, checked runtime failures, and ownership/lifetime sanitizer coverage.
 2. **Implemented: enums and exhaustive statement matching.** Tagged unit/payload
    variants, structural equality, consuming matches for owners, and immutable arm
    bindings. Matches lower through the existing ownership/origin/cleanup passes.
-   Borrowed matches, generic enum declarations, guards, and match expressions remain
+   Generic enum declarations, guards, and match expressions remain
    outside this subset; see SPEC.md.
 3. **Implemented: structured backend planning primitives.** Storage schemas drive
    C declarations, native64/wasm32 layout metadata, and compile-time ABI assertions.
@@ -123,8 +123,9 @@ not general language-performance evidence.
 
 The programs exposed a C backend private-symbol collision, now fixed by isolating
 private function identifiers from runtime symbols. Public export ABI naming is
-unchanged. Generic owning storage, partially initialized collections, generic
-records/enums and borrowed matching remain foundational design/implementation work.
+unchanged. Fixed-capacity owning buffers now track initialized prefixes, and scoped
+borrowed matching/traversal support read-only visitors. General growing collections
+and generic records/enums remain foundational design/implementation work.
 Use the measured runtime gap between direct and Clang Wasm to guide profiling and
 shared lowering improvements; preserve checked semantics and the differential gates.
 
@@ -160,9 +161,10 @@ failure. The [chunk collection](examples/owning-buffer.uni) demonstrates transfe
 and read-only scalar projection. [Owning-buffer contract](docs/OWNING-BUFFER-TEST-CONTRACT.md)
 
 This does not complete arbitrary owning-element storage or generic collections.
-Growth, replacement, borrowed element access, nested owning-element buffers and
-deep clone remain future work. Generic records/enums and borrowed matching remain
-separate foundations. [Buffer contract](docs/BUFFER-FOUNDATION.md) and
+Growth, replacement, nested owning-element buffers and
+deep clone remain future work. Scoped borrowed enum matching and read-only owning
+buffer traversal now expose contents without consumption. Generic records/enums
+remain a separate foundation. [Buffer contract](docs/BUFFER-FOUNDATION.md) and
 [proposed resource profiles](docs/RESOURCE-PROFILES.md) distinguish the implemented
 slices from future requirements.
 
@@ -175,8 +177,8 @@ not claim native bare-metal support or a maximum stack bound. Hosted behavior
 remains the default.
 
 The fixed [Wasm memory budget](docs/BOUNDED-MEMORY.md) bounds one instance domain
-without changing the allocator ABI. Next prioritize safe borrowed collection
-elements and matching, then generic records/enums and
-a library-defined collection. Lexically replaceable allocators need owner-domain
+without changing the allocator ABI. Scoped borrowed collection elements and
+matching now have a [visitor example](examples/borrowed-visitor.uni). Next prioritize
+generic records/enums and a library-defined collection. Lexically replaceable allocators need owner-domain
 provenance and domain lifetime checks. Reflection and application libraries should
 follow these foundations rather than become compiler-specific services.

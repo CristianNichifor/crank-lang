@@ -26,7 +26,7 @@ statement    = ("let" | "mut") identifier [":" type] "=" expression
              | lvalue assignment-op expression
              | "return" [expression]
              | "if" expression block ["else" (block | if-statement)]
-             | "match" expression "{" { match-arm [","] } "}"
+             | "match" ["borrow"] expression "{" { match-arm [","] } "}"
              | "while" expression block
              | "for" ["mut"] identifier "in" expression block
              | "with" identifier "=" expression block
@@ -105,8 +105,9 @@ Consumed parameters own their values; slice parameters and mutable parameters
 borrow. A borrowed parameter cannot be moved out.
 
 No partial moves, implicit owner duplication, replacement of owning bindings,
-stored slices (record/array fields, enum payloads, or error payloads), owning contexts, or iteration
-over owning elements. Mutable returned views are not supported.
+stored slices (record/array fields, enum payloads, or error payloads), or owning contexts.
+Owning-element iteration is limited to the scoped read-only buffer aliases described
+below. Mutable returned views are not supported.
 `clone(buffer)` explicitly allocates an independent owner of copyable elements
 and returns `!Buffer(T)`.
 
@@ -132,8 +133,8 @@ increments length. A full push destroys the offered item and returns `buffer ful
 leaving the committed prefix unchanged. Argument propagation occurs before push.
 Cleanup destroys committed elements in ascending order, then releases backing.
 Only read-only scalar projections through initialized elements are supported;
-whole-element extraction, mutation, replacement, iteration, views and clone are
-rejected. Capacity is private to the owning-element descriptor. See the
+whole-element extraction, mutation, replacement, owning-element views and clone
+are rejected. Scoped read-only iteration is supported as described below. Capacity is private to the owning-element descriptor. See the
 [owning-buffer contract](docs/OWNING-BUFFER-TEST-CONTRACT.md).
 
 The ownership checker tracks live/moved states and conservatively joins branches.
@@ -171,16 +172,40 @@ returns satisfies the enclosing function's return requirement.
 
 An enum copies by value only if none of its payload types contains an owner.
 Otherwise the entire enum type is move-only, even when its active variant has no
-owning payload. A match of a named owning enum requires `match move value` and
+owning payload. A consuming match of a named owning enum requires `match move value` and
 consumes that binding. Fresh owning expressions may be matched directly. There is
-no borrowed match; a borrowed mutable parameter cannot be consumed.
+also a non-consuming `match borrow PLACE`; a borrowed mutable parameter still
+cannot be consumed.
 
-A payload pattern binds an immutable local scoped to its arm. An owning payload
+In a consuming match, a payload pattern binds an immutable local scoped to its arm. An owning payload
 transfers once into that local and follows the ordinary move and cleanup rules.
 Use `_` to ignore the payload without creating a binding; automatic cleanup still
 applies to any owner. Direct payload field access is prohibited. A view into an
 arm's local payload cannot escape the function. Return, `try`, break, continue,
 and deferred calls retain the existing cleanup and origin rules.
+
+`match borrow PLACE` requires a stable local/parameter or scoped alias, with
+optional field/index projections. Its address and indices evaluate once. Calls,
+move/try temporaries and ambient contexts cannot serve as borrow roots. `borrow`
+is contextual: existing calls `match borrow(...)` and an enum variable used as
+`match borrow { ... }` retain their ordinary meaning.
+
+The active payload is an immutable non-owning alias for the arm. It never clears
+the enum tag, transfers a payload or acquires a destruction obligation. The
+original containing root is frozen against mutation and moves until the match
+scope and its local defers finish. Numeric and bool reads/copies, nested borrowed matching,
+and read-only views of copyable inner arrays/buffers are supported. Whole
+aggregate extraction, mutable access and owner transfers through aliases are
+rejected. A returned derived view must satisfy the existing origin rule: it may
+originate only in a real read-only slice parameter, including a projected enum
+payload. Views rooted in local, owned or mutable storage cannot escape through a
+helper or a return. See [borrowed access](docs/BORROWED-ACCESS-CONTRACT.md).
+
+Read-only `for item in PLACE` over a supported owning-element buffer binds each
+committed element as the same kind of scoped immutable alias. It visits only
+`[0, len)` in ascending order, retaining the root through loop exits and deferred
+cleanup. It does not create `[]owner`, copy elements or allow mutable iteration.
+Existing copyable-element iteration retains its value semantics.
 
 Equality compares the variant and then only its active payload, structurally.
 Supported printing and destruction likewise inspect only the active variant.
