@@ -14,16 +14,22 @@ export fn with_capacity(comptime T: Type, capacity: usize) -> !List(T) {
     return List(T) { storage: move storage }
 }
 
-// Each push requests exactly enough capacity for one more item. Repeated
-// appends past the reservation can take quadratic work relocating elements.
-// Use with_capacity when the expected count is known.
-// A failed grow preserves the list. This call still owns item and drops it
-// during unwinding.
+// Double capacity when full. If the larger request fails, try the exact
+// minimum once. Repeated exact fallback can relocate a quadratic number of
+// elements. Use with_capacity when the expected count is known.
+// Failed growth preserves the list. This call drops item during unwinding.
 export fn push(comptime T: Type, list: mut List(T), item: T) -> !void {
     let length = list.storage.len
+    let capacity = buffer_capacity(list.storage)
     if length == 18446744073709551615 { return fail("allocation failed") }
     let needed = length + 1
-    try buffer_grow(mut list.storage, needed)
+    if needed > capacity {
+        if capacity >= 2 and capacity <= 9223372036854775807 {
+            buffer_grow(mut list.storage, capacity * 2) catch try buffer_grow(mut list.storage, needed)
+        } else {
+            try buffer_grow(mut list.storage, needed)
+        }
+    }
     return buffer_push(mut list.storage, move item)
 }
 
