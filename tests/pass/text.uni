@@ -1,0 +1,62 @@
+// Owned validated Text: constructors validate, the consumed buffer is dropped
+// exactly once on failure, accessors never expose the private bytes.
+import core.text.{Text,from_bytes,from_slice,len,eq_slice,byte_at,into_bytes}
+
+fn invalid() -> !void { return fail("invalid UTF-8") }
+fn status(r: !Text) -> !void {
+    let t = try move r
+    return
+}
+fn owned(a: u8, b: u8, c: u8) -> !Buffer(u8) {
+    mut out = try buffer_reserve(u8, 3)
+    try buffer_push(mut out, a)
+    try buffer_push(mut out, b)
+    try buffer_push(mut out, c)
+    return move out
+}
+type Named { label: Text, id: i32 }
+
+fn main() -> !void {
+    // BOM, NUL and noncharacters are valid scalar values.
+    let special = [9]u8 {239,187,191,0,239,183,144,239,191}
+    mut bom = try from_slice(special[0..4])
+    assert_eq(len(mut bom), 4)
+    assert(eq_slice(mut bom, special[0..4]))
+    assert(!eq_slice(mut bom, special[0..3]))
+    assert_eq(try byte_at(mut bom, 3), 0)
+    assert_eq(byte_at(mut bom, 4) catch 7, 7)
+    assert_eq(byte_at(mut bom, 18446744073709551615) catch 8, 8)
+    let nonchar = [6]u8 {239,183,144,239,191,191}
+    mut nc = try from_slice(nonchar)
+    assert_eq(live_allocations(), 2)
+    assert_eq(len(mut nc), 6)
+    // An empty text is valid; every index is out of range.
+    let none = [0]u8 {}
+    mut empty = try from_slice(none)
+    assert_eq(len(mut empty), 0)
+    assert(eq_slice(mut empty, none))
+    assert_eq(byte_at(mut empty, 0) catch 9, 9)
+    // Invalid input: from_slice allocates nothing; from_bytes drops its input once.
+    let bad = [3]u8 {65,192,128}
+    let before = live_allocations()
+    assert(status(from_slice(bad)) == invalid())
+    assert_eq(live_allocations(), before)
+    assert(status(from_bytes(try owned(65, 237, 160))) == invalid())
+    assert_eq(live_allocations(), before)
+    // A consumed valid buffer becomes the text, then comes back out unchanged.
+    mut t = try from_bytes(try owned(226, 130, 172))
+    assert_eq(live_allocations(), before + 1)
+    let euro = [3]u8 {226,130,172}
+    assert(eq_slice(mut t, euro))
+    let raw = into_bytes(move t)
+    assert_eq(live_allocations(), before + 1)
+    assert_eq(raw.len, 3)
+    assert_eq(raw[2], 172)
+    // Texts store in records and owning buffers like any owner.
+    mut rows = try buffer_reserve(Named, 2)
+    try buffer_push(mut rows, Named {label: try from_slice(euro), id: 1})
+    try buffer_push(mut rows, Named {label: move nc, id: 2})
+    let Named {label: first, id: n} = try buffer_pop(mut rows)
+    print(n + (rows.len as i32) + (raw[0] as i32) + (len(mut bom) as i32) + (len(mut empty) as i32))
+    return
+}

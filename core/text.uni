@@ -1,0 +1,48 @@
+module core.text
+
+import core.utf8.{validate}
+
+// Valid UTF-8 owned by this module. The field is private and every constructor
+// validates, so an imported Text always holds valid bytes. There is no mutation,
+// slice return or append in this first slice.
+export type Text {
+    private bytes: Buffer(u8)
+}
+
+// Validates, then takes the buffer. Invalid input drops the consumed buffer once.
+export fn from_bytes(bytes: Buffer(u8)) -> !Text {
+    try validate(bytes.view())
+    return Text { bytes: move bytes }
+}
+
+// Validates before allocating; the source is only borrowed.
+export fn from_slice(source: []u8) -> !Text {
+    try validate(source)
+    mut copy = try buffer(u8, source.len)
+    mut i: usize = 0
+    while i < source.len {
+        copy[i] = source[i]
+        i += 1
+    }
+    return Text { bytes: move copy }
+}
+
+export fn len(text: mut Text) -> usize {
+    return text.bytes.len
+}
+
+export fn byte_at(text: mut Text, index: usize) -> !u8 {
+    if index >= text.bytes.len { return fail("index out of range") }
+    return text.bytes[index]
+}
+
+// Compares raw bytes; the other side need not be valid UTF-8.
+export fn eq_slice(text: mut Text, other: []u8) -> bool {
+    if text.bytes.len != other.len { return false }
+    return text.bytes.view() == other
+}
+
+export fn into_bytes(text: Text) -> Buffer(u8) {
+    let Text { bytes: bytes } = move text
+    return move bytes
+}

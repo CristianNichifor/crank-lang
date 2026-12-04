@@ -275,3 +275,23 @@ There is no layout, ABI or allocator change.
 - 23 `tests/reject/destructure-*.uni` fixtures.
 
 All of these are in the direct-Wasm required list in `conformance.py`.
+
+## 12. Owned validated Text (independent checks)
+
+The library contract is `docs/TEXT.md`, owned by pA. This section lists the independent evidence.
+
+- **Strict oracle.** `tests/test_text.py` runs every `test_utf8.scalar_vectors()` vector through both constructors on the interpreter and optimized native, and a one-in-seven sample on Clang and direct Wasm. Python's strict decoder is the oracle. Sentinel bytes surround each slice. Both constructors must agree. Each valid text must report its length, `eq_slice` and every `byte_at`, and return out of range just past the end. `into_bytes` must give back the same length. Live allocations must be zero after each constructor.
+- **Fixed budget.** A 90000-byte input on a three-page instance fits once but cannot be copied.
+  - A malformed input reports `invalid UTF-8` from `from_slice`, which proves validation runs before allocation, and from `from_bytes`, which drops the consumed buffer.
+  - A valid input reports `allocation failed` from `from_slice`, leaves the source intact, and is then adopted by `from_bytes` without copying.
+  - Alternating calls on one instance recover to zero live allocations on both guests.
+- **Privacy, E206.** Outside `core.text` the following are rejected: reading, writing, viewing or iterating the field; buffer operations on it; a literal; destructuring; printing `Text` or a record containing one; and structural `==` on `Text` or `!Text`. A generic body cannot name the field of an unconstrained `T` (E107). Moving a whole `Text` through a generic wrapper stays legal. The reject fixtures are `tests/reject/text-*.uni`.
+- **Semantics fixture.** `tests/pass/text.uni` prints 233 and covers:
+  - the BOM, NUL, noncharacters and empty text;
+  - index boundaries at `len` and at `usize` max;
+  - `from_slice` failing without allocating;
+  - `from_bytes` dropping its input once;
+  - the `into_bytes` round trip;
+  - storing Text in records and owning buffers and popping it out by destructuring.
+
+  This fixture and `examples/text-validate.uni` are in the direct-Wasm required list.
