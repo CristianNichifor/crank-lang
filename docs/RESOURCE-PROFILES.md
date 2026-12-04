@@ -1,6 +1,6 @@
 # Resource profiles
 
-A resource profile specifies where an owner obtains storage, how that storage is released, what limits apply, and which host operations a program may invoke. The resource domains below remain design targets. The [freestanding Wasm profile](FREESTANDING.md) adds a narrower enforceable boundary: no reachable heap operations or host imports. It does not introduce an allocator argument or a bounded heap.
+A resource profile specifies where an owner obtains storage, how that storage is released, what limits apply, and which host operations a program may invoke. The resource domains below remain design targets. The [freestanding Wasm profile](FREESTANDING.md) adds a narrower enforceable boundary: no reachable heap operations or host imports. The [fixed Wasm memory budget](BOUNDED-MEMORY.md) additionally caps the existing instance allocator’s linear-memory domain. Neither introduces an allocator argument.
 
 ## Implemented baseline
 
@@ -12,7 +12,7 @@ The 64 MiB ceiling applies to a single requested payload. It excludes allocator 
 
 ## Proposed stages
 
-1. **Bind one allocation domain and an I/O policy at program or instance creation.** Each domain supplies checked allocation and matching release for its whole lifetime. Keep one domain per instance for the first bounded profile. Existing owners can then retain implicit provenance with the current descriptor. Embeddings supply adapters only for permitted operations and define where diagnostics go.
+1. **Bind one allocation domain and an I/O policy at program or instance creation.** The fixed-memory Wasm option implements a single bounded instance domain; source-level allocator selection and independent I/O policy remain future work. Each domain supplies checked allocation and matching release for its whole lifetime. Keep one domain per instance for the first bounded profile. Existing owners can then retain implicit provenance with the current descriptor. Embeddings supply adapters only for permitted operations and define where diagnostics go.
 2. **Add a bounded domain and account for its entire arena.** Check multiplication, alignment, headers and address bounds before committing storage. Reject requests beyond the remaining usable space with the ordinary allocation error. Account for fragmentation and simultaneous allocations during input growth or cloning. Define stack, static data, adapter buffers and diagnostic budgets separately before claiming a total-memory bound.
 3. **Allow multiple domains only with a provenance and lifetime mechanism.** Every owner must carry, or otherwise recover, the identity of the domain that allocated its block. Preserve that identity through moves, aggregate storage, function returns and deferred destruction. Release through that domain even if another allocator is in lexical scope. Cloning creates a new owner in a documented destination domain. Failure leaves the source intact. A scoped arena must outlive every owner and loan into it, or escape must be rejected statically. Reset requires that all such values are dead. The concrete token, representation and API remain design choices.
 

@@ -168,14 +168,15 @@ slices from future requirements.
 
 ## Enforced modularity: freestanding kernels
 
-The next validation milestone is an import-free, heap-free Wasm kernel with
-artifact evidence and separate compile/runtime measurements. The
+The freestanding milestone provides an import-free, heap-free Wasm kernel with
+artifact evidence and [separate compile/runtime measurements](benchmarks/freestanding/results/ad7a5b1/report.md). The
 [freestanding build contract](docs/FREESTANDING.md) limits this to Wasm; it does
 not claim native bare-metal support or a maximum stack bound. Hosted behavior
 remains the default.
 
-After that boundary, prioritize one bounded allocation domain per instance,
-safe borrowed collection elements and matching, then generic records/enums and
+The fixed [Wasm memory budget](docs/BOUNDED-MEMORY.md) bounds one instance domain
+without changing the allocator ABI. Next prioritize safe borrowed collection
+elements and matching, then generic records/enums and
 a library-defined collection. Lexically replaceable allocators need owner-domain
 provenance and domain lifetime checks. Reflection and application libraries should
 follow these foundations rather than become compiler-specific services.

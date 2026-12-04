@@ -444,6 +444,17 @@ freestanding native targets and bounded allocator substitution are not implement
 See the [profile contract](docs/FREESTANDING.md) and
 [kernel benchmark](benchmarks/freestanding/README.md).
 
+To fix a Wasm instance's linear memory at two pages (128 KiB), add
+`--wasm-memory-pages 2`. The budget includes static data, the reserved stack and
+allocator overhead; it is not a total host-memory bound. Budgeted artifacts include
+`module.memory.json`. See [fixed-memory behavior](docs/BOUNDED-MEMORY.md).
+
+The [archived checksum measurements](benchmarks/freestanding/results/ad7a5b1/report.md)
+include exact raw results. For this kernel, direct Wasm has a smaller artifact and
+faster build, but a much slower first call than Clang Wasm; warm performance is
+closer. These are workload-specific measurements with warm caches and uncontrolled
+activity outside this project.
+
 ## Generated artifacts and ABI
 
 `build` writes:
