@@ -210,6 +210,8 @@ class Parser:
             self.expect("{"); variants = []
             while self.t.text != "}" and self.t.kind != "eof":
                 v = self.ident(); payload = VOID
+                if v.text == "private" and self.t.kind == "id":
+                    raise Fault("E206", "Enum variants cannot be private", v)
                 if self.accept("("):
                     payload = self.typ(); self.expect(")")
                     if payload == VOID: raise Fault("E190", "Omit parentheses for a payload-free variant declaration", v)
@@ -223,9 +225,15 @@ class Parser:
             self.expect("{")
             fields = []
             while self.t.text != "}" and self.t.kind != "eof":
+                private = None
+                # Contextual modifier: a field merely named `private` is followed by ':'.
+                if self.t.text == "private" and self.tokens[self.pos + 1].kind == "id":
+                    private = self.take()
+                    if t.text == "context": raise Fault("E206", "Context fields cannot be private", private)
                 f = self.ident(); self.expect(":")
                 mutable = bool(self.accept("mut"))
-                fields.append(Node("field", f, f.text, attrs={"type": self.typ(), "mutable": mutable}))
+                fields.append(Node("field", f, f.text, attrs={"type": self.typ(), "mutable": mutable,
+                                                              "private": private is not None}))
                 self.accept(","); self.accept(";")
             self.expect("}")
             return Node(t.text, t, name, fields, attrs)
@@ -429,6 +437,34 @@ class Checker:
         ty = self.data.resolve(ty, node, {}, self.generics)
         self.records.update(self.data.concrete)
         return ty
+    def same_module(self, declaration):
+        """Private fields are visible only inside their declaring module (default 0)."""
+        accessor = self.current.attrs.get("module_id", 0) if self.current is not None else 0
+        return declaration.attrs.get("module_id", 0) == accessor
+    def display(self, declaration):
+        name = declaration.attrs.get("display_name", declaration.value)
+        return re.sub(r"\bm\d+__", "", name)
+    def check_private_construction(self, declaration, node):
+        if declaration.kind == "type" and any(f.attrs.get("private") for f in declaration.children) \
+                and not self.same_module(declaration):
+            self.fail("E206", f"{self.display(declaration)} has private fields and cannot be constructed here", node,
+                      "Construct it through the declaring module's functions.")
+    def exposes_private(self, ty):
+        """True if comparing or printing ty would reveal another module's private fields."""
+        seen, pending = set(), [ty]
+        while pending:
+            t = pending.pop()
+            if t is None or t in seen: continue
+            seen.add(t)
+            if t.elem is not None: pending.append(t.elem)
+            pending.extend(t.args)
+            declaration = self.records.get(t.name) if t.name in self.records else (
+                self.nominal_declaration(t) if t.args and t.name in self.data.templates else None)
+            if declaration is None: continue
+            if any(f.attrs.get("private") for f in declaration.children) and not self.same_module(declaration):
+                return True
+            pending.extend(f.attrs["type"] for f in declaration.children)
+        return False
     def nominal_declaration(self, ty, node=None):
         if ty.args and ty.name in self.data.templates:
             declaration = self.data.symbolic_declaration(ty, node or self.current, self.generics)
@@ -928,6 +964,7 @@ class Checker:
             decl = self.nominal_declaration(ty, n)
             if decl is not None and decl.kind == "enum": self.fail("E190", "Construct enums with Enum.Variant(payload)",n)
             if decl is None: self.fail("E102", f"Unknown record {n.value}", n)
+            self.check_private_construction(decl, n)
             fields = n.attrs["fields"]
             expected = {f.value for f in decl.children}
             if set(fields) != expected: self.fail("E103", f"Expected fields {', '.join(sorted(expected))}", n)
@@ -945,7 +982,11 @@ class Checker:
             if declaration is not None:
                 if declaration.kind == "enum": self.fail("E190", "Access enum payloads through an exhaustive match",n)
                 f = next((f for f in declaration.children if f.value == n.value), None)
-                if f: return f.attrs["type"]
+                if f:
+                    if f.attrs.get("private") and not self.same_module(declaration):
+                        self.fail("E206", f"Field {n.value} of {self.display(declaration)} is private to its module", n,
+                                  "Use the module's exported functions instead.")
+                    return f.attrs["type"]
             self.fail("E107", f"Type {base} has no field {n.value}", n)
         if k == "slice":
             base = self.expr(n.children[0], readonly_slice=True)
@@ -992,6 +1033,8 @@ class Checker:
             if n.value == "catch":
                 if at.name != "error": self.fail("E151", "catch requires an error union", n)
                 self.expect_type(at.elem, bt, b); return at.elem
+            if n.value in {"==", "!="} and any(self.exposes_private(ty) for ty in (at, bt)):
+                self.fail("E206", "Cannot compare values that expose another module's private fields", n)
             if n.value in {"==", "!="} and any(
                     self.contains_owning_buffer(ty, include_bytebuf=True) for ty in (at, bt)):
                 self.fail("E122", "Cannot compare values containing ByteBuf or owning buffer elements", n)
@@ -1120,6 +1163,10 @@ class Checker:
             return Ty("usize")
         if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:
             types = [self.expr(a) for a in args]
+            if name in {"print", "assert_eq"}:
+                for arg, ty in zip(args, types):
+                    if self.exposes_private(ty):
+                        self.fail("E206", "Cannot print or compare values that expose another module's private fields", arg)
             if name == "print":
                 for arg, ty in zip(args, types):
                     if not self.printable(ty):

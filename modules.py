@@ -6,7 +6,7 @@ declarations are importable; private helpers receive a module-qualified identity
 from pathlib import Path
 import copy
 import re
-from frontend import Parser, Checker, Node, Ty, Fault, Diagnostic, TYPES, RESERVED_DECLARATIONS, type_operand
+from frontend import Parser, Checker, Node, Ty, Fault, Diagnostic, TYPES, RESERVED_DECLARATIONS, BUFFER_TYPE_OPERANDS, type_operand
 
 class ModuleLoader:
     def __init__(self):
@@ -34,6 +34,11 @@ class ModuleLoader:
         if parser.diagnostics:
             d = parser.diagnostics[0]; raise Fault(d.code,d.message,d.token,d.hint)
         index = len(self.modules)
+        for token in parser.lossless:
+            # Compiler-generated symbols must not be spellable: m<N>__x names another module's declaration.
+            if token.kind == "id" and re.match(r"m\d+__", token.text):
+                self.error("E207", f"Identifier {token.text} is reserved for compiler-generated names", token)
+        for node in program.children: node.attrs["module_id"] = index
         decls = {n.value:n for n in program.children if n.kind in {"fn","type","context","enum"}}
         renamed = {
             name: f"@template_{index}_{name}" if node.attrs.get("type_params") else (
@@ -88,19 +93,23 @@ class ModuleLoader:
                 if index < len(arguments):
                     operand = arguments[index]
                     ty(type_operand(operand), operand, parameters, argument=True)
-        def rewrite(n, parameters=frozenset(), strict=False):
+        def rewrite(n, parameters=frozenset(), strict=not entry):
             if n.attrs.get("type_params"):
                 parameters = {param.value for param in n.attrs["type_params"]}
                 strict = True
             elif n.kind == "fn":
                 parameters = {param.value for param in n.attrs["params"] if param.attrs["comptime"]}
-                strict = any(param.attrs["comptime"] and param.attrs["type"] == Ty("Type")
-                             for param in n.attrs["params"])
+                strict = not entry or any(param.attrs["comptime"] and param.attrs["type"] == Ty("Type")
+                                          for param in n.attrs["params"])
             if strict and n.kind == "record" and "instance_type" not in n.attrs and (
                     n.value not in mapping and n.value != "IO"):
                 self.error("E102", f"Unknown record {n.value} in this module", n.token)
             if n.kind in {"fn","type","context","enum","record"}: n.value=mapping.get(n.value,n.value)
             if n.kind == "name": n.value=mapping.get(n.value,n.value)
+            if strict and not entry and n.kind == "arm" and n.attrs["enum"] not in mapping and n.attrs["enum"] not in parameters:
+                self.error("E102", f"Unknown enum {n.attrs['enum']} in this module", n.token)
+            if strict and not entry and n.kind == "with" and n.value not in mapping and n.value != "IO":
+                self.error("E102", f"Unknown context {n.value} in this module", n.token)
             if n.kind == "arm": n.attrs["enum"] = mapping.get(n.attrs["enum"],n.attrs["enum"])
             if n.kind == "call":
                 callee, *arguments = n.children
@@ -117,11 +126,15 @@ class ModuleLoader:
                     check_function_operands(callee, arguments, parameters, strict)
                     if callee.value == "buffer_reserve" and len(arguments) == 2:
                         check_applied_operand(arguments[0], parameters)
+                    if not entry and callee.value in BUFFER_TYPE_OPERANDS and arguments and arguments[0].kind == "name":
+                        ty(Ty(arguments[0].value), arguments[0], parameters, argument=True)
             if n.kind == "call" and n.children[0].kind == "member" and not (n.children[0].children[0].kind == "name" and n.children[0].children[0].value in mapping):
                 n.children[0].value=mapping.get(n.children[0].value,n.children[0].value)
             if n.kind == "with": n.value=mapping.get(n.value,n.value)
             for key in ("type", "resolved", "return", "enum_type", "instance_type"):
                 if key in n.attrs: n.attrs[key]=ty(n.attrs[key], n, parameters, strict)
+            if n.attrs.get("using") and not entry and n.attrs["using"] not in mapping and n.attrs["using"] != "IO":
+                self.error("E102", f"Unknown context {n.attrs['using']} in this module", n.token)
             if n.attrs.get("using"): n.attrs["using"]=mapping.get(n.attrs["using"],n.attrs["using"])
             for c in n.children: rewrite(c, parameters, strict)
             for key in ("params", "type_params", "body", "else", "arms"):

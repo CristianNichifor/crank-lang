@@ -221,7 +221,8 @@ class GenericData:
     def symbolic_declaration(self, ty, node, symbolic):
         declaration = self.application(ty, node)
         fields = self.fields(declaration, ty.args, symbolic)
-        return Node(declaration.kind, declaration.token, declaration.value, fields)
+        return Node(declaration.kind, declaration.token, declaration.value, fields,
+                    {"module_id": declaration.attrs.get("module_id", 0)})
 
     def resolve(self, ty, node, mapping, symbolic):
         if ty.args or ty.name in self.templates:
@@ -254,7 +255,8 @@ class GenericData:
         self.checked_arguments.extend((argument, site) for argument in arguments)
         fields = self.fields(declaration, arguments, frozenset())
         self.concrete[instance.name] = Node(declaration.kind, declaration.token, instance.name,
-                                            fields, {"display_name": display})
+                                            fields, {"display_name": display,
+                                                     "module_id": declaration.attrs.get("module_id", 0)})
         return instance
 
     def rewrite(self, node, symbolic=frozenset()):
