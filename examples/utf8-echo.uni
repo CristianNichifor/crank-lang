@@ -1,0 +1,19 @@
+module examples.utf8_echo
+
+import core.utf8.{validate}
+
+fn validate_and_echo() -> !void using IO {
+    let input = try read_stdin()
+    try validate(input)
+    try write_stdout(input)
+    return
+}
+
+fn main() -> !void {
+    with IO = IO {} {
+        let result = validate_and_echo()
+        assert_eq(live_allocations(), 0)
+        try result
+    }
+    return
+}
