@@ -2,13 +2,14 @@ import {readFile} from 'node:fs/promises';
 import {readSync,writeSync} from 'node:fs';
 import path from 'node:path';
 import {instantiate} from './wasm-runtime.mjs';
+import {scalarArgument} from './wasm-values.mjs';
 const [directory = 'outputs', name = '__run', ...args] = process.argv.slice(2);
 const manifest = JSON.parse(await readFile(path.join(directory, 'module.json'), 'utf8'));
 const spec = manifest[name];
 if (!spec) throw new Error(`Unknown export ${name}`);
 if (args.length !== spec.params.length) throw new Error(`${name} expects ${spec.params.length} arguments`);
+const values = args.map((a,i) => scalarArgument(spec.params[i], a));
 const instance = await instantiate(await readFile(path.join(directory, 'module.wasm')), text => process.stdout.write(text), {read: data => { try { return readSync(0,data); } catch { return -1; } }, write: data => { try { let n=0; while(n<data.length) n+=writeSync(1,data,n); return 0; } catch { return -1; } }});
-const values = args.map((a,i) => ['i64','u64','usize'].includes(spec.params[i]) ? BigInt(a) : Number(a));
 try {
   const result = instance.exports[spec.symbol](...values);
   if (name === '__run') process.exitCode = Number(result);

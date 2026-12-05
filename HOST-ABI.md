@@ -5,6 +5,23 @@ core-Wasm integration contract, not WASI or the Component Model canonical ABI.
 Guest `usize` values remain 64-bit; host buffer pointers and lengths below are
 unsigned wasm32 offsets/counts carried in i32 values.
 
+## Scalar export adapters
+
+Public generated exports currently accept and return plain scalar values only;
+owners, aggregate/reference parameters and context-bearing functions need scalar
+adapters. The generated `module.h` uses fixed-width C integers, including a
+64-bit `usize` and an 8-bit `bool`. Public aggregate layout and raw-pointer FFI
+are not established by this internal layout machinery.
+
+`native_call` and `wasm-call.mjs` validate integer arguments before loading or
+invoking the module: decimal strings must denote values in the declared integer
+range, and booleans must be 0 or 1. The Python adapter also rejects fractional
+numeric inputs instead of silently truncating them. The Wasm adapter uses BigInt
+for all range checks before converting 32-bit values to Number; unsigned 64-bit
+values retain their bits across the signed core-Wasm transport. Float conversion
+behavior is unchanged. Raw C/core-Wasm embeddings must enforce these preconditions
+themselves; the low-level instance facade does not have manifest type information.
+
 | Import | Core signature | Meaning |
 |---|---|---|
 | `write` | `(i32 pointer, i32 length) -> void` | Append UTF-8 diagnostic or print text, preserving NULs and an initial BOM. |

@@ -1239,15 +1239,23 @@ def native_call(directory,name,args):
     if name not in manifest: raise ValueError(f"Unknown export {name}")
     spec=manifest[name]
     if len(args)!=len(spec["params"]): raise ValueError(f"{name} expects {len(spec['params'])} arguments")
-    library=ctypes.CDLL(str(directory/"module.so")); fn=getattr(library,spec["symbol"])
-    fn.argtypes=[PYCTYPES[t] for t in spec["params"]]; fn.restype=PYCTYPES[spec["return"]]
     values=[]
     for t,value in zip(spec["params"],args):
         if t.startswith("f"): values.append(float(value))
         else:
-            number=int(value); bits=8 if t in {"bool","u8"} else 64 if t=="usize" else int(t[1:])
+            if isinstance(value, str):
+                import re
+                if not re.fullmatch(r'[+-]?[0-9]+', value.strip()):
+                    raise ValueError(f"{value!r} is not a decimal {t} integer")
+            number=int(value)
+            if not isinstance(value, (str, bytes)) and value != number:
+                raise ValueError(f"{value!r} is not an exact {t} integer")
+            bits=8 if t in {"bool","u8"} else 64 if t=="usize" else int(t[1:])
             low=-(1 << (bits-1)) if t.startswith("i") else 0
             high=(1 << (bits-(1 if t.startswith("i") else 0)))-1
+            if t == "bool": high = 1
             if not low<=number<=high: raise ValueError(f"{value} is outside {t} range")
             values.append(number)
+    library=ctypes.CDLL(str(directory/"module.so")); fn=getattr(library,spec["symbol"])
+    fn.argtypes=[PYCTYPES[t] for t in spec["params"]]; fn.restype=PYCTYPES[spec["return"]]
     return fn(*values)
