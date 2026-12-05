@@ -10,9 +10,9 @@ not completed features. Benchmark archives remain historical evidence.
 | 1. Transfer and extraction | Total consuming record destructuring; replacement returning the previous value; indexed extraction without holes | Atomic record destructuring implemented and gated (14545bd). Indexed replacement/removal and non-unwinding interpreter trap parity are implemented; their integration gate passed (1,067/1,067 checks). |
 | 2. Scoped mutable access | Scoped element aliases, field reborrowing and mutable iteration with parent relocation excluded | Implemented and gated (feebf51): lexical mutable aliases, transitive reborrow suspension and mutable owning-element iteration. Whole-root exclusion remains conservative. |
 | 3. Library invariants | Private fields, controlled construction, lexical module isolation | Implemented and independently verified: private fields, controlled construction and both directions of module-name isolation. Gate: 935/935 conformance, 329 units, 89 sanitizer cases, 502 Wasm entry comparisons. |
-| 4. Foundational libraries | Owned validated Text and Map/Set with failure-safe growth and removal | Text implemented and gated (8ea9fa2). UTF-8-keyed Map construction, lookup, add, copyable set and rehash implemented and gated (1a7dcd4). Insert-only UTF-8 Set implemented and gated (3dc3062). Owning update/removal and Set removal are implemented and gated (1,067/1,067 checks). Generic key protocols remain; the current map is not full generic Map completion. |
+| 4. Foundational libraries | Owned validated Text and Map/Set with failure-safe growth and removal | Text implemented and gated (8ea9fa2). UTF-8-keyed Map construction, lookup, add, copyable set and rehash implemented and gated (1a7dcd4). Insert-only UTF-8 Set implemented and gated (3dc3062). Owning update/removal and Set removal are implemented and gated (1,067/1,067 checks). Explicit nominal copyable-key policies and core.key_map/core.key_set passed the combined 1,129/1,129 integration gate. Owning-key readonly borrowing remains unimplemented. |
 | 5. Reference application | Hashed config duplicate detection and equivalent cross-language benchmarks | Hashed parser and equivalent ports implemented and gated. Five-round measurements at d2ef56e passed 1,585 preflight comparisons and independent audit; archived in benchmarks/config-hashed/results/d2ef56e. Linear sources and archives remain unchanged. Comparisons include library and allocation differences, not compiler effects alone. |
-| 6. Allocation domains | Allocator capabilities, originating deallocator, domain lifetime and reset checks | Hosted flat arenas implemented and gated (1,084/1,084 checks): provenance, actual-cleanup reset checks, original-domain growth, zero-capacity identity and live-block routing. See [the API](ARENAS.md). Nested ownership/provenance, explicit arena-backed List/Text/Map/Set/ByteBuf and the arena config parser are implemented. Their combined gate passed 1,108/1,108 checks with 112 sanitizer fixtures and 580 differential entry comparisons. The four reference ports passed independent oracle checks; benchmark freeze and measurement remain pending. Fixed-region and general allocator capabilities remain unimplemented. |
+| 6. Allocation domains | Allocator capabilities, originating deallocator, domain lifetime and reset checks | Hosted flat arenas implemented and gated (1,084/1,084 checks): provenance, actual-cleanup reset checks, original-domain growth, zero-capacity identity and live-block routing. See [the API](ARENAS.md). Nested ownership/provenance, explicit arena-backed List/Text/Map/Set/ByteBuf and the arena config parser are implemented. Their combined gate passed 1,108/1,108 checks with 112 sanitizer fixtures and 580 differential entry comparisons. The audited five-round hosted arena benchmark at 5fc5e15 includes mandatory peak RSS for all seven variants (archive commit ec7efb6). Fixed-region arenas and closed borrowed allocator authority passed the combined 1,129/1,129 gate: 115 sanitizer fixtures, 598 differential entries across 150 supported fixtures, zero unsupported. Targeted Wasmtime checks passed 48 calls across eight modules. See FIXED-REGIONS.md and ALLOCATOR-AUTHORITY.md. |
 | 7. Portability | Repeatable ARM64 and standalone Wasm validation | ARM64 emulation smoke passed. Wasmtime 51.0.0 passed 114 calls across 22 Direct/Clang modules at clean commit e8f1510, independently audited. Real ARM64 hardware and ARM sanitizer validation are deferred to GitHub Actions after repository publication, as requested. |
 
 Implementation workers and an independent reviewer share a working tree with
@@ -124,3 +124,16 @@ The earlier run was interrupted because the tool tracing sandbox prevented
 LeakSanitizer from operating; its stale copied report is explicitly excluded.
 The successful rerun asserted `TracerPid = 0`. Subsequent documentation status
 updates and reference-port-only changes are separately identified and checked.
+
+
+## Allocator foundations validation checkpoint
+
+The frozen combined compiler gate at `/tmp/allocator-foundations-gate` exited 0:
+1,129/1,129 checks, compiler units passed (501 methods discovered at freeze),
+115 native sanitizer cases, 300 differential checks/598 entry comparisons over
+150 supported fixtures, no unsupported fixtures. All 47 frozen file hashes
+matched. Log SHA-256: `9cf2e34540de95f10df22b3723d26c8f9bfca1668ab2e3f608253b9a50903782`;
+report SHA-256: `7dd132bdf5a3c068b04c95345b030cb7767c704550c9811dac192aaa097c6665`.
+The later CI timeout configuration preserves the local 600-second default and
+has two separately passing focused tests; it does not change generated code.
+GitHub x64/ARM64 workflow validation is local/static only until first publication.

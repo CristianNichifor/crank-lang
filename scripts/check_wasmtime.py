@@ -153,20 +153,61 @@ BOUNDED = [
     ('examples/bounded-memory.uni', 2, [('__run', 0, b''), ('arena_probe', 7, b''), ('live', 0, b'')]),
 ]
 BOUNDED_OOM = ('examples/config-hashed-report.uni', 6)
+FOUNDATIONS = [
+    ('tests/pass/fixed-region.uni', b'47\n', 47),
+    ('tests/pass/key-policy.uni', b'38\n', 38),
+    ('tests/pass/allocator-authority.uni', b'43\n', 43),
+]
+FIXED_NESTED_SOURCE = '''import core.map.{new_in,add_in,get}
+import core.owned_list.{with_capacity_in,push,pop}
+import core.set.{create_in,insert_in,has}
+import core.arena_text.{from_slice}
+import core.text.{into_bytes}
+fn work()->!i32 {
+    mut raw=BACKING mut a=try arena_from_slice(mut raw)
+    mut table=try new_in(i32,mut a,1)
+    mut key:u8=0 while key<3 {
+        try add_in(i32,mut a,mut table,[1]u8{97+key}.view(),key as i32)
+        key+=1
+    }
+    assert_eq(try get(i32,mut table,[1]u8{99}.view()),2)
+    mut list=try with_capacity_in(Buffer(u8),mut a,0)
+    mut child=try allocator_reserve(mut a,u8,1) try buffer_push(mut child,11 as u8)
+    try push(Buffer(u8),mut list,move child)
+    let item=try pop(Buffer(u8),mut list) assert_eq(item[0],11 as u8)
+    mut words=try create_in(mut a,1)
+    assert(try insert_in(mut a,mut words,[1]u8{120}.view()))
+    assert(has(mut words,[1]u8{120}.view()))
+    let text=try from_slice(mut a,[2]u8{65,66}.view())
+    let bytes=into_bytes(move text) assert_eq(bytes[1],66 as u8)
+    mut bb=try allocator_bytebuf_with_capacity(mut a,0)
+    try bytebuf_append_slice(mut bb,[1]u8{42}.view())
+    let out=bytebuf_into_bytes(move bb) let answer=out[0] as i32
+    arena_reset(mut a) return answer
+}
+export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+export fn live()->usize {return live_allocations()}
+'''.replace('BACKING', '[1024]u8{' + ','.join(['85'] * 1024) + '}')
 
 
 def big_config():
     return b''.join(b'k%06d = "v"\n' % i for i in range(40000))
 
 
-def build(root, source, backend, out, pages=None):
+def build(root, source, backend, out, pages=None, profile=None):
     command = [sys.executable, str(root / 'uni.py'), 'build', str(source),
                '--target', 'wasm', '--wasm-backend', backend, '-o', str(out)]
-    if backend == 'clang':
+    if backend == 'clang' and profile != 'freestanding':
         command.append('--release')
     if pages:
         command += ['--wasm-memory-pages', str(pages)]
-    subprocess.run(command, cwd=root, check=True, capture_output=True, timeout=180)
+    if profile:
+        command += ['--profile', profile]
+    result = subprocess.run(command, cwd=root, capture_output=True, timeout=180)
+    if result.returncode:
+        raise RuntimeError(f'build failed ({result.returncode}): {command!r}\n'
+                           + result.stdout.decode(errors='replace')
+                           + result.stderr.decode(errors='replace'))
     return command
 
 
@@ -186,14 +227,18 @@ def git(root, *args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--compiler-root', type=Path, default=ROOT)
-    parser.add_argument('--output-dir', type=Path, default=ROOT / 'outputs/wasmtime-check-v3')
+    parser.add_argument('--output-dir', type=Path, default=ROOT / 'outputs/wasmtime-check-v4')
+    parser.add_argument('--group', action='append', choices=('growable', 'bounded', 'bounded-oom', 'foundation', 'fixed-region', 'trap'),
+                        help='validate only selected groups; repeat to select several')
     args = parser.parse_args()
+    selected = set(args.group or ('growable', 'bounded', 'bounded-oom', 'foundation', 'fixed-region', 'trap'))
     root, dest = args.compiler_root.resolve(), args.output_dir.resolve()
     if (dest / 'report.json').exists():
         raise SystemExit(f'{dest} already holds evidence; choose a fresh --output-dir')
-    sources = sorted(root.glob('*.py')) + sorted((root / 'core').glob('*.uni')) + [root / 'c_runtime.h']
+    sources = sorted(root.glob('*.py')) + sorted((root / 'core').glob('*.uni')) + sorted(root.glob('c_*runtime*.h'))
     sources += [root / 'scripts/check_wasmtime.py', root / 'docs/PORTABILITY.md']
     sources += [root / name for name, _ in GROWABLE] + [root / name for name, _, _ in BOUNDED]
+    sources += [root / name for name, _, _ in FOUNDATIONS]
     sources += [root / 'examples/config' / name for name, _, _ in CONFIG_FILES]
     sources = sorted(set(sources))
     pins = {str(p.relative_to(root)): sha(p) for p in sources}
@@ -201,7 +246,7 @@ def main():
     dirty = git(root, 'status', '--porcelain', '--', *tracked).splitlines()
     head = git(root, 'rev-parse', 'HEAD').strip()
     big = big_config()
-    evidence = {'format': 'unified.wasmtime-check.v3',
+    evidence = {'format': 'unified.wasmtime-check.v4',
                 'compiler_commit': head,
                 'sources_dirty_vs_commit': dirty,
                 'wasmtime': importlib.metadata.version('wasmtime'),
@@ -210,17 +255,24 @@ def main():
                 'host': platform.platform(), 'machine': platform.machine(), 'python': sys.version,
                 'unsupported': ['floating-point host formatting', 'WASI', 'post-trap recovery',
                                 'real ARM64 hardware (deferred to published GitHub Actions)'],
-                'sources': pins, 'variants': []}
+                'sources': pins, 'selected_groups': sorted(selected), 'variants': []}
     config_inputs = [(name, status, out, (root / 'examples/config' / name).read_bytes())
                      for name, status, out in CONFIG_FILES]
 
-    def run_group(group, backend, source, pages, schedule):
+    def run_group(group, backend, source, pages, schedule, profile=None):
         out = dest / backend / group / Path(source).stem
-        command = build(root, root / source, backend, out, pages)
+        command = build(root, root / source, backend, out, pages, profile)
         guest = Guest(out)
         # Growable modules declare no maximum; bounded ones declare exactly the requested ceiling.
         wanted = [(pages, pages)] if pages else None
-        if pages:
+        proof = None
+        if profile == 'freestanding':
+            sys.path.insert(0, str(root))
+            from resource_profile import verify_freestanding_wasm
+            proof = verify_freestanding_wasm((out / 'module.wasm').read_bytes(), fixed_memory=True)
+            if len(guest.memory_limits) != 1 or guest.memory_limits[0][0] != guest.memory_limits[0][1]:
+                raise AssertionError((backend, source, 'fixed memory', guest.memory_limits))
+        elif pages:
             check((backend, source, 'memory'), guest.memory_limits, wanted)
         else:
             if len(guest.memory_limits) != 1 or guest.memory_limits[0][1] is not None:
@@ -241,29 +293,42 @@ def main():
                     raise AssertionError((backend, source, name, repeat, guest.consumed, len(data)))
                 calls.append(record)
         evidence['variants'].append({'group': group, 'backend': backend, 'source': source,
-                                     'pages': pages, 'memory_limits': guest.memory_limits,
+                                     'pages': pages, 'profile': profile or 'hosted', 'binary_proof': proof,
+                                     'memory_limits': guest.memory_limits,
                                      'command': command,
                                      'sha256': sha(out / 'module.wasm'), 'checked_calls': len(calls),
                                      'calls': calls})
         print(f'{group}/{backend}/{Path(source).stem}: {len(calls)} checked calls')
 
     for backend in ('direct', 'clang'):
-        for source, expected in GROWABLE:
+        for source, expected in (GROWABLE if 'growable' in selected else []):
             if isinstance(expected, bytes):
                 schedule = [('__run', b'', (0, expected))]
             else:
                 schedule = [('__run', data, (status, out)) for _, status, out, data in config_inputs]
             run_group('growable', backend, source, None, schedule)
-        for source, pages, probes in BOUNDED:
+        for source, pages, probes in (BOUNDED if 'bounded' in selected else []):
             run_group('bounded', backend, source, pages,
                       [(name, b'', (value, out)) for name, value, out in probes])
         # Language-level allocation failure inside a fixed budget, then recovery on the SAME instance.
         source, pages = BOUNDED_OOM
         small, bad = config_inputs[0][3], config_inputs[1][3]
-        run_group('bounded-oom', backend, source, pages,
+        if 'bounded-oom' in selected: run_group('bounded-oom', backend, source, pages,
                   [('__run', small, (0, SAMPLE)), ('__run', big_config(), ALLOCATION_FAILED),
                    ('__run', small, (0, SAMPLE)), ('__run', bad, (1, MALFORMED)),
                    ('__run', small, (0, SAMPLE))])
+
+        if 'foundation' in selected:
+            for source, expected, probe in FOUNDATIONS:
+                run_group('foundation', backend, source, None,
+                          [('__run', b'', (0, expected)), ('probe', b'', (probe, b''))])
+        if 'fixed-region' in selected:
+            fixture = dest / 'fixed-region-nested.uni'
+            fixture.parent.mkdir(parents=True, exist_ok=True)
+            fixture.write_text(FIXED_NESTED_SOURCE)
+            evidence['fixed_region_source_sha256'] = sha(fixture)
+            run_group('fixed-region', backend, str(fixture), None,
+                      [('probe', b'', (42, b'')), ('live', b'', (0, b''))], 'freestanding')
 
     # Fresh-instance trap parity: one trapping call per instance; nothing runs after a trap.
     trap_dir = dest / 'trap'
@@ -271,7 +336,7 @@ def main():
     trap_source = trap_dir / 'trap.uni'
     trap_source.write_text(TRAP_SOURCE)
     evidence['trap_source_sha256'] = sha(trap_source)
-    for backend in ('direct', 'clang'):
+    for backend in (('direct', 'clang') if 'trap' in selected else ()):
         out = trap_dir / backend
         command = build(root, trap_source, backend, out)
         check((backend, 'ok'), Guest(out).call('ok'), (7, b''))

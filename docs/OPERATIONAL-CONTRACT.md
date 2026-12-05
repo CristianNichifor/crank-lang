@@ -454,3 +454,27 @@ fresh interpreter and Wasm runs for bounds/assertion/overflow traps, nested call
 trapping defers and pending owners; it separately pins ordinary-error cleanup.
 No post-trap instance reuse is promised. Bounded collection tests also exercise
 update, take and removal after allocation exhaustion, with language-error recovery.
+
+
+## Fixed regions, explicit allocator authority and key policies
+
+The next implementation slice extends the existing domain contract, without
+changing the trap/error boundary. Fixed backing is loaned until actual Arena
+destruction; reset retains the loan and scrubs only the used prefix. Actual
+cleanup checks include failure paths and defers before owners. Interpreter host
+allocation preparation is staged before backing mutation. The exact contract is
+in FIXED-REGIONS.md; regressions are in tests/test_fixed_region.py.
+
+Borrowed Allocator formals select among System and hosted/fixed Arena providers.
+Typed returned/stored-owner provenance and provider resource effects are separate;
+a System allocation has no scoped root but is not freestanding. Core `_in`
+APIs share this explicit authority. See ALLOCATOR-AUTHORITY.md.
+
+Nominal key policies preserve semantic type identity through generic Map/Set
+specialization. Only copyable keys are admitted; all runtime key arguments are
+evaluated once in source order. Policies resolve to concrete direct functions,
+with transitive effect restrictions checked after specialization. Rehash uses the
+same policy for distribution and lookup. KEY-POLICIES.md states the required
+hash/equality laws and unbounded collision cost. tests/test_key_policies.py
+covers dispatch, collision growth, owning values, OOM, policy identity, module
+privacy and specialized composite keys. Combined gate: 1,129/1,129 checks, 115 sanitizer fixtures, 598 differential entry comparisons across 150 supported fixtures; all 47 frozen paths matched.

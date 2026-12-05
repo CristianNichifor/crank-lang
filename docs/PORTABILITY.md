@@ -7,12 +7,12 @@ portability.
 ## What runs
 
 `scripts/check_wasmtime.py` builds each fixture with both Wasm backends (direct
-and Clang, the latter with `--release`), instantiates the module in Wasmtime
+and Clang, the hosted groups with `--release`), instantiates the module in Wasmtime
 through its Python bindings and checks exact exit status and bytes written.
 Nothing is timed.
 
 ```sh
-outputs/portability-tools/bin/python scripts/check_wasmtime.py   # writes outputs/wasmtime-check-v3
+outputs/portability-tools/bin/python scripts/check_wasmtime.py   # writes outputs/wasmtime-check-v4
 ```
 
 The local tool directory holds Wasmtime 51.0.0 (`wasmtime` Python package). The
@@ -37,6 +37,24 @@ Bounded (built with `--wasm-memory-pages`, never mixed with the growable group):
   instance and repeated three times. This exercises a language-level out-of-memory
   error followed by ordinary use of the same instance.
 
+Foundations (`foundation` group): fixed-region backing/cleanup (47) and typed
+key-policy collision/transfer (38), and explicit System/Hosted/Fixed allocator
+authority (43), each checking exact CLI bytes and its scalar
+`probe` export, three rounds on one instance.
+
+Fixed-only nested allocation (`fixed-region` group): an embedded source fixture
+combines Map rehash, List(Buffer(u8)), Set, Text and ByteBuf through explicit
+allocator authority. Both emitters use `--profile freestanding` without a caller
+memory ceiling. This nested fixture uses Clang without `--release` to bound
+compile cost; it makes no optimized-code claim. The binary must have zero imports,
+no `memory.grow`, and equal
+initial/maximum memory. `probe` returns 42 and `live` returns 0, repeated three
+times on one instance. This checks the bounded region allocator; it does not
+claim that the module performs no allocations.
+
+Groups can be selected with repeated `--group` options, for example
+`--group foundation --group fixed-region`; the report names the selected groups.
+
 Trap parity (`trap` group): a small program built from source embedded in the
 script (its hash is recorded) indexes a three-element array. A fresh instance per
 call checks the in-bounds value, an unrelated export, and that an out-of-bounds
@@ -49,7 +67,7 @@ reference interpreter when the corpus was assembled.
 
 ## Pins recorded in `report.json`
 
-Format `unified.wasmtime-check.v3`: compiler commit and the dirty tracked-source
+Format `unified.wasmtime-check.v4`: compiler commit and the dirty tracked-source
 list (compared again after the run), SHA-256 of every compiler source, runtime
 header, library module, fixture, the script and this page, the exact build
 command and module hash per variant, the Wasmtime version and the path of the
@@ -66,10 +84,11 @@ out-of-memory input (size and hash) is recorded once at the top of the report.
 
 Each variant records the module's memory limits, decoded from its binary without
 running it. Growable modules must declare no maximum; bounded modules must declare
-an initial size equal to the requested maximum (two or six pages).
+an initial size equal to the requested maximum (two or six pages). The fixed-region
+group also records binary resource proof with equal implicit memory limits.
 
 A run refuses an output directory that already holds a report, so earlier
-evidence is never overwritten (the default directory is `outputs/wasmtime-check-v3`;
+evidence is never overwritten (the default directory is `outputs/wasmtime-check-v4`;
 the earlier `outputs/wasmtime-check` snapshot is kept as is). Evidence from a run
 is valid only for the commit and hashes it names.
 

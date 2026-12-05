@@ -96,7 +96,10 @@ def sources():
              *ROOT.glob('core/*.uni'), *ROOT.glob('benchmarks/config-arena/main.*'), *ROOT.glob('benchmarks/config-arena/*.mjs'),
              ROOT/'examples/config-arena-report.uni', ROOT/'tests/test_config_program.py',
              *ROOT.glob('examples/config/*.cfg'), ROOT/'tests/test_config_benchmarks.py', ROOT/'tests/test_config_hashed.py', ROOT/'tests/test_config_hashed_harness.py', ROOT/'tests/test_config_arena_harness.py', ROOT/'tests/test_nested_arena_domains.py', ROOT/'tests/test_arena_domains.py', ROOT/'tests/test_config_arena.py', ROOT/'tests/test_arena_bytebuf.py', ROOT/'docs/ARENA-COLLECTIONS.md', ROOT/'docs/ARENAS.md',
-             ROOT/'benchmarks/config-arena/README.md', ROOT/'docs/CONFIG-ARENA.md']
+             ROOT/'benchmarks/config-arena/README.md', ROOT/'docs/CONFIG-ARENA.md',
+             ROOT/'tests/test_fixed_region.py', ROOT/'tests/test_fixed_region_boundaries.py', ROOT/'tests/test_allocators.py', ROOT/'tests/test_key_policies.py',
+             ROOT/'tests/pass/fixed-region.uni', ROOT/'tests/pass/allocator-authority.uni', ROOT/'tests/pass/key-policy.uni', ROOT/'tests/support/fixed-region-collections.uni',
+             ROOT/'docs/FIXED-REGIONS.md', ROOT/'docs/ALLOCATOR-AUTHORITY.md', ROOT/'docs/KEY-POLICIES.md']
     return {str(p.relative_to(ROOT)): sha(p.read_bytes()) for p in sorted(set(paths))}
 
 
