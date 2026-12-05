@@ -1,13 +1,19 @@
 """Independent semantics for immediate try(buffer_push) lowering."""
 import unittest
+from functools import partial
+from unittest.mock import patch
+from direct_wasm import build as build_direct
 import test_arena_domains as helpers
 
 
 class DirectTryPushContractTests(unittest.TestCase):
     compile = helpers.ArenaDomainTests.compile
-    def compare(self,source,expected):
+    def compare(self,source,expected,*,fuse=True):
         helper='fn reserve(comptime T:Type,cap:usize)->!Buffer(T){return buffer_reserve(T,cap)} fn reserve_in(comptime T:Type,a:mut Allocator,cap:usize)->!Buffer(T){return allocator_reserve(mut a,T,cap)}'
-        return helpers.ArenaDomainTests.compare(self,helper+source,expected)
+        # Only the Direct emitter receives this experimental option; native and
+        # Clang remain independent semantic controls.
+        with patch.object(helpers,'build_direct',partial(build_direct,fuse_try_push=fuse)):
+            return helpers.ArenaDomainTests.compare(self,helper+source,expected)
     execute = helpers.ArenaDomainTests.execute
 
     def test_success_destination_and_item_evaluate_once_in_order(self):
@@ -107,3 +113,15 @@ class DirectTryPushContractTests(unittest.TestCase):
                 return n
             }
         ''',71)
+
+    def test_default_path_keeps_ordinary_result_and_error_semantics(self):
+        self.compare('''fn work()->!i32 {
+            mut sink=try buffer_reserve(u8,1)
+            try buffer_push(mut sink,7 as u8)
+            let failed=buffer_push(mut sink,8 as u8)
+            failed catch assert(true)
+            assert_eq(sink[0],7 as u8)
+            return 73
+        }
+        export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        ''',73,fuse=False)

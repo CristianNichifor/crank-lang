@@ -1,6 +1,18 @@
-# Direct Wasm immediate try-push fusion
+# Experimental Direct Wasm immediate try-push fusion
 
-The Direct emitter specializes exactly `try buffer_push(mut buffer, item)` when
+Fusion is **off by default**. Paired runtime measurements found workload-dependent
+results, including a warmed medium-input regression despite the reduced fill
+counts below. It remains available for explicit experiments:
+
+```sh
+python uni.py build examples/config-arena-report.uni --target wasm --wasm-backend direct --wasm-fuse-try-push -o outputs/try-push-experiment
+```
+
+The Python constructor and build API accept `fuse_try_push=True`; their default
+is `False`. The CLI flag is rejected for native, mixed-target and Clang Wasm
+builds before output mutation. Normal Direct builds retain the baseline lowering.
+
+When enabled, the Direct emitter specializes exactly `try buffer_push(mut buffer, item)` when
 the call returns `!void` and the enclosing function returns an error union.
 It shares the existing push implementation; no general error-union or zeroing
 rule changes.
@@ -52,8 +64,7 @@ Selected unrounded function-frame reservations change as follows:
 
 The complete emitted arena fixture changes from 57,422 to 56,377 bytes. These
 counts establish less generated work for this input, not a runtime speedup or a
-general cost model. Instrumentation changes execution characteristics; a quiet
-paired benchmark is still required for a performance claim.
+general cost model. Instrumentation changes execution characteristics; the paired runtime findings are mixed rather than a general speedup.
 
 Focused tests cover owning success/full failure, destruction before deferred
 observation, LIFO defers, nested owning return targets, fallible items,

@@ -179,6 +179,8 @@ def main():
     s.add_argument("--release", action="store_true", help="Use Clang -O2 instead of -O0")
     s.add_argument("--native-lto", choices=["none", "thin", "full"], default="none",
                    help="Optional native link-time optimization through LLD (default: none)")
+    s.add_argument("--wasm-fuse-try-push", action="store_true",
+                   help="Experimental immediate try-push fusion; direct Wasm only, default off")
     s.add_argument("--wasm-backend", choices=["clang", "direct"], default="clang",
                    help="Experimental direct emitter requires --target wasm and no --release")
     s = sub.add_parser("call", help="Call a compiled native export; run this in a separate process")
@@ -207,6 +209,8 @@ def main():
             from resource_profile import validate_profile, validate_wasm_memory_pages
             validate_profile(args.profile, args.target)
             validate_wasm_memory_pages(args.wasm_memory_pages, args.target)
+            if args.wasm_fuse_try_push and (args.target != "wasm" or args.wasm_backend != "direct"):
+                raise ValueError("--wasm-fuse-try-push requires --target wasm --wasm-backend direct")
         source = Path(args.file).read_text()
         if args.command == "tokens":
             _, parser, _, diagnostics = compile_source(source)
@@ -225,7 +229,8 @@ def main():
                     raise ValueError("--native-lto requires --target native or both")
                 from direct_wasm import build
                 artifacts, _ = build(checker, args.output, profile=args.profile,
-                                     wasm_memory_pages=args.wasm_memory_pages)
+                                     wasm_memory_pages=args.wasm_memory_pages,
+                                     fuse_try_push=args.wasm_fuse_try_push)
             else:
                 from backend import build
                 artifacts, _ = build(checker, args.output, args.target, args.release,

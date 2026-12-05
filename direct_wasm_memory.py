@@ -464,7 +464,7 @@ class MemoryEmitter(FunctionEmitter):
         if k == "prefix" and n.value == "try":
             source = n.children[0]
             source_type = source.attrs["resolved"]
-            if (ty == VOID and source_type == Ty("error", VOID) and source.kind == "call"
+            if (self.backend.fuse_try_push and ty == VOID and source_type == Ty("error", VOID) and source.kind == "call"
                     and self.fn.attrs["return"].name == "error"):
                 name, args = self.backend.ir.call_parts(source)
                 if name == "buffer_push":

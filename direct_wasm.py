@@ -26,7 +26,10 @@ IO_INTRINSICS = {"print", "read_stdin", "write_stdout"}
 
 
 class DirectWasmBackend:
-    def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None):
+    def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None, fuse_try_push=False):
+        if type(fuse_try_push) is not bool:
+            raise ValueError("fuse_try_push must be a bool")
+        self.fuse_try_push = fuse_try_push
         self.ir = checker if hasattr(checker, "exports") else lower(checker)
         if hasattr(checker, "exports"):
             from ir_verify import verify_ir
@@ -454,10 +457,11 @@ class FunctionEmitter:
         self.backend.fail(n, f"unsupported statement {k}")
 
 
-def build(checker, output, *, profile="hosted", wasm_memory_pages=None):
+def build(checker, output, *, profile="hosted", wasm_memory_pages=None, fuse_try_push=False):
     validate_profile(profile, "wasm")
     validate_wasm_memory_pages(wasm_memory_pages, "wasm")
-    emitter = DirectWasmBackend(checker, profile=profile, wasm_memory_pages=wasm_memory_pages)
+    emitter = DirectWasmBackend(checker, profile=profile, wasm_memory_pages=wasm_memory_pages,
+                                fuse_try_push=fuse_try_push)
     binary, manifest = emitter.generate()
     if profile == "freestanding":
         profile_verified = verify_freestanding_wasm(binary, fixed_memory=emitter.region_only)
