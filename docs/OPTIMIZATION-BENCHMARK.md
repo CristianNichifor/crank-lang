@@ -86,3 +86,10 @@ verify and measure. The default remains the historical baseline above. The
 resolved baseline commit is pinned in the archive and measure rejects a
 baseline different from its verification. This changes neither the workload
 nor the native comparison modes.
+
+Experimental immediate-try push fusion is opt-in. Pass
+`--candidate-fuse-try-push` to both verify and measure to enable it only in the
+Direct candidate; baseline/native commands are unchanged. Measurement rejects a
+flag different from verification. Keep default versus experimental results
+separate: the 9978d44 experiment found a medium fourth-call regression despite
+large-input gains.

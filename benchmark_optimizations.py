@@ -93,7 +93,7 @@ def layout(dest, variant):
     return dest / "build" / variant, "direct-wasm" if variant.startswith("direct-") else "unified-native"
 
 
-def build_commands(dest):
+def build_commands(dest, candidate_fuse_try_push=False):
     result = {}
     for variant in VARIANTS:
         snapshot = "baseline" if variant == "direct-baseline" else "candidate"
@@ -104,6 +104,8 @@ def build_commands(dest):
         command += (["--target", "wasm", "--wasm-backend", "direct"] if variant.startswith("direct-")
                     else ["--target", "native", "--release", "--native-artifact", "exe",
                           "--native-lto", variant.removeprefix("native-")])
+        if variant == "direct-candidate" and candidate_fuse_try_push:
+            command.append("--wasm-fuse-try-push")
         result[variant] = command
     return result
 
@@ -278,6 +280,7 @@ def main(argv=None):
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--samples", type=int, default=5)
     parser.add_argument("--baseline", default=BASELINE, help="Direct compiler baseline Git revision")
+    parser.add_argument("--candidate-fuse-try-push", action="store_true", help="enable experimental fusion only in Direct candidate")
     args = parser.parse_args(argv)
     started_utc = datetime.now(timezone.utc).isoformat()
     if args.samples < 3:
@@ -301,6 +304,8 @@ def main(argv=None):
             parser.error("measure requires a matching verify run and no existing raw.json")
         prior = json.loads(verification.read_text())
         snapshots = prior["snapshots"]
+        if bool(prior.get("candidate_fuse_try_push", False)) != args.candidate_fuse_try_push:
+            parser.error("candidate optimization differs from verification")
         if git("rev-parse", "--verify", args.baseline + "^{commit}").strip() != snapshots["baseline"]["commit"]:
             parser.error("baseline differs from verification; use the same --baseline")
         if prior["source_state"] != before or prior["tools"] != pinned_tools:
@@ -315,7 +320,7 @@ def main(argv=None):
             rss_collector = prepare_rss(dest)
         except Exception as error:
             parser.error(f"Linux child RSS collection is unavailable: {error}")
-    commands = build_commands(dest)
+    commands = build_commands(dest, args.candidate_fuse_try_push)
     for command in commands.values():
         arena.command(command)
     artifacts = inventory(dest)
@@ -324,6 +329,7 @@ def main(argv=None):
     checked = preflight(dest, tools)
     report = {"format": "unified.optimization-comparison.v1", "phase": args.phase,
               "started_utc": started_utc, "source_state": before,
+              "candidate_fuse_try_push": args.candidate_fuse_try_push,
               "snapshots": snapshots, "tools": pinned_tools, "commands": commands,
               "artifacts": artifacts, "preflight": checked, "seed": SEED, "rounds": args.samples,
               "platform": platform.platform(), "machine": platform.machine(), "python": sys.version,

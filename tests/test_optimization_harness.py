@@ -28,6 +28,15 @@ class OptimizationHarnessTests(unittest.TestCase):
             self.assertIn("--wasm-backend", command)
             self.assertNotIn("--native-lto", command)
 
+    def test_experimental_fusion_only_changes_direct_candidate_command(self):
+        default = bench.build_commands(Path("/tmp/paired"))
+        enabled = bench.build_commands(Path("/tmp/paired"), candidate_fuse_try_push=True)
+        for variant in bench.VARIANTS:
+            if variant == "direct-candidate":
+                self.assertEqual(enabled[variant], default[variant] + ["--wasm-fuse-try-push"])
+            else:
+                self.assertEqual(enabled[variant], default[variant])
+
     def test_complete_preflight_checks_every_distinct_artifact_and_all_warmups_without_clocks(self):
         with patch.object(arena, "verify_case") as verify, \
              patch.object(arena, "execute", side_effect=AssertionError("timed execute")), \
