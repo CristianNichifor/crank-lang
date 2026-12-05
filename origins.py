@@ -183,7 +183,7 @@ class Origins:
             else:
                 # Slice arguments and builtin inspection keep storage borrowed for
                 # the entire call, including evaluation of later arguments.
-                is_view = parameter is not None and parameter.attrs["type"].name == "slice"
+                is_view = parameter is not None and (parameter.attrs["type"].name == "slice" or parameter.attrs.get("readonly"))
                 inspected = not function and name in {"view", "print", "assert_eq", "clone", "write_stdout"}
                 if is_view or inspected:
                     held.update(roots)

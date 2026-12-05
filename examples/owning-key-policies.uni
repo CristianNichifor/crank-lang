@@ -1,0 +1,42 @@
+import core.text.{Text,from_slice,hash_readonly,eq_readonly}
+import core.key_map.{new,add,contains,take,update,remove,len}
+import core.key_set.{create,insert,has,size}
+
+// Deliberate collisions exercise equality, bucket growth and rehashing.
+fn hash_key(key: ref Text) -> u64 { return hash_readonly(key) % 4 }
+fn same_key(a: ref Text, b: ref Text) -> bool { return eq_readonly(a,b) }
+keypolicy TextKey(Text) { hash: hash_key, equal: same_key }
+fn duplicate() -> !void { return fail("duplicate key") }
+
+fn work() -> !i32 {
+    mut table=try new(Text,Buffer(u8),TextKey,1)
+    mut i:u8=0
+    while i<40 {
+        let key=try from_slice([1]u8{65+i}.view())
+        try add(Text,Buffer(u8),TextKey,mut table,move key,try buffer_fill(1,i))
+        i+=1
+    }
+    let query=try from_slice([1]u8{82}.view())
+    assert(contains(Text,Buffer(u8),TextKey,mut table,query))
+    let live=live_allocations()
+    assert(add(Text,Buffer(u8),TextKey,mut table,
+               try from_slice([1]u8{82}.view()),try buffer_fill(1,255 as u8))==duplicate())
+    assert_eq(live_allocations(),live)
+    let previous=try update(Text,Buffer(u8),TextKey,mut table,query,try buffer_fill(1,99 as u8))
+    assert_eq(previous[0],17 as u8)
+    let taken=try take(Text,Buffer(u8),TextKey,mut table,query)
+    assert_eq(taken[0],99 as u8)
+    assert(!contains(Text,Buffer(u8),TextKey,mut table,query))
+    let other=try from_slice([1]u8{83}.view())
+    assert(remove(Text,Buffer(u8),TextKey,mut table,other))
+    assert_eq(len(Text,Buffer(u8),TextKey,mut table),38)
+    mut words=try create(Text,TextKey,1)
+    assert(try insert(Text,TextKey,mut words,try from_slice([1]u8{82}.view())))
+    assert(!(try insert(Text,TextKey,mut words,try from_slice([1]u8{82}.view()))))
+    assert(has(Text,TextKey,mut words,query))
+    assert_eq(size(Text,TextKey,mut words),1)
+    return 42
+}
+export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+fn main(){print(probe())}
+test "owning keys borrow lookup and transfer insertion" {assert_eq(probe(),42)}

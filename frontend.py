@@ -264,7 +264,10 @@ class Parser:
                 ct = bool(self.accept("comptime"))
                 p = self.ident(); self.expect(":")
                 mutable = bool(self.accept("mut"))
-                params.append(Node("param", p, p.text, attrs={"type": self.typ(), "mutable": mutable, "comptime": ct}))
+                readonly = not mutable and bool(self.accept("ref"))
+                attrs = {"type": self.typ(), "mutable": mutable, "comptime": ct}
+                if readonly: attrs["readonly"] = True
+                params.append(Node("param", p, p.text, attrs=attrs))
                 if not self.accept(","): break
             self.expect(")")
             ret = self.typ() if self.accept("->") else VOID
@@ -832,7 +835,10 @@ class Checker:
                         if p.attrs["type"].name=="void" or (p.attrs["type"].name=="Type" and not p.attrs["comptime"]): self.fail("E103", "Parameters must have runtime value types or be comptime Type", p)
                         if p.attrs["comptime"] and p.attrs["type"] not in {Ty("Type"),Ty("usize")}:
                             self.fail("E130", "Compile-time parameters must be Type or usize", p)
-                        self.scopes[0][p.value] = Binding(p.attrs["type"], p.attrs["mutable"])
+                        if p.attrs.get("readonly") and (p.attrs["comptime"] or p.attrs["mutable"] or self.buffer_element_kind(p.attrs["type"], site=p) is None):
+                            self.fail("E172", "ref parameters require a storable read-only value type", p)
+                        self.scopes[0][p.value] = Binding(p.attrs["type"], p.attrs["mutable"],
+                            bool(p.attrs.get("readonly") and self.owns_value(p.attrs["type"])))
                     self.valid_type(self.ret, n, allow_slice=True)
                     if self.ret.name in ALLOCATOR_TYPES:
                         self.fail("E172", "Arena cannot be returned", n)
@@ -1405,7 +1411,11 @@ class Checker:
             if p.attrs["mutable"] != explicit:
                 self.fail("E111", f"Parameter {p.value} {'requires' if p.attrs['mutable'] else 'does not accept'} an explicit mut argument", arg)
             want = self.substitute(p.attrs["type"], mapping)
-            if explicit:
+            readonly = p.attrs.get("readonly", False)
+            if readonly:
+                got = self.expr(actual, projection_base=True)
+                if self.owns_value(want): self.borrow_place(actual)
+            elif explicit:
                 # A call-scoped mut place may project through owning elements; the
                 # callee gets a borrowed reference and no owner can escape the call.
                 got = self.expr(actual, projection_base=True)
@@ -1418,7 +1428,8 @@ class Checker:
                 arg.attrs["allocator_provider_type"] = got
                 n.attrs.setdefault("allocator_injections", {})[params.index(p)] = got
             else: self.expect_type(want, got, actual)
-            if explicit and not injected and want.name != "slice" and not self.compatible(got, want):
+            readonly_place = readonly and actual.kind in {"name", "member", "index", "enum_borrow"}
+            if (explicit or readonly_place) and not injected and want.name != "slice" and not self.compatible(got, want):
                 self.fail("E103", "Mutable arguments require the parameter's storage type", actual,
                           "Construct an explicitly typed value before borrowing it mutably.")
             if explicit: self.mutable(actual, owning_ok=True)

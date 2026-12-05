@@ -167,14 +167,14 @@ class DirectWasmBackend:
                 self.check_type(Ty(fn.attrs["using"]), fn)
             self.type(fn.attrs["return"], fn, allow_void=True)
             for p in fn.attrs["params"]:
-                if p.attrs["mutable"]:
+                if p.attrs["mutable"] or p.attrs.get("readonly"):
                     self.memory = True
                 self.type(p.attrs["type"], p)
             block(fn.children)
         for name in self.ir.exports.values():
             fn = self.ir.functions[name]
             if (fn.attrs.get("using") or is_aggregate(fn.attrs["return"])
-                    or any(p.attrs["mutable"] or is_aggregate(p.attrs["type"])
+                    or any(p.attrs["mutable"] or p.attrs.get("readonly") or is_aggregate(p.attrs["type"])
                            for p in fn.attrs["params"])):
                 self.fail(fn, "public exports require scalar parameters/results and no using capability; export a scalar adapter")
         if "main" in self.ir.functions:

@@ -39,7 +39,7 @@ def trap_if(condition):
     return condition + OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
 
 
-def address_taken_bindings(fn):
+def address_taken_bindings(fn, ir):
     """Find named places whose address is requested anywhere in this function."""
     taken = set()
     pending = list(fn.children)
@@ -49,6 +49,13 @@ def address_taken_bindings(fn):
             target = node.children[0]
             if target.kind == "name" and "binding" in target.attrs:
                 taken.add(target.attrs["binding"])
+        if node.kind == "call":
+            callee, args = ir.call_parts(node)
+            function = ir.functions.get(callee)
+            if function is not None:
+                for parameter, argument in zip(function.attrs['params'], args):
+                    if parameter.attrs.get('readonly') and argument.kind == 'name' and 'binding' in argument.attrs:
+                        taken.add(argument.attrs['binding'])
         pending.extend(expression_children(node))
         pending.extend(node.attrs.get("body", ()))
         pending.extend(node.attrs.get("else", ()))
@@ -63,7 +70,7 @@ class MemoryEmitter(FunctionEmitter):
         self.locals, self.labels, self.env = [], [], {}
         # env holds either a Wasm local index or bytecode for a memory address.
         # Both survive the shallow environment snapshot used by deferred calls.
-        self.address_taken = address_taken_bindings(fn)
+        self.address_taken = address_taken_bindings(fn, backend.ir)
         self.frame_size = 0
         self.frame = self.local(Ty("u32"))
         self.setup = b""
@@ -77,7 +84,7 @@ class MemoryEmitter(FunctionEmitter):
         first = int(is_aggregate(fn.attrs["return"]))
         for i, p in enumerate(self.params, first):
             ty = p.attrs["type"]
-            if p.attrs["mutable"] and ty.name != "slice":
+            if p.attrs.get("readonly") or (p.attrs["mutable"] and ty.name != "slice"):
                 self.env[p.value] = local_get(i)
             elif self.can_promote(p, ty):
                 self.env[p.value] = i
@@ -92,7 +99,7 @@ class MemoryEmitter(FunctionEmitter):
                     self.bindings[p.attrs["binding"]] = address
 
     def can_promote(self, binding, ty):
-        return ty.name in SCALARS and binding.attrs["binding"] not in self.address_taken
+        return not binding.attrs.get("readonly") and ty.name in SCALARS and binding.attrs["binding"] not in self.address_taken
 
     def local(self, ty):
         index = self.param_count + len(self.locals)
@@ -323,6 +330,18 @@ class MemoryEmitter(FunctionEmitter):
             code += trap_if(local_get(idx) + length + OP["i64.ge_u"])
             return code + self.element(local_get(base), source_type, local_get(idx))
         self.backend.fail(n, "expression has no addressable storage")
+
+    def readonly_address(self, node, target):
+        source = node.attrs['resolved']
+        synthetic_length = (node.kind == "member" and node.value == "len"
+                            and node.children[0].attrs["resolved"].name in {"array", "buffer", "slice", "str"})
+        if source == target and not synthetic_length and node.kind in {"name", "member", "index", "enum_borrow"}:
+            return self.place(node)
+        if self.owns(source) or self.owns(target):
+            self.backend.fail(node, "readonly owner arguments require stable storage")
+        value = self.borrow(node, target) if target.name == "slice" else self.adapt(self.expr(node), source, target)
+        snapshot = self.slot(target)
+        return self.write(snapshot, value, target) + snapshot
 
     def index_value(self, n):
         ty = n.attrs["resolved"]
@@ -911,13 +930,18 @@ class MemoryEmitter(FunctionEmitter):
                 return code + trap_if(OP["i32.eqz"])
             return super().expr(n)
         fn = self.backend.ir.functions[name]
-        params = [Parameter(p.attrs["type"], p.attrs["mutable"]) for p in fn.attrs["params"]]
+        params = [Parameter(p.attrs["type"], p.attrs["mutable"], p.attrs.get("readonly", False)) for p in fn.attrs["params"]]
         actuals = [a.children[0] if p.mutable else a for p, a in zip(params, args)]
         steps = plan_call((a.attrs["resolved"] for a in actuals), params, self.backend.ir.records)
         code, values, originals = b"", {}, {}
         for step in steps:
             i = step.index
-            if step.kind in {StepKind.EVALUATE, StepKind.BORROW, StepKind.MUTABLE_PLACE}:
+            if step.kind == StepKind.READONLY_BORROW:
+                value = self.readonly_address(actuals[i], step.target_type)
+                part, slot = self.capture(value, Ty("u32"))
+                code += part
+                originals[i] = values[i] = slot
+            elif step.kind in {StepKind.EVALUATE, StepKind.BORROW, StepKind.MUTABLE_PLACE}:
                 # Mutable slices borrow storage into their own copied descriptor.
                 if step.kind == StepKind.BORROW or (step.kind == StepKind.MUTABLE_PLACE and step.target_type.name == "slice"):
                     value = self.borrow(actuals[i], step.target_type)

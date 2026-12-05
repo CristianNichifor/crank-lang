@@ -149,7 +149,10 @@ class CBackend:
         for p in fn.attrs["params"]:
             ty = p.attrs["type"]
             pointer = " *" if p.attrs["mutable"] and ty.name != "slice" else " "
-            params.append(f"{self.ctype(ty)}{pointer}arg_{p.value}")
+            if p.attrs.get("readonly"):
+                params.append(f"const {self.ctype(ty)} *arg_{p.value}")
+            else:
+                params.append(f"{self.ctype(ty)}{pointer}arg_{p.value}")
         cap = fn.attrs.get("using")
         if cap: params.append(f"{self.ctype(Ty(cap))} *u_context")
         linkage = "" if fn.value in self.external_functions else "static "
@@ -199,6 +202,26 @@ class CBackend:
             checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(value, self.ty(base))})")
             return f"({value}).data[{checked}]"
         self.fail(n, "Expression does not denote mutable storage")
+    def readonly_address(self, node, target):
+        source = self.ty(node)
+        synthetic_length = (node.kind == "member" and node.value == "len"
+                            and node.children[0].attrs["resolved"].name in {"array", "buffer", "slice", "str"})
+        if source == target and not synthetic_length and node.kind in {"name", "member", "index", "enum_borrow"}:
+            raw = self.byte_storage(node)
+            if raw is not None: return f"((const {self.ctype(target)} *){raw})"
+            pointer = self.fresh("readonly")
+            self.line(f"const {self.ctype(target)} *{pointer} = &({self.place(node)});")
+            return pointer
+        if owns(source, self.ir.records) or owns(target, self.ir.records):
+            self.fail(node, "Readonly owner arguments require stable storage")
+        value = self.borrow(node) if target.name == "slice" else self.adapt(self.expr(node), source, target)
+        snapshot = self.temporary(target, f"({self.ctype(target)}){{0}}", track=False)
+        if target.name in CTYPES:
+            self.line(f"{snapshot} = {value};")
+        else:
+            self.line(f"memcpy(&{snapshot}, &({value}), sizeof({self.ctype(target)}));")
+        return f"(&{snapshot})"
+
     def adapt(self, value, source, target):
         if source == target: return value
         if target.name == "error" and source != target:
@@ -226,7 +249,9 @@ class CBackend:
         raw = self.byte_storage(node)
         if raw is not None:
             target = Ty("slice", source.elem)
-            return self.temporary(target, f"({self.ctype(target)}){{{raw}, {source.size}ULL}}")
+            # Slice descriptors share one ABI. Read-only authority is enforced by
+            # the checker; the byte pointer itself has no const-qualified ABI.
+            return self.temporary(target, f"({self.ctype(target)}){{(uni_u8 *){raw}, {source.size}ULL}}")
         if source.name == "slice":
             return self.expr(node)
         storage = self.base_place(node)
@@ -248,6 +273,8 @@ class CBackend:
                     self.release_temporaries(*checkpoint)
                 elif k == StepKind.EVALUATE:
                     originals[i] = values[i] = self.expr(operands[i])
+                elif k == StepKind.READONLY_BORROW:
+                    originals[i] = values[i] = self.readonly_address(operands[i], step.target_type)
                 elif k == StepKind.BORROW:
                     originals[i] = values[i] = self.borrow(operands[i])
                 elif k == StepKind.MUTABLE_PLACE:
@@ -622,7 +649,7 @@ class CBackend:
             self.line(f"if ({values[0]} < 0) uni_trap();")
             return self.temporary(ty, f"__builtin_sqrt({values[0]})")
         fn = self.ir.functions[name]
-        parameters = [Parameter(p.attrs["type"], p.attrs["mutable"]) for p in fn.attrs["params"]]
+        parameters = [Parameter(p.attrs["type"], p.attrs["mutable"], p.attrs.get("readonly", False)) for p in fn.attrs["params"]]
         actuals = [arg.children[0] if p.mutable else arg for p, arg in zip(parameters, args)]
         steps = plan_call((self.ty(arg) for arg in actuals), parameters, self.ir.records)
         def invoke(values):
@@ -1044,12 +1071,13 @@ class CBackend:
                     pending.extend(node.attrs.get("else", ()))
                 for parameter in fn.attrs["params"]:
                     ty = parameter.attrs["type"]
-                    if parameter.attrs["mutable"] and ty.name == "array" and ty.elem == Ty("u8"):
-                        self.raw_arrays[parameter.attrs["binding"]] = f"((unsigned char *)arg_{parameter.value})"
+                    if (parameter.attrs["mutable"] or parameter.attrs.get("readonly")) and ty.name == "array" and ty.elem == Ty("u8"):
+                        qualifier = "const " if parameter.attrs.get("readonly") else ""
+                        self.raw_arrays[parameter.attrs["binding"]] = f"(({qualifier}unsigned char *)arg_{parameter.value})"
             self.return_type=fn.attrs["return"]
-            self.owned_params=[(f"arg_{p.value}",p.attrs["type"]) for p in fn.attrs["params"] if not p.attrs["mutable"] and owns(p.attrs["type"],self.ir.records)]
+            self.owned_params=[(f"arg_{p.value}",p.attrs["type"]) for p in fn.attrs["params"] if not p.attrs["mutable"] and not p.attrs.get("readonly") and owns(p.attrs["type"],self.ir.records)]
             for p in fn.attrs["params"]:
-                self.env[p.value] = f"(*arg_{p.value})" if p.attrs["mutable"] and p.attrs["type"].name != "slice" else f"arg_{p.value}"
+                self.env[p.value] = f"(*arg_{p.value})" if p.attrs.get("readonly") or (p.attrs["mutable"] and p.attrs["type"].name != "slice") else f"arg_{p.value}"
             if fn.attrs.get("using"): self.caps=[(fn.attrs["using"],"u_context")]
             self.line(self.signature(fn))
             self.block(fn.children)
@@ -1058,7 +1086,7 @@ class CBackend:
         manifest = {}
         for public, name in self.ir.exports.items():
             fn=self.ir.functions[name]
-            if fn.attrs.get("using") or any(p.attrs["mutable"] or p.attrs["type"].name not in PYCTYPES for p in fn.attrs["params"]) or fn.attrs["return"].name not in PYCTYPES:
+            if fn.attrs.get("using") or any(p.attrs["mutable"] or p.attrs.get("readonly") or p.attrs["type"].name not in PYCTYPES for p in fn.attrs["params"]) or fn.attrs["return"].name not in PYCTYPES:
                 self.fail(fn,"Public exports currently require scalar parameters/results and no using capability; export a scalar adapter.")
             manifest[public]={"symbol":"uni_"+name,"params":[str(p.attrs["type"]) for p in fn.attrs["params"]],"return":str(fn.attrs["return"])}
         if "main" in self.ir.functions:

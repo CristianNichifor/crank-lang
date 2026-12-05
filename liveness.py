@@ -180,6 +180,6 @@ def insert_last_use_drops(ir):
 
     for function in ir.functions.values():
         parameters = [p.attrs["binding"] for p in function.attrs["params"]
-                      if not p.attrs["mutable"] and owns(p.attrs["type"], ir.records)]
+                      if not p.attrs["mutable"] and not p.attrs.get("readonly") and owns(p.attrs["type"], ir.records)]
         function.children = block(function.children, parameters)
     ir.analysis_stats["last_use_drops"] = count

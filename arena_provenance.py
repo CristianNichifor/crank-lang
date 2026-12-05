@@ -783,7 +783,7 @@ class ArenaCleanupVerifier:
 
     def run(self):
         for fn in self.ir.functions.values():
-            params = {p.attrs['binding'] for p in fn.attrs['params'] if not p.attrs['mutable'] and owns(p.attrs['type'], self.ir.records)}
+            params = {p.attrs['binding'] for p in fn.attrs['params'] if not p.attrs['mutable'] and not p.attrs.get('readonly') and owns(p.attrs['type'], self.ir.records)}
             self.block(fn.children, params.copy(), params)
 
 

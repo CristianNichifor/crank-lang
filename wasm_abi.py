@@ -55,7 +55,7 @@ def signature(fn):
         ty = param.attrs['type']
         if param.attrs.get('comptime') or ty == VOID or ty.name == 'Type':
             raise ValueError('ABI parameters must be concrete runtime values')
-        params.append('i32' if param.attrs['mutable'] or is_aggregate(ty) else SCALARS[ty.name])
+        params.append('i32' if param.attrs['mutable'] or param.attrs.get('readonly') or is_aggregate(ty) else SCALARS[ty.name])
     if fn.attrs.get('using'):
         params.append('i32')
     return tuple(params), None if aggregate_result or result == VOID else SCALARS[result.name]

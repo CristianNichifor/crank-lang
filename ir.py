@@ -147,6 +147,8 @@ class Lowerer:
             if not any(p.attrs["comptime"] for p in fn.attrs["params"]):
                 self.specialize(name, {})
                 if fn.attrs.get("export"):
+                    if any(p.attrs.get("readonly") for p in fn.attrs["params"]):
+                        raise Fault("E172", "Public ref parameters require a scalar adapter", fn.token)
                     self.ir.exports[fn.attrs.get("public_name", name)] = name
         for i, test in enumerate(n for n in self.checker.program.children if n.kind == "test"):
             fn = copy.deepcopy(test)

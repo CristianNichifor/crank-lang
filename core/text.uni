@@ -66,3 +66,13 @@ export fn into_bytes(text: Text) -> Buffer(u8) {
     let Text { bytes: bytes } = move text
     return move bytes
 }
+
+// Read-only key-policy adapters. They borrow the owner without transferring its
+// bytes; their scalar results retain no view into the Text.
+export fn hash_readonly(text: ref Text) -> u64 {
+    return hash_bytes_unstable(text.bytes.view())
+}
+
+export fn eq_readonly(a: ref Text, b: ref Text) -> bool {
+    return a.bytes.view() == b.bytes.view()
+}

@@ -59,7 +59,11 @@ class Ownership:
             previous=set(self.protected)
             if fn:
                 for p,a in zip(fn.attrs["params"],args):
-                    if p.attrs["mutable"]: self.expr(a.children[0])
+                    if p.attrs.get("readonly"):
+                        if self.owned(a) and a.kind not in {"name", "member", "index", "enum_borrow"}:
+                            self.fail(a, "An owning ref argument requires stable storage, not a move or temporary")
+                        self.expr(a, False)
+                    elif p.attrs["mutable"]: self.expr(a.children[0])
                     else: self.expr(a,owns(p.attrs["type"],self.ir.records))
                     self.protected |= self.roots(a)
             elif name in BUFFER_MUTATION_INTRINSICS | BYTEBUF_MUTATION_INTRINSICS:
@@ -154,7 +158,7 @@ class Ownership:
         self.deferred=old_deferred
     def check(self):
         for fn in self.ir.functions.values():
-            self.env={p.value:(p.attrs["type"],True,p.attrs["mutable"]) for p in fn.attrs["params"]}
+            self.env={p.value:(p.attrs["type"],True,p.attrs["mutable"] or p.attrs.get("readonly", False)) for p in fn.attrs["params"]}
             self.loops=[]; self.deferred=set(); self.protected=set(); self.block(fn.children)
 
 def check_ownership(ir): Ownership(ir).check()

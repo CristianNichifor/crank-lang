@@ -42,6 +42,7 @@ class StepKind(Enum):
     RELEASE_TEMPORARIES = "release_temporaries"
     EVALUATE = "evaluate"
     BORROW = "borrow"
+    READONLY_BORROW = "readonly_borrow"
     MUTABLE_PLACE = "mutable_place"
     CAPTURE_ADDRESS = "capture_address"
     ADAPT = "adapt"
@@ -75,6 +76,7 @@ class Gate(Enum):
 class Parameter:
     ty: Ty
     mutable: bool = False
+    readonly: bool = False
 
 
 @dataclass(frozen=True)
@@ -126,7 +128,10 @@ def plan_call(source_types, parameters, records) -> tuple[Step, ...]:
         target = param.ty
         def step(kind):
             return Step(kind, i, source, target)
-        if param.mutable:
+        if param.readonly:
+            if param.mutable: raise ValueError("A parameter cannot be mutable and readonly")
+            steps.append(step(StepKind.READONLY_BORROW))
+        elif param.mutable:
             steps.append(step(StepKind.MUTABLE_PLACE))
             if target.name == "slice":
                 steps.extend((step(StepKind.ADAPT), step(StepKind.CAPTURE_VALUE)))

@@ -34,8 +34,10 @@ def validate_declarations(checker):
             continue
         try:
             checker.valid_type(key, policy)
-            if checker.buffer_element_kind(key, site=policy) != 'copy':
-                checker.fail('E184', 'Key policies require a concrete copyable key type', policy)
+            kind = checker.buffer_element_kind(key, site=policy)
+            if kind not in {'copy', 'owning'}:
+                checker.fail('E184', 'Key policies require a concrete storable key type', policy)
+            modes = set()
             for operation, count, result in (('hash', 1, Ty('u64')), ('equal', 2, BOOL)):
                 name = policy.attrs['key_policy_' + operation]
                 function = checker.functions.get(name)
@@ -46,7 +48,16 @@ def validate_declarations(checker):
                         or function.attrs.get('using') or any(
                             p.attrs['type'] != key or p.attrs.get('mutable') or p.attrs.get('comptime')
                             for p in parameters)):
-                    checker.fail('E184', f'Key policy {operation} requires {count} by-value {key} parameter(s) and returns {result}', policy)
+                    checker.fail('E184', f'Key policy {operation} requires {count} immutable {key} parameter(s) and returns {result}', policy)
+                mode = all(p.attrs.get('readonly') for p in parameters)
+                if any(p.attrs.get('readonly') for p in parameters) != mode:
+                    checker.fail('E184', 'Key-policy operands must use the same borrowing mode', policy)
+                modes.add(mode)
+                if kind == 'owning' and not mode:
+                    checker.fail('E184', 'Owning key policies require ref parameters', policy)
+            if len(modes) != 1:
+                checker.fail('E184', 'Hash and equality must use the same borrowing mode', policy)
+            policy.attrs['key_policy_readonly'] = modes.pop()
         except Fault as error:
             checker.diagnostics.append(error.diagnostic)
 
@@ -88,9 +99,11 @@ def check_call(checker, node, name, arguments):
             concrete_policy(checker.records, policy_type, key_type, node)
         result = BOOL
     else:
-        key_type = checker.expr(arguments[1]) if dependent else policy.attrs['key_policy_type']
+        key_type = checker.expr(arguments[1], projection_base=True) if dependent else policy.attrs['key_policy_type']
         for argument in arguments[1:]:
-            checker.expect_type(key_type, checker.expr(argument), argument)
+            checker.expect_type(key_type, checker.expr(argument, projection_base=True), argument)
+            if not dependent and policy.attrs.get('key_policy_readonly') and checker.owns_value(key_type):
+                checker.borrow_place(argument)
         result = Ty('u64') if name == 'key_hash' else BOOL
     node.attrs.update(key_policy_operation=name, key_policy_operand=policy_type,
                       key_policy_argument=key_type)

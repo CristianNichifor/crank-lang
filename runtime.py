@@ -911,6 +911,10 @@ class Interpreter:
                 # the caller's descriptor or array when this parameter rebinds.
                 source = arg.children[0] if p.attrs["mutable"] else arg
                 bindings[p.value] = Cell(view_of(self.expr(source)))
+            elif p.attrs.get("readonly"):
+                synthetic = (arg.kind == "member" and arg.value == "len"
+                             and self.resolve(arg.children[0].attrs["resolved"]).name in {"array", "slice", "buffer", "str"})
+                bindings[p.value] = self.ref(arg) if arg.kind in {"name", "member", "index", "enum_borrow"} and not synthetic else Cell(copy.deepcopy(self.expr(arg)))
             elif p.attrs["mutable"]: bindings[p.value] = self.ref(arg.children[0])
             else: bindings[p.value] = Cell(copy.deepcopy(self.adapt(self.expr(arg), arg.attrs["resolved"], p.attrs["type"], arg)))
         return self.invoke(fn, bindings, mapping)
@@ -948,7 +952,7 @@ class Interpreter:
                 self.capabilities = [selected]
             else: self.capabilities = []
             result = None
-            owned_values=[self.scopes[0][p.value].get() for p in fn.attrs.get("params",[]) if not p.attrs["mutable"] and owns(p.attrs["type"],self.checker.records)]
+            owned_values=[self.scopes[0][p.value].get() for p in fn.attrs.get("params",[]) if not p.attrs["mutable"] and not p.attrs.get("readonly") and owns(p.attrs["type"],self.checker.records)]
             try: self.block(fn.children,owned_values=owned_values)
             except Return as r: result = r.value
             except Propagate as p: result = p.result
