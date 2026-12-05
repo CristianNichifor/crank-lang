@@ -1,0 +1,49 @@
+{
+  "tracer_pid": 0,
+  "records": [
+    {
+      "mode": "thin",
+      "calls": 3,
+      "expected": 42,
+      "exit": 0,
+      "stderr": "",
+      "command": [
+        "/usr/sbin/clang",
+        "-std=c11",
+        "-O2",
+        "-g",
+        "-flto=thin",
+        "-ffp-contract=off",
+        "-fno-fast-math",
+        "-fsanitize=address,undefined",
+        "-fno-omit-frame-pointer"
+      ],
+      "link": [
+        "-fuse-ld=/usr/bin/ld.lld"
+      ],
+      "artifact_sha256": "f88977a6a9f76794aeaa0b534d46bc95a0a89540de31ad1d7ae500a1c6e5fb81"
+    },
+    {
+      "mode": "full",
+      "calls": 3,
+      "expected": 42,
+      "exit": 0,
+      "stderr": "",
+      "command": [
+        "/usr/sbin/clang",
+        "-std=c11",
+        "-O2",
+        "-g",
+        "-flto=full",
+        "-ffp-contract=off",
+        "-fno-fast-math",
+        "-fsanitize=address,undefined",
+        "-fno-omit-frame-pointer"
+      ],
+      "link": [
+        "-fuse-ld=/usr/bin/ld.lld"
+      ],
+      "artifact_sha256": "737ac86c18b672d5716562ac4f98c1c075ed72f7d9b515efed18b0fe03861eb4"
+    }
+  ]
+}

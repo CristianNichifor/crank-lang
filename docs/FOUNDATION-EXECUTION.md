@@ -199,3 +199,15 @@ The fix preserves the invocation alias, hashes the resolved binary, and has an
 actual symlink regression. Separate untraced optimized Thin/full LTO owner probes
 passed ASan/UBSan/LSan with three calls each. Untimed five-variant parser preflight
 passed 1,139 checked calls; clean-commit verification is required before timing.
+
+Measured clean checkpoint `918bb13`: five paired rounds with 1,139 preflight
+calls, 25 build samples, 105 execution samples, 90 checked warmups and five
+mandatory RSS observations. Independent audit reproduced seeded order, hashes,
+medians/ranges and paired statistics. Large-input paired median time ratios:
+full native LTO 0.879 versus none, Direct first call 0.923 versus baseline;
+Direct fourth call 1.016 shows no improvement. Full LTO warm build ratio 3.841
+is the explicit trade-off, so LTO stays opt-in. AST-copy compile_path paired
+median reductions were 17.81% and 18.78% on two programs; all exact IR comparisons
+passed and the slow parser outlier was retained. Ranges cross no-change for
+several comparisons; there is no universal speedup claim. See
+[the archived results](../benchmarks/optimizations/results/918bb13/NOTES.md).
