@@ -234,6 +234,8 @@ class Lowerer:
         self.ir.program = program
         from key_policies import validate_effects
         validate_effects(self.ir)
+        from ir_verify import verify_ir
+        verify_ir(self.ir)
         return self.ir
 
 def lower(checker):

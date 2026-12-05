@@ -1135,7 +1135,7 @@ class CBackend:
         return source,manifest
 
 def build(checker, output, target="both", optimize=False, *, native_artifact=None,
-          profile="hosted", wasm_memory_pages=None):
+          profile="hosted", wasm_memory_pages=None, native_lto="none"):
     if target not in {"both", "native", "wasm"}:
         raise ValueError(f"Unknown build target: {target}")
     validate_profile(profile, target)

@@ -37,7 +37,7 @@ class Bindings:
         return identity
 
     def expression(self, node):
-        if node.kind == "name" and node.value in self.env:
+        if node.kind == "name" and node.value != "context" and node.value in self.env:
             node.attrs["binding"] = self.env[node.value]
         for child in expression_children(node):
             self.expression(child)

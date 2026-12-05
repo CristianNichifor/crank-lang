@@ -28,6 +28,9 @@ IO_INTRINSICS = {"print", "read_stdin", "write_stdout"}
 class DirectWasmBackend:
     def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None):
         self.ir = checker if hasattr(checker, "exports") else lower(checker)
+        if hasattr(checker, "exports"):
+            from ir_verify import verify_ir
+            verify_ir(self.ir)
         self.profile = profile
         self.wasm_memory_pages = wasm_memory_pages
         self.reachability = None

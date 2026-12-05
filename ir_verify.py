@@ -1,0 +1,131 @@
+"""Structural invariants for the concrete IR at the emission boundary.
+
+This pass validates representation contracts, not source ownership or lifetime
+soundness. Those remain the responsibility of ownership/origins/provenance.
+"""
+from frontend import Fault, Ty, TYPES, expression_children
+from ownership import owns
+
+
+class IRInvariantError(Fault):
+    def __init__(self, message, node):
+        super().__init__('I001', 'Compiler IR invariant: ' + message, node.token)
+
+
+def addressable(node):
+    """Synthetic lengths are values; actual fields/elements retain storage."""
+    if node.kind == 'name':
+        return 'binding' in node.attrs or node.value == 'context'
+    if node.kind == 'member':
+        base = node.children[0]
+        if node.value == 'len' and base.attrs.get('resolved', Ty('void')).name in {'array', 'buffer', 'slice', 'str'}:
+            return False
+        return addressable(base)
+    if node.kind in {'index', 'enum_borrow'}:
+        return addressable(node.children[0])
+    return False
+
+
+def verify_ir(ir):
+    def fail(message, node):
+        raise IRInvariantError(message, node)
+
+    concrete_types = set()
+    def concrete(ty, node):
+        if not isinstance(ty, Ty):
+            fail('missing concrete runtime type', node)
+        if ty in concrete_types: return
+        if ty.args or ty.name == 'Type':
+            fail('unlowered compile-time type ' + str(ty), node)
+        if ty.name in {'array', 'slice', 'buffer', 'error'}:
+            concrete(ty.elem, node)
+            if ty.name == 'array' and (type(ty.size) is not int or ty.size < 0):
+                fail('nonconcrete array length', node)
+        elif ty.name not in TYPES and ty.name not in ir.records and ty.name not in ir.contexts:
+            fail('unknown concrete type ' + str(ty), node)
+        concrete_types.add(ty)
+
+    for record in ir.records.values():
+        for field in record.children:
+            concrete(field.attrs.get('type'), field)
+
+    for fn in ir.functions.values():
+        concrete(fn.attrs.get('return'), fn)
+        declared = set()
+        borrowed = set()
+        def declaration(node, ty):
+            identity = node.attrs.get('binding')
+            if identity not in ir.binding_info:
+                fail('declaration has no binding metadata', node)
+            info = ir.binding_info[identity]
+            if info['name'] != node.value or info['type'] != ty or identity in declared:
+                fail('declaration disagrees with binding metadata', node)
+            concrete(ty, node)
+            declared.add(identity)
+        for p in fn.attrs['params']:
+            if p.attrs.get('comptime'):
+                fail('compile-time parameter survived lowering', p)
+            if p.attrs.get('mutable') and p.attrs.get('readonly'):
+                fail('parameter has conflicting borrow modes', p)
+            declaration(p, p.attrs.get('type'))
+            if p.attrs.get('mutable') or p.attrs.get('readonly'):
+                borrowed.add(p.attrs['binding'])
+        def collect(body):
+            for node in body:
+                if node.kind == 'bind':
+                    declaration(node, node.attrs.get('resolved'))
+                    if node.attrs.get('borrow_alias'): borrowed.add(node.attrs['binding'])
+                elif node.kind == 'destructure':
+                    for binding in node.attrs['bindings']: declaration(binding, binding.attrs.get('resolved'))
+                elif node.kind == 'for':
+                    declaration(node, node.children[0].attrs['resolved'].elem)
+                    if node.attrs.get('borrow_alias') or node.attrs.get('mutable'):
+                        borrowed.add(node.attrs['binding'])
+                for key in ('body', 'else'): collect(node.attrs.get(key, ()))
+        collect(fn.children)
+
+        def visit(node, capability=None):
+            if 'resolved' in node.attrs:
+                concrete(node.attrs['resolved'], node)
+            elif node.kind in {'literal', 'name', 'member', 'index', 'slice', 'cast', 'binary', 'call', 'array', 'record', 'enum_is', 'enum_take', 'enum_borrow'}:
+                fail('value has no resolved type', node)
+            if node.kind in {'name', 'drop'}:
+                identity = node.attrs.get('binding')
+                if node.kind == 'name' and node.value == 'context':
+                    if (capability is None or capability not in ir.contexts or identity is not None
+                            or node.attrs.get('resolved') != Ty(capability)):
+                        fail('implicit context disagrees with active capability storage', node)
+                else:
+                    if identity not in declared:
+                        fail('reference has no declaration in this function', node)
+                    info = ir.binding_info[identity]
+                    ty = node.attrs.get('type') if node.kind == 'drop' else node.attrs.get('resolved')
+                    if info['name'] != node.value or info['type'] != ty:
+                        fail('reference disagrees with binding metadata', node)
+                    if node.kind == 'drop' and (identity in borrowed or not owns(ty, ir.records)):
+                        fail('cleanup targets borrowed or nonowning storage', node)
+            if node.kind == 'call':
+                name, args = ir.call_parts(node)
+                target = ir.functions.get(name)
+                if target:
+                    params = target.attrs['params']
+                    if len(args) != len(params): fail('resolved call arity mismatch', node)
+                    for index, (arg, p) in enumerate(zip(args, params)):
+                        mut = arg.kind == 'prefix' and arg.value == 'mut'
+                        if mut != bool(p.attrs.get('mutable')):
+                            fail('resolved call mutable operand mismatch', arg)
+                        actual = arg.children[0] if mut else arg
+                        if mut and not addressable(actual):
+                            fail('mutable operand has no addressable storage', arg)
+                        if p.attrs.get('readonly') and owns(p.attrs['type'], ir.records) and not addressable(actual):
+                            fail('owning readonly operand has no addressable storage', arg)
+                        want, got = p.attrs['type'], actual.attrs.get('resolved')
+                        if (mut or p.attrs.get('readonly') and addressable(actual)) and want.name != 'slice' and want != got:
+                            injection = node.attrs.get('allocator_injections', {}).get(index)
+                            if not (mut and want == Ty('Allocator') and got in {Ty('Arena'), Ty('Allocator'), Ty('SystemAllocator')} and injection == got):
+                                fail('borrowed operand storage type disagrees with parameter', arg)
+            for child in expression_children(node): visit(child, capability)
+            for key in ('body', 'else'):
+                for child in node.attrs.get(key, ()): visit(child, node.value if node.kind == 'with' and key == 'body' else capability)
+        for node in fn.children: visit(node, fn.attrs.get('using'))
+    return ir
