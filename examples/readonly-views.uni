@@ -1,0 +1,50 @@
+module examples.readonly_views
+
+import core.text.{Text,from_bytes,as_bytes,into_bytes}
+import core.arena_text.{from_slice}
+import core.owned_list.{with_capacity,push,len_readonly}
+
+type Entry { bytes: Buffer(u8) }
+
+fn text_bytes(text:ref Text)->[]u8 {
+    return as_bytes(text)
+}
+
+fn payload(entry:ref Entry)->[]u8 {
+    return entry.bytes.view()
+}
+
+fn work()->!i32 {
+    let text=try from_bytes(try buffer_fill(3,65 as u8))
+    let first=as_bytes(text)
+    let second=text_bytes(text)
+    assert_eq(first,second)
+    assert_eq(first.len,3)
+
+    let entry=Entry{bytes:try buffer_fill(2,7 as u8)}
+    let a=payload(entry)
+    let b=payload(entry)
+    assert_eq(a,b)
+    assert_eq(a[0],7 as u8)
+
+    mut entries=try with_capacity(Entry,1)
+    try push(Entry,mut entries,Entry{bytes:try buffer_fill(1,9 as u8)})
+    assert_eq(len_readonly(Entry,entries),1)
+    assert_eq(len_readonly(Entry,entries),1)
+
+    mut arena=try arena(128)
+    let rooted=try from_slice(mut arena,[2]u8{66,67}.view())
+    let borrowed=text_bytes(rooted)
+    assert_eq(borrowed,[2]u8{66,67}.view())
+    // Both views have ended before transferring the Text's ownership.
+    let bytes=into_bytes(move text)
+    assert_eq(bytes[0],65 as u8)
+    return 42
+}
+
+fn main()->!void {
+    let value=try work()
+    assert_eq(live_allocations(),0)
+    print("readonly",value)
+    return
+}

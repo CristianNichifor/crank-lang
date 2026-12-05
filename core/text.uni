@@ -4,7 +4,7 @@ import core.utf8.{validate}
 
 // Valid UTF-8 owned by this module. The field is private and every constructor
 // validates, so an imported Text always holds valid bytes. There is no mutation,
-// slice return or append in this first slice.
+// writable slice or append.
 export type Text {
     private bytes: Buffer(u8)
 }
@@ -29,6 +29,12 @@ export fn from_slice(source: []u8) -> !Text {
 
 export fn len(text: mut Text) -> usize {
     return text.bytes.len
+}
+
+// Borrow validated bytes. The view pins this Text and its allocation domain;
+// it cannot mutate the bytes or outlive the caller's owner.
+export fn as_bytes(text: ref Text) -> []u8 {
+    return text.bytes.view()
 }
 
 export fn byte_at(text: mut Text, index: usize) -> !u8 {

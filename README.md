@@ -362,7 +362,7 @@ Scoped borrowed access allows `match borrow value` to inspect an enum without
 consuming it, and `for row in rows` to visit owning-buffer elements without copying
 them. Aliases are immutable and keep their original root alive and frozen until
 scope cleanup completes. Inner copyable buffers can feed read-only slice helpers;
-returned views still require a read-only slice-parameter origin. Try the
+returned views require a read-only slice or `ref` parameter origin. Try the
 [length-prefixed row visitor](examples/borrowed-visitor.uni), which visits an owning
 enum twice before consuming it. See the [borrow contract](docs/BORROWED-ACCESS-CONTRACT.md).
 
@@ -430,7 +430,9 @@ fn main() {
 The compiler infers **all possible origins** of returned views and prevents their
 backing storage from being moved, mutated, or freed while those views are live.
 Returning a view into a local array, temporary, or consumed buffer is rejected.
-Only read-only slice parameters can supply returned views. Local views use `let`;
+Read-only slice and `ref` parameters can supply returned views. Stored or returned ref-backed
+views require an exact-type stable argument place. `core.text.as_bytes(text)`
+borrows Text bytes without allocation, including Arena-backed Text. Local views use `let`;
 stored views and mutable returned views remain unsupported. Slice elements cannot
 contain owners (`E122`): borrowing an array of owning enums or buffers is not yet
 supported. Buffers of admitted copyable elements can be borrowed as `[]T`, including

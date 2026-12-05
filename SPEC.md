@@ -271,9 +271,9 @@ scope and its local defers finish. Numeric and bool reads/copies, nested borrowe
 and read-only views of copyable inner arrays/buffers are supported. Whole
 aggregate extraction, mutable access and owner transfers through aliases are
 rejected. A returned derived view must satisfy the existing origin rule: it may
-originate only in a real read-only slice parameter, including a projected enum
-payload. Views rooted in local, owned or mutable storage cannot escape through a
-helper or a return. See [borrowed access](docs/BORROWED-ACCESS-CONTRACT.md).
+originate only in a read-only slice or `ref` parameter, including a projected
+enum payload. Views rooted in callee-local, by-value owned or mutable parameter
+storage cannot escape through a helper or a return. See [borrowed access](docs/BORROWED-ACCESS-CONTRACT.md).
 
 Read-only `for item in PLACE` over a supported owning-element buffer binds each
 committed element as the same kind of scoped immutable alias. It visits only
@@ -307,7 +307,10 @@ of owning elements is specified. Views of admitted buffer elements are supported
 `bytes.view()` for `bytes: Buffer(u8)` produces `[]u8`, whose elements do not own
 storage.
 
-A function may return `[]T` originating only from its read-only slice parameters.
+A function may return `[]T` originating only from its read-only slice or `ref`
+parameters. For a ref-backed result to be stored or returned, the caller must supply an
+exact-type stable place, not a temporary expression or an argument adaptation. Returned views retain
+the caller storage and its allocation-domain dependencies.
 The compiler infers a set of possible parameter origins, including across recursive
 calls and branches. Calls substitute the actual backing bindings for those origins.
 Every possible backing binding remains live while the view is live, including

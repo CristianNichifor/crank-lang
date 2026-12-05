@@ -48,7 +48,7 @@ class ReadonlyOwnerTests(unittest.TestCase):
             'fn bad(p:ref Buffer(u8)){p[0]=1 as u8}',
             'fn consume(p:Buffer(u8)){} fn bad(p:ref Buffer(u8)){consume(move p)}',
             'fn bad(p:ref Buffer(u8))->Buffer(u8){return move p}',
-            'fn bad(p:ref Buffer(u8))->[]u8{return p.view()}',
+            'fn bad(p:Buffer(u8))->[]u8{return p.view()}',
             'fn bad(comptime T:Type,p:ref T)->T{return move p} '
             'fn main()->!void {let p=try buffer_fill(1,1 as u8) let q=bad(Buffer(u8),p) return}',
             'fn use(p:ref Buffer(u8),n:usize)->u8{return p[0]} '

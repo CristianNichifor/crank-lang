@@ -194,9 +194,35 @@ class Origins:
         if name in self.summaries:
             result = set()
             for index in self.summaries[name]:
-                result.update(actual_origins[index] if index >= 0 else {TEMPORARY})
+                if index < 0:
+                    result.add(TEMPORARY)
+                elif function.attrs['params'][index].attrs.get('readonly') and not self.stable_ref_result_argument(
+                        arguments[index], function.attrs['params'][index].attrs['type']):
+                    result.add(TEMPORARY)
+                else:
+                    result.update(actual_origins[index])
             return result
         return {TEMPORARY} if node.attrs["resolved"].name in {"array", "buffer"} else set()
+
+    def stable_ref_result_argument(self, node, target):
+        # A readonly call may materialize an expression or adaptation. That
+        # call-local storage must not back a returned view.
+        if node.attrs.get('resolved') != target:
+            return False
+        def place(value):
+            if value.kind == 'name':
+                return value.attrs.get('binding') is not None
+            if value.kind in {'member', 'index', 'enum_borrow'}:
+                if (value.kind == 'member' and value.value == 'len'
+                        and value.children[0].attrs['resolved'].name in {'array', 'buffer', 'slice', 'str'}):
+                    return False
+                return place(value.children[0])
+            return False
+        return place(node)
+
+    def returned_parameter(self, root, info):
+        return (info['kind'] == 'parameter' and not info['mutable']
+                and (info['type'].name == 'slice' or root in self.readonly_parameters))
 
     def validate_view(self, roots, node, returned=False):
         if not self.enforce:
@@ -206,8 +232,8 @@ class Origins:
         if returned:
             for root in roots:
                 info = self.info[root]
-                if info["kind"] != "parameter" or info["type"].name != "slice" or info["mutable"]:
-                    self.fail("E171", "Returned views may originate only from read-only slice parameters; this path refers to local, owned, or mutable storage", node)
+                if not self.returned_parameter(root, info):
+                    self.fail("E171", "Returned views may originate only from read-only slice or ref parameters; this path refers to local, owned, or mutable storage", node)
 
     def bind_origins(self, node, roots):
         self.validate_view(roots, node)
@@ -393,6 +419,7 @@ class Origins:
 
     def analyze_function(self, function):
         self.function = function
+        self.readonly_parameters = {p.attrs['binding'] for p in function.attrs['params'] if p.attrs.get('readonly')}
         self.views = {}
         self.returned = set()
         self.forced_loans = set()
@@ -417,7 +444,7 @@ class Origins:
         result = set()
         for root in self.returned:
             info = self.info.get(root)
-            if info and info["kind"] == "parameter" and info["type"].name == "slice" and not info["mutable"]:
+            if info and self.returned_parameter(root, info):
                 result.add(info["parameter"])
             else:
                 result.add(-1)

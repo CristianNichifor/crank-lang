@@ -6,7 +6,7 @@
 
 ## What a visitor can observe
 
-A visitor can read numeric or boolean values by copy, inspect lengths, index data, enter another borrowed match or traversal, and borrow a read-only slice of inner copyable array or buffer storage. It can pass the slice to an existing read-only slice parameter. Whole aggregate aliases cannot be extracted, assigned, passed by value, moved, or returned. Mutable access through the alias, mutable iteration of owning elements, and a slice of owning elements are rejected.
+A visitor can read numeric or boolean values by copy, inspect lengths, index data, enter another borrowed match or traversal, and borrow a read-only slice of inner copyable array or buffer storage. It can pass the slice to an existing read-only slice parameter. Whole aggregate aliases cannot be extracted, assigned, passed by value, moved, or returned. Mutable access through a read-only alias and slices of owning elements are rejected. Separately, explicit `for mut` iteration and scoped mutable aliases use exclusive loans; they do not upgrade a read-only alias.
 
 The loan covers the complete original binding, including its containing record or array. A nested alias keeps the original roots. While the loan is active, mutation, moving the owner, pushing into a borrowed buffer, and overlapping mutable calls are rejected. This applies even when a pattern ignores the payload. An index used to select the place can subsequently change without redirecting the alias.
 
@@ -14,7 +14,7 @@ The loan covers the complete original binding, including its containing record o
 
 Defers registered in an arm or iteration can read its borrowed data through cleanup on fallthrough, break, continue, return, or propagation with `try`. Return expressions capture their values before deferred effects. The alias carries no destruction obligation. The owner remains alive until the scope and its defers have finished, then ordinary ownership and last-use rules apply.
 
-A derived view retains the actual backing roots through projections, local view bindings, and calls that forward a slice. A view can be returned only if every possible root is a read-only slice parameter. For example, a fixed-array payload selected from `input[i]` where `input: []PlainEnum` can supply a returned view. The same payload selected from a local array, by-value enum parameter, or mutable parameter cannot. Scalar results have independent values and may be returned.
+A derived view retains the actual backing roots through projections, local view bindings, and calls that forward a slice. A view can be returned only if every possible root is a read-only slice parameter or an explicit read-only `ref` parameter. A caller of a ref-backed return must supply exact-type stable storage; materialized argument copies cannot back the result. For example, a fixed-array payload selected from `input[i]` where `input: []PlainEnum` can supply a returned view. The same payload selected from a local array, by-value enum parameter, or mutable parameter cannot. A helper borrowing a record through `ref` may return a copyable-element slice into its fields; the result retains the caller’s owner and allocation-domain roots. Scalar results have independent values and may be returned.
 
 The compiler's existing scalar export ABI, buffer layouts, allocation policy and typed destruction of owners apply to programs using borrowed access. A visitor over pure data can use the freestanding profile. Reachable buffer owners retain their hosted resource requirements.
 

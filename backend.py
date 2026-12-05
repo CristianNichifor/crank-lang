@@ -259,6 +259,11 @@ class CBackend:
             return self.expr(node)
         storage = self.base_place(node)
         target = Ty("slice", source.elem)
+        if source.name == "array":
+            # A const ref record makes its inline array const-qualified in C.
+            # Slice write authority remains checked by the language frontend;
+            # the shared descriptor ABI stores an unqualified element pointer.
+            return self.temporary(target, f"({self.ctype(target)}){{({self.ctype(source.elem)} *)({storage}).data, {self.length(storage, source)}}}")
         return self.temporary(target, self.adapt(storage, source, target))
 
     def sequence(self, steps, operands, construct=None, invoke=None):

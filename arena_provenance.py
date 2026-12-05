@@ -446,7 +446,7 @@ class ArenaProvenance:
                 is_arena = param.attrs['type'].name in AUTHORITY_TYPES
                 if self.enforce and is_arena and actual.kind != 'name': fail(arg, 'Arena arguments require a direct name')
                 value = self.expr(actual, arena_operand=is_arena)
-                if param.attrs['mutable'] or param.attrs['type'].name == 'slice':
+                if param.attrs['mutable'] or param.attrs.get('readonly') or param.attrs['type'].name == 'slice':
                     value = Value(value.pv, value.backing | self.address(actual))
                 value = self.adapt(value, actual.attrs.get('resolved', VOID), param.attrs['type'])
                 actuals.append(value); places.append(self.place(actual))
@@ -629,7 +629,7 @@ class ArenaProvenance:
                 value = Value({ARENA: frozenset({Atom('allocator' if ty.name == 'Allocator' else 'arena', index)})})
             else:
                 pv = {path: frozenset({Atom('input', index, path)}) for path in self.shape(ty, param)}
-                backing = frozenset({Atom('backing', index)}) if param.attrs['mutable'] or ty.name == 'slice' else frozenset()
+                backing = frozenset({Atom('backing', index)}) if param.attrs['mutable'] or param.attrs.get('readonly') or ty.name == 'slice' else frozenset()
                 value = Value(pv, backing)
             self.values[identity] = value
             self.annotate(identity, param)

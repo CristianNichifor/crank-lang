@@ -261,3 +261,24 @@ candidate generated C and ELF .text are byte-identical, yet one control median
 moved by about 8.5%; it cannot establish a native compiler improvement or static
 code-layout effect. Environment/runtime-address variation remains unproven.
 No universal runtime improvement or memory-footprint reduction is claimed.
+
+
+## Read-only helper returns
+
+Read-only `ref` parameters can now back inferred-origin slice returns with
+copyable elements. `core.text.as_bytes(ref Text)` and
+`core.owned_list.len_readonly(ref List)` are additive shared readers. Caller owners
+and allocation domains remain pinned through helper forwarding and deferred
+uses. Materialized/adapted argument storage cannot back an escaping result.
+The internal slice ABI is unchanged; C const-array-field adaptation is explicit.
+
+The full `/tmp/ref-return-views-gate` passed 1,141/1,141 cases, compiler units,
+117 native sanitizer fixtures and 606 differential entry comparisons across
+152 supported fixtures, zero unsupported. All 15 pre-gate file pins matched.
+Log SHA-256: `55fb79ea76a7db92538273687d4c690cc2d949612224ff28ff73a9b0e3d3346a`.
+Report SHA-256: `a0da43ec93aa580e9739865f5f6564ebb131a7141fac5015c75cacb6993fe2f3`.
+Sixteen focused regression methods passed independently. No timings were run.
+
+See [read-only library access](READONLY-LIBRARY-ACCESS.md). Generic borrowed
+lookup results (`!ref V`) and reusable slices of owning elements remain separate,
+unimplemented designs. No threading or cross-thread safety claim is made.
