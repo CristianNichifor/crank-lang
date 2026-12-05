@@ -1,0 +1,730 @@
+[
+  {
+    "function": "env.write",
+    "index": "0",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "env.integer",
+    "index": "1",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "env.read",
+    "index": "2",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "print:str",
+    "index": "3",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "print:usize",
+    "index": "4",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "print:u32",
+    "index": "5",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "heap:allocate",
+    "index": "6",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "heap:release",
+    "index": "7",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "runtime:8",
+    "index": "8",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "runtime:9",
+    "index": "9",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "runtime:10",
+    "index": "10",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "runtime:11",
+    "index": "11",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "runtime:12",
+    "index": "12",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "runtime:13",
+    "index": "13",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "runtime:14",
+    "index": "14",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "runtime:15",
+    "index": "15",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "runtime:16",
+    "index": "16",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "runtime:17",
+    "index": "17",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "io:read_all",
+    "index": "18",
+    "copy_calls": 4,
+    "copy_bytes": 28672,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "fn:m4__is_continuation",
+    "index": "19",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "fn:m4__validate",
+    "index": "20",
+    "copy_calls": 513,
+    "copy_bytes": 8208,
+    "fill_calls": 513,
+    "fill_bytes": 16416
+  },
+  {
+    "function": "fn:m3__from_bytes",
+    "index": "21",
+    "copy_calls": 1280,
+    "copy_bytes": 36864,
+    "fill_calls": 2048,
+    "fill_bytes": 55296
+  },
+  {
+    "function": "fn:m3__from_slice",
+    "index": "22",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "fn:m3__len",
+    "index": "23",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "fn:m3__byte_at",
+    "index": "24",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "fn:m3__eq_slice",
+    "index": "25",
+    "copy_calls": 586,
+    "copy_bytes": 9376,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "fn:m3__mix",
+    "index": "26",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "fn:m3__hash_bytes_unstable",
+    "index": "27",
+    "copy_calls": 992,
+    "copy_bytes": 15872,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "fn:m3__hash_unstable",
+    "index": "28",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "fn:m3__into_bytes",
+    "index": "29",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "fn:m3__hash_readonly",
+    "index": "30",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "fn:m3__eq_readonly",
+    "index": "31",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "fn:m2__bucket_of",
+    "index": "32",
+    "copy_calls": 1024,
+    "copy_bytes": 16384,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "fn:m1__skip_space",
+    "index": "33",
+    "copy_calls": 1056,
+    "copy_bytes": 16896,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "fn:m1__name_start",
+    "index": "34",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "fn:m1__name_end",
+    "index": "35",
+    "copy_calls": 264,
+    "copy_bytes": 4224,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "fn:m1__syntax",
+    "index": "36",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "fn:m1__unescape",
+    "index": "37",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "fn:m1__scan_assignment",
+    "index": "38",
+    "copy_calls": 2048,
+    "copy_bytes": 47104,
+    "fill_calls": 768,
+    "fill_bytes": 26624
+  },
+  {
+    "function": "fn:m1__scan_line",
+    "index": "39",
+    "copy_calls": 2384,
+    "copy_bytes": 46592,
+    "fill_calls": 272,
+    "fill_bytes": 4608
+  },
+  {
+    "function": "fn:m1__copy_name",
+    "index": "40",
+    "copy_calls": 3072,
+    "copy_bytes": 81920,
+    "fill_calls": 5120,
+    "fill_bytes": 159744
+  },
+  {
+    "function": "fn:m1__decode_value",
+    "index": "41",
+    "copy_calls": 1536,
+    "copy_bytes": 40960,
+    "fill_calls": 2560,
+    "fill_bytes": 79872
+  },
+  {
+    "function": "fn:m1__invalid_utf8",
+    "index": "42",
+    "copy_calls": 1,
+    "copy_bytes": 16,
+    "fill_calls": 2,
+    "fill_bytes": 48
+  },
+  {
+    "function": "fn:m1__duplicate_key",
+    "index": "43",
+    "copy_calls": 256,
+    "copy_bytes": 4096,
+    "fill_calls": 512,
+    "fill_bytes": 12288
+  },
+  {
+    "function": "fn:m1__composite",
+    "index": "44",
+    "copy_calls": 1792,
+    "copy_bytes": 45056,
+    "fill_calls": 2560,
+    "fill_bytes": 79872
+  },
+  {
+    "function": "fn:m1__parse",
+    "index": "45",
+    "copy_calls": 8251,
+    "copy_bytes": 222520,
+    "fill_calls": 11154,
+    "fill_bytes": 329256
+  },
+  {
+    "function": "fn:fold_field",
+    "index": "46",
+    "copy_calls": 768,
+    "copy_bytes": 12288,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "fn:summarize",
+    "index": "47",
+    "copy_calls": 4,
+    "copy_bytes": 144,
+    "fill_calls": 771,
+    "fill_bytes": 18520
+  },
+  {
+    "function": "fn:read_report",
+    "index": "48",
+    "copy_calls": 16,
+    "copy_bytes": 472,
+    "fill_calls": 28,
+    "fill_bytes": 808
+  },
+  {
+    "function": "fn:diagnostic_name",
+    "index": "49",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "fn:emit",
+    "index": "50",
+    "copy_calls": 5,
+    "copy_bytes": 224,
+    "fill_calls": 5,
+    "fill_bytes": 80
+  },
+  {
+    "function": "fn:main",
+    "index": "51",
+    "copy_calls": 3,
+    "copy_bytes": 192,
+    "fill_calls": 2,
+    "fill_bytes": 33
+  },
+  {
+    "function": "fn:m5__with_capacity_in__ct_33",
+    "index": "52",
+    "copy_calls": 6,
+    "copy_bytes": 168,
+    "fill_calls": 13,
+    "fill_bytes": 384
+  },
+  {
+    "function": "fn:m2__new_in__ct_34",
+    "index": "53",
+    "copy_calls": 22,
+    "copy_bytes": 584,
+    "fill_calls": 45,
+    "fill_bytes": 1392
+  },
+  {
+    "function": "fn:m2__add_in__ct_35",
+    "index": "54",
+    "copy_calls": 1536,
+    "copy_bytes": 28672,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "fn:m5__push__ct_36",
+    "index": "55",
+    "copy_calls": 1032,
+    "copy_bytes": 81848,
+    "fill_calls": 2313,
+    "fill_bytes": 82208
+  },
+  {
+    "function": "fn:m2__empty_bucket_in__ct_37",
+    "index": "56",
+    "copy_calls": 512,
+    "copy_bytes": 15360,
+    "fill_calls": 1152,
+    "fill_bytes": 36864
+  },
+  {
+    "function": "fn:m2__find__ct_38",
+    "index": "57",
+    "copy_calls": 549,
+    "copy_bytes": 8784,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "fn:m2__append_in__ct_39",
+    "index": "58",
+    "copy_calls": 3142,
+    "copy_bytes": 75008,
+    "fill_calls": 6768,
+    "fill_bytes": 189952
+  },
+  {
+    "function": "fn:m2__rehash_in__ct_40",
+    "index": "59",
+    "copy_calls": 2652,
+    "copy_bytes": 85632,
+    "fill_calls": 6396,
+    "fill_bytes": 207520
+  },
+  {
+    "function": "numeric:comparison >= u8",
+    "index": "60",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "numeric:comparison <= u8",
+    "index": "61",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "numeric:comparison < usize",
+    "index": "62",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "numeric:comparison < u8",
+    "index": "63",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "numeric:arithmetic + usize",
+    "index": "64",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "numeric:comparison > u8",
+    "index": "65",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "numeric:arithmetic - usize",
+    "index": "66",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "numeric:comparison > usize",
+    "index": "67",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "numeric:comparison == u8",
+    "index": "68",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "numeric:comparison >= usize",
+    "index": "69",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "numeric:comparison != usize",
+    "index": "70",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "equal:[]u8 []u8",
+    "index": "71",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "numeric:arithmetic * u64",
+    "index": "72",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "numeric:cast u8 u64",
+    "index": "73",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "numeric:arithmetic + u64",
+    "index": "74",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "numeric:arithmetic % u64",
+    "index": "75",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "numeric:cast usize u64",
+    "index": "76",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "numeric:cast u64 usize",
+    "index": "77",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "numeric:comparison == usize",
+    "index": "78",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "numeric:comparison != u8",
+    "index": "79",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "numeric:cast i32 u8",
+    "index": "80",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "equal:!void !void",
+    "index": "81",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "equal:str str",
+    "index": "82",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "numeric:arithmetic * u32",
+    "index": "83",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "numeric:cast u8 u32",
+    "index": "84",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "numeric:arithmetic + u32",
+    "index": "85",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "numeric:arithmetic % u32",
+    "index": "86",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "numeric:arithmetic * usize",
+    "index": "87",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "numeric:comparison <= usize",
+    "index": "88",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "numeric:comparison >= u64",
+    "index": "89",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  },
+  {
+    "function": "export:uni_run",
+    "index": "90",
+    "copy_calls": 0,
+    "copy_bytes": 0,
+    "fill_calls": 0,
+    "fill_bytes": 0
+  }
+]

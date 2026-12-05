@@ -1,0 +1,221 @@
+{
+  "format": "unified.native-control-identity-audit.v1",
+  "measured_commit": "9978d44e1daa610677c8dfbf987c1197155e74c4",
+  "baseline_commit": "638735c697dded21749cacbb80c22fe10c332760",
+  "method": "Read existing generated C and ELF64 little-endian section tables/bytes; no builds or execution",
+  "resident_raw": {
+    "path": "/tmp/warm-resident-measure-9978d44/raw.json",
+    "sha256": "c4de4b448d0e1b81b831b37777d0101d002e204a76a1de96f3a734f91d299917"
+  },
+  "large_none_paired_result": {
+    "input": "large",
+    "baseline": "none/baseline",
+    "candidate": "none/candidate",
+    "pairs": 5,
+    "delta_ms": {
+      "median": -0.26378599999999963,
+      "min": -0.467886,
+      "max": -0.14449999999999985
+    },
+    "ratio": {
+      "median": 0.9153262215996363,
+      "min": 0.8634921462434241,
+      "max": 0.9501662962763705
+    }
+  },
+  "modes": {
+    "none": {
+      "generated_sources": {
+        "module.c": {
+          "sha256": {
+            "baseline": "952e850f2cd287da17d71f0c375c5edaa4397f0866058e2e22e83efd20d5491c",
+            "candidate": "952e850f2cd287da17d71f0c375c5edaa4397f0866058e2e22e83efd20d5491c"
+          },
+          "identical": true
+        },
+        "resident_adapter.c": {
+          "sha256": {
+            "baseline": "780dea33f0346ad55e9bcc3936d420c0367b45cad6837c8c2b48ebcf605dff52",
+            "candidate": "780dea33f0346ad55e9bcc3936d420c0367b45cad6837c8c2b48ebcf605dff52"
+          },
+          "identical": true
+        }
+      },
+      "elf": {
+        "resident_runner": {
+          "artifact_sha256": {
+            "baseline": "cb2be998d57ee2d3e5f6e53ceffd437f158b7f72dca43d71955921831b4f5a53",
+            "candidate": "531f6bc1247468ade3e201ce27bace7990ca1ce025eee2eb7a3dfb90bea27d69"
+          },
+          "text": {
+            "baseline": {
+              "address": 4432,
+              "offset": 4432,
+              "size": 41758,
+              "flags": 6,
+              "sha256": "eb95da0981b9b2faa5ea8c463b1830bd116266d88bc3f59d5df09959d2f10274"
+            },
+            "candidate": {
+              "address": 4432,
+              "offset": 4432,
+              "size": 41758,
+              "flags": 6,
+              "sha256": "eb95da0981b9b2faa5ea8c463b1830bd116266d88bc3f59d5df09959d2f10274"
+            }
+          },
+          "text_bytes_and_static_layout_identical": true,
+          "allocated_section_differences": [
+            ".note.gnu.build-id"
+          ],
+          "all_section_differences": [
+            ".note.gnu.build-id",
+            ".debug_line",
+            ".debug_str",
+            ".debug_addr",
+            ".debug_line_str",
+            ".debug_loclists",
+            ".debug_rnglists",
+            ".debug_str_offsets",
+            ".symtab",
+            ".strtab",
+            ".shstrtab"
+          ]
+        },
+        "resident.so": {
+          "artifact_sha256": {
+            "baseline": "f64346fe1e8a9c1a59c0cac21faaa60f02dbeae370bd077e7c09bb3a5dc7e244",
+            "candidate": "21e7737b2d31948d1ed8944d5550c69911c2819f484fdf42f1d3112557594dfd"
+          },
+          "text": {
+            "baseline": {
+              "address": 4432,
+              "offset": 4432,
+              "size": 41710,
+              "flags": 6,
+              "sha256": "9c1d670f609accba951a1e446e1457f22481ea65556a341834ef9d09d447bf3d"
+            },
+            "candidate": {
+              "address": 4432,
+              "offset": 4432,
+              "size": 41710,
+              "flags": 6,
+              "sha256": "9c1d670f609accba951a1e446e1457f22481ea65556a341834ef9d09d447bf3d"
+            }
+          },
+          "text_bytes_and_static_layout_identical": true,
+          "allocated_section_differences": [
+            ".note.gnu.build-id"
+          ],
+          "all_section_differences": [
+            ".note.gnu.build-id",
+            ".debug_line",
+            ".debug_str",
+            ".debug_addr",
+            ".debug_line_str",
+            ".debug_loclists",
+            ".debug_rnglists",
+            ".debug_str_offsets",
+            ".symtab",
+            ".strtab",
+            ".shstrtab"
+          ]
+        }
+      }
+    },
+    "full": {
+      "generated_sources": {
+        "module.c": {
+          "sha256": {
+            "baseline": "952e850f2cd287da17d71f0c375c5edaa4397f0866058e2e22e83efd20d5491c",
+            "candidate": "952e850f2cd287da17d71f0c375c5edaa4397f0866058e2e22e83efd20d5491c"
+          },
+          "identical": true
+        },
+        "resident_adapter.c": {
+          "sha256": {
+            "baseline": "780dea33f0346ad55e9bcc3936d420c0367b45cad6837c8c2b48ebcf605dff52",
+            "candidate": "780dea33f0346ad55e9bcc3936d420c0367b45cad6837c8c2b48ebcf605dff52"
+          },
+          "identical": true
+        }
+      },
+      "elf": {
+        "resident_runner": {
+          "artifact_sha256": {
+            "baseline": "e934c00123babbe5ffd0c4790deb8261af0d969d8aadd1842258efdbfe2ee869",
+            "candidate": "9aace8ce35702d5b1f702c37cd7669f3721c285e743de0baa6e4d550f1fed477"
+          },
+          "text": {
+            "baseline": {
+              "address": 8176,
+              "offset": 4080,
+              "size": 34302,
+              "flags": 6,
+              "sha256": "8182c298df52c8706dc685073607ee23c3dbb6f5296cae8ffdcda461c2cb6064"
+            },
+            "candidate": {
+              "address": 8176,
+              "offset": 4080,
+              "size": 34302,
+              "flags": 6,
+              "sha256": "8182c298df52c8706dc685073607ee23c3dbb6f5296cae8ffdcda461c2cb6064"
+            }
+          },
+          "text_bytes_and_static_layout_identical": true,
+          "allocated_section_differences": [
+            ".note.gnu.build-id"
+          ],
+          "all_section_differences": [
+            ".note.gnu.build-id",
+            ".debug_str_offsets",
+            ".debug_str",
+            ".debug_addr",
+            ".debug_line",
+            ".debug_line_str",
+            ".symtab",
+            ".shstrtab",
+            ".strtab"
+          ]
+        },
+        "resident.so": {
+          "artifact_sha256": {
+            "baseline": "ba49e143f69a4d0df18b066a260dbee3f97a48383697895a2327a271db11bf8d",
+            "candidate": "a93883bd3513e6cfe2e74e5396acf23bdd17a2e454a6b560999474d4dc942398"
+          },
+          "text": {
+            "baseline": {
+              "address": 8240,
+              "offset": 4144,
+              "size": 35086,
+              "flags": 6,
+              "sha256": "3bc1565d2c4effe5153d9123024deb3924315ac443b417e347e39c137a5ba48c"
+            },
+            "candidate": {
+              "address": 8240,
+              "offset": 4144,
+              "size": 35086,
+              "flags": 6,
+              "sha256": "3bc1565d2c4effe5153d9123024deb3924315ac443b417e347e39c137a5ba48c"
+            }
+          },
+          "text_bytes_and_static_layout_identical": true,
+          "allocated_section_differences": [
+            ".note.gnu.build-id"
+          ],
+          "all_section_differences": [
+            ".note.gnu.build-id",
+            ".debug_str_offsets",
+            ".debug_str",
+            ".debug_addr",
+            ".debug_line",
+            ".debug_line_str",
+            ".symtab",
+            ".shstrtab",
+            ".strtab"
+          ]
+        }
+      }
+    }
+  },
+  "interpretation": "Same-mode baseline/candidate generated C and machine code/static .text layout match. Identity metadata differs. The observed native control timing ratio cannot establish a native compiler improvement; cause is not identified by these records."
+}

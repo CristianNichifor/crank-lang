@@ -1,0 +1,16 @@
+{
+  "False": {
+    "sha256": "1cd4ef1810c1a1bcbf5928f917d98472322fe84a1d84011c6b2b6633b4ebbf08",
+    "bytes": 57422,
+    "reference": "/tmp/arena-warmed-counts/original.wasm",
+    "output": "/tmp/direct-try-push-opt-in-False.wasm",
+    "byte_identical": true
+  },
+  "True": {
+    "sha256": "e9c6790239d1615f962e1bba4da6517e6ccafdaa7ef2bb6d4bbb7d6007ad4bfc",
+    "bytes": 56377,
+    "reference": "/tmp/arena-try-push-candidate/original.wasm",
+    "output": "/tmp/direct-try-push-opt-in-True.wasm",
+    "byte_identical": true
+  }
+}

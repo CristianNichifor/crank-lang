@@ -1,0 +1,18 @@
+{
+  "head": "9978d44e1daa610677c8dfbf987c1197155e74c4",
+  "started_utc": "2026-12-05T20:03:25.426027+00:00",
+  "command": [
+    "python3",
+    "-u",
+    "uni.py",
+    "verify"
+  ],
+  "pinned_files": 10,
+  "tracer_pid": 0,
+  "exit_code": 0,
+  "wall_seconds": 604.0633440620004,
+  "finished_utc": "2026-12-05T20:13:29.489750+00:00",
+  "mismatches": [],
+  "log_sha256": "fc23b7ae7dedf821ba22f6e1a99256ae13b84900a349a14d374024cac83c5417",
+  "report_sha256": "6388246b3795fe81b6c1bfad32027e4c150457c44f1bcf30bb8d744b831285b2"
+}

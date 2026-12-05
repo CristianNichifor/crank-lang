@@ -220,7 +220,7 @@ normal error unwinding, while omitting the discarded success `!void` temporary.
 A checked fourth-call medium parser counter probe removes 33,091 memory fills
 (1,058,912 bytes); memory-copy counts are unchanged. This is operation-count
 evidence, not a measured runtime improvement. Focused independent four-engine
-contracts pass; the full gate passed and quiet paired measurements remain pending.
+contracts pass; the full gate and quiet paired measurements are complete.
 
 A separate benchmark-only resident-input native adapter uses production split
 module objects and emitter-derived private types. It includes a fresh Arena,
@@ -241,3 +241,23 @@ fails and stored/returned/equal non-try `!void` behavior on all four engines.
 Internal error-result ABIs remain unchanged; public `!void` exports and function
 pointer values remain unsupported. No-clock preflight checked 1,139 CLI calls
 and 988 resident-input calls before the clean-commit measurement freeze.
+
+Measured candidate 9978d44 is now experimental, not the default lowering. The
+first five paired rounds showed a large-input first-call ratio 0.856 and
+fourth-call ratio 0.963, but medium fourth-call ratio 1.114. A separate nine-pair
+confirmation retained both datasets and reproduced medium regression (ratio
+1.176) alongside large improvement (0.953). The final API defaults fusion OFF
+and exposes `--wasm-fuse-try-push` only for explicit Direct Wasm experiments.
+Function/error-result calling conventions remain unchanged. The flag boundary
+and default/opt-in artifact identities passed integration validation.
+The final gate passed 1,136/1,136 conformance cases, compiler units (590
+separately discovered), 116 native sanitizer fixtures and 604 differential
+entries across 151 supported fixtures. All ten frozen files matched.
+Log SHA-256: `fc23b7ae7dedf821ba22f6e1a99256ae13b84900a349a14d374024cac83c5417`.
+See the [complete experiment archive](../benchmarks/optimizations/results/9978d44/NOTES.md).
+
+Resident native results are separate from CLI timings. Same-mode baseline and
+candidate generated C and ELF .text are byte-identical, yet one control median
+moved by about 8.5%; it cannot establish a native compiler improvement or static
+code-layout effect. Environment/runtime-address variation remains unproven.
+No universal runtime improvement or memory-footprint reduction is claimed.
