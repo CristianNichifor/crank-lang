@@ -521,17 +521,24 @@ class Interpreter:
                 result = Result()
                 slab = destination.data
                 live = self.live
+                arena = destination.arena
+                charge = 16 + ((target + 15) & ~15)
+                if target != capacity and arena is not None:
+                    if arena.released: raise ValueError("Released arena")
+                    if charge > arena.budget - arena.used: continue
                 if target != capacity:
                     slab = bytearray(target)
                     if length:
                         memoryview(slab)[:length] = memoryview(destination.data)[:length]
-                    live += capacity == 0
+                    live += arena is None and capacity == 0
                 # With spare capacity, only the unpublished tail changes.
                 if source is not None:
                     for index, value in enumerate(source, length):
                         slab[index] = value
             except MemoryError:
                 continue
+            if target != capacity and arena is not None:
+                arena.used += charge
             destination.data = slab
             self.live = live
             if source is not None:
@@ -594,6 +601,22 @@ class Interpreter:
             self.transfer(buffer, self.resource_scopes[-1])
             return Result(buffer)
         if name == "live_allocations": return self.live
+        if name == "bytebuf_with_capacity_in":
+            arena = self.ref(args[0].children[0]).get()
+            if arena.released: raise ValueError("Released arena")
+            capacity = self.expr(args[1])
+            if capacity > 64 * 1024 * 1024:
+                return Result(error="allocation failed")
+            charge = 16 + ((capacity + 15) & ~15)
+            if charge > arena.budget - arena.used:
+                return Result(error="allocation failed")
+            try: buffer = Buffer(bytearray(capacity), arena=arena, prefix_length=0)
+            except MemoryError: return Result(error="allocation failed")
+            arena.used += charge
+            arena.children += 1
+            self.live += 1
+            self.transfer(buffer, self.resource_scopes[-1])
+            return Result(buffer)
         if name == "bytebuf_with_capacity":
             capacity = self.expr(args[0])
             if capacity > 64 * 1024 * 1024:
@@ -621,8 +644,9 @@ class Interpreter:
         if name == "bytebuf_into_bytes":
             source = self.expr(args[0])
             length = len(source)
-            if length:
-                result = Buffer(source.data, prefix_length=length, capacity=length)
+            if length or source.arena is not None:
+                result = Buffer(source.data, arena=source.arena, prefix_length=length, capacity=length)
+                source.arena = None
                 source.data = []
                 source.prefix_length = 0
             else:

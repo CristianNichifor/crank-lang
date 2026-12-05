@@ -748,12 +748,16 @@ class MemoryEmitter(FunctionEmitter):
         part, growing = self.capture(local_get(needed) + local_get(capacity) + OP["i64.gt_u"], BOOL)
         code += part + local_get(growing) + OP["if"] + BLOCK_VOID
         code += self.bytebuf_geometric_capacity(capacity, needed)
-        code += local_get(capacity) + call(self.backend.allocator.allocate) + local_set(data)
+        def allocate(size):
+            if self.backend.arena_enabled:
+                return local_get(old) + size + call(self.backend.allocator.allocate_like)
+            return size + call(self.backend.allocator.allocate)
+        code += allocate(local_get(capacity)) + local_set(data)
         retry = (local_get(data) + OP["i32.eqz"]
                  + local_get(capacity) + local_get(needed) + OP["i64.ne"] + OP["i32.and"])
         code += retry + OP["if"] + BLOCK_VOID
         code += local_get(needed) + local_set(capacity)
-        code += local_get(needed) + call(self.backend.allocator.allocate) + local_set(data)
+        code += allocate(local_get(needed)) + local_set(data)
         code += OP["end"] + OP["end"]
         code += local_get(data) + OP["if"] + BLOCK_VOID
         copy_prefix = local_get(growing) + local_get(length) + OP["i64.eqz"] + OP["i32.eqz"] + OP["i32.and"]
@@ -781,7 +785,10 @@ class MemoryEmitter(FunctionEmitter):
         result = self.slot(ty)
         code += self.zero(result, ty)
         layout = self.layout(ty)
-        code += local_get(length) + const(0, "i64") + OP["i64.ne"] + OP["if"] + BLOCK_VOID
+        keep = local_get(length) + const(0, "i64") + OP["i64.ne"]
+        if self.backend.arena_enabled:
+            keep += self.data(address, source_ty) + call(self.backend.allocator.allocation_domain) + OP["i32.or"]
+        code += keep + OP["if"] + BLOCK_VOID
         code += result + self.data(address, source_ty) + store(Ty("u32"), layout.offset("data"))
         code += result + local_get(length) + store(Ty("usize"), layout.offset("len"))
         code += result + local_get(length) + store(Ty("usize"), layout.offset("capacity"))
@@ -833,6 +840,22 @@ class MemoryEmitter(FunctionEmitter):
             return code + result
         if name == "live_allocations":
             return global_get(self.backend.allocator.live)
+        if name == "bytebuf_with_capacity_in":
+            code, token = self.capture(self.place(args[0].children[0]) + load(Ty("u64")), Ty("u64"))
+            part, count = self.capture(self.expr(args[1]), Ty("usize"))
+            code += part
+            result = self.slot(ty)
+            payload = add_offset(result, self.layout(ty).offset("value"))
+            code += self.zero(result, ty)
+            code += local_get(count) + const(CAP, "i64") + OP["i64.le_u"] + OP["if"] + VALTYPE["i32"]
+            code += local_get(token) + local_get(count) + call(self.backend.allocator.arena_allocate)
+            code += OP["else"] + const(0, "i32") + OP["end"]
+            pointer = self.local(Ty("u32"))
+            code += local_set(pointer) + local_get(pointer) + OP["if"] + BLOCK_VOID
+            code += payload + local_get(pointer) + store(Ty("u32"), self.layout(ty.elem).offset("data"))
+            code += payload + local_get(count) + store(Ty("usize"), self.layout(ty.elem).offset("capacity"))
+            code += OP["else"] + self.write_static_failure(result, ty, "allocation failed", n) + OP["end"]
+            return code + result
         if name == "bytebuf_with_capacity":
             return self.make_bytebuf(n, args[0])
         if name in {"bytebuf_reserve", "bytebuf_append_slice"}:

@@ -1,0 +1,14 @@
+module core.arena_text
+
+import core.utf8.{validate}
+import core.text.{Text,from_bytes}
+
+// Validate before consuming arena budget. The public Text constructor validates
+// the copied bytes again before taking ownership; this preserves Text's private
+// representation without adding an Arena helper to every core.text import.
+export fn from_slice(a: mut Arena, source: []u8) -> !Text {
+    try validate(source)
+    mut bytes = try arena_reserve(mut a, u8, source.len)
+    for byte in source { try buffer_push(mut bytes, byte) }
+    return from_bytes(move bytes)
+}

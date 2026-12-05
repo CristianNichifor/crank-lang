@@ -79,8 +79,6 @@ class ArenaDomainTests(unittest.TestCase):
         for source in [
             'fn leak() -> !Buffer(u8) { mut a=try arena(128) return try arena_reserve(mut a,u8,1) }',
             'type Box { bytes:Buffer(u8) } fn leak()->!Box { mut a=try arena(128) let b=try arena_reserve(mut a,u8,1) return Box {bytes:move b} }',
-            'type Box { bytes:Buffer(u8) } fn main()->!void { mut a=try arena(128) let b=try arena_reserve(mut a,u8,1) mut outer=try buffer_reserve(Box,1) try buffer_push(mut outer,Box{bytes:move b}) return }',
-            'type Box { bytes:Buffer(u8) } fn main()->!void { mut a=try arena(128) let b=try arena_reserve(mut a,Box,1) return }',
         ]:
             with self.subTest(source=source): self.reject(source, ("E172", "E122", "E160"))
 
@@ -268,7 +266,7 @@ class ArenaDomainTests(unittest.TestCase):
                 self.assertIn('arena',str(caught.exception).lower())
 
     def test_pending_rooted_address_cannot_hide_in_helper(self):
-        self.reject('''fn inc(x:mut u8) { x+=1 }
+        self.reject('''fn inc(x:mut u8) { defer print(x) }
             fn main()->!void {
                 mut a=try arena(64)
                 mut b=try arena_reserve(mut a,u8,1)
@@ -281,6 +279,46 @@ class ArenaDomainTests(unittest.TestCase):
     def test_structured_exit_and_zero_growth_fixture(self):
         path=Path(__file__).resolve().parents[1]/'tests/pass/arena-domains.uni'
         self.compare(path.read_text(),20)
+
+    def test_pending_compound_temporaries_block_reset(self):
+        make='''fn make(a:mut Arena)->!Buffer(u8) {
+            mut b=try arena_reserve(mut a,u8,1)
+            try buffer_push(mut b,1 as u8)
+            return move b
+        }'''
+        for statement in [
+            'if (try make(mut a)).len==1 { arena_reset(mut a) }',
+            'for item in try make(mut a) { arena_reset(mut a) print(item) }',
+            'with C=C{n:(try make(mut a)).len} { arena_reset(mut a) }',
+            'if (try make(mut a)).len==1 { while true { arena_reset(mut a) break } }',
+        ]:
+            with self.subTest(statement=statement):
+                self.reject(make+'context C{n:usize} fn main()->!void { mut a=try arena(64) '+statement+' return }')
+
+    def test_condition_cleanup_and_early_exit_remain_valid(self):
+        self.compare('''
+            fn make(a:mut Arena)->!Buffer(u8) { return arena_reserve(mut a,u8,0) }
+            fn stop()->!void {
+                mut a=try arena(64)
+                if (try make(mut a)).len==0 { return fail("stop") }
+                return
+            }
+            fn work()->!i32 {
+                mut a=try arena(64)
+                while (try make(mut a)).len==0 { arena_reset(mut a) break }
+                assert_eq(arena_remaining(mut a),64)
+                if (try make(mut a)).len==0 { return 37 }
+                return 0
+            }
+            export fn probe()->i32 {
+                stop() catch assert(true)
+                assert_eq(live_allocations(),0)
+                let n=work() catch -1
+                assert_eq(live_allocations(),0)
+                return n
+            }
+        ''',37)
+
 
 
 if __name__ == '__main__': unittest.main()

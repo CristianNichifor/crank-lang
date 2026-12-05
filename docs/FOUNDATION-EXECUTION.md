@@ -12,7 +12,7 @@ not completed features. Benchmark archives remain historical evidence.
 | 3. Library invariants | Private fields, controlled construction, lexical module isolation | Implemented and independently verified: private fields, controlled construction and both directions of module-name isolation. Gate: 935/935 conformance, 329 units, 89 sanitizer cases, 502 Wasm entry comparisons. |
 | 4. Foundational libraries | Owned validated Text and Map/Set with failure-safe growth and removal | Text implemented and gated (8ea9fa2). UTF-8-keyed Map construction, lookup, add, copyable set and rehash implemented and gated (1a7dcd4). Insert-only UTF-8 Set implemented and gated (3dc3062). Owning update/removal and Set removal are implemented and gated (1,067/1,067 checks). Generic key protocols remain; the current map is not full generic Map completion. |
 | 5. Reference application | Hashed config duplicate detection and equivalent cross-language benchmarks | Hashed parser and equivalent ports implemented and gated. Five-round measurements at d2ef56e passed 1,585 preflight comparisons and independent audit; archived in benchmarks/config-hashed/results/d2ef56e. Linear sources and archives remain unchanged. Comparisons include library and allocation differences, not compiler effects alone. |
-| 6. Allocation domains | Allocator capabilities, originating deallocator, domain lifetime and reset checks | Hosted flat arenas implemented and gated (1,084/1,084 checks): provenance, actual-cleanup reset checks, original-domain growth, zero-capacity identity and live-block routing. See [the API](ARENAS.md). Nested ownership and arena-backed libraries remain staged work; fixed-region and general allocator capabilities remain unimplemented. |
+| 6. Allocation domains | Allocator capabilities, originating deallocator, domain lifetime and reset checks | Hosted flat arenas implemented and gated (1,084/1,084 checks): provenance, actual-cleanup reset checks, original-domain growth, zero-capacity identity and live-block routing. See [the API](ARENAS.md). Nested ownership/provenance, explicit arena-backed List/Text/Map/Set/ByteBuf and the arena config parser are implemented. Their combined gate passed 1,108/1,108 checks with 112 sanitizer fixtures and 580 differential entry comparisons. The four reference ports passed independent oracle checks; benchmark freeze and measurement remain pending. Fixed-region and general allocator capabilities remain unimplemented. |
 | 7. Portability | Repeatable ARM64 and standalone Wasm validation | ARM64 emulation smoke passed. Wasmtime 51.0.0 passed 114 calls across 22 Direct/Clang modules at clean commit e8f1510, independently audited. Real ARM64 hardware and ARM sanitizer validation are deferred to GitHub Actions after repository publication, as requested. |
 
 Implementation workers and an independent reviewer share a working tree with
@@ -73,7 +73,54 @@ for the corpus, reproduction command and exclusions.
 Current integration: indexed replacement/removal, owning Map update/removal and
 Set removal are implemented and gated: 1,067/1,067 conformance checks,
 106 native sanitizer fixtures and 554 Direct/Clang entry comparisons across
-141 supported fixtures, with none unsupported. Remaining work: implement
-nested ownership/domain effects and arena-backed collections; validate on real
-ARM64 hardware after publication. Hosted flat arenas now pass a separate full
+141 supported fixtures, with none unsupported. Nested ownership/domain effects, arena-backed collections, and the arena parser/reference ports now exist in the working tree. Their combined integration gate passed 1,108/1,108 checks; the new benchmark remains pending. Real ARM64 hardware validation remains deferred until publication. Hosted flat arenas now pass a separate full
 gate of 1,084 checks. No new timing run was part of this checkpoint.
+
+
+## Active integration and subsequent foundations
+
+The active slice combines typed nested arena provenance, actual-cleanup
+invalidation checks, explicitly allocated List/Text/Map/Set, an arena parser,
+and equivalent custom bounded bump ports in C/Rust/Go/Zig. The reference corpus
+contains 223 inputs, including collisions, and each native implementation has
+passed it independently. Permanent multi-engine parser/OOM regression coverage and arena ByteBuf passed
+the combined full gate. No benchmark performance result is implied by that gate.
+
+The benchmark collector now requires a separate checked whole-process peak RSS
+observation using a native Linux wait4 launcher. It records source, compiler and
+binary provenance and preserves the collector in each result directory. RSS
+includes native/Node/Go runtime storage; it is not parser live heap. Historical
+archives remain unchanged.
+
+After the coherent hosted-arena slice passes its full gate and clean freeze:
+
+1. Run the seven-variant correctness preflight, then a separately authorized
+   quiet measurement window with RSS and independent result review.
+2. Implement fixed-region allocation with explicit backing ownership, alignment,
+   lifetime and reset rules. Freestanding support must retain the emitted-Wasm
+   zero-import/no-memory-growth checks, not merely remove frontend restrictions.
+3. Generalize allocation authority with explicit create/grow/release/reset
+   contracts and lifetime substitution. Arena header routing alone is not a
+   general allocator capability interface.
+4. Add generic Map key policy dispatch with defined key ownership and consistent
+   equality/hash semantics, preserving the existing Text-key APIs and benchmarks.
+5. Run real ARM64 and ARM sanitizer validation after repository publication.
+
+Workers own separate implementation/test files; one independent worker reviews
+contracts and concrete changes. No performance claim follows from implementation
+completion or focused correctness tests.
+
+
+Hosted arena collections checkpoint: `/tmp/arena-collections-gate-2` completed
+with exit 0 on the frozen source set. It passed 1,108 conformance cases, compiler
+unit tests (471 methods discovered separately), 112 ASan/UBSan/LSan fixtures,
+and 294 Direct/Clang differential rows representing 580 entry comparisons over
+147 supported fixtures with none unsupported. All 46 pre-gate file hashes
+matched afterward. Log SHA-256:
+`7252a48c0457012fe8b63984d14b5a6ea3b6d1d72a38390f37ed81efad4a32b5`.
+Report SHA-256:
+`a65d3f87abb63f23911928fef6d150e02db37cc1cc879d2dde7337b8dad2d0d1`.
+The earlier run was interrupted because the tool tracing sandbox prevented
+LeakSanitizer from operating; its stale copied report is explicitly excluded.
+The successful rerun asserted `TracerPid = 0`. Subsequent documentation status
+updates and reference-port-only changes are separately identified and checked.

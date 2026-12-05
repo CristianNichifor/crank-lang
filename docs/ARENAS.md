@@ -1,12 +1,15 @@
 # Hosted arenas
 
-Hosted flat-buffer implementation verified across interpreter, native C, Clang
-Wasm and Direct Wasm. Gate: 1,084/1,084 checks, 108 sanitizer fixtures and
-564 differential entry comparisons across 143 supported fixtures.
+The committed flat-buffer checkpoint was verified across interpreter, native C,
+Clang Wasm and Direct Wasm: 1,084/1,084 checks, 108 sanitizer fixtures and 564
+differential entry comparisons across 143 supported fixtures.
 
-This first allocation-domain slice supports flat buffers of copyable elements.
-It does not yet support arena-backed Text, List, Map or nested owners, and it
-adds no implicit allocator selection or capability-bundle syntax.
+The current working implementation also supports finite nested owning elements
+and explicit arena-backed Text, List, Map, Set and ByteBuf. The combined
+integration gate passed 1,108/1,108 checks, 112 sanitizer fixtures and 580
+differential entry comparisons across 147 supported fixtures, with none
+unsupported. See [arena collections](ARENA-COLLECTIONS.md).
+It adds no implicit allocator selection or capability-bundle syntax.
 
 ## Operations
 
@@ -15,7 +18,8 @@ adds no implicit allocator selection or capability-bundle syntax.
   allocation failure, requests above 64 MiB or exhausted arena slots give
   `allocation failed`.
 - `arena_reserve(mut arena, T, capacity: usize) -> !Buffer(T)` reserves storage
-  for a copyable element type. The initialized prefix starts empty. Existing
+  for a supported finite storage element type, including nested owners. The
+  initialized prefix starts empty. Existing
   buffer push/pop/replace/swap-remove operations apply. Growth allocates within
   the buffer's original arena, even when another arena is in scope.
 - `arena_remaining(mut arena) -> usize` reports unused bump-budget bytes.
@@ -26,10 +30,20 @@ adds no implicit allocator selection or capability-bundle syntax.
 Arena is opaque and owning. It cannot be copied, moved, returned, passed by
 value, stored in an aggregate, or captured by a deferred operation. A helper
 may borrow `mut Arena` to allocate and return a rooted buffer; it cannot reset
-that parameter. Ordinary helper arguments carrying rooted buffers or views are rejected in this
-first slice; direct `mut Arena` allocation helpers are the supported exception.
-Intrinsic buffer reads, mutation and cloning remain available. Rooted
-aggregate/container storage and deferred uses are rejected.
+that parameter. Typed provenance summaries carry owner dependencies through ordinary helpers,
+returns, supported record/enum/error wrappers and mutable container stores.
+The compiler distinguishes the allocation domain of a container slab from its
+elements: extracting a default-allocated child does not borrow the outer slab,
+while extracting an arena-allocated child retains that child's domain. Stores
+into bindings declared before the required arena are rejected, including stores
+hidden inside helpers and normalized mutable iteration. Rooted deferred uses
+and persistent scoped mutable aliases remain restricted.
+
+Implicit Arena destruction and reset are checked against actual scheduled
+cleanup, including pending expression temporaries. Owners introduced by an
+`if`, `for` or `with` setup expression stay live through the compound statement;
+`while` condition temporaries are released before its body. A reset is rejected
+while any relevant owner, view or temporary remains live.
 
 ## Budget and ownership
 

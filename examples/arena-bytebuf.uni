@@ -1,0 +1,25 @@
+import core.arena_bytebuf.{with_capacity}
+import core.bytebuf.{append_slice,clear,into_bytes}
+
+fn exercise() -> !i32 {
+    mut space = try arena(128)
+    mut bytes = try with_capacity(mut space, 0)
+    try append_slice(mut bytes, [2]u8{7,11})
+    let answer = bytebuf_len(bytes) as i32
+    clear(mut bytes)
+    mut empty = into_bytes(move bytes)
+    assert_eq(buffer_capacity(empty), 0)
+    try buffer_grow(mut empty, 1)
+    try buffer_push(mut empty, 29 as u8)
+    let result = answer + empty[0] as i32
+    arena_reset(mut space)
+    assert_eq(arena_remaining(mut space), 128)
+    return result
+}
+
+fn main() -> !void {
+    let result = exercise()
+    assert_eq(live_allocations(), 0)
+    print("sum", try result)
+    return
+}

@@ -1,0 +1,163 @@
+"""Independent arena parser oracle, bounded guests and collection lifetimes."""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+from backend import build
+from conformance import checked
+from direct_wasm import build as build_direct
+from runtime import Interpreter
+import benchmark_config_hashed as oracle_harness
+import test_arena_domains as helpers
+from test_config_program import oracle
+
+ROOT = Path(__file__).resolve().parents[1]
+REPORT = ROOT / 'examples/config-arena-report.uni'
+OOM = (1, b'allocation failed\n')
+
+GUEST_RUNNER = r'''
+import assert from 'node:assert/strict';
+import {readFileSync as read} from 'node:fs';
+const {instantiate} = await import(process.argv[1]);
+const dir=process.argv[2], inputs=JSON.parse(read(0,'utf8'));
+let input, offset, output;
+const guest=await instantiate(read(dir+'/module.wasm'), s=>output.push(Buffer.from(s)), {
+  read(dest) {
+    const n=Math.min(input.length-offset,dest.length,37);
+    dest.set(input.subarray(offset,offset+n)); offset+=n; return n;
+  },
+  write(data) {output.push(Buffer.from(data)); return 0;}
+});
+const manifest=JSON.parse(read(dir+'/module.json'));
+const run=guest.exports[manifest.__run.symbol], live=guest.exports[manifest.live.symbol];
+for(const [hex,status,text] of inputs) {
+  input=Buffer.from(hex,'hex'); offset=0; output=[];
+  assert.equal(run(),status);
+  assert.equal(Buffer.concat(output).toString('hex'),text);
+  assert.equal(offset,input.length,'OOM must occur after all input was read');
+  assert.equal(live(),0n,'every invocation must release arena backing and carves');
+}
+'''
+
+
+class ArenaConfigTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temporary = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temporary.cleanup)
+        cls.folder = Path(temporary.name)
+        cls.report = checked(REPORT)
+        cls.native = cls.folder / 'native'
+        build(cls.report, cls.native, target='native', optimize=True)
+
+    def test_native_full_independent_oracle(self):
+        cases = oracle_harness.verification_cases()
+        self.assertEqual(len(cases), 223)
+        self.assertEqual(oracle_harness.verification_fingerprint(),
+                         '1d780ca12fb954a6206604d27a835f39c87e95c5c28da07cc043821a31a30ac5')
+        for wire, expected in cases.items():
+            with self.subTest(length=len(wire), prefix=wire[:35]):
+                result = subprocess.run([self.native / 'program'], input=wire,
+                                        capture_output=True, timeout=15)
+                self.assertEqual((result.returncode, result.stdout), expected, result.stderr)
+                self.assertEqual(result.stderr, b'')
+
+    def test_interpreter_representative_oracle_and_reuse(self):
+        # Full deep-collision/workload vectors run natively above. This bounded
+        # reference subset covers decoding, precedence, sections and rehash.
+        documents = [b'', b'# comment\n', b'[s]\na="one"\nb="t\\n"\r\n',
+                     b'a="1"\n[s]\na="2"\n', b'a="1"\na="2"\n!\n',
+                     b'a="1"\na="bad\\q"\n', b'a="1"\na="2"\n#\xff',
+                     b'a="x"\r',
+                     b''.join(b'k%d="v"\n' % i for i in range(20))]
+        current, output = [b''], []
+        vm = Interpreter(self.report, lambda line: output.append((line+'\n').encode()),
+                         input_reader=lambda limit: current[0], byte_writer=output.append,
+                         limit=5000000)
+        for wire in documents + documents[:3]:
+            with self.subTest(wire=wire[:40]):
+                current[0], output[:] = wire, []
+                vm.steps = 0
+                result = vm.run()
+                self.assertIsNone(result.error)
+                self.assertEqual((result.value, b''.join(output)), oracle(wire))
+                self.assertEqual(vm.live, 0)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node required for Wasm guests')
+    def test_real_parse_oom_and_recovery_in_both_bounded_guests(self):
+        # The report still reads input and constructs an arena normally. Only its
+        # arena budget is reduced, so an input under 4 KiB exhausts actual parser
+        # carves rather than failing the arena constructor or input buffer.
+        source = REPORT.read_text().replace('arena(67108864)', 'arena(8192)')
+        self.assertIn('arena(8192)', source)
+        source += '\nexport fn live()->usize {return live_allocations()}\n'
+        path = self.folder / 'small-report.uni'
+        path.write_text(source)
+        ir = checked(path)
+        normal = b'[s]\na="one"\nb="two"\n'
+        duplicate = b'a="1"\na="2"\n'
+        exhaustion = b''.join(b'k%d="value"\n' % i for i in range(128))
+        self.assertLess(len(exhaustion), 4096)
+        self.assertEqual(oracle(exhaustion)[0], 0)
+        cases = [(normal, oracle(normal)), (exhaustion, OOM),
+                 (normal, oracle(normal)), (duplicate, oracle(duplicate)),
+                 (b'\xff', oracle(b'\xff')), (normal, oracle(normal))] * 2
+        encoded = [(wire.hex(), expected[0], expected[1].hex()) for wire, expected in cases]
+        for engine in ('direct', 'clang'):
+            with self.subTest(engine=engine):
+                output = self.folder / engine
+                if engine == 'direct':
+                    build_direct(ir, output, wasm_memory_pages=3)
+                else:
+                    build(ir, output, target='wasm', optimize=True, wasm_memory_pages=3)
+                result = subprocess.run(['node', '--input-type=module', '-e', GUEST_RUNNER,
+                                         (ROOT/'wasm-runtime.mjs').as_uri(), str(output)],
+                                        input=json.dumps(encoded), text=True,
+                                        capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_permanent_collection_and_parser_fixtures_four_engines(self):
+        helper = helpers.ArenaDomainTests()
+        for name, value in [('arena-collections.uni', 42), ('config-arena.uni', 23)]:
+            with self.subTest(name=name):
+                helper.compare((ROOT/'tests/pass'/name).read_text(), value, pages=4)
+
+    def test_collection_extraction_and_iteration_keep_arena_dependencies(self):
+        helper = helpers.ArenaDomainTests()
+        sources = [
+            '''import core.owned_list.{with_capacity_in,push,pop}
+            fn work()->!void {mut a=try arena(1024)
+                mut list=try with_capacity_in(Buffer(u8),mut a,1)
+                try push(Buffer(u8),mut list,try arena_reserve(mut a,u8,1))
+                let extracted=try pop(Buffer(u8),mut list)
+                arena_reset(mut a) print(extracted.len) return}''',
+            '''import core.map.{new_in,add_in,take}
+            fn work()->!void {mut a=try arena(2048)
+                mut table=try new_in(Buffer(u8),mut a,1)
+                let child=try arena_reserve(mut a,u8,1)
+                try add_in(Buffer(u8),mut a,mut table,[1]u8{97},move child)
+                let extracted=try take(Buffer(u8),mut table,[1]u8{97})
+                arena_reset(mut a) print(extracted.len) return}''',
+            '''import core.arena_text.{from_slice}
+            import core.text.{into_bytes}
+            fn work()->!void {mut a=try arena(128)
+                let text=try from_slice(mut a,[1]u8{97}) let bytes=into_bytes(move text)
+                arena_reset(mut a) print(bytes.len) return}''',
+            '''import core.set.{create_in,insert_in,has}
+            fn work()->!void {mut a=try arena(1024) mut words=try create_in(mut a,1)
+                assert(try insert_in(mut a,mut words,[1]u8{97}))
+                arena_reset(mut a) assert(has(mut words,[1]u8{97})) return}''',
+            '''fn work()->!void {mut a=try arena(128) mut rows=try arena_reserve(mut a,i32,1)
+                try buffer_push(mut rows,1)
+                for mut row in rows {arena_reset(mut a)} return}''',
+        ]
+        for source in sources:
+            with self.subTest(source=source[:60]):
+                helper.reject(source)
+
+
+if __name__ == '__main__':
+    unittest.main()

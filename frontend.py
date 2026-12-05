@@ -87,7 +87,7 @@ BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow"} | BUFF
 BYTEBUF_MUTATION_INTRINSICS = {"bytebuf_reserve", "bytebuf_append_slice", "bytebuf_clear"}
 BYTEBUF_INSPECTION_INTRINSICS = {"bytebuf_len", "bytebuf_capacity"}
 BYTEBUF_INTRINSICS = BYTEBUF_MUTATION_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS | {
-    "bytebuf_with_capacity", "bytebuf_into_bytes",
+    "bytebuf_with_capacity", "bytebuf_with_capacity_in", "bytebuf_into_bytes",
 }
 RESERVED_DECLARATIONS = TYPES | {"print", "assert", "assert_eq", "fail", "sqrt", "context",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
@@ -1214,8 +1214,8 @@ class Checker:
             if name == "arena_reserve":
                 if args[1].kind != "name": self.fail("E108", "arena_reserve expects an element type", args[1])
                 element = args[1].attrs.get("comptime_type", Ty(args[1].value))
-                if self.buffer_element_kind(element, site=args[1]) not in {"copy", "dependent"}:
-                    self.fail("E122", "arena_reserve requires copyable elements", args[1])
+                if self.buffer_element_kind(element, site=args[1]) not in {"owning", "copy", "dependent"}:
+                    self.fail("E122", "arena_reserve requires storable elements", args[1])
                 self.expect_type(Ty("usize"), self.expr(args[2]), args[2])
                 return Ty("error", Ty("buffer", element))
             return Ty("usize") if name == "arena_remaining" else VOID
@@ -1390,10 +1390,19 @@ class Checker:
         if mapping: self.instances.add((name, tuple(str(mapping.get(p.value, "")) for p in params if p.attrs["comptime"])))
         return self.substitute(fn.attrs["return"], mapping)
     def bytebuf_call(self, name, args, node):
-        arity = 2 if name in {"bytebuf_reserve", "bytebuf_append_slice"} else 1
+        arity = 2 if name in {"bytebuf_reserve", "bytebuf_append_slice", "bytebuf_with_capacity_in"} else 1
         if len(args) != arity:
             self.fail("E108", f"{name} expects {arity} argument{'s' if arity != 1 else ''}", node)
         usize = Ty("usize")
+        if name == "bytebuf_with_capacity_in":
+            target = args[0]
+            if target.kind != "prefix" or target.value != "mut":
+                self.fail("E111", "bytebuf_with_capacity_in requires an explicit mut Arena argument", target)
+            place = target.children[0]
+            self.expect_type(Ty("Arena"), self.expr(place), place)
+            self.mutable(place, owning_ok=True)
+            self.expect_type(usize, self.expr(args[1]), args[1])
+            return Ty("error", BYTEBUF)
         if name == "bytebuf_with_capacity":
             self.expect_type(usize, self.expr(args[0]), args[0])
             return Ty("error", BYTEBUF)

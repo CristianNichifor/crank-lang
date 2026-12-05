@@ -23,7 +23,7 @@ Reserve and append check `additional > 64 MiB - len` before addition or address 
 
 An append captures the exclusive destination before evaluating its source once. Empty sources still evaluate and obey the same alias checks. Source storage stays live through growth and copying. Overlapping/transitive roots are rejected, including a sibling field under the same conservatively tracked root. There is no self-append or runtime alias bypass. On allocation failure, the destination's initialized bytes, logical length, capacity and owners remain unchanged, and the independent source remains valid. Clear does not promise to erase old byte contents; it makes them unreadable through the initialized prefix.
 
-Nonempty finish transfers the original backing without copying, even when capacity exceeds length. The resulting Buffer exposes only the initialized prefix for length, indexing, iteration, slicing and clone. Finishing a reserved-empty builder releases its slab once and returns canonical empty Buffer storage. The consumed builder is disarmed; ordinary cleanup releases the resulting owner once.
+Nonempty finish transfers the original backing without copying, even when capacity exceeds length. The resulting Buffer exposes only the initialized prefix for length, indexing, iteration, slicing and clone. Finishing a reserved-empty default-domain builder releases its slab once and returns canonical empty Buffer storage. Arena-backed builders retain their original carve even when empty; see [arena collections](ARENA-COLLECTIONS.md). The consumed builder is disarmed; ordinary cleanup releases the resulting owner once.
 
 ## Binary example
 

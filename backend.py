@@ -499,6 +499,14 @@ class CBackend:
             self.line(f"else {{ {result}.value.capacity={capacity}; }}")
             return result
         if name == "live_allocations": return self.temporary(ty,"uni_live_allocations")
+        if name == "bytebuf_with_capacity_in":
+            arena = self.place(args[0].children[0])
+            capacity = self.expr(args[1])
+            result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+            self.line(f"if ({capacity} <= UNI_ALLOCATION_LIMIT) {result}.value.data=uni_arena_allocate({arena}, {capacity});")
+            self.line(f"if (!{result}.value.data) {{ {result}.failed=1; {result}.error={self.text('allocation failed')}; }}")
+            self.line(f"else {{ {result}.value.capacity={capacity}; }}")
+            return result
         if name == "bytebuf_with_capacity":
             return self.make_bytebuf(ty, args[0])
         if name in {"bytebuf_reserve", "bytebuf_append_slice"}:
@@ -610,11 +618,12 @@ class CBackend:
         self.line(f"if (!{capacity}) {capacity} = 8;")
         self.line(f"else if ({capacity} <= UNI_ALLOCATION_LIMIT / 2) {capacity} *= 2;")
         self.line(f"if ({capacity} < {needed}) {capacity} = {needed};")
-        self.line(f"{data} = uni_allocate({capacity});")
+        allocation = f"uni_allocate_like({old}, {capacity})" if self.arena_enabled else f"uni_allocate({capacity})"
+        self.line(f"{data} = {allocation};")
         self.line(f"if (!{data} && {capacity} != {needed}) {{")
         self.indent += 1
         self.line(f"{capacity} = {needed};")
-        self.line(f"{data} = uni_allocate({capacity});")
+        self.line(f"{data} = {allocation};")
         self.indent -= 1
         self.line("}")
         self.indent -= 1
@@ -637,7 +646,8 @@ class CBackend:
     def finish_bytebuf(self, ty, operand):
         source = self.expr(operand)
         result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
-        self.line(f"if ({source}.len) {{ {result}.data = {source}.data; {result}.len = {source}.len; {result}.capacity = {source}.len; }}")
+        keep = f"{source}.len || uni_allocation_domain({source}.data)" if self.arena_enabled else f"{source}.len"
+        self.line(f"if ({keep}) {{ {result}.data = {source}.data; {result}.len = {source}.len; {result}.capacity = {source}.len; }}")
         self.line(f"else uni_release({source}.data);")
         self.clear(source, self.ty(operand))
         return result

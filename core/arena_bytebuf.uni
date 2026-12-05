@@ -1,0 +1,11 @@
+module core.arena_bytebuf
+
+// Explicit Arena constructors. Existing operations live in core.bytebuf and
+// preserve this allocation domain through growth and into_bytes.
+export fn new(space: mut Arena) -> !ByteBuf {
+    return bytebuf_with_capacity_in(mut space, 0)
+}
+
+export fn with_capacity(space: mut Arena, requested: usize) -> !ByteBuf {
+    return bytebuf_with_capacity_in(mut space, requested)
+}

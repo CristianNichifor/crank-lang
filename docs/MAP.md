@@ -7,6 +7,9 @@ ordering guarantee.
 | Call | Contract |
 | --- | --- |
 | `new(V, n) -> !Map(V)` | `n == 0` gives one bucket; more than 1048576 fails with `map too large`; otherwise `n` rounds up to a power of two. |
+| `new_in(V, mut a, n) -> !Map(V)` | Same bucket bounds as `new`; allocates fresh outer and bucket slabs in `a`. |
+| `add_in(V, mut a, mut m, key, value) -> !void` | Same insert-only contract as `add`; fresh key copies, buckets and rehash scratch use `a`. |
+| `set_in(V, mut a, mut m, key, value) -> !void` | Copyable `V`; same insert-or-overwrite contract as `set`, with fresh allocations in `a`. |
 | `len(V, mut m) -> usize` | Entry count. |
 | `contains(V, mut m, key: []u8) -> bool` | Bytewise lookup, no validation: an invalid slice matches no stored key. |
 | `get(V, mut m, key) -> !V` | Copyable `V` only. `key not found` when absent. |
@@ -67,3 +70,28 @@ owning len 6 live 0
 empty 0
 too large
 ```
+
+## Explicit arena allocation
+
+`new_in`, `add_in` and `set_in` take an explicit `mut Arena`. The supplied arena
+controls each fresh key copy, newly created bucket slab and rehash scratch slab.
+Growing an existing slab uses its original domain. A table may therefore contain
+storage from several arenas and the default allocator; the supplied arena is
+not required to match the table's existing slabs. Inserted owning values keep
+their own allocation domains. Their storage is transferred, never copied into
+the supplied arena.
+
+The default APIs keep their default allocation policy. An ordinary `add` to an
+arena-backed map creates its new key and buckets in the default domain, while
+existing slabs still grow in their original domains. `update`, `take` and
+`remove` work across these domains without allocating.
+
+The algorithms are the same in both variants: bucket-count rounding and bounds,
+rehash at `count >= 2 * buckets`, three rehash phases, bucket capacity starting at
+4 and doubling, and the same exact-capacity fallback. A failed operation leaves
+the logical contents unchanged, but successful preparation allocations can consume
+arena budget. Releasing a key, scratch buffer or old slab does not reclaim bump
+space; only reset after all dependent owners and views have finished does so.
+Even an empty bucket consumes a 16-byte arena header.
+
+See [Arena collections](ARENA-COLLECTIONS.md) for lifetime and budget details.

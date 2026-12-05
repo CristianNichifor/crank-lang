@@ -1,0 +1,56 @@
+import core.owned_list.{with_capacity_in,push,replace,pop}
+import core.map.{new_in,add_in,update,take,len}
+import core.set.{create_in,insert_in,has,remove,size}
+import core.arena_text.{from_slice}
+import core.text.{into_bytes}
+
+fn work() -> !i32 {
+    mut slabs = try arena(8192)
+    mut children = try arena(512)
+    mut keys = try arena(2048)
+    mut list = try with_capacity_in(Buffer(u8), mut slabs, 0)
+    mut child = try arena_reserve(mut children, u8, 1)
+    try buffer_push(mut child, 7 as u8)
+    try push(Buffer(u8), mut list, move child)
+    try push(Buffer(u8), mut list, try buffer_fill(1, 8 as u8))
+    let previous = replace(Buffer(u8), mut list, 0, try buffer_fill(1, 9 as u8))
+    let last = try pop(Buffer(u8), mut list)
+    assert_eq(last[0], 8 as u8)
+    assert_eq(list.storage.len, 1)
+
+    mut table = try new_in(Buffer(u8), mut slabs, 1)
+    try add_in(Buffer(u8), mut keys, mut table, [1]u8 {97}.view(), move previous)
+    let old = try update(Buffer(u8), mut table, [1]u8 {97}.view(), try buffer_fill(1, 14 as u8))
+    let extracted = try take(Buffer(u8), mut table, [1]u8 {97}.view())
+    assert_eq(len(Buffer(u8), mut table), 0)
+    assert_eq(old[0], 7 as u8)
+    assert_eq(extracted[0], 14 as u8)
+
+    mut words = try create_in(mut slabs, 1)
+    assert(try insert_in(mut keys, mut words, [1]u8 {98}.view()))
+    assert(!(try insert_in(mut keys, mut words, [1]u8 {98}.view())))
+    assert(has(mut words, [1]u8 {98}.view()))
+    assert(remove(mut words, [1]u8 {98}.view()))
+    assert_eq(size(mut words), 0)
+
+    let text = try from_slice(mut children, [2]u8 {65,66}.view())
+    let bytes = into_bytes(move text)
+    assert_eq(bytes[0], 65 as u8)
+    assert_eq(bytes[1], 66 as u8)
+    arena_reset(mut keys)
+    arena_reset(mut children)
+    arena_reset(mut slabs)
+    assert_eq(arena_remaining(mut slabs), 8192)
+    return 42
+}
+
+export fn probe() -> i32 {
+    let answer = work() catch -1
+    assert_eq(live_allocations(), 0)
+    return answer
+}
+fn main() { print(probe()) }
+test "mixed arena collections transfer and clean owners" {
+    assert_eq(probe(), 42)
+    assert_eq(probe(), 42)
+}

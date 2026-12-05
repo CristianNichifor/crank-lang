@@ -12,6 +12,7 @@ def install_arena(module, allocator, table):
     reset = module.declare_function(('i64',), None)
     destroy = module.declare_function(('i64',), None)
     alike = module.declare_function(('i32', 'i64'), 'i32')
+    domain = module.declare_function(('i32',), 'i32')
     def trap(condition): return condition + OP['if'] + BLOCK_VOID + OP['unreachable'] + OP['end']
     def retzero(ty): return const(0,ty) + OP['return']
     # lookup(token), locals index, slot.
@@ -74,6 +75,11 @@ def install_arena(module, allocator, table):
     c+=OP['if']+BLOCK_VOID+L(2)+OP['i64.extend_i32_u']+L(1)+call(carve)+OP['return']+OP['end']+OP['end']
     c+=L(1)+call(allocator.allocate)
     module.define_function(alike,('i32',),bytes(c))
+    c=L(0)+OP['if']+b'\x7f'
+    c+=L(0)+const(4,'i32')+OP['i32.sub']+M('i32.load',2,0)
+    c+=OP['else']+const(0,'i32')+OP['end']
+    module.define_function(domain,(),bytes(c))
+    allocator.allocation_domain=domain
     allocator.arena_lookup=lookup
     allocator.arena_create=create
     allocator.arena_allocate=carve

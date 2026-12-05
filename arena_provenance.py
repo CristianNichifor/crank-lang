@@ -1,331 +1,677 @@
-"""Bounded flat-arena provenance and post-drop invalidation checks.
+"""Typed owner provenance, checked transfer effects, and Arena cleanup proofs.
 
-Arena identities are binding IDs, including symbolic mutable Arena parameters.
-Only explicit arena allocation may introduce a dependency. Ordinary helper
-arguments carrying one are rejected until transfer and effect summaries exist.
+Owning leaves distinguish a Buffer slab's domain from the domains of its
+contained elements. Formal input atoms are substituted at concrete call sites;
+only actual arena dependencies become lifetime edges in binding metadata.
 """
-from frontend import Fault, Ty, VOID, expression_children, ARENA_INTRINSICS
+from collections import defaultdict, deque
+from dataclasses import dataclass, field
+from frontend import Fault, Ty, VOID, expression_children, ARENA_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS
 from ownership import owns
 
+SLAB = ('slab',)
+ELEMENT = ('element',)
+SUCCESS = ('success',)
+ARENA = ('arena',)
+MAX_PATHS = 8192
+MAX_UPDATES = 100000
 
-def fail(node, message):
-    raise Fault('E172', message, node.token)
+
+def fail(node, message, code='E172'):
+    raise Fault(code, message, node.token)
 
 
 def walk(node):
-    yield node
-    for child in expression_children(node):
-        yield from walk(child)
-    for key in ('body', 'else'):
-        for child in node.attrs.get(key, ()):
-            yield from walk(child)
+    pending = [node]
+    while pending:
+        item = pending.pop()
+        yield item
+        pending.extend(reversed(list(expression_children(item))))
+        for key in ('body', 'else'):
+            pending.extend(reversed(item.attrs.get(key, ())))
 
 
 def contains_arena(ty, records):
     seen, pending = set(), [ty]
     while pending:
         item = pending.pop()
-        if item.name == 'Arena':
-            return True
-        if item in seen:
-            continue
+        if item.name == 'Arena': return True
+        if item in seen: continue
         seen.add(item)
-        if item.elem is not None:
-            pending.append(item.elem)
+        if item.elem is not None: pending.append(item.elem)
         pending.extend(item.args)
         declaration = records.get(item.name)
-        if declaration is not None:
-            pending.extend(field.attrs['type'] for field in declaration.children)
+        if declaration: pending.extend(f.attrs['type'] for f in declaration.children)
     return False
 
 
-def rooted_type(ty):
-    while ty.name == 'error':
-        ty = ty.elem
-    return ty.name in {'Arena', 'buffer', 'slice'}
+@dataclass(frozen=True)
+class Atom:
+    kind: str  # input owner leaf, arena parameter, borrowed backing, local arena
+    index: int
+    path: tuple = ()
+
+
+def joined(*pvs):
+    result = {}
+    for pv in pvs:
+        for path, atoms in pv.items():
+            if atoms: result[path] = result.get(path, frozenset()) | frozenset(atoms)
+    return result
+
+
+def prefix(pv, path):
+    return {path + key: atoms for key, atoms in pv.items()}
+
+
+def project(pv, path):
+    return {key[len(path):]: atoms for key, atoms in pv.items() if key[:len(path)] == path}
+
+
+def all_atoms(pv):
+    result = set()
+    for atoms in pv.values(): result.update(atoms)
+    return result
+
+
+def describe(pv):
+    return [{'path': list(path), 'roots': [{'kind': a.kind, 'index': a.index, 'path': list(a.path)}
+             for a in sorted(atoms, key=lambda a: (a.kind, a.index, a.path))]}
+            for path, atoms in sorted(pv.items())]
+
+
+@dataclass
+class Value:
+    pv: dict = field(default_factory=dict)
+    backing: frozenset = frozenset()
+
+    def atoms(self): return all_atoms(self.pv) | set(self.backing)
+
+
+@dataclass(frozen=True)
+class Place:
+    binding: int
+    path: tuple = ()
+    backing: frozenset = frozenset()
+
+
+@dataclass
+class Summary:
+    returned: dict = field(default_factory=dict)
+    return_backing: frozenset = frozenset()
+    stores: dict = field(default_factory=dict)  # (parameter index, target path) -> leaf PV
+    borrow_stores: dict = field(default_factory=dict)
+    deferred: frozenset = frozenset()
+    restricted: frozenset = frozenset()
+    checked: bool = False
+
+    def grow(self, other):
+        before = (self.returned, self.return_backing, self.stores, self.borrow_stores, self.deferred, self.restricted)
+        self.returned = joined(self.returned, other.returned)
+        self.return_backing |= other.return_backing
+        self.stores = {key: joined(self.stores.get(key, {}), other.stores.get(key, {}))
+                       for key in self.stores.keys() | other.stores.keys()}
+        self.borrow_stores = {key: self.borrow_stores.get(key, frozenset()) | other.borrow_stores.get(key, frozenset())
+                              for key in self.borrow_stores.keys() | other.borrow_stores.keys()}
+        self.deferred |= other.deferred
+        self.restricted |= other.restricted
+        return before != (self.returned, self.return_backing, self.stores, self.borrow_stores, self.deferred, self.restricted)
 
 
 class ArenaProvenance:
     def __init__(self, ir):
-        self.ir = ir
-        self.info = ir.binding_info
-        self.summaries = {name: set() for name in ir.functions}
+        self.ir, self.info = ir, ir.binding_info
+        self.summaries = {name: Summary() for name in ir.functions}
+        self.shapes = {}
         self.enforce = False
+        self.scope_of = {}
+        self.nodes = {}
+        for function in ir.functions.values():
+            for param in function.attrs['params']:
+                self.scope_of[param.attrs['binding']] = (function.value,)
+                self.nodes[param.attrs['binding']] = param
+            self.index_scope(function.children, (function.value,))
 
-    def address_roots(self, node):
-        while node.kind in {'prefix', 'member', 'index', 'slice', 'enum_borrow'}:
-            node = node.children[0]
-        return set(self.roots.get(node.attrs.get('binding'), ()))
+    def index_scope(self, body, scope):
+        for index, node in enumerate(body):
+            if node.kind == 'bind':
+                identity = node.attrs['binding']
+                self.scope_of[identity] = scope
+                self.nodes[identity] = node
+            elif node.kind == 'destructure':
+                for binding in node.attrs['bindings']:
+                    identity = binding.attrs['binding']
+                    self.scope_of[identity] = scope
+                    self.nodes[identity] = binding
+            elif node.kind == 'for':
+                identity = node.attrs['binding']
+                self.scope_of[identity] = scope + (index, 'body')
+                self.nodes[identity] = node
+            for key in ('body', 'else'):
+                self.index_scope(node.attrs.get(key, ()), scope + (index, key))
+
+    def shape(self, ty, node):
+        pending, visits = [(ty, False)], 0
+        while pending:
+            current, expanded = pending.pop()
+            if current in self.shapes: continue
+            visits += 1
+            if visits > MAX_PATHS * 4:
+                fail(node, 'Owner shape analysis exceeds the bounded work budget', 'E183')
+            children = []
+            if current.name == 'buffer': children = [(ELEMENT, current.elem)]
+            elif current.name == 'error': children = [(SUCCESS, current.elem)]
+            elif current.name == 'array': children = [(ELEMENT, current.elem)]
+            elif current.name in self.ir.records:
+                record = self.ir.records[current.name]
+                children = [(('variant', i) if record.kind == 'enum' else ('field', f.value), f.attrs['type'])
+                            for i, f in enumerate(record.children, 1)]
+            if not expanded:
+                pending.append((current, True))
+                pending.extend((child, False) for _, child in children if child not in self.shapes)
+                continue
+            result = [ARENA] if current.name == 'Arena' else [SLAB] if current.name in {'buffer', 'ByteBuf'} else []
+            for part, child in children:
+                result.extend(part + path for path in self.shapes[child])
+                if len(result) > MAX_PATHS:
+                    fail(node, 'Owner provenance exceeds the bounded shape budget', 'E183')
+            self.shapes[current] = tuple(result)
+        return self.shapes[ty]
+
+    def observe(self, value):
+        if self.defer_mode: self.found.deferred |= frozenset(value.atoms())
+        return value
+
+    def concrete_roots(self, atoms):
+        result = set()
+        for atom in atoms:
+            if atom.kind == 'local': result.add(atom.index)
+            elif atom.kind == 'arena': result.add(self.params[atom.index].attrs['binding'])
+        return result
+
+    def annotate(self, identity, node):
+        if not self.enforce: return
+        value = self.values.get(identity, Value())
+        roots = self.concrete_roots(value.atoms())
+        if roots:
+            previous = set(self.info[identity].get('arena_roots', ()))
+            self.info[identity]['arena_roots'] = sorted(previous | roots)
+            node.attrs['arena_roots'] = sorted(previous | roots)
+        if value.pv:
+            self.info[identity]['owner_provenance'] = describe(value.pv)
+            node.attrs['owner_provenance'] = describe(value.pv)
+
+    def bind(self, identity, value, node):
+        previous = self.values.get(identity, Value())
+        self.values[identity] = Value(joined(previous.pv, value.pv), previous.backing | value.backing)
+        self.annotate(identity, node)
+
+    def adapt(self, value, source, target):
+        if source == target: return value
+        if target.name == 'error':
+            payload = self.adapt(value, source, target.elem)
+            return Value(prefix(payload.pv, SUCCESS), payload.backing)
+        if source.name == target.name == 'array' and source.size == target.size:
+            element = self.adapt(Value(project(value.pv, ELEMENT)), source.elem, target.elem)
+            return Value(prefix(element.pv, ELEMENT), value.backing)
+        if target.name == 'slice': return Value({}, value.backing)
+        return value
+
+    def place(self, node):
+        if node.kind == 'prefix': return self.place(node.children[0])
+        if node.kind == 'name':
+            identity = node.attrs.get('binding')
+            if identity is None: return None
+            return self.aliases.get(identity, Place(identity, (), self.values.get(identity, Value()).backing))
+        if node.kind in {'member', 'index', 'enum_borrow'}:
+            parent = self.place(node.children[0])
+            if parent is None: return None
+            base = node.children[0].attrs['resolved']
+            pv = project(self.values.get(parent.binding, Value()).pv, parent.path)
+            backing = parent.backing
+            if node.kind == 'member': part = ('field', node.value)
+            elif node.kind == 'enum_borrow': part = ('variant', node.attrs['tag'])
+            else:
+                part = ELEMENT
+                if base.name == 'buffer': backing |= frozenset(pv.get(SLAB, ()))
+            return Place(parent.binding, parent.path + part, backing)
+        return None
+
+    def address(self, node):
+        location = self.place(node)
+        if location is None:
+            # Origins rejects borrowed temporaries. Value projections must not
+            # recursively reevaluate themselves while asking for an address.
+            return frozenset()
+        pv = project(self.values.get(location.binding, Value()).pv, location.path)
+        ty = node.attrs.get('resolved', VOID)
+        roots = location.backing
+        if ty.name in {'buffer', 'ByteBuf'}: roots |= frozenset(pv.get(SLAB, ()))
+        return roots
+
+    def substitute_atoms(self, atoms, actuals):
+        result = set()
+        for atom in atoms:
+            if atom.kind == 'input': result.update(actuals[atom.index].pv.get(atom.path, ()))
+            elif atom.kind == 'arena': result.update(actuals[atom.index].pv.get(ARENA, ()))
+            elif atom.kind == 'backing': result.update(actuals[atom.index].backing)
+            else: result.add(atom)
+        return frozenset(result)
+
+    def substitute_pv(self, pv, actuals):
+        return {path: roots for path, atoms in pv.items()
+                if (roots := self.substitute_atoms(atoms, actuals))}
+
+    def check_store_order(self, location, atoms, node):
+        if not self.enforce: return
+        for atom in atoms:
+            if atom.kind != 'local': continue
+            root, destination = atom.index, location.binding
+            if self.info[destination]['kind'] == 'parameter':
+                fail(node, 'A local Arena cannot escape through a parameter store')
+            arena_scope, dest_scope = self.scope_of[root], self.scope_of[destination]
+            if root >= destination or dest_scope[:len(arena_scope)] != arena_scope:
+                fail(node, 'Stored Arena dependencies must precede and outlive their destination owner')
+
+    def store(self, location, pv, node):
+        if location is None:
+            if self.enforce and all_atoms(pv): fail(node, 'Unknown owning store destination')
+            return
+        self.check_store_order(location, all_atoms(pv), node)
+        current = self.values.get(location.binding, Value())
+        self.values[location.binding] = Value(joined(current.pv, prefix(pv, location.path)), current.backing)
+        if location.binding in self.parameter_index:
+            index = self.parameter_index[location.binding]
+            if self.params[index].attrs['mutable']:
+                key = (index, location.path)
+                self.found.stores[key] = joined(self.found.stores.get(key, {}), pv)
+        self.annotate(location.binding, self.nodes[location.binding])
 
     def expr(self, node, arena_operand=False, constructor=False):
-        ty = node.attrs.get('resolved', VOID)
-        kind = node.kind
+        value = self._expr(node, arena_operand=arena_operand, constructor=constructor)
+        if self.enforce and owns(node.attrs.get('resolved', VOID), self.ir.records):
+            roots = self.concrete_roots(all_atoms(value.pv))
+            if roots and node.kind not in {'name', 'member', 'index', 'enum_borrow'}:
+                node.attrs['arena_value_roots'] = sorted(set(node.attrs.get('arena_value_roots', ())) | roots)
+        return value
+
+    def _expr(self, node, arena_operand=False, constructor=False):
+        ty, kind = node.attrs.get('resolved', VOID), node.kind
         if kind == 'name':
-            identity = node.attrs.get('binding')
             if ty.name == 'Arena' and not arena_operand and self.enforce:
-                fail(node, 'Arena may only be used as a direct mutable arena argument')
-            return set(self.roots.get(identity, ()))
+                fail(node, 'Arena may only be used as a direct mutable argument')
+            identity = node.attrs.get('binding')
+            if identity in self.aliases:
+                location = self.aliases[identity]
+                value = Value(project(self.values.get(location.binding, Value()).pv, location.path), location.backing)
+            else: value = self.values.get(identity, Value())
+            self.observe(value)  # Deferred reads use the place's backing too.
+            return Value(value.pv, value.backing if ty.name == 'slice' else frozenset())
         if kind == 'prefix':
-            if node.value == 'move' and node.children[0].attrs.get('resolved') == Ty('Arena'):
-                if self.enforce: fail(node, 'Arena cannot be moved')
-            roots = self.expr(node.children[0], arena_operand=arena_operand, constructor=constructor)
-            return roots if rooted_type(ty) else set()
-        if kind == 'call':
-            name, args = self.ir.call_parts(node)
-            if name == 'arena':
-                if self.enforce and not constructor:
-                    fail(node, 'arena must be immediately bound with try to a local Arena')
-                for argument in args:
-                    self.expr(argument)
-                return set()
-            if name in {'arena_reserve', 'arena_remaining', 'arena_reset'}:
-                place = args[0].children[0]
-                if self.enforce and (place.kind != 'name' or self.info[place.attrs['binding']]['type'] != Ty('Arena')):
-                    fail(place, 'Arena operations require a direct local or parameter name')
-                roots = self.expr(place, arena_operand=True)
-                if name == 'arena_reserve':
-                    self.expr(args[2])
-                    return roots
-                if name == 'arena_reset' and self.enforce:
-                    identity = place.attrs.get('binding')
-                    if node is not self.reset_statement or identity not in self.local_arenas:
-                        fail(node, 'arena_reset must be a standalone call on a directly constructed local Arena')
-                return set()
-            fn = self.ir.functions.get(name)
-            actuals = []
-            for index, argument in enumerate(args):
-                parameter = fn.attrs['params'][index] if fn else None
-                mutable = parameter is not None and parameter.attrs['mutable']
-                actual = argument.children[0] if mutable else argument
-                is_arena = parameter is not None and parameter.attrs['type'] == Ty('Arena')
-                if self.enforce and is_arena and actual.kind != 'name':
-                    fail(argument, 'Arena arguments must name a direct local or mutable parameter')
-                roots = self.expr(actual, arena_operand=is_arena)
-                if mutable or (parameter is not None and parameter.attrs["type"].name == "slice"):
-                    roots.update(self.address_roots(actual))
-                actuals.append(roots)
-                if (self.enforce and roots and (name, index) in {('buffer_push', 1), ('buffer_replace', 2)}):
-                    fail(argument, 'Arena-rooted owners cannot be stored in a buffer')
-                if self.enforce and fn and roots and not is_arena:
-                    fail(argument, 'Rooted arguments require a checked transfer and effect summary; only mut Arena helpers are supported')
-            if name == 'view':
-                return actuals[0] | self.address_roots(args[0])
-            if name == 'clone':
-                return set()  # clone explicitly allocates in the default domain.
-            if fn:
-                result = set()
-                indices = set(self.summaries[name])
-                if ty.name == 'slice':
-                    indices.update(fn.attrs.get('return_origins', ()))
-                for index in indices:
-                    result.update(actuals[index])
-                return result if rooted_type(ty) else set()
-            return set()
-        roots = set()
-        for child in expression_children(node):
-            roots.update(self.expr(child))
+            child = node.children[0]
+            if node.value == 'move' and child.attrs.get('resolved') == Ty('Arena') and self.enforce:
+                fail(node, 'Arena cannot be moved')
+            value = self.expr(child, arena_operand=arena_operand, constructor=constructor)
+            if node.value == 'try': return self.observe(Value(project(value.pv, SUCCESS), value.backing))
+            if node.value in {'move', 'mut'}: return value
+            return Value()
+        if kind == 'call': return self.observe(self.call(node, constructor))
+        if kind == 'member':
+            base = self.expr(node.children[0])
+            return self.observe(Value(project(base.pv, ('field', node.value)))) if owns(ty, self.ir.records) else Value()
+        if kind == 'index':
+            base = self.expr(node.children[0]); self.expr(node.children[1])
+            return self.observe(Value(project(base.pv, ELEMENT))) if owns(ty, self.ir.records) else Value()
+        if kind in {'enum_take', 'enum_borrow'}:
+            value = self.expr(node.children[0])
+            return self.observe(Value(project(value.pv, ('variant', node.attrs['tag'])), self.address(node) if kind == 'enum_borrow' else frozenset()))
         if kind == 'slice':
-            roots.update(self.address_roots(node.children[0]))
-        if self.enforce and kind in {'record', 'array', 'variant'} and roots:
-            fail(node, 'Arena-rooted storage cannot be embedded in an aggregate')
-        return roots if rooted_type(ty) else set()
+            self.expr(node.children[0])
+            for c in node.children[1:]: self.expr(c)
+            return self.observe(Value({}, self.address(node.children[0])))
+        if kind == 'binary' and node.value == 'catch':
+            left = self.expr(node.children[0]); right = self.expr(node.children[1])
+            payload = self.adapt(Value(project(left.pv, SUCCESS), left.backing), node.children[0].attrs['resolved'].elem, ty)
+            fallback = self.adapt(right, node.children[1].attrs['resolved'], ty)
+            return self.observe(Value(joined(payload.pv, fallback.pv), payload.backing | fallback.backing))
+        if kind == 'record':
+            pv = {}
+            fields = {f.value: f.attrs['type'] for f in self.ir.records[ty.name].children}
+            for name, child in node.attrs['fields'].items():
+                value = self.adapt(self.expr(child), child.attrs['resolved'], fields[name])
+                pv = joined(pv, prefix(value.pv, ('field', name)))
+            return self.observe(Value(pv))
+        if kind == 'variant':
+            value = self.expr(node.children[0]) if node.children else Value()
+            if node.children:
+                payload = self.ir.records[ty.name].children[node.attrs['tag'] - 1].attrs['type']
+                value = self.adapt(value, node.children[0].attrs['resolved'], payload)
+            return self.observe(Value(prefix(value.pv, ('variant', node.attrs['tag']))))
+        if kind == 'array':
+            pv = {}
+            for child in node.children:
+                value = self.adapt(self.expr(child), child.attrs["resolved"], ty.elem)
+                pv = joined(pv, prefix(value.pv, ELEMENT))
+            return self.observe(Value(pv))
+        for child in expression_children(node): self.expr(child)
+        if self.enforce and (owns(ty, self.ir.records) or ty.name == "slice"):
+            fail(node, f"Missing owner transfer rule for expression {kind}")
+        return Value()
+
+    def call(self, node, constructor=False):
+        name, args = self.ir.call_parts(node)
+        if name == 'arena':
+            if self.enforce and not constructor: fail(node, 'arena must be immediately bound with try to a local Arena')
+            for arg in args: self.expr(arg)
+            return Value()
+        if name == 'bytebuf_with_capacity_in':
+            target = args[0].children[0]
+            if self.enforce and target.kind != 'name':
+                fail(node, 'Arena allocation requires a direct local or parameter name')
+            arena = self.expr(target, arena_operand=True)
+            self.expr(args[1])
+            return Value(prefix({SLAB: arena.pv.get(ARENA, frozenset())}, SUCCESS))
+        if name in ARENA_INTRINSICS:
+            place = args[0].children[0]
+            if self.enforce and (place.kind != 'name' or self.info[place.attrs['binding']]['type'] != Ty('Arena')):
+                fail(node, 'Arena operations require a direct local or parameter name')
+            value = self.expr(place, arena_operand=True)
+            if name == 'arena_reserve':
+                self.expr(args[2])
+                return Value(prefix({SLAB: value.pv.get(ARENA, frozenset())}, SUCCESS))
+            if name == 'arena_reset' and self.enforce:
+                if node is not self.reset_statement or place.attrs['binding'] not in self.local_arenas:
+                    fail(node, 'arena_reset must be standalone on a directly constructed local Arena')
+            return Value()
+        if name in BUFFER_MUTATION_INTRINSICS:
+            target = args[0].children[0]
+            self.expr(target)
+            location = self.place(target)
+            current = project(self.values.get(location.binding, Value()).pv, location.path) if location else {}
+            operands = [self.expr(arg) for arg in args[1:]]
+            old = project(current, ELEMENT)
+            if name in {'buffer_push', 'buffer_replace'}:
+                incoming = operands[0] if name == 'buffer_push' else operands[1]
+                offered = args[1] if name == 'buffer_push' else args[2]
+                incoming = self.adapt(incoming, offered.attrs['resolved'], target.attrs['resolved'].elem)
+                self.store(Place(location.binding, location.path + ELEMENT, location.backing) if location else None, incoming.pv, node)
+            if name == 'buffer_pop': return Value(prefix(old, SUCCESS))
+            if name in {'buffer_replace', 'buffer_swap_remove'}: return Value(old)
+            return Value()
+        fn = self.ir.functions.get(name)
+        if fn:
+            actuals, places = [], []
+            for param, arg in zip(fn.attrs['params'], args):
+                actual = arg.children[0] if param.attrs['mutable'] else arg
+                is_arena = param.attrs['type'] == Ty('Arena')
+                if self.enforce and is_arena and actual.kind != 'name': fail(arg, 'Arena arguments require a direct name')
+                value = self.expr(actual, arena_operand=is_arena)
+                if param.attrs['mutable'] or param.attrs['type'].name == 'slice':
+                    value = Value(value.pv, value.backing | self.address(actual))
+                value = self.adapt(value, actual.attrs.get('resolved', VOID), param.attrs['type'])
+                actuals.append(value); places.append(self.place(actual))
+            summary = self.summaries[name]
+            restricted = self.substitute_atoms(summary.restricted, actuals)
+            self.found.restricted |= restricted
+            if self.enforce and any(a.kind in {'local', 'arena'} for a in restricted):
+                fail(node, 'Rooted arguments reach an unsupported alias or iteration authority')
+            deferred = self.substitute_atoms(summary.deferred, actuals)
+            self.found.deferred |= deferred
+            if self.enforce and any(a.kind in {'local', 'arena'} for a in deferred):
+                fail(node, 'Rooted arguments cannot reach a deferred operation')
+            for (index, path), pv in summary.stores.items():
+                target = places[index]
+                substituted = self.substitute_pv(pv, actuals)
+                self.store(Place(target.binding, target.path + path, target.backing) if target else None, substituted, node)
+            for index, atoms in summary.borrow_stores.items():
+                roots = self.substitute_atoms(atoms, actuals)
+                if self.enforce and any(a.kind in {'local', 'arena'} for a in roots):
+                    fail(node, 'Rooted slice redirection through helpers is not supported')
+                target = places[index]
+                if target and target.binding in self.parameter_index:
+                    pindex = self.parameter_index[target.binding]
+                    self.found.borrow_stores[pindex] = self.found.borrow_stores.get(pindex, frozenset()) | roots
+            backing = self.substitute_atoms(summary.return_backing, actuals)
+            if node.attrs['resolved'].name == 'slice':
+                for index in fn.attrs.get('return_origins', ()):
+                    if index >= 0: backing |= actuals[index].backing
+            return Value(self.substitute_pv(summary.returned, actuals), backing)
+        # Intrinsic summaries. These calls never store owning arguments into
+        # unknown destinations; constructors allocate in the default domain.
+        values = [self.expr(arg) for arg in expression_children(node)]
+        if name == 'view': return Value({}, self.address(args[0]))
+        if name == 'bytebuf_into_bytes': return Value({SLAB: values[0].pv.get(SLAB, frozenset())})
+        known = {'buffer', 'buffer_reserve', 'buffer_fill', 'buffer_capacity', 'clone', 'live_allocations',
+                 'read_stdin', 'write_stdout', 'print', 'assert', 'assert_eq', 'fail', 'sqrt',
+                 'bytebuf_with_capacity', 'bytebuf_len', 'bytebuf_capacity'} | BYTEBUF_MUTATION_INTRINSICS
+        if name not in known and self.enforce: fail(node, f'Missing owner effect summary for {name}')
+        return Value()
 
     def block(self, body):
         for node in body:
             self.reset_statement = node.children[0] if node.kind == 'expr' else None
             if node.kind == 'bind':
-                identity = node.attrs['binding']
-                ty = node.attrs['resolved']
-                init = node.children[0]
+                identity, ty, init = node.attrs['binding'], node.attrs['resolved'], node.children[0]
                 if ty == Ty('Arena'):
-                    direct = (not node.attrs.get('borrow_alias') and init.kind == 'prefix'
-                              and init.value == 'try' and init.children[0].kind == 'call'
-                              and init.children[0].children[0].value == 'arena')
-                    if self.enforce and not direct:
-                        fail(node, 'Arena must be directly constructed with try; aliases and copies are forbidden')
+                    direct = not node.attrs.get('borrow_alias') and init.kind == 'prefix' and init.value == 'try' and init.children[0].kind == 'call' and init.children[0].children[0].value == 'arena'
+                    if self.enforce and not direct: fail(node, 'Arena must be directly constructed with try; aliases and copies are forbidden')
                     self.expr(init, constructor=direct)
                     self.local_arenas.add(identity)
-                    roots = {identity}
+                    value = Value({ARENA: frozenset({Atom('local', identity)})})
                 else:
-                    roots = self.expr(init)
-                    if node.attrs.get('borrow_alias') or ty.name == 'slice':
-                        roots.update(self.address_roots(init))
-                    if self.enforce and roots and node.attrs.get('borrow_alias'):
-                        fail(node, 'Mutable aliases of arena-rooted owners are not supported')
-                    if self.enforce and contains_arena(ty, self.ir.records):
-                        fail(node, 'Arena cannot be stored in an error union or aggregate')
-                self.roots[identity] = roots
-                if self.enforce and roots:
-                    self.info[identity]['arena_roots'] = sorted(roots)
-                    node.attrs['arena_roots'] = sorted(roots)
+                    value = self.adapt(self.expr(init), init.attrs.get('resolved', VOID), ty)
+                    if ty.name == 'slice': value = Value({}, value.backing | self.address(init))
+                    if node.attrs.get('borrow_alias'):
+                        location = self.place(init)
+                        roots = value.atoms() | set(self.address(init))
+                        self.found.restricted |= frozenset(roots)
+                        if self.enforce and any(a.kind in {'local', 'arena'} for a in roots): fail(node, 'Rooted alias bindings require a checked authority model')
+                        if location: self.aliases[identity] = location
+                        value = Value(value.pv, value.backing | self.address(init))
+                self.bind(identity, value, node)
+            elif node.kind == 'destructure':
+                value = self.expr(node.children[0])
+                for binding in node.attrs['bindings']:
+                    field_pv = project(value.pv, ('field', binding.attrs['field']))
+                    self.bind(binding.attrs['binding'], Value(field_pv), binding)
             elif node.kind == 'return':
-                roots = self.expr(node.children[0]) if node.children else set()
-                if self.enforce and roots & self.local_arenas:
+                value = self.expr(node.children[0]) if node.children else Value()
+                source = node.children[0].attrs['resolved'] if node.children else VOID
+                if self.function_node.attrs['return'].name == 'slice' and node.children:
+                    value = Value({}, value.backing | self.address(node.children[0]))
+                value = self.adapt(value, source, self.function_node.attrs['return'])
+                if self.enforce and any(a.kind == 'local' for a in value.atoms()):
                     fail(node, 'Returned storage cannot outlive its local Arena')
-                self.returned.update(roots)
-            elif node.kind == 'defer':
-                if self.enforce:
-                    for part in walk(node.children[0]):
-                        if part.attrs.get('resolved') == Ty('Arena') or self.roots.get(part.attrs.get('binding')):
-                            fail(node, 'Deferred operations cannot carry Arena or arena-rooted storage')
-                self.expr(node.children[0])
-            elif node.kind == 'for':
-                roots = self.expr(node.children[0])
-                if node.attrs['mutable'] or node.attrs.get('borrow_alias'):
-                    roots.update(self.address_roots(node.children[0]))
-                if self.enforce and roots and (node.attrs['mutable'] or node.attrs.get('borrow_alias')):
-                    fail(node, 'Mutable iteration over arena-rooted storage requires a checked borrowing summary')
+                self.found.returned = joined(self.found.returned, value.pv)
+                self.found.return_backing |= value.backing
             elif node.kind == 'assign':
                 left, right = node.children
-                self.expr(left)
-                roots = self.expr(right)
+                self.expr(left); value = self.expr(right)
                 if left.attrs['resolved'].name == 'slice':
-                    roots.update(self.address_roots(right))
-                if self.enforce and (roots or contains_arena(left.attrs['resolved'], self.ir.records)):
-                    fail(node, 'Arena-rooted storage cannot be stored or redirected')
-            elif node.kind == 'destructure':
-                roots = self.expr(node.children[0])
-                if self.enforce and roots:
-                    fail(node, 'Arena-rooted aggregates cannot be destructured')
+                    roots = value.backing | self.address(right)
+                    location = self.place(left)
+                    if self.enforce and any(a.kind in {'local', 'arena'} for a in roots): fail(node, 'Rooted slice redirection is not supported')
+                    if location and location.binding in self.parameter_index:
+                        index = self.parameter_index[location.binding]
+                        self.found.borrow_stores[index] = self.found.borrow_stores.get(index, frozenset()) | roots
+                elif value.pv: self.store(self.place(left), value.pv, node)
+            elif node.kind == 'defer':
+                old = self.defer_mode; self.defer_mode = True
+                self.expr(node.children[0]); self.defer_mode = old
+                if self.enforce and any(a.kind in {'local', 'arena'} for a in self.found.deferred):
+                    fail(node, 'Deferred operations cannot carry Arena or rooted storage')
+            elif node.kind in {'for', 'while'}:
+                source = self.expr(node.children[0]) if node.kind == 'for' else Value()
+                if node.kind == 'for':
+                    roots = source.atoms() | set(self.address(node.children[0]))
+                    borrowed = node.attrs['mutable'] or node.attrs.get('borrow_alias')
+                    if borrowed:
+                        # Existing frontend/origin checks grant this loop its
+                        # exclusive element authority. Normalize it to the
+                        # original owner so reads and helper stores cannot hide
+                        # provenance behind the iteration binding.
+                        parent = self.place(node.children[0])
+                        if parent is not None:
+                            self.aliases[node.attrs['binding']] = Place(parent.binding, parent.path + ELEMENT, self.address(node.children[0]))
+                        else:
+                            self.found.restricted |= frozenset(roots)
+                            if self.enforce and (roots or owns(node.children[0].attrs['resolved'].elem, self.ir.records)):
+                                fail(node, 'Cannot normalize an owning or rooted iteration authority')
+                    self.bind(node.attrs['binding'], Value(project(source.pv, ELEMENT), self.address(node.children[0]) if borrowed else frozenset()), node)
+                for _ in range(MAX_PATHS):
+                    before = dict(self.values)
+                    if node.kind == 'while': self.expr(node.children[0])
+                    self.block(node.attrs['body'])
+                    if before == self.values: break
+                else: fail(node, 'Owner loop provenance exceeds the bounded work budget', 'E183')
+                continue
             else:
-                for child in node.children:
-                    self.expr(child)
-            for key in ('body', 'else'):
-                self.block(node.attrs.get(key, ()))
+                for child in node.children: self.expr(child)
+            for key in ('body', 'else'): self.block(node.attrs.get(key, ()))
+
+    def check_budget(self, function):
+        pvs = [value.pv for value in self.values.values()]
+        pvs += [self.found.returned, *self.found.stores.values()]
+        weight = sum(len(pv) + sum(len(atoms) for atoms in pv.values()) for pv in pvs)
+        weight += sum(len(value.backing) for value in self.values.values())
+        weight += len(self.found.return_backing) + len(self.found.deferred) + len(self.found.restricted)
+        weight += sum(len(atoms) for atoms in self.found.borrow_stores.values())
+        if weight > MAX_PATHS * 8:
+            fail(function, 'Owner provenance exceeds the bounded root/effect budget', 'E183')
 
     def function(self, function):
-        self.roots = {}
-        self.returned = set()
-        self.local_arenas = set()
-        self.reset_statement = None
-        params = function.attrs['params']
-        for parameter in params:
-            identity = parameter.attrs['binding']
-            if parameter.attrs['type'] == Ty('Arena'):
-                self.roots[identity] = {identity}
-                if self.enforce:
-                    self.info[identity]['arena_roots'] = [identity]
-        self.block(function.children)
-        return {index for index, parameter in enumerate(params)
-                if parameter.attrs['binding'] in self.returned}
+        self.function_node, self.params = function, function.attrs['params']
+        self.parameter_index = {p.attrs['binding']: i for i, p in enumerate(self.params)}
+        self.values, self.aliases, self.local_arenas = {}, {}, set()
+        self.found, self.defer_mode, self.reset_statement = Summary(), False, None
+        for index, param in enumerate(self.params):
+            ty, identity = param.attrs['type'], param.attrs['binding']
+            if ty == Ty('Arena'): value = Value({ARENA: frozenset({Atom('arena', index)})})
+            else:
+                pv = {path: frozenset({Atom('input', index, path)}) for path in self.shape(ty, param)}
+                backing = frozenset({Atom('backing', index)}) if param.attrs['mutable'] or ty.name == 'slice' else frozenset()
+                value = Value(pv, backing)
+            self.values[identity] = value
+            self.annotate(identity, param)
+        # Defers capture bindings, not immutable owner snapshots. Replaying the
+        # body to a value-state fixed point conservatively analyzes every defer
+        # against roots that its captured containers can acquire before any exit.
+        for _ in range(MAX_PATHS):
+            before = dict(self.values)
+            self.block(function.children)
+            self.check_budget(function)
+            if before == self.values: break
+        else: fail(function, 'Owner/deferred provenance exceeds the bounded work budget', 'E183')
+        return self.found
 
     def run(self):
         for record in self.ir.records.values():
-            for field in record.children:
-                if contains_arena(field.attrs['type'], self.ir.records):
-                    fail(field, 'Arena cannot be embedded in a record, enum or context')
-        for function in self.ir.functions.values():
-            if contains_arena(function.attrs['return'], self.ir.records):
-                fail(function, 'Arena cannot be returned')
-            for parameter in function.attrs['params']:
-                ty = parameter.attrs['type']
-                if contains_arena(ty, self.ir.records) and (ty != Ty('Arena') or not parameter.attrs['mutable']):
-                    fail(parameter, 'Arena parameters must be direct mutable borrows')
-            for node in walk(function):
-                for key in ('resolved', 'type'):
-                    ty = node.attrs.get(key)
-                    if isinstance(ty, Ty) and ty != Ty('Arena') and contains_arena(ty, self.ir.records):
-                        # Only the intrinsic's transient !Arena is permitted.
-                        if not (node.kind == 'call' and node.children[0].value == 'arena'):
-                            fail(node, 'Arena cannot be embedded in another value')
-        changed = True
-        while changed:
-            changed = False
-            for name, function in self.ir.functions.items():
-                found = self.function(function)
-                if not found <= self.summaries[name]:
-                    self.summaries[name].update(found)
-                    changed = True
+            for f in record.children:
+                if contains_arena(f.attrs['type'], self.ir.records): fail(f, 'Arena cannot be contained')
+        callers, graph = defaultdict(set), {}
+        for name, fn in self.ir.functions.items():
+            if contains_arena(fn.attrs['return'], self.ir.records): fail(fn, 'Arena cannot be returned')
+            for p in fn.attrs['params']:
+                if contains_arena(p.attrs['type'], self.ir.records) and (p.attrs['type'] != Ty('Arena') or not p.attrs['mutable']): fail(p, 'Arena parameters must be direct mutable borrows')
+            graph[name] = {node.children[0].value for node in walk(fn) if node.kind == 'call' and node.children[0].value in self.summaries}
+            for callee in graph[name]: callers[callee].add(name)
+        pending, queued, updates = deque(self.summaries), set(self.summaries), 0
+        while pending:
+            name = pending.popleft(); queued.remove(name)
+            if self.summaries[name].grow(self.function(self.ir.functions[name])):
+                updates += 1
+                if updates > MAX_UPDATES: fail(self.ir.functions[name], 'Owner summary fixed point exceeds the bounded work budget', 'E183')
+                for caller in callers[name] - queued: pending.append(caller); queued.add(caller)
         self.enforce = True
-        for name, function in self.ir.functions.items():
-            self.function(function)
-            if self.summaries[name]:
-                function.attrs['arena_return_params'] = sorted(self.summaries[name])
+        # All converged contracts are provisional until every member validates.
+        # Marking the whole module together also certifies every recursive SCC
+        # atomically; no recursive call relies on an earlier checked flag.
+        for name, fn in self.ir.functions.items(): self.function(fn)
+        for name, fn in self.ir.functions.items():
+            summary = self.summaries[name]; summary.checked = True
+            fn.attrs['owner_effects'] = {'checked': True, 'return_pv': describe(summary.returned),
+                'return_backing': describe({(): summary.return_backing}),
+                'stores': [{'parameter': i, 'path': list(path), 'pv': describe(pv)} for (i, path), pv in sorted(summary.stores.items())],
+                'borrow_stores': [{'parameter': i, 'roots': describe({(): atoms})} for i, atoms in sorted(summary.borrow_stores.items())],
+                'deferred': describe({(): summary.deferred}), 'restricted': describe({(): summary.restricted})}
+            arena_params = {a.index for a in all_atoms(summary.returned) if a.kind == 'arena'}
+            if arena_params: fn.attrs['arena_return_params'] = sorted(arena_params)
+        self.ir.analysis_stats['owner_summary_updates'] = updates
 
 
 def analyze_arena_provenance(ir):
-    # Declaration-only Arena use must also enter validation. Domain-free IR
-    # receives no new metadata and keeps its existing lowering path.
-    types = [field.attrs['type'] for record in ir.records.values() for field in record.children]
-    for function in ir.functions.values():
-        types.append(function.attrs['return'])
-        types.extend(p.attrs['type'] for p in function.attrs['params'])
-        for node in walk(function):
-            types.extend(ty for key in ('resolved', 'type')
-                         if isinstance((ty := node.attrs.get(key)), Ty))
-    if not any(contains_arena(ty, {}) for ty in types) and not any(
-            node.kind == 'call' and node.children[0].value in ARENA_INTRINSICS
-            for function in ir.functions.values() for node in walk(function)):
+    types = [f.attrs['type'] for record in ir.records.values() for f in record.children]
+    for fn in ir.functions.values():
+        types += [fn.attrs['return'], *(p.attrs['type'] for p in fn.attrs['params'])]
+        for node in walk(fn):
+            types += [ty for key in ('resolved', 'type') if isinstance((ty := node.attrs.get(key)), Ty)]
+    if not any(contains_arena(t, {}) for t in types) and not any(node.kind == 'call' and node.children[0].value in ARENA_INTRINSICS for fn in ir.functions.values() for node in walk(fn)):
         return
     ArenaProvenance(ir).run()
 
 
 class ArenaCleanupVerifier:
-    """Replay emitted drops and lexical owner cleanup after last-use insertion."""
+    """Replay named owners and pending expression owners at actual boundaries."""
     def __init__(self, ir):
-        self.ir = ir
-        self.info = ir.binding_info
+        self.ir, self.info = ir, ir.binding_info
+        self.temporary_roots = {}
 
     def invalidate(self, identity, active, node):
         for owner in active - {identity}:
-            if identity in self.info[owner].get('arena_roots', ()):
+            roots = self.temporary_roots[owner] if owner < 0 else self.info[owner].get('arena_roots', ())
+            if identity in roots:
                 fail(node, 'Arena invalidation precedes cleanup of dependent storage')
 
     def release(self, identity, active, node):
-        if identity in active and self.info[identity]['type'] == Ty('Arena'):
+        if identity >= 0 and identity in active and self.info[identity]['type'] == Ty('Arena'):
             self.invalidate(identity, active, node)
         active.discard(identity)
 
     def cleanup(self, identities, active, node):
-        # Arena-backed locals must follow their arena in registration order.
-        # Reverse registration therefore discharges children before backing slabs.
-        for identity in sorted(identities, reverse=True):
+        # Expression owners register after enclosing scope owners. Conservative
+        # duplicate transfer obligations may be discharged with their temporary
+        # batch; no guest invalidation occurs inside those destruction actions.
+        for identity in sorted(identities, key=lambda x: (x < 0, x), reverse=True):
             self.release(identity, active, node)
 
     def expression(self, node, active):
-        if node.kind == 'prefix' and node.value == 'move':
-            self.expression(node.children[0], active)
-            # Keep moved-from obligations until their explicit scheduled drop.
-            # This conservative state also covers conditionally executed moves
-            # in catch/short-circuit operands without guessing which path ran.
-            return
-        for child in expression_children(node):
-            self.expression(child, active)
+        for child in expression_children(node): self.expression(child, active)
         if node.kind == 'prefix' and node.value == 'try':
-            # The error edge cleans every outstanding owner. Do not mutate the
-            # success-edge state or claim the scheduled drop has already run.
             self.cleanup(active.copy(), active.copy(), node)
         if node.kind == 'call' and node.children[0].value == 'arena_reset':
-            identity = node.children[1].children[0].attrs['binding']
-            self.invalidate(identity, active, node)
+            self.invalidate(node.children[1].children[0].attrs['binding'], active, node)
+        roots = node.attrs.get('arena_value_roots')
+        if roots:
+            identity = -id(node)
+            self.temporary_roots[identity] = roots
+            active.add(identity)
+
+    def finish_statement(self, active, inherited, node):
+        self.cleanup({owner for owner in active - inherited if owner < 0}, active, node)
 
     def block(self, body, active, parameters=(), loop_outer=None):
         local = set(parameters)
         for node in body:
+            inherited = active.copy()
             if node.kind == 'drop':
                 self.release(node.attrs['binding'], active, node)
                 continue
-            for child in node.children:
-                self.expression(child, active)
+            for child in node.children: self.expression(child, active)
             if node.kind == 'bind' and not node.attrs.get('borrow_alias') and owns(node.attrs['resolved'], self.ir.records):
                 identity = node.attrs['binding']
                 for root in self.info[identity].get('arena_roots', ()):
                     if root != identity and root >= identity:
                         fail(node, 'Arena dependencies must precede their owners in cleanup registration order')
-                active.add(identity)
-                local.add(identity)
+                active.add(identity); local.add(identity)
             elif node.kind == 'destructure':
                 for binding in node.attrs['bindings']:
                     if owns(binding.attrs['resolved'], self.ir.records):
-                        identity = binding.attrs['binding']
-                        active.add(identity)
-                        local.add(identity)
+                        identity = binding.attrs['binding']; active.add(identity); local.add(identity)
             if node.kind == 'return':
                 self.cleanup(active.copy(), active.copy(), node)
                 return False
             if node.kind in {'break', 'continue'}:
-                exited = active - (loop_outer or set())
-                self.cleanup(exited, active, node)
+                self.cleanup(active - (loop_outer or set()), active, node)
                 return False
             if node.kind == 'if':
                 yes, no = active.copy(), active.copy()
@@ -336,20 +682,22 @@ class ArenaCleanupVerifier:
                 if no_falls: active.update(no)
                 if not (yes_falls or no_falls): return False
             elif node.kind in {'for', 'while'}:
+                if node.kind == 'while':
+                    # loop_condition destroys only its newly pending owners
+                    # before entering the body; enclosing if/for temps stay live.
+                    self.finish_statement(active, inherited, node)
                 after = active.copy()
                 self.block(node.attrs['body'], after, loop_outer=active.copy())
                 active.update(after)
             elif node.kind == 'with':
-                if not self.block(node.attrs['body'], active, loop_outer=loop_outer):
-                    return False
-        if body:
-            self.cleanup(local, active, body[-1])
+                if not self.block(node.attrs['body'], active, loop_outer=loop_outer): return False
+            self.finish_statement(active, inherited, node)
+        if body: self.cleanup(local, active, body[-1])
         return True
 
     def run(self):
         for fn in self.ir.functions.values():
-            params = {p.attrs['binding'] for p in fn.attrs['params']
-                      if not p.attrs['mutable'] and owns(p.attrs['type'], self.ir.records)}
+            params = {p.attrs['binding'] for p in fn.attrs['params'] if not p.attrs['mutable'] and owns(p.attrs['type'], self.ir.records)}
             self.block(fn.children, params.copy(), params)
 
 

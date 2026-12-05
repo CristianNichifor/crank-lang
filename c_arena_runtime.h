@@ -86,8 +86,11 @@ static void *uni_arena_allocate(uni_u64 token, uni_u64 bytes) {
     slot->used+=charge; ++slot->live; ++uni_live_allocations;
     return block+1;
 }
+static uni_u32 uni_allocation_domain(void *original) {
+    return original ? (((uni_domain_block *)original)-1)->state>>1 : 0;
+}
 static void *uni_allocate_like(void *original, uni_u64 bytes) {
-    uni_u32 token=original ? (((uni_domain_block *)original)-1)->state>>1 : 0;
+    uni_u32 token=uni_allocation_domain(original);
     return token ? uni_arena_allocate(token,bytes) : uni_allocate(bytes);
 }
 static uni_u64 uni_arena_remaining(uni_u64 token) {
