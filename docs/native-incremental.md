@@ -1,0 +1,58 @@
+# Incremental native object builds
+
+Native builds compile one C translation unit per source module to a real object
+with `clang -c`. They also compile a runtime-state unit and, when needed, an entry
+unit. The same PIC objects link into `program` and `module.so`. The public scalar
+ABI and artifact selection options are unchanged. `module.c` remains the complete,
+inspectable monolithic source used by the Clang Wasm backend and profiling tools.
+
+The cache lives in the selected output directory at `.native-cache/`. Repeating a
+build with the same output directory reuses matching objects. It still parses,
+checks, lowers and emits the complete source program, resolves system includes,
+validates cache contents and links requested binaries. This is native object
+reuse, not incremental frontend checking or incremental linking.
+Separate object builds do not enable LTO or cross-module inlining; runtime
+optimization opportunities can differ from historical monolithic native builds.
+
+`.native-cache/build.json` lists each unit, its object path and content key, and
+whether the latest object build reused it. A native unit contains every concrete
+function whose source token belongs to that module. A generic specialization has
+one defining module and one emitted definition, even when several importing
+modules call it. Distinct concrete specializations remain distinct; no type
+erasure or speculative generic merging is performed. Private functions and
+runtime data have hidden native visibility. Runtime allocator counters and arena
+slots have exactly one definition shared across translation units.
+
+Object keys include generated module content, the complete common runtime/ABI
+header, compile options (including optimization and PIC), compiler executable
+content and identity, driver defaults/target, relevant tool environment and the
+resolved contents of included headers, including system headers. Include paths
+are resolved afresh each build so a newly shadowed header also invalidates reuse.
+The emitted common header includes all concrete signatures, layouts, access
+helpers and checked-operation helpers. Changing it conservatively invalidates
+every object. A body-only edit that leaves this common header unchanged rebuilds
+only its source module. Temporary names restart per function so earlier function
+body edits do not renumber temporaries in otherwise unchanged modules.
+
+Objects are published only after successful compilation and receive an atomic
+receipt containing their digest. Missing, malformed or mismatched receipts and
+corrupt objects trigger recompilation. Failed compiles cannot publish partial
+objects. Native objects remain reusable across mixed native/Wasm builds that
+stage outputs to preserve earlier Wasm evidence. Such builds read existing cache
+entries and stage all cache writes, publishing them only after every requested
+build succeeds. Failure preserves the verified directory, including existing
+cache bytes and receipts. Other builds may retain successfully compiled objects
+after a later compile or link fails, for reuse on the next attempt.
+
+The cache is local to an output path and is not a remote or trusted artifact
+store. Old entries are retained; removing `.native-cache/` forces a clean native
+compile. Cache reports describe object compilation, not successful linking of all
+requested artifacts. Shared header invalidation is deliberately conservative;
+adding a helper, changing an aggregate layout or changing monomorphization order
+may rebuild modules whose own source bodies did not change.
+
+Focused validation:
+
+```sh
+PYTHONPATH=.:tests python -m unittest tests.test_native_incremental tests.test_native_artifacts
+```

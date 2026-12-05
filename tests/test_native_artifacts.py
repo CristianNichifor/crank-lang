@@ -57,7 +57,8 @@ class NativeArtifactTests(unittest.TestCase):
                         artifacts, _ = build(checked, tmp, target, True, native_artifact=choice)
                     self.assertEqual({p.name for p in artifacts} & BINARIES, expected)
                     self.assertEqual({p.name for p in Path(tmp).iterdir()} & BINARIES, expected)
-                    commands = [c.args[0] for c in link.call_args_list]
+                    commands = [c.args[0] for c in link.call_args_list
+                                if '-o' in c.args[0] and '-c' not in c.args[0]]
                     self.assertCountEqual([Path(c[c.index('-o') + 1]).name for c in commands], expected)
                     for args in commands:
                         self.assertIn('-O2', args)

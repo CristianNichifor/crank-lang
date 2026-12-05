@@ -1,0 +1,195 @@
+"""Real module-to-object compilation, invalidation and cache failure safety."""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from backend import CBackend, build
+from modules import compile_path
+import native_build
+
+
+@unittest.skipUnless(shutil.which("clang"), "Clang required")
+class NativeIncrementalTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.output = self.root / "out"
+        self.main = self.root / "main.uni"
+        self.dep = self.root / "dep.uni"
+        self.main.write_text('import dep.{twice}\nfn main()->i32 {return twice(11)}')
+        self.dep.write_text('export fn twice(n:i32)->i32 {return n * 2}')
+
+    def checker(self):
+        _, checker, diagnostics, _ = compile_path(self.main)
+        self.assertEqual(diagnostics, [])
+        return checker
+
+    def compile(self, target="native", **kwargs):
+        with patch("native_build.run", wraps=subprocess.run) as compiler:
+            build(self.checker(), self.output, target=target, **kwargs)
+        self.report = json.loads((self.output / ".native-cache/build.json").read_text())
+        return [call.args[0] for call in compiler.call_args_list if "-c" in call.args[0] and "-###" not in call.args[0]]
+
+    def units(self):
+        return {unit["module"]: unit for unit in self.report["units"]}
+
+    def execute(self, expected):
+        self.assertEqual(subprocess.run([self.output / "program"], timeout=10).returncode, expected)
+
+    def test_unchanged_reuses_real_objects_body_edit_rebuilds_only_its_module(self):
+        first = self.compile()
+        self.assertEqual(len(first), 4)  # runtime, two source modules, entry
+        self.assertTrue(all("-fPIC" in command for command in first))
+        original = self.units()
+        self.assertEqual(self.compile(), [])
+        self.assertTrue(all(unit["reused"] for unit in self.units().values()))
+        self.dep.write_text('export fn twice(n:i32)->i32 {return n * 3}')
+        self.assertEqual(len(self.compile()), 1)
+        for name, unit in self.units().items():
+            self.assertEqual(unit["reused"], name != "module:" + str(self.dep))
+            self.assertEqual(unit["key"] == original[name]["key"], unit["reused"])
+        self.execute(33)
+
+    def test_abi_change_and_flags_invalidate_all_modules(self):
+        self.compile()
+        self.dep.write_text('export fn twice(n:i64)->i32 {return (n * 2) as i32}')
+        self.main.write_text('import dep.{twice}\nfn main()->i32 {return twice(11 as i64)}')
+        self.assertEqual(len(self.compile()), 4)
+        self.assertEqual(len(self.compile(optimize=True)), 4)
+        self.assertEqual(self.compile(optimize=True), [])
+        self.execute(22)
+
+    def test_compiler_identity_and_header_dependencies_invalidate(self):
+        self.compile()
+        identity = native_build.tool_identity(shutil.which("clang"))
+        with patch("native_build.tool_identity", return_value={**identity, "target": "changed"}):
+            self.assertEqual(len(self.compile()), 4)
+        self.assertEqual(self.compile(), [])
+        real_dependencies = native_build.dependency_identity
+        def changed_dependencies(command, header):
+            return real_dependencies(command, header) + [("toolchain-header", "changed")]
+        with patch("native_build.dependency_identity", side_effect=changed_dependencies):
+            self.assertEqual(len(self.compile()), 4)
+
+    def test_corrupt_object_or_receipt_is_recompiled(self):
+        self.compile()
+        unit = self.units()["module:" + str(self.dep)]
+        Path(unit["object"]).write_bytes(b"corrupt")
+        self.assertEqual(len(self.compile()), 1)
+        Path(unit["object"]).with_suffix(".json").write_text("{}")
+        self.assertEqual(len(self.compile()), 1)
+        self.execute(22)
+
+    def test_real_included_header_content_is_part_of_each_object_key(self):
+        header = self.root / "toolchain.h"
+        header.write_text("#define EXTERNAL_HEADER_VERSION 1\n")
+        generate = CBackend.generate
+        def with_header(emitter):
+            result = generate(emitter)
+            emitter.native_header += f'#include "{header}"\n'
+            return result
+        with patch.object(CBackend, "generate", with_header):
+            self.assertEqual(len(self.compile()), 4)
+            self.assertEqual(self.compile(), [])
+            header.write_text("#define EXTERNAL_HEADER_VERSION 2\n")
+            self.assertEqual(len(self.compile()), 4)
+            self.assertEqual(self.compile(), [])
+
+    def test_staged_mixed_target_builds_reuse_the_persistent_native_cache(self):
+        build(self.checker(), self.output, target="wasm", wasm_memory_pages=3)
+        self.assertEqual(len(self.compile(target="both")), 4)
+        binaries = {name: (self.output / name).read_bytes() for name in ("program", "module.so")}
+        build(self.checker(), self.output, target="wasm", wasm_memory_pages=3)
+        self.assertEqual(self.compile(target="both"), [])
+        for name, binary in binaries.items():
+            self.assertEqual((self.output / name).read_bytes(), binary)
+        self.execute(22)
+
+    def test_failed_staged_combined_build_preserves_existing_cache_recursively(self):
+        self.compile()
+        build(self.checker(), self.output, target="wasm", wasm_memory_pages=3)
+        def snapshot():
+            return {str(path.relative_to(self.output)): path.read_bytes() if path.is_file() else None
+                    for path in self.output.rglob("*")}
+        original = snapshot()
+        self.dep.write_text('export fn twice(n:i32)->i32 {return n * 3}')
+        real_run = subprocess.run
+        def fail_wasm(command, **kwargs):
+            if "--target=wasm32" in command:
+                raise subprocess.CalledProcessError(1, command, stderr="injected Wasm failure")
+            return real_run(command, **kwargs)
+        with patch("backend.subprocess.run", side_effect=fail_wasm):
+            with self.assertRaises(subprocess.CalledProcessError):
+                build(self.checker(), self.output, target="both")
+        self.assertEqual(snapshot(), original)
+        self.assertEqual(len(self.compile(target="both")), 1)
+        self.assertEqual(self.compile(target="both"), [])
+        self.execute(33)
+
+    def test_failed_compile_publishes_no_cache_entry_and_keeps_old_program(self):
+        self.compile()
+        previous = (self.output / "program").read_bytes()
+        previous_receipts = set((self.output / ".native-cache").glob("*.json"))
+        self.dep.write_text('export fn twice(n:i32)->i32 {return n * 3}')
+        real_run = subprocess.run
+        def fail_compile(command, **kwargs):
+            if "-c" in command and "-###" not in command:
+                Path(command[command.index("-o") + 1]).write_bytes(b"partial object")
+                raise subprocess.CalledProcessError(1, command, stderr="injected compile failure")
+            return real_run(command, **kwargs)
+        with patch("native_build.run", side_effect=fail_compile):
+            with self.assertRaises(subprocess.CalledProcessError):
+                build(self.checker(), self.output, target="native")
+        self.assertEqual(set((self.output / ".native-cache").glob("*.json")), previous_receipts)
+        self.assertEqual((self.output / "program").read_bytes(), previous)
+        self.assertEqual(len(self.compile()), 1)
+        self.execute(33)
+
+    def test_runtime_state_and_generic_definitions_are_shared_across_modules(self):
+        self.dep.write_text('''
+            export fn keep(comptime T:Type, value:T)->T {return value}
+            export fn allocate()->!Buffer(u8) {return buffer(u8,1)}
+            export fn grow(value:mut Buffer(u8))->!void {
+                assert_eq(live_allocations(),3)
+                try buffer_grow(mut value,8)
+                return
+            }
+        ''')
+        (self.root / "other.uni").write_text('''import dep.{keep}
+            export fn number()->i32 {return keep(i32,7)}''')
+        self.main.write_text('''import dep.{keep,allocate,grow}
+            import other.{number}
+            fn work()->!i32 {
+                let bytes=try allocate()
+                assert_eq(live_allocations(),1)
+                mut arena=try arena(128)
+                mut local=try arena_reserve(mut arena,u8,1)
+                try buffer_push(mut local,7 as u8)
+                try grow(mut local)
+                assert_eq(arena_remaining(mut arena),64)
+                assert_eq(live_allocations(),3)
+                return keep(i32,11)+number()+(bytes.len as i32)+(local.len as i32)-2
+            }
+            export fn probe()->i32 {
+                let result=work() catch -1
+                assert_eq(live_allocations(),0)
+                return result
+            }
+            fn main()->i32 {return probe()}
+        ''')
+        self.compile()
+        self.execute(18)
+        # Call in a fresh process: dlopen must use the same runtime state too.
+        script = "from backend import native_call; import sys; assert native_call(sys.argv[1], 'probe', []) == 18"
+        import sys
+        subprocess.run([sys.executable, "-c", script, str(self.output)], check=True, timeout=10)
+        self.assertEqual(self.compile(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

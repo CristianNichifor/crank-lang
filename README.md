@@ -548,6 +548,11 @@ neither a general runtime speedup nor a V8 tiering explanation.
 
 ## Generated artifacts and ABI
 
+Native builds use [per-module object caching](docs/native-incremental.md).
+Repeated builds in the same output directory reuse matching objects; frontend
+checking and linking still run. Runtime benchmarks and incremental build timings
+measure different costs.
+
 `build` writes:
 
 - `program`: standalone native executable when the source has `main`.

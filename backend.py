@@ -1053,7 +1053,9 @@ class CBackend:
     def generate(self):
         signatures = [self.signature(fn) + ";" for fn in self.ir.functions.values()]
         bodies = []
+        native_modules = {}
         for fn in self.ir.functions.values():
+            self.counter = 0
             self.lines=[]; self.env={}; self.caps=[]; self.scopes=CleanupScheduler(); self.loops=[]; self.indent=0
             self.raw_arrays = {}
             self.raw_backings = []
@@ -1082,6 +1084,12 @@ class CBackend:
             self.line(self.signature(fn))
             self.block(fn.children)
             bodies.append("\n".join(self.lines))
+            module = str(fn.token.file or "<memory>")
+            native_body = bodies[-1].removeprefix("static ")
+            if fn.value not in self.external_functions:
+                native_body = '__attribute__((visibility("hidden"))) ' + native_body
+            native_modules.setdefault(module, []).append(native_body)
+        function_body_count = len(bodies)
         # Plain scalar exports have a stable public ABI; richer functions remain internal.
         manifest = {}
         for public, name in self.ir.exports.items():
@@ -1116,7 +1124,14 @@ class CBackend:
                 header = header[:start] + arena_runtime + "\n" + header[end:]
         if self.profile == "freestanding" and not self.region_only:
             header = "#define UNI_FREESTANDING 1\n" + header
-        source="/* Generated from unified.typed-ir.v2. */\n"+header+"\n"+"\n".join(v[1] for v in self.types.values())+"\n"+self.layout_assertions()+"\n"+self.access_helpers()+"\n"+self.helper_source()+"\n"+"\n".join(signatures+bodies)+"\n"
+        prelude=header+"\n"+"\n".join(v[1] for v in self.types.values())+"\n"+self.layout_assertions()+"\n"+self.access_helpers()+"\n"+self.helper_source()+"\n"
+        native_signatures = [('__attribute__((visibility("hidden"))) ' if fn.value not in self.external_functions else '')
+                             + signature.removeprefix("static ")
+                             for fn, signature in zip(self.ir.functions.values(), signatures)]
+        self.native_header = prelude + "\n".join(native_signatures) + "\n"
+        self.native_modules = {name: "\n".join(parts) + "\n" for name, parts in native_modules.items()}
+        self.native_entry = "\n".join(bodies[function_body_count:]) + "\n"
+        source="/* Generated from unified.typed-ir.v2. */\n"+prelude+"\n".join(signatures+bodies)+"\n"
         return source,manifest
 
 def build(checker, output, target="both", optimize=False, *, native_artifact=None,
@@ -1143,6 +1158,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
             staged = _build_artifacts(emitter, source, manifest, compiler, Path(staging),
                                       target, optimize, native_artifact, debug_dir=output,
                                       wasm_memory_pages=wasm_memory_pages)
+            from native_build import publish_cache
+            publish_cache(staging, output)
             artifacts = [artifact.replace(output / artifact.name) for artifact in staged]
     else:
         artifacts = _build_artifacts(emitter, source, manifest, compiler, output,
@@ -1173,13 +1190,18 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         common.append(f"-fdebug-prefix-map={output}={debug_dir}")
     artifacts=[cfile,output/"module.h",output/"module.json",output/"module.ir.json",output/"module.layouts.json"]
     if target in {"native","both"}:
+        from native_build import build_objects
+        native_common = common.copy()
+        native_common.remove(str(cfile))
+        objects = build_objects(emitter, debug_dir or output, native_common,
+                                cache_output=output if debug_dir is not None else None)
         if native_artifact != "exe":
             dest=output/"module.so"
-            subprocess.run([*common,"-shared","-fPIC","-lm","-o",str(dest)],check=True,capture_output=True,text=True,timeout=60)
+            subprocess.run([*native_common,*map(str,objects),"-shared","-fPIC","-lm","-o",str(dest)],check=True,capture_output=True,text=True,timeout=60)
             artifacts.append(dest)
         if native_artifact != "shared" and "__run" in manifest:
             dest=output/"program"
-            subprocess.run([*common,"-lm","-o",str(dest)],check=True,capture_output=True,text=True,timeout=60)
+            subprocess.run([*native_common,*map(str,objects),"-lm","-o",str(dest)],check=True,capture_output=True,text=True,timeout=60)
             artifacts.append(dest)
     if target in {"wasm","both"}:
         dest=output/"module.wasm"

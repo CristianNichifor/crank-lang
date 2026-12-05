@@ -1,0 +1,157 @@
+"""Content-addressed, separately compiled native translation units.
+
+The emitter supplies structured module bodies and a common ABI/runtime header.
+Only objects with a matching receipt and digest may be reused. Cache entries are
+published after successful compilation; linking remains the caller's job.
+"""
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import shlex
+from subprocess import run
+from tempfile import NamedTemporaryFile
+
+
+FORMAT = "unified.native-objects.v1"
+TOOL_ENV = ("PATH", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH",
+            "COMPILER_PATH", "GCC_EXEC_PREFIX", "SDKROOT", "MACOSX_DEPLOYMENT_TARGET",
+            "SOURCE_DATE_EPOCH")
+
+
+def digest_file(path):
+    digest = sha256()
+    with Path(path).open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def content_key(value):
+    return sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def write_atomic(path, text):
+    """Publish complete text; readers never observe a partial cache receipt."""
+    with NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(text)
+            stream.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def tool_identity(compiler):
+    executable = Path(compiler).resolve()
+    return {
+        "path": str(executable), "binary": digest_file(executable),
+        "version": run([compiler, "--version"], check=True, capture_output=True, text=True,
+                       timeout=60).stdout,
+        "target": run([compiler, "-dumpmachine"], check=True, capture_output=True, text=True,
+                      timeout=60).stdout,
+        # Clang's driver trace includes default configuration files/options,
+        # target ABI, CPU and resource/include search directories.
+        "driver": run([compiler, "-###", "-x", "c", "-c", "-"], input="", check=True,
+                      capture_output=True, text=True, timeout=60).stderr,
+        "environment": {name: os.environ.get(name) for name in TOOL_ENV},
+    }
+
+
+def dependency_identity(command, header):
+    # Resolve includes on every build, including newly shadowed system headers.
+    # The generated bodies contain no includes; this is the complete dependency
+    # closure for every unit. -M includes system headers, unlike -MM/-MMD.
+    result = run([*command, "-x", "c", "-M", "-MT", "native", str(header)],
+                 check=True, capture_output=True, text=True, timeout=60)
+    dependencies = shlex.split(result.stdout.split(":", 1)[1].replace("\\\n", ""))
+    return [(path, digest_file(path)) for path in sorted(set(dependencies))]
+
+
+def cached_object_valid(object_path, receipt_path, key):
+    try:
+        receipt = json.loads(receipt_path.read_text())
+        return (receipt["format"] == FORMAT and receipt["key"] == key
+                and receipt["object"] == digest_file(object_path))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def build_objects(emitter, output, command, *, cache_output=None):
+    """Compile each source module once, reusing valid content-addressed objects.
+
+    All objects are PIC, so executable and shared links reuse exactly the same
+    objects. Runtime state has one definition, while runtime functions/helpers
+    retain local linkage. Generic specializations occur once in their defining
+    module, as selected by the already-monomorphized IR.
+    """
+    output = Path(output)
+    canonical_cache = output / ".native-cache"
+    cache = Path(cache_output) / ".native-cache" if cache_output is not None else canonical_cache
+    cache.mkdir(parents=True, exist_ok=True)
+    command = [arg for arg in command if not arg.startswith("-fdebug-prefix-map=")]
+    command += ["-fPIC", f"-fdebug-prefix-map={canonical_cache}={output}"]
+    compile_command = [*command[:-1], f"-fdebug-prefix-map={cache}={output}"]
+    header_text = ("#ifdef UNI_NATIVE_RUNTIME\n"
+                   '#define UNI_RUNTIME_STORAGE __attribute__((visibility("hidden")))\n'
+                   '#else\n#define UNI_RUNTIME_STORAGE extern __attribute__((visibility("hidden")))\n'
+                   "#define UNI_RUNTIME_INIT(...)\n#endif\n" + emitter.native_header)
+    header = cache / (sha256(header_text.encode()).hexdigest() + ".h")
+    if not header.exists() or header.read_text() != header_text:
+        write_atomic(header, header_text)
+    dependencies = dependency_identity(compile_command, header)
+    # A transactional build reads the persistent cache but writes exclusively to
+    # staging. Physical staging paths must not alter content keys or debug info.
+    dependencies = [(str(canonical_cache / header.name) if path == str(header) else path, digest)
+                    for path, digest in dependencies]
+    base = {"format": FORMAT, "command": command, "tool": tool_identity(command[0]),
+            "dependencies": dependencies}
+    include = f'#include "{header.name}"\n'
+    units = [("runtime", "#define UNI_NATIVE_RUNTIME\n" + include)]
+    units += [("module:" + name, include + body)
+              for name, body in sorted(emitter.native_modules.items())]
+    if emitter.native_entry.strip():
+        units.append(("entry", include + emitter.native_entry))
+    objects, reports = [], []
+    for name, source in units:
+        key = content_key({"base": base, "name": name, "source": source})
+        canonical_object = canonical_cache / (key + ".o")
+        reused = cached_object_valid(canonical_object, canonical_cache / (key + ".json"), key)
+        object_path, receipt_path = cache / (key + ".o"), cache / (key + ".json")
+        if reused:
+            object_path = canonical_object
+        if not reused:
+            source_path = cache / (key + ".c")
+            write_atomic(source_path, source)
+            with NamedTemporaryFile(dir=cache, suffix=".o", delete=False) as stream:
+                temporary = Path(stream.name)
+            try:
+                run([*compile_command, "-c", str(source_path), "-o", str(temporary)],
+                    check=True, capture_output=True, text=True, timeout=60)
+                # Never publish an empty result from a failed/misbehaving tool.
+                if not temporary.stat().st_size:
+                    raise ValueError("Native compiler produced an empty object")
+                object_digest = digest_file(temporary)
+                temporary.replace(object_path)
+                write_atomic(receipt_path, json.dumps({"format": FORMAT, "key": key,
+                                                       "object": object_digest}) + "\n")
+            finally:
+                temporary.unlink(missing_ok=True)
+        objects.append(object_path)
+        reports.append({"module": name, "key": key, "reused": reused,
+                        "object": str(canonical_object)})
+    write_atomic(cache / "build.json", json.dumps({"format": FORMAT, "units": reports}, indent=2) + "\n")
+    return objects
+
+
+def publish_cache(staging, output):
+    """Publish staged cache files only after all requested builds succeeded."""
+    staged = Path(staging) / ".native-cache"
+    if not staged.is_dir():
+        return
+    destination = Path(output) / ".native-cache"
+    destination.mkdir(parents=True, exist_ok=True)
+    # Publish the summary last, after all newly referenced objects and receipts.
+    for path in sorted(staged.iterdir(), key=lambda path: path.name == "build.json"):
+        path.replace(destination / path.name)

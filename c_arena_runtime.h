@@ -3,11 +3,11 @@
 #define UNI_ALLOCATION_LIMIT (64ULL * 1024ULL * 1024ULL)
 #define UNI_ARENA_GENERATION_MAX 0x7ffffffU
 #define UNI_ARENA_OWNED_BACKING 0x80000000U
-static uni_u64 uni_live_allocations = 0;
+UNI_RUNTIME_STORAGE uni_u64 uni_live_allocations UNI_RUNTIME_INIT(= 0);
 typedef struct { uni_u64 size; uni_u32 next; uni_u32 state; } uni_domain_block;
 _Static_assert(sizeof(uni_domain_block)==16, "domain header must occupy 16 bytes");
 typedef struct { unsigned char *backing; uni_u64 budget, used, live; uni_u32 generation; } uni_arena_slot;
-static uni_arena_slot uni_arenas[8];
+UNI_RUNTIME_STORAGE uni_arena_slot uni_arenas[8];
 static uni_arena_slot *uni_arena_lookup(uni_u64 token) {
     uni_u32 index=(uni_u32)(token & 15);
     if (!index || index>8 || token>0x7fffffffULL) uni_trap();
@@ -18,8 +18,8 @@ static uni_arena_slot *uni_arena_lookup(uni_u64 token) {
 #ifndef UNI_REGION_ONLY
 #ifdef __wasm__
 extern unsigned char __heap_base;
-static uni_u32 uni_domain_blocks=0;
-static uni_u64 uni_heap_end=0;
+UNI_RUNTIME_STORAGE uni_u32 uni_domain_blocks UNI_RUNTIME_INIT(= 0);
+UNI_RUNTIME_STORAGE uni_u64 uni_heap_end UNI_RUNTIME_INIT(= 0);
 #endif
 static void *uni_allocate(uni_u64 bytes) {
     if (!bytes || bytes>UNI_ALLOCATION_LIMIT) return 0;

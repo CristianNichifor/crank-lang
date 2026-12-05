@@ -1,4 +1,10 @@
 /* The small platform runtime. No allocator is used by fixed-size values. */
+#ifndef UNI_RUNTIME_STORAGE
+#define UNI_RUNTIME_STORAGE static
+#endif
+#ifndef UNI_RUNTIME_INIT
+#define UNI_RUNTIME_INIT(...) __VA_ARGS__
+#endif
 typedef signed char uni_i8;
 typedef unsigned char uni_u8;
 typedef int uni_i32;
@@ -51,12 +57,12 @@ static int uni_str_eq(uni_str a, uni_str b) {
    deterministic ceiling makes allocation failure testable on every platform. */
 #ifndef UNI_FREESTANDING
 #define UNI_ALLOCATION_LIMIT (64ULL * 1024ULL * 1024ULL)
-static uni_u64 uni_live_allocations = 0;
+UNI_RUNTIME_STORAGE uni_u64 uni_live_allocations UNI_RUNTIME_INIT(= 0);
 #ifdef __wasm__
 extern unsigned char __heap_base;
 typedef struct uni_block { uni_u64 size; struct uni_block *next; int free; } uni_block;
-static uni_block *uni_blocks = 0;
-static uni_u64 uni_heap_end = 0;
+UNI_RUNTIME_STORAGE uni_block *uni_blocks UNI_RUNTIME_INIT(= 0);
+UNI_RUNTIME_STORAGE uni_u64 uni_heap_end UNI_RUNTIME_INIT(= 0);
 static void *uni_allocate(uni_u64 bytes) {
     if (!bytes) return 0;
     if (bytes > UNI_ALLOCATION_LIMIT) return 0;
