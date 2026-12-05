@@ -399,3 +399,18 @@ pA owns the parser contract (`docs/CONFIG-HASHED.md`). The linear parser, its po
 - **Comparison limitation, not a defect.** The ports partition chains in place and use a slot struct. Unified relocates through a reserved scratch buffer and copies the composite into a Text. Work, peak storage and out-of-memory points therefore differ, and the README must say so. No equal-allocation or compiler-only claim is made.
 
 `examples/config-hashed-report.uni` is in the direct-Wasm required list. The first gate for this slice failed at the old 240 s unit timeout before conformance ran. Its log is kept, and its leftover `report.json` from the Map gate is labelled stale and is not evidence.
+
+## 16. Insert-only Set (independent checks)
+
+pA owns the library contract (`docs/SET.md`). `core.set` wraps a private `Map(bool)` and provides `create`, `insert`, `has` and `size`. Removal, iteration and union are not in this slice. Evidence is in `tests/test_set.py`.
+
+- **Duplicates.** `insert` of a present key returns `false`, with `live_allocations` and `size` unchanged. This holds for 40 keys, the empty key, 240 colliding keys and an instance with no memory left.
+- **Invalid UTF-8.** Malformed, overlong, surrogate and out-of-range keys give `invalid UTF-8`, never `false`, with no allocation and no change. `has` of an invalid slice is `false`. Valid multibyte keys work.
+- **Owned copies.** Changing or dropping the source buffer after `insert` does not change the set. Prefixes and extensions are distinct keys.
+- **Collisions and growth.** 240 keys sharing a hash residue mod 1024 are inserted starting from one bucket, then queried and reinserted (`false`, no allocation). An absent congruent key is reported absent. Checked on the interpreter (live count 0), native and both Wasm guests.
+- **Limits.** `create(0)` and `create(3)` work. `create(1048577)` and `create(usize max)` give `map too large`. `create(1048576)` is checked on native only.
+- **Fixed budget.** On three-page guests, filling until failure reports only `allocation failed`. Every acknowledged key stays present, the size is exact, and a duplicate still answers `false` without allocating. A retry at the failure point changes nothing. Three repeated calls on one instance each insert at least 50 keys and end with live count 0.
+- **Error discrimination.** In `insert`, only the exact `duplicate key` error from `Map.add` becomes `false`; every other error propagates.
+- **Privacy.** Field read, assignment, print, destructuring and the literal `Set {members: ...}` give E206 (fixture `tests/reject/set-private-members.uni`). The private helper is not importable (E204).
+
+`tests/pass/set.uni` (3, false, true, 2, 0) and `examples/set-words.uni` are in the direct-Wasm required list.

@@ -1,0 +1,36 @@
+module core.set
+
+import core.map.{Map,new,len,contains,add}
+
+// Insert-only set of valid UTF-8 keys, stored as owned Text inside a private
+// Map(bool). Inherits the Map's bounds, hash and cost (O(chain) per call, no
+// worst-case or adversarial guarantee). There is no removal in this slice.
+export type Set {
+    private members: Map(bool)
+}
+
+fn duplicate() -> !void { return fail("duplicate key") }
+
+// buckets == 0 means one bucket; more than 1048576 is "map too large".
+export fn create(buckets: usize) -> !Set {
+    return Set { members: try new(bool, buckets) }
+}
+
+// true: newly inserted. false: already present, nothing allocated or changed.
+// An invalid UTF-8 key is the error "invalid UTF-8" and changes nothing; so does
+// allocation failure ("allocation failed"), which preserves the logical contents.
+export fn insert(set: mut Set, key: []u8) -> !bool {
+    let added = add(bool, mut set.members, key, true)
+    if added == duplicate() { return false }
+    try added
+    return true
+}
+
+// Bytewise lookup; an invalid slice is simply absent.
+export fn has(set: mut Set, key: []u8) -> bool {
+    return contains(bool, mut set.members, key)
+}
+
+export fn size(set: mut Set) -> usize {
+    return len(bool, mut set.members)
+}

@@ -1,0 +1,330 @@
+"""Insert-only core.set over a private Map(bool) (docs/OPERATIONAL-CONTRACT.md
+section 16). No removal or iteration in this slice."""
+import ctypes
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from backend import build
+from conformance import checked
+from direct_wasm import build as build_direct
+from frontend import Fault
+from runtime import Interpreter
+from test_map import congruent_keys, array, ascii_key
+import test_direct_wasm as scalar
+
+ROOT = Path(__file__).resolve().parents[1]
+SET = 'import core.set.{Set,create,insert,has,size}\n'
+ERRORS = """fn invalid() -> !bool { return fail("invalid UTF-8") }
+fn oom_b() -> !bool { return fail("allocation failed") }
+fn too_large() -> !void { return fail("map too large") }
+fn oom() -> !void { return fail("allocation failed") }
+fn ok() -> !void { return }
+"""
+
+
+class SetTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        cls.folder = Path(temp.name)
+
+    def source(self, text, name):
+        path = self.folder / name
+        path.write_text(text)
+        return checked(path)
+
+    def run_main(self, text, name, limit=None):
+        lines = []
+        vm = Interpreter(self.source(text, name), lines.append, **({'limit': limit} if limit else {}))
+        vm.run('main')
+        return lines, vm.live
+
+    def rejected(self, text, codes):
+        with self.assertRaises(Fault, msg=text) as caught:
+            self.source(text, 'reject.uni')
+        self.assertIn(caught.exception.diagnostic.code, codes, caught.exception.diagnostic.message)
+
+    def guests(self, ir, name, cases, pages=None):
+        results = {}
+        for engine in ('clang', 'direct'):
+            out = self.folder / f'{name}-{engine}'
+            extra = {'wasm_memory_pages': pages} if pages else {}
+            if engine == 'clang':
+                build(ir, out, target='wasm', optimize=True, **extra)
+            else:
+                build_direct(ir, out, **extra)
+            results[engine] = scalar.DirectWasmTests.execute(self, out, cases)
+        return results
+
+    def native(self, ir, name, export, argtypes=(), restype=ctypes.c_int64, args=()):
+        out = self.folder / f'{name}-native'
+        _, manifest = build(ir, out, optimize=True, target='native')
+        fn = getattr(ctypes.CDLL(str(out / 'module.so')), manifest[export]['symbol'])
+        fn.argtypes, fn.restype = list(argtypes), restype
+        return fn(*args)
+
+    def test_duplicates_return_false_without_allocating(self):
+        # Every probe step returns a distinct negative code on failure.
+        ir = self.source(SET + ERRORS + ascii_key() + """
+fn run() -> !i64 {
+    mut s = try create(2)
+    mut i: u32 = 0
+    while i < 40 {
+        if !(try insert(mut s, key(i).view())) { return -1 }
+        i += 1
+    }
+    let live = live_allocations()
+    i = 0
+    while i < 40 {
+        if try insert(mut s, key(i).view()) { return -2 }
+        if live_allocations() != live { return -3 }
+        i += 1
+    }
+    if size(mut s) != 40 { return -4 }
+    // Empty key, then its duplicate.
+    if !(try insert(mut s, [0]u8 {}.view())) { return -5 }
+    let after = live_allocations()
+    if try insert(mut s, [0]u8 {}.view()) { return -6 }
+    if live_allocations() != after or size(mut s) != 41 { return -7 }
+    if !has(mut s, [0]u8 {}.view()) or has(mut s, key(40).view()) { return -8 }
+    return size(mut s) as i64
+}
+export fn probe() -> i64 { return run() catch -100 }
+fn main() -> !void {
+    print(try run())
+    print(live_allocations())
+    return
+}
+""", 'dup.uni')
+        lines = []
+        vm = Interpreter(ir, lines.append)
+        vm.run('main')
+        self.assertEqual((lines, vm.live), (['41', '0'], 0))
+        for engine, got in self.guests(ir, 'dup', [('probe', [])]).items():
+            self.assertEqual(got, [{'value': '41'}], engine)
+
+    def test_invalid_utf8_is_an_error_and_changes_nothing(self):
+        ir = self.source(SET + ERRORS + """
+fn run() -> !i64 {
+    mut s = try create(0)
+    if !(try insert(mut s, [2]u8 {104, 105}.view())) { return -1 }
+    let live = live_allocations()
+    let bad = [6]u8 {195, 40, 192, 128, 104, 255}
+    mut i: usize = 0
+    while i < 6 {
+        let word = bad[i..i + 2]
+        if insert(mut s, word) != invalid() { return -2 }
+        if live_allocations() != live or size(mut s) != 1 { return -3 }
+        if has(mut s, word) { return -4 }
+        i += 2
+    }
+    // A lone surrogate and an overlong form are also rejected.
+    if insert(mut s, [3]u8 {237, 160, 128}.view()) != invalid() { return -5 }
+    if insert(mut s, [4]u8 {244, 144, 128, 128}.view()) != invalid() { return -6 }
+    if live_allocations() != live or size(mut s) != 1 { return -7 }
+    // Valid multibyte keys work.
+    if !(try insert(mut s, [3]u8 {226, 130, 172}.view())) { return -8 }
+    if try insert(mut s, [3]u8 {226, 130, 172}.view()) { return -9 }
+    return size(mut s) as i64
+}
+export fn probe() -> i64 { return run() catch -100 }
+fn main() -> !void {
+    print(try run())
+    return
+}
+""", 'invalid.uni')
+        lines, live = self.run_main_ir(ir)
+        self.assertEqual((lines, live), (['2'], 0))
+        for engine, got in self.guests(ir, 'invalid', [('probe', [])]).items():
+            self.assertEqual(got, [{'value': '2'}], engine)
+
+    def run_main_ir(self, ir, limit=None):
+        lines = []
+        vm = Interpreter(ir, lines.append, **({'limit': limit} if limit else {}))
+        vm.run('main')
+        return lines, vm.live
+
+    def test_stored_keys_are_independent_owned_copies(self):
+        ir = self.source(SET + ERRORS + """
+fn run() -> !i64 {
+    mut s = try create(4)
+    mut word = try buffer(u8, 3)
+    word[0] = 97
+    word[1] = 98
+    word[2] = 99
+    if !(try insert(mut s, word.view())) { return -1 }
+    word[1] = 120
+    if !has(mut s, [3]u8 {97, 98, 99}.view()) { return -2 }
+    if has(mut s, word.view()) { return -3 }
+    let freed = move word
+    if !has(mut s, [3]u8 {97, 98, 99}.view()) { return -4 }
+    // Prefixes and extensions are distinct keys.
+    if has(mut s, [2]u8 {97, 98}.view()) or has(mut s, [4]u8 {97, 98, 99, 0}.view()) { return -5 }
+    if !(try insert(mut s, [4]u8 {97, 98, 99, 0}.view())) { return -6 }
+    return size(mut s) as i64
+}
+export fn probe() -> i64 { return run() catch -100 }
+fn main() -> !void {
+    print(try run())
+    return
+}
+""", 'copy.uni')
+        self.assertEqual(self.run_main_ir(ir), (['2'], 0))
+        for engine, got in self.guests(ir, 'copy', [('probe', [])]).items():
+            self.assertEqual(got, [{'value': '2'}], engine)
+
+    def test_forced_collisions_and_growth(self):
+        keys = congruent_keys(240)
+        flat = b''.join(keys)
+        absent = congruent_keys(241)[-1]
+        program = SET + ERRORS + f"""
+fn words() -> [{len(flat)}]u8 {{
+    return {array(flat)}
+}}
+fn run() -> !i64 {{
+    mut s = try create(1)
+    let all = words()
+    mut i: usize = 0
+    while i < 240 {{
+        if !(try insert(mut s, all[i * 6..i * 6 + 6])) {{ return -1 }}
+        i += 1
+    }}
+    let live = live_allocations()
+    i = 0
+    while i < 240 {{
+        if !has(mut s, all[i * 6..i * 6 + 6]) {{ return -2 }}
+        if try insert(mut s, all[i * 6..i * 6 + 6]) {{ return -3 }}
+        i += 1
+    }}
+    if live_allocations() != live {{ return -4 }}
+    if has(mut s, {array(absent)}.view()) {{ return -5 }}
+    return size(mut s) as i64
+}}
+export fn probe() -> i64 {{ return run() catch -100 }}
+fn main() -> !void {{
+    print(try run())
+    print(live_allocations())
+    return
+}}
+"""
+        ir = self.source(program, 'collide.uni')
+        self.assertEqual(self.run_main_ir(ir, limit=200000000), (['240', '0'], 0))
+        self.assertEqual(self.native(ir, 'collide', 'probe'), 240)
+        for engine, got in self.guests(ir, 'collide', [('probe', [])]).items():
+            self.assertEqual(got, [{'value': '240'}], engine)
+
+    def test_create_limits(self):
+        ir = self.source(SET + ERRORS + """
+fn made(n: usize) -> !void {
+    mut s = try create(n)
+    if size(mut s) != 0 { return fail("bad") }
+    if !(try insert(mut s, [1]u8 {120}.view())) { return fail("bad") }
+    return
+}
+export fn probe() -> i32 {
+    if made(0) != ok() or made(3) != ok() { return -1 }
+    if made(1048577) != too_large() { return -2 }
+    if made(18446744073709551615) != too_large() { return -3 }
+    if live_allocations() != 0 { return -4 }
+    return 1
+}
+export fn biggest() -> i32 {
+    if made(1048576) == ok() { return 1 }
+    return 0
+}
+fn main() -> !void {
+    print(probe())
+    return
+}
+""", 'limits.uni')
+        self.assertEqual(self.run_main_ir(ir), (['1'], 0))
+        self.assertEqual(self.native(ir, 'limits', 'biggest', restype=ctypes.c_int32), 1)
+        for engine, got in self.guests(ir, 'limits', [('probe', [])]).items():
+            self.assertEqual(got, [{'value': '1'}], engine)
+
+    def test_fixed_budget_failure_keeps_contents_and_recovers(self):
+        # Three-page guests: fill until allocation failure; only that error may
+        # occur, every acknowledged key stays present and the size is exact.
+        ir = self.source(SET + ERRORS + """
+fn key(i: u32) -> [5]u8 {
+    return [5]u8 {107, (48 + i / 1000 % 10) as u8, (48 + i / 100 % 10) as u8,
+                  (48 + i / 10 % 10) as u8, (48 + i % 10) as u8}
+}
+fn fill(s: mut Set, from: u32) -> !u32 {
+    mut i = from
+    while i < 9999 {
+        let added = insert(mut s, key(i).view())
+        if added == oom_b() { return i }
+        if !(try added) { return fail("duplicate") }
+        i += 1
+    }
+    return i
+}
+fn check(s: mut Set, count: u32) -> !void {
+    mut i: u32 = 0
+    while i < count {
+        if !has(mut s, key(i).view()) { return fail("lost") }
+        i += 1
+    }
+    if has(mut s, key(count).view()) { return fail("phantom") }
+    if size(mut s) != count as usize { return fail("size") }
+    // Duplicates still answer false without allocating, even when full.
+    let live = live_allocations()
+    if count > 0 and (try insert(mut s, key(0).view())) { return fail("dup") }
+    if live_allocations() != live { return fail("dup alloc") }
+    return
+}
+fn run() -> !i64 {
+    mut s = try create(1)
+    let first = try fill(mut s, 0)
+    try check(mut s, first)
+    // Retrying at the failure point fails the same way and changes nothing.
+    let again = try fill(mut s, first)
+    try check(mut s, again)
+    if again < first { return -1 }
+    return first as i64
+}
+export fn probe() -> i64 {
+    let got = run() catch -100
+    if live_allocations() != 0 { return -200 }
+    return got
+}
+""", 'budget.uni')
+        results = self.guests(ir, 'budget', [('probe', [])] * 3, pages=3)
+        for engine, got in results.items():
+            values = [int(row['value']) for row in got]
+            self.assertTrue(all(v >= 50 for v in values), (engine, values))
+
+    def test_internals_stay_private(self):
+        base = SET + 'fn main() -> !void {\n    mut s = try create(1)\n'
+        for body in ['    let m = s.members\n', '    s.members = s.members\n',
+                     '    print(s.members)\n',
+                     '    let Set {members: m} = move s\n']:
+            self.rejected(base + body + '    return\n}\n', {'E206'})
+        self.rejected(SET + 'import core.map.{Map,new}\nfn main() -> !void {\n'
+                      '    let s = Set {members: try new(bool, 1)}\n    return\n}\n', {'E206'})
+        self.rejected('import core.set.{duplicate}\nfn main() -> void { return }\n', {'E204'})
+
+    def test_only_duplicate_key_maps_to_false(self):
+        # Every other Map.add error (allocation failed, map too large) must
+        # propagate; the budget test observes allocation failure as an error.
+        source = (ROOT / 'core/set.uni').read_text()
+        body = source[source.index('export fn insert'):source.index('export fn has')]
+        self.assertIn('fn duplicate() -> !void { return fail("duplicate key") }', source)
+        self.assertEqual(body.count('add(bool, mut set.members, key, true)'), 1)
+        self.assertIn('if added == duplicate() { return false }', body)
+        self.assertIn('try added', body)
+        self.assertNotIn('catch', body)
+
+    def test_pass_fixture_exact_output(self):
+        run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', ROOT / 'tests/pass/set.uni'],
+                             capture_output=True, timeout=60)
+        self.assertEqual((run.returncode, run.stdout), (0, b'3\nfalse\ntrue\n2\n0\n'), run.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()

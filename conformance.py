@@ -71,6 +71,7 @@ DIRECT_REQUIRED = {
     "tests/pass/scoped-alias.uni", "examples/scoped-alias.uni",
     "tests/pass/map.uni", "examples/map-words.uni",
     "examples/config-hashed-report.uni",
+    "tests/pass/set.uni", "examples/set-words.uni",
     "tests/pass/buffer-fallback.uni", "tests/pass/condition-cleanup.uni",
     "tests/pass/origins.uni", "tests/pass/ownership.uni",
     "tests/pass/wasm-owner-allocation.uni", "tests/pass/wasm-owner-branches.uni",
