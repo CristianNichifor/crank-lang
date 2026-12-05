@@ -1,0 +1,94 @@
+# Arena configuration parser benchmark preparation
+
+No benchmark measurements have been run. This directory is separate from the
+unchanged linear and hashed ports/reports.
+
+All four standalone C/Rust/Go/Zig arena ports exist and have each passed the
+223 shared oracle/collision/workload cases in correctness-only runs. The combined
+hosted collection/parser gate passed 1,108 conformance checks, 112 sanitizer
+checks and 580 direct-Wasm coverage entries over 147 fixtures, with zero
+unsupported fixtures. No performance samples are established by those checks.
+
+All variants must implement the same byte grammar, diagnostic ordering/spans,
+owned decoded fields, source-order digest and chained duplicate index. The index
+starts at eight buckets, doubles at two entries per active bucket, uses
+`h = (31*h + byte) % 1000000007` from seven, and resolves full-byte collisions.
+The shared independent oracle/collision/workload corpus is imported from
+`benchmark_config_hashed.py`; it is not regenerated with a changed seed.
+
+Parser-owned storage uses one explicit 64 MiB bump arena created after input is
+read. Carves charge a 16-byte header plus 16-byte-rounded payload, including
+zero-capacity descriptors. Logical releases decrement live carve counts but do
+not reclaim bump space. Old growth slabs, composite temporaries and scratch
+allocations remain charged. Input and I/O buffers stay outside this arena.
+
+The ports mirror the Map's staged rehash: grow outer descriptors and empty
+bucket owners, reserve target buckets, reserve scratch, then move whole entries.
+Successful preparation carves survive later preparation failure. It tracks
+initialized outer buckets separately from active buckets and releases every
+live carve before arena destruction/output. Each accepted insertion hashes before duplicate lookup and again after optional
+rehash. It validates the offered composite once and the stored Text bytes once.
+The full-input UTF-8 pass and scanner precede per-entry allocation, as in Unified.
+
+These are custom bounded bump implementations. The Rust port does not use
+bumpalo, and the Zig port does not use `std.heap.ArenaAllocator`; those named
+allocator baselines would be separate experiments. C and Rust own aligned raw
+backing allocations; Zig uses `std.heap.page_allocator.rawAlloc/rawFree` for its aligned parser
+backing and a custom typed carve wrapper; input remains on `init.gpa`. The raw
+backing calls intentionally bypass generic Allocator alloc/free's ReleaseSafe
+undefined-byte splats. Installed-source and pre-change binary inspection showed
+those generic wrappers touched the full 64 MiB on both allocation and free,
+which would add unrelated safety-fill work to this custom bump comparison. Go uses a zeroed GC-owned backing slab with up to 15 alignment
+padding bytes outside its 64 MiB usable budget, integer-offset descriptors and
+logical close before output; the GC decides when backing pages are reclaimed.
+Go's input, runtime metadata and GC remain outside the parser arena. Rust uses
+recursive typed drops; cleanup order/layout and Unicode implementations differ.
+Zig adds explicit descriptor-size padding for its owned byte fields and index
+slots so typed payload-size charges match native Unified's three-word buffers;
+this is not a representation or compiler equivalence claim.
+
+The implementations align logical capacity/growth and allocation order;
+matching output alone does not establish matching work. Port representations,
+Unicode implementations, checks and compiler optimization can still differ.
+Document every remaining difference before measurement. Header layout used by
+these standalone ports is an experiment implementation, not the language ABI;
+reference ports do not implement general Arena token/generation APIs.
+
+After the clean source checkpoint and final preflight, the commands are:
+
+```sh
+python3 benchmark_config_arena.py verify --output-dir /tmp/config-arena-verify
+python3 benchmark_config_arena.py measure --output-dir /tmp/config-arena-measure --samples 5
+```
+
+Measurement requires the owner's clean frozen snapshot and quiet-window
+clearance. Use a fresh directory. Record exact commands/tool versions and all
+source/input/artifact hashes. Native process wall time includes startup, input,
+output and cleanup. Wasm first/fourth guest time excludes Node startup,
+compilation and instantiation; fourth calls have three checked warmups and do
+not guarantee steady state. These metrics must not be compared directly.
+
+No speedup, memory-footprint or equal-exhaustion claim is established by these
+sources. Historical linear/hashed reports use different snapshots and machine
+conditions and are not a controlled causal comparison.
+
+Current measurement runs require a separate checked large-input RSS observation
+for every variant. Linux `wait4` supplies the exact child process peak in KiB;
+Wasm uses a fresh Node process/instance and first guest call. This is whole
+process memory, including Node runtime, Go GC, input and backing allocations,
+not parser live heap usage. These observations are outside timed samples.
+Unsupported platforms or missing RSS abort before a performance report is
+accepted. Historical reports are not rewritten.
+
+The RSS collector is a small native C supervisor that starts before the target
+and forks/executes it after the supervisor's own exec. This avoids inheriting a
+large Python benchmark driver's resident-memory floor. The helper is compiled
+and checked before benchmark builds/timed intervals; raw metadata records its
+source/binary hashes and compiler command/version. Linux `ru_maxrss == 0` is
+retained as a valid kernel-granularity observation; zeros are not selectively
+retried or replaced. Source hashes include both collector sources and tests.
+
+The measurement output preserves the collector executable and C source under
+`rss-collector/`. Raw metadata retains the actual compile command and build
+paths as well as persistent paths and source/binary hashes. Both the executed
+collector and preserved files are rehashed before a report is accepted.

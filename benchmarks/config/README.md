@@ -60,8 +60,12 @@ hashing occur outside timed intervals.
   compiler work. This is not a cache-cold clean-build comparison.
 - Artifact bytes are unstripped as-built sizes, not normalized release sizes.
   Debug metadata and language runtimes differ.
-- Peak RSS comes from a separate single `/usr/bin/time` run on the large input.
-  It includes language runtime/Node and is not parser live heap usage.
+- Current measurements require one separate large-input peak RSS observation
+  per variant, using Linux `wait4` for the exact target child. Values are KiB
+  for the whole process, including Node runtime and Go GC, not live parser heap.
+  Wasm RSS uses a fresh process/instance and its first call. These runs are
+  outside timed samples; unsupported platforms fail before timing starts.
+  Existing archived records without RSS remain missing data; they are unchanged.
 
 Ranges are observed min–max, not confidence intervals. Small process timings
 can be dominated by startup and scheduling. Fourth calls may still include
@@ -70,3 +74,16 @@ results do not generalize to hash-based configuration parsers. There is no
 machine-wide isolation or claimed explanation of V8 internals.
 
 The release package remains a small [experimental source snapshot](../../docs/MVP-QUICKSTART.md).
+
+The RSS collector is a small native C supervisor that starts before the target
+and forks/executes it after the supervisor's own exec. This avoids inheriting a
+large Python benchmark driver's resident-memory floor. The helper is compiled
+and checked before benchmark builds/timed intervals; raw metadata records its
+source/binary hashes and compiler command/version. Linux `ru_maxrss == 0` is
+retained as a valid kernel-granularity observation; zeros are not selectively
+retried or replaced. Source hashes include both collector sources and tests.
+
+The measurement output preserves the collector executable and C source under
+`rss-collector/`. Raw metadata retains the actual compile command and build
+paths as well as persistent paths and source/binary hashes. Both the executed
+collector and preserved files are rehashed before a report is accepted.

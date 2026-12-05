@@ -68,9 +68,26 @@ time. Report medians and observed min/max, source/input/artifact hashes, exact
 commands, tool versions and raw samples. Recheck all hashes after the run.
 
 OS caches and runtime allocators differ; Go uses GC and has different OOM
-behavior. Artifact sizes include runtime/debug metadata. RSS is collected only
-if `/usr/bin/time` exists; otherwise there is no memory-footprint comparison.
+behavior. Artifact sizes include runtime/debug metadata. Current measurements
+require one separate large-input, first-call/process peak RSS observation per
+variant from Linux `wait4` of the exact target child. KiB values include the
+whole process, Node runtime and Go GC; they are not live parser heap. Collection
+failure aborts measurement, and unsupported platforms fail before timing starts.
+Historical records without RSS remain missing data and are unchanged.
 First-fit Wasm allocation without splitting/coalescing can fragment despite
 leak-free cleanup; repeated-instance recovery does not promise original capacity.
 Historical linear reports have different snapshots and machine conditions, so
 they are not a controlled causal comparison with this run.
+
+The RSS collector is a small native C supervisor that starts before the target
+and forks/executes it after the supervisor's own exec. This avoids inheriting a
+large Python benchmark driver's resident-memory floor. The helper is compiled
+and checked before benchmark builds/timed intervals; raw metadata records its
+source/binary hashes and compiler command/version. Linux `ru_maxrss == 0` is
+retained as a valid kernel-granularity observation; zeros are not selectively
+retried or replaced. Source hashes include both collector sources and tests.
+
+The measurement output preserves the collector executable and C source under
+`rss-collector/`. Raw metadata retains the actual compile command and build
+paths as well as persistent paths and source/binary hashes. Both the executed
+collector and preserved files are rehashed before a report is accepted.

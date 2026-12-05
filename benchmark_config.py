@@ -15,6 +15,7 @@ import sys
 import time
 
 from tests.test_config_program import oracle, summary, vectors
+from benchmark_rss import METHOD as RSS_METHOD, prepare_collector, run_with_peak_rss
 
 ROOT = Path(__file__).resolve().parent
 WASM = ('direct-wasm', 'clang-wasm')
@@ -106,7 +107,7 @@ def workloads():
 
 
 def sources():
-    paths = [*ROOT.glob('*.py'), *ROOT.glob('*.h'), *ROOT.glob('*.mjs'),
+    paths = [ROOT/'benchmark_rss.py', ROOT/'benchmark_rss.c', ROOT/'tests/test_benchmark_rss.py', ROOT/'tests/test_config_rss.py', *ROOT.glob('*.py'), *ROOT.glob('*.h'), *ROOT.glob('*.mjs'),
              *ROOT.glob('core/*.uni'), *ROOT.glob('benchmarks/config/main.*'),
              ROOT/'examples/config-report.uni', ROOT/'tests/test_config_program.py',
              *ROOT.glob('examples/config/*.cfg'), ROOT/'tests/test_config_benchmarks.py']
@@ -159,6 +160,30 @@ def verification_fingerprint():
                           separators=(",", ":")).encode())
 
 
+def collect_peak_rss(dest, key, tools, wire, expected):
+    """One separate Linux child-process peak RSS observation, checked exactly."""
+    run = run_with_peak_rss(execution_args(dest,key,tools,expected),
+                            input=wire, cwd=ROOT, timeout=300)
+    if key in WASM:
+        if run.returncode:
+            raise RuntimeError(f'RSS Node host failed ({run.returncode}): '+run.stderr.decode(errors='replace'))
+        try:
+            result = json.loads(run.stdout)
+            actual = (result['status'],base64.b64decode(result['stdout_base64'],validate=True))
+            consumed = result['consumed_bytes']
+        except (ValueError, KeyError, TypeError) as error:
+            raise RuntimeError('Invalid RSS guest result; stderr: '+run.stderr.decode(errors='replace')) from error
+        if consumed != len(wire):
+            raise AssertionError(f'RSS guest consumed {consumed} of {len(wire)} bytes; stderr: {run.stderr!r}')
+    else:
+        actual = (run.returncode,run.stdout)
+    if actual != expected:
+        raise AssertionError(f'{key} RSS run: expected {expected!r}, got {actual!r}; stderr: {run.stderr!r}')
+    if type(run.peak_rss_kib) is not int or run.peak_rss_kib < 0:
+        raise RuntimeError(f'{key}: missing or invalid Linux child peak RSS')
+    return run.peak_rss_kib
+
+
 def verify(dest, tools):
     unique = verification_cases()
     counts = {}
@@ -198,18 +223,18 @@ def render(report):
                        for m in ['process_ms','guest_ms','compile_ms','instantiate_ms']]
                 lines.append(f'| {size} | {key} | {mode} | '+ ' | '.join(cells)+' |')
     if report.get('rss_kib'):
-        lines += ['', '| Variant | Large-input process peak RSS (KiB) |', '| --- | ---: |']
+        lines += ['', '| Variant | Large-input whole-process peak RSS (Linux KiB) |', '| --- | ---: |']
         for key, value in report['rss_kib'].items():
             lines.append(f'| {key} | {value} |')
     else:
-        lines += ['', 'Peak RSS was not collected: `/usr/bin/time` was unavailable. No memory-footprint comparison is established.']
+        lines += ['', 'Peak RSS is missing from this historical record. Current measurement runs require Linux wait4 RSS for every variant; no memory-footprint comparison is established for this record.']
     lines += ['', '## Method and limitations', '',
               f'- {report["rounds"]} seeded randomized rounds; independent build and execution orders. Every result checked against an independent oracle; fourth-call samples have three checked warmups on a fresh instance.',
               '- Warm, unmanaged OS/toolchain caches. Full build means the complete command invocation, including artifact generation; cached Go/Zig builds may reuse compiler work.',
               '- Project-only quiet window, no machine-wide isolation. Range is observed min–max, not a confidence interval. No causal V8 tiering or universal speedup claim.',
               '- Linear duplicate detection is quadratic in entry count for every port. Unicode validator implementations and allocator/runtime behavior differ; Go includes GC. No equal-OOM or equal-peak-memory guarantee across language runtimes.',
               '- Artifact sizes are as-built, unstripped and include differing debug metadata/runtime payloads. Clang Wasm and native Unified retain default debug settings; see exact commands.',
-              '- When available, RSS is a separate single process peak observation in KiB, includes runtime/Node and is not live parser heap usage. RSS runs are outside timed samples.',
+              '- RSS is a mandatory separate single large-input, first-call/process observation from Linux wait4 of the exact target child, in KiB. It includes the whole process, Node runtime and Go GC; it is not live parser heap usage and is outside timed samples.',
               '- Fourth-mode process wall includes all four calls; guest_ms times only the fourth. Native process wall and Wasm first/fourth guest time are distinct metrics. Fourth-call timing may include tiering and allocator reuse; it is not guaranteed steady state.',
               '', 'Exact commands, tool versions, source/artifact/input hashes, all samples and separate RSS observations are in raw.json.', '']
     return '\n'.join(lines)
@@ -223,8 +248,26 @@ def main():
     args=parser.parse_args()
     if args.samples < 3:
         parser.error('--samples must be at least 3')
+    if args.phase == 'measure' and (not sys.platform.startswith('linux') or not hasattr(os, 'wait4')):
+        parser.error('measurement requires Linux wait4 child peak RSS collection')
     dest=args.output_dir.resolve()
     dest.mkdir(parents=True,exist_ok=True)
+    rss_collector=None
+    if args.phase == 'measure':
+        try:
+            prepared=prepare_collector()
+            collector_dir=dest/'rss-collector'
+            collector_dir.mkdir(parents=True,exist_ok=True)
+            binary=collector_dir/'rss-supervisor'
+            source=collector_dir/'benchmark_rss.c'
+            shutil.copy2(prepared['binary'],binary)
+            shutil.copy2(prepared['source'],source)
+            if sha(binary.read_bytes()) != prepared['binary_sha256'] or sha(source.read_bytes()) != prepared['source_sha256']:
+                raise RuntimeError('preserved RSS collector differs from prepared collector')
+            rss_collector={**prepared, 'build_binary':prepared['binary'], 'build_source':prepared['source'],
+                           'binary':str(binary), 'source':str(source)}
+        except Exception as error:
+            parser.error(f'Linux child RSS collection is unavailable: {error}')
     tools=discover_tools()
     before=sources()
     cases_before=verification_fingerprint()
@@ -263,20 +306,24 @@ def main():
                 metrics=execute(dest,key,tools,wire,expected,3 if mode=='fourth' else 0)
                 report['samples'].append({'round':round_id,'input':size,'variant':key,'mode':mode,'metrics':metrics})
             print(f'Round {round_id+1}/{args.samples} checked',flush=True)
-        if Path('/usr/bin/time').exists():
-            wire,expected=workloads()['large']
-            for key in commands:
-                rss=dest/'rss.txt'
-                run=command(['/usr/bin/time','-f','%M','-o',str(rss),*execution_args(dest,key,tools,expected)],data=wire)
-                if key in WASM:
-                    r=json.loads(run.stdout)
-                    actual=(r['status'],base64.b64decode(r['stdout_base64']))
-                else:
-                    actual=(run.returncode,run.stdout)
-                if actual!=expected:
-                    raise AssertionError('RSS run differed')
-                report['rss_kib'][key]=int(rss.read_text().strip())
+        wire,expected=workloads()['large']
+        for key in commands:
+            report['rss_kib'][key]=collect_peak_rss(dest,key,tools,wire,expected)
+        report['rss_method']={
+            'method':RSS_METHOD, 'collector_build':rss_collector,
+            'collector':'Linux wait4 of the exact target child in an isolated supervisor',
+            'unit':'KiB', 'input':'large', 'observations_per_variant':1,
+            'invocation':'one native process or Wasm first-call process/instance',
+            'scope':'whole target process peak, including Node runtime and Go GC; not live parser heap',
+            'kernel_granularity':'a reported zero is retained as a valid wait4 observation; no selective retries',
+            'separate_from_timed_samples':True,
+        }
         report['report_note']='Project-only quiet window; warm unmanaged caches; no machine-wide isolation.'
+    if rss_collector is not None:
+        if sha(Path(rss_collector['binary']).read_bytes()) != rss_collector['binary_sha256'] or sha(Path(rss_collector['source']).read_bytes()) != rss_collector['source_sha256']:
+            raise AssertionError('Preserved RSS collector changed during run')
+        if sha(Path(rss_collector['build_binary']).read_bytes()) != rss_collector['binary_sha256']:
+            raise AssertionError('Executed RSS collector changed during run')
     if sources()!=before or inventory(dest,commands)!=artifacts or verification_fingerprint()!=cases_before:
         raise AssertionError('Sources/artifacts changed during run')
     report['post_hashes_verified']=True
