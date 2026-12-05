@@ -1,3 +1,10 @@
 __pycache__/
 outputs/
 *.pyc
+
+# Local worktrees and agent/tool state are not publication inputs.
+.worktrees/
+.agents/
+.codex/
+.aws/
+.venv/

@@ -14,6 +14,12 @@ commit-pinned source package and native/direct/Clang Wasm smoke checks.
 [Configuration application benchmarks](benchmarks/config/RESULTS.md) compare
 equivalent C, Rust, Go and Zig ports with the Unified backends.
 
+## Project status
+
+Unified is a work in progress. See [the implementation roadmap](docs/FOUNDATION-EXECUTION.md)
+for completed, validated and pending foundations. Published benchmark archives
+record specific local experiments, not universal performance guarantees.
+
 ## Run a program
 
 From this directory:
@@ -37,8 +43,10 @@ node wasm-call.mjs outputs/telemetry __run
 ```
 
 Python 3.10+ runs the compiler/interpreter. Native compilation needs Clang; Wasm
-also needs wasm-ld. Node runs the supplied Wasm host. There are no third-party
-Python dependencies. These tools were already installed on this machine.
+also needs wasm-ld. Node runs the supplied Wasm host. The compiler/interpreter have no third-party
+Python dependencies. Install the target toolchains separately; optional Wasmtime
+validation uses its pinned Python dependency. See [CI setup](docs/CI.md) for
+reproducible runner commands and [contributing](CONTRIBUTING.md) for the full gate.
 
 ## Try the real multi-file CLI
 
