@@ -62,6 +62,26 @@ def address_taken_bindings(fn, ir):
     return taken
 
 
+def loop_slice_bindings(fn):
+    """Find direct slice descriptor reads repeated by a lexical loop."""
+    used = set()
+    pending = [(node, False) for node in fn.children]
+    while pending:
+        node, in_loop = pending.pop()
+        in_loop = in_loop or node.kind in {"while", "for"}
+        source = None
+        if in_loop and (node.kind == "index" or (node.kind == "member" and node.value == "len")):
+            source = node.children[0]
+        elif node.kind == "for" and not (node.attrs["mutable"] or node.attrs.get("borrow_alias")):
+            source = node.children[0]
+        if source is not None and source.kind == "name" and source.attrs["resolved"].name == "slice":
+            used.add(source.attrs["binding"])
+        pending.extend((child, in_loop) for child in expression_children(node))
+        pending.extend((child, in_loop) for child in node.attrs.get("body", ()))
+        pending.extend((child, in_loop) for child in node.attrs.get("else", ()))
+    return used
+
+
 class MemoryEmitter(FunctionEmitter):
     def __init__(self, backend, fn):
         self.backend, self.fn = backend, fn
@@ -71,6 +91,8 @@ class MemoryEmitter(FunctionEmitter):
         # env holds either a Wasm local index or bytecode for a memory address.
         # Both survive the shallow environment snapshot used by deferred calls.
         self.address_taken = address_taken_bindings(fn, backend.ir)
+        self.slice_fields = {}
+        loop_slices = loop_slice_bindings(fn)
         self.frame_size = 0
         self.frame = self.local(Ty("u32"))
         self.setup = b""
@@ -97,6 +119,13 @@ class MemoryEmitter(FunctionEmitter):
                 if self.owns(ty):
                     self.cleanup.current.add_owner(address, ty)
                     self.bindings[p.attrs["binding"]] = address
+                if (ty.name == "slice" and not p.attrs["mutable"] and not p.attrs.get("readonly")
+                        and not self.owns(ty) and p.attrs["binding"] in loop_slices
+                        and p.attrs["binding"] not in self.address_taken):
+                    data, length = self.local(Ty("u32")), self.local(Ty("usize"))
+                    self.setup += address + memory_op("i32.load", offset=self.layout(ty).offset("data")) + local_set(data)
+                    self.setup += address + load(Ty("usize"), self.layout(ty).offset("len")) + local_set(length)
+                    self.slice_fields[p.attrs["binding"]] = (data, length)
 
     def can_promote(self, binding, ty):
         return not binding.attrs.get("readonly") and ty.name in SCALARS and binding.attrs["binding"] not in self.address_taken
@@ -322,6 +351,12 @@ class MemoryEmitter(FunctionEmitter):
         if n.kind == "index":
             source, index = n.children
             source_type = source.attrs["resolved"]
+            fields = self.cached_slice(source)
+            if fields is not None:
+                code, idx = self.capture(self.index_value(index), Ty("i64"))
+                code += trap_if(local_get(idx) + const(0, "i64") + OP["i64.lt_s"])
+                code += trap_if(local_get(idx) + local_get(fields[1]) + OP["i64.ge_u"])
+                return code + self.cached_element(fields, source_type, local_get(idx))
             code, base = self.capture(self.base_place(source), source_type)
             evaluated, idx = self.capture(self.index_value(index), Ty("i64"))
             code += evaluated
@@ -330,6 +365,13 @@ class MemoryEmitter(FunctionEmitter):
             code += trap_if(local_get(idx) + length + OP["i64.ge_u"])
             return code + self.element(local_get(base), source_type, local_get(idx))
         self.backend.fail(n, "expression has no addressable storage")
+
+    def cached_slice(self, node):
+        return self.slice_fields.get(node.attrs.get("binding")) if node.kind == "name" else None
+
+    def cached_element(self, fields, ty, index64):
+        return (local_get(fields[0]) + index64 + OP["i32.wrap_i64"]
+                + const(self.layout(ty.elem).size, "i32") + OP["i32.mul"] + OP["i32.add"])
 
     def readonly_address(self, node, target):
         source = node.attrs['resolved']
@@ -499,6 +541,9 @@ class MemoryEmitter(FunctionEmitter):
             source = n.children[0]
             source_ty = source.attrs["resolved"]
             if n.value == "len" and source_ty.name in {"array", "slice", "buffer", "str"}:
+                fields = self.cached_slice(source)
+                if fields is not None:
+                    return local_get(fields[1])
                 code, base = self.capture(self.base_place(source), source_ty)
                 return code + self.length(local_get(base), source_ty)
             return self.read(self.place(n), ty)
@@ -1110,8 +1155,12 @@ class MemoryEmitter(FunctionEmitter):
         source = n.children[0]
         ty = source.attrs["resolved"]
         by_address = n.attrs["mutable"] or n.attrs.get("borrow_alias")
-        code, base = self.capture(self.place(source) if by_address else self.expr(source), ty)
-        part, length = self.capture(self.length(local_get(base), ty), Ty("usize")); code += part
+        fields = self.cached_slice(source) if not by_address else None
+        if fields is None:
+            code, base = self.capture(self.place(source) if by_address else self.expr(source), ty)
+            part, length = self.capture(self.length(local_get(base), ty), Ty("usize")); code += part
+        else:
+            code, length = b"", fields[1]
         index = self.local(Ty("usize"))
         code += const(0, "i64") + local_set(index)
         # Continue targets a block around the body, then executes the increment.
@@ -1121,7 +1170,8 @@ class MemoryEmitter(FunctionEmitter):
         code += OP["block"] + BLOCK_VOID
         self.labels.append((object(), "continue"))
         previous = self.env.copy()
-        address = self.element(local_get(base), ty, local_get(index))
+        address = (self.element(local_get(base), ty, local_get(index)) if fields is None
+                   else self.cached_element(fields, ty, local_get(index)))
         if by_address:
             part, pointer = self.capture(address, Ty("u32")); code += part
             self.env[n.value] = local_get(pointer)
