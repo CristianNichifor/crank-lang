@@ -157,6 +157,7 @@ FOUNDATIONS = [
     ('tests/pass/fixed-region.uni', b'47\n', 47),
     ('tests/pass/key-policy.uni', b'38\n', 38),
     ('tests/pass/allocator-authority.uni', b'43\n', 43),
+    ('examples/owning-key-policies.uni', b'42\n', 42),
 ]
 FIXED_NESTED_SOURCE = '''import core.map.{new_in,add_in,get}
 import core.owned_list.{with_capacity_in,push,pop}

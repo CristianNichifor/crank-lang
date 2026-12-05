@@ -21,8 +21,9 @@ Before first publication:
    caches outside version control. Published benchmark archives should retain raw
    data, hashes and explicit measurement limitations.
 
-The project remains a work in progress. Native per-module incremental compilation
-and owning-key readonly borrowing are unfinished. Fixed-region/allocator/key-policy
+The project remains a work in progress. Native per-module object caching
+and owning-key readonly borrowing passed a combined 1,136-check integration
+gate, including native sanitizers and Direct/Clang differentials. Fixed-region/allocator/key-policy
 changes passed the recorded 1,129-check integration gate. GitHub-hosted CI still
 requires its first remote execution before any real-ARM64 validation claim. Existing non-unwinding trap semantics
 and target/resource-profile limitations remain in force.

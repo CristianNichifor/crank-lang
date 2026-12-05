@@ -92,3 +92,18 @@ The measurement output preserves the collector executable and C source under
 `rss-collector/`. Raw metadata retains the actual compile command and build
 paths as well as persistent paths and source/binary hashes. Both the executed
 collector and preserved files are rehashed before a report is accepted.
+
+Native incremental build measurements use format
+`unified.config-arena-benchmark.v2`. The preflight records the initial native
+object-cache state. Repeated build commands reuse the same output directory, so
+Unified native results measure warm incremental compilation and relinking, not
+historical full recompilation. After each native build timer stops, the harness
+reads `.native-cache/build.json` and records its hash, object units and hit/miss
+counts by round in `native_build_cache`. Source checking/emission and linking
+remain inside the build command timer. Runtime protocols are unchanged.
+
+Cold compilation needs a separate fresh-output experiment; it is not inferred
+from these repeated-build samples. Go/Zig compiler caches also remain unmanaged.
+Historical reports retain their original format/method labels and are not
+rewritten. Source pins include `native_build.py`, all root runtime headers and
+the readonly/owning-key tests, documentation and example.

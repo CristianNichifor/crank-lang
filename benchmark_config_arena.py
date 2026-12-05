@@ -99,13 +99,30 @@ def sources():
              ROOT/'benchmarks/config-arena/README.md', ROOT/'docs/CONFIG-ARENA.md',
              ROOT/'tests/test_fixed_region.py', ROOT/'tests/test_fixed_region_boundaries.py', ROOT/'tests/test_allocators.py', ROOT/'tests/test_key_policies.py',
              ROOT/'tests/pass/fixed-region.uni', ROOT/'tests/pass/allocator-authority.uni', ROOT/'tests/pass/key-policy.uni', ROOT/'tests/support/fixed-region-collections.uni',
-             ROOT/'docs/FIXED-REGIONS.md', ROOT/'docs/ALLOCATOR-AUTHORITY.md', ROOT/'docs/KEY-POLICIES.md']
+             ROOT/'docs/FIXED-REGIONS.md', ROOT/'docs/ALLOCATOR-AUTHORITY.md', ROOT/'docs/KEY-POLICIES.md',
+             ROOT/'native_build.py', ROOT/'tests/test_native_incremental.py', ROOT/'docs/native-incremental.md',
+             ROOT/'tests/test_readonly_owners.py', ROOT/'tests/test_owning_key_policies.py',
+             ROOT/'examples/owning-key-policies.uni']
     return {str(p.relative_to(ROOT)): sha(p.read_bytes()) for p in sorted(set(paths))}
 
 
 def inventory(dest, keys):
     return {k: {'bytes': artifact(dest,k).stat().st_size,
                 'sha256': sha(artifact(dest,k).read_bytes())} for k in keys}
+
+
+def native_build_cache(dest):
+    """Read object reuse evidence only after the build timer has stopped."""
+    path = dest/'unified-native/.native-cache/build.json'
+    raw = path.read_bytes()
+    record = json.loads(raw)
+    if record.get('format') != 'unified.native-objects.v1' or not record.get('units'):
+        raise AssertionError('Missing or unknown native cache evidence')
+    units = record['units']
+    if any(type(unit.get('reused')) is not bool for unit in units):
+        raise AssertionError('Invalid native cache reuse evidence')
+    return {'receipt_sha256': sha(raw), 'hits': sum(unit['reused'] for unit in units),
+            'misses': sum(not unit['reused'] for unit in units), 'units': units}
 
 
 def memory_limits(binary):
@@ -236,13 +253,20 @@ def render(report):
     lines = ['# Arena configuration parser benchmark', '',
              'Experimental local measurements; all variants implement the same byte grammar, own decoded fields, and use a chained hash index with parser-owned storage in a 64 MiB bump arena.', '',
              'Native timings include process startup, stdin/stdout and cleanup. Wasm guest timings exclude Node startup, module compilation and instantiation. These columns are not directly comparable.', '',
-             '| Variant | Artifact bytes | Full build ms, median [min–max] |',
+             ('| Variant | Artifact bytes | Build invocation ms, median [min–max] |'
+              if report.get('native_build_method') else
+              '| Variant | Artifact bytes | Full build ms, median [min–max] |'),
              '| --- | ---: | ---: |']
     def cell(xs):
         s=stats(xs)
         return f'{s["median"]:.3f} [{s["min"]:.3f}–{s["max"]:.3f}]'
     for key,item in report['artifacts'].items():
         lines.append(f'| {key} | {item["bytes"]} | {cell([r["ms"] for r in report["build_samples"] if r["variant"]==key])} |')
+    if report.get('native_build_method'):
+        lines += ['', 'Unified native repeated-build samples use warm incremental compilation and relinking, not cold/full recompilation. Cache receipts are read outside the timer.', '',
+                  '| Native rebuild round | Object hits | Object misses |', '| --- | ---: | ---: |']
+        for item in report.get('native_build_cache', []):
+            lines.append(f'| {item["round"]+1} | {item["hits"]} | {item["misses"]} |')
     lines += ['', '| Input | Variant | Mode | Process ms | Guest ms | Module compile ms | Instantiate ms |',
               '| --- | --- | --- | ---: | ---: | ---: | ---: |']
     for size in report['workloads']:
@@ -266,7 +290,9 @@ def render(report):
         lines.append(f'| {key} | {limits["initial_pages"]} | {maximum if maximum is not None else "not declared"} |')
     lines += ['', '## Method and limitations', '',
               f'- {report["rounds"]} seeded randomized rounds; independent build and execution orders. Every result checked against an independent oracle; fourth-call samples have three checked warmups on a fresh instance.',
-              '- Warm, unmanaged OS/toolchain caches. Full build means the complete command invocation, including artifact generation; cached Go/Zig builds may reuse compiler work.',
+              ('- Warm, unmanaged OS/toolchain caches. Build invocation includes source checking/emission and linking. Unified native may reuse validated module objects; Go/Zig may reuse compiler work. Cold compilation requires a separate experiment.'
+               if report.get('native_build_method') else
+               '- Warm, unmanaged OS/toolchain caches. Full build means the complete command invocation, including artifact generation; cached Go/Zig builds may reuse compiler work.'),
               '- Project-only quiet window, no machine-wide isolation. Range is observed min–max, not a confidence interval. No causal V8 tiering or universal speedup claim.',
               '- Parser arenas charge a 16-byte header plus 16-byte-rounded payload for every carve, including zero-capacity descriptors. Old growth slabs and composite temporaries remain charged until the arena is destroyed. Input and host I/O allocations remain outside the parser arena.',
               '- Chained duplicate indexes use the same fixed byte hash and composite keys. Crafted collisions can still cause quadratic behavior; there is no worst-case or security guarantee. Unicode validator implementations and allocator/runtime behavior differ; Go includes GC. No equal-OOM or equal-peak-memory guarantee across language runtimes.',
@@ -315,7 +341,9 @@ def main():
     commands=build_all(dest,tools)
     artifacts=inventory(dest,commands)
     checked=verify(dest,tools)
-    report={'format':'unified.config-arena-benchmark.v1','seed':SEED,'rounds':args.samples,
+    report={'format':'unified.config-arena-benchmark.v2','seed':SEED,'rounds':args.samples,
+            'native_build_method':'warm incremental compilation and relink; not cold/full recompilation',
+            'initial_native_build_cache':native_build_cache(dest),
             'started_utc':datetime.now(timezone.utc).isoformat(),
             'verification_fingerprint':cases_before,
             'git_commit':command(['git','rev-parse','HEAD']).stdout.decode().strip(),
@@ -338,7 +366,7 @@ def main():
                           'payload_alignment': 16, 'subblock_release_reclaims_bump': False},
             'workloads':{k:{'bytes':len(w),'sha256':sha(w),'expected_status':e[0],'expected_stdout':e[1].decode()} for k,(w,e) in workloads().items()}}
     if args.phase=='measure':
-        report.update(build_samples=[],samples=[],rss_kib={})
+        report.update(build_samples=[],samples=[],rss_kib={},native_build_cache=[])
         rng=random.Random(SEED)
         for round_id in range(args.samples):
             order=list(commands)
@@ -346,7 +374,10 @@ def main():
             for key in order:
                 start=time.perf_counter_ns()
                 command(commands[key],env=environment(dest))
-                report['build_samples'].append({'round':round_id,'variant':key,'ms':(time.perf_counter_ns()-start)/1e6})
+                elapsed=(time.perf_counter_ns()-start)/1e6
+                report['build_samples'].append({'round':round_id,'variant':key,'ms':elapsed})
+                if key=='unified-native':
+                    report['native_build_cache'].append({'round':round_id,**native_build_cache(dest)})
             if inventory(dest,commands)!=artifacts:
                 raise AssertionError('Artifacts changed on rebuild')
             jobs=[(size,key,mode) for size in workloads() for key in commands

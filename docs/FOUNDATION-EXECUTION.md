@@ -137,3 +137,30 @@ report SHA-256: `7dd132bdf5a3c068b04c95345b030cb7767c704550c9811dac192aaa097c666
 The later CI timeout configuration preserves the local 600-second default and
 has two separately passing focused tests; it does not change generated code.
 GitHub x64/ARM64 workflow validation is local/static only until first publication.
+
+## Owning keys and incremental native builds checkpoint
+
+Readonly `ref` parameters support owning-key policies without transferring or
+destroying borrowed owners. Generic key Map/Set operations now consume inserted
+keys and borrow lookup keys. Native builds compile and cache individual module
+objects, retaining one shared runtime state and transactional cache publication
+for verified combined-target output directories. Frontend checking and linking
+still run; this is not incremental frontend compilation or LTO.
+
+The frozen gate at `/tmp/owning-incremental-gate-2` passed 1,136/1,136 cases:
+compiler units passed (527 methods discovered), 116 native sanitizer fixtures,
+302 differential checks and 604 entry comparisons across 151 supported fixtures,
+zero unsupported. All 33 source pins matched. Log SHA-256:
+`082bb81235d2e2eedb3d543685d8622555f514facd17169b2c2b394ab2b087e1`;
+report SHA-256:
+`6ae66c9af4744e3e33fadbfefc86baa455192ad7ec4a7ace64d167892e64aecd`.
+The earlier run failed one directory-preservation unit test; its evidence remains
+at `/tmp/owning-incremental-gate`. The test was retained and cache publication was
+fixed, with an additional recursive existing-cache rollback regression.
+
+Standalone Wasmtime validated 10 variants and 60 calls in
+`/tmp/wasmtime-owning-incremental-final`. Separate split-object native O0/O2 probes
+passed ASan/UBSan/LSan outside ptrace. These are correctness checks, not timings.
+The arena benchmark now records native cache receipts outside timed intervals
+and labels repeated native builds as warm incremental compilation plus relinking.
+Its unchanged parser workload does not directly exercise generic owning keys.

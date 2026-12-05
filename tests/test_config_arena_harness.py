@@ -61,9 +61,39 @@ class ArenaHarnessTests(unittest.TestCase):
                        'core/map.uni', 'core/arena_text.uni', 'benchmark_rss.py', 'benchmark_rss.c',
                        'tests/test_config_rss.py', 'tests/test_benchmark_rss.py',
                        'tests/test_config_arena_harness.py', 'tests/test_nested_arena_domains.py',
-                       'benchmarks/config-arena/verify_wasm.mjs'):
+                       'benchmarks/config-arena/verify_wasm.mjs', 'native_build.py', 'docs/native-incremental.md',
+                       'tests/test_readonly_owners.py', 'tests/test_owning_key_policies.py',
+                       'examples/owning-key-policies.uni'):
             self.assertIn(source, pins)
             self.assertEqual(pins[source], arena.sha((arena.ROOT / source).read_bytes()))
+
+    def test_native_cache_observation_records_real_reuse_and_rejects_bad_receipts(self):
+        record={'format':'unified.native-objects.v1','units':[
+            {'module':'runtime','reused':True},
+            {'module':'entry','reused':False},
+            {'module':'module:main','reused':True}]}
+        raw=json.dumps(record).encode()
+        with patch.object(Path,'read_bytes',return_value=raw):
+            observed=arena.native_build_cache(Path('/unused'))
+        self.assertEqual((observed['hits'],observed['misses']),(2,1))
+        self.assertEqual(observed['receipt_sha256'],arena.sha(raw))
+        self.assertEqual(observed['units'],record['units'])
+        for invalid in ({'format':'old','units':record['units']},
+                        {'format':record['format'],'units':[]},
+                        {'format':record['format'],'units':[{'reused':1}]}):
+            with self.subTest(invalid=invalid), patch.object(Path,'read_bytes',return_value=json.dumps(invalid).encode()):
+                with self.assertRaises(AssertionError):arena.native_build_cache(Path('/unused'))
+
+    def test_historical_render_keeps_its_build_method(self):
+        report={'rounds':3,'artifacts':{'unified-native':{'bytes':1}},
+                'build_samples':[{'variant':'unified-native','ms':1}],
+                'workloads':{},'samples':[],'wasm_memory':{}}
+        self.assertIn('Full build ms',arena.render(report))
+        report.update(native_build_method='warm incremental + relink',native_build_cache=[{'round':0,'hits':2,'misses':0}])
+        rendered=arena.render(report)
+        self.assertIn('Build invocation ms',rendered)
+        self.assertIn('not cold/full recompilation',rendered)
+        self.assertIn('| 1 | 2 | 0 |',rendered)
 
 
 if __name__ == '__main__':
