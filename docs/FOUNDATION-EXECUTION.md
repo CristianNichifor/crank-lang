@@ -211,3 +211,33 @@ median reductions were 17.81% and 18.78% on two programs; all exact IR compariso
 passed and the slow parser outlier was retained. Ranges cross no-change for
 several comparisons; there is no universal speedup claim. See
 [the archived results](../benchmarks/optimizations/results/918bb13/NOTES.md).
+
+## Warm-runtime experiment after 638735c
+
+The next candidate fuses only immediate `try buffer_push(...)` in Direct Wasm.
+It preserves operand order, full-buffer failure, offered-owner destruction and
+normal error unwinding, while omitting the discarded success `!void` temporary.
+A checked fourth-call medium parser counter probe removes 33,091 memory fills
+(1,058,912 bytes); memory-copy counts are unchanged. This is operation-count
+evidence, not a measured runtime improvement. Focused independent four-engine
+contracts pass; the full gate passed and quiet paired measurements remain pending.
+
+A separate benchmark-only resident-input native adapter uses production split
+module objects and emitter-derived private types. It includes a fresh Arena,
+parse, summary and cleanup per call, excludes input loading and formatting, and
+checks original errors, every report field and zero live owners outside timers.
+It does not add a public aggregate/pointer ABI. CLI and resident metrics remain
+separate. See [the resident contract](CONFIG-RESIDENT-BENCHMARK.md).
+
+The frozen `/tmp/warm-runtime-gate` passed 1,136/1,136 cases, compiler units
+(586 discovered separately), 116 native sanitizer fixtures and 302 differential
+rows / 604 entry comparisons over 151 supported fixtures, zero unsupported.
+All 13 pre-gate source pins matched. Log SHA-256:
+`f5aa27a795bce24de98dfd5eed8228ba60581d4bc669e7532d848c3d9dd3d080`;
+report SHA-256:
+`de999a79f02465f5259abbfe9910380e20d52123b3c95776e5cb595ad49e8755`.
+Additional scratch probes checked pending-owner cleanup after a later argument
+fails and stored/returned/equal non-try `!void` behavior on all four engines.
+Internal error-result ABIs remain unchanged; public `!void` exports and function
+pointer values remain unsupported. No-clock preflight checked 1,139 CLI calls
+and 988 resident-input calls before the clean-commit measurement freeze.
