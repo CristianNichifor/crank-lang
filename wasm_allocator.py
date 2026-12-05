@@ -90,3 +90,20 @@ def install_allocator(module, heap_base, *, arena_table=None):
     c += local_get(node) + const(16, "i32") + OP["i32.add"]
     module.define_function(allocate, ("i64", "i64", "i32", "i32", "i64", "i64"), bytes(c))
     return handles
+
+
+def install_region_allocator(module, arena_table):
+    """Fixed-region release/carve runtime: no heap/free-list/grow machinery."""
+    live = module.declare_global("i64", 0, mutable=True)
+    release = module.declare_function(("i32",), None)
+    handles = AllocatorHandles(None, release, live)
+    from wasm_arena import install_arena, domain_release
+    install_arena(module, handles, arena_table, region_only=True)
+    code = local_get(0) + OP["i32.eqz"] + OP["if"] + BLOCK_VOID + OP["return"] + OP["end"]
+    code += local_get(0) + const(16, "i32") + OP["i32.sub"] + local_set(1)
+    code += local_get(1) + memory_op("i32.load", 2, 8) + OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
+    code += domain_release(handles)
+    # A default-domain owner cannot exist in a proven region-only program.
+    code += OP["unreachable"]
+    module.define_function(release, ("i32", "i32"), bytes(code))
+    return handles

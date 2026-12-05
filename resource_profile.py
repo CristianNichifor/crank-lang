@@ -43,6 +43,8 @@ def has_wasm_evidence(output):
 
 def prepare_freestanding(ir):
     """Return a filtered IR and reachability evidence without changing the input."""
+    region = _prepare_fixed_regions(ir)
+    if region is not None: return region
     roots = dict.fromkeys([
         *(["main"] if "main" in ir.functions else []),
         *(fn.value for fn in ir.tests),
@@ -122,6 +124,100 @@ def prepare_freestanding(ir):
         "reachable_functions": list(functions),
         "excluded_functions": [name for name in ir.functions if name not in reachable],
     }
+
+
+def _prepare_fixed_regions(ir):
+    """Closed-world region-allocation proof, distinct from hosted allocation."""
+    from frontend import NUMBERS
+    roots = dict.fromkeys([*(["main"] if "main" in ir.functions else []),
+                           *(fn.value for fn in ir.tests), *ir.exports.values()])
+    pending, reachable, nodes_by_function = list(roots), set(roots), {}
+    found = False
+    for name in pending:
+        nodes, stack = [], list(reversed(ir.functions[name].children))
+        while stack:
+            node = stack.pop(); nodes.append(node)
+            if node.kind == "call":
+                callee, _ = ir.call_parts(node)
+                found |= callee == "arena_from_slice"
+                if callee in ir.functions and callee not in reachable:
+                    reachable.add(callee); pending.append(callee)
+            stack.extend(reversed([*expression_children(node), *node.attrs.get("body", ()), *node.attrs.get("else", ())]))
+        nodes_by_function[name] = nodes
+    if not found: return None
+    used_records, checked = set(), set()
+    current = None
+    def reject(node, detail):
+        raise Fault("P001", f"Freestanding fixed-region profile: {detail} in reachable function {current.value}", node.token)
+    def check_type(ty, node):
+        stack = [ty]
+        while stack:
+            item = stack.pop()
+            if item in checked: continue
+            checked.add(item)
+            if item.name == "IO": reject(node, "IO storage is unavailable")
+            declaration = ir.records.get(item.name)
+            if declaration is not None:
+                used_records.add(item.name)
+                stack.extend(field.attrs['type'] for field in declaration.children)
+            if item.elem is not None: stack.append(item.elem)
+    def arena_source(argument, node):
+        if argument.kind != "prefix" or argument.value != "mut" or argument.children[0].kind != "name":
+            reject(node, "Arena authority must be a direct mutable local or parameter")
+        identity = argument.children[0].attrs.get("binding")
+        info = ir.binding_info.get(identity, {})
+        if info.get('type') not in {Ty('Arena'), Ty('Allocator')}: reject(node, "unknown or System allocation authority")
+        if info.get('kind') == 'parameter':
+            if not info.get('mutable'): reject(node, "Arena authority parameter is not mutable")
+        elif info.get('kind') != 'local' or 'arena_backing_binding' not in info:
+            reject(node, "Arena authority is not proven to use fixed backing")
+    allowed = _PURE_INTRINSICS | BUFFER_MUTATION_INTRINSICS | {
+        "arena_from_slice", "arena_reserve", "arena_remaining", "arena_reset", "buffer_capacity", "live_allocations",
+        "allocator_reserve", "allocator_bytebuf_with_capacity"}
+    allowed |= BYTEBUF_INTRINSICS - {"bytebuf_with_capacity"}
+    for name in pending:
+        current = ir.functions[name]
+        if name in roots:
+            for parameter in current.attrs['params']:
+                if parameter.attrs['mutable'] or parameter.attrs['type'].name not in NUMBERS | {'bool'}:
+                    reject(parameter, "external owner/capability inputs are unavailable")
+            if current.attrs.get('using'): reject(current, "external using capabilities are unavailable")
+            result = current.attrs['return']
+            if result.name == 'error' and name == 'main': result = result.elem
+            if result.name not in NUMBERS | {'bool', 'void'}:
+                reject(current, "external owner results are unavailable")
+        check_type(current.attrs['return'], current)
+        for parameter in current.attrs['params']: check_type(parameter.attrs['type'], parameter)
+        if current.attrs.get('using'): check_type(Ty(current.attrs['using']), current)
+        for node in nodes_by_function[name]:
+            if node.kind == 'call':
+                callee, arguments = ir.call_parts(node)
+                if callee in ir.functions:
+                    for parameter, argument in zip(ir.functions[callee].attrs['params'], arguments):
+                        if parameter.attrs['type'] in {Ty('Arena'), Ty('Allocator')}: arena_source(argument, node)
+                elif callee not in allowed:
+                    reject(node, f"hosted or unproven intrinsic {callee} is unavailable")
+                if callee in {'arena_reserve', 'arena_remaining', 'arena_reset', 'bytebuf_with_capacity_in', 'allocator_reserve', 'allocator_bytebuf_with_capacity'}: arena_source(arguments[0], node)
+                if callee == 'arena_from_slice':
+                    operand = arguments[0]
+                    if operand.kind != 'prefix' or operand.value != 'mut' or operand.children[0].kind != 'name':
+                        reject(node, "fixed backing must name a direct local byte array")
+                    info = ir.binding_info.get(operand.children[0].attrs.get('binding'), {})
+                    ty = info.get('type')
+                    if (info.get('kind') != 'local' or not info.get('mutable') or ty is None
+                            or ty.name != 'array' or ty.elem != Ty('u8')):
+                        reject(node, "fixed backing is not a mutable local byte array")
+            for key in ('resolved', 'type'):
+                ty = node.attrs.get(key)
+                if isinstance(ty, Ty): check_type(ty, node)
+    functions = {name: fn for name, fn in ir.functions.items() if name in reachable}
+    filtered = replace(ir, functions=functions,
+        records={name: node for name, node in ir.records.items() if name in used_records},
+        contexts={name: node for name, node in ir.contexts.items() if name in used_records},
+        analysis_stats={**ir.analysis_stats, 'region_only': True})
+    return filtered, {'roots': list(roots), 'reachable_functions': list(functions),
+        'excluded_functions': [name for name in ir.functions if name not in reachable],
+        'runtime': 'fixed-region', 'region_only': True}
 
 
 class _Reader:
@@ -224,8 +320,8 @@ def _sections(binary):
     return sections
 
 
-def verify_freestanding_wasm(binary):
-    """Require zero imports and no memory.grow in any emitted function."""
+def verify_freestanding_wasm(binary, *, fixed_memory=False):
+    """Require no imports/grow; region-only output also fixes memory limits."""
     try:
         sections = _sections(binary)
         if 2 in sections:
@@ -245,9 +341,19 @@ def verify_freestanding_wasm(binary):
             _instructions(_Reader(code.take(code.leb())))
         if code:
             raise ValueError("unexpected bytes after Wasm code section")
+        limits = {}
+        if fixed_memory:
+            memory = _Reader(sections.get(5, b"\0"))
+            if memory.leb() != 1 or memory.leb() != 1:
+                raise ValueError("region-only Wasm requires one local unshared memory with a maximum")
+            initial, maximum = memory.leb(), memory.leb()
+            if memory or initial != maximum:
+                raise ValueError("region-only Wasm requires equal initial and maximum memory")
+            limits = {"initial_pages": initial, "max_pages": maximum,
+                      "initial_bytes": initial * WASM_PAGE_BYTES, "max_bytes": maximum * WASM_PAGE_BYTES}
     except ValueError as error:
         raise ValueError(f"Freestanding profile verification failed: {error}") from error
-    return {"imports": 0, "memory_grow": 0}
+    return {"imports": 0, "memory_grow": 0, **limits}
 
 
 def verify_wasm_memory(binary, expected_pages):
@@ -285,10 +391,12 @@ def verify_wasm_memory(binary, expected_pages):
 
 def write_profile_evidence(output, backend, reachability, binary, verified):
     artifact = output / PROFILE_ARTIFACT
+    runtime = ({"allocator": True, "hosted_allocator": False, "region_allocator": True}
+               if reachability.get("region_only") else {"allocator": False})
     evidence = {
         "format": "unified.resource-profile.v1", "profile": "freestanding",
         "target": "wasm", "wasm_backend": backend, **reachability,
-        "wasm": {**verified, "allocator": False, "sha256": sha256(binary).hexdigest()},
+        "wasm": {**verified, **runtime, "sha256": sha256(binary).hexdigest()},
     }
     artifact.write_text(json.dumps(evidence, indent=2) + "\n")
     return artifact

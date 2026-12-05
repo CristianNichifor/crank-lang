@@ -18,8 +18,10 @@ a prohibited operation in a reachable function is rejected even in a branch
 that happens not to execute. The entire input must still pass ordinary language
 checking before this emission filter runs.
 
-Reachable allocation, buffer ownership, allocator-state inspection and host I/O
-are prohibited. This includes capability-free diagnostic `print`. Pure lexical
+Default-heap or hosted-arena allocation and host I/O are prohibited. Fixed-region
+allocation and rooted nested Buffer/ByteBuf ownership are admitted when the
+reachable call graph proves every allocation comes from a fixed local region.
+Explicit borrowed Allocator helpers must resolve only to fixed providers. This includes capability-free diagnostic `print`. Pure lexical
 contexts, fixed arrays, records, enums, borrowed views, checked arithmetic and
 error unions remain available within the existing backend support boundary.
 A fallible main returns status 1 on language failure without printing its error.
@@ -44,13 +46,13 @@ separate measurements. A small source file is not a binary-size guarantee. The
 kernel and benchmark in `benchmarks/freestanding` supply reproducible evidence for
 one workload; they do not establish MCU support or broad language performance.
 
-## Next resource boundary
+## Fixed-region resource boundary
 
-The next allocator slice should bind one fixed allocation domain per instance.
-That can preserve implicit provenance while making its memory ceiling explicit.
-It must account for allocator headers, alignment, fragmentation, simultaneous
-owners and growth attempts. Allocation exhaustion remains an ordinary error;
-there must be no fallback to another heap.
+The fixed-region slice borrows a direct local byte array, accounting for headers,
+alignment, simultaneous owners and retired growth slabs. Allocation exhaustion
+is an ordinary error with no fallback heap. Both backends emit fixed memory
+minimum=maximum for region-only modules. Nested List, Text, Map, Set and ByteBuf
+are admitted only through the checked fixed provider. See FIXED-REGIONS.md.
 
 Lexically switchable allocators require a further lifetime and provenance design.
 An owner returned from a scope must release through its original domain, and that
@@ -76,7 +78,7 @@ evidence = json.loads((output / "module.profile.json").read_text())
 assert evidence["format"] == "unified.resource-profile.v1"
 assert evidence["profile"] == "freestanding"
 assert evidence["wasm"]["sha256"] == hashlib.sha256(binary).hexdigest()
-assert evidence["wasm"]["allocator"] is False
+assert evidence["wasm"].get("hosted_allocator", evidence["wasm"]["allocator"]) is False
 assert verify_freestanding_wasm(binary) == {"imports": 0, "memory_grow": 0}
 PY
 ```

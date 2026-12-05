@@ -1,7 +1,8 @@
-/* Hosted allocation-domain runtime, selected only by Arena-using programs.
-   Tags route live allocations; they do not detect stale pointers after reuse. */
+/* Explicit allocation-domain runtime. Tags route live blocks; static lifetime
+   checks, not generations, establish validity after storage reuse. */
 #define UNI_ALLOCATION_LIMIT (64ULL * 1024ULL * 1024ULL)
 #define UNI_ARENA_GENERATION_MAX 0x7ffffffU
+#define UNI_ARENA_OWNED_BACKING 0x80000000U
 static uni_u64 uni_live_allocations = 0;
 typedef struct { uni_u64 size; uni_u32 next; uni_u32 state; } uni_domain_block;
 _Static_assert(sizeof(uni_domain_block)==16, "domain header must occupy 16 bytes");
@@ -11,9 +12,10 @@ static uni_arena_slot *uni_arena_lookup(uni_u64 token) {
     uni_u32 index=(uni_u32)(token & 15);
     if (!index || index>8 || token>0x7fffffffULL) uni_trap();
     uni_arena_slot *slot=&uni_arenas[index-1];
-    if (!slot->backing || slot->generation!=(uni_u32)(token>>4)) uni_trap();
+    if (!slot->backing || (slot->generation & UNI_ARENA_GENERATION_MAX)!=(uni_u32)(token>>4)) uni_trap();
     return slot;
 }
+#ifndef UNI_REGION_ONLY
 #ifdef __wasm__
 extern unsigned char __heap_base;
 static uni_u32 uni_domain_blocks=0;
@@ -46,6 +48,7 @@ static void *uni_allocate(uni_u64 bytes) {
     block->size=bytes; block->state=0; ++uni_live_allocations;
     return block+1;
 }
+#endif
 static void uni_release(void *pointer) {
     if (!pointer) return;
     uni_domain_block *block=((uni_domain_block *)pointer)-1;
@@ -57,21 +60,40 @@ static void uni_release(void *pointer) {
         --slot->live; block->state|=1; --uni_live_allocations;
         return;
     }
+#ifdef UNI_REGION_ONLY
+    uni_trap();
+#else
     block->state=1; --uni_live_allocations;
 #ifndef __wasm__
     free(block);
 #endif
+#endif
 }
+#ifndef UNI_REGION_ONLY
 static uni_u64 uni_arena_create(uni_u64 bytes) {
     if (!bytes || bytes>UNI_ALLOCATION_LIMIT) return 0;
     for (uni_u32 i=0; i<8; ++i) {
         uni_arena_slot *slot=&uni_arenas[i];
-        if (slot->backing || slot->generation==UNI_ARENA_GENERATION_MAX) continue;
+        uni_u32 generation=slot->generation & UNI_ARENA_GENERATION_MAX;
+        if (slot->backing || generation==UNI_ARENA_GENERATION_MAX) continue;
         unsigned char *backing=uni_allocate(bytes);
         if (!backing) return 0;
         slot->backing=backing; slot->budget=bytes; slot->used=0; slot->live=0;
-        ++slot->generation;
-        return ((uni_u64)slot->generation<<4)|(i+1);
+        slot->generation=(generation+1)|UNI_ARENA_OWNED_BACKING;
+        return ((uni_u64)(generation+1)<<4)|(i+1);
+    }
+    return 0;
+}
+#endif
+static uni_u64 uni_arena_from_slice(unsigned char *backing, uni_u64 bytes) {
+    if (!bytes || bytes>UNI_ALLOCATION_LIMIT || !backing || ((unsigned long)backing & 15)) return 0;
+    for (uni_u32 i=0; i<8; ++i) {
+        uni_arena_slot *slot=&uni_arenas[i];
+        uni_u32 generation=slot->generation & UNI_ARENA_GENERATION_MAX;
+        if (slot->backing || generation==UNI_ARENA_GENERATION_MAX) continue;
+        slot->backing=backing; slot->budget=bytes; slot->used=0; slot->live=0;
+        slot->generation=generation+1;
+        return ((uni_u64)(generation+1)<<4)|(i+1);
     }
     return 0;
 }
@@ -89,22 +111,45 @@ static void *uni_arena_allocate(uni_u64 token, uni_u64 bytes) {
 static uni_u32 uni_allocation_domain(void *original) {
     return original ? (((uni_domain_block *)original)-1)->state>>1 : 0;
 }
+static void *uni_allocate_from(uni_u64 authority, uni_u64 bytes) {
+    if (authority) return uni_arena_allocate(authority,bytes);
+#ifdef UNI_REGION_ONLY
+    return 0;
+#else
+    return uni_allocate(bytes);
+#endif
+}
+
 static void *uni_allocate_like(void *original, uni_u64 bytes) {
     uni_u32 token=uni_allocation_domain(original);
-    return token ? uni_arena_allocate(token,bytes) : uni_allocate(bytes);
+    if (token) return uni_arena_allocate(token,bytes);
+#ifdef UNI_REGION_ONLY
+    return 0;
+#else
+    return uni_allocate(bytes);
+#endif
 }
 static uni_u64 uni_arena_remaining(uni_u64 token) {
     uni_arena_slot *slot=uni_arena_lookup(token);
     return slot->budget-slot->used;
 }
+static void uni_arena_scrub_region(uni_arena_slot *slot) {
+    if (!(slot->generation & UNI_ARENA_OWNED_BACKING) && slot->used)
+        memset(slot->backing,0,(__SIZE_TYPE__)slot->used);
+}
 static void uni_arena_reset(uni_u64 token) {
     uni_arena_slot *slot=uni_arena_lookup(token);
     if (slot->live) uni_trap();
+    uni_arena_scrub_region(slot);
     slot->used=0;
 }
 static void uni_arena_destroy(uni_u64 token) {
     if (!token) return;
     uni_arena_slot *slot=uni_arena_lookup(token);
     if (slot->live) uni_trap();
-    uni_release(slot->backing); slot->backing=0; slot->budget=0; slot->used=0;
+    uni_arena_scrub_region(slot);
+#ifndef UNI_REGION_ONLY
+    if (slot->generation & UNI_ARENA_OWNED_BACKING) uni_release(slot->backing);
+#endif
+    slot->backing=0; slot->budget=0; slot->used=0;
 }

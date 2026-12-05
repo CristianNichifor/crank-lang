@@ -1,0 +1,21 @@
+
+fn work()->!i32 {
+mut raw=[64]u8{85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85}
+    mut a=try arena_from_slice(mut raw)
+    mut b=try arena_reserve(mut a,u8,1)
+    try buffer_push(mut b,47 as u8)
+    let answer=b[0] as i32
+    assert_eq(arena_remaining(mut a),32)
+    mut i:usize=0 while i<64 {
+        if i<32 {assert_eq(raw[i],0 as u8)} else {assert_eq(raw[i],85 as u8)}
+        i+=1
+    }
+    return answer
+}
+export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+
+fn main(){print(probe())}
+test "fixed region scrubs its used prefix and preserves tail" {
+    assert_eq(probe(),47)
+    assert_eq(probe(),47)
+}

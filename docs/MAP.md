@@ -73,7 +73,7 @@ too large
 
 ## Explicit arena allocation
 
-`new_in`, `add_in` and `set_in` take an explicit `mut Arena`. The supplied arena
+`new_in`, `add_in` and `set_in` take an explicit `mut Allocator`. The supplied arena
 controls each fresh key copy, newly created bucket slab and rehash scratch slab.
 Growing an existing slab uses its original domain. A table may therefore contain
 storage from several arenas and the default allocator; the supplied arena is

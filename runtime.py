@@ -39,11 +39,17 @@ class EnumPayloadRef:
     enum: EnumValue
     def get(self): return self.enum.value
 
+class SystemAllocator:
+    """Opaque process-lifetime authority with no owning cleanup."""
+    def __deepcopy__(self, memo): return self
+
+
 @dataclass
 class Arena:
     budget: int
     generation: int
     slot: int
+    backing: list | None = None
     used: int = 0
     children: int = 0
     released: bool = False
@@ -51,9 +57,59 @@ class Arena:
     bound: bool = False
     def __deepcopy__(self, memo): return self
 
+class RegionData:
+    """Typed checking cells in an actual fixed byte region.
+
+    Scalar values write the original byte backing. Aggregate cells preserve
+    Python owner identities; raw representation is inaccessible during a loan,
+    and reset/destruction scrub the entire used prefix of the original array.
+    """
+    FORMATS = {'u8': 'B', 'bool': '?', 'i32': 'i', 'u32': 'I', 'i64': 'q',
+               'u64': 'Q', 'usize': 'Q', 'f32': 'f', 'f64': 'd'}
+
+    def __init__(self, arena, capacity, element, stride):
+        self.arena, self.start, self.capacity = arena, arena.used + 16, capacity
+        self.format, self.stride = self.FORMATS.get(element.name), stride
+        self.cells = [None] * capacity if self.format is None else None
+        # Prepare fresh payloads off-region. A recoverable host allocation error
+        # during copying must not dirty the never-carved backing tail.
+        self.staged = bytearray(capacity * stride) if self.format is not None else None
+        self.published = False
+        self.released = False
+
+    def __len__(self): return 0 if self.released else self.capacity
+    def __iter__(self):
+        for index in range(len(self)): yield self[index]
+    def __getitem__(self, index):
+        if self.released or self.arena.released: raise ValueError('Released region storage')
+        if not 0 <= index < self.capacity: raise IndexError(index)
+        if self.format is None: return self.cells[index]
+        start = index * self.stride
+        data = self.staged if not self.published else self.arena.backing
+        if self.published: start += self.start
+        return struct.unpack('<' + self.format, bytes(data[start:start+self.stride]))[0]
+    def __setitem__(self, index, value):
+        if self.released or self.arena.released: raise ValueError('Released region storage')
+        if not 0 <= index < self.capacity: raise IndexError(index)
+        if self.format is None: self.cells[index] = value
+        else:
+            start = index * self.stride
+            data = self.staged if not self.published else self.arena.backing
+            if self.published: start += self.start
+            data[start:start+self.stride] = struct.pack('<' + self.format, 0 if value is None else value)
+    def publish(self):
+        if self.format is not None:
+            for index, value in enumerate(self.staged): self.arena.backing[self.start+index] = value
+        self.staged = None
+        self.published = True
+    def clear(self):
+        self.cells = None
+        self.released = True
+
+
 @dataclass
 class Buffer:
-    data: list | bytearray
+    data: list | bytearray | RegionData
     arena: Arena | None = None
     owner: object = None
     released: bool = False
@@ -276,6 +332,14 @@ class Interpreter:
         elif isinstance(value, list):
             for child in value: self.mark_bound(child,bound)
 
+    @staticmethod
+    def scrub_region(arena):
+        if arena.backing is not None:
+            for index in range(arena.used): arena.backing[index] = 0
+
+    def region_data(self, arena, capacity, element, stride):
+        return RegionData(arena, capacity, element, stride) if arena.backing is not None else [None] * capacity
+
     def release(self, value, ty=None):
         if ty is not None and not owns(ty, self.checker.records):
             return
@@ -283,9 +347,10 @@ class Interpreter:
             self.temporaries.pop(id(value), None)
             if not value.released:
                 if value.children: raise ValueError("Arena destroyed with live allocations")
+                self.scrub_region(value)
                 value.released = True
                 self.arena_slots[value.slot] = None
-                self.live -= 1
+                if value.backing is None: self.live -= 1
         elif isinstance(value, Buffer):
             self.temporaries.pop(id(value),None)
             if not value.released:
@@ -527,9 +592,11 @@ class Interpreter:
                     if arena.released: raise ValueError("Released arena")
                     if charge > arena.budget - arena.used: continue
                 if target != capacity:
-                    slab = bytearray(target)
+                    slab = self.region_data(arena, target, Ty("u8"), 1) if arena is not None and arena.backing is not None else bytearray(target)
                     if length:
-                        memoryview(slab)[:length] = memoryview(destination.data)[:length]
+                        if isinstance(slab, RegionData):
+                            for index in range(length): slab[index] = destination.data[index]
+                        else: memoryview(slab)[:length] = memoryview(destination.data)[:length]
                     live += arena is None and capacity == 0
                 # With spare capacity, only the unpublished tail changes.
                 if source is not None:
@@ -539,6 +606,8 @@ class Interpreter:
                 continue
             if target != capacity and arena is not None:
                 arena.used += charge
+                if isinstance(slab, RegionData): slab.publish()
+            if target != capacity and isinstance(destination.data, RegionData): destination.data.clear()
             destination.data = slab
             self.live = live
             if source is not None:
@@ -546,8 +615,39 @@ class Interpreter:
             return result
         return Result(error="allocation failed")
 
+    def allocate_from(self, authority, element, capacity, *, bytebuf=False):
+        arena = authority if isinstance(authority, Arena) else None
+        if arena is not None and arena.released: raise ValueError('Released arena authority')
+        stride = self.layouts.layout(element, 'native64').size
+        if capacity > (64 * 1024 * 1024) // stride: return Result(error='allocation failed')
+        charge = 16 + ((capacity * stride + 15) & ~15)
+        if arena is not None and charge > arena.budget - arena.used: return Result(error='allocation failed')
+        try:
+            if arena is not None:
+                data = bytearray(capacity) if bytebuf and arena.backing is None else self.region_data(arena, capacity, element, stride)
+            else: data = bytearray(capacity) if bytebuf else [None] * capacity
+            owner = Buffer(data, arena=arena, prefix_length=0) if bytebuf else Buffer(data, arena=arena, element_type=element)
+            result = Result(owner)
+        except MemoryError: return Result(error='allocation failed')
+        if arena is not None:
+            arena.used += charge
+            if isinstance(data, RegionData): data.publish()
+            arena.children += 1
+            self.live += 1
+        elif capacity: self.live += 1
+        self.transfer(owner, self.resource_scopes[-1])
+        return result
+
     def call(self, n):
         name, args = self.checker.call_parts(n)
+        if name == "system_allocator": return SystemAllocator()
+        if name in {"allocator_reserve", "allocator_bytebuf_with_capacity"}:
+            authority = self.ref(args[0].children[0]).get()
+            if not isinstance(authority, (Arena, SystemAllocator)): raise ValueError("Invalid allocator authority")
+            bytebuf = name == "allocator_bytebuf_with_capacity"
+            element = Ty("u8") if bytebuf else self.resolve(n.attrs["resolved"].elem.elem)
+            capacity = self.expr(args[1] if bytebuf else args[2])
+            return self.allocate_from(authority, element, capacity, bytebuf=bytebuf)
         if name == "view": return view_of(self.expr(args[0]))
         if name == "read_stdin":
             import sys
@@ -566,17 +666,18 @@ class Interpreter:
             try: self.byte_writer(bytes(data))
             except OSError: return Result(error="output write failed")
             return Result()
-        if name == "arena":
-            budget = self.expr(args[0])
+        if name in {"arena", "arena_from_slice"}:
+            backing = self.ref(args[0].children[0]).get() if name == "arena_from_slice" else None
+            budget = len(backing) if backing is not None else self.expr(args[0])
             if not budget: return Result(error="invalid arena size")
             if budget > 64 * 1024 * 1024: return Result(error="allocation failed")
             slot = next((i for i in range(8) if self.arena_slots[i] is None
                          and self.arena_generations[i] < 0x7ffffff), None)
             if slot is None: return Result(error="allocation failed")
             self.arena_generations[slot] += 1
-            arena = Arena(budget, self.arena_generations[slot], slot)
+            arena = Arena(budget, self.arena_generations[slot], slot, backing=backing)
             self.arena_slots[slot] = arena
-            self.live += 1
+            if backing is None: self.live += 1
             self.transfer(arena, self.resource_scopes[-1])
             return Result(arena)
         if name in {"arena_remaining", "arena_reset", "arena_reserve"}:
@@ -585,6 +686,7 @@ class Interpreter:
             if name == "arena_remaining": return arena.budget - arena.used
             if name == "arena_reset":
                 if arena.children: raise ValueError("Arena reset with live allocations")
+                self.scrub_region(arena)
                 arena.used = 0
                 return None
             element = self.resolve(n.attrs["resolved"].elem.elem)
@@ -593,9 +695,10 @@ class Interpreter:
             charge = 16 + ((capacity * stride + 15) & ~15)
             if capacity > (64 * 1024 * 1024) // stride or charge > arena.budget - arena.used:
                 return Result(error="allocation failed")
-            try: buffer = Buffer([None] * capacity, arena=arena, element_type=element)
+            try: buffer = Buffer(self.region_data(arena, capacity, element, stride), arena=arena, element_type=element)
             except MemoryError: return Result(error="allocation failed")
             arena.used += charge
+            if isinstance(buffer.data, RegionData): buffer.data.publish()
             arena.children += 1
             self.live += 1
             self.transfer(buffer, self.resource_scopes[-1])
@@ -610,9 +713,12 @@ class Interpreter:
             charge = 16 + ((capacity + 15) & ~15)
             if charge > arena.budget - arena.used:
                 return Result(error="allocation failed")
-            try: buffer = Buffer(bytearray(capacity), arena=arena, prefix_length=0)
+            try:
+                data = self.region_data(arena, capacity, Ty("u8"), 1) if arena.backing is not None else bytearray(capacity)
+                buffer = Buffer(data, arena=arena, prefix_length=0)
             except MemoryError: return Result(error="allocation failed")
             arena.used += charge
+            if isinstance(buffer.data, RegionData): buffer.data.publish()
             arena.children += 1
             self.live += 1
             self.transfer(buffer, self.resource_scopes[-1])
@@ -737,14 +843,17 @@ class Interpreter:
             if arena is not None and (arena.released or charge > arena.budget - arena.used):
                 return Result(error="allocation failed")
             try:
-                slots = [None] * minimum
+                slots = self.region_data(arena, minimum, destination.element_type, stride) if arena is not None and arena.backing is not None else [None] * minimum
                 for index in range(destination.initialized):
                     slots[index] = destination.data[index]
                 live = self.live + (arena is None and not destination.data)
                 result = Result()
             except MemoryError:
                 return Result(error="allocation failed")
-            if arena is not None: arena.used += charge
+            if arena is not None:
+                arena.used += charge
+                if isinstance(slots, RegionData): slots.publish()
+            if isinstance(destination.data, RegionData): destination.data.clear()
             destination.data = slots
             destination.capacity = minimum
             self.live = live

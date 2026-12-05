@@ -53,11 +53,11 @@ export fn len(comptime T: Type, list: mut List(T)) -> usize {
 
 // Arena-backed slab; element owners retain their own allocation domains.
 // Even zero capacity consumes a header and may fail. Slab growth stays in a.
-export fn new_in(comptime T: Type, a: mut Arena) -> !List(T) {
+export fn new_in(comptime T: Type, a: mut Allocator) -> !List(T) {
     return with_capacity_in(T, mut a, 0)
 }
 
-export fn with_capacity_in(comptime T: Type, a: mut Arena, capacity: usize) -> !List(T) {
-    let storage = try arena_reserve(mut a, T, capacity)
+export fn with_capacity_in(comptime T: Type, a: mut Allocator, capacity: usize) -> !List(T) {
+    let storage = try allocator_reserve(mut a, T, capacity)
     return List(T) { storage: move storage }
 }

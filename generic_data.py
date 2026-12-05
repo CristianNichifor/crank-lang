@@ -46,6 +46,8 @@ class GenericData:
         return declaration
 
     def check_argument(self, ty, parameters, node):
+        if ty.name in {"Arena", "Allocator", "SystemAllocator"}:
+            self.fail("E172", "Allocation authorities cannot be generic storage arguments", node)
         if ty.args:
             self.application(ty, node)
             for argument in ty.args:
@@ -58,8 +60,8 @@ class GenericData:
                 self.fail("E130", f"{ty} is not an admitted generic data argument", node)
 
     def check_field_type(self, ty, parameters, node):
-        if ty.name == "Arena":
-            self.fail("E172", "Arena cannot be stored in generic records or enums", node)
+        if ty.name in {"Arena", "Allocator", "SystemAllocator"}:
+            self.fail("E172", f"{ty.name} cannot be stored in generic records or enums", node)
         if ty.args:
             self.application(ty, node)
             for argument in ty.args:
@@ -306,7 +308,7 @@ class GenericData:
                 callee.value = callee.token.text  # Variant names are local to the enum.
                 callee.children[0] = Node("name", owner.token, ty.name,
                                           attrs={"applied_type": ty} if ty.args else {})
-        if callee.kind == "name" and callee.value in {"buffer_reserve", "arena_reserve"} and len(node.children) > TYPE_OPERAND_POSITIONS[callee.value] + 1:
+        if callee.kind == "name" and callee.value in {"buffer_reserve", "arena_reserve", "allocator_reserve"} and len(node.children) > TYPE_OPERAND_POSITIONS[callee.value] + 1:
             position = TYPE_OPERAND_POSITIONS[callee.value] + 1
             argument = node.children[position]
             if argument.kind == "call" and argument.children[0].value in self.templates:

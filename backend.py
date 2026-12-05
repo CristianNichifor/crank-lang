@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from frontend import Fault, Ty, VOID, BOOL, NUMBERS
 from ir import lower
 from ownership import owns
-from backend_arena import uses_arena
+from backend_arena import uses_arena, uses_fixed_regions, uses_allocator_authority
 from backend_layouts import BackendLayouts, Scalar, Pointer, Reference, Array, Struct, Union, SCALARS
 from backend_cleanup import (DestructionPlans, ReleaseArena, ReleaseBuffer, OnSuccess, ForEach, ForEachBuffer,
                              DestroyField, OnVariant, ClearTag, CleanupScheduler, Deferred)
@@ -33,6 +33,9 @@ class CBackend:
         if profile == "freestanding":
             self.ir, self.reachability = prepare_freestanding(self.ir)
         self.arena_enabled = uses_arena(self.ir)
+        self.authority_enabled = uses_allocator_authority(self.ir)
+        self.region_enabled = uses_fixed_regions(self.ir)
+        self.region_only = profile == "freestanding" and self.region_enabled
         external = set(self.ir.exports.values()) | {fn.value for fn in self.ir.tests}
         self.external_functions = external
         self.function_symbols = {name: "uni_" + name if name in external else f"u_function_{i}"
@@ -78,7 +81,7 @@ class CBackend:
             return f"{kind} {{ {fields} }} {name}"
         raise ValueError(f"Unsupported representation: {rep}")
     def layout_types(self):
-        return [*(Ty(name) for name in CTYPES if name != "void" and (name != "Arena" or self.arena_enabled)), *self.types]
+        return [*(Ty(name) for name in CTYPES if name != "void" and (name != "Arena" or self.arena_enabled) and (name not in {"Allocator", "SystemAllocator"} or self.authority_enabled)), *self.types]
     def describe_layout(self, rep, layout):
         result = dict(kind=layout.kind, size=layout.size, alignment=layout.alignment)
         if isinstance(rep, Reference):
@@ -152,7 +155,19 @@ class CBackend:
         linkage = "" if fn.value in self.external_functions else "static "
         return f"{linkage}{self.ctype(fn.attrs['return'])} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
     def length(self, value, ty): return str(ty.size) + "ULL" if ty.name == "array" else f"({value}).len"
+    def byte_storage(self, node):
+        """Raw byte arrays never undergo typed struct lvalue conversion."""
+        if node.kind == "name":
+            return getattr(self, "raw_arrays", {}).get(node.attrs.get("binding"))
+        return None
+
+    def raw_array_lvalue(self, node, pointer):
+        # Used only as the operand of address capture for the existing mutable
+        # array ABI. Reads/indexing/assignment take char/memcpy paths instead.
+        return f"(*(({self.ctype(self.ty(node))} *){pointer}))"
+
     def base_place(self, n):
+        if self.byte_storage(n) is not None: return self.expr(n)
         if n.kind in {"name", "member", "index"}:
             return self.place(n)
         return self.expr(n)
@@ -162,6 +177,8 @@ class CBackend:
         return f"(*{pointer})"
     def place(self, n):
         if n.kind == "name":
+            raw = self.byte_storage(n)
+            if raw is not None: return self.raw_array_lvalue(n, raw)
             if n.value == "context": return f"(*{self.caps[-1][1]})"
             return self.env[n.value]
         if n.kind == "member": return f"({self.base_place(n.children[0])}).f_{n.value}"
@@ -172,6 +189,11 @@ class CBackend:
             return f"({source}).payload.v_{tag}"
         if n.kind == "index":
             base, index = n.children
+            raw = self.byte_storage(base)
+            if raw is not None:
+                idx = self.expr(index)
+                checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(raw, self.ty(base))})")
+                return f"{raw}[{checked}]"
             value = self.base_place(base)
             idx = self.expr(index)
             checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(value, self.ty(base))})")
@@ -201,6 +223,10 @@ class CBackend:
         return f"({self.ctype(ty)})({text})"
     def borrow(self, node):
         source = self.ty(node)
+        raw = self.byte_storage(node)
+        if raw is not None:
+            target = Ty("slice", source.elem)
+            return self.temporary(target, f"({self.ctype(target)}){{{raw}, {source.size}ULL}}")
         if source.name == "slice":
             return self.expr(node)
         storage = self.base_place(node)
@@ -291,7 +317,13 @@ class CBackend:
             elif type(n.value) is bool: value = str(int(n.value))
             else: value = self.numeric_literal(n.value,ty)
             return self.temporary(ty, value)
-        if k == "name": return self.place(n) if owns(ty,self.ir.records) else self.temporary(ty, self.place(n))
+        if k == "name":
+            raw = self.byte_storage(n)
+            if raw is not None:
+                value = self.temporary(ty, f"({self.ctype(ty)}){{0}}", track=False)
+                self.line(f"memcpy(&{value}, {raw}, sizeof({self.ctype(ty)}));")
+                return value
+            return self.place(n) if owns(ty,self.ir.records) else self.temporary(ty, self.place(n))
         if k == "array":
             return self.constructor(n.children, ty, lambda values:
                 f"({self.ctype(ty)}){{.data={{{', '.join(self.adapt(v,self.ty(c),ty.elem) for v,c in zip(values,n.children)) or '0'}}}}}")
@@ -488,23 +520,38 @@ class CBackend:
         if name in {"arena_remaining", "arena_reset"}:
             arena = self.place(args[0].children[0])
             return self.temporary(ty, f"uni_{name}({arena})")
-        if name == "arena_reserve":
+        if name == "arena_from_slice":
+            backing = args[0].children[0]
+            pointer = self.byte_storage(backing)
+            if pointer is None: self.fail(backing, "Fixed arena backing lacks aligned raw storage")
+            count = self.ty(backing).size
+            result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+            self.line(f"{result}.value=uni_arena_from_slice({pointer}, {count}ULL);")
+            error = 'invalid arena size' if count == 0 else 'allocation failed'
+            self.line(f"if (!{result}.value) {{ {result}.failed=1; {result}.error={self.text(error)}; }}")
+            return result
+        if name == "system_allocator": return self.temporary(ty, "0")
+        if name in {"arena_reserve", "allocator_reserve"}:
             arena = self.place(args[0].children[0])
             capacity = self.expr(args[2])
             element = self.ctype(ty.elem.elem)
             result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
             self.line(f"if ({capacity} <= UNI_ALLOCATION_LIMIT / sizeof({element}))")
-            self.line(f"    {result}.value.data=uni_arena_allocate({arena}, {capacity} * sizeof({element}));")
-            self.line(f"if (!{result}.value.data) {{ {result}.failed=1; {result}.error={self.text('allocation failed')}; }}")
+            allocate = "uni_allocate_from" if name == "allocator_reserve" else "uni_arena_allocate"
+            self.line(f"    {result}.value.data={allocate}({arena}, {capacity} * sizeof({element}));")
+            empty = f" || (!{arena} && !{capacity})" if name.startswith("allocator_") else ""
+            self.line(f"if (!({result}.value.data{empty})) {{ {result}.failed=1; {result}.error={self.text('allocation failed')}; }}")
             self.line(f"else {{ {result}.value.capacity={capacity}; }}")
             return result
         if name == "live_allocations": return self.temporary(ty,"uni_live_allocations")
-        if name == "bytebuf_with_capacity_in":
+        if name in {"bytebuf_with_capacity_in", "allocator_bytebuf_with_capacity"}:
             arena = self.place(args[0].children[0])
             capacity = self.expr(args[1])
             result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
-            self.line(f"if ({capacity} <= UNI_ALLOCATION_LIMIT) {result}.value.data=uni_arena_allocate({arena}, {capacity});")
-            self.line(f"if (!{result}.value.data) {{ {result}.failed=1; {result}.error={self.text('allocation failed')}; }}")
+            allocate = "uni_allocate_from" if name == "allocator_bytebuf_with_capacity" else "uni_arena_allocate"
+            self.line(f"if ({capacity} <= UNI_ALLOCATION_LIMIT) {result}.value.data={allocate}({arena}, {capacity});")
+            empty = f" || (!{arena} && !{capacity})" if name.startswith("allocator_") else ""
+            self.line(f"if (!({result}.value.data{empty})) {{ {result}.failed=1; {result}.error={self.text('allocation failed')}; }}")
             self.line(f"else {{ {result}.value.capacity={capacity}; }}")
             return result
         if name == "bytebuf_with_capacity":
@@ -801,10 +848,14 @@ class CBackend:
         self.env = dict(old_env)
         if initial: self.env.update(initial)
         self.scopes.push()
-        if not old_env.get("__entered"):
+        entering = not old_env.get("__entered")
+        if entering:
             for name,ty in getattr(self,"owned_params",[]): self.scopes.current.add_owner(name, ty)
             self.env["__entered"]="1"
         self.line("{"); self.indent += 1
+        if entering:
+            for node, pointer in getattr(self, "raw_backings", ()):
+                self.line(f"unsigned char *{pointer} = __builtin_alloca_with_align(sizeof({self.ctype(node.attrs['resolved'])}), 128);")
         for n in body: self.stmt(n)
         self.cleanup(len(self.scopes)-1)
         self.indent -= 1; self.line("}")
@@ -825,10 +876,21 @@ class CBackend:
         if k == "bind":
             ty = n.attrs["resolved"]
             if n.attrs.get("borrow_alias"):
+                raw = self.byte_storage(n.children[0])
+                if raw is not None:
+                    self.raw_arrays[n.attrs["binding"]] = raw
+                    self.env[n.value] = self.raw_array_lvalue(n, raw)
+                    return
                 place = self.place(n.children[0])
                 self.env[n.value] = self.capture_place(place, ty, n.value)
                 return
             value = self.borrow(n.children[0]) if ty.name == "slice" else self.expr(n.children[0])
+            if n.attrs.get("arena_backing_storage"):
+                raw = self.raw_arrays[n.attrs["binding"]]
+                snapshot = self.temporary(ty, self.adapt(value, self.ty(n.children[0]), ty), track=False)
+                self.line(f"memcpy({raw}, &{snapshot}, sizeof({self.ctype(ty)}));")
+                self.env[n.value] = self.raw_array_lvalue(n, raw)
+                return
             name = self.fresh(n.value)
             self.line(f"{self.ctype(ty)} {name} = {self.adapt(value,ty if ty.name == 'slice' else self.ty(n.children[0]),ty)};")
             self.env[n.value] = name
@@ -856,6 +918,13 @@ class CBackend:
             self.destroy(self.env[n.value], n.attrs["type"])
         elif k == "assign":
             lhs, rhs = n.children
+            raw = self.byte_storage(lhs)
+            if raw is not None:
+                if n.value != "=": self.fail(n, "Raw array assignment requires =")
+                value = self.expr(rhs)
+                snapshot = self.temporary(self.ty(lhs), self.adapt(value, self.ty(rhs), self.ty(lhs)), track=False)
+                self.line(f"memcpy({raw}, &{snapshot}, sizeof({self.ctype(self.ty(lhs))}));")
+                return
             self.sequence(plan_assignment(self.ty(rhs), self.ty(lhs), n.value), n.children)
         elif k == "return":
             source = self.ty(n.children[0]) if n.children else None
@@ -877,7 +946,8 @@ class CBackend:
         elif k == "for":
             source = n.children[0]; ty = self.ty(source)
             alias = n.attrs.get("borrow_alias")
-            value = self.place(source) if n.attrs["mutable"] or alias else self.expr(source)
+            raw = self.byte_storage(source) if n.attrs["mutable"] else None
+            value = raw if raw is not None else self.place(source) if n.attrs["mutable"] or alias else self.expr(source)
             if alias:
                 value = self.capture_place(value, ty, "collection")
             length = self.length(value, ty)
@@ -885,7 +955,7 @@ class CBackend:
                 length = self.temporary(Ty("usize"), length)
             i = self.fresh("index")
             self.line(f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {{"); self.indent += 1
-            element = f"({value}).data[{i}]"
+            element = f"{raw}[{i}]" if raw is not None else f"({value}).data[{i}]"
             if alias:
                 element = self.capture_place(element, ty.elem, n.value)
             elif not n.attrs["mutable"]:
@@ -958,6 +1028,24 @@ class CBackend:
         bodies = []
         for fn in self.ir.functions.values():
             self.lines=[]; self.env={}; self.caps=[]; self.scopes=CleanupScheduler(); self.loops=[]; self.indent=0
+            self.raw_arrays = {}
+            self.raw_backings = []
+            if self.region_enabled:
+                from frontend import expression_children
+                pending = list(fn.children)
+                while pending:
+                    node = pending.pop()
+                    if node.kind == "bind" and node.attrs.get("arena_backing_storage"):
+                        pointer = self.fresh("region_storage")
+                        self.raw_arrays[node.attrs["binding"]] = pointer
+                        self.raw_backings.append((node, pointer))
+                    pending.extend(expression_children(node))
+                    pending.extend(node.attrs.get("body", ()))
+                    pending.extend(node.attrs.get("else", ()))
+                for parameter in fn.attrs["params"]:
+                    ty = parameter.attrs["type"]
+                    if parameter.attrs["mutable"] and ty.name == "array" and ty.elem == Ty("u8"):
+                        self.raw_arrays[parameter.attrs["binding"]] = f"((unsigned char *)arg_{parameter.value})"
             self.return_type=fn.attrs["return"]
             self.owned_params=[(f"arg_{p.value}",p.attrs["type"]) for p in fn.attrs["params"] if not p.attrs["mutable"] and owns(p.attrs["type"],self.ir.records)]
             for p in fn.attrs["params"]:
@@ -991,11 +1079,14 @@ class CBackend:
             manifest[f"__test_{i}"]={"symbol":"uni_"+fn.value,"params":[],"return":"void","test_name":fn.attrs["test_name"]}
         header=(Path(__file__).parent/"c_runtime.h").read_text()
         if self.arena_enabled:
-            start = header.index("#define UNI_ALLOCATION_LIMIT")
-            end = header.index('#ifdef __wasm__\n__attribute__((import_module("env"), import_name("read")))', start)
             arena_runtime = (Path(__file__).parent / "c_arena_runtime.h").read_text()
-            header = header[:start] + arena_runtime + "\n" + header[end:]
-        if self.profile == "freestanding":
+            if self.region_only:
+                header = "#define UNI_FREESTANDING 1\n" + header + "\n#define UNI_REGION_ONLY 1\n" + arena_runtime
+            else:
+                start = header.index("#define UNI_ALLOCATION_LIMIT")
+                end = header.index('#ifdef __wasm__\n__attribute__((import_module("env"), import_name("read")))', start)
+                header = header[:start] + arena_runtime + "\n" + header[end:]
+        if self.profile == "freestanding" and not self.region_only:
             header = "#define UNI_FREESTANDING 1\n" + header
         source="/* Generated from unified.typed-ir.v2. */\n"+header+"\n"+"\n".join(v[1] for v in self.types.values())+"\n"+self.layout_assertions()+"\n"+self.access_helpers()+"\n"+self.helper_source()+"\n"+"\n".join(signatures+bodies)+"\n"
         return source,manifest
@@ -1067,6 +1158,8 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         wasm_command = [*common, "--target=wasm32", "-ffreestanding", "-fno-builtin", "-nostdlib",
                         "-Wl,--no-entry", "-Wl,--export-memory",
                         *(f'-Wl,--export={v["symbol"]}' for v in manifest.values())]
+        if emitter.region_only and wasm_memory_pages is None:
+            wasm_command.append("-Wl,--no-growable-memory")
         if wasm_memory_pages is not None:
             size = wasm_memory_pages * WASM_PAGE_BYTES
             wasm_command.extend([f"-Wl,--initial-memory={size}", f"-Wl,--max-memory={size}"])
@@ -1084,7 +1177,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         if emitter.profile == "freestanding" or wasm_memory_pages is not None:
             binary = dest.read_bytes()
         if emitter.profile == "freestanding":
-            verified = verify_freestanding_wasm(binary)
+            verified = verify_freestanding_wasm(binary, fixed_memory=emitter.region_only)
             artifacts.append(write_profile_evidence(output, "clang", emitter.reachability, binary, verified))
         if wasm_memory_pages is not None:
             verified = verify_wasm_memory(binary, wasm_memory_pages)

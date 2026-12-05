@@ -43,11 +43,11 @@ export fn size(set: mut Set) -> usize {
 // Fresh storage uses a; grown slabs keep their original allocation domain.
 import core.map.{new_in,add_in}
 
-export fn create_in(a: mut Arena, buckets: usize) -> !Set {
+export fn create_in(a: mut Allocator, buckets: usize) -> !Set {
     return Set { members: try new_in(bool, mut a, buckets) }
 }
 
-export fn insert_in(a: mut Arena, set: mut Set, key: []u8) -> !bool {
+export fn insert_in(a: mut Allocator, set: mut Set, key: []u8) -> !bool {
     let added = add_in(bool, mut a, mut set.members, key, true)
     if added == duplicate() { return false }
     try added

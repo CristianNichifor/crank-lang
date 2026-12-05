@@ -1,0 +1,165 @@
+"""Explicit borrowed allocator authority and provider lifetime checks."""
+from pathlib import Path
+import tempfile
+import unittest
+from backend import build
+from direct_wasm import build as build_direct
+from frontend import Fault
+from resource_profile import prepare_freestanding, verify_freestanding_wasm
+import test_arena_domains as helpers
+from test_fixed_region import backing,canaries,probe
+
+class AllocatorTests(unittest.TestCase):
+    compile=helpers.ArenaDomainTests.compile
+    reject=helpers.ArenaDomainTests.reject
+    compare=helpers.ArenaDomainTests.compare
+    execute=helpers.ArenaDomainTests.execute
+
+    def test_one_forwarded_helper_accepts_three_providers(self):
+        extra='''fn storage(comptime T:Type,p:mut Allocator,n:usize)->!Buffer(T) {return allocator_reserve(mut p,T,n)}
+        fn use(p:mut Allocator)->!i32 {
+            mut b=try storage(u8,mut p,0) assert_eq(buffer_capacity(b),0)
+            try buffer_grow(mut b,1) try buffer_push(mut b,43 as u8)
+            return (try buffer_pop(mut b)) as i32
+        }'''
+        self.compare(probe(f'''
+            mut heap=system_allocator() assert_eq(live_allocations(),0)
+            assert_eq(try use(mut heap),43) assert_eq(live_allocations(),0)
+            mut arena=try arena(256) assert_eq(try use(mut arena),43)
+            assert_eq(arena_remaining(mut arena),208)
+            mut raw={backing(128)} mut fixed=try arena_from_slice(mut raw)
+            assert_eq(try use(mut fixed),43) assert_eq(arena_remaining(mut fixed),80)
+            {canaries(128,48)} return 43''',extra),43)
+
+    def test_bytebuf_empty_transfer_and_origin_growth(self):
+        extra='''fn empty(p:mut Allocator)->!Buffer(u8) {
+            let b=try allocator_bytebuf_with_capacity(mut p,0) return bytebuf_into_bytes(move b)
+        }
+        fn change(other:mut Allocator,b:mut Buffer(u8))->!void {
+            let temporary=try allocator_reserve(mut other,u8,0)
+            assert_eq(buffer_capacity(temporary),0) try buffer_grow(mut b,1) return
+        }'''
+        self.compare(probe('''
+            mut heap=system_allocator() let ordinary=try empty(mut heap) assert_eq(ordinary.len,0)
+            assert_eq(live_allocations(),0) mut first=try arena(128) mut second=try arena(128)
+            mut b=try empty(mut first) assert_eq(arena_remaining(mut first),112)
+            try change(mut second,mut b) assert_eq(buffer_capacity(b),1)
+            assert_eq(arena_remaining(mut first),80) assert_eq(arena_remaining(mut second),112)
+            return 17''',extra),17)
+
+    def test_recursive_forwarding_and_system_owner_escape(self):
+        extra='''fn left(p:mut Allocator,n:i32)->!Buffer(u8) {
+            if n==0 {return allocator_reserve(mut p,u8,1)} return right(mut p,n-1)
+        }
+        fn right(p:mut Allocator,n:i32)->!Buffer(u8) {return left(mut p,n)}
+        fn owned()->!Buffer(u8) {mut heap=system_allocator() return left(mut heap,3)}'''
+        source=probe('''let value=try owned() assert_eq(buffer_capacity(value),1)
+            mut a=try arena(128) let rooted=try left(mut a,3)
+            assert_eq(buffer_capacity(rooted),1) assert_eq(arena_remaining(mut a),96) return 23''',extra)
+        self.compare(source,23)
+        ir=self.compile(source)
+        self.assertIn({'kind':'allocator','index':0},ir.functions['left'].attrs['allocator_effects']['allocates_from'])
+        self.assertIn({'kind':'system','index':0},ir.functions['owned'].attrs['allocator_effects']['allocates_from'])
+
+    def test_authorities_cannot_escape_be_forged_or_deferred(self):
+        sources=[
+            'fn bad(p:Allocator) {}', 'fn bad()->SystemAllocator {return system_allocator()}',
+            'type Box {p:Allocator}', 'type Box {p:SystemAllocator}',
+            'type Tag(comptime T:Type){code:i32} fn bad(){let x=Tag(Allocator){code:0}}',
+            'fn dead(comptime T:Type){} fn bad(){dead(SystemAllocator)}',
+            'fn bad(){mut a=system_allocator() let b=a}',
+            'fn bad(){mut a=system_allocator() let n=a as u64}',
+            'fn bad(){mut p:Allocator=system_allocator()}',
+            'fn noop(p:mut Allocator){} fn bad(){mut a=system_allocator() defer noop(mut a)}',
+            'fn alloc(p:mut Allocator)->!Buffer(u8){return allocator_reserve(mut p,u8,1)} '
+            'fn leak()->!Buffer(u8){mut a=try arena(64) return alloc(mut a)}',
+            'fn alloc(p:mut Allocator)->!Buffer(u8){return allocator_reserve(mut p,u8,1)} '
+            'fn bad()->!void {mut a=try arena(64) let b=try alloc(mut a) arena_reset(mut a) print(b.len) return}',
+        ]
+        for source in sources:
+            with self.subTest(source=source[:90]): self.reject(source,('E172','E103','E130','E122'))
+
+    def test_fixed_only_authority_freestanding_and_system_rejection(self):
+        extra='fn allocate(p:mut Allocator)->!Buffer(u8) {return allocator_reserve(mut p,u8,1)}'
+        source=probe(f'''mut raw={backing(64)} mut a=try arena_from_slice(mut raw)
+            let b=try allocate(mut a) assert_eq(buffer_capacity(b),1)
+            assert_eq(arena_remaining(mut a),32)
+            {canaries(64,32)} return 29''',extra)
+        ir=self.compile(source)
+        with tempfile.TemporaryDirectory() as temporary:
+            for engine in ('direct','clang'):
+                out=Path(temporary)/engine
+                if engine=='direct': build_direct(ir,out,profile='freestanding')
+                else: build(ir,out,target='wasm',optimize=True,profile='freestanding')
+                proof=verify_freestanding_wasm((out/'module.wasm').read_bytes(),fixed_memory=True)
+                self.assertEqual((proof['imports'],proof['memory_grow']),(0,0))
+                self.assertEqual(self.execute(out,[('probe',[])]*3),[{'value':'29'}]*3)
+        mixed=source.replace('let b=try allocate(mut a)','mut heap=system_allocator() let b=try allocate(mut heap)')
+        with self.assertRaises(Fault) as caught: prepare_freestanding(self.compile(mixed))
+        self.assertEqual(caught.exception.diagnostic.code,'P001')
+
+    def test_cross_authority_list_and_map_extractions(self):
+        extra='''import core.owned_list.{with_capacity_in,push,pop}
+        import core.map.{new_in,add_in,take}
+        fn child(p:mut Allocator)->!Buffer(u8) {
+            mut b=try allocator_reserve(mut p,u8,1) try buffer_push(mut b,7 as u8) return move b
+        }
+        '''
+        for container in ('list','map'):
+            if container=='list':
+                create='mut c=try with_capacity_in(Buffer(u8),mut local,0)'
+                put='try push(Buffer(u8),mut c,try child(mut source))'
+                get='return pop(Buffer(u8),mut c)'
+            else:
+                create='mut c=try new_in(Buffer(u8),mut local,1)'
+                put='try add_in(Buffer(u8),mut local,mut c,[1]u8{97},try child(mut source))'
+                get='return take(Buffer(u8),mut c,[1]u8{97})'
+            extra+=f'''fn fixed_{container}(source:mut Allocator)->!Buffer(u8) {{
+                mut raw={backing(512)} mut local=try arena_from_slice(mut raw)
+                {create} {put} {get}
+            }}
+            fn hosted_{container}(source:mut Allocator)->!Buffer(u8) {{
+                mut local=try arena(1024) {create} {put} {get}
+            }}\n'''
+        self.compare(probe(f'''
+            mut host=try arena(256)
+            let a=try fixed_list(mut host) assert_eq(a[0],7 as u8)
+            let b=try fixed_map(mut host) assert_eq(b[0],7 as u8)
+            assert_eq(arena_remaining(mut host),192)
+            mut raw={backing(128)} mut fixed=try arena_from_slice(mut raw)
+            let c=try hosted_list(mut fixed) assert_eq(c[0],7 as u8)
+            let d=try hosted_map(mut fixed) assert_eq(d[0],7 as u8)
+            assert_eq(arena_remaining(mut fixed),64)
+            {canaries(128,64)} return 61''',extra),61)
+
+    def test_fixed_oom_preserves_stored_child_and_releases_offered_owner(self):
+        extra='''import core.map.{Map,new_in,add_in,take,len}
+        fn oom()->!void {return fail("allocation failed")}
+        fn insert(p:mut Allocator,m:mut Map(Buffer(u8)),value:Buffer(u8))->!void {
+            return add_in(Buffer(u8),mut p,mut m,[1]u8{98},move value)
+        }'''
+        self.compare(probe(f'''
+            mut raw={backing(512)} mut fixed=try arena_from_slice(mut raw)
+            mut m=try new_in(Buffer(u8),mut fixed,1)
+            try add_in(Buffer(u8),mut fixed,mut m,[1]u8{{97}},try buffer_fill(1,7 as u8))
+            let filler=try allocator_reserve(mut fixed,u8,176)
+            assert_eq(buffer_capacity(filler),176)
+            assert_eq(arena_remaining(mut fixed),16)
+            let before=live_allocations()
+            let offered=try buffer_fill(1,9 as u8)
+            assert(insert(mut fixed,mut m,move offered)==oom())
+            assert_eq(live_allocations(),before)
+            assert_eq(len(Buffer(u8),mut m),1)
+            let existing=try take(Buffer(u8),mut m,[1]u8{{97}})
+            assert_eq(len(Buffer(u8),mut m),0) assert_eq(existing[0],7 as u8)
+            assert_eq(live_allocations(),0)
+            assert_eq(arena_remaining(mut fixed),16)
+            {canaries(512,496)} return 67''',extra),67)
+
+    def test_cross_authority_store_order_is_checked_at_caller(self):
+        self.reject('''import core.owned_list.{with_capacity_in,push}
+            fn child(p:mut Allocator)->!Buffer(u8) {return allocator_reserve(mut p,u8,1)}
+            fn bad()->!void {mut heap=system_allocator()
+                mut list=try with_capacity_in(Buffer(u8),mut heap,1)
+                mut a=try arena(64) try push(Buffer(u8),mut list,try child(mut a))
+                print(list.storage.len) return}''')

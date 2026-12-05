@@ -125,7 +125,7 @@ class DestructionPlans:
                 actions = tuple(DestroyField(f.value, plan) for f, plan in reversed(children)
                                 if plan.owns)
             return DestructionPlan(ty, owns, actions)
-        if ty.name in {'void', 'bool', 'str', 'i32', 'u32', 'i64', 'u64', 'usize', 'u8', 'f32', 'f64'}:
+        if ty.name in {'void', 'bool', 'str', 'i32', 'u32', 'i64', 'u64', 'usize', 'u8', 'f32', 'f64', 'Allocator', 'SystemAllocator'}:
             return DestructionPlan(ty, False)
         raise ValueError(f'Unknown destruction type: {ty}')
 

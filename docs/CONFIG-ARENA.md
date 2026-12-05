@@ -4,7 +4,7 @@ The combined hosted gate passed: 1,108 conformance checks, 112 sanitizer checks
 and 580 direct-Wasm coverage entries over 147 fixtures, with zero unsupported
 fixtures. No benchmark performance measurements have been run.
 
-`core.config_arena.parse(space: mut Arena, input: []u8) -> !ParseResult` uses the
+`core.config_arena.parse(space: mut Allocator, input: []u8) -> !ParseResult` uses the
 same byte grammar, diagnostics, spans, source-order entries and digest as the
 unchanged linear and hashed parsers. Its `Entry`, `DiagnosticKind`, `Diagnostic`
 and `ParseResult` are module-local nominal types with the same public shapes as

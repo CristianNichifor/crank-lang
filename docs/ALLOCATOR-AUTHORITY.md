@@ -1,0 +1,23 @@
+# Explicit allocator authority
+
+`Allocator` is a borrowed formal parameter, not a storable allocator object:
+
+```
+fn storage(source: mut Allocator, n: usize) -> !Buffer(u8) {
+    return allocator_reserve(mut source, u8, n)
+}
+mut heap = system_allocator()
+mut local = try arena(4096)
+let a = try storage(mut heap, 8)
+let b = try storage(mut local, 8)
+```
+
+A direct mutable SystemAllocator local/parameter, Arena local/parameter, or Allocator parameter can supply authority. A fixed-region Arena uses the same interface. Authority cannot be copied, returned, embedded in a record/container, cast, compared or captured by defer. `Allocator` is admitted only as a mutable formal. It cannot reset or destroy the provider. `system_allocator()` creates an opaque zero handle without allocating storage.
+
+`allocator_reserve(mut source,T,n)` and `allocator_bytebuf_with_capacity(mut source,n)` select fresh allocation storage. Existing growth and destruction follow each block's original provider, not the current argument. System zero-capacity reserve retains the existing null-empty behavior; arena zero-capacity reserve charges a header and can fail. The Buffer and ByteBuf descriptor ABI does not gain an allocator field.
+
+Core `_in` functions accept `mut Allocator`: List, UTF-8 Map/Set, copyable-key Map/Set, the arena Text/ByteBuf modules and the arena parser can receive the same three providers. Existing callers passing `mut Arena` continue to work. A mixed-domain container retains every child's lifetime requirement while each child's own header routes cleanup.
+
+Lifetime provenance and resource effects are separate. Returned or stored arena owners retain their provider roots through checked call summaries, and actual cleanup is verified before reset or provider destruction. System-owned values have no scoped lifetime dependency, but their allocating calls still count as System effects. Freestanding validation accepts only reachable fixed-region allocation paths and rejects default, hosted or unknown sources. Resulting Wasm is checked for zero imports, zero memory.grow and fixed memory limits.
+
+This is provider polymorphism over a closed set, not arbitrary allocator callbacks. It introduces no ambient `using` routing, `capset`, vtables or user-provided deallocator ABI. Those require separate contracts.

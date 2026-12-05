@@ -5,7 +5,7 @@ pin all possible backing bindings until their final use. The analysis is deliber
 conservative about branches, loops, fields of the same root, and ambient contexts.
 """
 from collections import defaultdict, deque
-from frontend import Fault, BUFFER_MUTATION_INTRINSICS, TYPE_OPERAND_POSITIONS, BYTEBUF_MUTATION_INTRINSICS, ARENA_INTRINSICS
+from frontend import Fault, BUFFER_MUTATION_INTRINSICS, TYPE_OPERAND_POSITIONS, BYTEBUF_MUTATION_INTRINSICS, ARENA_INTRINSICS, ALLOCATOR_INTRINSICS
 from liveness import expression_children
 from ownership import owns
 
@@ -171,7 +171,7 @@ class Origins:
                 continue
             parameter = function.attrs["params"][index] if function else None
             mutable = (parameter is not None and parameter.attrs["mutable"]) or (
-                name in BUFFER_MUTATION_INTRINSICS | BYTEBUF_MUTATION_INTRINSICS | (ARENA_INTRINSICS - {"arena"}) | {"bytebuf_with_capacity_in"} and index == 0
+                name in BUFFER_MUTATION_INTRINSICS | BYTEBUF_MUTATION_INTRINSICS | (ARENA_INTRINSICS - {"arena"}) | (ALLOCATOR_INTRINSICS - {"system_allocator"}) | {"bytebuf_with_capacity_in"} and index == 0
             )
             actual = argument.children[0] if mutable else argument
             roots = self.expression(actual, held, writes)
@@ -189,7 +189,7 @@ class Origins:
                     held.update(roots)
         if function and function.attrs.get("using"):
             self.check_write({CONTEXT}, held, writes, node)
-        if name == "view":
+        if name in {"view", "arena_from_slice"}:
             return actual_origins[0]
         if name in self.summaries:
             result = set()
@@ -323,6 +323,10 @@ class Origins:
                     self.bind_alias(node, roots)
                 elif node.attrs["resolved"].name == "slice":
                     self.bind_origins(node, roots)
+                elif node.attrs["resolved"].name == "Arena" and roots:
+                    # Retain backing storage without treating Arena operations
+                    # as reads/writes through an ordinary byte-view descriptor.
+                    self.info[node.attrs["binding"]]["origins"] = set(roots)
                 self.active.add(node.attrs["binding"])
             elif node.kind == "destructure":
                 self.expression(node.children[0])

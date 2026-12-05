@@ -102,9 +102,9 @@ class MemoryEmitter(FunctionEmitter):
     def layout(self, ty):
         return self.backend.layouts.layout(ty, "wasm32")
 
-    def slot(self, ty):
+    def slot(self, ty, alignment=None):
         layout = self.layout(ty)
-        offset = align(self.frame_size, layout.alignment)
+        offset = align(self.frame_size, alignment or layout.alignment)
         self.frame_size = offset + layout.size
         if self.frame_size >= 1 << 32:
             self.backend.fail(self.fn, "function frame exceeds wasm32 address space")
@@ -820,7 +820,22 @@ class MemoryEmitter(FunctionEmitter):
         if name in {"arena_remaining", "arena_reset"}:
             token = self.place(args[0].children[0]) + load(Ty("u64"))
             return token + call(getattr(self.backend.allocator, name))
-        if name == "arena_reserve":
+        if name == "arena_from_slice":
+            backing = args[0].children[0]
+            count = backing.attrs["resolved"].size
+            code, pointer = self.capture(self.place(backing), Ty("u32"))
+            result = self.slot(ty)
+            payload = add_offset(result, self.layout(ty).offset("value"))
+            code += self.zero(result, ty)
+            part, token = self.capture(local_get(pointer) + const(count, "i64") + call(self.backend.allocator.arena_from_slice), Ty("u64"))
+            code += part + local_get(token) + OP["i64.eqz"] + OP["if"] + BLOCK_VOID
+            code += self.write_static_failure(result, ty, "invalid arena size" if count == 0 else "allocation failed", n)
+            code += OP["else"] + payload + local_get(token) + store(Ty("u64")) + OP["end"]
+            return code + result
+        if name == "system_allocator":
+            result = self.slot(ty)
+            return self.zero(result, ty) + result
+        if name in {"arena_reserve", "allocator_reserve"}:
             buffer_ty = ty.elem
             width = self.layout(buffer_ty.elem).size
             code, token = self.capture(self.place(args[0].children[0]) + load(Ty("u64")), Ty("u64"))
@@ -830,17 +845,20 @@ class MemoryEmitter(FunctionEmitter):
             payload = add_offset(result, self.layout(ty).offset("value"))
             code += self.zero(result, ty)
             code += local_get(count) + const(CAP // width, "i64") + OP["i64.le_u"] + OP["if"] + VALTYPE["i32"]
-            code += local_get(token) + local_get(count) + const(width, "i64") + OP["i64.mul"] + call(self.backend.allocator.arena_allocate)
+            code += local_get(token) + local_get(count) + const(width, "i64") + OP["i64.mul"] + call(self.backend.allocator.allocate_from if name.startswith("allocator_") else self.backend.allocator.arena_allocate)
             code += OP["else"] + const(0, "i32") + OP["end"]
             pointer = self.local(Ty("u32"))
-            code += local_set(pointer) + local_get(pointer) + OP["if"] + BLOCK_VOID
+            code += local_set(pointer) + local_get(pointer)
+            if name.startswith("allocator_"):
+                code += local_get(token) + OP["i64.eqz"] + local_get(count) + OP["i64.eqz"] + OP["i32.and"] + OP["i32.or"]
+            code += OP["if"] + BLOCK_VOID
             code += payload + local_get(pointer) + store(Ty("u32"), self.layout(buffer_ty).offset("data"))
             code += payload + local_get(count) + store(Ty("usize"), self.layout(buffer_ty).offset("capacity"))
             code += OP["else"] + self.write_static_failure(result, ty, "allocation failed", n) + OP["end"]
             return code + result
         if name == "live_allocations":
             return global_get(self.backend.allocator.live)
-        if name == "bytebuf_with_capacity_in":
+        if name in {"bytebuf_with_capacity_in", "allocator_bytebuf_with_capacity"}:
             code, token = self.capture(self.place(args[0].children[0]) + load(Ty("u64")), Ty("u64"))
             part, count = self.capture(self.expr(args[1]), Ty("usize"))
             code += part
@@ -848,10 +866,13 @@ class MemoryEmitter(FunctionEmitter):
             payload = add_offset(result, self.layout(ty).offset("value"))
             code += self.zero(result, ty)
             code += local_get(count) + const(CAP, "i64") + OP["i64.le_u"] + OP["if"] + VALTYPE["i32"]
-            code += local_get(token) + local_get(count) + call(self.backend.allocator.arena_allocate)
+            code += local_get(token) + local_get(count) + call(self.backend.allocator.allocate_from if name.startswith("allocator_") else self.backend.allocator.arena_allocate)
             code += OP["else"] + const(0, "i32") + OP["end"]
             pointer = self.local(Ty("u32"))
-            code += local_set(pointer) + local_get(pointer) + OP["if"] + BLOCK_VOID
+            code += local_set(pointer) + local_get(pointer)
+            if name.startswith("allocator_"):
+                code += local_get(token) + OP["i64.eqz"] + local_get(count) + OP["i64.eqz"] + OP["i32.and"] + OP["i32.or"]
+            code += OP["if"] + BLOCK_VOID
             code += payload + local_get(pointer) + store(Ty("u32"), self.layout(ty.elem).offset("data"))
             code += payload + local_get(count) + store(Ty("usize"), self.layout(ty.elem).offset("capacity"))
             code += OP["else"] + self.write_static_failure(result, ty, "allocation failed", n) + OP["end"]
@@ -902,7 +923,10 @@ class MemoryEmitter(FunctionEmitter):
                     value = self.borrow(actuals[i], step.target_type)
                 elif step.kind == StepKind.MUTABLE_PLACE:
                     if step.source_type != step.target_type:
-                        self.backend.fail(actuals[i], "mutable argument must match its parameter's storage type")
+                        injection = n.attrs.get("allocator_injections", {}).get(i)
+                        if not (step.target_type == Ty("Allocator") and injection == step.source_type
+                                and step.source_type.name in {"Arena", "SystemAllocator"}):
+                            self.backend.fail(actuals[i], "mutable argument must match its parameter's storage type")
                     value = self.place(actuals[i])
                 else:
                     value = self.expr(actuals[i])
@@ -1008,7 +1032,7 @@ class MemoryEmitter(FunctionEmitter):
                 return code
             if self.can_promote(n, ty):
                 return super().statement(n)
-            address = self.slot(ty)
+            address = self.slot(ty, alignment=16 if n.attrs.get("arena_backing_storage") else None)
             code = self.transfer(address, n.children[0], ty)
             # Generate initializer before shadowing its name.
             self.env[n.value] = address

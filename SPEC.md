@@ -599,11 +599,11 @@ report protocol](docs/CONFIG-FORMAT.md) define syntax, precedence and output;
 this is not a TOML implementation or a persistent validated Text abstraction.
 
 
-## Hosted allocation domains (first slice)
+## Allocation domains
 
 `Arena` is an opaque local owner. `mut a = try arena(bytes)` creates a positive
 hosted budget, `arena_reserve(mut a, T, capacity)` returns an empty-prefix
-`!Buffer(T)` for a copyable element type, and `arena_remaining(mut a)` reports
+`!Buffer(T)` for a supported finite storage element type, and `arena_remaining(mut a)` reports
 unused bytes. Each carve charges a 16-byte header plus 16-byte-rounded payload;
 zero-capacity reserves still own a header and retain their originating domain.
 Existing buffer growth stays in that domain and is transactional on failure.
@@ -613,13 +613,31 @@ Existing buffer growth stays in that domain and is transactional on failure.
 Actual dependent-owner cleanup and live views are checked after drop insertion;
 implicit arena destruction has the same obligation. Arena cannot be transferred,
 returned or contained. Helpers may borrow `mut Arena` to allocate and return
-rooted buffers through checked summaries. Other rooted helper arguments,
-aggregate/container storage, deferred use and mutable aliases/iteration are
-rejected in this first slice. Copies of scalar values can escape normally.
+rooted owners through checked typed return/store summaries. Nested records, enums,
+containers and normalized mutable iteration retain component provenance.
+Copies of scalar values can escape normally. Unsupported alias or escape forms
+remain rejected; see docs/ARENA-COLLECTIONS.md.
 
 There are eight live arena slots per instance. `live_allocations()` counts both
 backing storage and carved blocks. Releasing a carve does not restore bump space;
 reset requires no live children. Runtime tags route live blocks but do not detect
 all stale pointers after address reuse. Static provenance establishes safety.
-Freestanding arenas and arena-backed Text/List/Map are outside this slice.
+Fixed local byte-array backing is supplied by `arena_from_slice(mut backing)`.
+Its exclusive loan lasts until actual Arena destruction; reset retains the loan.
+Reset/drop scrub the used prefix, preserving the untouched tail. Such arenas
+require no heap-backed storage. See docs/FIXED-REGIONS.md.
 See [Hosted arenas](docs/ARENAS.md) for precise errors and validation limits.
+
+
+## Borrowed allocator authority
+
+`Allocator` is a mutable-formal-only builtin authority. A direct mutable Arena,
+SystemAllocator or forwarded Allocator can supply it. `system_allocator()`
+constructs an opaque local System authority. `allocator_reserve(mut source,T,n)`
+and `allocator_bytebuf_with_capacity(mut source,n)` select fresh storage;
+existing owners continue to grow and release through their original domain.
+Authorities cannot be copied, returned, cast, compared, stored or deferred.
+Provider resource effects are tracked separately from owner lifetime provenance.
+Freestanding programs must prove all reachable allocations fixed-region-only,
+and emitted Wasm must have zero imports, no memory.grow and fixed memory limits.
+See docs/ALLOCATOR-AUTHORITY.md for the closed-provider boundary.

@@ -109,6 +109,11 @@ class Lowerer:
                         bindings[p.value] = self.subst(a.attrs["comptime_type"], mapping)
                     else: bindings[p.value] = affine.concrete(affine.expression(a).substitute(mapping,a.token),a.token)
                 name = self.specialize(name, bindings)
+                injections = n.attrs.get("allocator_injections", {})
+                if injections:
+                    n.attrs["allocator_injections"] = {new_index: injections[old_index]
+                        for new_index, old_index in enumerate(i for i, p in enumerate(params) if not p.attrs["comptime"])
+                        if old_index in injections}
                 args = [a for p, a in zip(params, args) if not p.attrs["comptime"]]
             n.children = [Node("name", n.token, name), *args]
             n.attrs["callee"] = name

@@ -130,8 +130,8 @@ fn scan_line(input: []u8, start: usize, end: usize) -> Line {
 }
 
 // Exact capacities; every owned byte slab belongs to the supplied arena.
-fn copy_name(space: mut Arena, input: []u8) -> !Buffer(u8) {
-    mut name = try arena_reserve(mut space, u8, input.len)
+fn copy_name(space: mut Allocator, input: []u8) -> !Buffer(u8) {
+    mut name = try allocator_reserve(mut space, u8, input.len)
     mut cursor: usize = 0
     while cursor < input.len {
         try buffer_push(mut name, input[cursor])
@@ -140,8 +140,8 @@ fn copy_name(space: mut Arena, input: []u8) -> !Buffer(u8) {
     return move name
 }
 
-fn decode_value(space: mut Arena, input: []u8, length: usize) -> !Buffer(u8) {
-    mut output = try arena_reserve(mut space, u8, length)
+fn decode_value(space: mut Allocator, input: []u8, length: usize) -> !Buffer(u8) {
+    mut output = try allocator_reserve(mut space, u8, length)
     mut cursor: usize = 0
     // scan_assignment validated every escape and the exact decoded length.
     while cursor < input.len {
@@ -161,8 +161,8 @@ fn duplicate_key() -> !void { return fail("duplicate key") }
 
 // section + NUL + key. Names never contain NUL, so the pair is injective, and the
 // bytes are valid UTF-8 because names are ASCII.
-fn composite(space: mut Arena, section: []u8, key: []u8) -> !Buffer(u8) {
-    mut bytes = try arena_reserve(mut space, u8, section.len + 1 + key.len)
+fn composite(space: mut Allocator, section: []u8, key: []u8) -> !Buffer(u8) {
+    mut bytes = try allocator_reserve(mut space, u8, section.len + 1 + key.len)
     mut cursor: usize = 0
     while cursor < section.len {
         try buffer_push(mut bytes, section[cursor])
@@ -177,7 +177,7 @@ fn composite(space: mut Arena, section: []u8, key: []u8) -> !Buffer(u8) {
     return move bytes
 }
 
-export fn parse(space: mut Arena, input: []u8) -> !ParseResult {
+export fn parse(space: mut Allocator, input: []u8) -> !ParseResult {
     if validate(input) == invalid_utf8() {
         return ParseResult.Invalid(Diagnostic {kind: DiagnosticKind.InvalidUtf8(), start: 0, end: input.len})
     }

@@ -78,10 +78,12 @@ FLOAT = Ty("f64")
 STRING = Ty("str")
 BYTEBUF = Ty("ByteBuf")
 NUMBERS = {"i32", "i64", "u8", "u32", "u64", "usize", "f32", "f64"}
-TYPES = NUMBERS | {"bool", "str", "void", "Type", "ByteBuf", "Arena"}
+TYPES = NUMBERS | {"bool", "str", "void", "Type", "ByteBuf", "Arena", "Allocator", "SystemAllocator"}
 BUFFER_TYPE_OPERANDS = {"buffer", "buffer_reserve"}
-TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "arena_reserve": 1}
-ARENA_INTRINSICS = {"arena", "arena_reserve", "arena_remaining", "arena_reset"}
+TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "arena_reserve": 1, "allocator_reserve": 1}
+ALLOCATOR_TYPES = {"Arena", "Allocator", "SystemAllocator"}
+ALLOCATOR_INTRINSICS = {"system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity"}
+ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_reserve", "arena_remaining", "arena_reset"}
 BUFFER_INDEXED_MUTATION_INTRINSICS = {"buffer_replace", "buffer_swap_remove"}
 BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow"} | BUFFER_INDEXED_MUTATION_INTRINSICS
 BYTEBUF_MUTATION_INTRINSICS = {"bytebuf_reserve", "bytebuf_append_slice", "bytebuf_clear"}
@@ -92,7 +94,7 @@ BYTEBUF_INTRINSICS = BYTEBUF_MUTATION_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS
 RESERVED_DECLARATIONS = TYPES | {"print", "assert", "assert_eq", "fail", "sqrt", "context",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
                                  "buffer_capacity", "Buffer", "read_stdin", "write_stdout",
-                                 "view", "IO"} | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS
+                                 "view", "IO"} | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
 
 
 def type_operand(node):
@@ -113,7 +115,7 @@ def mentions_arena(ty):
     pending = [ty]
     while pending:
         item = pending.pop()
-        if item.name == "Arena": return True
+        if item.name in ALLOCATOR_TYPES: return True
         if item.elem is not None: pending.append(item.elem)
         pending.extend(item.args)
     return False
@@ -510,7 +512,7 @@ class Checker:
             return None
         return self.records.get(ty.name)
     def valid_type(self, ty, node, allow_slice=False):
-        if ty != Ty("Arena") and mentions_arena(ty):
+        if ty.name not in ALLOCATOR_TYPES and mentions_arena(ty):
             self.fail("E172", "Arena cannot be embedded in another value type", node)
         if ty.args:
             self.resolve_data_type(ty, node)
@@ -766,7 +768,7 @@ class Checker:
                     seen.add(f.value)
                     if n.kind == "enum" and f.attrs["type"] == VOID: continue
                     self.valid_type(f.attrs["type"], f)
-                    if f.attrs["type"] == Ty("Arena"):
+                    if f.attrs["type"].name in ALLOCATOR_TYPES:
                         self.fail("E172", "Arena cannot be stored in a record, enum or context", f)
                     if f.attrs["type"].name in {"void","Type"}: self.fail("E103", "Fields must have runtime value types", f)
                 except Fault as e: self.diagnostics.append(e.diagnostic)
@@ -820,14 +822,14 @@ class Checker:
                         else: seen_runtime = True
                         if p.value in self.scopes[0]: self.fail("E104", f"Duplicate parameter {p.value}", p)
                         self.valid_type(p.attrs["type"], p, True)
-                        if p.attrs["type"] == Ty("Arena") and not p.attrs["mutable"]:
+                        if p.attrs["type"].name in ALLOCATOR_TYPES and not p.attrs["mutable"]:
                             self.fail("E172", "Arena parameters must be mutable borrows", p)
                         if p.attrs["type"].name=="void" or (p.attrs["type"].name=="Type" and not p.attrs["comptime"]): self.fail("E103", "Parameters must have runtime value types or be comptime Type", p)
                         if p.attrs["comptime"] and p.attrs["type"] not in {Ty("Type"),Ty("usize")}:
                             self.fail("E130", "Compile-time parameters must be Type or usize", p)
                         self.scopes[0][p.value] = Binding(p.attrs["type"], p.attrs["mutable"])
                     self.valid_type(self.ret, n, allow_slice=True)
-                    if self.ret == Ty("Arena"):
+                    if self.ret.name in ALLOCATOR_TYPES:
                         self.fail("E172", "Arena cannot be returned", n)
                     cap = n.attrs.get("using")
                     if cap:
@@ -1009,9 +1011,11 @@ class Checker:
                 self.borrow_place(source)
                 n.attrs["borrow_alias"] = True
                 if n.attrs["mutable"]: n.attrs["alias_mutable"] = True
+            elif n.attrs["mutable"]:
+                self.borrow_place(source)
             else:
                 self.check_projection(source, ty)
-            if n.attrs["mutable"]: self.mutable(source, owning_ok=bool(n.attrs.get("alias_mutable")))
+            if n.attrs["mutable"]: self.mutable(source, owning_ok=True)
             root = self.root(source)
             old_iteration = self.active_iteration.copy()
             if (n.attrs["mutable"] or (ty.name == "buffer" and not borrowed)) and root:
@@ -1198,10 +1202,45 @@ class Checker:
                 return owner_type
         name, args = self.call_parts(n)
         n.attrs["callee"] = name
+        if name in ALLOCATOR_INTRINSICS:
+            if name == "system_allocator":
+                if args: self.fail("E108", "system_allocator expects no arguments", n)
+                return Ty("SystemAllocator")
+            arity = 3 if name == "allocator_reserve" else 2
+            if len(args) != arity: self.fail("E108", f"{name} expects {arity} arguments", n)
+            target = args[0]
+            if target.kind != "prefix" or target.value != "mut" or target.children[0].kind != "name":
+                self.fail("E172", "Allocation authority must be an explicit mutable direct name", target)
+            source = target.children[0]
+            provider = self.expr(source)
+            if provider.name not in ALLOCATOR_TYPES:
+                self.fail("E172", "Expected SystemAllocator, Arena or borrowed Allocator", source)
+            self.mutable(source, owning_ok=True)
+            target.attrs["allocator_provider_type"] = provider
+            if name == "allocator_reserve":
+                if args[1].kind != "name": self.fail("E108", "allocator_reserve expects an element type", args[1])
+                element = args[1].attrs.get("comptime_type", Ty(args[1].value))
+                if self.buffer_element_kind(element, site=args[1]) not in {"owning", "copy", "dependent"}:
+                    self.fail("E122", "allocator_reserve requires storable elements", args[1])
+                self.expect_type(Ty("usize"), self.expr(args[2]), args[2])
+                return Ty("error", Ty("buffer", element))
+            self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
+            return Ty("error", Ty("ByteBuf"))
         if name in ARENA_INTRINSICS:
             if name == "arena":
                 if len(args) != 1: self.fail("E108", "arena expects a byte budget", n)
                 self.expect_type(Ty("usize"), self.expr(args[0]), args[0])
+                return Ty("error", Ty("Arena"))
+            if name == "arena_from_slice":
+                if len(args) != 1: self.fail("E108", "arena_from_slice expects one mutable fixed byte array", n)
+                target = args[0]
+                if target.kind != "prefix" or target.value != "mut" or target.children[0].kind != "name":
+                    self.fail("E172", "arena_from_slice requires mut and a direct local fixed byte array", target)
+                place = target.children[0]
+                region = self.expr(place)
+                if region.name != "array" or region.elem != Ty("u8"):
+                    self.fail("E172", "arena_from_slice requires a fixed byte array", place)
+                self.mutable(place)
                 return Ty("error", Ty("Arena"))
             arity = 3 if name == "arena_reserve" else 1
             if len(args) != arity: self.fail("E108", f"{name} expects {arity} arguments", n)
@@ -1347,6 +1386,7 @@ class Checker:
                     mapping[p.value] = value
                     continue
                 argument_type = type_operand(arg)
+                if mentions_arena(argument_type): self.fail("E172", "Allocation authorities cannot be compile-time type arguments", arg)
                 self.data.check_argument(argument_type, self.generics, arg)
                 argument_type = self.resolve_data_type(argument_type, arg)
                 self.valid_type(argument_type, arg)
@@ -1365,8 +1405,13 @@ class Checker:
                 self.check_projection(actual, got, owning_ok=True)
             else:
                 got = self.expr(actual, readonly_slice=want.name == "slice")
-            self.expect_type(want, got, actual)
-            if explicit and want.name != "slice" and not self.compatible(got, want):
+            injected = explicit and want == Ty("Allocator") and got.name in ALLOCATOR_TYPES
+            if injected:
+                if actual.kind != "name": self.fail("E172", "Allocator injection requires a direct mutable provider name", actual)
+                arg.attrs["allocator_provider_type"] = got
+                n.attrs.setdefault("allocator_injections", {})[params.index(p)] = got
+            else: self.expect_type(want, got, actual)
+            if explicit and not injected and want.name != "slice" and not self.compatible(got, want):
                 self.fail("E103", "Mutable arguments require the parameter's storage type", actual,
                           "Construct an explicitly typed value before borrowing it mutably.")
             if explicit: self.mutable(actual, owning_ok=True)
