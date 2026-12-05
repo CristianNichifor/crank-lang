@@ -641,3 +641,13 @@ Provider resource effects are tracked separately from owner lifetime provenance.
 Freestanding programs must prove all reachable allocations fixed-region-only,
 and emitted Wasm must have zero imports, no memory.grow and fixed memory limits.
 See docs/ALLOCATOR-AUTHORITY.md for the closed-provider boundary.
+
+## Nominal copyable-key policies
+
+`keypolicy P(K) { hash: h, equal: eq }` registers canonical checked functions
+for concrete copyable K: h(K)->u64 and eq(K,K)->bool. P is a nominal type, retained
+in `core.key_map.Map(K,V,P)` and `core.key_set.Set(K,P)`. Policy intrinsics lower
+to direct calls; `key_policy_check(P,K)` becomes constant true after validation.
+Invalid registrations/type pairing report E184, forbidden transitive policy
+effects E185. Hash/equality laws remain a documented caller obligation.
+See docs/KEY-POLICIES.md. Owning-key readonly borrowing is not provided yet.

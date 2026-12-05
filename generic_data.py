@@ -184,7 +184,7 @@ class GenericData:
         pending = list(program.children)
         while pending:
             node = pending.pop()
-            for key in ("type", "return"):
+            for key in ("type", "return", "key_policy_type"):
                 ty = node.attrs.get(key)
                 if ty is not None:
                     require_fit(*depth(ty), node)
@@ -267,7 +267,7 @@ class GenericData:
         if node.kind == "fn":
             symbolic = {p.value for p in node.attrs["params"]
                         if p.attrs["comptime"] and p.attrs["type"] == Ty("Type")}
-        for key in ("type", "return"):
+        for key in ("type", "return", "key_policy_type"):
             ty = node.attrs.get(key)
             if ty is not None:
                 node.attrs[key] = self.resolve(ty, node, {}, symbolic)

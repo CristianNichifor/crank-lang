@@ -16,7 +16,7 @@ ROOT=Path(__file__).resolve().parent
 
 # Proven direct-backend coverage must not silently regress into unsupported skips.
 DIRECT_REQUIRED = {
-    "tests/pass/fixed-region.uni", "tests/pass/allocator-authority.uni",
+    "tests/pass/fixed-region.uni", "tests/pass/key-policy.uni", "tests/pass/allocator-authority.uni",
     "examples/arena-buffers.uni", "tests/pass/arena-domains.uni",
     "examples/config-arena-report.uni", "tests/pass/arena-collections.uni", "tests/pass/config-arena.uni",
     "examples/arena-bytebuf.uni",

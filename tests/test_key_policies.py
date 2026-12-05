@@ -1,0 +1,186 @@
+"""Nominal copyable-key policies and their generic chained map."""
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from conformance import checked
+from frontend import Fault, Node
+from runtime import Interpreter
+from backend import build
+from direct_wasm import build as build_direct
+import test_direct_wasm as scalar
+
+POLICY = '''fn hash_key(k:i32)->u64 { return (k as u64) % 4 }
+fn equal_key(a:i32,b:i32)->bool { return a == b }
+keypolicy IntKey(i32) { hash: hash_key, equal: equal_key }
+'''
+
+class KeyPolicies(unittest.TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder=Path(temp.name)
+
+    def source(self, text):
+        path=self.folder/'main.uni'; path.write_text(text)
+        return checked(path)
+
+    def reject(self,text,code):
+        with self.assertRaises(Fault) as caught: self.source(text)
+        self.assertEqual(caught.exception.diagnostic.code,code)
+
+    def test_nominal_dispatch_eager_operands_and_ir_erasure(self):
+        ir=self.source(POLICY+'''fn next(n:mut i32)->i32 { n+=1 return n }
+export fn probe()->i32 { mut n:i32=0
+ let same=key_equal(IntKey,next(mut n),next(mut n))
+ assert(!same)
+ key_policy_check(IntKey,i32)
+ return n
+}
+fn main() { print(probe()) }
+''')
+        lines=[]; Interpreter(ir,lines.append).run('main');self.assertEqual(lines,['2'])
+        calls=[]
+        def visit(value):
+            if isinstance(value,Node):
+                self.assertNotIn('key_policy_operation',value.attrs)
+                if value.kind=='call': calls.append(value.attrs.get('callee',value.children[0].value))
+                visit(value.children);visit(value.attrs)
+            elif isinstance(value,dict):
+                for item in value.values():visit(item)
+            elif isinstance(value,list):
+                for item in value:visit(item)
+        visit(list(ir.functions.values()))
+        self.assertFalse(set(calls)&{'key_hash','key_equal','key_policy_check'})
+        self.assertIn('equal_key',calls)
+        self.assertEqual(calls.count('assert'),1)
+        for engine in ('native','clang','direct'):
+            out=self.folder/engine
+            if engine=='direct':build_direct(ir,out)
+            else:build(ir,out,target='native' if engine=='native' else 'wasm',optimize=True)
+            if engine=='native':
+                run=subprocess.run([out/'program'],capture_output=True,check=True)
+                self.assertEqual(run.stdout,b'2\n')
+            else:self.assertEqual(scalar.DirectWasmTests.execute(self,out,[('probe',[])]),[{'value':'2'}])
+
+    def test_copyable_keys_owning_values_collision_growth_and_take(self):
+        ir=self.source('import core.key_map.{Map,new,add,get,take,update,remove,len}\n'+POLICY+'''
+export fn probe()->i32 {
+ mut table=try new(i32,Buffer(u8),IntKey,1)
+ mut i:i32=0
+ while i<24 { let b=try buffer(u8,1) try add(i32,Buffer(u8),IntKey,mut table,i,move b) i+=1 }
+ let old=try update(i32,Buffer(u8),IntKey,mut table,7,try buffer(u8,2))
+ assert(old.len==1)
+ let result=try take(i32,Buffer(u8),IntKey,mut table,7)
+ assert(result.len==2)
+ assert(remove(i32,Buffer(u8),IntKey,mut table,9))
+ let count=len(i32,Buffer(u8),IntKey,mut table)
+ assert(live_allocations()==0)
+ return count as i32
+}
+fn main() { print(probe()) }
+'''.replace('export fn probe()->i32','fn run()->!i32').replace('fn main() { print(probe()) }','export fn probe()->i32 { return run() catch -1 }\nfn main() { print(probe()) }'))
+        lines=[];Interpreter(ir,lines.append,limit=2000000).run('main');self.assertEqual(lines,['22'])
+        for engine in ('native','clang','direct'):
+            out=self.folder/engine
+            if engine=='direct':build_direct(ir,out)
+            else:build(ir,out,target='native' if engine=='native' else 'wasm',optimize=True)
+            if engine=='native':self.assertEqual(subprocess.check_output([out/'program']),b'22\n')
+            else:self.assertEqual(scalar.DirectWasmTests.execute(self,out,[('probe',[]),('probe',[])]),[{'value':'22'},{'value':'22'}])
+
+    def test_effects_and_signatures_rejected(self):
+        for body in ['print(k) return 1','return live_allocations() as u64','let b=try buffer(u8,1) return b.len as u64']:
+            text=POLICY.replace('return (k as u64) % 4',body)+'fn main() {}'
+            with self.assertRaises(Fault):self.source(text)
+        self.reject(POLICY.replace('equal_key(a:i32,b:i32)','equal_key(a:i32,b:u32)')+'fn main() {}','E184')
+        self.reject(POLICY+'fn main() { key_policy_check(IntKey,u32) }','E184')
+        self.reject('type NotPolicy {} fn main(){ key_hash(NotPolicy,1) }','E184')
+
+    def test_effects_follow_helpers_and_defer(self):
+        for helper in ['print(k)','defer print(k)']:
+            self.reject(POLICY.replace('return (k as u64) % 4','return h(k)')+f'fn h(k:i32)->u64 {{ {helper} return 1 }} fn main() {{}}','E185')
+
+    def test_policy_identity_is_part_of_map_type(self):
+        self.reject('import core.key_map.{Map,new,contains}\n'+POLICY+'''
+keypolicy Another(i32) { hash:hash_key,equal:equal_key }
+fn main()->!void { mut m=try new(i32,i32,IntKey,1) contains(i32,i32,Another,mut m,1) }
+''','E103')
+
+    def test_composite_specialized_key_and_distinct_nominal_types(self):
+        ir=self.source("""import core.key_map.{new,add,get}
+type Box(comptime T:Type) { value:T }
+fn bh(k:Box(u8))->u64 { return k.value as u64 }
+fn be(a:Box(u8),b:Box(u8))->bool { return a.value==b.value }
+keypolicy Bytes(Box(u8)){ hash:bh,equal:be }
+fn main()->!void {
+ mut table=try new(Box(u8),i32,Bytes,1)
+ try add(Box(u8),i32,Bytes,mut table,Box(u8){value:7},42)
+ print(try get(Box(u8),i32,Bytes,mut table,Box(u8){value:7}))
+ return
+}
+""")
+        lines=[];Interpreter(ir,lines.append).run('main');self.assertEqual(lines,['42'])
+        self.reject("""type A { x:i32 } type B { x:i32 }
+fn h(k:A)->u64{return 1} fn eq(a:A,b:A)->bool{return a.x==b.x}
+keypolicy AP(A){hash:h,equal:eq}
+fn main(){key_policy_check(AP,B)}""",'E184')
+
+    def test_set_arena_and_failed_growth_preserve_contents(self):
+        ir=self.source('import core.key_set.{create_in,insert_in,has,size,remove}\n'+POLICY+"""
+fn work()->!i32 {
+ mut arena_owner=try arena(512)
+ mut values=try create_in(i32,IntKey,mut arena_owner,1)
+ mut inserted:i32=0
+ while inserted<100 {
+  let good=insert_in(i32,IntKey,mut arena_owner,mut values,inserted) catch false
+  if !good { break }
+  inserted+=1
+ }
+ assert(inserted>0 and inserted<100)
+ mut j:i32=0 while j<inserted {assert(has(i32,IntKey,mut values,j)) j+=1}
+ assert(!(try insert_in(i32,IntKey,mut arena_owner,mut values,0)))
+ assert(size(i32,IntKey,mut values)==inserted as usize)
+ assert(remove(i32,IntKey,mut values,0))
+ return 42
+}
+export fn probe()->i32 {let n=work() catch -1 assert(live_allocations()==0) return n}
+fn main(){print(probe())}
+""")
+        lines=[];Interpreter(ir,lines.append).run('main');self.assertEqual(lines,['42'])
+        for engine in ('clang','direct'):
+            out=self.folder/engine
+            if engine=='direct':build_direct(ir,out,wasm_memory_pages=2)
+            else:build(ir,out,target='wasm',optimize=True,wasm_memory_pages=2)
+            self.assertEqual(scalar.DirectWasmTests.execute(self,out,[('probe',[]),('probe',[])]),[{'value':'42'},{'value':'42'}])
+
+    def test_missing_and_owning_key_policy_diagnostics_have_source_spans(self):
+        cases=[
+            ('type Missing {} fn main(){key_hash(Missing,1)}','E184'),
+            ('import core.key_map.{new}\ntype Missing {}\nfn main()->!void {let m=try new(i32,i32,Missing,0) return}','E184'),
+            ("""type Owned {bytes:Buffer(u8)}
+fn h(k:Owned)->u64{return 1}
+fn same(a:Owned,b:Owned)->bool{return true}
+keypolicy Bad(Owned){hash:h,equal:same}
+fn main(){}""",'E184'),
+            ("""fn h(k:Buffer(u8))->u64{return 1}
+fn same(a:Buffer(u8),b:Buffer(u8))->bool{return true}
+keypolicy Bad(Buffer(u8)){hash:h,equal:same}
+fn main(){}""",'E184')]
+        for source,code in cases:
+            with self.subTest(source=source):
+                with self.assertRaises(Fault) as caught:self.source(source)
+                diagnostic=caught.exception.diagnostic
+                self.assertEqual(diagnostic.code,code)
+                self.assertGreater(diagnostic.token.line,0)
+                self.assertGreater(diagnostic.token.col,0)
+                self.assertEqual(Path(diagnostic.token.file),self.folder/'main.uni')
+                self.assertTrue(diagnostic.token.text)
+
+    def test_module_private_functions_controlled_policy_export(self):
+        # Export only the policy; helper names remain module-private.
+        (self.folder/'policy.uni').write_text('module policy\n'+POLICY.replace('keypolicy IntKey','export keypolicy IntKey'))
+        ir=self.source('import policy.{IntKey}\nfn main(){ print(key_hash(IntKey,9)) }')
+        lines=[];Interpreter(ir,lines.append).run('main');self.assertEqual(lines,['1'])
+        self.reject('import policy.{hash_key}\nfn main(){}','E204')
+
+if __name__=='__main__':unittest.main()

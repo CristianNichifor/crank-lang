@@ -91,7 +91,7 @@ BYTEBUF_INSPECTION_INTRINSICS = {"bytebuf_len", "bytebuf_capacity"}
 BYTEBUF_INTRINSICS = BYTEBUF_MUTATION_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS | {
     "bytebuf_with_capacity", "bytebuf_with_capacity_in", "bytebuf_into_bytes",
 }
-RESERVED_DECLARATIONS = TYPES | {"print", "assert", "assert_eq", "fail", "sqrt", "context",
+RESERVED_DECLARATIONS = TYPES | {"key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "sqrt", "context",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
                                  "buffer_capacity", "Buffer", "read_stdin", "write_stdout",
                                  "view", "IO"} | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
@@ -207,10 +207,13 @@ class Parser:
                 self.diagnostics.append(e.diagnostic)
                 nodes.append(Node("error", e.diagnostic.token))
                 if self.pos == start: self.take()
-                while self.t.kind != "eof" and self.t.text not in {"fn", "export", "type", "enum", "context", "test", "module", "import"}: self.take()
+                while self.t.kind != "eof" and self.t.text not in {"fn", "export", "type", "enum", "context", "test", "module", "import", "keypolicy"}: self.take()
         return Node("program", self.tokens[0], children=nodes)
     def decl(self):
         t = self.take()
+        if t.text == "keypolicy":
+            from key_policies import parse_declaration
+            return parse_declaration(self, t)
         if t.text in {"module", "import"}:
             parts = []
             while self.t.kind != "eof" and self.t.line == t.line: parts.append(self.take().text)
@@ -800,6 +803,8 @@ class Checker:
         for name in self.records:
             try: visit_record(name)
             except Fault as e: self.diagnostics.append(e.diagnostic); visiting.clear()
+        from key_policies import validate_declarations
+        validate_declarations(self)
         for n in self.program.children:
             if n.kind in {"fn", "test"}:
                 self.scopes = [{}]; self.caps = []; self.loop = 0
@@ -1202,6 +1207,8 @@ class Checker:
                 return owner_type
         name, args = self.call_parts(n)
         n.attrs["callee"] = name
+        from key_policies import INTRINSICS, check_call
+        if name in INTRINSICS: return check_call(self, n, name, args)
         if name in ALLOCATOR_INTRINSICS:
             if name == "system_allocator":
                 if args: self.fail("E108", "system_allocator expects no arguments", n)

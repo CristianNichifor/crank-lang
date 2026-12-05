@@ -38,6 +38,8 @@ class Lowerer:
         self.ir = ProgramIR(records=copy.deepcopy(checker.records), contexts=copy.deepcopy(checker.contexts))
         self.pending = deque()
         self.specializations = {}
+        self.specialization_sites = {}
+        self.active_instantiation = None
 
     def subst(self, value, mapping):
         if isinstance(value, Ty):
@@ -52,7 +54,7 @@ class Lowerer:
         if isinstance(value, dict): return {k: self.subst(v, mapping) for k, v in value.items()}
         return value
 
-    def specialize(self, name, mapping):
+    def specialize(self, name, mapping, site=None):
         original = self.checker.functions[name]
         identity = (name,tuple((p.value,mapping[p.value]) for p in original.attrs["params"] if p.attrs["comptime"]))
         if identity in self.specializations: return self.specializations[identity]
@@ -63,6 +65,7 @@ class Lowerer:
             key = name + "__ct_" + str(len(self.specializations))
             while key in self.checker.functions or key in self.ir.functions: key += "_"
         self.specializations[identity] = key
+        if mapping and site is not None: self.specialization_sites[key] = site
         integer_names = {p.value for p in original.attrs["params"] if p.attrs["comptime"] and p.attrs["type"] == Ty("usize")}
         for condition in affine.constraints(original.attrs.get("constraints", []),integer_names):
             required = condition.substitute(mapping,original.token)
@@ -84,6 +87,15 @@ class Lowerer:
             n.attrs = {"type":Ty("usize")}
             return
         n.attrs = self.subst(n.attrs, mapping)
+        if n.kind == "call" and "key_policy_operation" in n.attrs:
+            from key_policies import lower_call
+            try:
+                lower_call(n, self.ir.records)
+            except Fault as error:
+                if self.active_instantiation is None: raise
+                d = error.diagnostic
+                raise Fault(d.code, d.message, self.active_instantiation,
+                            f"While specializing key policy at {n.token.file}:{n.token.line}") from None
         if n.kind == "destructure":
             for binding in n.attrs["bindings"]: binding.attrs = self.subst(binding.attrs, mapping)
         if n.kind == "record" and "instance_type" in n.attrs:
@@ -108,7 +120,7 @@ class Lowerer:
                     if p.attrs["type"] == Ty("Type"):
                         bindings[p.value] = self.subst(a.attrs["comptime_type"], mapping)
                     else: bindings[p.value] = affine.concrete(affine.expression(a).substitute(mapping,a.token),a.token)
-                name = self.specialize(name, bindings)
+                name = self.specialize(name, bindings, self.active_instantiation or n.token)
                 injections = n.attrs.get("allocator_injections", {})
                 if injections:
                     n.attrs["allocator_injections"] = {new_index: injections[old_index]
@@ -146,6 +158,7 @@ class Lowerer:
             self.pending.append((fn, {}))
         while self.pending:
             fn, mapping = self.pending.popleft()
+            self.active_instantiation = self.specialization_sites.get(fn.value)
             self.node(fn, mapping)
         # Recheck the concrete specializations, including operators whose legality
         # depends on T (e.g. modulo is invalid for a floating-point instantiation).
@@ -217,6 +230,8 @@ class Lowerer:
         insert_last_use_drops(self.ir)
         verify_arena_cleanup(self.ir)
         self.ir.program = program
+        from key_policies import validate_effects
+        validate_effects(self.ir)
         return self.ir
 
 def lower(checker):

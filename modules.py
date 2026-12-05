@@ -124,6 +124,9 @@ class ModuleLoader:
                             n.attrs["force_ufcs"] = True
                 elif callee.kind == "name":
                     check_function_operands(callee, arguments, parameters, strict)
+                    if callee.value in {"key_hash", "key_equal", "key_policy_check"}:
+                        for operand in arguments[:2 if callee.value == "key_policy_check" else 1]:
+                            ty(type_operand(operand), operand, parameters, argument=True)
                     type_index = TYPE_OPERAND_POSITIONS.get(callee.value)
                     if type_index is not None and type_index < len(arguments):
                         operand = arguments[type_index]
@@ -133,8 +136,14 @@ class ModuleLoader:
             if n.kind == "call" and n.children[0].kind == "member" and not (n.children[0].children[0].kind == "name" and n.children[0].children[0].value in mapping):
                 n.children[0].value=mapping.get(n.children[0].value,n.children[0].value)
             if n.kind == "with": n.value=mapping.get(n.value,n.value)
-            for key in ("type", "resolved", "return", "enum_type", "instance_type"):
+            for key in ("type", "resolved", "return", "enum_type", "instance_type", "key_policy_type"):
                 if key in n.attrs: n.attrs[key]=ty(n.attrs[key], n, parameters, strict)
+            for policy_member in ("key_policy_hash", "key_policy_equal"):
+                if policy_member in n.attrs:
+                    policy_name = n.attrs[policy_member]
+                    if policy_name not in mapping:
+                        self.error("E101", f"Unknown policy function {policy_name} in this module", n.token)
+                    n.attrs[policy_member] = mapping[policy_name]
             if n.attrs.get("using") and not entry and n.attrs["using"] not in mapping and n.attrs["using"] != "IO":
                 self.error("E102", f"Unknown context {n.attrs['using']} in this module", n.token)
             if n.attrs.get("using"): n.attrs["using"]=mapping.get(n.attrs["using"],n.attrs["using"])
