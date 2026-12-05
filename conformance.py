@@ -119,6 +119,17 @@ def checked(path):
         d=diagnostics[0]; raise Fault(d.code,d.message,d.token,d.hint)
     return lower(checker)
 
+def unit_test_timeout():
+    raw = os.environ.get("UNI_UNIT_TEST_TIMEOUT_SECONDS", "600")
+    try:
+        seconds = int(raw)
+    except ValueError:
+        raise ValueError("UNI_UNIT_TEST_TIMEOUT_SECONDS must be an integer from 60 to 3600") from None
+    if not 60 <= seconds <= 3600:
+        raise ValueError("UNI_UNIT_TEST_TIMEOUT_SECONDS must be an integer from 60 to 3600")
+    return seconds
+
+
 def verify():
     start=time.monotonic(); results=[]
     direct_coverage = {"supported": [], "unsupported": [], "comparisons": 0}
@@ -149,7 +160,7 @@ def verify():
         if okay: direct_coverage["comparisons"] += compared
     # The full suite includes compiled multi-engine application checks. Allow
     # headroom for the growing suite and shared machines without skipping tests.
-    unit = command([sys.executable,"-m","unittest","discover","-s",ROOT/"tests","-p","test_*.py"], timeout=600)
+    unit = command([sys.executable,"-m","unittest","discover","-s",ROOT/"tests","-p","test_*.py"], timeout=unit_test_timeout())
     record("compiler unit tests",unit.returncode==0,unit.stderr.decode() if unit.returncode else "")
     for path in [*sorted((ROOT/"examples"/"invalid").glob("*.uni")),*sorted((ROOT/"tests"/"reject").rglob("main.uni")),*sorted((ROOT/"tests"/"reject").glob("*.uni"))]:
         expected=path.read_text().splitlines()[0].removeprefix("// expect: ").strip()
