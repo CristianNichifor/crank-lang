@@ -28,6 +28,9 @@ PYCTYPES = {"i32": ctypes.c_int32, "u32": ctypes.c_uint32, "i64": ctypes.c_int64
 class CBackend:
     def __init__(self, checker, *, profile="hosted"):
         self.ir = lower(checker) if not hasattr(checker, "exports") else checker
+        if hasattr(checker, "exports"):
+            from ir_verify import verify_ir
+            verify_ir(self.ir)
         self.profile = profile
         self.reachability = None
         if profile == "freestanding":
@@ -1144,6 +1147,10 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         raise ValueError("native_artifact must be exe, shared, or both")
     if native_artifact is not None and target == "wasm":
         raise ValueError("--native-artifact requires --target native or both")
+    if native_lto != "none" and target == "wasm":
+        raise ValueError("--native-lto requires --target native or both")
+    from native_build import lto_link_options
+    lto_link_options(native_lto)
     compiler=shutil.which("clang")
     if not compiler: raise ValueError("clang is required for compilation")
     emitter=CBackend(checker, profile=profile)
@@ -1157,13 +1164,13 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         with TemporaryDirectory(dir=output, prefix=".wasm-build-") as staging:
             staged = _build_artifacts(emitter, source, manifest, compiler, Path(staging),
                                       target, optimize, native_artifact, debug_dir=output,
-                                      wasm_memory_pages=wasm_memory_pages)
+                                      wasm_memory_pages=wasm_memory_pages, native_lto=native_lto)
             from native_build import publish_cache
             publish_cache(staging, output)
             artifacts = [artifact.replace(output / artifact.name) for artifact in staged]
     else:
         artifacts = _build_artifacts(emitter, source, manifest, compiler, output,
-                                     target, optimize, native_artifact)
+                                     target, optimize, native_artifact, native_lto=native_lto)
     if target in {"wasm", "both"}:
         if profile == "hosted":
             (output / PROFILE_ARTIFACT).unlink(missing_ok=True)
@@ -1173,7 +1180,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
 
 
 def _build_artifacts(emitter, source, manifest, compiler, output, target, optimize,
-                     native_artifact, *, debug_dir=None, wasm_memory_pages=None):
+                     native_artifact, *, debug_dir=None, wasm_memory_pages=None, native_lto="none"):
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
     (output/"module.ir.json").write_text(json.dumps(emitter.ir.dump(),indent=2)+"\n")
@@ -1190,18 +1197,22 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         common.append(f"-fdebug-prefix-map={output}={debug_dir}")
     artifacts=[cfile,output/"module.h",output/"module.json",output/"module.ir.json",output/"module.layouts.json"]
     if target in {"native","both"}:
-        from native_build import build_objects
+        from native_build import build_objects, lto_link_options
         native_common = common.copy()
         native_common.remove(str(cfile))
+        link_options = lto_link_options(native_lto)
+        if native_lto != "none":
+            native_common.append("-flto=" + native_lto)
         objects = build_objects(emitter, debug_dir or output, native_common,
-                                cache_output=output if debug_dir is not None else None)
+                                cache_output=output if debug_dir is not None else None,
+                                link_options=link_options)
         if native_artifact != "exe":
             dest=output/"module.so"
-            subprocess.run([*native_common,*map(str,objects),"-shared","-fPIC","-lm","-o",str(dest)],check=True,capture_output=True,text=True,timeout=60)
+            subprocess.run([*native_common,*link_options,*map(str,objects),"-shared","-fPIC","-lm","-o",str(dest)],check=True,capture_output=True,text=True,timeout=60)
             artifacts.append(dest)
         if native_artifact != "shared" and "__run" in manifest:
             dest=output/"program"
-            subprocess.run([*native_common,*map(str,objects),"-lm","-o",str(dest)],check=True,capture_output=True,text=True,timeout=60)
+            subprocess.run([*native_common,*link_options,*map(str,objects),"-lm","-o",str(dest)],check=True,capture_output=True,text=True,timeout=60)
             artifacts.append(dest)
     if target in {"wasm","both"}:
         dest=output/"module.wasm"

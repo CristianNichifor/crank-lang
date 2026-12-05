@@ -1,0 +1,155 @@
+"""Explicit LTO preserves module caching, ABI and transactional builds."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+from backend import CBackend, build
+import native_build
+from tests import test_native_incremental as support
+
+
+@unittest.skipUnless(shutil.which("clang") and shutil.which("ld.lld"), "Clang and LLD required")
+class NativeLTOTests(unittest.TestCase):
+    setUp = support.NativeIncrementalTests.setUp
+    checker = support.NativeIncrementalTests.checker
+    compile = support.NativeIncrementalTests.compile
+    units = support.NativeIncrementalTests.units
+    execute = support.NativeIncrementalTests.execute
+
+    def test_modes_reuse_objects_and_preserve_multimodule_shared_abi(self):
+        self.main.write_text('import dep.{twice}\nexport fn probe()->i32{return twice(11)} fn main()->i32{return probe()}')
+        self.compile(optimize=True)
+        for mode in ("thin", "full"):
+            with self.subTest(mode=mode):
+                self.assertEqual(len(self.compile(optimize=True, native_lto=mode)), 4)
+                self.assertIn("-flto=" + mode, self.report["command"])
+                self.assertIn("binary", self.report["link"]["linker"])
+                self.execute(22)
+                subprocess.run([sys.executable, "-c", "from backend import native_call; import sys; assert native_call(sys.argv[1],'probe',[])==22",
+                                str(self.output)], check=True, timeout=10)
+                self.assertEqual(self.compile(optimize=True, native_lto=mode), [])
+        self.assertEqual(self.compile(optimize=True, native_lto="thin"), [])
+        self.dep.write_text('export fn twice(n:i64)->i32{return (n*2) as i32}')
+        self.main.write_text('import dep.{twice}\nfn main()->i32{return twice(11 as i64)}')
+        self.assertEqual(len(self.compile(optimize=True, native_lto="thin")), 4)
+        self.execute(22)
+
+    def test_lto_flags_do_not_reach_wasm_and_debug_flags_remain(self):
+        with patch("backend.subprocess.run", wraps=subprocess.run) as link:
+            self.compile(target="both", native_lto="thin")
+        commands = [call.args[0] for call in link.call_args_list]
+        wasm = next(command for command in commands if "--target=wasm32" in command)
+        self.assertFalse(any(arg.startswith(("-flto", "-fuse-ld")) for arg in wasm))
+        self.assertIn("-O0", self.report["command"])
+        self.assertIn("-g", self.report["command"])
+        self.execute(22)
+
+    def test_linker_content_identity_invalidates_lto_objects(self):
+        self.compile(optimize=True, native_lto="thin")
+        linker = Path(self.report["link"]["linker"]["path"])
+        digest_file = native_build.digest_file
+        def changed_linker(path):
+            return "changed-linker-content" if Path(path).resolve() == linker.resolve() else digest_file(path)
+        with patch("native_build.digest_file", side_effect=changed_linker):
+            self.assertEqual(len(self.compile(optimize=True, native_lto="thin")), 4)
+            self.assertEqual(self.compile(optimize=True, native_lto="thin"), [])
+        self.execute(22)
+
+    def test_failed_lto_link_preserves_verified_directory_and_existing_cache(self):
+        self.compile()
+        build(self.checker(), self.output, target="wasm", wasm_memory_pages=3)
+        snapshot = lambda: {str(p.relative_to(self.output)): p.read_bytes() if p.is_file() else None
+                            for p in self.output.rglob("*")}
+        before = snapshot()
+        real_run = subprocess.run
+        def fail_link(command, **kwargs):
+            if "-shared" in command:
+                raise subprocess.CalledProcessError(1, command, stderr="injected LTO link failure")
+            return real_run(command, **kwargs)
+        with patch("backend.subprocess.run", side_effect=fail_link):
+            with self.assertRaises(subprocess.CalledProcessError):
+                build(self.checker(), self.output, target="both", native_lto="thin")
+        self.assertEqual(snapshot(), before)
+        self.assertEqual(len(self.compile(target="both", native_lto="thin")), 4)
+        self.assertEqual(self.compile(native_lto="thin"), [])
+
+    def test_invalid_selection_fails_before_creating_output(self):
+        for target, mode in (("native", "bad"), ("wasm", "thin")):
+            with self.assertRaises(ValueError):
+                build(self.checker(), self.output, target=target, native_lto=mode)
+        self.assertFalse(self.output.exists())
+        with patch("native_build.shutil.which", return_value=None):
+            with self.assertRaisesRegex(ValueError, "ld.lld"):
+                build(self.checker(), self.output, target="native", native_lto="thin")
+        self.assertFalse(self.output.exists())
+
+    def test_cli_selects_thin_lto(self):
+        root = Path(__file__).resolve().parents[1]
+        subprocess.run([sys.executable, root / "uni.py", "build", self.main, "--target", "native",
+                        "--release", "--native-lto", "thin", "-o", self.output],
+                       check=True, capture_output=True, timeout=30)
+        report = json.loads((self.output / ".native-cache/build.json").read_text())
+        self.assertIn("-flto=thin", report["command"])
+        self.execute(22)
+
+    def test_lld_symlink_preserves_invocation_flavor_and_hashes_resolved_binary(self):
+        generic = shutil.which("lld")
+        if generic is None:
+            self.skipTest("generic lld executable required")
+        directory = self.root / "toolchain"
+        directory.mkdir()
+        (directory / "lld").symlink_to(Path(generic).resolve())
+        alias = directory / "ld.lld"
+        alias.symlink_to("lld")
+        with patch.dict(os.environ, {"PATH": str(directory) + os.pathsep + os.environ["PATH"]}):
+            self.assertEqual(native_build.lto_link_options("thin"), ["-fuse-ld=" + str(alias)])
+            self.compile(optimize=True, native_lto="thin")
+            linker = self.report["link"]["linker"]
+            self.assertEqual(linker["path"], str(alias))
+            self.assertEqual(linker["resolved_path"], str(Path(generic).resolve()))
+            self.assertEqual(linker["binary"], native_build.digest_file(generic))
+            self.assertEqual(self.compile(optimize=True, native_lto="thin"), [])
+        self.execute(22)
+
+    def test_ci_inventory_rejects_native_linker_from_another_major_version(self):
+        from scripts import ci_verify
+        def capture(command):
+            name = Path(command[0]).name
+            return {"node": "v24.11.1", "clang": "clang version 22.1.8",
+                    "wasm-ld": "LLD 22.1.8", "ld.lld": "LLD 21.1.8"}[name]
+        with patch.dict(os.environ, {}, clear=True), \
+             patch.object(ci_verify.sys, "version_info", (3, 14, 0)), \
+             patch.object(ci_verify.importlib.metadata, "version", return_value="51.0.0"), \
+             patch.object(ci_verify.shutil, "which", side_effect=lambda name: "/tool/" + name), \
+             patch.object(ci_verify, "sha", return_value="digest"), \
+             patch.object(ci_verify, "capture", side_effect=capture):
+            with self.assertRaisesRegex(RuntimeError, "native LLD 22"):
+                ci_verify.metadata()
+
+    def test_thin_lto_objects_preserve_sanitized_owner_cleanup(self):
+        self.dep.write_text('export fn make()->!Buffer(u8){return buffer_fill(3,7 as u8)}')
+        self.main.write_text('''import dep.{make}
+            fn work()->!i32 {let p=try make() return p[2] as i32}
+            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+            fn main()->i32 {return probe()}''')
+        emitter = CBackend(self.checker())
+        emitter.generate()
+        self.output.mkdir()
+        command = [shutil.which("clang"), "-std=c11", "-O1", "-g", "-flto=thin",
+                   "-ffp-contract=off", "-fno-fast-math", "-fsanitize=address,undefined"]
+        link_options = native_build.lto_link_options("thin")
+        objects = native_build.build_objects(emitter, self.output, command, link_options=link_options)
+        subprocess.run([*command, *link_options, *map(str, objects), "-lm", "-o", self.output / "program"],
+                       check=True, capture_output=True, timeout=60)
+        # LSan's ptrace restrictions make it unsuitable for this unit test;
+        # the source checks the shared runtime's live-owner count explicitly.
+        result = subprocess.run([self.output / "program"], capture_output=True, timeout=10,
+                                env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1",
+                                     "UBSAN_OPTIONS": "halt_on_error=1"})
+        self.assertEqual(result.returncode, 7, result.stderr.decode())
+        self.assertEqual(result.stderr, b"")

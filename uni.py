@@ -177,6 +177,8 @@ def main():
     s.add_argument("--native-artifact", choices=["exe", "shared", "both"],
                    help="Select native link products (default: shared library plus executable when main exists)")
     s.add_argument("--release", action="store_true", help="Use Clang -O2 instead of -O0")
+    s.add_argument("--native-lto", choices=["none", "thin", "full"], default="none",
+                   help="Optional native link-time optimization through LLD (default: none)")
     s.add_argument("--wasm-backend", choices=["clang", "direct"], default="clang",
                    help="Experimental direct emitter requires --target wasm and no --release")
     s = sub.add_parser("call", help="Call a compiled native export; run this in a separate process")
@@ -219,6 +221,8 @@ def main():
                     raise ValueError("Direct Wasm requires --target wasm and does not support --release")
                 if args.native_artifact is not None:
                     raise ValueError("--native-artifact requires --target native or both")
+                if args.native_lto != "none":
+                    raise ValueError("--native-lto requires --target native or both")
                 from direct_wasm import build
                 artifacts, _ = build(checker, args.output, profile=args.profile,
                                      wasm_memory_pages=args.wasm_memory_pages)
@@ -226,7 +230,7 @@ def main():
                 from backend import build
                 artifacts, _ = build(checker, args.output, args.target, args.release,
                                      native_artifact=args.native_artifact, profile=args.profile,
-                                     wasm_memory_pages=args.wasm_memory_pages)
+                                     wasm_memory_pages=args.wasm_memory_pages, native_lto=args.native_lto)
             for path in artifacts: print(path)
             return 0
         ast, checker, diagnostics, _ = compile_path(args.file)

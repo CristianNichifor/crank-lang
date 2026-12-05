@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 from subprocess import run
 from tempfile import NamedTemporaryFile
 
@@ -45,16 +46,18 @@ def write_atomic(path, text):
 
 def tool_identity(compiler):
     executable = Path(compiler).resolve()
+    # One driver trace contains version, target and configuration defaults;
+    # avoid two redundant process launches for --version and -dumpmachine.
+    driver = run([compiler, "-###", "-x", "c", "-c", "-"], input="", check=True,
+                 capture_output=True, text=True, timeout=60).stderr
     return {
         "path": str(executable), "binary": digest_file(executable),
-        "version": run([compiler, "--version"], check=True, capture_output=True, text=True,
-                       timeout=60).stdout,
-        "target": run([compiler, "-dumpmachine"], check=True, capture_output=True, text=True,
-                      timeout=60).stdout,
+        "version": driver.splitlines()[0] if driver else "",
+        "target": next((line.removeprefix("Target: ") for line in driver.splitlines()
+                        if line.startswith("Target: ")), ""),
         # Clang's driver trace includes default configuration files/options,
         # target ABI, CPU and resource/include search directories.
-        "driver": run([compiler, "-###", "-x", "c", "-c", "-"], input="", check=True,
-                      capture_output=True, text=True, timeout=60).stderr,
+        "driver": driver,
         "environment": {name: os.environ.get(name) for name in TOOL_ENV},
     }
 
@@ -78,7 +81,20 @@ def cached_object_valid(object_path, receipt_path, key):
         return False
 
 
-def build_objects(emitter, output, command, *, cache_output=None):
+def lto_link_options(mode):
+    if mode not in {"none", "thin", "full"}:
+        raise ValueError("native_lto must be none, thin, or full")
+    if mode == "none":
+        return []
+    linker = shutil.which("ld.lld")
+    if linker is None:
+        raise ValueError("Native LTO requires ld.lld on PATH")
+    # LLD selects its flavor from argv[0]. A distro ld.lld alias may point at
+    # the generic lld executable, whose basename must not replace the alias.
+    return ["-fuse-ld=" + str(Path(linker).absolute())]
+
+
+def build_objects(emitter, output, command, *, cache_output=None, link_options=()):
     """Compile each source module once, reusing valid content-addressed objects.
 
     All objects are PIC, so executable and shared links reuse exactly the same
@@ -105,8 +121,14 @@ def build_objects(emitter, output, command, *, cache_output=None):
     # staging. Physical staging paths must not alter content keys or debug info.
     dependencies = [(str(canonical_cache / header.name) if path == str(header) else path, digest)
                     for path, digest in dependencies]
+    link_identity = {"options": list(link_options)}
+    for option in link_options:
+        if option.startswith("-fuse-ld="):
+            linker = Path(option.split("=", 1)[1])
+            link_identity["linker"] = {"path": str(linker), "resolved_path": str(linker.resolve()),
+                                       "binary": digest_file(linker.resolve())}
     base = {"format": FORMAT, "command": command, "tool": tool_identity(command[0]),
-            "dependencies": dependencies}
+            "link": link_identity, "dependencies": dependencies}
     include = f'#include "{header.name}"\n'
     units = [("runtime", "#define UNI_NATIVE_RUNTIME\n" + include)]
     units += [("module:" + name, include + body)
@@ -141,7 +163,8 @@ def build_objects(emitter, output, command, *, cache_output=None):
         objects.append(object_path)
         reports.append({"module": name, "key": key, "reused": reused,
                         "object": str(canonical_object)})
-    write_atomic(cache / "build.json", json.dumps({"format": FORMAT, "units": reports}, indent=2) + "\n")
+    write_atomic(cache / "build.json", json.dumps({"format": FORMAT, "command": command,
+                 "link": link_identity, "units": reports}, indent=2) + "\n")
     return objects
 
 

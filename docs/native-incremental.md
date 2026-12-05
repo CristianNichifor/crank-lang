@@ -11,8 +11,22 @@ build with the same output directory reuses matching objects. It still parses,
 checks, lowers and emits the complete source program, resolves system includes,
 validates cache contents and links requested binaries. This is native object
 reuse, not incremental frontend checking or incremental linking.
-Separate object builds do not enable LTO or cross-module inlining; runtime
-optimization opportunities can differ from historical monolithic native builds.
+Separate object builds default to no LTO, so runtime optimization opportunities
+can differ from historical monolithic native builds.
+
+Use `--native-lto thin` with `--release` to request ThinLTO cross-module
+optimization, or `--native-lto full` for full LTO. Both require `ld.lld` on PATH.
+The API accepts `native_lto="none"|"thin"|"full"`; `none` is the default.
+LTO is an explicit compilation/link choice, not a measured speed guarantee.
+It can add link work on every rebuild even when module objects are reused.
+Debug builds retain `-O0 -g` unless `--release` is supplied; checked arithmetic,
+conservative floating-point options, runtime cleanup and the public scalar ABI
+are unchanged. LTO applies only to native outputs in mixed-target builds.
+Wasm-only builds reject a native LTO request. LTO caches contain LLVM bitcode
+objects; the mode, resolved LLD path and linker binary content participate in
+cache identity and are recorded in `.native-cache/build.json`. Changing LTO
+mode or linker invalidates reuse. The linker still executes on every build;
+there is no separate persistent ThinLTO link cache.
 
 `.native-cache/build.json` lists each unit, its object path and content key, and
 whether the latest object build reused it. A native unit contains every concrete
