@@ -5,10 +5,10 @@ that GitHub-hosted jobs have run.
 
 Before first publication:
 
-1. The owner selected MIT OR Apache-2.0 for original code. Confirm the copyright
-   attribution and install both license texts before publication; third-party
-   components retain their own licenses. There is no implicit permission to
-   redistribute merely because source is visible.
+1. Original code and documentation use Apache-2.0 OR MIT, at the recipient's
+   option, with Copyright (c) 2026 Cristian Nichifor / CN Webify. The root LICENSE,
+   LICENSE-APACHE and LICENSE-MIT files record these terms. Preserve third-party
+   components' own notices and licenses when preparing the published source.
 2. Choose the GitHub repository name and establish its development/default branch
    policy. This local repository currently has no configured Git remote.
 3. Review the intended tracked source and historical benchmark evidence. Local

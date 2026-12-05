@@ -16,6 +16,9 @@ equivalent C, Rust, Go and Zig ports with the Unified backends.
 
 ## Project status
 
+Original code and documentation are licensed under [Apache-2.0 OR MIT](LICENSE),
+at your option. Copyright (c) 2026 Cristian Nichifor / CN Webify.
+
 Unified is a work in progress. See [the implementation roadmap](docs/FOUNDATION-EXECUTION.md)
 for completed, validated and pending foundations. Published benchmark archives
 record specific local experiments, not universal performance guarantees.
