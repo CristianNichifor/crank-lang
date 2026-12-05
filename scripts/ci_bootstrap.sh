@@ -19,5 +19,6 @@ ci_bin="$RUNNER_TEMP/unified-ci-bin"
 mkdir -p "$ci_bin"
 ln -sf /usr/bin/clang-22 "$ci_bin/clang"
 ln -sf /usr/bin/wasm-ld-22 "$ci_bin/wasm-ld"
+ln -sf /usr/bin/ld.lld-22 "$ci_bin/ld.lld"
 printf '%s\n' "$ci_bin" >> "$GITHUB_PATH"
 /usr/bin/wasm-ld-22 --help | grep -- '--no-growable-memory' >/dev/null

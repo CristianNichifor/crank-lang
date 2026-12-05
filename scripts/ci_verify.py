@@ -46,12 +46,13 @@ def metadata():
     if capture(['node','--version'])!='v24.11.1': raise RuntimeError('CI requires Node 24.11.1')
     if importlib.metadata.version('wasmtime')!='51.0.0': raise RuntimeError('CI requires Wasmtime 51.0.0')
     tools={}
-    for name,args in {'clang':['--version'],'wasm-ld':['--version'],'node':['--version']}.items():
+    for name,args in {'clang':['--version'],'wasm-ld':['--version'],'ld.lld':['--version'],'node':['--version']}.items():
         path=shutil.which(name)
         if path is None: raise RuntimeError(f'missing tool: {name}')
         tools[name]={'path':path,'resolved_path':str(Path(path).resolve()),
                      'sha256':sha(Path(path)),'version':capture([path,*args])}
     if '22.' not in tools['clang']['version']: raise RuntimeError('CI requires Clang 22')
+    if '22.' not in tools['ld.lld']['version']: raise RuntimeError('CI requires native LLD 22')
     if '--no-growable-memory' not in capture(['wasm-ld','--help']):
         raise RuntimeError('LLD lacks fixed-memory support')
     status=Path('/proc/self/status').read_text()
