@@ -1,6 +1,8 @@
 # Allocation domains: implementation boundary
 
-Status: reviewed design, **not implemented**. This document records the remaining
+Status: the bounded hosted flat-buffer slice is implemented and gated
+(1,084/1,084 conformance checks); see [the API and limits](ARENAS.md). Full allocator-capability
+and nested-library integration remain unimplemented. This document records the remaining
 proof obligations after the Set and Wasmtime checkpoint (`72f6f57`). It supersedes
 the scratch proposals wherever they claim header generations prevent stale
 pointer reuse or use liveness alone to authorize arena reset.

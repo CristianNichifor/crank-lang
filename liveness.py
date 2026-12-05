@@ -138,7 +138,7 @@ def effective_live(ir, identities):
         identity = pending.pop()
         if identity < 0:
             continue
-        for root in info[identity].get("origins", ()):
+        for root in set(info[identity].get("origins", ())) | set(info[identity].get("arena_roots", ())):
             if root not in result:
                 result.add(root)
                 pending.append(root)

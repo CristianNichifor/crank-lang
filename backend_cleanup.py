@@ -14,6 +14,11 @@ from frontend import Ty
 
 
 @dataclass(frozen=True)
+class ReleaseArena:
+    """Destroy an arena whose carved owners have all been released."""
+
+
+@dataclass(frozen=True)
 class ReleaseBuffer:
     """Release buffer storage and clear its descriptor."""
 
@@ -53,7 +58,7 @@ class ClearTag:
     """Set the enum tag to zero after destroying its active owning payload."""
 
 
-DestructionAction: TypeAlias = ReleaseBuffer | OnSuccess | ForEach | ForEachBuffer | DestroyField | OnVariant | ClearTag
+DestructionAction: TypeAlias = ReleaseArena | ReleaseBuffer | OnSuccess | ForEach | ForEachBuffer | DestroyField | OnVariant | ClearTag
 
 
 @dataclass(frozen=True)
@@ -84,6 +89,8 @@ class DestructionPlans:
             self._active.remove(ty)
 
     def _plan(self, ty):
+        if ty.name == 'Arena':
+            return DestructionPlan(ty, True, (ReleaseArena(),))
         if ty.name == 'ByteBuf':
             return DestructionPlan(ty, True, (ReleaseBuffer(),))
         if ty.name == 'buffer':

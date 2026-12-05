@@ -78,8 +78,10 @@ FLOAT = Ty("f64")
 STRING = Ty("str")
 BYTEBUF = Ty("ByteBuf")
 NUMBERS = {"i32", "i64", "u8", "u32", "u64", "usize", "f32", "f64"}
-TYPES = NUMBERS | {"bool", "str", "void", "Type", "ByteBuf"}
+TYPES = NUMBERS | {"bool", "str", "void", "Type", "ByteBuf", "Arena"}
 BUFFER_TYPE_OPERANDS = {"buffer", "buffer_reserve"}
+TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "arena_reserve": 1}
+ARENA_INTRINSICS = {"arena", "arena_reserve", "arena_remaining", "arena_reset"}
 BUFFER_INDEXED_MUTATION_INTRINSICS = {"buffer_replace", "buffer_swap_remove"}
 BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow"} | BUFFER_INDEXED_MUTATION_INTRINSICS
 BYTEBUF_MUTATION_INTRINSICS = {"bytebuf_reserve", "bytebuf_append_slice", "bytebuf_clear"}
@@ -90,7 +92,7 @@ BYTEBUF_INTRINSICS = BYTEBUF_MUTATION_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS
 RESERVED_DECLARATIONS = TYPES | {"print", "assert", "assert_eq", "fail", "sqrt", "context",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
                                  "buffer_capacity", "Buffer", "read_stdin", "write_stdout",
-                                 "view", "IO"} | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS
+                                 "view", "IO"} | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS
 
 
 def type_operand(node):
@@ -107,11 +109,22 @@ def type_operand(node):
     raise Fault("E130", "Expected a named type or explicit type application", node.token)
 
 
+def mentions_arena(ty):
+    pending = [ty]
+    while pending:
+        item = pending.pop()
+        if item.name == "Arena": return True
+        if item.elem is not None: pending.append(item.elem)
+        pending.extend(item.args)
+    return False
+
+
 def expression_children(node):
     """Yield runtime operands of a lowered expression, including record fields."""
     children = node.children
     if node.kind == "call":
-        children = children[2:] if children[0].value in BUFFER_TYPE_OPERANDS else children[1:]
+        type_index = TYPE_OPERAND_POSITIONS.get(children[0].value)
+        children = [child for index, child in enumerate(children[1:]) if index != type_index]
     yield from children
     yield from node.attrs.get("fields", {}).values()
 
@@ -497,6 +510,8 @@ class Checker:
             return None
         return self.records.get(ty.name)
     def valid_type(self, ty, node, allow_slice=False):
+        if ty != Ty("Arena") and mentions_arena(ty):
+            self.fail("E172", "Arena cannot be embedded in another value type", node)
         if ty.args:
             self.resolve_data_type(ty, node)
             return
@@ -751,6 +766,8 @@ class Checker:
                     seen.add(f.value)
                     if n.kind == "enum" and f.attrs["type"] == VOID: continue
                     self.valid_type(f.attrs["type"], f)
+                    if f.attrs["type"] == Ty("Arena"):
+                        self.fail("E172", "Arena cannot be stored in a record, enum or context", f)
                     if f.attrs["type"].name in {"void","Type"}: self.fail("E103", "Fields must have runtime value types", f)
                 except Fault as e: self.diagnostics.append(e.diagnostic)
         visited, visiting = set(), set()
@@ -803,11 +820,15 @@ class Checker:
                         else: seen_runtime = True
                         if p.value in self.scopes[0]: self.fail("E104", f"Duplicate parameter {p.value}", p)
                         self.valid_type(p.attrs["type"], p, True)
+                        if p.attrs["type"] == Ty("Arena") and not p.attrs["mutable"]:
+                            self.fail("E172", "Arena parameters must be mutable borrows", p)
                         if p.attrs["type"].name=="void" or (p.attrs["type"].name=="Type" and not p.attrs["comptime"]): self.fail("E103", "Parameters must have runtime value types or be comptime Type", p)
                         if p.attrs["comptime"] and p.attrs["type"] not in {Ty("Type"),Ty("usize")}:
                             self.fail("E130", "Compile-time parameters must be Type or usize", p)
                         self.scopes[0][p.value] = Binding(p.attrs["type"], p.attrs["mutable"])
                     self.valid_type(self.ret, n, allow_slice=True)
+                    if self.ret == Ty("Arena"):
+                        self.fail("E172", "Arena cannot be returned", n)
                     cap = n.attrs.get("using")
                     if cap:
                         if cap not in self.contexts: self.fail("E140", f"Unknown context {cap}", n)
@@ -1177,6 +1198,27 @@ class Checker:
                 return owner_type
         name, args = self.call_parts(n)
         n.attrs["callee"] = name
+        if name in ARENA_INTRINSICS:
+            if name == "arena":
+                if len(args) != 1: self.fail("E108", "arena expects a byte budget", n)
+                self.expect_type(Ty("usize"), self.expr(args[0]), args[0])
+                return Ty("error", Ty("Arena"))
+            arity = 3 if name == "arena_reserve" else 1
+            if len(args) != arity: self.fail("E108", f"{name} expects {arity} arguments", n)
+            target = args[0]
+            if target.kind != "prefix" or target.value != "mut":
+                self.fail("E111", f"{name} requires an explicit mut Arena argument", target)
+            place = target.children[0]
+            self.expect_type(Ty("Arena"), self.expr(place), place)
+            self.mutable(place, owning_ok=True)
+            if name == "arena_reserve":
+                if args[1].kind != "name": self.fail("E108", "arena_reserve expects an element type", args[1])
+                element = args[1].attrs.get("comptime_type", Ty(args[1].value))
+                if self.buffer_element_kind(element, site=args[1]) not in {"copy", "dependent"}:
+                    self.fail("E122", "arena_reserve requires copyable elements", args[1])
+                self.expect_type(Ty("usize"), self.expr(args[2]), args[2])
+                return Ty("error", Ty("buffer", element))
+            return Ty("usize") if name == "arena_remaining" else VOID
         if name in BYTEBUF_INTRINSICS:
             return self.bytebuf_call(name, args, n)
         if name in {"read_stdin","write_stdout"}:

@@ -8,8 +8,9 @@ from tempfile import TemporaryDirectory
 from frontend import Fault, Ty, VOID, BOOL, NUMBERS
 from ir import lower
 from ownership import owns
+from backend_arena import uses_arena
 from backend_layouts import BackendLayouts, Scalar, Pointer, Reference, Array, Struct, Union, SCALARS
-from backend_cleanup import (DestructionPlans, ReleaseBuffer, OnSuccess, ForEach, ForEachBuffer,
+from backend_cleanup import (DestructionPlans, ReleaseArena, ReleaseBuffer, OnSuccess, ForEach, ForEachBuffer,
                              DestroyField, OnVariant, ClearTag, CleanupScheduler, Deferred)
 from backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constructor,
                               plan_call, plan_assignment, plan_return, plan_short_circuit,
@@ -31,6 +32,7 @@ class CBackend:
         self.reachability = None
         if profile == "freestanding":
             self.ir, self.reachability = prepare_freestanding(self.ir)
+        self.arena_enabled = uses_arena(self.ir)
         external = set(self.ir.exports.values()) | {fn.value for fn in self.ir.tests}
         self.external_functions = external
         self.function_symbols = {name: "uni_" + name if name in external else f"u_function_{i}"
@@ -76,7 +78,7 @@ class CBackend:
             return f"{kind} {{ {fields} }} {name}"
         raise ValueError(f"Unsupported representation: {rep}")
     def layout_types(self):
-        return [*(Ty(name) for name in CTYPES if name != "void"), *self.types]
+        return [*(Ty(name) for name in CTYPES if name != "void" and (name != "Arena" or self.arena_enabled)), *self.types]
     def describe_layout(self, rep, layout):
         result = dict(kind=layout.kind, size=layout.size, alignment=layout.alignment)
         if isinstance(rep, Reference):
@@ -477,6 +479,25 @@ class CBackend:
             value=self.expr(args[0]); result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
             self.line(f"if (uni_output({value}.data,(uni_u32){self.length(value,self.ty(args[0]))})) {{ {result}.failed=1; {result}.error={self.text('output write failed')}; }}")
             return result
+        if name == "arena":
+            capacity = self.expr(args[0])
+            result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+            self.line(f"{result}.value = uni_arena_create({capacity});")
+            self.line(f"if (!{result}.value) {{ {result}.failed=1; {result}.error = {capacity} ? {self.text('allocation failed')} : {self.text('invalid arena size')}; }}")
+            return result
+        if name in {"arena_remaining", "arena_reset"}:
+            arena = self.place(args[0].children[0])
+            return self.temporary(ty, f"uni_{name}({arena})")
+        if name == "arena_reserve":
+            arena = self.place(args[0].children[0])
+            capacity = self.expr(args[2])
+            element = self.ctype(ty.elem.elem)
+            result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+            self.line(f"if ({capacity} <= UNI_ALLOCATION_LIMIT / sizeof({element}))")
+            self.line(f"    {result}.value.data=uni_arena_allocate({arena}, {capacity} * sizeof({element}));")
+            self.line(f"if (!{result}.value.data) {{ {result}.failed=1; {result}.error={self.text('allocation failed')}; }}")
+            self.line(f"else {{ {result}.value.capacity={capacity}; }}")
+            return result
         if name == "live_allocations": return self.temporary(ty,"uni_live_allocations")
         if name == "bytebuf_with_capacity":
             return self.make_bytebuf(ty, args[0])
@@ -700,7 +721,8 @@ class CBackend:
         fresh = self.fresh("fresh")
         self.line(f"{element} *{fresh} = 0;")
         self.line(f"if ({capacity} <= UNI_ALLOCATION_LIMIT / sizeof({element}))")
-        self.line(f"    {fresh} = uni_allocate({capacity} * sizeof({element}));")
+        allocation = f"uni_allocate_like({buffer}.data, {capacity} * sizeof({element}))" if self.arena_enabled else f"uni_allocate({capacity} * sizeof({element}))"
+        self.line(f"    {fresh} = {allocation};")
         self.line(f"if (!{fresh}) {{")
         self.indent += 1
         self.line(f"{result}.failed = 1; {result}.error = {self.text('allocation failed')};")
@@ -724,7 +746,10 @@ class CBackend:
         self.emit_destruction(value, self.destruction.plan(ty))
     def emit_destruction(self, value, plan):
         for action in plan.actions:
-            if isinstance(action, ReleaseBuffer):
+            if isinstance(action, ReleaseArena):
+                self.line(f"uni_arena_destroy({value});")
+                self.clear(value, plan.ty)
+            elif isinstance(action, ReleaseBuffer):
                 self.line(f"uni_release(({value}).data);")
                 self.clear(value, plan.ty)
             elif isinstance(action, OnSuccess):
@@ -955,6 +980,11 @@ class CBackend:
         for i,fn in enumerate(self.ir.tests):
             manifest[f"__test_{i}"]={"symbol":"uni_"+fn.value,"params":[],"return":"void","test_name":fn.attrs["test_name"]}
         header=(Path(__file__).parent/"c_runtime.h").read_text()
+        if self.arena_enabled:
+            start = header.index("#define UNI_ALLOCATION_LIMIT")
+            end = header.index('#ifdef __wasm__\n__attribute__((import_module("env"), import_name("read")))', start)
+            arena_runtime = (Path(__file__).parent / "c_arena_runtime.h").read_text()
+            header = header[:start] + arena_runtime + "\n" + header[end:]
         if self.profile == "freestanding":
             header = "#define UNI_FREESTANDING 1\n" + header
         source="/* Generated from unified.typed-ir.v2. */\n"+header+"\n"+"\n".join(v[1] for v in self.types.values())+"\n"+self.layout_assertions()+"\n"+self.access_helpers()+"\n"+self.helper_source()+"\n"+"\n".join(signatures+bodies)+"\n"

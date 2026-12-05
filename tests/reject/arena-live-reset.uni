@@ -1,0 +1,8 @@
+// expect: E172
+fn main() -> !void {
+    mut space = try arena(64)
+    let bytes = try arena_reserve(mut space, u8, 1)
+    arena_reset(mut space)
+    print(bytes.len)
+    return
+}

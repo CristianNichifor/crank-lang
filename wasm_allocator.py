@@ -13,7 +13,7 @@ class AllocatorHandles:
         self.live = live
 
 
-def install_allocator(module, heap_base):
+def install_allocator(module, heap_base, *, arena_table=None):
     """Install allocate(i64)->i32, release(i32)->void and a live-count global."""
     if type(heap_base) is not int or heap_base < PAGE or heap_base >= 1 << 32 or heap_base % 16:
         raise ValueError("heap_base must be 16-aligned wasm32 and at least 65536")
@@ -23,6 +23,10 @@ def install_allocator(module, heap_base):
     head = module.declare_global("i32", 0, mutable=True)
     allocate = module.declare_function(("i64",), "i32")
     release = module.declare_function(("i32",), None)
+    handles = AllocatorHandles(allocate, release, live)
+    if arena_table is not None:
+        from wasm_arena import install_arena
+        install_arena(module, handles, arena_table)
     code = bytearray()
     # Null release is a no-op.
     code += local_get(0) + OP["i32.eqz"] + OP["if"] + BLOCK_VOID + OP["return"] + OP["end"]
@@ -31,12 +35,15 @@ def install_allocator(module, heap_base):
     # The flag detects repeated release of a valid allocated pointer.
     code += local_get(1) + memory_op("i32.load", 2, 8) + OP["if"] + BLOCK_VOID
     code += OP["unreachable"] + OP["end"]
+    if arena_table is not None:
+        from wasm_arena import domain_release
+        code += domain_release(handles)
     code += local_get(1) + const(1, "i32") + memory_op("i32.store", 2, 8)
     # Push the block onto the free-list and decrement the live allocation count.
     code += local_get(1) + global_get(head) + memory_op("i32.store", 2, 0)
     code += local_get(1) + global_set(head)
     code += global_get(live) + const(1, "i64") + OP["i64.sub"] + global_set(live)
-    module.define_function(release, ("i32",), bytes(code))
+    module.define_function(release, (("i32", "i32") if arena_table is not None else ("i32",)), bytes(code))
     # Validate the full i64 request before narrowing it.
     end, capacity, node, previous, required_pages, current_pages = range(1, 7)
     c = bytearray()
@@ -77,7 +84,9 @@ def install_allocator(module, heap_base):
     # Both paths now own the entire block, including its original capacity.
     c += local_get(node) + const(0, "i32") + memory_op("i32.store", 2, 0)
     c += local_get(node) + const(0, "i32") + memory_op("i32.store", 2, 8)
+    if arena_table is not None:
+        c += local_get(node) + const(0, "i32") + memory_op("i32.store", 2, 12)
     c += global_get(live) + const(1, "i64") + OP["i64.add"] + global_set(live)
     c += local_get(node) + const(16, "i32") + OP["i32.add"]
     module.define_function(allocate, ("i64", "i64", "i32", "i32", "i64", "i64"), bytes(c))
-    return AllocatorHandles(allocate, release, live)
+    return handles

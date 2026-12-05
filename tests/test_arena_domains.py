@@ -1,0 +1,286 @@
+"""Independent static lifetime and four-engine hosted arena checks."""
+from pathlib import Path
+import tempfile
+import unittest
+
+from conformance import checked
+from frontend import Fault
+from backend import build, native_call
+from direct_wasm import build as build_direct
+from runtime import Interpreter
+import test_direct_wasm as scalar
+
+
+class ArenaDomainTests(unittest.TestCase):
+    execute = scalar.DirectWasmTests.execute
+
+    def compile(self, source):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'probe.uni'
+            path.write_text(source)
+            return checked(path)
+
+    def reject(self, source, codes=("E172",)):
+        with self.assertRaises(Fault) as caught:
+            self.compile(source)
+        self.assertIn(caught.exception.diagnostic.code, codes)
+
+    def compare(self, source, expected, pages=3):
+        ir = self.compile(source)
+        vm = Interpreter(ir, limit=2000000)
+        for _ in range(3):
+            self.assertEqual(vm.run('probe'), expected)
+            self.assertEqual(vm.live, 0)
+        with tempfile.TemporaryDirectory() as directory:
+            build(ir, directory, target='native', optimize=True)
+            for _ in range(3):
+                self.assertEqual(native_call(directory, 'probe', []), expected)
+        for engine in ('direct', 'clang'):
+            with tempfile.TemporaryDirectory() as directory:
+                if engine == 'direct':
+                    build_direct(ir, directory, wasm_memory_pages=pages)
+                else:
+                    build(ir, directory, target='wasm', optimize=True,
+                          wasm_memory_pages=pages)
+                self.assertEqual(self.execute(Path(directory), [('probe', [])] * 3),
+                                 [{'value': str(expected)}] * 3)
+
+    def test_reset_requires_actual_cleanup(self):
+        self.reject('''fn main() -> !void {
+            mut a = try arena(128)
+            mut b = try arena_reserve(mut a, u8, 2)
+            try buffer_push(mut b, 7 as u8)
+            arena_reset(mut a)
+            assert_eq(b[0], 7 as u8)
+            return
+        }''')
+        # Outer owners are cleaned after the compound statement, not at their
+        # last use inside it. Reset inside the branch must not guess otherwise.
+        self.reject('''fn main() -> !void {
+            mut a = try arena(128)
+            mut b = try arena_reserve(mut a, u8, 2)
+            try buffer_push(mut b, 7 as u8)
+            if true { assert_eq(b[0], 7 as u8) arena_reset(mut a) }
+            return
+        }''')
+
+    def test_views_pin_arena_until_finished(self):
+        self.reject('''fn main() -> !void {
+            mut a = try arena(128)
+            mut b = try arena_reserve(mut a, u8, 2)
+            try buffer_push(mut b, 7 as u8)
+            let v = b.view()
+            arena_reset(mut a)
+            assert_eq(v[0], 7 as u8)
+            return
+        }''')
+
+    def test_local_domain_cannot_escape_or_be_contained(self):
+        for source in [
+            'fn leak() -> !Buffer(u8) { mut a=try arena(128) return try arena_reserve(mut a,u8,1) }',
+            'type Box { bytes:Buffer(u8) } fn leak()->!Box { mut a=try arena(128) let b=try arena_reserve(mut a,u8,1) return Box {bytes:move b} }',
+            'type Box { bytes:Buffer(u8) } fn main()->!void { mut a=try arena(128) let b=try arena_reserve(mut a,u8,1) mut outer=try buffer_reserve(Box,1) try buffer_push(mut outer,Box{bytes:move b}) return }',
+            'type Box { bytes:Buffer(u8) } fn main()->!void { mut a=try arena(128) let b=try arena_reserve(mut a,Box,1) return }',
+        ]:
+            with self.subTest(source=source): self.reject(source, ("E172", "E122", "E160"))
+
+    def test_arena_cannot_transfer_or_reset_through_helper(self):
+        for source in [
+            'fn take(a:Arena) {}',
+            'fn make()->!Arena { return arena(128) }',
+            'type Box { a:Arena }',
+            'fn zap(a:mut Arena) { arena_reset(mut a) }',
+            'fn main()->!void { mut a=try arena(128) let b=move a return }',
+            'fn main()->!void { mut a=try arena(128) let b=mut a arena_reset(mut b) return }',
+            'fn main()->!void { mut a=try arena(128) defer arena_reset(mut a) return }',
+        ]:
+            with self.subTest(source=source): self.reject(source, ("E172", "E122", "E160"))
+
+    def test_rooted_defer_and_hidden_store_rejected(self):
+        self.reject('''fn main()->!void {
+            mut a=try arena(128)
+            let b=try arena_reserve(mut a,u8,1)
+            defer print(b.len)
+            return
+        }''')
+        self.reject('''
+            type Box { bytes:Buffer(u8) }
+            fn stash(dst:mut Buffer(Box), b:Buffer(u8))->!void {
+                try buffer_push(mut dst,Box{bytes:move b}) return
+            }
+            fn main()->!void {
+                mut dst=try buffer_reserve(Box,1)
+                mut a=try arena(128)
+                let b=try arena_reserve(mut a,u8,1)
+                try stash(mut dst,move b)
+                print(dst.len)
+                return
+            }
+        ''')
+
+    def test_budget_growth_zero_capacity_and_reset(self):
+        self.compare('''
+            fn work()->!i32 {
+                mut a=try arena(128)
+                assert_eq(arena_remaining(mut a),128)
+                mut b=try arena_reserve(mut a,u8,2)
+                try buffer_push(mut b,7 as u8)
+                assert_eq(arena_remaining(mut a),96)
+                try buffer_grow(mut b,8)
+                assert_eq(arena_remaining(mut a),64)
+                assert_eq(live_allocations(),2)
+                let value=try buffer_pop(mut b)
+                assert_eq(live_allocations(),1)
+                arena_reset(mut a)
+                assert_eq(arena_remaining(mut a),128)
+                let empty=try arena_reserve(mut a,u8,0)
+                assert_eq(buffer_capacity(empty),0)
+                assert_eq(arena_remaining(mut a),112)
+                arena_reset(mut a)
+                assert_eq(arena_remaining(mut a),128)
+                return value as i32
+            }
+            export fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+        ''', 7)
+
+    def test_oom_preserves_prefix_and_bump(self):
+        self.compare('''
+            fn allocation_error()->!void { return fail("allocation failed") }
+            fn work()->!i32 {
+                mut a=try arena(64)
+                mut b=try arena_reserve(mut a,u8,8)
+                try buffer_push(mut b,19 as u8)
+                let before=arena_remaining(mut a)
+                let failed=buffer_grow(mut b,64)
+                assert(failed==allocation_error())
+                assert_eq(arena_remaining(mut a),before)
+                assert_eq(buffer_capacity(b),8)
+                assert_eq(b.len,1)
+                let result=b[0]
+                arena_reset(mut a)
+                assert_eq(arena_remaining(mut a),64)
+                return result as i32
+            }
+            export fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+        ''', 19)
+
+    def test_helper_return_retains_local_arena(self):
+        self.compare('''
+            fn allocate(a:mut Arena)->!Buffer(u8) {
+                mut b=try arena_reserve(mut a,u8,1)
+                try buffer_push(mut b,41 as u8)
+                return move b
+            }
+            fn work()->!i32 {
+                mut a=try arena(64)
+                let b=try allocate(mut a)
+                return b[0] as i32
+            }
+            export fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+        ''',41)
+
+    def test_lazy_move_does_not_discharge_outer_obligation(self):
+        self.reject('''fn independent()->!Buffer(u8) { return buffer(u8,1) }
+            fn main()->!void {
+                mut a=try arena(128)
+                let x=try arena_reserve(mut a,u8,1)
+                if true {
+                    let y=independent() catch move x
+                    print(y.len)
+                    arena_reset(mut a)
+                }
+                return
+            }
+        ''')
+
+    def test_recursive_allocation_helper_summary(self):
+        self.compare('''
+            fn first(a:mut Arena,n:usize)->!Buffer(u8) {
+                if n==0 { return arena_reserve(mut a,u8,1) }
+                return second(mut a,n-1)
+            }
+            fn second(a:mut Arena,n:usize)->!Buffer(u8) {
+                return first(mut a,n)
+            }
+            fn work()->!i32 {
+                mut a=try arena(64)
+                mut b=try first(mut a,3)
+                try buffer_push(mut b,29 as u8)
+                return b[0] as i32
+            }
+            export fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+        ''',29)
+
+    def test_independent_domains_and_default_clone(self):
+        self.compare('''
+            fn work()->!i32 {
+                mut a=try arena(64)
+                mut other=try arena(96)
+                mut x=try arena_reserve(mut a,u8,8)
+                mut y=try arena_reserve(mut other,u8,8)
+                try buffer_push(mut x,11 as u8)
+                try buffer_push(mut y,13 as u8)
+                try buffer_grow(mut x,16)
+                assert_eq(arena_remaining(mut a),0)
+                assert_eq(arena_remaining(mut other),64)
+                let copied=try clone(x)
+                let n=x[0] as i32
+                arena_reset(mut a)
+                assert_eq(copied[0],11 as u8)
+                let result=n+y[0] as i32
+                arena_reset(mut other)
+                assert_eq(arena_remaining(mut other),96)
+                return result
+            }
+            export fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+        ''',24)
+
+    def test_creation_errors_slot_exhaustion_and_reuse(self):
+        declarations='\n'.join(f'mut a{i}=try arena(64)' for i in range(8))
+        uses='\n'.join(f'assert_eq(arena_remaining(mut a{i}),64)' for i in range(8))
+        self.compare('''
+            fn attempt(n:usize)->!void { mut a=try arena(n) assert_eq(arena_remaining(mut a),n) return }
+            fn invalid()->!void { return fail("invalid arena size") }
+            fn oom()->!void { return fail("allocation failed") }
+            fn work()->!i32 {
+                assert(attempt(0)==invalid())
+                assert(attempt(67108865)==oom())
+                assert(attempt(18446744073709551615)==oom())
+                DECLARATIONS
+                assert(attempt(64)==oom())
+                USES
+                try attempt(64)
+                return 8
+            }
+            export fn probe()->i32 { let n=work() catch -1 assert_eq(live_allocations(),0) return n }
+        '''.replace('DECLARATIONS',declarations).replace('USES',uses),8)
+
+    def test_freestanding_arena_is_rejected(self):
+        ir=self.compile('''
+            fn work()->!i32 { mut a=try arena(64) return arena_remaining(mut a) as i32 }
+            export fn probe()->i32 { return work() catch -1 }
+        ''')
+        for engine in ('direct','clang'):
+            with tempfile.TemporaryDirectory() as directory:
+                with self.assertRaises((Fault,ValueError)) as caught:
+                    if engine=='direct': build_direct(ir,directory,profile='freestanding')
+                    else: build(ir,directory,target='wasm',profile='freestanding')
+                self.assertIn('arena',str(caught.exception).lower())
+
+    def test_pending_rooted_address_cannot_hide_in_helper(self):
+        self.reject('''fn inc(x:mut u8) { x+=1 }
+            fn main()->!void {
+                mut a=try arena(64)
+                mut b=try arena_reserve(mut a,u8,1)
+                try buffer_push(mut b,1 as u8)
+                inc(mut b[0])
+                return
+            }
+        ''')
+
+    def test_structured_exit_and_zero_growth_fixture(self):
+        path=Path(__file__).resolve().parents[1]/'tests/pass/arena-domains.uni'
+        self.compare(path.read_text(),20)
+
+
+if __name__ == '__main__': unittest.main()

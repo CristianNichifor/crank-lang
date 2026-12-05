@@ -13,6 +13,7 @@ PROFILES = ("hosted", "freestanding")
 _PURE_INTRINSICS = {"assert", "assert_eq", "fail", "sqrt", "view"}
 _ALLOCATION_INTRINSICS = {
     "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
+    "arena", "arena_reserve", "arena_remaining", "arena_reset",
 } | (BUFFER_MUTATION_INTRINSICS - BUFFER_INDEXED_MUTATION_INTRINSICS)
 _HOST_INTRINSICS = {"print", "read_stdin", "write_stdout"}
 PROFILE_ARTIFACT = "module.profile.json"
@@ -64,6 +65,8 @@ def prepare_freestanding(ir):
             checked_types.add(current)
             if current.name == "buffer":
                 reject(node, f"Buffer storage ({current}) is unavailable")
+            if current.name == "Arena":
+                reject(node, "Arena storage is unavailable")
             if current.name == "ByteBuf":
                 reject(node, "ByteBuf storage is unavailable")
             if current.name == "IO":

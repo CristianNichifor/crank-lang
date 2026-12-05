@@ -1,0 +1,44 @@
+fn allocation_error() -> !void { return fail("allocation failed") }
+fn work() -> !i32 {
+    mut space = try arena(48)
+    mut empty = try arena_reserve(mut space, u8, 0)
+    assert_eq(arena_remaining(mut space), 32)
+    try buffer_grow(mut empty, 1)
+    assert_eq(arena_remaining(mut space), 0)
+    try buffer_push(mut empty, 17 as u8)
+    let answer = empty[0] as i32
+    arena_reset(mut space)
+    assert_eq(arena_remaining(mut space), 48)
+    mut sum = answer
+    mut n = 0
+    while n < 3 {
+        arena_reset(mut space)
+        mut row = try arena_reserve(mut space, i32, 1)
+        try buffer_push(mut row, n)
+        sum += row[0]
+        n += 1
+        if n == 1 { continue }
+        if n == 3 { break }
+    }
+    arena_reset(mut space)
+    assert_eq(arena_remaining(mut space), 48)
+    return sum
+}
+fn fail_with_live_child() -> !void {
+    mut space = try arena(48)
+    mut bytes = try arena_reserve(mut space, u8, 1)
+    try buffer_push(mut bytes, 5 as u8)
+    try buffer_grow(mut bytes, 64)
+    assert_eq(bytes[0], 5 as u8)
+    return
+}
+export fn probe() -> i32 {
+    let answer = work() catch -1
+    assert_eq(live_allocations(), 0)
+    assert(fail_with_live_child() == allocation_error())
+    assert_eq(live_allocations(), 0)
+    return answer
+}
+test "zero-capacity growth preserves domain and exits release children" { assert_eq(probe(), 20) }
+test "same-instance arena slots are reusable after language errors" { assert_eq(probe(), 20) }
+fn main() { assert_eq(probe(), 20) }

@@ -597,3 +597,29 @@ a typed diagnostic with original-byte half-open spans. Allocation failures use
 the outer error union. Results retain no borrow of the input. The [format and
 report protocol](docs/CONFIG-FORMAT.md) define syntax, precedence and output;
 this is not a TOML implementation or a persistent validated Text abstraction.
+
+
+## Hosted allocation domains (first slice)
+
+`Arena` is an opaque local owner. `mut a = try arena(bytes)` creates a positive
+hosted budget, `arena_reserve(mut a, T, capacity)` returns an empty-prefix
+`!Buffer(T)` for a copyable element type, and `arena_remaining(mut a)` reports
+unused bytes. Each carve charges a 16-byte header plus 16-byte-rounded payload;
+zero-capacity reserves still own a header and retain their originating domain.
+Existing buffer growth stays in that domain and is transactional on failure.
+`clone` allocates independent default-domain storage.
+
+`arena_reset(mut a)` is a standalone operation on a directly constructed local.
+Actual dependent-owner cleanup and live views are checked after drop insertion;
+implicit arena destruction has the same obligation. Arena cannot be transferred,
+returned or contained. Helpers may borrow `mut Arena` to allocate and return
+rooted buffers through checked summaries. Other rooted helper arguments,
+aggregate/container storage, deferred use and mutable aliases/iteration are
+rejected in this first slice. Copies of scalar values can escape normally.
+
+There are eight live arena slots per instance. `live_allocations()` counts both
+backing storage and carved blocks. Releasing a carve does not restore bump space;
+reset requires no live children. Runtime tags route live blocks but do not detect
+all stale pointers after address reuse. Static provenance establishes safety.
+Freestanding arenas and arena-backed Text/List/Map are outside this slice.
+See [Hosted arenas](docs/ARENAS.md) for precise errors and validation limits.

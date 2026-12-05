@@ -16,7 +16,7 @@ from wasm_binary import (OP, BLOCK_VOID, VALTYPE, uleb, const, call, local_get,
                          local_set, global_get, global_set, memory_op,
                          memory_copy, memory_fill)
 from direct_wasm import FunctionEmitter, IO_INTRINSICS
-from backend_cleanup import (CleanupScheduler, Deferred, ReleaseBuffer, OnSuccess,
+from backend_cleanup import (CleanupScheduler, Deferred, ReleaseArena, ReleaseBuffer, OnSuccess,
                              ForEach, ForEachBuffer, DestroyField, OnVariant, ClearTag)
 from wasm_allocator import CAP
 
@@ -253,7 +253,10 @@ class MemoryEmitter(FunctionEmitter):
     def destroy(self, address, ty):
         code = b""
         for action in self.backend.destruction.plan(ty).actions:
-            if isinstance(action, ReleaseBuffer):
+            if isinstance(action, ReleaseArena):
+                code += address + load(Ty("u64")) + call(self.backend.allocator.arena_destroy)
+                code += self.zero(address, ty)
+            elif isinstance(action, ReleaseBuffer):
                 code += self.data(address, ty) + call(self.backend.allocator.release)
                 code += self.zero(address, ty)
             elif isinstance(action, DestroyField):
@@ -563,9 +566,12 @@ class MemoryEmitter(FunctionEmitter):
         code += OP["else"] + self.write_static_failure(result, ty, "allocation failed", n)
         return code + OP["end"] + OP["end"] + result
 
-    def checked_buffer_allocation(self, capacity, width):
+    def checked_buffer_allocation(self, capacity, width, original=None):
         code = capacity + const(CAP // width, "i64") + OP["i64.le_u"] + OP["if"] + VALTYPE["i32"]
-        code += capacity + const(width, "i64") + OP["i64.mul"] + call(self.backend.allocator.allocate)
+        if original is not None:
+            code += original + capacity + const(width, "i64") + OP["i64.mul"] + call(self.backend.allocator.allocate_like)
+        else:
+            code += capacity + const(width, "i64") + OP["i64.mul"] + call(self.backend.allocator.allocate)
         return code + OP["else"] + const(0, "i32") + OP["end"]
 
     def write_static_failure(self, result, ty, text, n):
@@ -669,7 +675,8 @@ class MemoryEmitter(FunctionEmitter):
         code += self.zero(result, ty)
         code += capacity + buffer + load(Ty("usize"), layout.offset("capacity"))
         code += OP["i64.gt_u"] + OP["if"] + BLOCK_VOID
-        part, fresh = self.capture(self.checked_buffer_allocation(capacity, width), Ty("u32"))
+        original = self.data(buffer, buffer_ty) if self.backend.arena_enabled else None
+        part, fresh = self.capture(self.checked_buffer_allocation(capacity, width, original), Ty("u32"))
         code += part + local_get(fresh) + OP["if"] + BLOCK_VOID
         part, old = self.capture(self.data(buffer, buffer_ty), Ty("u32"))
         code += part
@@ -791,6 +798,39 @@ class MemoryEmitter(FunctionEmitter):
             return self.borrow(args[0])
         if name == "fail":
             return self.error_value(ty, self.expr(args[0]))
+        if name == "arena":
+            code, budget = self.capture(self.expr(args[0]), Ty("usize"))
+            result = self.slot(ty)
+            payload = add_offset(result, self.layout(ty).offset("value"))
+            code += self.zero(result, ty)
+            part, token = self.capture(local_get(budget) + call(self.backend.allocator.arena_create), Ty("u64"))
+            code += part + local_get(token) + OP["i64.eqz"] + OP["if"] + BLOCK_VOID
+            code += local_get(budget) + OP["i64.eqz"] + OP["if"] + BLOCK_VOID
+            code += self.write_static_failure(result, ty, "invalid arena size", n)
+            code += OP["else"] + self.write_static_failure(result, ty, "allocation failed", n) + OP["end"]
+            code += OP["else"] + payload + local_get(token) + store(Ty("u64")) + OP["end"]
+            return code + result
+        if name in {"arena_remaining", "arena_reset"}:
+            token = self.place(args[0].children[0]) + load(Ty("u64"))
+            return token + call(getattr(self.backend.allocator, name))
+        if name == "arena_reserve":
+            buffer_ty = ty.elem
+            width = self.layout(buffer_ty.elem).size
+            code, token = self.capture(self.place(args[0].children[0]) + load(Ty("u64")), Ty("u64"))
+            part, count = self.capture(self.expr(args[2]), Ty("usize"))
+            code += part
+            result = self.slot(ty)
+            payload = add_offset(result, self.layout(ty).offset("value"))
+            code += self.zero(result, ty)
+            code += local_get(count) + const(CAP // width, "i64") + OP["i64.le_u"] + OP["if"] + VALTYPE["i32"]
+            code += local_get(token) + local_get(count) + const(width, "i64") + OP["i64.mul"] + call(self.backend.allocator.arena_allocate)
+            code += OP["else"] + const(0, "i32") + OP["end"]
+            pointer = self.local(Ty("u32"))
+            code += local_set(pointer) + local_get(pointer) + OP["if"] + BLOCK_VOID
+            code += payload + local_get(pointer) + store(Ty("u32"), self.layout(buffer_ty).offset("data"))
+            code += payload + local_get(count) + store(Ty("usize"), self.layout(buffer_ty).offset("capacity"))
+            code += OP["else"] + self.write_static_failure(result, ty, "allocation failed", n) + OP["end"]
+            return code + result
         if name == "live_allocations":
             return global_get(self.backend.allocator.live)
         if name == "bytebuf_with_capacity":

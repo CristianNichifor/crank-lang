@@ -1,0 +1,6 @@
+// expect: E172
+fn escape() -> !Buffer(u8) {
+    mut space = try arena(64)
+    return arena_reserve(mut space, u8, 1)
+}
+fn main() { let unused = escape() }

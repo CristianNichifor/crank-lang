@@ -6,7 +6,7 @@ declarations are importable; private helpers receive a module-qualified identity
 from pathlib import Path
 import copy
 import re
-from frontend import Parser, Checker, Node, Ty, Fault, Diagnostic, TYPES, RESERVED_DECLARATIONS, BUFFER_TYPE_OPERANDS, type_operand
+from frontend import Parser, Checker, Node, Ty, Fault, Diagnostic, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand
 
 class ModuleLoader:
     def __init__(self):
@@ -124,10 +124,12 @@ class ModuleLoader:
                             n.attrs["force_ufcs"] = True
                 elif callee.kind == "name":
                     check_function_operands(callee, arguments, parameters, strict)
-                    if callee.value == "buffer_reserve" and len(arguments) == 2:
-                        check_applied_operand(arguments[0], parameters)
-                    if not entry and callee.value in BUFFER_TYPE_OPERANDS and arguments and arguments[0].kind == "name":
-                        ty(Ty(arguments[0].value), arguments[0], parameters, argument=True)
+                    type_index = TYPE_OPERAND_POSITIONS.get(callee.value)
+                    if type_index is not None and type_index < len(arguments):
+                        operand = arguments[type_index]
+                        check_applied_operand(operand, parameters)
+                        if not entry and operand.kind == "name":
+                            ty(Ty(operand.value), operand, parameters, argument=True)
             if n.kind == "call" and n.children[0].kind == "member" and not (n.children[0].children[0].kind == "name" and n.children[0].children[0].value in mapping):
                 n.children[0].value=mapping.get(n.children[0].value,n.children[0].value)
             if n.kind == "with": n.value=mapping.get(n.value,n.value)

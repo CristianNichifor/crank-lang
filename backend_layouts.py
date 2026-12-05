@@ -122,7 +122,7 @@ SCALARS = {name: Scalar(name, ctype, size, size or 1) for name, ctype, size in (
     ('i32', 'uni_i32', 4), ('u32', 'uni_u32', 4), ('i64', 'uni_i64', 8),
     ('u64', 'uni_u64', 8), ('usize', 'uni_u64', 8), ('u8', 'uni_u8', 1),
     ('bool', 'uni_u8', 1), ('f32', 'float', 4), ('f64', 'double', 8),
-    ('void', 'void', 0),
+    ('void', 'void', 0), ('Arena', 'uni_u64', 8),
 )}
 C_INT = Scalar('c_int', 'int', 4, 4)
 STRING = Struct((Field('data', Pointer(Ty('char'), const=True)),

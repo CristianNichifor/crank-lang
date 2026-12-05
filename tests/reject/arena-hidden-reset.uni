@@ -1,0 +1,7 @@
+// expect: E172
+fn reset(space: mut Arena) { arena_reset(mut space) }
+fn main() -> !void {
+    mut space = try arena(64)
+    reset(mut space)
+    return
+}

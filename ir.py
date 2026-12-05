@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 import copy
 import affine
 from collections import deque
-from frontend import Node, Ty, VOID, Fault, Checker, NUMBERS, BUFFER_TYPE_OPERANDS
+from frontend import Node, Ty, VOID, Fault, Checker, NUMBERS, TYPE_OPERAND_POSITIONS
 
 @dataclass
 class ProgramIR:
@@ -113,7 +113,7 @@ class Lowerer:
             n.children = [Node("name", n.token, name), *args]
             n.attrs["callee"] = name
             for i, a in enumerate(args):
-                if name in BUFFER_TYPE_OPERANDS and i == 0:
+                if i == TYPE_OPERAND_POSITIONS.get(name):
                     element = self.subst(a.attrs.pop("comptime_type", Ty(a.value)), mapping)
                     a.value = element.name
                     # Structural elements (Buffer, array, applied data) lose their shape in a name.
@@ -207,7 +207,10 @@ class Lowerer:
         from origins import analyze_origins
         analyze_liveness(self.ir)
         analyze_origins(self.ir)
+        from arena_provenance import analyze_arena_provenance, verify_arena_cleanup
+        analyze_arena_provenance(self.ir)
         insert_last_use_drops(self.ir)
+        verify_arena_cleanup(self.ir)
         self.ir.program = program
         return self.ir
 

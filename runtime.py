@@ -40,8 +40,21 @@ class EnumPayloadRef:
     def get(self): return self.enum.value
 
 @dataclass
+class Arena:
+    budget: int
+    generation: int
+    slot: int
+    used: int = 0
+    children: int = 0
+    released: bool = False
+    owner: object = None
+    bound: bool = False
+    def __deepcopy__(self, memo): return self
+
+@dataclass
 class Buffer:
     data: list | bytearray
+    arena: Arena | None = None
     owner: object = None
     released: bool = False
     bound: bool = False
@@ -134,6 +147,8 @@ class Interpreter:
         self.return_types = []
         self.live = 0
         self.temporaries = {}
+        self.arena_slots = [None] * 8
+        self.arena_generations = [0] * 8
     def tick(self, n):
         self.steps += 1
         if self.steps > self.limit: raise Fault("R001", f"Execution budget exceeded ({self.limit} steps)", n.token, "Check for an infinite loop or raise --steps.")
@@ -204,7 +219,7 @@ class Interpreter:
             buffer.element_type = self.resolve(element)
             buffer.initialized = length
     def transfer(self, value, owner):
-        if isinstance(value, Buffer):
+        if isinstance(value, (Buffer, Arena)):
             value.owner = owner
             if owner is not None: owner.add(value)
             if not value.bound: self.temporaries[id(value)] = value
@@ -251,7 +266,7 @@ class Interpreter:
                 self.resource_scopes.pop()
                 self.scopes.pop()
     def mark_bound(self, value, bound):
-        if isinstance(value, Buffer):
+        if isinstance(value, (Buffer, Arena)):
             value.bound = bound
             if bound: self.temporaries.pop(id(value), None)
             elif not value.released: self.temporaries[id(value)] = value
@@ -264,7 +279,14 @@ class Interpreter:
     def release(self, value, ty=None):
         if ty is not None and not owns(ty, self.checker.records):
             return
-        if isinstance(value, Buffer):
+        if isinstance(value, Arena):
+            self.temporaries.pop(id(value), None)
+            if not value.released:
+                if value.children: raise ValueError("Arena destroyed with live allocations")
+                value.released = True
+                self.arena_slots[value.slot] = None
+                self.live -= 1
+        elif isinstance(value, Buffer):
             self.temporaries.pop(id(value),None)
             if not value.released:
                 value.released = True
@@ -272,7 +294,11 @@ class Interpreter:
                     for index in range(value.initialized):
                         self.release(value.data[index], value.element_type)
                     value.initialized = 0
-                if value.data: self.live -= 1
+                if value.arena is not None:
+                    if value.arena.released: raise ValueError("Released arena")
+                    value.arena.children -= 1
+                    self.live -= 1
+                elif value.data: self.live -= 1
                 value.data.clear()
         elif isinstance(value, (Result, EnumValue)): self.release(value.value)
         elif isinstance(value, dict):
@@ -533,6 +559,40 @@ class Interpreter:
             try: self.byte_writer(bytes(data))
             except OSError: return Result(error="output write failed")
             return Result()
+        if name == "arena":
+            budget = self.expr(args[0])
+            if not budget: return Result(error="invalid arena size")
+            if budget > 64 * 1024 * 1024: return Result(error="allocation failed")
+            slot = next((i for i in range(8) if self.arena_slots[i] is None
+                         and self.arena_generations[i] < 0x7ffffff), None)
+            if slot is None: return Result(error="allocation failed")
+            self.arena_generations[slot] += 1
+            arena = Arena(budget, self.arena_generations[slot], slot)
+            self.arena_slots[slot] = arena
+            self.live += 1
+            self.transfer(arena, self.resource_scopes[-1])
+            return Result(arena)
+        if name in {"arena_remaining", "arena_reset", "arena_reserve"}:
+            arena = self.ref(args[0].children[0]).get()
+            if arena.released: raise ValueError("Released arena")
+            if name == "arena_remaining": return arena.budget - arena.used
+            if name == "arena_reset":
+                if arena.children: raise ValueError("Arena reset with live allocations")
+                arena.used = 0
+                return None
+            element = self.resolve(n.attrs["resolved"].elem.elem)
+            capacity = self.expr(args[2])
+            stride = self.layouts.layout(element, "native64").size
+            charge = 16 + ((capacity * stride + 15) & ~15)
+            if capacity > (64 * 1024 * 1024) // stride or charge > arena.budget - arena.used:
+                return Result(error="allocation failed")
+            try: buffer = Buffer([None] * capacity, arena=arena, element_type=element)
+            except MemoryError: return Result(error="allocation failed")
+            arena.used += charge
+            arena.children += 1
+            self.live += 1
+            self.transfer(buffer, self.resource_scopes[-1])
+            return Result(buffer)
         if name == "live_allocations": return self.live
         if name == "bytebuf_with_capacity":
             capacity = self.expr(args[0])
@@ -648,14 +708,19 @@ class Interpreter:
             stride = self.layouts.layout(destination.element_type, "native64").size
             if minimum > (64 * 1024 * 1024) // stride:
                 return Result(error="allocation failed")
+            arena = destination.arena
+            charge = 16 + ((minimum * stride + 15) & ~15)
+            if arena is not None and (arena.released or charge > arena.budget - arena.used):
+                return Result(error="allocation failed")
             try:
                 slots = [None] * minimum
                 for index in range(destination.initialized):
                     slots[index] = destination.data[index]
-                live = self.live + (not destination.data)
+                live = self.live + (arena is None and not destination.data)
                 result = Result()
             except MemoryError:
                 return Result(error="allocation failed")
+            if arena is not None: arena.used += charge
             destination.data = slots
             destination.capacity = minimum
             self.live = live

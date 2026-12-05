@@ -12,6 +12,7 @@ from frontend import BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE
 from ir import lower
 from backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
 from wasm_binary import Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, const, call
+from backend_arena import uses_arena
 from backend_layouts import BackendLayouts
 from wasm_abi import SCALARS, is_aggregate, signature, align, STACK_TOP, MEMORY_PAGES
 from backend_cleanup import DestructionPlans
@@ -32,6 +33,7 @@ class DirectWasmBackend:
         self.reachability = None
         if profile == "freestanding":
             self.ir, self.reachability = prepare_freestanding(self.ir)
+        self.arena_enabled = uses_arena(self.ir)
         self.module = Module()
         self.functions = {}
         self.helpers = {}
@@ -76,11 +78,11 @@ class DirectWasmBackend:
         if ty in active:
             self.fail(node, f"recursive storage type {ty}")
         active.add(ty)
-        if ty.name in {"buffer", "ByteBuf"}:
+        if ty.name in {"buffer", "ByteBuf", "Arena"}:
             self.needs_allocator = True
         if ty.name in {"array", "slice", "error", "buffer"}:
             self.check_type(ty.elem, node, active)
-        elif ty.name in {"str", "ByteBuf"}:
+        elif ty.name in {"str", "ByteBuf", "Arena"}:
             pass
         elif ty.name in self.ir.records:
             record = self.ir.records[ty.name]
@@ -100,15 +102,17 @@ class DirectWasmBackend:
     def install_allocator(self):
         """Install the shared allocator after static data has fixed its heap base."""
         from wasm_allocator import install_allocator
+        arena_table = self.arena_table if self.arena_enabled else None
         heap_base = align(self.pool_end)
-        self.allocator = install_allocator(self.module, heap_base)
+        self.allocator = install_allocator(self.module, heap_base, arena_table=arena_table)
 
     def validate(self):
         statements = {"bind", "destructure", "assign", "return", "expr", "with", "defer", "drop", "if", "while", "for", "break", "continue"}
         expressions = {"literal", "name", "binary", "prefix", "cast", "call",
                        "array", "record", "variant", "member", "index", "slice",
                        "enum_is", "enum_take", "enum_borrow"}
-        allocation_calls = {"buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations"}
+        allocation_calls = {"buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
+                            "arena", "arena_reserve", "arena_remaining", "arena_reset"}
         allocation_calls |= BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS
         supported = {"assert", "assert_eq", "sqrt", "view", "fail", "buffer_capacity"} | allocation_calls
         def expression(n):
@@ -136,7 +140,8 @@ class DirectWasmBackend:
                     self.intern_string("buffer full", n)
                 elif name == "buffer_pop":
                     self.intern_string("buffer empty", n)
-                runtime_args = args[1:] if name in BUFFER_TYPE_OPERANDS else args
+                runtime_args = ([args[0], args[2]] if name == "arena_reserve" else
+                                args[1:] if name in BUFFER_TYPE_OPERANDS else args)
                 for arg in runtime_args: expression(arg)
             else:
                 for child in n.children: expression(child)
@@ -177,6 +182,8 @@ class DirectWasmBackend:
                 self.intern_string("\n", fn)
         if self.needs_allocator:
             self.intern_string("allocation failed", next(iter(self.ir.functions.values())))
+        if self.arena_enabled:
+            self.intern_string("invalid arena size", next(iter(self.ir.functions.values())))
 
     def helper(self, category, *args, node):
         key = (category, *args)
@@ -192,6 +199,9 @@ class DirectWasmBackend:
 
     def generate(self):
         self.validate()
+        if self.arena_enabled:
+            self.arena_table = align(self.pool_end)
+            self.pool_end = self.arena_table + 256
         main = self.ir.functions.get("main")
         hosted = self.profile == "hosted"
         if not hosted and (self.io_calls or self.needs_allocator):

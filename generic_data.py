@@ -2,7 +2,7 @@
 import copy
 
 import affine
-from frontend import Fault, Node, Ty, TYPES, VOID, type_operand
+from frontend import Fault, Node, Ty, TYPES, VOID, type_operand, TYPE_OPERAND_POSITIONS
 
 
 _DATA_SCALARS = TYPES - {"void", "Type", "ByteBuf"}
@@ -58,6 +58,8 @@ class GenericData:
                 self.fail("E130", f"{ty} is not an admitted generic data argument", node)
 
     def check_field_type(self, ty, parameters, node):
+        if ty.name == "Arena":
+            self.fail("E172", "Arena cannot be stored in generic records or enums", node)
         if ty.args:
             self.application(ty, node)
             for argument in ty.args:
@@ -304,11 +306,12 @@ class GenericData:
                 callee.value = callee.token.text  # Variant names are local to the enum.
                 callee.children[0] = Node("name", owner.token, ty.name,
                                           attrs={"applied_type": ty} if ty.args else {})
-        if callee.kind == "name" and callee.value == "buffer_reserve" and len(node.children) == 3:
-            argument = node.children[1]
+        if callee.kind == "name" and callee.value in {"buffer_reserve", "arena_reserve"} and len(node.children) > TYPE_OPERAND_POSITIONS[callee.value] + 1:
+            position = TYPE_OPERAND_POSITIONS[callee.value] + 1
+            argument = node.children[position]
             if argument.kind == "call" and argument.children[0].value in self.templates:
                 ty = self.resolve(type_operand(argument), argument, {}, symbolic)
-                node.children[1] = Node("name", argument.token, ty.name,
+                node.children[position] = Node("name", argument.token, ty.name,
                                         attrs={"comptime_type": ty} if ty.args else {})
 
     def fork(self):

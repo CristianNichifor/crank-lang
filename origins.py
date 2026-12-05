@@ -5,7 +5,7 @@ pin all possible backing bindings until their final use. The analysis is deliber
 conservative about branches, loops, fields of the same root, and ambient contexts.
 """
 from collections import defaultdict, deque
-from frontend import Fault, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, BYTEBUF_MUTATION_INTRINSICS
+from frontend import Fault, BUFFER_MUTATION_INTRINSICS, TYPE_OPERAND_POSITIONS, BYTEBUF_MUTATION_INTRINSICS, ARENA_INTRINSICS
 from liveness import expression_children
 from ownership import owns
 
@@ -166,12 +166,12 @@ class Origins:
         writes = set(exclusive)
         actual_origins = []
         for index, argument in enumerate(arguments):
-            if name in BUFFER_TYPE_OPERANDS and index == 0:
+            if index == TYPE_OPERAND_POSITIONS.get(name):
                 actual_origins.append(set())
                 continue
             parameter = function.attrs["params"][index] if function else None
             mutable = (parameter is not None and parameter.attrs["mutable"]) or (
-                name in BUFFER_MUTATION_INTRINSICS | BYTEBUF_MUTATION_INTRINSICS and index == 0
+                name in BUFFER_MUTATION_INTRINSICS | BYTEBUF_MUTATION_INTRINSICS | (ARENA_INTRINSICS - {"arena"}) and index == 0
             )
             actual = argument.children[0] if mutable else argument
             roots = self.expression(actual, held, writes)
