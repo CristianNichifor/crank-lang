@@ -22,9 +22,9 @@ is the first slice; it is not completion of allocator capabilities for Map/List.
   allocated until after the first statement even when never used. Structured exits have separate
   cleanup; match/iteration bindings must be included in that cleanup model.
 - Origin summaries currently describe slice returns, not general owner transfer
-  or arena invalidation. `effective_live` currently follows one level of roots;
-  despite its docstring, domain dependencies require a terminating transitive
-  closure that is not implemented there yet.
+  or arena invalidation. The first prerequisite makes `effective_live` follow a
+  terminating transitive closure of binding origins. Existing origins are
+  generally flattened to storage roots; owner-to-arena metadata is still absent.
 - Traps do not unwind. This proposal does not change that behavior or promise
   reuse of an instance after a trap.
 
@@ -96,6 +96,14 @@ pass. Either retain that information explicitly or conservatively retain the
 source's obligation until its scheduled cleanup; the latter can reject valid
 programs. Do not silently assume every scheduled drop still owns a value.
 
+Current drop batches use reverse binding ID, and scope cleanup uses reverse owner
+registration. Transitive retention alone does not establish a safe destruction
+order for future owner dependencies. Before adding owner-to-arena edges, enforce
+that each dependency precedes its dependent in the relevant scope, or implement
+dependency-aware scheduling for both automatic drops and structured exits.
+Views redirected to later-declared storage do not themselves have destructors;
+their existing ordering cannot be generalized to owning dependencies.
+
 When invalidating helpers are admitted in a later slice, call conflicts must use
 both owner provenance and view backing provenance. Otherwise a helper called with
 `arena` and `buffer.view()` can invalidate its other argument despite that slice
@@ -155,5 +163,16 @@ poisoning/redzones need dedicated tests before claiming sub-allocation coverage.
 Do not assert that every stale pointer after reuse triggers a tag mismatch.
 
 Each slice requires independent review, four-engine conformance and appropriate
-sanitizer/bounded-memory checks before integration. No runtime or compiler edits,
-new measurements, or allocator completion claims accompany this design checkpoint.
+sanitizer/bounded-memory checks before integration. The lifetime-closure
+prerequisite below changes compiler analysis only. It adds no arena runtime,
+new measurements or allocator completion claim.
+
+## First prerequisite validation
+
+`tests/test_lifetime_dependencies.py` exercises multi-hop metadata, diamonds,
+cycles, self-roots, input immutability and origin sentinels. Missing non-negative
+binding identities remain metadata errors. The source-pipeline checks cover view
+chains, helper-returned views, deferred uses, nested-block drops and independent
+owners. Those schedule checks also pass before the closure change because the
+current origin analysis already flattens their roots; they are preservation
+checks, not evidence that arenas or owner provenance have been implemented.

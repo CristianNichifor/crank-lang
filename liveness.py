@@ -120,10 +120,28 @@ def analyze_liveness(ir):
 
 
 def effective_live(ir, identities):
-    """A live view keeps every possible backing root alive, transitively."""
+    """A live binding keeps every binding it may depend on alive, transitively.
+
+    `binding_info[id]["origins"]` holds the roots a view or alias may refer to. A
+    root is itself a binding and may carry origins of its own (an alias of an
+    alias, a view of an aliased buffer), so the closure follows every edge. The
+    walk visits each binding once, so cycles terminate, and it only reads
+    `binding_info` and the argument. Origin sentinels (TEMPORARY, CONTEXT, EXPIRED
+    are negative) stay in the result, as before, but are never traversed. A
+    non-negative id without a `binding_info` entry is a bug in the caller or in
+    origins and raises KeyError rather than being ignored.
+    """
     result = set(identities)
-    for identity in identities:
-        result.update(ir.binding_info[identity].get("origins", ()))
+    pending = list(result)
+    info = ir.binding_info
+    while pending:
+        identity = pending.pop()
+        if identity < 0:
+            continue
+        for root in info[identity].get("origins", ()):
+            if root not in result:
+                result.add(root)
+                pending.append(root)
     return result
 
 
