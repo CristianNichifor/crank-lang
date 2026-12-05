@@ -1,0 +1,2026 @@
+{
+  "format": "unified.config-arena-benchmark.v1",
+  "seed": 815293,
+  "rounds": 5,
+  "started_utc": "2026-12-05T16:09:51.378037+00:00",
+  "verification_fingerprint": "1d780ca12fb954a6206604d27a835f39c87e95c5c28da07cc043821a31a30ac5",
+  "git_commit": "5fc5e158164610bc7c7a7a0b4417fc51388858cf",
+  "git_status": "",
+  "platform": "Linux-7.2.4-arch1-2-x86_64-with-glibc2.44",
+  "python": "3.14.7 (main, Sep  1 2026, 14:18:09) [Clang 22.1.3 ]",
+  "commands": {
+    "unified-native": [
+      "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python3",
+      "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/.worktrees/chore/arena-benchmark-5fc5e15/uni.py",
+      "build",
+      "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/.worktrees/chore/arena-benchmark-5fc5e15/examples/config-arena-report.uni",
+      "--target",
+      "native",
+      "--release",
+      "--native-artifact",
+      "exe",
+      "-o",
+      "/tmp/config-arena-5fc5e15-quiet/unified-native"
+    ],
+    "direct-wasm": [
+      "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python3",
+      "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/.worktrees/chore/arena-benchmark-5fc5e15/uni.py",
+      "build",
+      "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/.worktrees/chore/arena-benchmark-5fc5e15/examples/config-arena-report.uni",
+      "--target",
+      "wasm",
+      "--wasm-backend",
+      "direct",
+      "-o",
+      "/tmp/config-arena-5fc5e15-quiet/direct-wasm"
+    ],
+    "clang-wasm": [
+      "/home/cristianvn/.local/share/mise/installs/python/3.14.7/bin/python3",
+      "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/.worktrees/chore/arena-benchmark-5fc5e15/uni.py",
+      "build",
+      "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/.worktrees/chore/arena-benchmark-5fc5e15/examples/config-arena-report.uni",
+      "--target",
+      "wasm",
+      "--release",
+      "-o",
+      "/tmp/config-arena-5fc5e15-quiet/clang-wasm"
+    ],
+    "c": [
+      "/usr/sbin/clang",
+      "-std=c11",
+      "-O2",
+      "-g",
+      "-Wall",
+      "-Wextra",
+      "-Werror",
+      "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/.worktrees/chore/arena-benchmark-5fc5e15/benchmarks/config-arena/main.c",
+      "-o",
+      "/tmp/config-arena-5fc5e15-quiet/c/program"
+    ],
+    "rust": [
+      "/home/cristianvn/.cargo/bin/rustc",
+      "--edition=2021",
+      "-C",
+      "opt-level=2",
+      "-C",
+      "overflow-checks=yes",
+      "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/.worktrees/chore/arena-benchmark-5fc5e15/benchmarks/config-arena/main.rs",
+      "-o",
+      "/tmp/config-arena-5fc5e15-quiet/rust/program"
+    ],
+    "go": [
+      "/home/cristianvn/.local/share/mise/installs/go/1.27.4/bin/go",
+      "build",
+      "-trimpath",
+      "-o",
+      "/tmp/config-arena-5fc5e15-quiet/go/program",
+      "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/.worktrees/chore/arena-benchmark-5fc5e15/benchmarks/config-arena/main.go"
+    ],
+    "zig": [
+      "/home/cristianvn/.local/share/mise/installs/zig/0.17.1/bin/zig",
+      "build-exe",
+      "-O",
+      "ReleaseSafe",
+      "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/.worktrees/chore/arena-benchmark-5fc5e15/benchmarks/config-arena/main.zig",
+      "-femit-bin=/tmp/config-arena-5fc5e15-quiet/zig/program"
+    ]
+  },
+  "cpu_model": "Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz",
+  "tools": {
+    "clang": "clang version 22.1.8\nTarget: x86_64-pc-linux-gnu\nThread model: posix\nInstalledDir: /usr/bin",
+    "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
+    "go": "go version go1.27.4 linux/amd64",
+    "zig": "0.17.1",
+    "node": "v25.1.0"
+  },
+  "allocators": {
+    "c": "custom bounded bump",
+    "rust": "custom bounded bump, not bumpalo",
+    "zig": "custom bounded bump, not std.heap.ArenaAllocator",
+    "go": "custom bounded bump over zeroed GC backing; logical release before output"
+  },
+  "node_flags": [
+    "--no-wasm-lazy-compilation"
+  ],
+  "sources": {
+    "affine.py": "56b65d7fcface33eb57bdc48556064d1f547654a87f1a21f485c21ddc739de01",
+    "arena_provenance.py": "156908290252e2b7fa5016402220cdd1a3dde4e815d793e07f9825650edf90c8",
+    "backend.py": "a685f66da2988ce897699757fc471fab48de75224267449eda18d4ee38c3fe2c",
+    "backend_access.py": "9a8010dbb84b837b0469ba17995d26cf8c06fc0d37073945badf12214082f299",
+    "backend_arena.py": "2aca1e9754b22c3a01ad4bcd6c395ad81f386047a815321b34fdbecb8c2b2749",
+    "backend_cleanup.py": "7f147db3704c62c538eff0ec24a4bcd1714ce71ba2ff5cea17dcac60f4a43517",
+    "backend_layouts.py": "d84717f1e6362bae9f63ef3a983945a0502e44d6321f0d8f57c1667594a191d9",
+    "backend_ops.py": "6130476d44ff7eef3b8406c347b3a0af858db22e25ddc6a7ddde437f2805a082",
+    "backend_sequence.py": "2205378c8ac580d51991f106e563d368d2042676c0b4df18293fdddb71151cca",
+    "benchmark.py": "0d1d6912fe474dd068b5acd7c9f145769b4ca97a0b6d4fd43a268fa8af562d17",
+    "benchmark_config.py": "07d2021a7be4d3f8b364a3717e28467b8b22b0f015175c5c207c7cacdac59209",
+    "benchmark_config_arena.py": "195a2d56c203935a9c4b67bd67349bd0921b25de0792ca6ee6c30a5c99f3d141",
+    "benchmark_config_hashed.py": "267269423cabc0df56d9c922ab55dfe97c475b7be385c02ad33ff04b952981e2",
+    "benchmark_direct.py": "1a339425bd07fa71346ebdcee1119190233e99cc20d9c7d18b7fcefd1df521a5",
+    "benchmark_error_results.py": "4db3821942e365b68df2bdae2ff959815f01f8937db9b02365031d3f9f887987",
+    "benchmark_freestanding.py": "1ca5da631d76ae166914c0aa2e4fbce000de27cf548914fbcf4278ba67a5ef3b",
+    "benchmark_literal_shifts.py": "f16ea166fa637e059d8b5d6587c8c1f3e67cf065c090854c236bc708c4928ae0",
+    "benchmark_native_byte_equality.py": "1e5d24d955c7995b77bea1d1fecce4fb2cd23b5935ae04e5eee3e23f5c3c8d28",
+    "benchmark_programs.py": "81e3d9bb13d3765768f65c3b3bac41209cdb6bf85ca06d3d02d3a0df4dd8065c",
+    "benchmark_programs_wasm.mjs": "1eba1dbe0a8205fa97584336eb750953c8e2ee0924c98de64573ac22b4fef6cb",
+    "benchmark_rss.c": "f9da2deff34cb14f6630874438a0ea41c68d9add7318d2b1cc7f2c97a15bf82f",
+    "benchmark_rss.py": "1c8879b4eb91cbd4fbf58cace95ccb305c969278e5653ff430cd3ceb3aa7cfeb",
+    "benchmark_scalar_locals.py": "c8622d0db4d8dbb44896726aa33b7af48a568e6cfd58e930f1dad0baee74a185",
+    "benchmarks/config-arena/README.md": "c697941ad6efc599e5f22a726d14b383a6d2e37548d7afd25d881620066acc54",
+    "benchmarks/config-arena/main.c": "bd6b1c99072c89f9d6ba52bf04e01daa3712b3863f7d38a4c48427651d3cf50e",
+    "benchmarks/config-arena/main.go": "5b24748a8604d2055ed62d39cc9f756b8520504db0241ffddb56553f2d4b4bc2",
+    "benchmarks/config-arena/main.rs": "e183280bc98a49866e9f2935ca3e12ee23e406bc1e4b3ff3c0215195d1374ff5",
+    "benchmarks/config-arena/main.zig": "d0d5253806a78f1e238e7e48d2ee56bf4e7291086174b667aa21436ee04c0b30",
+    "benchmarks/config-arena/verify_wasm.mjs": "6495494c4a3123fb786d72e3cf023b94c7e008e88c2c31a050a84179b95a2baf",
+    "c_arena_runtime.h": "2fe3f84e5df5288ea19ae16ff1d0a07e66140ebcc2c67fcb6ab712c962880745",
+    "c_runtime.h": "d816fdd25acbb4a5716ab46d0eed161833586a4aeb4ed6c0c7c8e025b7408218",
+    "conformance.py": "7b7ab6e201fe0ddbf96e756928199ee86d0628cf6b6c4f6733695c3379ea3bb2",
+    "core/arena_bytebuf.uni": "f200966ec287e847033180503d9813d339258863a2b2e44079ee254ede037e9c",
+    "core/arena_text.uni": "fb81e76b51ff3575c1fadbc34597b151333668fbee7fb3ebe95a5e47626efe7d",
+    "core/bytebuf.uni": "c223e18530d3c8089b95dd6963951a56798bc8390afc9c7bd73668678b0310e4",
+    "core/bytes.uni": "b4b56e3429f15fac1d0d08f8c86af790778f8cddc674a0fd9aaefe449f952b5c",
+    "core/config.uni": "0e636d274d8371fc92116b3b3d1206eaa63906f9f929f87ed2312e6083b3fe54",
+    "core/config_arena.uni": "d8f1411d243c13b832eb67462061101de5105eb3632c903b64437aa18db7572a",
+    "core/config_hashed.uni": "1dde7415d9813a3e5a187a4f6f21d98a3b36c6bd3f4d19d8066d21f50e455bfe",
+    "core/fixed_buffers.uni": "b640596751eb59fe55528565a54cbde5c8dd978e5eb06dbf8d3a6456f4df6815",
+    "core/io.uni": "ea97382ee224442c46e601a1120349743c3fc238eab69a0424ffbcf54d7ded98",
+    "core/map.uni": "57b7162b0e2345586606afa559a2a1ac3e572c742cef0a6bff6fdf6d63c14dc9",
+    "core/owned_list.uni": "9cb910fd0c9103341a6d20c402c39c14d15add7794f6b10488ba32abaafa419e",
+    "core/set.uni": "9848b983e609948f9dd7430273de5707f5d78d2d9ab068263e776309cba4aa0b",
+    "core/shapes.uni": "708b1a15acf5b67662baea589377432feab09cc2517a4d4b847b07409f8a699e",
+    "core/text.uni": "50a6f38882af96e7f7a45bea79f65f815ad0d02b4bcdafb9381dfb58c707a9be",
+    "core/utf8.uni": "4617896b1443a7fa02564b9bfacf1b7a11c664dd13beea5bab7fda9fee58708e",
+    "core/views.uni": "28ce2c61b1951819a9b498afff26fe367335e3944d5849b71790a07b43f230dc",
+    "direct_wasm.py": "380c00e9a01a48ca70f7b8142ad0c1159b36af33f503ecd11c8c4ba1d253483f",
+    "direct_wasm_io.py": "84745889e027bbd02b4a05d0a0d1bf1436cad378019f11b5e3fe3cf3e2a1ee2d",
+    "direct_wasm_memory.py": "17006bb192d97fd8cbd0384035c5c8691fa033ccecd29244879068f09fb8cafd",
+    "docs/ARENA-COLLECTIONS.md": "87145994f211cc40e9c3cdfa2d0b5c608d2c90da54dec8bb8e443bd4a4cf1a84",
+    "docs/ARENAS.md": "8854958daf39f6253375822b5817c2a628a287a2b6a7d30ada0e1df522e4b51c",
+    "docs/CONFIG-ARENA.md": "96cb527bd7d002b96c332dc1095b6fc5a081f8c7f0ed26213e232d0eae0b2c13",
+    "enum_lowering.py": "a73104845afdece9040aedf22e776219f05d363bef923f86b86ac7bd50b7ff08",
+    "examples/config/malformed.cfg": "20c3432d93dc1fb809de470222c236db5a278b7bf59fa373e2f23938d6ecf3ac",
+    "examples/config/sample.cfg": "79820f843dbb70055f9dbb95a5e84081bb57ba41486ed9db0c397e0846d68d99",
+    "examples/config-arena-report.uni": "38dcc8075f63ce73cf4bdeccbd74a38eeca8c469338479ba9c8d3c951ad7393e",
+    "frontend.py": "97a1ac1b93f58238429d861d90132db29d102a536ad2b7db3ced6ae4ac0ea52d",
+    "generic_data.py": "b0c01938d1b4cb154639e2c9a06c61e4ea43b0c8374aeb50105b2d746195a99b",
+    "ir.py": "79aa807d3b37ac68fd79361f9036f57eea5c0a59f6eacfbd63883c7f15ce87a7",
+    "liveness.py": "7dc4218fef8d8d684f601a0d839f9fa84df3fe74458e943eebc229dd1847b871",
+    "modules.py": "98f9444429b856c92b3ff052d3634559b6845eddd6cc8d8aa3ad8986643d392b",
+    "origins.py": "93d52404880d85e872af78ed3ab55e53fd3f2588dc2d300a6e1518a500d318b0",
+    "ownership.py": "a2ed18a370e1a678842e25ff59d99a5a0e81d0702f1b775886fe238f2cb0833a",
+    "playground.py": "f0b5052ce2a76916800b689b822e9423f929eadbddbf3f21c3687ad83c99a9d4",
+    "profile_config.py": "19fd44378fcac4b2440ff09cd4af7ca98c9f3e8dd6ac6afe0fc43a64c95acf5a",
+    "profile_config_native.py": "535d97f0edfba93bd7299de8cb7882e930ae151b883824e2398ec18d4197396c",
+    "profile_config_reference.py": "2dfa11f63236485f5b8184a0f3178cc0aa0805d77c1d818600a751e17b9cff02",
+    "profile_error_results.mjs": "2816b4dd203a8ec176373ca8a3c41b92730136749f77a2c81f88b4e504485d17",
+    "profile_error_results.py": "4e9cddc17588ca27354ad28c0ea81bfacd03866eece8e3636684ed396720419f",
+    "resource_profile.py": "c896a43df433831e17951f211c30e0df6226e20c521c56fba203d725e1b60f9f",
+    "runtime.py": "7770a1c802cabf1e7756e3e56db601726fdf8cad6c450653dfd546188a03d9d8",
+    "tests/test_arena_bytebuf.py": "d99811d93af74b5c305916a8e3c73cd81efdbfd1eeb1f4129dcb516d75a6651b",
+    "tests/test_arena_domains.py": "960cc036d85419709a816c0a9104e496585422e094b22c6cac99800221800ead",
+    "tests/test_benchmark_rss.py": "944b5f61b3d2f05cceff49a8018877487684c5d54d706a99f6b56ab18fe483da",
+    "tests/test_config_arena.py": "13ebcd2796726de026ea2b8d835a8999705235a76b6133412b95b77cdb4c3998",
+    "tests/test_config_arena_harness.py": "8ea9d7eeeba1d7e3198af941141eb33dd13f37ac4329d6695659f9aa78fedc66",
+    "tests/test_config_benchmarks.py": "4fa7e8ad83ee81840eeaf83083f496094c731a796a7a55eb9c3bd15150cd53f3",
+    "tests/test_config_hashed.py": "20f00cbbfc8b1db9a329076f28a95849781c90ba9429a7b582e951c57f9ca745",
+    "tests/test_config_hashed_harness.py": "e904be70a8170cb4b724e4203daea9d5060203f975c75622d7bf8a1911507f12",
+    "tests/test_config_program.py": "c7a7a3f8827f58b16a48c700bc050abf6e91d5647d06e61333a3d13a8315a6d4",
+    "tests/test_config_rss.py": "d1e0c4ebb16d1ee983a08b4cb8fe85f2b8a64dbcf709900621bc1d58016d5c64",
+    "tests/test_nested_arena_domains.py": "a0dcf7c17a56100234771a4414d7bbbe2244280338c0e5b7d810e5f70932ef63",
+    "uni.py": "db19e6948f5f9de6a703e64fe2fd5e254bcf58dc65952fb040cebfbee506cbd1",
+    "wasm-call.mjs": "9c0256608fb6c65368ee03055659a9d3f19db6bf9db9c936cc2137b5aa116505",
+    "wasm-differential.mjs": "fa10e9b37c613385c4d88fda77871ec8e2815494d32dfeced0c9d4612f3447ec",
+    "wasm-runtime.mjs": "bc0381e3383d5e5eb3c73ac89b7df880f4b1ca4c6d48a249e9feeb25ffbda7f6",
+    "wasm-worker.mjs": "b7b7c4aaa1b61c441ab8ff188f5604a11eb4c370a2ab19ea756434d4a1de2192",
+    "wasm_abi.py": "37352ef0fcc48b467b752b75451deba2e3e6e494da9d857acf8cf101178b10eb",
+    "wasm_allocator.py": "00caeed9003f31ca08d51b193300ce0cf4d5cd0ccb342f990dceaa9a88da6786",
+    "wasm_arena.py": "c5176f14d85aad86173724c6ebb6986578622dd01cce6a9a123b3c858d0ab854",
+    "wasm_binary.py": "258daafbf60a2f25420fd12058bc126d592df381d2482fad04fc28aa4cecf44e",
+    "wasm_numeric.py": "09e04e7a31f1949c5de367234dfbcf8a16df1901ccf5b70c2c9af1d9ed46eaf9"
+  },
+  "artifacts": {
+    "unified-native": {
+      "bytes": 200720,
+      "sha256": "63e0db255a3b2ab0ae66be67bf9afd79cfe9f6babae0b3b5e9e5ce171e567a4d"
+    },
+    "direct-wasm": {
+      "bytes": 57163,
+      "sha256": "7bbbfc6c9cde7e0d0512751286c55f651287292cc860418db48460e1b839fc5b"
+    },
+    "clang-wasm": {
+      "bytes": 197665,
+      "sha256": "9784c489963a72934cbc5005bb3556acc007b260791039e5d506d69965ddcac4"
+    },
+    "c": {
+      "bytes": 51632,
+      "sha256": "01270ac447280d4541b1e3ade329fa3c7fa3d9d0b998eb2a32bb00237b4023eb"
+    },
+    "rust": {
+      "bytes": 4563080,
+      "sha256": "830107952df4254176576a322d164addd6259f7316083c2cddc793516bb1fb49"
+    },
+    "go": {
+      "bytes": 2417657,
+      "sha256": "479f91aec34d39b7e9241e8111ce210af3eb4fa8954036ddd8290e715aa763d2"
+    },
+    "zig": {
+      "bytes": 4052096,
+      "sha256": "920b8056e8f2f6f3d795d861bab4089d78263ee0358d4159f11098f000806bd9"
+    }
+  },
+  "verified_cases": {
+    "unified-native": 223,
+    "direct-wasm": 235,
+    "clang-wasm": 235,
+    "c": 223,
+    "rust": 223,
+    "go": 223,
+    "zig": 223
+  },
+  "wasm_memory": {
+    "direct-wasm": {
+      "page_bytes": 65536,
+      "initial_pages": 2,
+      "maximum_pages": null,
+      "initial_bytes": 131072,
+      "maximum_bytes": null
+    },
+    "clang-wasm": {
+      "page_bytes": 65536,
+      "initial_pages": 2,
+      "maximum_pages": null,
+      "initial_bytes": 131072,
+      "maximum_bytes": null
+    }
+  },
+  "algorithm": {
+    "index": "separate chaining",
+    "initial_buckets": 8,
+    "key": "section bytes + NUL + key bytes",
+    "hash_initial": 7,
+    "hash_multiplier": 31,
+    "hash_modulus": 1000000007,
+    "collision_cases": 3,
+    "arena_budget_bytes": 67108864,
+    "carve_header_bytes": 16,
+    "payload_alignment": 16,
+    "subblock_release_reclaims_bump": false
+  },
+  "workloads": {
+    "small": {
+      "bytes": 2013,
+      "sha256": "602fdd0c7d6d30e317bd0cdee5b01add7f58fc6021ebd57b451984472143537c",
+      "expected_status": 0,
+      "expected_stdout": "entries 32 section-bytes 288 key-bytes 320 value-bytes 1328 digest 20333\n"
+    },
+    "medium": {
+      "bytes": 23339,
+      "sha256": "64518781f282b551308bd8f605afaf8cbe36ec82827fb4665d0174fb10f9cdf5",
+      "expected_status": 0,
+      "expected_stdout": "entries 256 section-bytes 2304 key-bytes 2560 value-bytes 17859 digest 21873\n"
+    },
+    "large": {
+      "bytes": 194973,
+      "sha256": "495f099d3bae569c186c44f90ea59e67277f58a2dc5ab493879c38214bb2fe0b",
+      "expected_status": 0,
+      "expected_stdout": "entries 2048 section-bytes 20160 key-bytes 20480 value-bytes 151079 digest 59394\n"
+    }
+  },
+  "build_samples": [
+    {
+      "round": 0,
+      "variant": "go",
+      "ms": 47.709306
+    },
+    {
+      "round": 0,
+      "variant": "c",
+      "ms": 477.706671
+    },
+    {
+      "round": 0,
+      "variant": "zig",
+      "ms": 19157.118014
+    },
+    {
+      "round": 0,
+      "variant": "direct-wasm",
+      "ms": 398.281816
+    },
+    {
+      "round": 0,
+      "variant": "rust",
+      "ms": 608.664719
+    },
+    {
+      "round": 0,
+      "variant": "clang-wasm",
+      "ms": 2003.549525
+    },
+    {
+      "round": 0,
+      "variant": "unified-native",
+      "ms": 2095.952107
+    },
+    {
+      "round": 1,
+      "variant": "go",
+      "ms": 54.109238
+    },
+    {
+      "round": 1,
+      "variant": "c",
+      "ms": 443.358511
+    },
+    {
+      "round": 1,
+      "variant": "rust",
+      "ms": 585.118072
+    },
+    {
+      "round": 1,
+      "variant": "direct-wasm",
+      "ms": 386.966669
+    },
+    {
+      "round": 1,
+      "variant": "unified-native",
+      "ms": 2072.246106
+    },
+    {
+      "round": 1,
+      "variant": "clang-wasm",
+      "ms": 2081.282719
+    },
+    {
+      "round": 1,
+      "variant": "zig",
+      "ms": 19147.838824
+    },
+    {
+      "round": 2,
+      "variant": "c",
+      "ms": 443.223994
+    },
+    {
+      "round": 2,
+      "variant": "rust",
+      "ms": 592.137037
+    },
+    {
+      "round": 2,
+      "variant": "direct-wasm",
+      "ms": 400.141329
+    },
+    {
+      "round": 2,
+      "variant": "unified-native",
+      "ms": 2050.621407
+    },
+    {
+      "round": 2,
+      "variant": "zig",
+      "ms": 19152.417554
+    },
+    {
+      "round": 2,
+      "variant": "clang-wasm",
+      "ms": 2043.142709
+    },
+    {
+      "round": 2,
+      "variant": "go",
+      "ms": 46.276332
+    },
+    {
+      "round": 3,
+      "variant": "go",
+      "ms": 46.172935
+    },
+    {
+      "round": 3,
+      "variant": "c",
+      "ms": 453.744569
+    },
+    {
+      "round": 3,
+      "variant": "clang-wasm",
+      "ms": 2207.919406
+    },
+    {
+      "round": 3,
+      "variant": "rust",
+      "ms": 613.437129
+    },
+    {
+      "round": 3,
+      "variant": "direct-wasm",
+      "ms": 398.205836
+    },
+    {
+      "round": 3,
+      "variant": "zig",
+      "ms": 18967.162561
+    },
+    {
+      "round": 3,
+      "variant": "unified-native",
+      "ms": 2008.667689
+    },
+    {
+      "round": 4,
+      "variant": "rust",
+      "ms": 648.875128
+    },
+    {
+      "round": 4,
+      "variant": "go",
+      "ms": 51.621889
+    },
+    {
+      "round": 4,
+      "variant": "clang-wasm",
+      "ms": 2004.007449
+    },
+    {
+      "round": 4,
+      "variant": "c",
+      "ms": 457.888161
+    },
+    {
+      "round": 4,
+      "variant": "direct-wasm",
+      "ms": 381.165644
+    },
+    {
+      "round": 4,
+      "variant": "zig",
+      "ms": 19182.178287
+    },
+    {
+      "round": 4,
+      "variant": "unified-native",
+      "ms": 2087.76537
+    }
+  ],
+  "samples": [
+    {
+      "round": 0,
+      "input": "medium",
+      "variant": "rust",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 1.442622
+      }
+    },
+    {
+      "round": 0,
+      "input": "small",
+      "variant": "go",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 1.716632
+      }
+    },
+    {
+      "round": 0,
+      "input": "medium",
+      "variant": "zig",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 0.979539
+      }
+    },
+    {
+      "round": 0,
+      "input": "large",
+      "variant": "clang-wasm",
+      "mode": "first",
+      "metrics": {
+        "process_ms": 63.090609,
+        "node_start_to_entry_ms": 26.686387,
+        "adapter_load_and_read_ms": 10.413621000000003,
+        "compile_ms": 1.2191879999999955,
+        "instantiate_ms": 0.18932099999999963,
+        "guest_ms": 8.171456
+      }
+    },
+    {
+      "round": 0,
+      "input": "large",
+      "variant": "rust",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 3.242992
+      }
+    },
+    {
+      "round": 0,
+      "input": "small",
+      "variant": "clang-wasm",
+      "mode": "fourth",
+      "metrics": {
+        "process_ms": 50.854494,
+        "node_start_to_entry_ms": 27.201039,
+        "adapter_load_and_read_ms": 10.548471999999997,
+        "compile_ms": 1.3800999999999988,
+        "instantiate_ms": 0.233271000000002,
+        "guest_ms": 0.14537099999999725
+      }
+    },
+    {
+      "round": 0,
+      "input": "large",
+      "variant": "unified-native",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 3.985296
+      }
+    },
+    {
+      "round": 0,
+      "input": "small",
+      "variant": "zig",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 0.636389
+      }
+    },
+    {
+      "round": 0,
+      "input": "small",
+      "variant": "direct-wasm",
+      "mode": "first",
+      "metrics": {
+        "process_ms": 59.49545,
+        "node_start_to_entry_ms": 30.405988,
+        "adapter_load_and_read_ms": 11.853989999999996,
+        "compile_ms": 4.6356620000000035,
+        "instantiate_ms": 0.5560680000000033,
+        "guest_ms": 1.2828440000000043
+      }
+    },
+    {
+      "round": 0,
+      "input": "medium",
+      "variant": "direct-wasm",
+      "mode": "fourth",
+      "metrics": {
+        "process_ms": 78.011474,
+        "node_start_to_entry_ms": 35.087624,
+        "adapter_load_and_read_ms": 11.646139000000005,
+        "compile_ms": 4.416871999999998,
+        "instantiate_ms": 0.3632479999999987,
+        "guest_ms": 1.6395539999999897
+      }
+    },
+    {
+      "round": 0,
+      "input": "small",
+      "variant": "clang-wasm",
+      "mode": "first",
+      "metrics": {
+        "process_ms": 60.043864,
+        "node_start_to_entry_ms": 29.38743,
+        "adapter_load_and_read_ms": 12.276428,
+        "compile_ms": 4.281727000000004,
+        "instantiate_ms": 0.632996999999996,
+        "guest_ms": 0.8038319999999999
+      }
+    },
+    {
+      "round": 0,
+      "input": "medium",
+      "variant": "c",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 1.116543
+      }
+    },
+    {
+      "round": 0,
+      "input": "small",
+      "variant": "rust",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 0.857906
+      }
+    },
+    {
+      "round": 0,
+      "input": "large",
+      "variant": "clang-wasm",
+      "mode": "fourth",
+      "metrics": {
+        "process_ms": 84.618961,
+        "node_start_to_entry_ms": 29.07052,
+        "adapter_load_and_read_ms": 12.42041,
+        "compile_ms": 1.4336309999999983,
+        "instantiate_ms": 0.24199600000000032,
+        "guest_ms": 3.5317309999999935
+      }
+    },
+    {
+      "round": 0,
+      "input": "medium",
+      "variant": "clang-wasm",
+      "mode": "fourth",
+      "metrics": {
+        "process_ms": 77.189804,
+        "node_start_to_entry_ms": 30.510166,
+        "adapter_load_and_read_ms": 12.056358999999997,
+        "compile_ms": 3.5922899999999984,
+        "instantiate_ms": 0.2337230000000048,
+        "guest_ms": 0.9619569999999982
+      }
+    },
+    {
+      "round": 0,
+      "input": "medium",
+      "variant": "clang-wasm",
+      "mode": "first",
+      "metrics": {
+        "process_ms": 74.540371,
+        "node_start_to_entry_ms": 30.653193,
+        "adapter_load_and_read_ms": 14.575078999999995,
+        "compile_ms": 1.4757700000000042,
+        "instantiate_ms": 0.28379199999999827,
+        "guest_ms": 1.8176919999999939
+      }
+    },
+    {
+      "round": 0,
+      "input": "medium",
+      "variant": "unified-native",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 1.325926
+      }
+    },
+    {
+      "round": 0,
+      "input": "large",
+      "variant": "go",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 5.127391
+      }
+    },
+    {
+      "round": 0,
+      "input": "large",
+      "variant": "zig",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 4.116093
+      }
+    },
+    {
+      "round": 0,
+      "input": "medium",
+      "variant": "go",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 2.331885
+      }
+    },
+    {
+      "round": 0,
+      "input": "small",
+      "variant": "c",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 0.937641
+      }
+    },
+    {
+      "round": 0,
+      "input": "large",
+      "variant": "direct-wasm",
+      "mode": "fourth",
+      "metrics": {
+        "process_ms": 113.084345,
+        "node_start_to_entry_ms": 36.73055,
+        "adapter_load_and_read_ms": 12.557519,
+        "compile_ms": 4.3735519999999966,
+        "instantiate_ms": 0.3057140000000018,
+        "guest_ms": 6.386205000000004
+      }
+    },
+    {
+      "round": 0,
+      "input": "small",
+      "variant": "unified-native",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 0.813276
+      }
+    },
+    {
+      "round": 0,
+      "input": "small",
+      "variant": "direct-wasm",
+      "mode": "fourth",
+      "metrics": {
+        "process_ms": 69.055889,
+        "node_start_to_entry_ms": 34.806491,
+        "adapter_load_and_read_ms": 14.388222999999996,
+        "compile_ms": 4.591357000000002,
+        "instantiate_ms": 0.342177999999997,
+        "guest_ms": 0.6617480000000029
+      }
+    },
+    {
+      "round": 0,
+      "input": "large",
+      "variant": "c",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 3.736764
+      }
+    },
+    {
+      "round": 0,
+      "input": "large",
+      "variant": "direct-wasm",
+      "mode": "first",
+      "metrics": {
+        "process_ms": 83.360184,
+        "node_start_to_entry_ms": 31.232981,
+        "adapter_load_and_read_ms": 12.484134999999998,
+        "compile_ms": 4.431206000000003,
+        "instantiate_ms": 0.33349400000000173,
+        "guest_ms": 23.145889000000004
+      }
+    },
+    {
+      "round": 0,
+      "input": "medium",
+      "variant": "direct-wasm",
+      "mode": "first",
+      "metrics": {
+        "process_ms": 71.052983,
+        "node_start_to_entry_ms": 30.847624,
+        "adapter_load_and_read_ms": 11.324479,
+        "compile_ms": 4.710113,
+        "instantiate_ms": 0.5358420000000024,
+        "guest_ms": 5.653418000000002
+      }
+    },
+    {
+      "round": 1,
+      "input": "large",
+      "variant": "unified-native",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 3.863378
+      }
+    },
+    {
+      "round": 1,
+      "input": "medium",
+      "variant": "go",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 2.22132
+      }
+    },
+    {
+      "round": 1,
+      "input": "small",
+      "variant": "zig",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 0.681692
+      }
+    },
+    {
+      "round": 1,
+      "input": "medium",
+      "variant": "clang-wasm",
+      "mode": "fourth",
+      "metrics": {
+        "process_ms": 73.477362,
+        "node_start_to_entry_ms": 30.901198,
+        "adapter_load_and_read_ms": 13.874816000000003,
+        "compile_ms": 1.5199459999999974,
+        "instantiate_ms": 0.28644800000000004,
+        "guest_ms": 0.9219149999999985
+      }
+    },
+    {
+      "round": 1,
+      "input": "medium",
+      "variant": "rust",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 1.343885
+      }
+    },
+    {
+      "round": 1,
+      "input": "medium",
+      "variant": "zig",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 1.136306
+      }
+    },
+    {
+      "round": 1,
+      "input": "small",
+      "variant": "direct-wasm",
+      "mode": "first",
+      "metrics": {
+        "process_ms": 66.066218,
+        "node_start_to_entry_ms": 34.365096,
+        "adapter_load_and_read_ms": 12.664457999999996,
+        "compile_ms": 4.609054,
+        "instantiate_ms": 0.30933999999999884,
+        "guest_ms": 1.2189949999999996
+      }
+    },
+    {
+      "round": 1,
+      "input": "large",
+      "variant": "clang-wasm",
+      "mode": "fourth",
+      "metrics": {
+        "process_ms": 89.925743,
+        "node_start_to_entry_ms": 29.59453,
+        "adapter_load_and_read_ms": 14.339677000000002,
+        "compile_ms": 3.7219380000000015,
+        "instantiate_ms": 0.3125949999999946,
+        "guest_ms": 3.804460999999989
+      }
+    },
+    {
+      "round": 1,
+      "input": "small",
+      "variant": "go",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 1.860493
+      }
+    },
+    {
+      "round": 1,
+      "input": "large",
+      "variant": "rust",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 3.979313
+      }
+    },
+    {
+      "round": 1,
+      "input": "medium",
+      "variant": "direct-wasm",
+      "mode": "fourth",
+      "metrics": {
+        "process_ms": 87.604337,
+        "node_start_to_entry_ms": 29.768696,
+        "adapter_load_and_read_ms": 14.596685999999998,
+        "compile_ms": 4.741071000000005,
+        "instantiate_ms": 0.375473999999997,
+        "guest_ms": 2.3305150000000054
+      }
+    },
+    {
+      "round": 1,
+      "input": "medium",
+      "variant": "unified-native",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 1.15696
+      }
+    },
+    {
+      "round": 1,
+      "input": "small",
+      "variant": "unified-native",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 0.675231
+      }
+    },
+    {
+      "round": 1,
+      "input": "medium",
+      "variant": "clang-wasm",
+      "mode": "first",
+      "metrics": {
+        "process_ms": 69.032549,
+        "node_start_to_entry_ms": 26.476177,
+        "adapter_load_and_read_ms": 11.072934000000004,
+        "compile_ms": 1.3129659999999959,
+        "instantiate_ms": 0.20782400000000223,
+        "guest_ms": 1.645864000000003
+      }
+    },
+    {
+      "round": 1,
+      "input": "large",
+      "variant": "direct-wasm",
+      "mode": "first",
+      "metrics": {
+        "process_ms": 89.554155,
+        "node_start_to_entry_ms": 26.586933,
+        "adapter_load_and_read_ms": 14.835577000000004,
+        "compile_ms": 4.884568999999999,
+        "instantiate_ms": 0.36702499999999816,
+        "guest_ms": 25.796529
+      }
+    },
+    {
+      "round": 1,
+      "input": "large",
+      "variant": "direct-wasm",
+      "mode": "fourth",
+      "metrics": {
+        "process_ms": 103.625407,
+        "node_start_to_entry_ms": 31.415838,
+        "adapter_load_and_read_ms": 12.11672,
+        "compile_ms": 4.292519999999996,
+        "instantiate_ms": 0.2241600000000048,
+        "guest_ms": 5.7521270000000015
+      }
+    },
+    {
+      "round": 1,
+      "input": "small",
+      "variant": "direct-wasm",
+      "mode": "fourth",
+      "metrics": {
+        "process_ms": 60.580454,
+        "node_start_to_entry_ms": 31.288506,
+        "adapter_load_and_read_ms": 11.408624999999997,
+        "compile_ms": 4.334434000000002,
+        "instantiate_ms": 0.3211689999999976,
+        "guest_ms": 0.5977400000000017
+      }
+    },
+    {
+      "round": 1,
+      "input": "large",
+      "variant": "clang-wasm",
+      "mode": "first",
+      "metrics": {
+        "process_ms": 75.453485,
+        "node_start_to_entry_ms": 31.818274,
+        "adapter_load_and_read_ms": 12.017660000000003,
+        "compile_ms": 1.4324749999999966,
+        "instantiate_ms": 0.2812540000000041,
+        "guest_ms": 10.284621000000001
+      }
+    },
+    {
+      "round": 1,
+      "input": "large",
+      "variant": "c",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 3.061797
+      }
+    },
+    {
+      "round": 1,
+      "input": "small",
+      "variant": "clang-wasm",
+      "mode": "fourth",
+      "metrics": {
+        "process_ms": 53.516197,
+        "node_start_to_entry_ms": 26.175156,
+        "adapter_load_and_read_ms": 12.638798999999999,
+        "compile_ms": 1.3635599999999997,
+        "instantiate_ms": 0.30332099999999684,
+        "guest_ms": 0.1444839999999985
+      }
+    },
+    {
+      "round": 1,
+      "input": "medium",
+      "variant": "c",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 0.940348
+      }
+    },
+    {
+      "round": 1,
+      "input": "small",
+      "variant": "clang-wasm",
+      "mode": "first",
+      "metrics": {
+        "process_ms": 56.08903,
+        "node_start_to_entry_ms": 30.30168,
+        "adapter_load_and_read_ms": 11.741401,
+        "compile_ms": 3.8013839999999988,
+        "instantiate_ms": 0.223039,
+        "guest_ms": 0.6134839999999997
+      }
+    },
+    {
+      "round": 1,
+      "input": "small",
+      "variant": "c",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 0.752733
+      }
+    },
+    {
+      "round": 1,
+      "input": "large",
+      "variant": "go",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 4.78153
+      }
+    },
+    {
+      "round": 1,
+      "input": "large",
+      "variant": "zig",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 3.12142
+      }
+    },
+    {
+      "round": 1,
+      "input": "medium",
+      "variant": "direct-wasm",
+      "mode": "first",
+      "metrics": {
+        "process_ms": 66.983792,
+        "node_start_to_entry_ms": 27.384451,
+        "adapter_load_and_read_ms": 11.532613000000005,
+        "compile_ms": 4.513986999999993,
+        "instantiate_ms": 0.3479820000000018,
+        "guest_ms": 5.336231999999995
+      }
+    },
+    {
+      "round": 1,
+      "input": "small",
+      "variant": "rust",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 0.904633
+      }
+    },
+    {
+      "round": 2,
+      "input": "large",
+      "variant": "rust",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 4.034694
+      }
+    },
+    {
+      "round": 2,
+      "input": "large",
+      "variant": "unified-native",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 3.552178
+      }
+    },
+    {
+      "round": 2,
+      "input": "large",
+      "variant": "clang-wasm",
+      "mode": "fourth",
+      "metrics": {
+        "process_ms": 76.760282,
+        "node_start_to_entry_ms": 29.148551,
+        "adapter_load_and_read_ms": 11.142656999999996,
+        "compile_ms": 1.2959180000000003,
+        "instantiate_ms": 0.25220600000000104,
+        "guest_ms": 3.1882930000000016
+      }
+    },
+    {
+      "round": 2,
+      "input": "small",
+      "variant": "go",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 1.529572
+      }
+    },
+    {
+      "round": 2,
+      "input": "medium",
+      "variant": "clang-wasm",
+      "mode": "first",
+      "metrics": {
+        "process_ms": 76.956059,
+        "node_start_to_entry_ms": 34.930382,
+        "adapter_load_and_read_ms": 11.408512000000002,
+        "compile_ms": 1.405395999999996,
+        "instantiate_ms": 0.20708400000000182,
+        "guest_ms": 1.7226459999999975
+      }
+    },
+    {
+      "round": 2,
+      "input": "small",
+      "variant": "c",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 0.858055
+      }
+    },
+    {
+      "round": 2,
+      "input": "small",
+      "variant": "clang-wasm",
+      "mode": "first",
+      "metrics": {
+        "process_ms": 71.631414,
+        "node_start_to_entry_ms": 40.400214,
+        "adapter_load_and_read_ms": 16.058212000000005,
+        "compile_ms": 1.2652639999999948,
+        "instantiate_ms": 0.18548000000000542,
+        "guest_ms": 0.7028560000000041
+      }
+    },
+    {
+      "round": 2,
+      "input": "large",
+      "variant": "direct-wasm",
+      "mode": "fourth",
+      "metrics": {
+        "process_ms": 106.289496,
+        "node_start_to_entry_ms": 29.733404,
+        "adapter_load_and_read_ms": 13.511499999999998,
+        "compile_ms": 4.438634,
+        "instantiate_ms": 0.27002099999999984,
+        "guest_ms": 5.992197000000004
+      }
+    },
+    {
+      "round": 2,
+      "input": "large",
+      "variant": "direct-wasm",
+      "mode": "first",
+      "metrics": {
+        "process_ms": 81.185838,
+        "node_start_to_entry_ms": 28.981193,
+        "adapter_load_and_read_ms": 12.651,
+        "compile_ms": 4.3172289999999975,
+        "instantiate_ms": 0.25066400000000044,
+        "guest_ms": 23.515412000000005
+      }
+    },
+    {
+      "round": 2,
+      "input": "large",
+      "variant": "go",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 4.889768
+      }
+    },
+    {
+      "round": 2,
+      "input": "large",
+      "variant": "zig",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 3.7637
+      }
+    },
+    {
+      "round": 2,
+      "input": "large",
+      "variant": "clang-wasm",
+      "mode": "first",
+      "metrics": {
+        "process_ms": 74.000683,
+        "node_start_to_entry_ms": 28.711533,
+        "adapter_load_and_read_ms": 11.287734000000004,
+        "compile_ms": 1.2897219999999976,
+        "instantiate_ms": 0.2048950000000005,
+        "guest_ms": 8.751516000000002
+      }
+    },
+    {
+      "round": 2,
+      "input": "small",
+      "variant": "direct-wasm",
+      "mode": "fourth",
+      "metrics": {
+        "process_ms": 59.166605,
+        "node_start_to_entry_ms": 29.877302,
+        "adapter_load_and_read_ms": 11.423333999999997,
+        "compile_ms": 4.402593000000003,
+        "instantiate_ms": 0.24910500000000013,
+        "guest_ms": 0.5128880000000038
+      }
+    },
+    {
+      "round": 2,
+      "input": "medium",
+      "variant": "c",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 1.001351
+      }
+    },
+    {
+      "round": 2,
+      "input": "medium",
+      "variant": "rust",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 1.010318
+      }
+    },
+    {
+      "round": 2,
+      "input": "medium",
+      "variant": "direct-wasm",
+      "mode": "fourth",
+      "metrics": {
+        "process_ms": 72.291481,
+        "node_start_to_entry_ms": 27.493442,
+        "adapter_load_and_read_ms": 12.410494,
+        "compile_ms": 4.387398999999995,
+        "instantiate_ms": 0.2758040000000008,
+        "guest_ms": 1.9060169999999985
+      }
+    },
+    {
+      "round": 2,
+      "input": "medium",
+      "variant": "direct-wasm",
+      "mode": "first",
+      "metrics": {
+        "process_ms": 74.224834,
+        "node_start_to_entry_ms": 34.54696,
+        "adapter_load_and_read_ms": 12.672298000000005,
+        "compile_ms": 4.364597999999994,
+        "instantiate_ms": 0.28983300000000156,
+        "guest_ms": 6.446501999999995
+      }
+    },
+    {
+      "round": 2,
+      "input": "medium",
+      "variant": "go",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 2.529708
+      }
+    },
+    {
+      "round": 2,
+      "input": "small",
+      "variant": "zig",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 0.727494
+      }
+    },
+    {
+      "round": 2,
+      "input": "small",
+      "variant": "direct-wasm",
+      "mode": "first",
+      "metrics": {
+        "process_ms": 61.146327,
+        "node_start_to_entry_ms": 32.032572,
+        "adapter_load_and_read_ms": 12.284456999999996,
+        "compile_ms": 4.392644000000004,
+        "instantiate_ms": 0.3162359999999964,
+        "guest_ms": 1.2830650000000006
+      }
+    },
+    {
+      "round": 2,
+      "input": "medium",
+      "variant": "unified-native",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 1.431666
+      }
+    },
+    {
+      "round": 2,
+      "input": "small",
+      "variant": "clang-wasm",
+      "mode": "fourth",
+      "metrics": {
+        "process_ms": 61.156331,
+        "node_start_to_entry_ms": 32.810164,
+        "adapter_load_and_read_ms": 11.461035000000003,
+        "compile_ms": 1.4494509999999963,
+        "instantiate_ms": 0.29740199999999817,
+        "guest_ms": 0.15251700000000312
+      }
+    },
+    {
+      "round": 2,
+      "input": "large",
+      "variant": "c",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 3.511749
+      }
+    },
+    {
+      "round": 2,
+      "input": "medium",
+      "variant": "clang-wasm",
+      "mode": "fourth",
+      "metrics": {
+        "process_ms": 75.503096,
+        "node_start_to_entry_ms": 27.702862,
+        "adapter_load_and_read_ms": 11.952900000000003,
+        "compile_ms": 3.7660729999999987,
+        "instantiate_ms": 0.2340419999999952,
+        "guest_ms": 1.0535759999999996
+      }
+    },
+    {
+      "round": 2,
+      "input": "small",
+      "variant": "unified-native",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 0.682212
+      }
+    },
+    {
+      "round": 2,
+      "input": "small",
+      "variant": "rust",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 0.702526
+      }
+    },
+    {
+      "round": 2,
+      "input": "medium",
+      "variant": "zig",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 0.944363
+      }
+    },
+    {
+      "round": 3,
+      "input": "medium",
+      "variant": "direct-wasm",
+      "mode": "fourth",
+      "metrics": {
+        "process_ms": 73.208118,
+        "node_start_to_entry_ms": 33.029221,
+        "adapter_load_and_read_ms": 10.930965,
+        "compile_ms": 4.255729000000002,
+        "instantiate_ms": 0.2215269999999947,
+        "guest_ms": 1.5424939999999978
+      }
+    },
+    {
+      "round": 3,
+      "input": "large",
+      "variant": "clang-wasm",
+      "mode": "fourth",
+      "metrics": {
+        "process_ms": 82.345292,
+        "node_start_to_entry_ms": 28.588785,
+        "adapter_load_and_read_ms": 12.765046999999996,
+        "compile_ms": 1.1931500000000028,
+        "instantiate_ms": 0.21020500000000197,
+        "guest_ms": 5.560259000000002
+      }
+    },
+    {
+      "round": 3,
+      "input": "large",
+      "variant": "c",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 3.132042
+      }
+    },
+    {
+      "round": 3,
+      "input": "small",
+      "variant": "direct-wasm",
+      "mode": "fourth",
+      "metrics": {
+        "process_ms": 60.347886,
+        "node_start_to_entry_ms": 28.359582,
+        "adapter_load_and_read_ms": 11.374914999999998,
+        "compile_ms": 4.3992819999999995,
+        "instantiate_ms": 0.2827090000000041,
+        "guest_ms": 0.6321960000000004
+      }
+    },
+    {
+      "round": 3,
+      "input": "small",
+      "variant": "direct-wasm",
+      "mode": "first",
+      "metrics": {
+        "process_ms": 65.862497,
+        "node_start_to_entry_ms": 36.498737,
+        "adapter_load_and_read_ms": 12.919329000000005,
+        "compile_ms": 4.496437,
+        "instantiate_ms": 0.3219649999999987,
+        "guest_ms": 1.133580000000002
+      }
+    },
+    {
+      "round": 3,
+      "input": "small",
+      "variant": "c",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 0.778521
+      }
+    },
+    {
+      "round": 3,
+      "input": "small",
+      "variant": "go",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 2.18517
+      }
+    },
+    {
+      "round": 3,
+      "input": "medium",
+      "variant": "unified-native",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 1.114817
+      }
+    },
+    {
+      "round": 3,
+      "input": "large",
+      "variant": "go",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 5.48007
+      }
+    },
+    {
+      "round": 3,
+      "input": "medium",
+      "variant": "clang-wasm",
+      "mode": "first",
+      "metrics": {
+        "process_ms": 94.239113,
+        "node_start_to_entry_ms": 39.459215,
+        "adapter_load_and_read_ms": 14.355238,
+        "compile_ms": 1.5671230000000023,
+        "instantiate_ms": 0.26745400000000075,
+        "guest_ms": 2.1975070000000017
+      }
+    },
+    {
+      "round": 3,
+      "input": "small",
+      "variant": "clang-wasm",
+      "mode": "fourth",
+      "metrics": {
+        "process_ms": 55.415759,
+        "node_start_to_entry_ms": 25.435161,
+        "adapter_load_and_read_ms": 12.516703,
+        "compile_ms": 3.6671699999999987,
+        "instantiate_ms": 0.30083700000000135,
+        "guest_ms": 0.14004800000000017
+      }
+    },
+    {
+      "round": 3,
+      "input": "large",
+      "variant": "rust",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 3.524999
+      }
+    },
+    {
+      "round": 3,
+      "input": "medium",
+      "variant": "direct-wasm",
+      "mode": "first",
+      "metrics": {
+        "process_ms": 71.671441,
+        "node_start_to_entry_ms": 29.161641,
+        "adapter_load_and_read_ms": 13.498534000000003,
+        "compile_ms": 5.0231449999999995,
+        "instantiate_ms": 0.49801000000000073,
+        "guest_ms": 7.361453999999995
+      }
+    },
+    {
+      "round": 3,
+      "input": "large",
+      "variant": "direct-wasm",
+      "mode": "fourth",
+      "metrics": {
+        "process_ms": 119.539655,
+        "node_start_to_entry_ms": 33.03148,
+        "adapter_load_and_read_ms": 14.173015,
+        "compile_ms": 1.1307690000000008,
+        "instantiate_ms": 0.23410399999999498,
+        "guest_ms": 6.865660999999989
+      }
+    },
+    {
+      "round": 3,
+      "input": "small",
+      "variant": "rust",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 2.132919
+      }
+    },
+    {
+      "round": 3,
+      "input": "medium",
+      "variant": "rust",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 2.724073
+      }
+    },
+    {
+      "round": 3,
+      "input": "large",
+      "variant": "unified-native",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 9.057522
+      }
+    },
+    {
+      "round": 3,
+      "input": "medium",
+      "variant": "clang-wasm",
+      "mode": "fourth",
+      "metrics": {
+        "process_ms": 104.089444,
+        "node_start_to_entry_ms": 52.379986,
+        "adapter_load_and_read_ms": 17.007318999999995,
+        "compile_ms": 1.399228000000008,
+        "instantiate_ms": 0.41013199999999017,
+        "guest_ms": 1.1871129999999965
+      }
+    },
+    {
+      "round": 3,
+      "input": "large",
+      "variant": "zig",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 6.381068
+      }
+    },
+    {
+      "round": 3,
+      "input": "small",
+      "variant": "clang-wasm",
+      "mode": "first",
+      "metrics": {
+        "process_ms": 62.507942,
+        "node_start_to_entry_ms": 30.589993,
+        "adapter_load_and_read_ms": 13.694969999999998,
+        "compile_ms": 3.925157000000006,
+        "instantiate_ms": 0.33755799999999425,
+        "guest_ms": 0.8529180000000025
+      }
+    },
+    {
+      "round": 3,
+      "input": "medium",
+      "variant": "go",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 2.461794
+      }
+    },
+    {
+      "round": 3,
+      "input": "large",
+      "variant": "clang-wasm",
+      "mode": "first",
+      "metrics": {
+        "process_ms": 87.68257,
+        "node_start_to_entry_ms": 37.957285,
+        "adapter_load_and_read_ms": 13.110056,
+        "compile_ms": 1.5714590000000044,
+        "instantiate_ms": 0.24179299999999415,
+        "guest_ms": 10.496758999999997
+      }
+    },
+    {
+      "round": 3,
+      "input": "large",
+      "variant": "direct-wasm",
+      "mode": "first",
+      "metrics": {
+        "process_ms": 94.438522,
+        "node_start_to_entry_ms": 32.525206,
+        "adapter_load_and_read_ms": 14.067134000000003,
+        "compile_ms": 4.648749000000002,
+        "instantiate_ms": 0.7156960000000012,
+        "guest_ms": 28.989869999999996
+      }
+    },
+    {
+      "round": 3,
+      "input": "small",
+      "variant": "unified-native",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 1.446042
+      }
+    },
+    {
+      "round": 3,
+      "input": "medium",
+      "variant": "zig",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 1.589097
+      }
+    },
+    {
+      "round": 3,
+      "input": "small",
+      "variant": "zig",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 0.639157
+      }
+    },
+    {
+      "round": 3,
+      "input": "medium",
+      "variant": "c",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 0.980714
+      }
+    },
+    {
+      "round": 4,
+      "input": "large",
+      "variant": "direct-wasm",
+      "mode": "first",
+      "metrics": {
+        "process_ms": 86.506776,
+        "node_start_to_entry_ms": 29.291398,
+        "adapter_load_and_read_ms": 13.297201000000001,
+        "compile_ms": 4.606878999999999,
+        "instantiate_ms": 0.30004399999999976,
+        "guest_ms": 26.185482000000007
+      }
+    },
+    {
+      "round": 4,
+      "input": "small",
+      "variant": "zig",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 0.776413
+      }
+    },
+    {
+      "round": 4,
+      "input": "medium",
+      "variant": "unified-native",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 1.257118
+      }
+    },
+    {
+      "round": 4,
+      "input": "medium",
+      "variant": "direct-wasm",
+      "mode": "first",
+      "metrics": {
+        "process_ms": 65.158748,
+        "node_start_to_entry_ms": 30.163541,
+        "adapter_load_and_read_ms": 12.320995,
+        "compile_ms": 1.2047610000000049,
+        "instantiate_ms": 0.24382099999999696,
+        "guest_ms": 5.6929250000000025
+      }
+    },
+    {
+      "round": 4,
+      "input": "medium",
+      "variant": "go",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 3.379601
+      }
+    },
+    {
+      "round": 4,
+      "input": "small",
+      "variant": "direct-wasm",
+      "mode": "fourth",
+      "metrics": {
+        "process_ms": 62.323636,
+        "node_start_to_entry_ms": 29.441522,
+        "adapter_load_and_read_ms": 13.035561000000001,
+        "compile_ms": 4.501097999999999,
+        "instantiate_ms": 0.2845140000000015,
+        "guest_ms": 0.6004209999999972
+      }
+    },
+    {
+      "round": 4,
+      "input": "medium",
+      "variant": "zig",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 1.119574
+      }
+    },
+    {
+      "round": 4,
+      "input": "large",
+      "variant": "unified-native",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 4.087974
+      }
+    },
+    {
+      "round": 4,
+      "input": "small",
+      "variant": "clang-wasm",
+      "mode": "first",
+      "metrics": {
+        "process_ms": 73.098896,
+        "node_start_to_entry_ms": 45.464589,
+        "adapter_load_and_read_ms": 12.076236000000002,
+        "compile_ms": 3.8518219999999985,
+        "instantiate_ms": 0.28113400000000155,
+        "guest_ms": 0.7650140000000007
+      }
+    },
+    {
+      "round": 4,
+      "input": "small",
+      "variant": "clang-wasm",
+      "mode": "fourth",
+      "metrics": {
+        "process_ms": 65.718239,
+        "node_start_to_entry_ms": 34.604276,
+        "adapter_load_and_read_ms": 12.622717000000002,
+        "compile_ms": 3.763984999999998,
+        "instantiate_ms": 0.37239999999999895,
+        "guest_ms": 0.19397599999999926
+      }
+    },
+    {
+      "round": 4,
+      "input": "medium",
+      "variant": "rust",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 1.31887
+      }
+    },
+    {
+      "round": 4,
+      "input": "small",
+      "variant": "direct-wasm",
+      "mode": "first",
+      "metrics": {
+        "process_ms": 60.45939,
+        "node_start_to_entry_ms": 29.470405,
+        "adapter_load_and_read_ms": 12.968578999999998,
+        "compile_ms": 4.408906000000002,
+        "instantiate_ms": 0.29665299999999917,
+        "guest_ms": 1.4014740000000003
+      }
+    },
+    {
+      "round": 4,
+      "input": "small",
+      "variant": "rust",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 1.01856
+      }
+    },
+    {
+      "round": 4,
+      "input": "small",
+      "variant": "c",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 0.636431
+      }
+    },
+    {
+      "round": 4,
+      "input": "medium",
+      "variant": "clang-wasm",
+      "mode": "first",
+      "metrics": {
+        "process_ms": 77.811521,
+        "node_start_to_entry_ms": 32.466817,
+        "adapter_load_and_read_ms": 12.354210000000002,
+        "compile_ms": 1.436242,
+        "instantiate_ms": 0.22651299999999708,
+        "guest_ms": 1.7909489999999977
+      }
+    },
+    {
+      "round": 4,
+      "input": "large",
+      "variant": "clang-wasm",
+      "mode": "first",
+      "metrics": {
+        "process_ms": 77.867718,
+        "node_start_to_entry_ms": 32.501308,
+        "adapter_load_and_read_ms": 14.056108000000002,
+        "compile_ms": 1.5064679999999981,
+        "instantiate_ms": 0.26826499999999953,
+        "guest_ms": 9.466366
+      }
+    },
+    {
+      "round": 4,
+      "input": "large",
+      "variant": "c",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 3.95365
+      }
+    },
+    {
+      "round": 4,
+      "input": "medium",
+      "variant": "c",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 1.545266
+      }
+    },
+    {
+      "round": 4,
+      "input": "large",
+      "variant": "clang-wasm",
+      "mode": "fourth",
+      "metrics": {
+        "process_ms": 95.604796,
+        "node_start_to_entry_ms": 35.848333,
+        "adapter_load_and_read_ms": 14.321858000000006,
+        "compile_ms": 1.4896460000000005,
+        "instantiate_ms": 0.2883819999999986,
+        "guest_ms": 6.673119
+      }
+    },
+    {
+      "round": 4,
+      "input": "large",
+      "variant": "zig",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 3.947093
+      }
+    },
+    {
+      "round": 4,
+      "input": "large",
+      "variant": "rust",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 4.688918
+      }
+    },
+    {
+      "round": 4,
+      "input": "large",
+      "variant": "direct-wasm",
+      "mode": "fourth",
+      "metrics": {
+        "process_ms": 108.05665,
+        "node_start_to_entry_ms": 30.393479,
+        "adapter_load_and_read_ms": 14.614393999999997,
+        "compile_ms": 4.418778000000003,
+        "instantiate_ms": 0.29992599999999925,
+        "guest_ms": 6.3358419999999995
+      }
+    },
+    {
+      "round": 4,
+      "input": "large",
+      "variant": "go",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 5.766583
+      }
+    },
+    {
+      "round": 4,
+      "input": "medium",
+      "variant": "direct-wasm",
+      "mode": "fourth",
+      "metrics": {
+        "process_ms": 84.465838,
+        "node_start_to_entry_ms": 34.148293,
+        "adapter_load_and_read_ms": 16.749931999999994,
+        "compile_ms": 4.477271000000002,
+        "instantiate_ms": 0.29501199999999983,
+        "guest_ms": 1.8271489999999915
+      }
+    },
+    {
+      "round": 4,
+      "input": "small",
+      "variant": "unified-native",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 0.925047
+      }
+    },
+    {
+      "round": 4,
+      "input": "medium",
+      "variant": "clang-wasm",
+      "mode": "fourth",
+      "metrics": {
+        "process_ms": 80.834373,
+        "node_start_to_entry_ms": 32.60872,
+        "adapter_load_and_read_ms": 14.583395000000003,
+        "compile_ms": 1.4864789999999957,
+        "instantiate_ms": 0.28377500000000566,
+        "guest_ms": 0.9632560000000012
+      }
+    },
+    {
+      "round": 4,
+      "input": "small",
+      "variant": "go",
+      "mode": "process",
+      "metrics": {
+        "process_ms": 2.799285
+      }
+    }
+  ],
+  "rss_kib": {
+    "unified-native": 3328,
+    "direct-wasm": 64456,
+    "clang-wasm": 65400,
+    "c": 2956,
+    "rust": 3436,
+    "go": 4196,
+    "zig": 2048
+  },
+  "rss_method": {
+    "method": "linux-wait4-native-fork-supervisor",
+    "collector_build": {
+      "method": "linux-wait4-native-fork-supervisor",
+      "source": "/tmp/config-arena-5fc5e15-quiet/rss-collector/benchmark_rss.c",
+      "source_sha256": "f9da2deff34cb14f6630874438a0ea41c68d9add7318d2b1cc7f2c97a15bf82f",
+      "binary": "/tmp/config-arena-5fc5e15-quiet/rss-collector/rss-supervisor",
+      "binary_sha256": "cb9633e936bde31e597bbb0705afe9aeee767549d89cbfb3deb706993b45511a",
+      "compiler": "/usr/bin/clang-22",
+      "compiler_version": "clang version 22.1.8\nTarget: x86_64-pc-linux-gnu\nThread model: posix\nInstalledDir: /usr/bin",
+      "compiler_command": [
+        "/usr/bin/clang-22",
+        "-std=c11",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/.worktrees/chore/arena-benchmark-5fc5e15/benchmark_rss.c",
+        "-o",
+        "/tmp/benchmark-rss-afce7e154dba369a-nrxibgcn/collector"
+      ],
+      "build_binary": "/tmp/benchmark-rss-afce7e154dba369a-nrxibgcn/collector",
+      "build_source": "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/.worktrees/chore/arena-benchmark-5fc5e15/benchmark_rss.c"
+    },
+    "collector": "Linux wait4 of the exact target child in an isolated supervisor",
+    "unit": "KiB",
+    "input": "large",
+    "observations_per_variant": 1,
+    "invocation": "one native process or Wasm first-call process/instance",
+    "scope": "whole target process peak, including Node runtime and Go GC; not live parser heap",
+    "kernel_granularity": "a reported zero is retained as a valid wait4 observation; no selective retries",
+    "separate_from_timed_samples": true
+  },
+  "report_note": "Project-only quiet window; warm unmanaged caches; no machine-wide isolation.",
+  "post_hashes_verified": true
+}

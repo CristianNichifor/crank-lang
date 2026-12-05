@@ -1,0 +1,12 @@
+{
+  "utc": "2026-12-05T16:12:01Z",
+  "loadavg": [
+    4.62109375,
+    4.244140625,
+    3.90234375
+  ],
+  "settings": {
+    "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor": "powersave",
+    "/sys/devices/system/cpu/intel_pstate/no_turbo": "0"
+  }
+}
