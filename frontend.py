@@ -4,6 +4,19 @@ from dataclasses import dataclass, field, asdict
 import difflib
 import re
 import affine
+from copy import deepcopy
+
+
+def _copy_ast_record(value, memo):
+    """Copy the compiler's dict-backed AST records without reconstruction overhead.
+
+    Register first so shared tokens, metadata aliases and cycles retain their
+    identity within the new graph. Types remain immutable through Ty's hook.
+    """
+    result = object.__new__(type(value))
+    memo[id(value)] = result
+    result.__dict__ = deepcopy(vars(value), memo)
+    return result
 
 @dataclass
 class Token:
@@ -14,6 +27,9 @@ class Token:
     line: int
     col: int
     file: str = ""
+
+    def __deepcopy__(self, memo):
+        return _copy_ast_record(self, memo)
 
 @dataclass
 class Diagnostic:
@@ -44,6 +60,8 @@ class Node:
     value: object = None
     children: list = field(default_factory=list)
     attrs: dict = field(default_factory=dict)
+    def __deepcopy__(self, memo):
+        return _copy_ast_record(self, memo)
     def dump(self):
         def clean(v):
             if isinstance(v, Node): return v.dump()
