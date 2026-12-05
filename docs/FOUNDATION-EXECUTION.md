@@ -10,7 +10,7 @@ not completed features. Benchmark archives remain historical evidence.
 | 1. Transfer and extraction | Total consuming record destructuring; replacement returning the previous value; indexed extraction without holes | Atomic record destructuring implemented and gated (14545bd). Indexed replacement/removal and non-unwinding interpreter trap parity are implemented; their integration gate passed (1,067/1,067 checks). |
 | 2. Scoped mutable access | Scoped element aliases, field reborrowing and mutable iteration with parent relocation excluded | Implemented and gated (feebf51): lexical mutable aliases, transitive reborrow suspension and mutable owning-element iteration. Whole-root exclusion remains conservative. |
 | 3. Library invariants | Private fields, controlled construction, lexical module isolation | Implemented and independently verified: private fields, controlled construction and both directions of module-name isolation. Gate: 935/935 conformance, 329 units, 89 sanitizer cases, 502 Wasm entry comparisons. |
-| 4. Foundational libraries | Owned validated Text and Map/Set with failure-safe growth and removal | Text implemented and gated (8ea9fa2). UTF-8-keyed Map construction, lookup, add, copyable set and rehash implemented and gated (1a7dcd4). Insert-only UTF-8 Set implemented and gated (3dc3062). Owning update/removal and Set removal are implemented and gated (1,067/1,067 checks). Explicit nominal copyable-key policies and core.key_map/core.key_set passed the combined 1,129/1,129 integration gate. Owning-key readonly borrowing remains unimplemented. |
+| 4. Foundational libraries | Owned validated Text and Map/Set with failure-safe growth and removal | Text implemented and gated (8ea9fa2). UTF-8-keyed Map construction, lookup, add, copyable set and rehash implemented and gated (1a7dcd4). Insert-only UTF-8 Set implemented and gated (3dc3062). Owning update/removal and Set removal are implemented and gated (1,067/1,067 checks). Explicit nominal copyable-key policies and core.key_map/core.key_set passed the combined 1,129/1,129 integration gate. Owning-key readonly borrowing is implemented and passed the 1,136/1,136 integration gate described below. |
 | 5. Reference application | Hashed config duplicate detection and equivalent cross-language benchmarks | Hashed parser and equivalent ports implemented and gated. Five-round measurements at d2ef56e passed 1,585 preflight comparisons and independent audit; archived in benchmarks/config-hashed/results/d2ef56e. Linear sources and archives remain unchanged. Comparisons include library and allocation differences, not compiler effects alone. |
 | 6. Allocation domains | Allocator capabilities, originating deallocator, domain lifetime and reset checks | Hosted flat arenas implemented and gated (1,084/1,084 checks): provenance, actual-cleanup reset checks, original-domain growth, zero-capacity identity and live-block routing. See [the API](ARENAS.md). Nested ownership/provenance, explicit arena-backed List/Text/Map/Set/ByteBuf and the arena config parser are implemented. Their combined gate passed 1,108/1,108 checks with 112 sanitizer fixtures and 580 differential entry comparisons. The audited five-round hosted arena benchmark at 5fc5e15 includes mandatory peak RSS for all seven variants (archive commit ec7efb6). Fixed-region arenas and closed borrowed allocator authority passed the combined 1,129/1,129 gate: 115 sanitizer fixtures, 598 differential entries across 150 supported fixtures, zero unsupported. Targeted Wasmtime checks passed 48 calls across eight modules. See FIXED-REGIONS.md and ALLOCATOR-AUTHORITY.md. |
 | 7. Portability | Repeatable ARM64 and standalone Wasm validation | ARM64 emulation smoke passed. Wasmtime 51.0.0 passed 114 calls across 22 Direct/Clang modules at clean commit e8f1510, independently audited. Real ARM64 hardware and ARM sanitizer validation are deferred to GitHub Actions after repository publication, as requested. |
@@ -164,3 +164,38 @@ passed ASan/UBSan/LSan outside ptrace. These are correctness checks, not timings
 The arena benchmark now records native cache receipts outside timed intervals
 and labels repeated native builds as warm incremental compilation plus relinking.
 Its unchanged parser workload does not directly exercise generic owning keys.
+
+## Current optimization wave
+
+Workers have implemented optional native Thin/full LTO, cached Direct Wasm slice
+parameter descriptors, faster AST copying, structural lowered-IR verification,
+and strict integer argument validation in the native/Node scalar host adapters.
+The full integration gate passed on frozen sources; these remain performance
+candidates until measured. The LTO default remains disabled.
+
+The controlled [optimization benchmark](OPTIMIZATION-BENCHMARK.md) compares
+native none/thin/full within one snapshot and Direct baseline/candidate on
+identical parser/library sources. It requires semantic preflight, frozen clean
+sources, paired rounds, mandatory whole-process RSS and a quiet measurement
+window. Previous results remain historical anchors.
+
+Further foundations remain separate: incremental frontend dependency checking,
+proof-backed bounds-check elimination, user-defined allocator implementations,
+a broader explicitly unsafe C interoperability boundary, and real ARM64 CI
+execution after publication. Threads, MMIO, assembly and capability syntax
+conveniences are outside this optimization wave. No timing target or universal
+memory-safety claim follows merely from these implementations.
+
+Validation: `/tmp/optimization-foundations-gate-2` passed 1,136/1,136 cases,
+compiler units (569 discovered separately), 116 native sanitizer fixtures and
+302 differential rows / 604 entry comparisons across 151 supported fixtures,
+zero unsupported. All 25 frozen source hashes matched. Log SHA-256:
+`b5770ca13b61fc7c47a3a57223ffe7d4002bd5d99568a80596bfc17aa60d8da7`;
+report SHA-256:
+`336ed222cff1207eb611e9d242f7eea933d7a422d7a67271158b5eef54efa176`.
+The first attempt was intentionally stopped after 14 seconds when independent
+review found LLD invocation-name portability; no test result is claimed for it.
+The fix preserves the invocation alias, hashes the resolved binary, and has an
+actual symlink regression. Separate untraced optimized Thin/full LTO owner probes
+passed ASan/UBSan/LSan with three calls each. Untimed five-variant parser preflight
+passed 1,139 checked calls; clean-commit verification is required before timing.
