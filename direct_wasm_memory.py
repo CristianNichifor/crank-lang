@@ -622,6 +622,41 @@ class MemoryEmitter(FunctionEmitter):
         code += buffer + local_get(index) + store(Ty("usize"), self.layout(buffer_ty).offset("len"))
         return code + OP["end"] + result
 
+    def take_buffer_slot(self, n, destination, index, item=None):
+        ty, buffer_ty = n.attrs["resolved"], destination.attrs["resolved"]
+        code, address = self.capture(self.place(destination), Ty("u32"))
+        part, position = self.capture(self.expr(index), Ty("usize"))
+        code += part
+        if item is not None:
+            part, offered = self.capture(self.expr(item), ty)
+            code += part
+        buffer, position = local_get(address), local_get(position)
+        part, count = self.capture(self.length(buffer, buffer_ty), Ty("usize"))
+        code += part
+        length = local_get(count)
+        # Check the initialized prefix at full width before narrowing for addressing.
+        code += trap_if(position + length + OP["i64.ge_u"])
+        part, slot = self.capture(self.element(buffer, buffer_ty, position), Ty("u32"))
+        code += part
+        slot = local_get(slot)
+        part, result = self.capture(self.read(slot, ty), ty)
+        code += part
+        if item is not None:
+            value = local_get(offered)
+            code += self.write(slot, value, ty) + self.clear(value, ty)
+        else:
+            part, last = self.capture(length + const(1, "i64") + OP["i64.sub"], Ty("usize"))
+            code += part
+            last = local_get(last)
+            part, tail = self.capture(self.element(buffer, buffer_ty, last), Ty("u32"))
+            code += part
+            tail = local_get(tail)
+            code += position + last + OP["i64.ne"] + OP["if"] + BLOCK_VOID
+            code += self.write(slot, tail if is_aggregate(ty) else tail + load(ty), ty)
+            code += OP["end"] + self.zero(tail, ty)
+            code += buffer + last + store(Ty("usize"), self.layout(buffer_ty).offset("len"))
+        return code + local_get(result)
+
     def grow_buffer(self, n, destination, count):
         ty, buffer_ty = n.attrs["resolved"], destination.attrs["resolved"]
         code, address = self.capture(self.place(destination), Ty("u32"))
@@ -780,6 +815,10 @@ class MemoryEmitter(FunctionEmitter):
             return self.push_buffer(n, args[0].children[0], args[1])
         if name == "buffer_pop":
             return self.pop_buffer(n, args[0].children[0])
+        if name == "buffer_replace":
+            return self.take_buffer_slot(n, args[0].children[0], args[1], args[2])
+        if name == "buffer_swap_remove":
+            return self.take_buffer_slot(n, args[0].children[0], args[1])
         if name == "buffer_grow":
             return self.grow_buffer(n, args[0].children[0], args[1])
         if name not in self.backend.functions:

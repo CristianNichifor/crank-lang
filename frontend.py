@@ -80,7 +80,8 @@ BYTEBUF = Ty("ByteBuf")
 NUMBERS = {"i32", "i64", "u8", "u32", "u64", "usize", "f32", "f64"}
 TYPES = NUMBERS | {"bool", "str", "void", "Type", "ByteBuf"}
 BUFFER_TYPE_OPERANDS = {"buffer", "buffer_reserve"}
-BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow"}
+BUFFER_INDEXED_MUTATION_INTRINSICS = {"buffer_replace", "buffer_swap_remove"}
+BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow"} | BUFFER_INDEXED_MUTATION_INTRINSICS
 BYTEBUF_MUTATION_INTRINSICS = {"bytebuf_reserve", "bytebuf_append_slice", "bytebuf_clear"}
 BYTEBUF_INSPECTION_INTRINSICS = {"bytebuf_len", "bytebuf_capacity"}
 BYTEBUF_INTRINSICS = BYTEBUF_MUTATION_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS | {
@@ -1221,11 +1222,15 @@ class Checker:
                 self.fail("E122", "buffer_capacity requires a buffer with copyable or eligible owning elements", args[0])
             return Ty("usize")
         if name in BUFFER_MUTATION_INTRINSICS:
-            if len(args) != (1 if name == "buffer_pop" else 2):
-                expected = {"buffer_push": "a mutable buffer and an item",
-                            "buffer_pop": "one mutable buffer",
-                            "buffer_grow": "a mutable buffer and a minimum capacity"}
-                self.fail("E108", f"{name} expects {expected[name]}", n)
+            arity, description = {
+                "buffer_push": (2, "a mutable buffer and an item"),
+                "buffer_pop": (1, "one mutable buffer"),
+                "buffer_grow": (2, "a mutable buffer and a minimum capacity"),
+                "buffer_replace": (3, "a mutable buffer, an index, and an item"),
+                "buffer_swap_remove": (2, "a mutable buffer and an index"),
+            }[name]
+            if len(args) != arity:
+                self.fail("E108", f"{name} expects {description}", n)
             target = args[0]
             if target.kind != "prefix" or target.value != "mut":
                 self.fail("E111", f"{name} requires an explicit mut buffer argument", target)
@@ -1240,6 +1245,10 @@ class Checker:
             argument = args[1]
             expected = ty.elem if name == "buffer_push" else Ty("usize")
             self.expect_type(expected, self.expr(argument), argument)
+            if name in BUFFER_INDEXED_MUTATION_INTRINSICS:
+                if name == "buffer_replace":
+                    self.expect_type(ty.elem, self.expr(args[2]), args[2])
+                return ty.elem
             return Ty("error", VOID)
         if name == "clone":
             if len(args) != 1: self.fail("E108", "clone expects one buffer", n)

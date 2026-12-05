@@ -1,0 +1,35 @@
+import core.set.{Set,create,insert,remove,has,size}
+
+fn work() -> !i32 {
+    mut words = try create(1)
+    let a = [1]u8 {97}
+    let b = [1]u8 {98}
+    let invalid = [1]u8 {255}
+    assert(try insert(mut words, a))
+    assert(try insert(mut words, b))
+    assert(try insert(mut words, [0]u8 {}.view()))
+    let live = live_allocations()
+    assert(!remove(mut words, invalid))
+    assert_eq(live_allocations(), live)
+    assert(remove(mut words, a))
+    assert(!remove(mut words, a))
+    assert(!has(mut words, a))
+    assert(has(mut words, b))
+    assert(remove(mut words, [0]u8 {}.view()))
+    assert_eq(size(mut words), 1)
+    assert(try insert(mut words, a))
+    assert(remove(mut words, b))
+    assert(remove(mut words, a))
+    assert_eq(size(mut words), 0)
+    return 23
+}
+export fn probe() -> i32 {
+    let answer = work() catch -1
+    assert_eq(live_allocations(), 0)
+    return answer
+}
+fn main() {}
+test "set removal reports absence and permits reinsertion" {
+    assert_eq(probe(), 23)
+    assert_eq(probe(), 23)
+}

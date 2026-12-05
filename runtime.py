@@ -5,7 +5,9 @@ import copy
 from itertools import islice
 import math
 import struct
-from frontend import Ty, Fault, VOID, NUMBERS
+from frontend import (
+    BUFFER_INDEXED_MUTATION_INTRINSICS, BUFFER_MUTATION_INTRINSICS, Ty, Fault, VOID, NUMBERS,
+)
 from backend_layouts import BackendLayouts
 from ownership import owns
 
@@ -216,27 +218,36 @@ class Interpreter:
         deferred = []
         resources = ResourceScope()
         self.resource_scopes.append(resources)
-        for value in owned_values:
-            self.transfer(value,resources)
-            self.mark_bound(value, True)
+        cleanup = False
         try:
+            for value in owned_values:
+                self.transfer(value,resources)
+                self.mark_bound(value, True)
             for n in body:
                 if n.kind == "defer":
                     deferred.append((n.children[0], [scope.copy() for scope in self.scopes],
                                      self.capabilities.copy()))
                 else: self.stmt(n)
+        except (Return, Propagate, Break, Continue):
+            cleanup = True
+            raise
+        else:
+            cleanup = True
         finally:
             try:
-                for expr, scopes, capabilities in reversed(deferred):
-                    previous_scopes, previous_capabilities = self.scopes, self.capabilities
-                    self.scopes, self.capabilities = scopes, capabilities
-                    try:
-                        self.expr(expr)
-                    finally:
-                        self.scopes, self.capabilities = previous_scopes, previous_capabilities
+                # Only language control flow unwinds guest owners. Faults and
+                # host aborts abandon them, including when a defer itself traps.
+                if cleanup:
+                    for expr, scopes, capabilities in reversed(deferred):
+                        previous_scopes, previous_capabilities = self.scopes, self.capabilities
+                        self.scopes, self.capabilities = scopes, capabilities
+                        try:
+                            self.expr(expr)
+                        finally:
+                            self.scopes, self.capabilities = previous_scopes, previous_capabilities
+                    for value in reversed(resources):
+                        if value.owner is resources: self.release(value)
             finally:
-                for value in reversed(resources):
-                    if value.owner is resources: self.release(value)
                 self.resource_scopes.pop()
                 self.scopes.pop()
     def mark_bound(self, value, bound):
@@ -576,9 +587,35 @@ class Interpreter:
             if capacity: self.live += 1
             self.transfer(result, self.resource_scopes[-1])
             return Result(result)
-        if name in {"buffer_push", "buffer_pop", "buffer_grow"}:
-            destination = self.ref(args[0].children[0]).get()  # place captured once
-            self.adopt(destination, args[0].children[0].attrs["resolved"].elem)
+        if name in BUFFER_MUTATION_INTRINSICS:
+            place = args[0].children[0]
+            destination = self.ref(place).get()  # place captured once
+            element = place.attrs["resolved"].elem
+            if name in BUFFER_INDEXED_MUTATION_INTRINSICS:
+                index = self.expr(args[1])
+                if name == "buffer_replace":
+                    incoming = self.snapshot(args[2])
+                length = len(destination)
+                if not 0 <= index < length:
+                    raise Fault("R004", f"Index {index} is outside 0..{length - 1}", n.token)
+                # Normalize legacy descriptors only after validation. The slot
+                # transfers below cannot fail in the guest or call its code.
+                self.adopt(destination, element)
+                old = destination.data[index]
+                if name == "buffer_replace":
+                    destination.data[index] = incoming
+                    self.mark_bound(incoming, True)
+                    self.transfer(incoming, None)
+                else:
+                    last = length - 1
+                    if index != last:
+                        destination.data[index] = destination.data[last]
+                    destination.data[last] = 0 if isinstance(destination.data, bytearray) else None
+                    destination.initialized = last
+                self.transfer(old, self.resource_scopes[-1])
+                self.mark_bound(old, False)
+                return old
+            self.adopt(destination, element)
         if name == "buffer_push":
             item = self.expr(args[1])
             if not owns(destination.element_type, self.checker.records): item = copy.deepcopy(item)
@@ -705,13 +742,13 @@ class Interpreter:
         self.type_maps.append(mapping or {})
         old_caps = self.capabilities
         required = fn.attrs.get("using")
-        # A using function sees its declared context as context, regardless of nesting.
-        if required:
-            selected = next((c for c in reversed(old_caps) if c[0] == required), None)
-            if selected is None: raise Fault("R006", f"Missing runtime context {required}", fn.token)
-            self.capabilities = [selected]
-        else: self.capabilities = []
         try:
+            # A using function sees its declared context as context, regardless of nesting.
+            if required:
+                selected = next((c for c in reversed(old_caps) if c[0] == required), None)
+                if selected is None: raise Fault("R006", f"Missing runtime context {required}", fn.token)
+                self.capabilities = [selected]
+            else: self.capabilities = []
             result = None
             owned_values=[self.scopes[0][p.value].get() for p in fn.attrs.get("params",[]) if not p.attrs["mutable"] and owns(p.attrs["type"],self.checker.records)]
             try: self.block(fn.children,owned_values=owned_values)

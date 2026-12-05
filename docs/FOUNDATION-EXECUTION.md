@@ -7,16 +7,16 @@ not completed features. Benchmark archives remain historical evidence.
 
 | Phase | Deliverable | Current state / dependency |
 | --- | --- | --- |
-| 1. Transfer and extraction | Total consuming record destructuring; replacement returning the previous value; indexed extraction without holes | Atomic record destructuring implemented and gated (14545bd). Indexed replacement/removal will trap on invalid indices; whether those traps retain existing non-unwinding semantics or require cleanup is still awaiting the user's answer. |
+| 1. Transfer and extraction | Total consuming record destructuring; replacement returning the previous value; indexed extraction without holes | Atomic record destructuring implemented and gated (14545bd). Indexed replacement/removal and non-unwinding interpreter trap parity are implemented; their integration gate passed (1,067/1,067 checks). |
 | 2. Scoped mutable access | Scoped element aliases, field reborrowing and mutable iteration with parent relocation excluded | Implemented and gated (feebf51): lexical mutable aliases, transitive reborrow suspension and mutable owning-element iteration. Whole-root exclusion remains conservative. |
 | 3. Library invariants | Private fields, controlled construction, lexical module isolation | Implemented and independently verified: private fields, controlled construction and both directions of module-name isolation. Gate: 935/935 conformance, 329 units, 89 sanitizer cases, 502 Wasm entry comparisons. |
-| 4. Foundational libraries | Owned validated Text and Map/Set with failure-safe growth and removal | Text implemented and gated (8ea9fa2). UTF-8-keyed Map construction, lookup, add, copyable set and rehash implemented and gated (1a7dcd4). Insert-only UTF-8 Set implemented and gated (3dc3062). Owning update/removal, Set removal and generic key protocols remain; the current map is not full generic Map completion. |
+| 4. Foundational libraries | Owned validated Text and Map/Set with failure-safe growth and removal | Text implemented and gated (8ea9fa2). UTF-8-keyed Map construction, lookup, add, copyable set and rehash implemented and gated (1a7dcd4). Insert-only UTF-8 Set implemented and gated (3dc3062). Owning update/removal and Set removal are implemented and gated (1,067/1,067 checks). Generic key protocols remain; the current map is not full generic Map completion. |
 | 5. Reference application | Hashed config duplicate detection and equivalent cross-language benchmarks | Hashed parser and equivalent ports implemented and gated. Five-round measurements at d2ef56e passed 1,585 preflight comparisons and independent audit; archived in benchmarks/config-hashed/results/d2ef56e. Linear sources and archives remain unchanged. Comparisons include library and allocation differences, not compiler effects alone. |
 | 6. Allocation domains | Allocator capabilities, originating deallocator, domain lifetime and reset checks | Design reviewed; not implemented. See [the first-slice boundary](ALLOCATION-DOMAINS-DESIGN.md): local hosted arenas, flat buffers, actual-cleanup obligation checks, and header routing without a stale-pointer detection guarantee. Nested library integration remains later work. |
 | 7. Portability | Repeatable ARM64 and standalone Wasm validation | ARM64 emulation smoke passed. Wasmtime 51.0.0 passed 114 calls across 22 Direct/Clang modules at clean commit e8f1510, independently audited. Real ARM64 hardware and ARM sanitizer validation are deferred to GitHub Actions after repository publication, as requested. |
 
-The two Sonnet implementation workers and Opus independent reviewer share a
-working tree with the coordinator. Changes are divided by owned files. One full
+Implementation workers and an independent reviewer share a working tree with
+the coordinator. Changes are divided by owned files. One full
 gate runs after each coherent slice freezes; a bug fix requires a new freeze and
 the checks justified by that change. Timed benchmarks run only after correctness
 preflight and a coordinated quiet window.
@@ -70,8 +70,10 @@ Trap checks used fresh instances and establish no post-trap recovery guarantee.
 Earlier reports remain unchanged. See [Portability evidence](PORTABILITY.md)
 for the corpus, reproduction command and exclusions.
 
-Remaining work: resolve the indexed replacement/removal trap-cleanup contract;
-implement those primitives and owning Map update/removal; design and implement
+Current integration: indexed replacement/removal, owning Map update/removal and
+Set removal are implemented and gated: 1,067/1,067 conformance checks,
+106 native sanitizer fixtures and 554 Direct/Clang entry comparisons across
+141 supported fixtures, with none unsupported. Remaining work: implement
 allocation-domain provenance and reset checks; validate on real ARM64 hardware
 after publication. No allocator-domain implementation or new timing run was
 part of this checkpoint.

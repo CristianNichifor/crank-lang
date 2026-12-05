@@ -1,10 +1,10 @@
 module core.set
 
-import core.map.{Map,new,len,contains,add}
+import core.map.{Map,new,len,contains,add,take}
 
-// Insert-only set of valid UTF-8 keys, stored as owned Text inside a private
+// Set of valid UTF-8 keys, stored as owned Text inside a private
 // Map(bool). Inherits the Map's bounds, hash and cost (O(chain) per call, no
-// worst-case or adversarial guarantee). There is no removal in this slice.
+// worst-case or adversarial guarantee).
 export type Set {
     private members: Map(bool)
 }
@@ -29,6 +29,11 @@ export fn insert(set: mut Set, key: []u8) -> !bool {
 // Bytewise lookup; an invalid slice is simply absent.
 export fn has(set: mut Set, key: []u8) -> bool {
     return contains(bool, mut set.members, key)
+}
+
+// All present entries store true; an absent or invalid key returns false.
+export fn remove(set: mut Set, key: []u8) -> bool {
+    return take(bool, mut set.members, key) catch false
 }
 
 export fn size(set: mut Set) -> usize {

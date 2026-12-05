@@ -150,8 +150,9 @@ increments length. A full push destroys the offered item and returns `buffer ful
 leaving the committed prefix unchanged. Argument propagation occurs before push.
 Cleanup destroys committed elements in ascending order, then releases backing.
 Owning-element projections support scalar reads and explicit call-scoped mutable
-arguments, including fields and inner buffers. Arbitrary indexed owner extraction,
-owner replacement, owning-element views and owning-element clone remain rejected.
+arguments, including fields and inner buffers. Direct move or assignment of an owning projection, owning-element views and
+owning-element clone remain rejected. Indexed ownership transfer is provided
+only by the checked primitives below.
 Scoped read-only iteration is supported as described below. Every buffer descriptor
 stores data, length and capacity; slice descriptors remain data and length. Legacy
 constructors, clone, input reads and ByteBuf finish publish capacity equal to length.
@@ -167,6 +168,25 @@ or below capacity are no-ops. Larger requests allocate a new slab while the old
 one is live, relocate only the committed prefix, publish the descriptor and
 raw-release the old slab without destroying children. Failed allocation preserves
 the entire collection. These operations apply to all admitted buffer elements, retain existing borrow rules and are unavailable in freestanding builds.
+
+`buffer_replace(mut items, index: usize, item: Item) -> Item` captures the
+exclusive destination, evaluates the index and offered item once from left to
+right, then checks the index against the initialized length. A later operand's
+language error propagates before this bounds check. An out-of-range index traps
+(R004 in the interpreter), including spare-capacity indices and wide indices
+before target-address narrowing. Success transfers the old slot to the result,
+installs the offered value without destroying the transferred old value, and
+leaves length and capacity unchanged. Named owning items require `move`;
+copyable values copy. The commit does not allocate or call guest code.
+
+`buffer_swap_remove(mut items, index: usize) -> Item` captures the destination
+and index once, checks the same bounds, then returns the selected element. If it
+is not the last element, the last element fills its slot. The vacated tail is
+disarmed and length decreases by one; capacity is retained. It does not preserve
+order. Both results follow ordinary owner cleanup, including ignored results,
+argument errors and returns. Neither operation creates a hole in the live prefix.
+They use the existing trap mechanism; they do not introduce trap unwinding.
+`buffer_pop` remains the recoverable empty-buffer operation.
 
 `buffer_capacity(items) -> usize` reads the reserved element count of an
 supported buffer. It evaluates its operand once, borrows it for
@@ -322,8 +342,9 @@ up instead of leaking.
 
 Deferred calls run in reverse order before destruction of owners retained to that exit. Names bind at
 declaration; values are evaluated at scope exit. Deferred calls must return void,
-cannot use `try`, and cannot transfer an existing owner. Traps/process termination
-are outside ordinary unwinding and do not guarantee cleanup.
+cannot use `try`, and cannot transfer an existing owner. Runtime traps and process termination bypass guest owner cleanup and defers.
+A trap during a defer stops the remaining cleanup. Use a fresh instance when complete reclamation after a trap is required;
+stack reset on reentry does not reclaim abandoned owners.
 
 ## Errors, capabilities, and allocation
 

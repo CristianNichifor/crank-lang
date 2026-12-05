@@ -3,14 +3,17 @@ from dataclasses import replace
 from hashlib import sha256
 import json
 
-from frontend import BUFFER_MUTATION_INTRINSICS, BYTEBUF_INTRINSICS, Fault, Ty, expression_children
+from frontend import (
+    BUFFER_INDEXED_MUTATION_INTRINSICS, BUFFER_MUTATION_INTRINSICS,
+    BYTEBUF_INTRINSICS, Fault, Ty, expression_children,
+)
 
 
 PROFILES = ("hosted", "freestanding")
 _PURE_INTRINSICS = {"assert", "assert_eq", "fail", "sqrt", "view"}
 _ALLOCATION_INTRINSICS = {
     "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
-} | BUFFER_MUTATION_INTRINSICS
+} | (BUFFER_MUTATION_INTRINSICS - BUFFER_INDEXED_MUTATION_INTRINSICS)
 _HOST_INTRINSICS = {"print", "read_stdin", "write_stdout"}
 PROFILE_ARTIFACT = "module.profile.json"
 MEMORY_ARTIFACT = "module.memory.json"
@@ -89,6 +92,8 @@ def prepare_freestanding(ir):
                         pending.append(callee)
                 elif callee in _ALLOCATION_INTRINSICS:
                     reject(node, f"allocation intrinsic {callee} is unavailable")
+                elif callee in BUFFER_INDEXED_MUTATION_INTRINSICS:
+                    reject(node, f"buffer mutation intrinsic {callee} is unavailable")
                 elif callee in BYTEBUF_INTRINSICS:
                     reject(node, f"ByteBuf intrinsic {callee} is unavailable")
                 elif callee == "buffer_capacity":

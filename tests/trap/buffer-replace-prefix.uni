@@ -1,0 +1,8 @@
+// expect: R004
+type Item { bytes: Buffer(u8) }
+fn main() -> !void {
+    mut items = try buffer_reserve(Item, 2)
+    try buffer_push(mut items, Item {bytes: try buffer(u8, 1)})
+    buffer_replace(mut items, 1, Item {bytes: try buffer(u8, 1)})
+    return
+}

@@ -1,0 +1,6 @@
+// expect: R004
+fn main() -> !void {
+    mut items = try buffer_reserve(i32, 3)
+    buffer_swap_remove(mut items, 0)
+    return
+}

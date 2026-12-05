@@ -66,8 +66,8 @@ class Ownership:
                 place = args[0].children[0]
                 self.expr(place)
                 self.protected |= self.roots(place)
-                for operand in args[1:]:
-                    self.expr(operand, consume=name == "buffer_push")
+                for index, operand in enumerate(args[1:], 1):
+                    self.expr(operand, consume=(name, index) in {("buffer_push", 1), ("buffer_replace", 2)})
             elif name == "bytebuf_into_bytes":
                 self.expr(args[0], consume=True)
             else:

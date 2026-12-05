@@ -1,0 +1,64 @@
+import core.map.{Map,new,len,contains,add,update,take,remove}
+
+fn bytes(value: u8) -> !Buffer(u8) {
+    mut result = try buffer(u8, 1)
+    result[0] = value
+    return move result
+}
+fn missing() -> !void { return fail("key not found") }
+fn invalid() -> !void { return fail("invalid UTF-8") }
+fn attempt_update(map: mut Map(Buffer(u8)), key: []u8) -> !void {
+    let previous = try update(Buffer(u8), mut map, key, try bytes(99))
+    return
+}
+fn attempt_take(map: mut Map(Buffer(u8)), key: []u8) -> !void {
+    let previous = try take(Buffer(u8), mut map, key)
+    return
+}
+fn work() -> !i32 {
+    mut map = try new(Buffer(u8), 1)
+    let a = [1]u8 {97}
+    let b = [1]u8 {98}
+    let c = [1]u8 {99}
+    let d = [1]u8 {100}
+    let bad = [1]u8 {255}
+    try add(Buffer(u8), mut map, a, try bytes(7))
+    try add(Buffer(u8), mut map, b, try bytes(8))
+    try add(Buffer(u8), mut map, c, try bytes(9))
+    let previous = try update(Buffer(u8), mut map, b, try bytes(22))
+    assert_eq(previous[0], 8)
+    assert_eq(len(Buffer(u8), mut map), 3)
+    let live = live_allocations()
+    assert(attempt_update(mut map, d) == missing())
+    assert_eq(live_allocations(), live)
+    assert(attempt_update(mut map, bad) == invalid())
+    assert_eq(live_allocations(), live)
+    assert(attempt_take(mut map, bad) == missing())
+    assert(!remove(Buffer(u8), mut map, bad))
+    assert(!remove(Buffer(u8), mut map, d))
+    assert_eq(len(Buffer(u8), mut map), 3)
+    assert_eq(live_allocations(), live)
+    let value = try take(Buffer(u8), mut map, b)
+    assert_eq(value[0], 22)
+    assert(!contains(Buffer(u8), mut map, b))
+    assert_eq(len(Buffer(u8), mut map), 2)
+    assert(remove(Buffer(u8), mut map, a))
+    assert(!remove(Buffer(u8), mut map, a))
+    assert_eq(len(Buffer(u8), mut map), 1)
+    let final = try take(Buffer(u8), mut map, c)
+    assert_eq(final[0], 9)
+    assert_eq(len(Buffer(u8), mut map), 0)
+    try add(Buffer(u8), mut map, a, try bytes(42))
+    let again = try take(Buffer(u8), mut map, a)
+    return again[0] as i32
+}
+export fn probe() -> i32 {
+    let answer = work() catch -1
+    assert_eq(live_allocations(), 0)
+    return answer
+}
+fn main() {}
+test "map update returns owners and removal preserves remaining entries" {
+    assert_eq(probe(), 42)
+    assert_eq(probe(), 42)
+}

@@ -1,6 +1,6 @@
 module core.owned_list
 
-// Constructors, push, and pop specialize for any storable element: scalars, bool, fixed arrays,
+// The list specializes for any storable element: scalars, bool, fixed arrays,
 // ordinary records, enums and Buffer of storable elements, nested at most 64 levels.
 export type List(comptime T: Type) {
     storage: Buffer(T)
@@ -36,6 +36,15 @@ export fn push(comptime T: Type, list: mut List(T), item: T) -> !void {
 
 export fn pop(comptime T: Type, list: mut List(T)) -> !T {
     return buffer_pop(mut list.storage)
+}
+
+export fn replace(comptime T: Type, list: mut List(T), index: usize, item: T) -> T {
+    return buffer_replace(mut list.storage, index, move item)
+}
+
+// Move the last item into the vacated position when removing a non-last item.
+export fn swap_remove(comptime T: Type, list: mut List(T), index: usize) -> T {
+    return buffer_swap_remove(mut list.storage, index)
 }
 
 export fn len(comptime T: Type, list: mut List(T)) -> usize {

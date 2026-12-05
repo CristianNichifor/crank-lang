@@ -345,14 +345,14 @@ No `restrict`/`noalias`, no layout change.
 
 ## 14. Staged Map and unstable Text hash (independent checks)
 
-The library contracts are `docs/MAP.md` and `docs/TEXT.md`, owned by pA. This slice covers `new`, `len`, `contains`, `get` (copyable V), `add` (any V), `set` (copyable V) and rehash. `take` and `update` wait for `replace`/`swap_remove`. Evidence is in `tests/test_map.py`.
+The library contracts are `docs/MAP.md` and `docs/TEXT.md`, owned by pA. This slice covers `new`, `len`, `contains`, `get` (copyable V), `add` (any V), `set` (copyable V) and rehash. The initial evidence is in `tests/test_map.py`; indexed transfer and removal additions are described in section 17.
 
 - **Hash.** `hash_unstable(Text)` and `hash_bytes_unstable(slice)` equal the oracle `h=7; h=(h*31+b) mod 1000000007` on every `test_utf8` vector of four bytes or fewer.
   - Valid texts hash exactly like their bytes, and the probe leaks nothing.
   - Checked on the interpreter and native, and on a sample on both Wasm guests.
 - **Forced collisions.** 240 ASCII keys share a hash residue mod 1024, so they share one bucket at every size the map reaches (active 128). `add`, `get`, `set` overwrite in place (no allocation), `duplicate key`, and absent congruent keys are checked on the interpreter and through `uni.py run` with a raised step budget. The workload is not reduced.
 - **Semantics.**
-  - Mutators validate first: an invalid key gives `invalid UTF-8`, and the consumed value is dropped once with an exact live count.
+  - Insertion/replacement mutators (`add`, `set`, `update`) validate first: an invalid key gives `invalid UTF-8`, and the consumed value is dropped once with an exact live count.
   - Duplicates give `duplicate key` with an exact live count.
   - Lookups never validate.
   - Empty keys work.
@@ -414,3 +414,43 @@ pA owns the library contract (`docs/SET.md`). `core.set` wraps a private `Map(bo
 - **Privacy.** Field read, assignment, print, destructuring and the literal `Set {members: ...}` give E206 (fixture `tests/reject/set-private-members.uni`). The private helper is not importable (E204).
 
 `tests/pass/set.uni` (3, false, true, 2, 0) and `examples/set-words.uni` are in the direct-Wasm required list.
+
+
+## 17. Indexed transfers and collection removal
+
+`buffer_replace(mut items, index, item) -> Item` and
+`buffer_swap_remove(mut items, index) -> Item` return a transferred value without
+an error-union wrapper. The destination and all operands are evaluated once, left
+to right, before checking index against length. Ordinary operand errors leave the
+collection unchanged; bad indices trap. Success performs no allocation or guest
+call. Replacement keeps length and capacity; swap removal fills a non-tail hole
+with the last item, disarms the old tail, reduces length and retains capacity.
+Returned owners, including ignored results, use existing typed cleanup rules.
+List exposes corresponding `replace` and `swap_remove` wrappers.
+
+Map adds `take` (remove and return V), `update` (replace an existing V and return
+its old value) and `remove` (drop key/value and return whether present). All
+support owning V. Update validates UTF-8 before lookup; invalid/missing keys drop
+the offered value once without mutation. Take and remove use bytewise lookup:
+invalid UTF-8 is absent, giving `key not found` or false respectively. Set adds
+`remove` returning bool. These operations do not allocate; argument construction
+can still allocate. Map update reuses the stored Text key and reinserts into the
+capacity vacated by extraction, with invariant failure trapping rather than
+propagating after partial mutation. Bucket order remains unobservable.
+
+Evidence: `tests/test_buffer_indexed_transfer.py` covers repeated four-engine
+transfers, alias/move/type rejection, argument-error precedence even for invalid
+indices and full-width bounds. `tests/test_collection_removal.py` covers owned
+Map/Set reuse, congruent-key chains and an interpreter allocation-path guard.
+The pass fixtures and indexed example are pinned in DIRECT_REQUIRED, alongside
+prefix, empty and wide-index trap fixtures. Trap fixtures check the fault outcome,
+not reclamation or safe reuse after a trap.
+
+Runtime traps bypass guest defers and owner destruction on every engine. The
+interpreter restores its host bookkeeping without unwinding guest resources.
+A trapping defer stops remaining cleanup. Ordinary error propagation still runs
+LIFO defers and owner cleanup. `tests/test_trap_cleanup_boundary.py` compares
+fresh interpreter and Wasm runs for bounds/assertion/overflow traps, nested calls,
+trapping defers and pending owners; it separately pins ordinary-error cleanup.
+No post-trap instance reuse is promised. Bounded collection tests also exercise
+update, take and removal after allocation exhaustion, with language-error recovery.

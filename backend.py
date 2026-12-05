@@ -502,6 +502,10 @@ class CBackend:
             return self.push_buffer(ty, args[0].children[0], args[1])
         if name == "buffer_pop":
             return self.pop_buffer(ty, args[0].children[0])
+        if name == "buffer_replace":
+            return self.take_buffer_slot(ty, args[0].children[0], args[1], args[2])
+        if name == "buffer_swap_remove":
+            return self.take_buffer_slot(ty, args[0].children[0], args[1])
         if name == "buffer_grow":
             return self.grow_buffer(ty, args[0].children[0], args[1])
         if name in {"buffer", "buffer_fill", "clone"}:
@@ -666,6 +670,24 @@ class CBackend:
         self.line(f"{buffer}.len = {index};")
         self.indent -= 1
         self.line("}")
+        return result
+    def take_buffer_slot(self, ty, destination, index, item=None):
+        buffer = self.capture_place(self.place(destination), self.ty(destination), "buffer")
+        position = self.expr(index)
+        offered = self.expr(item) if item is not None else None
+        # Operands, including a potentially fallible offered value, precede the check.
+        self.line(f"if ({position} >= {buffer}.len) uni_trap();")
+        slot = f"{buffer}.data[{position}]"
+        result = self.temporary(ty, slot)
+        if offered is not None:
+            self.line(f"{slot} = {offered};")
+            self.clear(offered, ty)
+        else:
+            last = self.temporary(Ty("usize"), f"{buffer}.len - 1")
+            tail = f"{buffer}.data[{last}]"
+            self.line(f"if ({position} != {last}) {slot} = {tail};")
+            self.line(f"{tail} = ({self.ctype(ty)}){{0}};")
+            self.line(f"{buffer}.len = {last};")
         return result
     def grow_buffer(self, ty, destination, count):
         buffer_type = self.ty(destination)

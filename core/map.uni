@@ -6,8 +6,7 @@ import core.utf8.{validate}
 // Bounded string-keyed table: keys are validated UTF-8 stored as Text, lookup is
 // byte equality, buckets are chained. The hash is unstable and non-cryptographic:
 // an operation costs O(chain), so n colliding keys cost O(n) each and O(n^2) in
-// total. Correctness never depends on the hash. Only add/set/get/contains/len in
-// this slice; removal waits for the replace/swap_remove primitives.
+// total. Correctness never depends on the hash. Bucket entry order is unspecified.
 
 type Entry(comptime V: Type) { key: Text, value: V }
 type Bucket(comptime V: Type) { items: Buffer(Entry(V)) }
@@ -173,4 +172,38 @@ export fn set(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> !void {
         }
     }
     return append(V, mut map, key, value)
+}
+
+// Remove and transfer the value. The owned key is dropped; no capacity changes.
+export fn take(comptime V: Type, map: mut Map(V), key: []u8) -> !V {
+    let b = bucket_of(map.active, key)
+    let at = find(V, mut map, b, key)
+    if at == map.buckets[b].items.len { return fail("key not found") }
+    let removed = buffer_swap_remove(mut map.buckets[b].items, at)
+    map.count -= 1
+    let Entry(V) { key: stored_key, value: taken } = move removed
+    return move taken
+}
+
+// Replace only an existing value. Validation and missing-key errors both drop
+// the offered value and leave the map unchanged.
+export fn update(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> !V {
+    try validate(key)
+    let b = bucket_of(map.active, key)
+    let at = find(V, mut map, b, key)
+    if at == map.buckets[b].items.len { return fail("key not found") }
+    let Entry(V) { key: stored_key, value: previous } = buffer_swap_remove(mut map.buckets[b].items, at)
+    // The extracted slot supplies room to reinsert the same key without grow.
+    buffer_push(mut map.buckets[b].items, Entry(V) { key: move stored_key, value: move value }) catch assert(false)
+    return move previous
+}
+
+// Remove and drop the key and value, or return false when absent.
+export fn remove(comptime V: Type, map: mut Map(V), key: []u8) -> bool {
+    let b = bucket_of(map.active, key)
+    let at = find(V, mut map, b, key)
+    if at == map.buckets[b].items.len { return false }
+    buffer_swap_remove(mut map.buckets[b].items, at)
+    map.count -= 1
+    return true
 }

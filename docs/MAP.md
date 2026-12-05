@@ -1,10 +1,8 @@
-# core.map (staged)
+# core.map
 
-A bounded string-keyed table. Keys are valid UTF-8 stored as
-[`Text`](TEXT.md); lookup is byte equality; buckets are chained. This slice has
-`new`, `len`, `contains`, `get`, `add` and `set`. There is no removal, update,
-iteration or ordering: removal waits for the plain-`T` `replace`/`swap_remove`
-primitives.
+A bounded string-keyed table. Keys are valid UTF-8 stored as [`Text`](TEXT.md).
+Lookups compare bytes and buckets are chained. There is no iteration or
+ordering guarantee.
 
 | Call | Contract |
 | --- | --- |
@@ -14,10 +12,18 @@ primitives.
 | `get(V, mut m, key) -> !V` | Copyable `V` only. `key not found` when absent. |
 | `add(V, mut m, key, value) -> !void` | Any `V`. Validates the key first (`invalid UTF-8`); an existing key is `duplicate key`. The value is dropped once on every error. |
 | `set(V, mut m, key, value) -> !void` | Copyable `V`. Insert or overwrite. |
+| `update(V, mut m, key, value) -> !V` | Any `V`. Replaces only an existing value and returns the previous value. The key and count stay unchanged. Returns `invalid UTF-8` or `key not found` and drops the offered value on error. |
+| `take(V, mut m, key) -> !V` | Any `V`. Removes the entry, drops the stored key and returns its value. Returns `key not found` when absent. |
+| `remove(V, mut m, key) -> bool` | Any `V`. Removes the entry and drops both its key and value. Returns `true` when removed or `false` when absent. |
 
-`allocation failed` and `map too large` (entry count at the integer limit,
-checked before any change) can also occur. Every error leaves the **logical**
-map unchanged.
+`add`, `set` and `update` validate UTF-8 before looking up a key. `contains`,
+`get`, `take` and `remove` compare bytes without validating, so an invalid key
+is absent. `update`, `take` and `remove` allocate nothing and retain the
+existing capacity. `take` and `remove` decrement the count on success.
+
+Inserts can also return `allocation failed`. If the entry count is already at
+its integer limit, insertion returns `map too large`. Every error leaves the
+**logical** map unchanged.
 
 ## Cost and hashing
 
@@ -46,6 +52,9 @@ when the larger request fails.
 
 Lookups take the map as `mut`, an exclusive borrow, so they cannot overlap
 another use of the same map. `Entry` and `Bucket` are module-private.
+
+[Indexed collection changes](INDEXED-COLLECTIONS.md) shows how `update`, `take`
+and `remove` handle owning values.
 
 [Example](../examples/map-words.uni) output, identical on all four engines:
 
