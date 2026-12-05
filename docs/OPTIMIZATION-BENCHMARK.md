@@ -80,3 +80,9 @@ are preserved and hashed in the output directory; executed and preserved files
 are rechecked before accepting the report. Source pins include the shared corpus
 and host scripts, and the oracle fingerprint is guarded through the run. No real
 ARM64 or universal speedup claim is established by this harness.
+
+To compare a later narrow compiler change, pass `--baseline FULL_COMMIT` to both
+verify and measure. The default remains the historical baseline above. The
+resolved baseline commit is pinned in the archive and measure rejects a
+baseline different from its verification. This changes neither the workload
+nor the native comparison modes.

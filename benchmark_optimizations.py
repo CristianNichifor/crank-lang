@@ -40,10 +40,10 @@ def pins(directory):
             and "__pycache__" not in path.parts}
 
 
-def prepare_snapshots(dest, before):
+def prepare_snapshots(dest, before, baseline_ref=BASELINE):
     snapshots = dest / "snapshots"
     snapshots.mkdir()
-    baseline = git("rev-parse", BASELINE + "^{commit}").strip()
+    baseline = git("rev-parse", "--verify", baseline_ref + "^{commit}").strip()
     archive = snapshots / "baseline.tar"
     arena.command(["git", "archive", "--format=tar", "--output", str(archive), baseline])
     baseline_dir = snapshots / "baseline"
@@ -83,7 +83,7 @@ def discover_tools():
 
 
 def tool_pins(tools):
-    return {name: {"path": str(Path(path).resolve()),
+    return {name: {"invocation": str(Path(path).absolute()), "path": str(Path(path).resolve()),
                    "sha256": arena.sha(Path(path).resolve().read_bytes()),
                    "version": arena.command([path, "--version"]).stdout.decode().strip()}
             for name, path in tools.items()}
@@ -277,6 +277,7 @@ def main(argv=None):
     parser.add_argument("phase", choices=("verify", "measure"))
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--samples", type=int, default=5)
+    parser.add_argument("--baseline", default=BASELINE, help="Direct compiler baseline Git revision")
     args = parser.parse_args(argv)
     started_utc = datetime.now(timezone.utc).isoformat()
     if args.samples < 3:
@@ -294,12 +295,14 @@ def main(argv=None):
         if (dest / "snapshots").exists():
             parser.error("choose a fresh verification output directory")
         dest.mkdir(parents=True, exist_ok=True)
-        snapshots = prepare_snapshots(dest, before)
+        snapshots = prepare_snapshots(dest, before, args.baseline)
     else:
         if not verification.exists() or any((dest / name).exists() for name in ("raw.json", "report.md")):
             parser.error("measure requires a matching verify run and no existing raw.json")
         prior = json.loads(verification.read_text())
         snapshots = prior["snapshots"]
+        if git("rev-parse", "--verify", args.baseline + "^{commit}").strip() != snapshots["baseline"]["commit"]:
+            parser.error("baseline differs from verification; use the same --baseline")
         if prior["source_state"] != before or prior["tools"] != pinned_tools:
             parser.error("verification source/tool pins differ; verify in a fresh directory")
         assert_unchanged(dest, before, snapshots, prior["artifacts"], tools, pinned_tools)

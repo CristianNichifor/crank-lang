@@ -1,6 +1,7 @@
 """Controlled comparisons reuse the corpus and keep verification untimed."""
 from pathlib import Path
 import io
+import json
 import random
 import tarfile
 import tempfile
@@ -67,6 +68,19 @@ class OptimizationHarnessTests(unittest.TestCase):
              patch.object(bench.time, "perf_counter_ns", side_effect=AssertionError("clock")):
             with self.assertRaises(SystemExit):
                 bench.main(["measure", "--output-dir", "/unused"])
+
+    def test_measure_rejects_changed_baseline_before_build(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            (directory / "verification.json").write_text(json.dumps({
+                "snapshots": {"baseline": {"commit": "a" * 40}}}))
+            with patch.object(bench, "state", return_value={"dirty": ""}), \
+                 patch.object(bench, "discover_tools", return_value={}), \
+                 patch.object(bench, "tool_pins", return_value={}), \
+                 patch.object(bench, "git", return_value="b" * 40), \
+                 patch.object(bench, "build_commands", side_effect=AssertionError("build")):
+                with self.assertRaises(SystemExit):
+                    bench.main(["measure", "--output-dir", str(directory), "--baseline", "other"])
 
     def test_rss_checks_each_exact_variant_on_large_input_without_timing(self):
         wire, expected = arena.workloads()["large"]
