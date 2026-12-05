@@ -270,14 +270,18 @@ class OwningBufferTests(unittest.TestCase):
         declarations = ITEM + """
             fn touch(x: mut i32) {}
             fn use_view(x: []u8) {}
+            fn use_view_with_edit(x: []u8, n: i32) {}
             fn inspect(rows: mut Buffer(Item)) -> i32 { return rows.len as i32 }
             fn check(rows: mut Buffer(Item), item: Item) -> !void {
         """
         for statement, code in [
             ('let a = rows[0]', 'E122'), ('let a = move rows[0]', 'E122'),
-            ('let a = rows[0].bytes', 'E122'), ('let v = view(rows)', 'E122'),
-            ('let v = rows[0..1]', 'E122'), ('let v = view(rows[0].bytes)', 'E122'),
-            ('let v = rows[0].bytes[0..1]', 'E122'), ('use_view(rows[0].bytes)', 'E122'),
+            ('let a = rows[0].bytes', 'E122'),
+            ('let v = view(rows) let copied = v[0]', 'E122'),
+            ('let v = rows[0..1] let copied = v[0]', 'E122'),
+            ('let v = view(rows[0].bytes) try buffer_grow(mut rows,2) assert_eq(v.len,0)', 'E172'),
+            ('let v = rows[0].bytes[0..1] try buffer_grow(mut rows,2) assert_eq(v.len,1)', 'E172'),
+            ('use_view_with_edit(rows[0].bytes, inspect(mut rows))', 'E172'),
             ('rows[0].id = 6', 'E110'),
             ('rows[0].bytes[0] = 5', 'E110'),
             # Owning for-mut iteration is legal now; its element alias still never transfers.
@@ -292,6 +296,21 @@ class OwningBufferTests(unittest.TestCase):
         ]:
             with self.subTest(statement=statement):
                 self.assert_rejected(declarations + statement + ' return }', code)
+
+    def test_readonly_owner_views_are_admitted_without_copying_elements(self):
+        declarations = ITEM + """
+            fn use_view(x: []u8) {}
+            fn check(rows: mut Buffer(Item)) -> !void {
+        """
+        for statement in (
+            'let v = view(rows) assert_eq(v.len,rows.len)',
+            'let v = rows[0..1] assert_eq(v.len,1)',
+            'let v = view(rows[0].bytes) assert_eq(v.len,rows[0].bytes.len)',
+            'let v = rows[0].bytes[0..1] assert_eq(v.len,1)',
+            'use_view(rows[0].bytes)',
+        ):
+            with self.subTest(statement=statement):
+                lower(self.checked(declarations + statement + ' return }'))
 
     def test_reserve_element_admission(self):
         prefix = ITEM + ' type Data { points: [2]i32 } '

@@ -285,9 +285,9 @@ empty collection and `buffer_push(mut items, move item)` transfers one item into
 it. Push never grows implicitly; a full push consumes and destroys the offered item, returns
 `buffer full`, and preserves the existing prefix. Cleanup visits only committed
 elements. Scalar projections and call-scoped mutable field/inner-buffer arguments
-are supported. Owner replacement and views or clones of owning elements remain excluded. Read-only
-iteration uses scoped aliases; views of copyable inner storage remain tied to the
-original owner.
+are supported. Cloning owning elements remains excluded. Read-only
+iteration and owning-element slices use aliases; their backing storage remains
+tied to the original owner.
 `buffer_pop(mut items)` returns the last element or returns `buffer empty`, retaining
 reserved backing. `buffer_grow(mut items, minimum)` explicitly increases capacity;
 allocation failure leaves all existing elements intact. Growth temporarily needs
@@ -433,18 +433,19 @@ Returning a view into a local array, temporary, or consumed buffer is rejected.
 Read-only slice and `ref` parameters can supply returned views. Stored or returned ref-backed
 views require an exact-type stable argument place. `core.text.as_bytes(text)`
 borrows Text bytes without allocation, including Arena-backed Text. Local views use `let`;
-stored views and mutable returned views remain unsupported. Slice elements cannot
-contain owners (`E122`): borrowing an array of owning enums or buffers is not yet
-supported. Buffers of admitted copyable elements can be borrowed as `[]T`, including
-record and fixed-array elements, under the same origin rules.
+stored views and mutable returned views remain unsupported. Admitted owning
+elements can also be borrowed as read-only `[]T`, including nested records, enums
+and buffers. `core.owned_list.as_slice(T,list)` exposes the initialized prefix
+without allocating or transferring elements.
 
 Map/Set shared lookups can return `!ref T`: a nonowning reference on success or
 `key not found`. The result pins its collection and backing domains, including
 before an error wrapper is inspected. Several shared results may coexist;
 mutation, removal and relocation remain excluded while they are live. No owning
 value is copied. See the [borrowed lookup contract](docs/BORROWED-LOOKUP.md) and
-[example](examples/borrowed-lookup.uni). Reusable slices of owning elements remain
-outside this feature.
+[example](examples/borrowed-lookup.uni). Read-only collection traversal is covered
+by the [owning-slice contract](docs/OWNING-SLICES.md) and
+[example](examples/owning-slices.uni).
 
 `core.views` supplies generic `take` and byte-oriented `trim_ascii`. Try:
 

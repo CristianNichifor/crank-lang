@@ -97,7 +97,7 @@ def duplicate_region(source, parse):
         source,
         r"^(?P<indent> *)for \(uni_u64 (?P<index>u_index_\d+)=0; "
         r"(?P=index)<u_v_\d+; \+\+(?P=index)\) \{\n"
-        r" +uni_type_\d+ \*(?P<prior>u_prior_\d+) = "
+        r" +const uni_type_\d+ \*(?P<prior>u_prior_\d+) = "
         r"&\(\(\(\*u_collection_\d+\)\)\.data\[(?P=index)\]\);$",
         1, "borrowed prior-entry loop", parse,
     )[0]

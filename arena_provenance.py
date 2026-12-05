@@ -168,7 +168,7 @@ class ArenaProvenance:
             if current.name == 'buffer': children = [(ELEMENT, current.elem)]
             elif current.name == 'error': children = [(SUCCESS, current.elem)]
             elif current.name == 'ref': children = [((), current.elem)]
-            elif current.name == 'array': children = [(ELEMENT, current.elem)]
+            elif current.name in {'array', 'slice'}: children = [(ELEMENT, current.elem)]
             elif current.name in self.ir.records:
                 record = self.ir.records[current.name]
                 children = [(('variant', i) if record.kind == 'enum' else ('field', f.value), f.attrs['type'])
@@ -221,7 +221,7 @@ class ArenaProvenance:
         if source.name == target.name == 'array' and source.size == target.size:
             element = self.adapt(Value(project(value.pv, ELEMENT)), source.elem, target.elem)
             return Value(prefix(element.pv, ELEMENT), value.backing)
-        if target.name == 'slice': return Value({}, value.backing)
+        if target.name == 'slice': return Value(prefix(project(value.pv, ELEMENT), ELEMENT), value.backing)
         return value
 
     def place(self, node):
@@ -373,9 +373,9 @@ class ArenaProvenance:
             value = self.expr(node.children[0])
             return self.observe(Value(project(value.pv, ('variant', node.attrs['tag'])), self.address(node) if kind == 'enum_borrow' else frozenset()))
         if kind == 'slice':
-            self.expr(node.children[0])
+            base_value = self.expr(node.children[0])
             for c in node.children[1:]: self.expr(c)
-            return self.observe(Value({}, self.address(node.children[0])))
+            return self.observe(Value(prefix(project(base_value.pv, ELEMENT), ELEMENT), base_value.backing | self.address(node.children[0])))
         if kind == 'binary' and node.value == 'catch':
             left = self.expr(node.children[0]); right = self.expr(node.children[1])
             payload = self.adapt(Value(project(left.pv, SUCCESS), left.backing), node.children[0].attrs['resolved'].elem, ty)
@@ -509,7 +509,7 @@ class ArenaProvenance:
         values = [self.expr(arg) for arg in expression_children(node)]
         if name in {'bytebuf_reserve', 'bytebuf_append_slice'}:
             self.found.allocates_from |= frozenset(values[0].pv.get(SLAB, ())) or frozenset({Atom('system', 0)})
-        if name == 'view': return Value({}, self.address(args[0]))
+        if name == 'view': return Value(prefix(project(values[0].pv, ELEMENT), ELEMENT), values[0].backing | self.address(args[0]))
         if name == 'bytebuf_into_bytes': return Value({SLAB: values[0].pv.get(SLAB, frozenset())})
         known = {'buffer', 'buffer_reserve', 'buffer_fill', 'buffer_capacity', 'clone', 'live_allocations',
                  'read_stdin', 'write_stdout', 'print', 'assert', 'assert_eq', 'fail', 'sqrt',
@@ -562,7 +562,7 @@ class ArenaProvenance:
                     fail(node, 'Allocator is a borrowed-formal-only type')
                 else:
                     value = self.adapt(self.expr(init), init.attrs.get('resolved', VOID), ty)
-                    if ty.name == 'slice': value = Value({}, value.backing | self.address(init))
+                    if ty.name == 'slice': value = Value(prefix(project(value.pv, ELEMENT), ELEMENT), value.backing | self.address(init))
                     if node.attrs.get('borrow_alias'):
                         location = self.place(init)
                         roots = value.atoms() | set(self.address(init))
@@ -580,7 +580,7 @@ class ArenaProvenance:
                 value = self.expr(node.children[0]) if node.children else Value()
                 source = node.children[0].attrs['resolved'] if node.children else VOID
                 if self.function_node.attrs['return'].name == 'slice' and node.children:
-                    value = Value({}, value.backing | self.address(node.children[0]))
+                    value = Value(prefix(project(value.pv, ELEMENT), ELEMENT), value.backing | self.address(node.children[0]))
                 value = self.adapt(value, source, self.function_node.attrs['return'])
                 if self.enforce and any(a.kind == 'local' for a in value.atoms()):
                     fail(node, 'Returned storage cannot outlive its local Arena')
@@ -615,11 +615,15 @@ class ArenaProvenance:
                         parent = self.place(node.children[0])
                         if parent is not None:
                             self.aliases[node.attrs['binding']] = Place(parent.binding, parent.path + ELEMENT, self.address(node.children[0]))
+                        elif not node.attrs['mutable']:
+                            # Readonly computed slices need no writable authority;
+                            # their child PV and backing are carried by the alias.
+                            pass
                         else:
                             self.found.restricted |= frozenset(roots)
                             if self.enforce and (roots or owns(node.children[0].attrs['resolved'].elem, self.ir.records)):
                                 fail(node, 'Cannot normalize an owning or rooted iteration authority')
-                    self.bind(node.attrs['binding'], Value(project(source.pv, ELEMENT), self.address(node.children[0]) if borrowed else frozenset()), node)
+                    self.bind(node.attrs['binding'], Value(project(source.pv, ELEMENT), source.backing | self.address(node.children[0]) if borrowed else frozenset()), node)
                 for _ in range(MAX_PATHS):
                     before = dict(self.values)
                     if node.kind == 'while': self.expr(node.children[0])

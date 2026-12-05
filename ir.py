@@ -182,26 +182,6 @@ class Lowerer:
         for context in self.ir.contexts.values():
             if owns(Ty(context.value),self.ir.records):
                 raise Fault("E122", "Contexts cannot own heap buffers in v0.1; pass buffers explicitly",context.token)
-        # Owning-element slices need a borrowing model distinct from owned arrays.
-        # Reject them rather than allowing owns(slice) to imply ownership transfer.
-        seen_types = set()
-        def validate_borrowed_type(ty, node):
-            if ty in seen_types: return
-            seen_types.add(ty)
-            if ty.name == "slice" and owns(ty.elem,self.ir.records):
-                raise Fault("E122", "Views of owning elements are not supported; borrow numeric storage or match the owning value",node.token)
-            if ty.elem: validate_borrowed_type(ty.elem,node)
-        def validate_borrowed_nodes(node):
-            def value(item):
-                if isinstance(item,Ty): validate_borrowed_type(item,node)
-                elif isinstance(item,Node): validate_borrowed_nodes(item)
-                elif isinstance(item,list):
-                    for child in item: value(child)
-                elif isinstance(item,dict):
-                    for child in item.values(): value(child)
-            for child in node.children: validate_borrowed_nodes(child)
-            value(node.attrs)
-        for fn in self.ir.functions.values(): validate_borrowed_nodes(fn)
         check_ownership(self.ir)
         import math
         def validate_literal(node,negative=False):

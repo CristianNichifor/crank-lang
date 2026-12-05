@@ -66,3 +66,8 @@ export fn with_capacity_in(comptime T: Type, a: mut Allocator, capacity: usize) 
     let storage = try allocator_reserve(mut a, T, capacity)
     return List(T) { storage: move storage }
 }
+
+// Read-only descriptor over the initialized prefix; elements are never copied.
+export fn as_slice(comptime T: Type, list: ref List(T)) -> []T {
+    return list.storage.view()
+}

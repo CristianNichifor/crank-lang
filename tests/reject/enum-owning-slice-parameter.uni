@@ -1,4 +1,4 @@
-// expect: E122
+// expect: E172
 enum E { Empty, Bytes(Buffer(u8)) }
-fn inspect(data: []E) {}
+fn inspect(data: mut []E) {}
 fn main() {}

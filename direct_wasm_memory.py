@@ -1175,7 +1175,8 @@ class MemoryEmitter(FunctionEmitter):
         by_address = n.attrs["mutable"] or n.attrs.get("borrow_alias")
         fields = self.cached_slice(source) if not by_address else None
         if fields is None:
-            code, base = self.capture(self.place(source) if by_address else self.expr(source), ty)
+            source_code = self.expr(source) if ty.name == "slice" else self.place(source) if by_address else self.expr(source)
+            code, base = self.capture(source_code, ty)
             part, length = self.capture(self.length(local_get(base), ty), Ty("usize")); code += part
         else:
             code, length = b"", fields[1]

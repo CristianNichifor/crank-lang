@@ -181,9 +181,9 @@ class CBackend:
         if n.kind in {"name", "member", "index", "deref"}:
             return self.place(n)
         return self.expr(n)
-    def capture_place(self, value, ty, prefix):
+    def capture_place(self, value, ty, prefix, *, readonly=False):
         pointer = self.fresh(prefix)
-        self.line(f"{self.ctype(ty)} *{pointer} = &({value});")
+        self.line(f"{'const ' if readonly else ''}{self.ctype(ty)} *{pointer} = &({value});")
         return f"(*{pointer})"
     def place(self, n):
         if n.kind == "deref":
@@ -933,7 +933,8 @@ class CBackend:
                     self.env[n.value] = self.raw_array_lvalue(n, raw)
                     return
                 place = self.place(n.children[0])
-                self.env[n.value] = self.capture_place(place, ty, n.value)
+                self.env[n.value] = self.capture_place(place, ty, n.value,
+                                                      readonly=not n.attrs.get("alias_mutable"))
                 return
             value = self.borrow(n.children[0]) if ty.name == "slice" else self.expr(n.children[0])
             if n.attrs.get("arena_backing_storage"):
@@ -998,9 +999,14 @@ class CBackend:
             source = n.children[0]; ty = self.ty(source)
             alias = n.attrs.get("borrow_alias")
             raw = self.byte_storage(source) if n.attrs["mutable"] else None
-            value = raw if raw is not None else self.place(source) if n.attrs["mutable"] or alias else self.expr(source)
+            if alias and ty.name == "slice":
+                # Only the descriptor is copied; element aliases use its original
+                # backing storage, including a descriptor returned by a helper.
+                value = self.expr(source)
+            else:
+                value = raw if raw is not None else self.place(source) if n.attrs["mutable"] or alias else self.expr(source)
             if alias:
-                value = self.capture_place(value, ty, "collection")
+                value = self.capture_place(value, ty, "collection", readonly=not n.attrs["mutable"])
             length = self.length(value, ty)
             if alias:
                 length = self.temporary(Ty("usize"), length)
@@ -1008,7 +1014,7 @@ class CBackend:
             self.line(f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {{"); self.indent += 1
             element = f"{raw}[{i}]" if raw is not None else f"({value}).data[{i}]"
             if alias:
-                element = self.capture_place(element, ty.elem, n.value)
+                element = self.capture_place(element, ty.elem, n.value, readonly=not n.attrs["mutable"])
             elif not n.attrs["mutable"]:
                 element = self.temporary(ty.elem, element)
             self.loops.append(len(self.scopes)); self.block(n.attrs["body"], {n.value: element}); self.loops.pop()

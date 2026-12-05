@@ -59,7 +59,7 @@ class DestructionTests(unittest.TestCase):
             self.assertFalse(plan.owns)
             self.assertEqual(plan.actions, ())
         borrowed = self.plans.plan(Ty('slice', BUFFER))
-        self.assertTrue(borrowed.owns)  # Preserve ownership.owns policy.
+        self.assertFalse(borrowed.owns)  # Borrowed descriptors never own their pointees.
         self.assertEqual(borrowed.actions, ())
 
     def test_buffer_release_clears_descriptor(self):

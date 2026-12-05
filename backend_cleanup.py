@@ -91,6 +91,10 @@ class DestructionPlans:
     def _plan(self, ty):
         if ty.name == 'ref':
             return DestructionPlan(ty, False)
+        if ty.name == 'slice':
+            if ty.elem is None:
+                raise ValueError('Missing slice element type')
+            return DestructionPlan(ty, False)
         if ty.name == 'Arena':
             return DestructionPlan(ty, True, (ReleaseArena(),))
         if ty.name == 'ByteBuf':
@@ -101,7 +105,7 @@ class DestructionPlans:
             element = self.plan(ty.elem)
             prefix = (ForEachBuffer(element),) if element.owns else ()
             return DestructionPlan(ty, True, (*prefix, ReleaseBuffer()))
-        if ty.name in {'error', 'array', 'slice'}:
+        if ty.name in {'error', 'array'}:
             if ty.elem is None:
                 raise ValueError(f'Missing element type: {ty.name}')
             if ty.name == 'array' and (type(ty.size) is not int or ty.size < 0):
@@ -113,8 +117,6 @@ class DestructionPlans:
                     actions = (OnSuccess(child),)
                 elif ty.name == 'array':
                     actions = (ForEach(ty.size, child),)
-            # Match ownership.owns even for slices: borrowed storage is never
-            # destroyed, regardless of the ownership of its element type.
             return DestructionPlan(ty, child.owns, actions)
         if ty.name in self.records:
             record = self.records[ty.name]

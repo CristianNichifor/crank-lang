@@ -16,6 +16,7 @@ ROOT=Path(__file__).resolve().parent
 
 # Proven direct-backend coverage must not silently regress into unsupported skips.
 DIRECT_REQUIRED = {
+    "examples/owning-slices.uni",
     "examples/borrowed-lookup.uni",
     "examples/readonly-views.uni",
     "tests/pass/fixed-region.uni", "tests/pass/key-policy.uni", "tests/pass/allocator-authority.uni",

@@ -161,7 +161,7 @@ class BorrowedAccessTests(unittest.TestCase):
             ('let leaked = row', 'E122'), ('take(row)', 'E122'),
             ('take(move row)', 'E160'), ('let a = row.bytes', 'E122'),
             ('let copy = try clone(row.bytes)', 'E122'), ('row.bytes[0] = 9', 'E110'),
-            ('set(mut row.id)', 'E110'), ('let v = view(rows)', 'E122'),
+            ('set(mut row.id)', 'E110'), ('let v = view(rows) let copied = v[0]', 'E122'),
             ('try buffer_push(mut rows, Row {id: 1, bytes: try buffer(u8, 1)})', 'E172'),
             ('defer set(mut rows[0].id)', 'E172'),
         ]:
@@ -170,7 +170,7 @@ class BorrowedAccessTests(unittest.TestCase):
                               'fn visit(rows:mut Buffer(Row))->!void { '
                               'for row in rows { assert_eq(row.id,1) ' + statement + ' } return }', code)
         self.rejected('enum E { V([1]Buffer(u8)) } fn f(e:E) { match borrow e { '
-                      'E.V(a) { let v = view(a) assert_eq(v.len,1) } } }', 'E122')
+                      'E.V(a) { let v = view(a) let copied = v[0] } } }', 'E122')
         self.rejected(WORD + 'fn build()->E { return E.V([2]u8{1,2}) } '
                       'fn f(){ match borrow build(){ E.V(_) {} } }', 'E122')
 

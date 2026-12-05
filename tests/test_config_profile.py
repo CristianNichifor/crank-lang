@@ -102,3 +102,17 @@ class ConfigProfileTests(unittest.TestCase):
                     self.assertEqual(counters['memcpy_requested_bytes'], 1)  # key only
                     self.assertEqual(counters['decoded_value_bytes'], 3)
                     self.assertEqual(counters['entry_growth_copied_bytes'], 0)
+
+
+class ConfigNativeAnchorTests(unittest.TestCase):
+    def test_native_profile_requires_exact_readonly_prior_entry_anchor(self):
+        emitter = profile_config_native.CBackend(profile_config_native.checked(profile_config_native.PROGRAM))
+        source, _ = emitter.generate()
+        profile_config_native.derive_sources(emitter, source)
+        parse = profile_config_native.function_region(source, profile_config_native.function_symbol(
+            emitter, 'core/config.uni', 'parse'))
+        loop = profile_config_native.duplicate_region(source, parse)[0]
+        self.assertEqual(loop[0].count('const '), 1)
+        changed = source[:loop.start()] + loop[0].replace('const ', '', 1) + source[loop.end():]
+        with self.assertRaisesRegex(ValueError, 'borrowed prior-entry loop: expected 1 generated C anchors, found 0'):
+            profile_config_native.derive_sources(emitter, changed)

@@ -301,11 +301,12 @@ buffer, or slice. `data[start..end]` borrows a half-open range; both bounds are
 required and must satisfy `0 <= start <= end <= data.len`, including empty ranges.
 Invalid bounds trap. Local views use immutable `let` bindings.
 
-Slice element types cannot contain owning buffer storage (`E122`). For example,
-`[]Buffer(u8)` and a view of an array of owning enums are rejected until borrowing
-of owning elements is specified. Views of admitted buffer elements are supported:
-`bytes.view()` for `bytes: Buffer(u8)` produces `[]u8`, whose elements do not own
-storage.
+Slice elements may be admitted finite owning types. The descriptor never owns
+its elements: read-only traversal aliases the original initialized elements,
+and indexed owning projections cannot be copied or moved. Owning-element slices
+cannot grant mutable access or be cloned into new owning storage. Computed slice
+expressions are evaluated once for traversal. Their backing owners and child
+allocation domains remain retained. See [owning slices](docs/OWNING-SLICES.md).
 
 A function may return `[]T` originating only from its read-only slice or `ref`
 parameters. For a ref-backed result to be stored or returned, the caller must supply an

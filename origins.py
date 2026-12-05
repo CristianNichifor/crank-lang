@@ -133,7 +133,7 @@ class Origins:
         if kind == "prefix":
             roots = self.expression(node.children[0], borrowed, exclusive)
             if node.value == "move":
-                if borrowed_type(node.children[0].attrs["resolved"]): return roots
+                if node.children[0].attrs["resolved"].name == "slice" or borrowed_type(node.children[0].attrs["resolved"]): return roots
                 held = set(borrowed)
                 for identity in self.live & self.active:
                     if identity in self.redirects:

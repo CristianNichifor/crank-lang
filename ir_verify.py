@@ -74,6 +74,7 @@ def verify_ir(ir):
         for p in fn.attrs['params']:
             if p.attrs.get('comptime'):
                 fail('compile-time parameter survived lowering', p)
+            if p.attrs['type'].name == 'slice' and owns(p.attrs['type'].elem, ir.records) and p.attrs.get('mutable'): fail('mutable view of owning elements', p)
             if borrowed_type(p.attrs['type']) and p.attrs.get('mutable'): fail('mutable borrowed descriptor', p)
             if p.attrs.get('mutable') and p.attrs.get('readonly'):
                 fail('parameter has conflicting borrow modes', p)
@@ -89,13 +90,26 @@ def verify_ir(ir):
                 elif node.kind == 'destructure':
                     for binding in node.attrs['bindings']: declaration(binding, binding.attrs.get('resolved'))
                 elif node.kind == 'for':
+                    source_type = node.children[0].attrs['resolved']
+                    if source_type.name == 'slice' and owns(source_type.elem, ir.records) and node.attrs.get('mutable'): fail('mutable iteration over owning slice', node)
                     declaration(node, node.children[0].attrs['resolved'].elem)
                     if node.attrs.get('borrow_alias') or node.attrs.get('mutable'):
                         borrowed.add(node.attrs['binding'])
                 for key in ('body', 'else'): collect(node.attrs.get(key, ()))
         collect(fn.children)
 
+        def readonly_owner_projection(node):
+            if node.kind == 'index':
+                source = node.children[0].attrs.get('resolved')
+                if source is not None and source.name == 'slice' and owns(source.elem, ir.records):
+                    return True
+            return node.kind in {'member', 'index', 'deref', 'enum_borrow'} and readonly_owner_projection(node.children[0])
+
         def visit(node, capability=None):
+            if node.kind == 'assign' and readonly_owner_projection(node.children[0]):
+                fail('write through an owning-element view', node)
+            if node.kind == 'prefix' and node.value == 'mut' and readonly_owner_projection(node.children[0]):
+                fail('mutable borrow through an owning-element view', node)
             if 'resolved' in node.attrs:
                 concrete(node.attrs['resolved'], node)
             elif node.kind in {'literal', 'name', 'member', 'index', 'slice', 'cast', 'binary', 'call', 'array', 'record', 'enum_is', 'enum_take', 'enum_borrow'}:

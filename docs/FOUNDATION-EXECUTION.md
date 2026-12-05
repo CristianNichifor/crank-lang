@@ -280,8 +280,8 @@ Report SHA-256: `a0da43ec93aa580e9739865f5f6564ebb131a7141fac5015c75cacb6993fe2f
 Sixteen focused regression methods passed independently. No timings were run.
 
 See [read-only library access](READONLY-LIBRARY-ACCESS.md). Generic borrowed
-lookup results (`!ref V`) and reusable slices of owning elements remain separate,
-unimplemented designs. No threading or cross-thread safety claim is made.
+lookup results (`!ref V`) and reusable slices of owning elements were separate
+follow-up slices; see the entries below. No threading or cross-thread safety claim is made.
 
 
 ## Shared borrowed lookup results
@@ -306,4 +306,27 @@ Log SHA-256: `08faddedbdf7cef5d67371297d27062d3a0f142073e1fc522a42b506e0f17fc4`.
 Report SHA-256: `b995d602a4a81ab32687108dea726b86fa8087dddf7a9b60b2af93785faf4f3e`.
 Twenty-five independent focused methods passed; the split-native example also
 passed ASan/UBSan/LeakSanitizer with stack-use-after-return checking. No timings
-were run. Reusable read-only slices of owning elements remain unimplemented.
+were run. Read-only owning-element slices are the following integration slice.
+
+
+## Read-only owning-element slices
+
+`[]T` now borrows admitted owning elements
+without transferring their ownership. `List.as_slice`, helper returns, ranges,
+shared element references and read-only traversal preserve backing roots and
+nested allocation-domain dependencies. Computed traversal sources run once.
+Mutable owning-element slices, owner extraction/copy and stored views remain
+excluded. The descriptor layout and collection allocation policy are unchanged.
+
+See [OWNING-SLICES.md](OWNING-SLICES.md). No benchmark or threading claim is made.
+
+The full `/tmp/owning-slices-gate-2` passed 1,151/1,151 checks, compiler units,
+119 native sanitizer fixtures and 610 differential entry comparisons across
+154 supported fixtures, zero unsupported. All 26 pre-gate pins matched.
+Log SHA-256: `a290751e0f3dd5887829e0f120c97cbe504e16ff667dfd42a1a4ffbbc037ea46`.
+Report SHA-256: `1d28500ea1e8f6a9b85af1f3e10c9e92417c6d05564659c974944b8817854f4e`.
+Seventeen independent focused methods passed; the split-native example passed
+ASan/UBSan/LeakSanitizer with stack-use-after-return checking. The first run's
+unit failures (stale admission expectations and a generated-C profile anchor)
+are preserved at `/tmp/owning-slices-gate`; its failed report is explicitly named
+`failed-run-report.json`. The corrected rerun had zero failures. No timings ran.

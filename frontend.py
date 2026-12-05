@@ -580,6 +580,8 @@ class Checker:
         elif ty.name == "slice":
             if not allow_slice: self.fail("E120", "Views cannot be embedded in records, arrays, or error unions", node, "Use []T for read-only local views, parameters, and inferred-origin returns.")
             self.valid_type(ty.elem, node)
+            if self.owns_value(ty.elem) and self.buffer_element_kind(ty.elem, site=node) is None:
+                self.fail('E122', 'Views of owning elements require storable pointees', node)
         elif ty.name in {"array", "error"}:
             if ty.name == "array":
                 size = affine.as_affine(ty.size)
@@ -720,7 +722,7 @@ class Checker:
     def contains_owning_buffer(self, ty, seen=None, *, include_bytebuf=False):
         if include_bytebuf and ty == BYTEBUF:
             return True
-        if ty.name == "buffer":
+        if ty.name in {"buffer", "slice"}:
             return self.buffer_element_kind(ty.elem) == "owning"
         if ty.elem:
             return self.contains_owning_buffer(ty.elem, seen, include_bytebuf=include_bytebuf)
@@ -736,8 +738,9 @@ class Checker:
                    for field in declaration.children)
 
     def require_viewable(self, ty, node):
-        if ty.name == "buffer" and self.contains_owning_buffer(ty):
-            self.fail("E122", "Views of owning buffer elements are not supported", node)
+        # Views borrow their pointees, including owners; they never own/copy them.
+        if ty.name in {'array', 'buffer', 'slice'} and self.owns_value(ty.elem) and self.buffer_element_kind(ty.elem, site=node) is None:
+            self.fail('E122', 'A view requires storable elements', node)
 
     def compatible(self, want, got):
         if want == got: return True
@@ -751,7 +754,7 @@ class Checker:
         """All possible payloads must have a printer, not just the current variant."""
         if ty.name in NUMBERS | self.generics | {"bool", "str"}: return True
         if ty.name in {"array", "slice", "buffer"}:
-            return (ty.name != "buffer" or not self.contains_owning_buffer(ty)) and self.printable(ty.elem, visiting)
+            return (ty.name not in {"buffer", "slice"} or not self.contains_owning_buffer(ty)) and self.printable(ty.elem, visiting)
         declaration = self.nominal_declaration(ty)
         if declaration is None or ty in visiting: return False
         visiting = visiting | {ty}
@@ -879,6 +882,8 @@ class Checker:
                         else: seen_runtime = True
                         if p.value in self.scopes[0]: self.fail("E104", f"Duplicate parameter {p.value}", p)
                         self.valid_type(p.attrs["type"], p, True)
+                        if p.attrs['type'].name == 'slice' and p.attrs['mutable'] and self.owning_element(p.attrs['type'].elem):
+                            self.fail('E172', 'Views of owning elements are read-only', p)
                         if borrowed_type(p.attrs["type"]) and p.attrs["mutable"]:
                             self.fail("E172", "Borrowed descriptors are immutable", p)
                         if p.attrs["type"].name in ALLOCATOR_TYPES and not p.attrs["mutable"]:
@@ -930,6 +935,8 @@ class Checker:
         if root is None or root == "context" or (n.kind == "prefix" and n.value == "mut"):
             self.fail("E122", "A borrow requires a stable local, parameter, or alias place", n)
     def mutable(self, n, owning_ok=False):
+        if n.attrs.get('readonly_slice_projection'):
+            self.fail('E110', 'Views of owning elements cannot grant mutable access', n)
         if n.attrs.get("owning_element_projection") and not owning_ok:
             self.fail("E110", "Owning buffer element projections are read-only", n)
         if n.kind == "member" and n.value == "len" and n.children[0].attrs.get("resolved", VOID).name in {"array", "slice", "buffer", "str"}:
@@ -1075,9 +1082,13 @@ class Checker:
             source = n.children[0]
             ty = self.expr(source, projection_base=True)
             if ty.name not in {"array", "slice", "buffer"}: self.fail("E103", "for requires an array or slice", n)
-            borrowed = ty.name == "buffer" and self.contains_owning_buffer(ty)
+            borrowed = self.owning_element(ty.elem)
+            if borrowed and self.buffer_element_kind(ty.elem, site=n) is None:
+                self.fail('E122', 'Borrowed iteration requires storable owning elements', n)
+            if ty.name in {'slice', 'array'} and borrowed and n.attrs['mutable']:
+                self.fail('E172', 'Views of owning elements cannot be iterated mutably', n)
             if borrowed:
-                self.borrow_place(source)
+                if ty.name != 'slice': self.borrow_place(source)
                 n.attrs["borrow_alias"] = True
                 if n.attrs["mutable"]: n.attrs["alias_mutable"] = True
             elif n.attrs["mutable"]:
@@ -1099,15 +1110,21 @@ class Checker:
             self.caps.append(n.value); self.block(n.attrs["body"]); self.caps.pop()
         elif n.kind in {"break", "continue"}:
             if not self.loop: self.fail("E106", f"{n.kind} outside a loop", n)
+    def owning_element(self, ty):
+        # Symbolic nominal types must use the same elaborated storage classifier
+        # as Buffer; their template name alone is not in concrete records yet.
+        return self.buffer_element_kind(ty) == 'owning' or self.owns_value(ty)
+
     def owns_value(self, ty):
         from ownership import owns
+        if ty.name in {'slice', 'ref'}: return False
         return owns(ty, self.records) or self.contains_owning_buffer(ty)
     def check_projection(self, n, ty, readonly_slice=False, owning_ok=False):
         if ty.name in NUMBERS | {"bool"} | self.generics:
             return
-        if n.attrs.get("owning_element_projection") and not owning_ok:
+        if n.attrs.get("owning_element_projection") and not owning_ok and not (readonly_slice and ty.name in {'array', 'buffer', 'slice'}):
             self.fail("E122", "Owning buffer elements expose only read-only scalar projections", n)
-        if n.attrs.get("borrowed_projection") and not (readonly_slice and ty.name in {"array", "buffer"}) and not (owning_ok and n.attrs.get("alias_mut")) and not (n.attrs.get("alias_mut") and not self.owns_value(ty)):
+        if n.attrs.get("borrowed_projection") and not (readonly_slice and ty.name in {"array", "buffer", "slice"}) and not (owning_ok and n.attrs.get("alias_mut")) and not (n.attrs.get("alias_mut") and not self.owns_value(ty)):
             self.fail("E122", "A borrowed aggregate requires a projection or a read-only view", n)
     def read_through(self, n, ty, owning=False):
         if ty.name != 'ref': return ty
@@ -1175,6 +1192,8 @@ class Checker:
             base = self.read_through(source, self.expr(source, projection_base=True), owning=True)
             if source.attrs.get("owning_element_projection"):
                 n.attrs["owning_element_projection"] = True
+            if source.attrs.get('readonly_slice_projection'):
+                n.attrs['readonly_slice_projection'] = True
             if source.attrs.get("borrowed_projection"):
                 n.attrs["borrowed_projection"] = True
                 if source.attrs.get("alias_mut"): n.attrs["alias_mut"] = True
@@ -1201,8 +1220,10 @@ class Checker:
             base = self.read_through(source, self.expr(source, projection_base=True), owning=True); idx = self.expr(n.children[1])
             if base.name not in {"array", "slice", "buffer"}: self.fail("E103", "Indexing requires an array or slice", n)
             if idx.name not in NUMBERS - {"f32", "f64"}: self.fail("E103", "Index must be an integer", n)
-            if source.attrs.get("owning_element_projection") or (base.name == "buffer" and self.contains_owning_buffer(base)):
+            if source.attrs.get("owning_element_projection") or self.owning_element(base.elem):
                 n.attrs["owning_element_projection"] = True
+            if source.attrs.get('readonly_slice_projection') or (base.name == 'slice' and self.owning_element(base.elem)):
+                n.attrs['readonly_slice_projection'] = True
             if source.attrs.get("borrowed_projection"):
                 n.attrs["borrowed_projection"] = True
                 if source.attrs.get("alias_mut"): n.attrs["alias_mut"] = True

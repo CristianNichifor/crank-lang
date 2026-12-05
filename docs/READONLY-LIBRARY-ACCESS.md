@@ -67,7 +67,8 @@ aliases to existing slots, never snapshot owning elements. Descriptor copying,
 ranging, helper returns and inner field views must retain the containing root
 and all backing domains. Writable slices of owning elements remain excluded;
 existing explicitly mutable Buffer iteration is a different operation. These
-requirements are not satisfied merely by removing the current admission check.
+requirements are not satisfied merely by removing the admission check. The
+implementation and its validation status are recorded in [OWNING-SLICES.md](OWNING-SLICES.md).
 
 ## Validation checkpoint
 
