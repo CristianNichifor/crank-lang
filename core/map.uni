@@ -1,6 +1,6 @@
 module core.map
 
-import core.text.{Text,from_slice,eq_slice,hash_unstable,hash_bytes_unstable}
+import core.text.{Text,from_slice,eq_slice,hash_unstable,hash_bytes_unstable,as_bytes}
 import core.utf8.{validate}
 
 // Bounded string-keyed table: keys are validated UTF-8 stored as Text, lookup is
@@ -60,6 +60,24 @@ export fn get(comptime V: Type, map: mut Map(V), key: []u8) -> !V {
     let b = bucket_of(map.active, key)
     for mut entry in map.buckets[b].items {
         if eq_slice(mut entry.key, key) { return entry.value }
+    }
+    return fail("key not found")
+}
+
+// Shared lookup; no value copy or allocation. The result retains this map.
+export fn get_ref(comptime V: Type, map: ref Map(V), key: []u8) -> !ref V {
+    let b = bucket_of(map.active, key)
+    for entry in map.buckets[b].items {
+        if as_bytes(entry.key) == key { return ref entry.value }
+    }
+    return fail("key not found")
+}
+
+// Borrow the stored key (including an empty Text), not the query slice.
+export fn get_key_ref(comptime V: Type, map: ref Map(V), key: []u8) -> !ref Text {
+    let b = bucket_of(map.active, key)
+    for entry in map.buckets[b].items {
+        if as_bytes(entry.key) == key { return ref entry.key }
     }
     return fail("key not found")
 }

@@ -282,3 +282,28 @@ Sixteen focused regression methods passed independently. No timings were run.
 See [read-only library access](READONLY-LIBRARY-ACCESS.md). Generic borrowed
 lookup results (`!ref V`) and reusable slices of owning elements remain separate,
 unimplemented designs. No threading or cross-thread safety claim is made.
+
+
+## Shared borrowed lookup results
+
+`ref T` and `!ref T` results now carry nonowning references with inferred backing
+origins. Explicit `ref place` capture, dereference IR, immutable wrapper forwarding,
+try/catch propagation and scalar-copy detachment work across all four engines.
+Stored references, mutable wrappers, owner extraction, whole-wrapper pointer
+printing/equality and public borrowed exports are rejected. No public ABI,
+allocator policy or collection layout changed.
+
+Map/KeyMap `get_ref` borrows values; `get_key_ref` borrows stored keys. Set/KeySet
+`get_ref` borrows stored keys. Lookups allocate nothing, retain the containing
+collection/domain roots and release query-key dependencies after the call.
+Existing copy/consume APIs remain unchanged. See [BORROWED-LOOKUP.md](BORROWED-LOOKUP.md).
+
+The full `/tmp/borrowed-results-gate` passed 1,146/1,146 cases, compiler units
+(631 methods inventoried separately), 118 native sanitizer fixtures and 608
+recorded differential entry comparisons across 153 supported fixtures, zero
+unsupported. All 28 pre-gate file pins matched, independently audited.
+Log SHA-256: `08faddedbdf7cef5d67371297d27062d3a0f142073e1fc522a42b506e0f17fc4`.
+Report SHA-256: `b995d602a4a81ab32687108dea726b86fa8087dddf7a9b60b2af93785faf4f3e`.
+Twenty-five independent focused methods passed; the split-native example also
+passed ASan/UBSan/LeakSanitizer with stack-use-after-return checking. No timings
+were run. Reusable read-only slices of owning elements remain unimplemented.

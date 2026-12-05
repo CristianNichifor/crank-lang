@@ -5,7 +5,7 @@ pin all possible backing bindings until their final use. The analysis is deliber
 conservative about branches, loops, fields of the same root, and ambient contexts.
 """
 from collections import defaultdict, deque
-from frontend import Fault, BUFFER_MUTATION_INTRINSICS, TYPE_OPERAND_POSITIONS, BYTEBUF_MUTATION_INTRINSICS, ARENA_INTRINSICS, ALLOCATOR_INTRINSICS
+from frontend import borrowed_type, Fault, BUFFER_MUTATION_INTRINSICS, TYPE_OPERAND_POSITIONS, BYTEBUF_MUTATION_INTRINSICS, ARENA_INTRINSICS, ALLOCATOR_INTRINSICS
 from liveness import expression_children
 from ownership import owns
 
@@ -19,7 +19,7 @@ class Origins:
         self.ir = ir
         self.info = ir.binding_info
         self.summaries = {name: set() for name, fn in ir.functions.items()
-                          if fn.attrs["return"].name == "slice"}
+                          if fn.attrs["return"].name == "slice" or borrowed_type(fn.attrs["return"])}
         self.enforce = False
         self.views = {}
         self.live = set()
@@ -31,7 +31,7 @@ class Origins:
         raise Fault(code, message, node.token)
 
     def place_identity(self, node):
-        while node.kind in {"member", "index", "slice", "enum_borrow", "prefix"}:
+        while node.kind in {"member", "index", "slice", "enum_borrow", "prefix", "deref"}:
             node = node.children[0]
         return node.attrs.get("binding") if node.kind == "name" else None
 
@@ -125,7 +125,7 @@ class Origins:
                 roots = set(self.views.get(identity, {identity}))
             self.check_read(roots, exclusive, node)
             return roots
-        if kind in {"member", "index", "slice", "enum_borrow"}:
+        if kind in {"member", "index", "slice", "enum_borrow", "deref"}:
             roots = self.expression(node.children[0], borrowed, exclusive)
             for child in node.children[1:]:
                 self.expression(child, borrowed | roots, exclusive)
@@ -133,12 +133,14 @@ class Origins:
         if kind == "prefix":
             roots = self.expression(node.children[0], borrowed, exclusive)
             if node.value == "move":
+                if borrowed_type(node.children[0].attrs["resolved"]): return roots
                 held = set(borrowed)
                 for identity in self.live & self.active:
                     if identity in self.redirects:
                         held.update(self.redirects[identity][0])
                 self.check_write(roots, held, exclusive, node.children[0])
                 return {TEMPORARY}
+            if node.value == "ref": return roots
             if node.value == "try":
                 self.check_defers(0)
                 return roots
@@ -148,9 +150,9 @@ class Origins:
         if kind == "binary":
             left = self.expression(node.children[0], borrowed, exclusive)
             left_type = node.children[0].attrs["resolved"]
-            keep = left if left_type.name == "slice" or owns(left_type,self.ir.records) else set()
-            self.expression(node.children[1], borrowed | keep, exclusive)
-            return set()
+            keep = left if left_type.name == "slice" or borrowed_type(left_type) or owns(left_type,self.ir.records) else set()
+            right = self.expression(node.children[1], borrowed | keep, exclusive)
+            return left | right if node.value == "catch" and borrowed_type(node.attrs["resolved"]) else set()
         for child in expression_children(node):
             self.expression(child, borrowed, exclusive)
         if node.attrs.get("resolved") and node.attrs["resolved"].name in {"array", "buffer"}:
@@ -183,7 +185,7 @@ class Origins:
             else:
                 # Slice arguments and builtin inspection keep storage borrowed for
                 # the entire call, including evaluation of later arguments.
-                is_view = parameter is not None and (parameter.attrs["type"].name == "slice" or parameter.attrs.get("readonly"))
+                is_view = parameter is not None and (parameter.attrs["type"].name == "slice" or borrowed_type(parameter.attrs["type"]) or parameter.attrs.get("readonly"))
                 inspected = not function and name in {"view", "print", "assert_eq", "clone", "write_stdout"}
                 if is_view or inspected:
                     held.update(roots)
@@ -210,6 +212,7 @@ class Origins:
         if node.attrs.get('resolved') != target:
             return False
         def place(value):
+            if value.kind == 'deref': return True
             if value.kind == 'name':
                 return value.attrs.get('binding') is not None
             if value.kind in {'member', 'index', 'enum_borrow'}:
@@ -222,7 +225,7 @@ class Origins:
 
     def returned_parameter(self, root, info):
         return (info['kind'] == 'parameter' and not info['mutable']
-                and (info['type'].name == 'slice' or root in self.readonly_parameters))
+                and (info['type'].name == 'slice' or borrowed_type(info['type']) or root in self.readonly_parameters))
 
     def validate_view(self, roots, node, returned=False):
         if not self.enforce:
@@ -236,7 +239,7 @@ class Origins:
                     self.fail("E171", "Returned views may originate only from read-only slice or ref parameters; this path refers to local, owned, or mutable storage", node)
 
     def bind_origins(self, node, roots):
-        self.validate_view(roots, node)
+        if roots or node.attrs["resolved"].name != "error": self.validate_view(roots, node)
         identity = node.attrs["binding"]
         self.views[identity] = roots
         self.info[identity]["origins"] = set(roots)
@@ -347,7 +350,7 @@ class Origins:
                 roots = self.expression(node.children[0])
                 if node.attrs.get("borrow_alias"):
                     self.bind_alias(node, roots)
-                elif node.attrs["resolved"].name == "slice":
+                elif node.attrs["resolved"].name == "slice" or borrowed_type(node.attrs["resolved"]):
                     self.bind_origins(node, roots)
                 elif node.attrs["resolved"].name == "Arena" and roots:
                     # Retain backing storage without treating Arena operations
@@ -375,8 +378,8 @@ class Origins:
                     self.expression(right)
             elif node.kind == "return":
                 roots = self.expression(node.children[0]) if node.children else set()
-                if self.function.attrs["return"].name == "slice":
-                    self.validate_view(roots, node, returned=True)
+                if self.function.attrs["return"].name == "slice" or borrowed_type(self.function.attrs["return"]):
+                    if roots or self.function.attrs["return"].name != "error": self.validate_view(roots, node, returned=True)
                     self.returned.update(roots)
                 self.check_defers(0)
                 falls_through = False
@@ -434,7 +437,7 @@ class Origins:
         for parameter in function.attrs["params"]:
             identity = parameter.attrs["binding"]
             self.active.add(identity)
-            if parameter.attrs["type"].name == "slice":
+            if parameter.attrs["type"].name == "slice" or borrowed_type(parameter.attrs["type"]):
                 if parameter.attrs["mutable"]:
                     self.redirects[identity] = ({identity}, True)
                 else:

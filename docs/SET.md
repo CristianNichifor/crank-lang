@@ -56,3 +56,10 @@ and `insert_in` are nongeneric, importing `core.set` selects the arena-capable
 hosted runtime even when only the default methods are called. Those methods
 still allocate in the default domain, but the generated runtime and native
 allocation headers differ from a program without Arena support.
+
+## Shared borrowed lookup
+
+`get_ref(set: ref Set,key: []u8) -> !ref Text` borrows the stored Text key without
+allocation or ownership transfer. Missing and invalid queries return
+`key not found`. The result retains the Set; the query slice does not back it.
+See [the borrowed lookup contract](BORROWED-LOOKUP.md) for status and restrictions.

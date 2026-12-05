@@ -1,6 +1,6 @@
 module core.key_set
 
-import core.key_map.{Map,new,new_in,len,contains,add,add_in,take}
+import core.key_map.{Map,new,new_in,len,contains,add,add_in,take,get_key_ref}
 
 export type Set(comptime K: Type, comptime P: Type) {
     private members: Map(K,bool,P)
@@ -40,4 +40,8 @@ export fn remove(comptime K: Type, comptime P: Type, set: mut Set(K,P), key: ref
 
 export fn size(comptime K: Type, comptime P: Type, set: mut Set(K,P)) -> usize {
     return len(K,bool,P,mut set.members)
+}
+
+export fn get_ref(comptime K: Type, comptime P: Type, set: ref Set(K,P), key: ref K) -> !ref K {
+    return get_key_ref(K,bool,P,set.members,key)
 }

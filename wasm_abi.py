@@ -5,6 +5,8 @@ Scalars pass by value; usize is always i64. Aggregates pass as i32 addresses of
 caller-owned snapshot copies, so later argument evaluation cannot mutate an
 already evaluated value argument. Mutable arguments pass the original i32 address.
 Aggregate results use a hidden FIRST i32 output pointer and no Wasm result.
+A plain ref result is a nonowning i32 address; an error/ref result retains the
+aggregate error protocol with an i32 success pointer in its payload.
 A using function receives its context address as a trailing i32 parameter.
 
 Storage is exactly BackendLayouts(records).layout(ty, 'wasm32'), including empty
@@ -41,7 +43,12 @@ def align(value, alignment=ALIGNMENT):
 
 def is_aggregate(ty):
     """Classify a concrete language type; type support is checked by the emitter."""
-    return ty != VOID and ty.name not in SCALARS
+    return ty != VOID and ty.name not in SCALARS and ty.name != 'ref'
+
+
+def value_type(ty):
+    """References carry an address without making their pointee a scalar."""
+    return 'i32' if ty.name == 'ref' else SCALARS[ty.name]
 
 
 def signature(fn):
@@ -55,7 +62,7 @@ def signature(fn):
         ty = param.attrs['type']
         if param.attrs.get('comptime') or ty == VOID or ty.name == 'Type':
             raise ValueError('ABI parameters must be concrete runtime values')
-        params.append('i32' if param.attrs['mutable'] or param.attrs.get('readonly') or is_aggregate(ty) else SCALARS[ty.name])
+        params.append('i32' if param.attrs['mutable'] or param.attrs.get('readonly') or is_aggregate(ty) else value_type(ty))
     if fn.attrs.get('using'):
         params.append('i32')
-    return tuple(params), None if aggregate_result or result == VOID else SCALARS[result.name]
+    return tuple(params), None if aggregate_result or result == VOID else value_type(result)

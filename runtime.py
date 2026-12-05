@@ -39,6 +39,14 @@ class EnumPayloadRef:
     enum: EnumValue
     def get(self): return self.enum.value
 
+
+@dataclass(frozen=True)
+class ReadonlyReference:
+    """An internal borrowed-result handle, never a copy of the pointee owner."""
+    place: object
+    def get(self): return self.place.get()
+    def __deepcopy__(self, memo): return self
+
 class SystemAllocator:
     """Opaque process-lifetime authority with no owning cleanup."""
     def __deepcopy__(self, memo): return self
@@ -255,6 +263,11 @@ class Interpreter:
                                             for x, y in zip(a, b))
         return a == b
     def ref(self, n):
+        if n.kind == "deref":
+            reference = self.expr(n.children[0])
+            if not isinstance(reference, ReadonlyReference):
+                raise Fault("R003", "Expected a borrowed-result reference", n.token)
+            return reference
         if n.kind == "name": return self.cell(n.value, n)
         if n.kind == "member": return Ref(self.expr(n.children[0]), n.value)
         if n.kind == "index":
@@ -473,6 +486,9 @@ class Interpreter:
         return value if ty and owns(ty, self.checker.records) else copy.deepcopy(value)
     def _expr(self, n):
         k = n.kind
+        if k == "deref": return self.ref(n).get()
+        if k == "prefix" and n.value == "ref":
+            return ReadonlyReference(self.ref(n.children[0]))
         if k == "literal": return n.value
         if k == "name":
             if n.value == "context": return self.capabilities[-1][1]
@@ -914,7 +930,7 @@ class Interpreter:
             elif p.attrs.get("readonly"):
                 synthetic = (arg.kind == "member" and arg.value == "len"
                              and self.resolve(arg.children[0].attrs["resolved"]).name in {"array", "slice", "buffer", "str"})
-                bindings[p.value] = self.ref(arg) if arg.kind in {"name", "member", "index", "enum_borrow"} and not synthetic else Cell(copy.deepcopy(self.expr(arg)))
+                bindings[p.value] = self.ref(arg) if arg.kind in {"name", "member", "index", "enum_borrow", "deref"} and not synthetic else Cell(copy.deepcopy(self.expr(arg)))
             elif p.attrs["mutable"]: bindings[p.value] = self.ref(arg.children[0])
             else: bindings[p.value] = Cell(copy.deepcopy(self.adapt(self.expr(arg), arg.attrs["resolved"], p.attrs["type"], arg)))
         return self.invoke(fn, bindings, mapping)

@@ -3,7 +3,7 @@
 This pass validates representation contracts, not source ownership or lifetime
 soundness. Those remain the responsibility of ownership/origins/provenance.
 """
-from frontend import Fault, Ty, TYPES, expression_children
+from frontend import Fault, Ty, TYPES, expression_children, mentions_ref, borrowed_type
 from ownership import owns
 
 
@@ -14,6 +14,8 @@ class IRInvariantError(Fault):
 
 def addressable(node):
     """Synthetic lengths are values; actual fields/elements retain storage."""
+    if node.kind == 'deref':
+        return node.children[0].attrs.get('resolved', Ty('void')).name == 'ref'
     if node.kind == 'name':
         return 'binding' in node.attrs or node.value == 'context'
     if node.kind == 'member':
@@ -34,10 +36,14 @@ def verify_ir(ir):
     def concrete(ty, node):
         if not isinstance(ty, Ty):
             fail('missing concrete runtime type', node)
+        if mentions_ref(ty):
+            target = ty.elem if ty.name == 'ref' else ty.elem.elem if borrowed_type(ty) else None
+            if target is None or mentions_ref(target) or target.name in {'slice', 'error'}:
+                fail('nested or stored borrowed-result type', node)
         if ty in concrete_types: return
         if ty.args or ty.name == 'Type':
             fail('unlowered compile-time type ' + str(ty), node)
-        if ty.name in {'array', 'slice', 'buffer', 'error'}:
+        if ty.name in {'array', 'slice', 'buffer', 'error', 'ref'}:
             concrete(ty.elem, node)
             if ty.name == 'array' and (type(ty.size) is not int or ty.size < 0):
                 fail('nonconcrete array length', node)
@@ -47,10 +53,13 @@ def verify_ir(ir):
 
     for record in ir.records.values():
         for field in record.children:
+            if mentions_ref(field.attrs.get('type')): fail('stored borrowed-result field', field)
             concrete(field.attrs.get('type'), field)
 
     for fn in ir.functions.values():
         concrete(fn.attrs.get('return'), fn)
+        if fn.attrs.get('export') and (borrowed_type(fn.attrs['return']) or any(borrowed_type(p.attrs['type']) for p in fn.attrs['params'])):
+            fail('borrowed result in public ABI', fn)
         declared = set()
         borrowed = set()
         def declaration(node, ty):
@@ -65,6 +74,7 @@ def verify_ir(ir):
         for p in fn.attrs['params']:
             if p.attrs.get('comptime'):
                 fail('compile-time parameter survived lowering', p)
+            if borrowed_type(p.attrs['type']) and p.attrs.get('mutable'): fail('mutable borrowed descriptor', p)
             if p.attrs.get('mutable') and p.attrs.get('readonly'):
                 fail('parameter has conflicting borrow modes', p)
             declaration(p, p.attrs.get('type'))
@@ -73,6 +83,7 @@ def verify_ir(ir):
         def collect(body):
             for node in body:
                 if node.kind == 'bind':
+                    if borrowed_type(node.attrs['resolved']) and node.attrs.get('mutable'): fail('mutable borrowed descriptor', node)
                     declaration(node, node.attrs.get('resolved'))
                     if node.attrs.get('borrow_alias'): borrowed.add(node.attrs['binding'])
                 elif node.kind == 'destructure':
@@ -104,6 +115,10 @@ def verify_ir(ir):
                         fail('reference disagrees with binding metadata', node)
                     if node.kind == 'drop' and (identity in borrowed or not owns(ty, ir.records)):
                         fail('cleanup targets borrowed or nonowning storage', node)
+            if node.kind == 'deref':
+                source = node.children[0].attrs.get('resolved')
+                if source is None or source.name != 'ref' or source.elem != node.attrs.get('resolved') or not node.attrs.get('borrowed_projection'):
+                    fail('invalid borrowed-result dereference', node)
             if node.kind == 'call':
                 name, args = ir.call_parts(node)
                 target = ir.functions.get(name)

@@ -89,6 +89,8 @@ class DestructionPlans:
             self._active.remove(ty)
 
     def _plan(self, ty):
+        if ty.name == 'ref':
+            return DestructionPlan(ty, False)
         if ty.name == 'Arena':
             return DestructionPlan(ty, True, (ReleaseArena(),))
         if ty.name == 'ByteBuf':

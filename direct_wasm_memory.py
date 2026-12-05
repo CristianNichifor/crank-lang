@@ -11,7 +11,7 @@ guards against synchronous reentry into the same instance.
 from frontend import Ty, VOID, BOOL
 from liveness import expression_children
 from backend_sequence import plan_call, Parameter, StepKind
-from wasm_abi import SCALARS, is_aggregate, signature, align, STACK_BOTTOM, STACK_TOP, ALIGNMENT
+from wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_BOTTOM, STACK_TOP, ALIGNMENT
 from wasm_binary import (OP, BLOCK_VOID, VALTYPE, uleb, const, call, local_get,
                          local_set, global_get, global_set, memory_op,
                          memory_copy, memory_fill)
@@ -26,12 +26,12 @@ def add_offset(address, offset):
 
 
 def load(ty, offset=0):
-    op = "i32.load8_u" if ty.name in {"u8", "bool"} else SCALARS[ty.name] + ".load"
+    op = "i32.load8_u" if ty.name in {"u8", "bool"} else value_type(ty) + ".load"
     return memory_op(op, offset=offset)
 
 
 def store(ty, offset=0):
-    op = "i32.store8" if ty.name in {"u8", "bool"} else SCALARS[ty.name] + ".store"
+    op = "i32.store8" if ty.name in {"u8", "bool"} else value_type(ty) + ".store"
     return memory_op(op, offset=offset)
 
 
@@ -45,7 +45,7 @@ def address_taken_bindings(fn, ir):
     pending = list(fn.children)
     while pending:
         node = pending.pop()
-        if node.kind == "prefix" and node.value in {"mut", "move"}:
+        if node.kind == "prefix" and node.value in {"mut", "move", "ref"}:
             target = node.children[0]
             if target.kind == "name" and "binding" in target.attrs:
                 taken.add(target.attrs["binding"])
@@ -132,7 +132,7 @@ class MemoryEmitter(FunctionEmitter):
 
     def local(self, ty):
         index = self.param_count + len(self.locals)
-        self.locals.append("i32" if is_aggregate(ty) else SCALARS[ty.name])
+        self.locals.append("i32" if is_aggregate(ty) else value_type(ty))
         return index
 
     def layout(self, ty):
@@ -322,7 +322,7 @@ class MemoryEmitter(FunctionEmitter):
         return code
 
     def base_place(self, n):
-        return self.place(n) if n.kind in {"name", "member", "index"} else self.expr(n)
+        return self.place(n) if n.kind in {"name", "member", "index", "deref"} else self.expr(n)
 
     def name_storage(self, name):
         if name == "context":
@@ -330,6 +330,8 @@ class MemoryEmitter(FunctionEmitter):
         return self.env[name]
 
     def place(self, n):
+        if n.kind == "deref":
+            return self.expr(n.children[0])
         if n.kind == "name":
             address = self.name_storage(n.value)
             if isinstance(address, int):
@@ -377,7 +379,7 @@ class MemoryEmitter(FunctionEmitter):
         source = node.attrs['resolved']
         synthetic_length = (node.kind == "member" and node.value == "len"
                             and node.children[0].attrs["resolved"].name in {"array", "buffer", "slice", "str"})
-        if source == target and not synthetic_length and node.kind in {"name", "member", "index", "enum_borrow"}:
+        if source == target and not synthetic_length and node.kind in {"name", "member", "index", "enum_borrow", "deref"}:
             return self.place(node)
         if self.owns(source) or self.owns(target):
             self.backend.fail(node, "readonly owner arguments require stable storage")
@@ -424,7 +426,7 @@ class MemoryEmitter(FunctionEmitter):
     def expr(self, n):
         ty = n.attrs["resolved"]
         owner = self.owns(ty)
-        if owner and n.kind in {"name", "member", "index"}:
+        if owner and n.kind in {"name", "member", "index", "deref"}:
             return self.place(n)
         code = self.emit_expr(n)
         if owner:
@@ -454,6 +456,10 @@ class MemoryEmitter(FunctionEmitter):
 
     def emit_expr(self, n):
         ty, k = n.attrs["resolved"], n.kind
+        if k == "deref":
+            return self.read(self.place(n),ty)
+        if k == "prefix" and n.value == "ref":
+            return self.place(n.children[0])
         if k == "literal" and ty.name == "str":
             pointer, length = self.backend.intern_string(n.value, n)
             result = self.slot(ty)

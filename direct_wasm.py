@@ -88,7 +88,7 @@ class DirectWasmBackend:
         active.add(ty)
         if ty.name in {"buffer", "ByteBuf", "Arena", "Allocator", "SystemAllocator"}:
             self.needs_allocator = True
-        if ty.name in {"array", "slice", "error", "buffer"}:
+        if ty.name in {"array", "slice", "error", "buffer", "ref"}:
             self.check_type(ty.elem, node, active)
         elif ty.name in {"str", "ByteBuf", "Arena", "Allocator", "SystemAllocator"}:
             pass
@@ -119,7 +119,7 @@ class DirectWasmBackend:
         statements = {"bind", "destructure", "assign", "return", "expr", "with", "defer", "drop", "if", "while", "for", "break", "continue"}
         expressions = {"literal", "name", "binary", "prefix", "cast", "call",
                        "array", "record", "variant", "member", "index", "slice",
-                       "enum_is", "enum_take", "enum_borrow"}
+                       "enum_is", "enum_take", "enum_borrow", "deref"}
         allocation_calls = {"buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
                             "arena", "arena_from_slice", "arena_reserve", "arena_remaining", "arena_reset",
                             "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity"}
@@ -134,7 +134,7 @@ class DirectWasmBackend:
             self.type(n.attrs["resolved"], n, allow_void=True)
             if n.kind == "literal" and n.attrs["resolved"].name == "str":
                 self.intern_string(n.value, n)
-            if n.kind == "prefix" and n.value not in {"-", "!", "mut", "try", "move"}:
+            if n.kind == "prefix" and n.value not in {"-", "!", "mut", "try", "move", "ref"}:
                 self.fail(n, f"unsupported prefix {n.value}")
             if n.kind == "call":
                 name, args = self.ir.call_parts(n)
@@ -179,8 +179,8 @@ class DirectWasmBackend:
             block(fn.children)
         for name in self.ir.exports.values():
             fn = self.ir.functions[name]
-            if (fn.attrs.get("using") or is_aggregate(fn.attrs["return"])
-                    or any(p.attrs["mutable"] or p.attrs.get("readonly") or is_aggregate(p.attrs["type"])
+            if (fn.attrs.get("using") or is_aggregate(fn.attrs["return"]) or fn.attrs["return"].name == "ref"
+                    or any(p.attrs["mutable"] or p.attrs.get("readonly") or is_aggregate(p.attrs["type"]) or p.attrs["type"].name == "ref"
                            for p in fn.attrs["params"])):
                 self.fail(fn, "public exports require scalar parameters/results and no using capability; export a scalar adapter")
         if "main" in self.ir.functions:

@@ -1,0 +1,436 @@
+"""Independent contracts for nonowning ref and !ref result values."""
+import unittest
+import test_arena_domains as helpers
+
+PRELUDE = '''
+fn reserve(comptime T:Type,capacity:usize)->!Buffer(T){return buffer_reserve(T,capacity)}
+fn at(comptime T:Type,items:ref Buffer(T),index:usize)->!ref T {
+    if index>=items.len {return fail("key not found")}
+    return ref items[index]
+}
+'''
+
+
+class BorrowedResultTests(unittest.TestCase):
+    compile=helpers.ArenaDomainTests.compile
+    execute=helpers.ArenaDomainTests.execute
+    def compare(self,source,expected):
+        return helpers.ArenaDomainTests.compare(self,PRELUDE+source,expected)
+    def reject(self,source,codes=('E103','E110','E120','E122','E160','E171','E172')):
+        from frontend import Fault
+        with self.assertRaises(Fault) as caught:self.compile(PRELUDE+source)
+        self.assertIn(caught.exception.diagnostic.code,codes)
+        self.assertFalse(caught.exception.diagnostic.code.startswith('I'))
+
+    def test_present_empty_owner_missing_and_shared_references_do_not_allocate(self):
+        self.compare('''
+            fn length(data:ref Buffer(u8))->usize{return data.len}
+            fn work()->!i32 {
+                mut items=try reserve(Buffer(u8),1)
+                let empty=try buffer_reserve(u8,0) try buffer_push(mut items,move empty)
+                assert_eq(live_allocations(),1)
+                let raw=at(Buffer(u8),items,0)
+                let first=try raw let second=try at(Buffer(u8),items,0)
+                assert_eq(length(first),0) assert_eq(second.len,0)
+                let fallback=at(Buffer(u8),items,1) catch try at(Buffer(u8),items,0)
+                assert_eq(live_allocations(),1) assert_eq(fallback.len,0)
+                return 43
+            }
+            export fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        ''',43)
+
+    def test_field_and_slice_projection_generic_forwarding_and_scalar_copy(self):
+        self.compare('''
+            type Packet{bytes:Buffer(u8),number:i32}
+            fn relay(comptime T:Type,value:ref T)->ref T{return ref value}
+            fn inspect(packet:ref Packet)->usize{return packet.bytes.len}
+            fn work()->!i32 {
+                mut packets=try buffer_reserve(Packet,1)
+                let bytes=try buffer_fill(2,7 as u8)
+                try buffer_push(mut packets,Packet{bytes:move bytes,number:9})
+                let found=try at(Packet,packets,0)
+                let forwarded=relay(Packet,found)
+                let view=forwarded.bytes.view()
+                assert_eq(inspect(found),2) assert_eq(view[1],7 as u8)
+                let copied=found.number
+                try buffer_grow(mut packets,2)
+                assert_eq(copied,9)
+                return 47
+            }
+            export fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        ''',47)
+
+    def test_catch_unions_two_maps_and_forwarded_try_preserves_both_roots(self):
+        self.compare('''
+            fn choose(comptime T:Type,a:ref Buffer(T),b:ref Buffer(T),missing:bool)->!ref T {
+                if missing {return at(T,a,9) catch try at(T,b,0)}
+                return at(T,a,0)
+            }
+            fn forward(comptime T:Type,a:ref Buffer(T),b:ref Buffer(T),missing:bool)->!ref T {
+                return choose(T,a,b,missing)
+            }
+            fn work()->!i32 {
+                mut a=try buffer_reserve(i32,1) try buffer_push(mut a,7)
+                mut b=try buffer_reserve(i32,1) try buffer_push(mut b,9)
+                let found=try forward(i32,a,b,true)
+                assert_eq(live_allocations(),2)
+                return number(found)+44
+            }
+            fn number(value:ref i32)->i32{return value}
+            export fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        ''',53)
+
+    def test_uninspected_error_wrapper_pins_owner_until_later_use(self):
+        prefix='''fn work()->!void {
+            mut items=try buffer_reserve(i32,1) try buffer_push(mut items,7)
+            let pending=at(i32,items,0)
+        '''
+        for action in ('try buffer_grow(mut items,2)','items[0]=9','consume(move items)'):
+            with self.subTest(action=action):
+                self.reject('fn consume(items:Buffer(i32)){} '+prefix+action+' let found=try pending return}')
+
+    def test_ref_projection_blocks_owner_mutation_and_copying_owned_fields(self):
+        prefix='''type Packet{bytes:Buffer(u8),number:i32}
+            fn consume(bytes:Buffer(u8)){}
+            fn work()->!void {
+                mut items=try buffer_reserve(Packet,1)
+                let bytes=try buffer_fill(1,7 as u8)
+                try buffer_push(mut items,Packet{bytes:move bytes,number:9})
+                let found=try at(Packet,items,0)
+        '''
+        for action in ('found.number=1','try buffer_grow(mut found.bytes,2)',
+                       'let duplicate=found.bytes','consume(move found.bytes)',
+                       'try buffer_grow(mut items,2)'):
+            with self.subTest(action=action):
+                self.reject(prefix+action+' assert_eq(found.number,9) return}')
+
+    def test_local_temporary_mutable_and_consumed_backing_cannot_escape(self):
+        for source in (
+            'fn bad()->ref i32 {let value=7 return ref value}',
+            'fn bad(value:i32)->ref i32{return ref value}',
+            'fn bad(value:mut i32)->ref i32{return ref value}',
+            'fn bad()->!ref Buffer(u8){let value=try buffer_reserve(u8,0) return ref value}',
+            'fn lend(value:ref i32)->ref i32{return ref value} fn main(){let value=lend(7)}',
+        ):
+            with self.subTest(source=source[:60]):self.reject(source)
+
+    def test_reference_values_are_not_storable_or_public_owner_abi(self):
+        for source in (
+            'type Stored{value:ref i32}',
+            'enum Stored{Value(ref i32)}',
+            'context Stored{value:ref i32}',
+            'type Box(comptime T:Type){code:i32} fn main(){let tag=Box(ref i32){code:0}}',
+            'export fn bad(value:ref i32)->ref i32{return ref value}',
+        ):
+            with self.subTest(source=source[:60]):self.reject(source,('E103','E120','E122','E130','E172','E184'))
+
+    def test_temporary_error_wrapper_forwarding_and_recursive_generic_reborrow(self):
+        self.compare('''
+            fn pass(comptime T:Type,result:!ref T)->!ref T{return result}
+            fn recursive(comptime T:Type,items:ref Buffer(T),depth:usize)->!ref T {
+                if depth==0 {return at(T,items,0)}
+                return recursive(T,items,depth-1)
+            }
+            fn number(value:ref i32)->i32{return value}
+            fn work()->!i32 {
+                mut items=try buffer_reserve(i32,1) try buffer_push(mut items,7)
+                let a=try pass(i32,at(i32,items,0))
+                let alias=a
+                let moved=move alias
+                let b=try recursive(i32,items,3)
+                assert_eq(live_allocations(),1) assert_eq(number(alias),7)
+                return number(moved)+number(b)+45
+            }
+            export fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        ''',59)
+
+    def test_nested_mixed_arena_storage_retains_slab_and_child_domains(self):
+        self.compare('''
+            type Packet{bytes:Buffer(u8),number:i32}
+            fn work()->!i32 {
+                mut outer=try arena(256) mut inner=try arena(64)
+                mut items=try arena_reserve(mut outer,Packet,1)
+                mut bytes=try arena_reserve(mut inner,u8,1)
+                try buffer_push(mut bytes,7 as u8)
+                try buffer_push(mut items,Packet{bytes:move bytes,number:9})
+                let found=try at(Packet,items,0)
+                let view=found.bytes.view()
+                assert_eq(live_allocations(),4) assert_eq(view[0],7 as u8)
+                arena_reset(mut outer) arena_reset(mut inner)
+                assert_eq(arena_remaining(mut outer),256) assert_eq(arena_remaining(mut inner),64)
+                return 61
+            }
+            export fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        ''',61)
+
+    def test_uninspected_wrapper_and_projected_view_block_each_arena_reset(self):
+        prefix='''type Packet{bytes:Buffer(u8),number:i32}
+            fn work()->!void {
+                mut outer=try arena(256) mut inner=try arena(64)
+                mut items=try arena_reserve(mut outer,Packet,1)
+                mut bytes=try arena_reserve(mut inner,u8,1)
+                try buffer_push(mut bytes,7 as u8)
+                try buffer_push(mut items,Packet{bytes:move bytes,number:9})
+                let pending=at(Packet,items,0)
+        '''
+        for domain in ('outer','inner'):
+            with self.subTest(domain=domain):
+                self.reject(prefix+'arena_reset(mut '+domain+') let found=try pending assert_eq(found.number,9) return}')
+                self.reject(prefix+'let found=try pending let view=found.bytes.view() arena_reset(mut '+domain+') assert_eq(view[0],7 as u8) return}')
+
+    def test_whole_error_reference_cannot_be_stored_or_mutably_reborrowed(self):
+        for source in (
+            'type Stored{value:!ref i32}',
+            'fn bad(value:mut !ref i32){}',
+            'fn bad(value:ref ref i32){}',
+        ):
+            with self.subTest(source=source):self.reject(source,('E103','E120','E122','E130','E172'))
+
+    def test_deferred_borrow_and_early_try_exit_keep_owner_until_cleanup(self):
+        self.compare('''
+            fn inspect(value:ref Buffer(u8)){assert_eq(value[0],7 as u8)}
+            fn fail_now()->!void{return fail("expected")}
+            fn visit(items:ref Buffer(Buffer(u8)),trace:mut i32)->!void {
+                let found=try at(Buffer(u8),items,0)
+                defer inspect(found)
+                defer assert_eq(live_allocations(),2)
+                trace+=1 try fail_now() return
+            }
+            fn work()->!i32 {
+                mut items=try reserve(Buffer(u8),1)
+                let bytes=try buffer_fill(1,7 as u8) try buffer_push(mut items,move bytes)
+                mut trace=0 visit(items,mut trace) catch assert(true)
+                assert_eq(trace,1) return 67
+            }
+            export fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        ''',67)
+
+    def test_key_map_queries_end_while_stored_key_and_empty_value_borrows_live(self):
+        self.compare('''
+            import core.key_map.{Map,new,add,get_ref,get_key_ref,take}
+            fn hash(key:ref Buffer(u8))->u64{return 0}
+            fn equal(a:ref Buffer(u8),b:ref Buffer(u8))->bool{return a.view()==b.view()}
+            keypolicy Bytes(Buffer(u8)){hash:hash,equal:equal}
+            fn work()->!i32 {
+                mut map=try new(Buffer(u8),Buffer(u8),Bytes,8)
+                let a=try buffer_fill(1,1 as u8) let empty=try buffer_reserve(u8,0)
+                try add(Buffer(u8),Buffer(u8),Bytes,mut map,move a,move empty)
+                let b=try buffer_fill(1,2 as u8) let value=try buffer_fill(1,9 as u8)
+                try add(Buffer(u8),Buffer(u8),Bytes,mut map,move b,move value)
+                let query=try buffer_fill(1,1 as u8)
+                let found=try get_ref(Buffer(u8),Buffer(u8),Bytes,map,query)
+                let other_query=try buffer_fill(1,1 as u8)
+                let key=try get_key_ref(Buffer(u8),Buffer(u8),Bytes,map,other_query)
+                assert_eq(live_allocations(),5)
+                assert_eq(found.len,0) assert_eq(key[0],1 as u8)
+                let final_query=try buffer_fill(1,1 as u8)
+                let owned=try take(Buffer(u8),Buffer(u8),Bytes,mut map,final_query)
+                assert_eq(owned.len,0)
+                return 71
+            }
+            export fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        ''',71)
+
+    def test_map_missing_value_is_distinct_from_present_empty_owner(self):
+        self.compare('''
+            import core.map.{Map,new,add,get_ref,get_key_ref}
+            import core.text.{as_bytes}
+            fn work()->!i32 {
+                mut map=try new(Buffer(u8),8)
+                let empty=try buffer_reserve(u8,0)
+                try add(Buffer(u8),mut map,[1]u8{97},move empty)
+                let found=try get_ref(Buffer(u8),map,[1]u8{97})
+                let stored_key=try get_key_ref(Buffer(u8),map,[1]u8{97})
+                assert_eq(found.len,0) assert_eq(as_bytes(stored_key),[1]u8{97})
+                let missing=get_ref(Buffer(u8),map,[1]u8{98})
+                let fallback=missing catch try get_ref(Buffer(u8),map,[1]u8{97})
+                assert_eq(fallback.len,0)
+                return 73
+            }
+            export fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        ''',73)
+
+    def test_live_map_result_blocks_rehash_set_remove_and_transfer(self):
+        prefix='''import core.map.{Map,new,add,get_ref,set,remove,take}
+            fn consume(map:Map(i32)){}
+            fn work()->!void {
+                mut map=try new(i32,1) try add(i32,mut map,[1]u8{97},7)
+                let pending=get_ref(i32,map,[1]u8{97})
+        '''
+        for action in ('try add(i32,mut map,[1]u8{98},9)',
+                       'try set(i32,mut map,[1]u8{97},9)',
+                       'remove(i32,mut map,[1]u8{97})',
+                       'try take(i32,mut map,[1]u8{97})',
+                       'consume(move map)'):
+            with self.subTest(action=action):
+                self.reject(prefix+action+' let found=try pending return}')
+
+    def test_key_set_query_can_drop_while_stored_key_remains_borrowed(self):
+        self.compare('''
+            import core.key_set.{Set,create,insert,get_ref,remove}
+            fn hash(key:ref Buffer(u8))->u64{return 0}
+            fn equal(a:ref Buffer(u8),b:ref Buffer(u8))->bool{return a.view()==b.view()}
+            keypolicy Bytes(Buffer(u8)){hash:hash,equal:equal}
+            fn work()->!i32 {
+                mut set=try create(Buffer(u8),Bytes,8)
+                let key=try buffer_fill(1,7 as u8)
+                assert(try insert(Buffer(u8),Bytes,mut set,move key))
+                let query=try buffer_fill(1,7 as u8)
+                let stored=try get_ref(Buffer(u8),Bytes,set,query)
+                assert_eq(live_allocations(),3)
+                assert_eq(stored[0],7 as u8)
+                let again=try buffer_fill(1,7 as u8)
+                assert(remove(Buffer(u8),Bytes,mut set,again))
+                return 79
+            }
+            export fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        ''',79)
+
+    def test_catch_union_wrapper_retains_both_possible_roots(self):
+        prefix='''fn choose(a:ref Buffer(i32),b:ref Buffer(i32))->!ref i32 {
+                return at(i32,a,9) catch try at(i32,b,0)
+            }
+            fn work()->!void {
+                mut a=try buffer_reserve(i32,1) try buffer_push(mut a,7)
+                mut b=try buffer_reserve(i32,1) try buffer_push(mut b,9)
+                let pending=choose(a,b)
+        '''
+        for name in ('a','b'):
+            with self.subTest(root=name):
+                self.reject(prefix+'try buffer_grow(mut '+name+',2) let value=try pending return}')
+
+    def test_fixed_region_borrowed_result_cleanup_and_backing_scrub(self):
+        raw='[64]u8{'+','.join(['85']*64)+'}'
+        self.compare('''
+            fn number(value:ref i32)->i32{return value}
+            fn work()->!i32 {
+                mut raw=BACKING mut space=try arena_from_slice(mut raw)
+                mut items=try arena_reserve(mut space,i32,1)
+                try buffer_push(mut items,7)
+                let value=try at(i32,items,0)
+                let copied=number(value)
+                arena_reset(mut space) assert_eq(arena_remaining(mut space),64)
+                assert_eq(raw[0],0 as u8) assert_eq(raw[63],85 as u8)
+                return copied+76
+            }
+            export fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        '''.replace('BACKING',raw),83)
+
+    def test_whole_error_reference_has_no_pointer_comparison_or_format_contract(self):
+        prefix='''fn work()->!void {
+            mut items=try buffer_reserve(i32,1) try buffer_push(mut items,7)
+            let pending=at(i32,items,0)
+        '''
+        for action in ('print(pending)','assert_eq(pending,pending)','assert(pending==pending)','assert(pending!=pending)'):
+            with self.subTest(action=action):self.reject(prefix+action+' return}')
+
+    def test_ref_identifier_is_contextual_in_ordinary_value_positions(self):
+        self.compare('''
+            fn identity(ref:i32)->i32{return ref}
+            export fn probe()->i32 {
+                let ref=7
+                print(ref)
+                assert_eq(identity(ref),7)
+                assert_eq(live_allocations(),0)
+                return 89
+            }
+        ''',89)
+
+    def test_failure_only_wrapper_is_valid_and_missing_lookup_still_pins_owner(self):
+        self.compare('''
+            fn absent()->!ref i32{return fail("key not found")}
+            fn number(value:ref i32)->i32{return value}
+            fn work()->!i32 {
+                mut items=try buffer_reserve(i32,1) try buffer_push(mut items,7)
+                let missing=absent()
+                let recovered=missing catch try at(i32,items,0)
+                return number(recovered)+84
+            }
+            export fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        ''',91)
+        self.reject('''fn absent()->!ref i32{return fail("key not found")}
+            fn work()->!void {let missing=absent() let value=try missing return}
+        ''',('E171',))
+        self.reject('''fn work()->!void {
+            mut items=try buffer_reserve(i32,1) try buffer_push(mut items,7)
+            let missing=at(i32,items,9)
+            try buffer_grow(mut items,2)
+            let recovered=missing catch try at(i32,items,0)
+            return
+        }''')
+
+    def test_mutable_local_reference_wrappers_are_rejected(self):
+        for binding in ('mut pending=at(i32,items,0)','mut found=try at(i32,items,0)'):
+            with self.subTest(binding=binding):
+                self.reject('''fn work()->!void {
+                    mut items=try buffer_reserve(i32,1) try buffer_push(mut items,7)
+                '''+binding+' return}',('E170',))
+
+    def test_ref_producing_raw_array_call_is_evaluated_once_after_region_drop(self):
+        raw='[64]u8{'+','.join(['85']*64)+'}'
+        self.compare('''
+            fn raw(data:ref [64]u8,calls:mut i32)->ref [64]u8 {
+                calls+=1 return ref data
+            }
+            fn work()->!i32 {
+                mut bytes=BACKING
+                if true {
+                    mut space=try arena_from_slice(mut bytes)
+                    let allocated=try arena_reserve(mut space,u8,1)
+                    assert_eq(allocated.len,0)
+                }
+                mut calls=0
+                let view=raw(bytes,mut calls).view()
+                assert_eq(calls,1)
+                assert_eq(view[0],0 as u8) assert_eq(view[63],85 as u8)
+                return 97
+            }
+            export fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        '''.replace('BACKING',raw),97)
+
+    def test_reference_layout_cleanup_and_internal_return_abi_are_nonowning(self):
+        from frontend import Ty
+        from ownership import owns
+        from backend_layouts import BackendLayouts
+        from backend_cleanup import DestructionPlans
+        from wasm_abi import signature
+        owner=Ty('buffer',Ty('u8'))
+        reference=Ty('ref',owner)
+        outcome=Ty('error',reference)
+        layouts=BackendLayouts({})
+        plans=DestructionPlans({})
+        self.assertTrue(owns(owner,{}))
+        self.assertTrue(plans.plan(owner).owns)
+        for ty in (reference,outcome):
+            self.assertFalse(owns(ty,{}))
+            self.assertFalse(plans.plan(ty).owns)
+            self.assertEqual(plans.plan(ty).actions,())
+        for target,width in (('native64',8),('wasm32',4)):
+            layout=layouts.layout(reference,target)
+            self.assertEqual((layout.size,layout.alignment),(width,width))
+            error=layouts.layout(outcome,target)
+            payload=next(field.layout for field in error.fields if field.name=='value')
+            self.assertEqual((payload.size,payload.alignment),(width,width))
+        ir=self.compile('''fn lend(value:ref Buffer(u8))->ref Buffer(u8){return ref value}
+            fn maybe(value:ref Buffer(u8))->!ref Buffer(u8){return ref value}''')
+        self.assertEqual(signature(ir.functions['lend']),(('i32',),'i32'))
+        self.assertEqual(signature(ir.functions['maybe']),(('i32','i32'),None))
+
+    def test_explicit_scalar_copy_detaches_while_inferred_ref_alias_retains_root(self):
+        self.compare('''
+            fn work()->!i32 {
+                mut space=try arena(64) mut items=try arena_reserve(mut space,u8,1)
+                try buffer_push(mut items,7 as u8)
+                let reference=try at(u8,items,0)
+                let copied:u8=reference
+                arena_reset(mut space)
+                assert_eq(copied,7 as u8) return 101
+            }
+            export fn probe()->i32{let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        ''',101)
+        self.reject('''fn work()->!void {
+            mut space=try arena(64) mut items=try arena_reserve(mut space,u8,1)
+            try buffer_push(mut items,7 as u8)
+            let reference=try at(u8,items,0) let copied=reference
+            arena_reset(mut space) assert_eq(copied,7 as u8) return
+        }''')

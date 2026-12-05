@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 import copy
 import affine
 from collections import deque
-from frontend import Node, Ty, VOID, Fault, Checker, NUMBERS, TYPE_OPERAND_POSITIONS
+from frontend import Node, Ty, VOID, Fault, Checker, NUMBERS, TYPE_OPERAND_POSITIONS, borrowed_type
 
 @dataclass
 class ProgramIR:
@@ -147,8 +147,8 @@ class Lowerer:
             if not any(p.attrs["comptime"] for p in fn.attrs["params"]):
                 self.specialize(name, {})
                 if fn.attrs.get("export"):
-                    if any(p.attrs.get("readonly") for p in fn.attrs["params"]):
-                        raise Fault("E172", "Public ref parameters require a scalar adapter", fn.token)
+                    if any(p.attrs.get("readonly") or borrowed_type(p.attrs["type"]) for p in fn.attrs["params"]) or borrowed_type(fn.attrs["return"]):
+                        raise Fault("E172", "Public borrowed parameters/results require a scalar adapter", fn.token)
                     self.ir.exports[fn.attrs.get("public_name", name)] = name
         for i, test in enumerate(n for n in self.checker.program.children if n.kind == "test"):
             fn = copy.deepcopy(test)

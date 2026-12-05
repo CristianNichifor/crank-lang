@@ -163,6 +163,8 @@ class CBackend:
     def length(self, value, ty): return str(ty.size) + "ULL" if ty.name == "array" else f"({value}).len"
     def byte_storage(self, node):
         """Raw byte arrays never undergo typed struct lvalue conversion."""
+        if node.kind == "deref" and self.ty(node).name == "array" and self.ty(node).elem == Ty("u8"):
+            return f"((const unsigned char *){self.expr(node.children[0])})"
         if node.kind == "name":
             return getattr(self, "raw_arrays", {}).get(node.attrs.get("binding"))
         return None
@@ -173,8 +175,10 @@ class CBackend:
         return f"(*(({self.ctype(self.ty(node))} *){pointer}))"
 
     def base_place(self, n):
-        if self.byte_storage(n) is not None: return self.expr(n)
-        if n.kind in {"name", "member", "index"}:
+        raw_deref = n.kind == "deref" and self.ty(n).name == "array" and self.ty(n).elem == Ty("u8")
+        raw_name = n.kind == "name" and n.attrs.get("binding") in getattr(self,"raw_arrays",{})
+        if raw_deref or raw_name: return self.expr(n)
+        if n.kind in {"name", "member", "index", "deref"}:
             return self.place(n)
         return self.expr(n)
     def capture_place(self, value, ty, prefix):
@@ -182,6 +186,8 @@ class CBackend:
         self.line(f"{self.ctype(ty)} *{pointer} = &({value});")
         return f"(*{pointer})"
     def place(self, n):
+        if n.kind == "deref":
+            return f"(*{self.expr(n.children[0])})"
         if n.kind == "name":
             raw = self.byte_storage(n)
             if raw is not None: return self.raw_array_lvalue(n, raw)
@@ -209,7 +215,7 @@ class CBackend:
         source = self.ty(node)
         synthetic_length = (node.kind == "member" and node.value == "len"
                             and node.children[0].attrs["resolved"].name in {"array", "buffer", "slice", "str"})
-        if source == target and not synthetic_length and node.kind in {"name", "member", "index", "enum_borrow"}:
+        if source == target and not synthetic_length and node.kind in {"name", "member", "index", "enum_borrow", "deref"}:
             raw = self.byte_storage(node)
             if raw is not None: return f"((const {self.ctype(target)} *){raw})"
             pointer = self.fresh("readonly")
@@ -347,6 +353,14 @@ class CBackend:
 
     def expr(self, n):
         k, ty = n.kind, n.attrs.get("resolved", VOID)
+        if k == "deref":
+            raw = self.byte_storage(n)
+            if raw is not None:
+                value = self.temporary(ty, f"({self.ctype(ty)}){{0}}", track=False)
+                self.line(f"memcpy(&{value}, {raw}, sizeof({self.ctype(ty)}));")
+                return value
+            place = self.place(n)
+            return place if owns(ty,self.ir.records) else self.temporary(ty,place)
         if k == "literal":
             if type(n.value) is str: value = self.text(n.value)
             elif type(n.value) is bool: value = str(int(n.value))
@@ -398,6 +412,8 @@ class CBackend:
             v = self.expr(n.children[0]); source = self.ty(n.children[0])
             return self.temporary(ty, self.cast(v, source, ty))
         if k == "prefix":
+            if n.value == "ref":
+                return self.temporary(ty,self.readonly_address(n.children[0],ty.elem),track=False)
             if n.value == "move":
                 return self.sequence(plan_move(ty, self.ir.records), n.children)[1][0]
             if n.value == "-" and n.children[0].kind == "literal":

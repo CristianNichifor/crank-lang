@@ -95,3 +95,13 @@ space; only reset after all dependent owners and views have finished does so.
 Even an empty bucket consumes a 16-byte arena header.
 
 See [Arena collections](ARENA-COLLECTIONS.md) for lifetime and budget details.
+
+## Shared borrowed lookup
+
+`get_ref(V,map,key)` borrows a stored value and `get_key_ref(V,map,key)` borrows
+the stored Text key. Both take `ref Map(V)`, return `!ref` results, and report
+`key not found` on absence. They allocate nothing and do not consume query bytes.
+Existing mutable/copy-returning APIs remain unchanged. The entire result pins
+the map and its backing domains; mutation and relocation are excluded while
+a dependent reference is live. See [the borrowed lookup contract](BORROWED-LOOKUP.md)
+for implementation/validation status and restrictions.

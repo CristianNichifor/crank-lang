@@ -6,7 +6,7 @@ only actual arena dependencies become lifetime edges in binding metadata.
 """
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
-from frontend import Fault, Ty, VOID, expression_children, ARENA_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS
+from frontend import borrowed_type, Fault, Ty, VOID, expression_children, ARENA_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS
 from ownership import owns
 
 SLAB = ('slab',)
@@ -167,6 +167,7 @@ class ArenaProvenance:
             children = []
             if current.name == 'buffer': children = [(ELEMENT, current.elem)]
             elif current.name == 'error': children = [(SUCCESS, current.elem)]
+            elif current.name == 'ref': children = [((), current.elem)]
             elif current.name == 'array': children = [(ELEMENT, current.elem)]
             elif current.name in self.ir.records:
                 record = self.ir.records[current.name]
@@ -248,6 +249,22 @@ class ArenaProvenance:
         if location is None:
             # Origins rejects borrowed temporaries. Value projections must not
             # recursively reevaluate themselves while asking for an address.
+            if node.kind == 'deref':
+                value = self.expr(node.children[0])
+                roots = value.backing
+                if node.attrs['resolved'].name in {'buffer', 'ByteBuf'}:
+                    roots |= frozenset(value.pv.get(SLAB, ()))
+                return roots
+            if node.kind in {'member', 'index', 'enum_borrow'}:
+                base = self.expr(node.children[0])
+                roots = self.address(node.children[0]) | base.backing
+                part = ('field', node.value) if node.kind == 'member' else ('variant', node.attrs['tag']) if node.kind == 'enum_borrow' else ELEMENT
+                projected = project(base.pv, part)
+                if node.kind == 'index' and node.children[0].attrs['resolved'].name == 'buffer':
+                    roots |= frozenset(base.pv.get(SLAB, ()))
+                if node.attrs['resolved'].name in {'buffer', 'ByteBuf'}:
+                    roots |= frozenset(projected.get(SLAB, ()))
+                return roots
             return frozenset()
         pv = project(self.values.get(location.binding, Value()).pv, location.path)
         ty = node.attrs.get('resolved', VOID)
@@ -330,12 +347,18 @@ class ArenaProvenance:
                 value = Value(project(self.values.get(location.binding, Value()).pv, location.path), location.backing)
             else: value = self.values.get(identity, Value())
             self.observe(value)  # Deferred reads use the place's backing too.
-            return Value(value.pv, value.backing if ty.name == 'slice' else frozenset())
+            return Value(value.pv, value.backing if ty.name == 'slice' or borrowed_type(ty) else frozenset())
+        if kind == 'deref':
+            value = self.expr(node.children[0])
+            # Value reads copy scalars/arrays; taking this place's address below
+            # separately retains the reference's backing storage.
+            return self.observe(Value(value.pv))
         if kind == 'prefix':
             child = node.children[0]
             if node.value == 'move' and child.attrs.get('resolved', VOID).name in AUTHORITY_TYPES and self.enforce:
                 fail(node, 'Arena cannot be moved')
             value = self.expr(child, arena_operand=arena_operand, constructor=constructor)
+            if node.value == 'ref': return self.observe(Value(value.pv, value.backing | self.address(child)))
             if node.value == 'try': return self.observe(Value(project(value.pv, SUCCESS), value.backing))
             if node.value in {'move', 'mut'}: return value
             return Value()
@@ -475,7 +498,7 @@ class ArenaProvenance:
                     pindex = self.parameter_index[target.binding]
                     self.found.borrow_stores[pindex] = self.found.borrow_stores.get(pindex, frozenset()) | roots
             backing = self.substitute_atoms(summary.return_backing, actuals)
-            if node.attrs['resolved'].name == 'slice':
+            if node.attrs['resolved'].name == 'slice' or borrowed_type(node.attrs['resolved']):
                 for index in fn.attrs.get('return_origins', ()):
                     if index >= 0: backing |= actuals[index].backing
             return Value(self.substitute_pv(summary.returned, actuals), backing)
@@ -629,7 +652,7 @@ class ArenaProvenance:
                 value = Value({ARENA: frozenset({Atom('allocator' if ty.name == 'Allocator' else 'arena', index)})})
             else:
                 pv = {path: frozenset({Atom('input', index, path)}) for path in self.shape(ty, param)}
-                backing = frozenset({Atom('backing', index)}) if param.attrs['mutable'] or param.attrs.get('readonly') or ty.name == 'slice' else frozenset()
+                backing = frozenset({Atom('backing', index)}) if param.attrs['mutable'] or param.attrs.get('readonly') or ty.name == 'slice' or borrowed_type(ty) else frozenset()
                 value = Value(pv, backing)
             self.values[identity] = value
             self.annotate(identity, param)

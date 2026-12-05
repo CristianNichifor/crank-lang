@@ -317,6 +317,26 @@ Every possible backing binding remains live while the view is live, including
 through aliases, loops, and deferred calls. Mutation and ownership transfer of any
 of those roots are rejected during that interval. No lifetime annotations are used.
 
+A result/local `ref T` is a nonowning read-only reference to stable storable T.
+`return ref place` captures the place once and transfers no ownership. Existing
+`parameter: ref T` syntax continues to borrow a T for the call. A function may
+return `ref T` or `!ref T` from shared ref, immutable slice or borrowed-result
+parameter origins. Mutable parameters, by-value owners and locals cannot back
+an escaping result. Immutable `!ref T` parameters may forward wrappers.
+
+The complete error wrapper retains possible roots before success is inspected;
+`try`, `catch` and helper summaries retain/union these roots. A borrowed success
+is a pointer payload, never a copy of T. Reference locals are immutable; shared
+copies keep the same roots. Projections and ref-parameter forwarding read the
+pointee; scalar arithmetic/inspection can copy scalar values. Mutation and owner
+transfer through a reference are rejected. Whole `!ref T` printing and equality
+are rejected; no pointer identity API is defined. References cannot be stored in
+records, arrays, buffers or arbitrary enum payloads or passed as generic storage
+type arguments. Nested reference wrappers, mutable results and public reference
+exports are excluded. The sole borrowed error payload is one `!ref T` wrapper.
+A bare reference extraction with no possible successful backing is conservatively
+E171, even if a failure-only helper would always propagate an error.
+
 Views into locals, value/owning parameters, mutable parameters, temporaries, or
 contexts cannot escape through a return. Local views of temporaries or contexts
 are also rejected. Views cannot be stored in aggregates or error payloads. Analysis

@@ -7,6 +7,7 @@ join with 'possibly moved'; later use requires a definitely live binding.
 from frontend import Ty, Fault, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS, expression_children
 
 def owns(ty, records):
+    if ty.name == "ref": return False
     if ty.name in {"buffer", "ByteBuf", "Arena"}: return True
     if ty.elem: return owns(ty.elem,records)
     if ty.name in records: return any(owns(f.attrs["type"],records) for f in records[ty.name].children)
@@ -49,6 +50,9 @@ class Ownership:
             if name in self.deferred: self.fail(n,f"Cannot move {name!r}; a deferred call still needs it")
             self.env[name]=(ty,False,borrowed)
             return
+        if k == "deref":
+            if consume and self.owned(n): self.fail(n, "Cannot consume a borrowed owner")
+            self.expr(n.children[0]); return
         if k in {"member","index"}:
             if consume and self.owned(n): self.fail(n,"Partial moves of fields/elements are not supported; move the whole owner")
             for c in expression_children(n): self.expr(c)
@@ -60,7 +64,7 @@ class Ownership:
             if fn:
                 for p,a in zip(fn.attrs["params"],args):
                     if p.attrs.get("readonly"):
-                        if self.owned(a) and a.kind not in {"name", "member", "index", "enum_borrow"}:
+                        if self.owned(a) and a.kind not in {"name", "member", "index", "enum_borrow", "deref"}:
                             self.fail(a, "An owning ref argument requires stable storage, not a move or temporary")
                         self.expr(a, False)
                     elif p.attrs["mutable"]: self.expr(a.children[0])

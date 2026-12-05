@@ -438,6 +438,14 @@ contain owners (`E122`): borrowing an array of owning enums or buffers is not ye
 supported. Buffers of admitted copyable elements can be borrowed as `[]T`, including
 record and fixed-array elements, under the same origin rules.
 
+Map/Set shared lookups can return `!ref T`: a nonowning reference on success or
+`key not found`. The result pins its collection and backing domains, including
+before an error wrapper is inspected. Several shared results may coexist;
+mutation, removal and relocation remain excluded while they are live. No owning
+value is copied. See the [borrowed lookup contract](docs/BORROWED-LOOKUP.md) and
+[example](examples/borrowed-lookup.uni). Reusable slices of owning elements remain
+outside this feature.
+
 `core.views` supplies generic `take` and byte-oriented `trim_ascii`. Try:
 
 ```sh

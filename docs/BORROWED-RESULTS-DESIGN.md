@@ -1,6 +1,7 @@
 # Borrowed lookup results: proposed contract
 
-This is a design record, not an implemented language feature. The first
+This records the design that preceded implementation. The implemented API
+and validation evidence are in [BORROWED-LOOKUP.md](BORROWED-LOOKUP.md). The first
 read-only library slice returns copyable-element slices from shared `ref`
 parameters. This subsequent proposal adds a reference to one existing value;
 it does not enable slices of owning elements, stored views or new optional

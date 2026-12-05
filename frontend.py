@@ -86,6 +86,7 @@ class Ty:
         if self.name == "slice": return f"[]{self.elem}"
         if self.name == "buffer": return f"Buffer({self.elem})"
         if self.name == "error": return f"!{self.elem}"
+        if self.name == "ref": return f"ref {self.elem}"
         if self.args: return f"{self.name}({', '.join(map(str, self.args))})"
         return self.name
 
@@ -134,6 +135,23 @@ def mentions_arena(ty):
     while pending:
         item = pending.pop()
         if item.name in ALLOCATOR_TYPES: return True
+        if item.elem is not None: pending.append(item.elem)
+        pending.extend(item.args)
+    return False
+
+
+def borrowed_type(ty):
+    """The two ephemeral borrowed descriptor forms admitted by this slice."""
+    return isinstance(ty, Ty) and (ty.name == "ref" or (
+        ty.name == "error" and isinstance(ty.elem, Ty) and ty.elem.name == "ref"))
+
+
+def mentions_ref(ty):
+    pending = [ty]
+    while pending:
+        item = pending.pop()
+        if not isinstance(item, Ty): continue
+        if item.name == "ref": return True
         if item.elem is not None: pending.append(item.elem)
         pending.extend(item.args)
     return False
@@ -188,6 +206,7 @@ class Parser:
         return self.take()
     def typ(self):
         if self.accept("!"): return Ty("error", self.typ())
+        if self.accept("ref"): return Ty("ref", self.typ())
         if self.accept("["):
             if self.accept("]"): return Ty("slice", self.typ())
             n = self.expr(record=False)
@@ -415,7 +434,7 @@ class Parser:
             if any(0xd800 <= ord(c) <= 0xdfff for c in value): raise Fault("E001","Strings must contain valid Unicode scalar values",t)
             n = Node("literal", t, value)
         elif t.text in {"true", "false"}: n = Node("literal", t, t.text == "true")
-        elif t.text in {"-", "!", "try", "mut", "move"}:
+        elif t.text in {"-", "!", "try", "mut", "move"} or (t.text == "ref" and self.t.kind == "id" and self.t.text not in {"and", "or", "catch", "as"}):
             n = Node("prefix", t, t.text, [self.expr(13, record)])
         elif t.text == "(":
             n = self.expr(); self.expect(")")
@@ -536,6 +555,16 @@ class Checker:
             return None
         return self.records.get(ty.name)
     def valid_type(self, ty, node, allow_slice=False):
+        if mentions_ref(ty):
+            if not allow_slice or not borrowed_type(ty):
+                self.fail("E172", "Borrowed results cannot be nested or stored in value types", node)
+            target = ty.elem if ty.name == 'ref' else ty.elem.elem
+            if mentions_ref(target) or target.name in {'slice', 'error'}:
+                self.fail("E172", "A borrowed result requires a storable pointee type", node)
+            self.valid_type(target, node)
+            if self.buffer_element_kind(target, site=node) is None:
+                self.fail("E172", "A borrowed result requires a storable pointee type", node)
+            return
         if ty.name not in ALLOCATOR_TYPES and mentions_arena(ty):
             self.fail("E172", "Arena cannot be embedded in another value type", node)
         if ty.args:
@@ -730,6 +759,8 @@ class Checker:
                    or self.printable(field.attrs["type"], visiting)
                    for field in declaration.children)
     def expect_type(self, want, got, node):
+        if got.name == 'ref' and want.name in NUMBERS | {'bool'}:
+            got = self.read_through(node, got)
         # Unsuffixed numeric literals are context-typed; other conversions are explicit.
         if want.name == "slice":
             self.require_viewable(got, node)
@@ -848,6 +879,8 @@ class Checker:
                         else: seen_runtime = True
                         if p.value in self.scopes[0]: self.fail("E104", f"Duplicate parameter {p.value}", p)
                         self.valid_type(p.attrs["type"], p, True)
+                        if borrowed_type(p.attrs["type"]) and p.attrs["mutable"]:
+                            self.fail("E172", "Borrowed descriptors are immutable", p)
                         if p.attrs["type"].name in ALLOCATOR_TYPES and not p.attrs["mutable"]:
                             self.fail("E172", "Arena parameters must be mutable borrows", p)
                         if p.attrs["type"].name=="void" or (p.attrs["type"].name=="Type" and not p.attrs["comptime"]): self.fail("E103", "Parameters must have runtime value types or be comptime Type", p)
@@ -888,6 +921,11 @@ class Checker:
         if n.kind in {"member", "index"}: return self.root(n.children[0])
         return n.value if n.kind == "name" else None
     def borrow_place(self, n):
+        if n.kind == 'deref': return
+        if n.kind in {'member', 'index', 'enum_borrow'}:
+            if n.kind == 'member' and n.value == 'len' and n.children[0].attrs.get('resolved', VOID).name in {'array','buffer','slice','str'}:
+                self.fail('E172', 'A computed length is not stable borrowed storage', n)
+            return self.borrow_place(n.children[0])
         root = self.root(n)
         if root is None or root == "context" or (n.kind == "prefix" and n.value == "mut"):
             self.fail("E122", "A borrow requires a stable local, parameter, or alias place", n)
@@ -896,6 +934,8 @@ class Checker:
             self.fail("E110", "Owning buffer element projections are read-only", n)
         if n.kind == "member" and n.value == "len" and n.children[0].attrs.get("resolved", VOID).name in {"array", "slice", "buffer", "str"}:
             self.fail("E110", "Length is a read-only property", n)
+        if n.attrs.get("borrowed_projection") and not n.attrs.get("alias_mut"):
+            self.fail("E110", "Borrowed results are read-only", n)
         root = self.root(n)
         if root == "context":
             if not self.caps: self.fail("E140", "No context is bound", n)
@@ -976,7 +1016,7 @@ class Checker:
             ty = self.expr(n.children[0], readonly_slice=declared is not None and declared.name == "slice")
             want = declared or ty
             self.valid_type(want, n, allow_slice=True)
-            if want.name == "slice" and n.attrs["mutable"]:
+            if (want.name == "slice" or borrowed_type(want)) and n.attrs["mutable"]:
                 self.fail("E170", "Local views are read-only; bind them with let", n)
             if want.name in {"void", "Type"}: self.fail("E103", "A binding must have a runtime value type", n)
             self.expect_type(want, ty, n.children[0])
@@ -1069,6 +1109,18 @@ class Checker:
             self.fail("E122", "Owning buffer elements expose only read-only scalar projections", n)
         if n.attrs.get("borrowed_projection") and not (readonly_slice and ty.name in {"array", "buffer"}) and not (owning_ok and n.attrs.get("alias_mut")) and not (n.attrs.get("alias_mut") and not self.owns_value(ty)):
             self.fail("E122", "A borrowed aggregate requires a projection or a read-only view", n)
+    def read_through(self, n, ty, owning=False):
+        if ty.name != 'ref': return ty
+        if not owning and self.owns_value(ty.elem):
+            self.fail("E122", "A borrowed owner requires a field projection or ref parameter", n)
+        child = Node(n.kind, n.token, n.value, n.children, dict(n.attrs))
+        n.kind, n.value, n.children = 'deref', None, [child]
+        n.attrs = {'resolved': ty.elem, 'borrowed_projection': True}
+        return ty.elem
+
+    def value_expr(self, n):
+        return self.read_through(n, self.expr(n))
+
     def expr(self, n, projection_base=False, readonly_slice=False):
         ty = self._expr(n)
         n.attrs["resolved"] = ty
@@ -1077,6 +1129,11 @@ class Checker:
         return ty
     def _expr(self, n):
         k = n.kind
+        if k == "deref":
+            source = self.expr(n.children[0])
+            if source.name != 'ref': self.fail('E172', 'Internal borrowed projection requires a reference', n)
+            n.attrs['borrowed_projection'] = True
+            return source.elem
         if k == "literal":
             return BOOL if type(n.value) is bool else INT if type(n.value) is int else FLOAT if type(n.value) is float else STRING
         if k == "name":
@@ -1115,7 +1172,7 @@ class Checker:
             return ty
         if k == "member":
             source = n.children[0]
-            base = self.expr(source, projection_base=True)
+            base = self.read_through(source, self.expr(source, projection_base=True), owning=True)
             if source.attrs.get("owning_element_projection"):
                 n.attrs["owning_element_projection"] = True
             if source.attrs.get("borrowed_projection"):
@@ -1133,7 +1190,7 @@ class Checker:
                     return f.attrs["type"]
             self.fail("E107", f"Type {base} has no field {n.value}", n)
         if k == "slice":
-            base = self.expr(n.children[0], readonly_slice=True)
+            base = self.read_through(n.children[0], self.expr(n.children[0], readonly_slice=True), owning=True)
             if base.name not in {"array", "slice", "buffer"}: self.fail("E103", "A range requires an array, buffer, or view", n)
             self.require_viewable(base, n)
             for bound in n.children[1:]:
@@ -1141,7 +1198,7 @@ class Checker:
             return Ty("slice", base.elem)
         if k == "index":
             source = n.children[0]
-            base = self.expr(source, projection_base=True); idx = self.expr(n.children[1])
+            base = self.read_through(source, self.expr(source, projection_base=True), owning=True); idx = self.expr(n.children[1])
             if base.name not in {"array", "slice", "buffer"}: self.fail("E103", "Indexing requires an array or slice", n)
             if idx.name not in NUMBERS - {"f32", "f64"}: self.fail("E103", "Index must be an integer", n)
             if source.attrs.get("owning_element_projection") or (base.name == "buffer" and self.contains_owning_buffer(base)):
@@ -1151,12 +1208,17 @@ class Checker:
                 if source.attrs.get("alias_mut"): n.attrs["alias_mut"] = True
             return base.elem
         if k == "cast":
-            source = self.expr(n.children[0]); target = n.attrs["type"]
+            source = self.value_expr(n.children[0]); target = n.attrs["type"]
             self.valid_type(target, n)
             if source.name not in NUMBERS or target.name not in NUMBERS: self.fail("E103", "Only numeric casts are supported", n)
             return target
         if k == "prefix":
             source = n.children[0]
+            if n.value == 'ref':
+                ty = self.read_through(source, self.expr(source, projection_base=True), owning=True)
+                self.borrow_place(source)
+                if self.buffer_element_kind(ty, site=n) is None: self.fail('E172', 'Borrow only stable storable values', n)
+                return Ty('ref', ty)
             if n.value == "move":
                 ty = self.expr(source, projection_base=True)
                 if source.attrs.get("borrowed_projection"):
@@ -1169,15 +1231,20 @@ class Checker:
                 if ty.name != "error": self.fail("E151", "try requires an error union", n)
                 if self.ret.name != "error": self.fail("E151", "try requires an error-returning function", n, "Handle the error with catch, or declare an !T return type.")
                 return ty.elem
+            ty = self.read_through(source, ty)
             if n.value == "!": self.expect_type(BOOL, ty, n); return BOOL
             if ty.name not in NUMBERS | self.generics: self.fail("E103", "Negation requires a number", n)
             return ty
         if k == "binary":
             a, b = n.children
             at = self.expr(a); bt = self.expr(b)
+            if n.value != "catch":
+                at = self.read_through(a, at); bt = self.read_through(b, bt)
             if n.value == "catch":
                 if at.name != "error": self.fail("E151", "catch requires an error union", n)
                 self.expect_type(at.elem, bt, b); return at.elem
+            if n.value in {"==", "!="} and any(borrowed_type(t) for t in (at, bt)):
+                self.fail('E172', 'Borrowed descriptors have no equality or identity operation; inspect their pointees', n)
             if n.value in {"==", "!="} and any(self.exposes_private(ty) for ty in (at, bt)):
                 self.fail("E206", "Cannot compare values that expose another module's private fields", n)
             if n.value in {"==", "!="} and any(
@@ -1301,7 +1368,7 @@ class Checker:
             return Ty("error",VOID)
         if name == "view":
             if len(args) != 1: self.fail("E108", "view expects one array, buffer, or view", n)
-            ty = self.expr(args[0], readonly_slice=True)
+            ty = self.read_through(args[0], self.expr(args[0], readonly_slice=True), owning=True)
             if ty.name not in {"array", "buffer", "slice"}: self.fail("E103", "view requires array-like storage", n)
             self.require_viewable(ty, n)
             return Ty("slice", ty.elem)
@@ -1329,7 +1396,7 @@ class Checker:
         if name == "buffer_capacity":
             if len(args) != 1:
                 self.fail("E108", "buffer_capacity expects one buffer", n)
-            ty = self.expr(args[0], projection_base=True)
+            ty = self.read_through(args[0], self.expr(args[0], projection_base=True), owning=True)
             if ty.name != "buffer" or self.buffer_element_kind(ty.elem, site=args[0]) not in {"owning", "copy", "dependent"}:
                 self.fail("E122", "buffer_capacity requires a buffer with copyable or eligible owning elements", args[0])
             return Ty("usize")
@@ -1373,7 +1440,9 @@ class Checker:
             if args: self.fail("E108", "live_allocations takes no arguments", n)
             return Ty("usize")
         if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:
-            types = [self.expr(a) for a in args]
+            types = [self.value_expr(a) for a in args]
+            if any(borrowed_type(t) for t in types):
+                self.fail('E172', 'Inspect a borrowed result before formatting or comparing it', n)
             if name in {"print", "assert_eq"}:
                 for arg, ty in zip(args, types):
                     if self.exposes_private(ty):
@@ -1431,7 +1500,7 @@ class Checker:
             want = self.substitute(p.attrs["type"], mapping)
             readonly = p.attrs.get("readonly", False)
             if readonly:
-                got = self.expr(actual, projection_base=True)
+                got = self.read_through(actual, self.expr(actual, projection_base=True), owning=True)
                 if self.owns_value(want): self.borrow_place(actual)
             elif explicit:
                 # A call-scoped mut place may project through owning elements; the
@@ -1446,7 +1515,7 @@ class Checker:
                 arg.attrs["allocator_provider_type"] = got
                 n.attrs.setdefault("allocator_injections", {})[params.index(p)] = got
             else: self.expect_type(want, got, actual)
-            readonly_place = readonly and actual.kind in {"name", "member", "index", "enum_borrow"}
+            readonly_place = readonly and actual.kind in {"name", "member", "index", "enum_borrow", "deref"}
             if (explicit or readonly_place) and not injected and want.name != "slice" and not self.compatible(got, want):
                 self.fail("E103", "Mutable arguments require the parameter's storage type", actual,
                           "Construct an explicitly typed value before borrowing it mutably.")

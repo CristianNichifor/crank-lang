@@ -38,8 +38,8 @@ the collection, including insert, replace, removal, rehash and reset of a backin
 arena. Field projections and helper calls must retain the original roots.
 Existing value-returning lookup APIs must retain their current semantics.
 
-The representation and syntax of generic borrowed lookup results are under
-review. They must not be implemented by copying an owning value and suppressing
+Generic borrowed lookup results are now implemented as `ref T` / `!ref T`;
+see [BORROWED-LOOKUP.md](BORROWED-LOOKUP.md). They must not be implemented by copying an owning value and suppressing
 its destructor, by leaking a private map entry, or by changing map storage merely
 to imitate a contiguous slice of strided value fields.
 
@@ -55,11 +55,10 @@ source diagnostics rather than internal errors.
 
 ## Selected lookup design and traversal prerequisites
 
-The next proposed lookup API is `get_ref(...) -> !ref V`, using the existing
+The implemented lookup API is `get_ref(...) -> !ref V`, using the existing
 `key not found` error rather than introducing optional syntax. `return ref place`
-would explicitly borrow the value. This remains design-only; its representation,
-error-success origin tracking and ephemeral-storage restrictions must be
-implemented together. See [BORROWED-RESULTS-DESIGN.md](BORROWED-RESULTS-DESIGN.md).
+explicitly borrows the value. Its nonowning representation, error-success origin
+tracking and ephemeral-storage restrictions were implemented and gated together. See [BORROWED-RESULTS-DESIGN.md](BORROWED-RESULTS-DESIGN.md).
 
 Reusable slices of owning elements are another separate semantic slice. Every
 ownership/destruction classifier must treat the slice descriptor as nonowning,

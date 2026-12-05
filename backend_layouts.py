@@ -223,6 +223,10 @@ class BackendLayouts:
             self._active.remove(ty)
 
     def _representation(self, ty):
+        if ty.name == 'ref':
+            if ty.elem is None:
+                raise ValueError('Missing reference pointee type')
+            return Pointer(ty.elem, const=True)
         if ty.name in SCALARS:
             return SCALARS[ty.name]
         if ty.name == 'str':

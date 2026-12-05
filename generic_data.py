@@ -2,7 +2,7 @@
 import copy
 
 import affine
-from frontend import Fault, Node, Ty, TYPES, VOID, type_operand, TYPE_OPERAND_POSITIONS
+from frontend import Fault, Node, Ty, TYPES, VOID, type_operand, TYPE_OPERAND_POSITIONS, mentions_ref
 
 
 _DATA_SCALARS = TYPES - {"void", "Type", "ByteBuf"}
@@ -46,6 +46,7 @@ class GenericData:
         return declaration
 
     def check_argument(self, ty, parameters, node):
+        if mentions_ref(ty): self.fail("E172", "Borrowed results cannot be generic storage arguments", node)
         if ty.name in {"Arena", "Allocator", "SystemAllocator"}:
             self.fail("E172", "Allocation authorities cannot be generic storage arguments", node)
         if ty.args:
@@ -60,6 +61,7 @@ class GenericData:
                 self.fail("E130", f"{ty} is not an admitted generic data argument", node)
 
     def check_field_type(self, ty, parameters, node):
+        if mentions_ref(ty): self.fail("E172", "Borrowed results cannot be stored in fields or variant payloads", node)
         if ty.name in {"Arena", "Allocator", "SystemAllocator"}:
             self.fail("E172", f"{ty.name} cannot be stored in generic records or enums", node)
         if ty.args:
