@@ -464,6 +464,11 @@ class MemoryEmitter(FunctionEmitter):
         if k == "prefix" and n.value == "try":
             source = n.children[0]
             source_type = source.attrs["resolved"]
+            if (ty == VOID and source_type == Ty("error", VOID) and source.kind == "call"
+                    and self.fn.attrs["return"].name == "error"):
+                name, args = self.backend.ir.call_parts(source)
+                if name == "buffer_push":
+                    return self.push_buffer(source, args[0].children[0], args[1], propagate=True)
             code, original = self.capture(self.expr(source), source_type)
             code += local_get(original) + load(Ty("i32"), self.layout(source_type).offset("failed"))
             code += OP["if"] + BLOCK_VOID
@@ -647,7 +652,7 @@ class MemoryEmitter(FunctionEmitter):
         code += error + const(length_bytes, "i64") + store(Ty("usize"), string.offset("len"))
         return code
 
-    def push_buffer(self, n, destination, item):
+    def push_buffer(self, n, destination, item, *, propagate=False):
         buffer_ty = destination.attrs["resolved"]
         element = item.attrs["resolved"]
         ty = n.attrs["resolved"]
@@ -660,16 +665,23 @@ class MemoryEmitter(FunctionEmitter):
         length = local_get(index)
         layout = self.layout(buffer_ty)
         capacity = buffer + load(Ty("usize"), layout.offset("capacity"))
-        result = self.slot(ty)
-        code += self.zero(result, ty)
+        result = None if propagate else self.slot(ty)
+        if result is not None:
+            code += self.zero(result, ty)
         code += length + capacity + OP["i64.eq"] + OP["if"] + BLOCK_VOID
         code += self.destroy(value, element) + self.clear(value, element)
-        code += self.write_static_failure(result, ty, "buffer full", n)
+        if propagate:
+            target = self.fn.attrs["return"]
+            code += self.zero(local_get(0), target)
+            code += self.write_static_failure(local_get(0), target, "buffer full", n)
+            code += self.emit_unwind(0) + self.epilogue() + OP["return"]
+        else:
+            code += self.write_static_failure(result, ty, "buffer full", n)
         code += OP["else"]
         code += self.write(self.element(buffer, buffer_ty, length), value, element)
         code += self.clear(value, element)
         code += buffer + length + const(1, "i64") + OP["i64.add"] + store(Ty("usize"), layout.offset("len"))
-        return code + OP["end"] + result
+        return code + OP["end"] + (b"" if result is None else result)
 
     def pop_buffer(self, n, destination):
         ty, buffer_ty = n.attrs["resolved"], destination.attrs["resolved"]

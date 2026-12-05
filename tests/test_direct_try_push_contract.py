@@ -1,0 +1,109 @@
+"""Independent semantics for immediate try(buffer_push) lowering."""
+import unittest
+import test_arena_domains as helpers
+
+
+class DirectTryPushContractTests(unittest.TestCase):
+    compile = helpers.ArenaDomainTests.compile
+    def compare(self,source,expected):
+        helper='fn reserve(comptime T:Type,cap:usize)->!Buffer(T){return buffer_reserve(T,cap)} fn reserve_in(comptime T:Type,a:mut Allocator,cap:usize)->!Buffer(T){return allocator_reserve(mut a,T,cap)}'
+        return helpers.ArenaDomainTests.compare(self,helper+source,expected)
+    execute = helpers.ArenaDomainTests.execute
+
+    def test_success_destination_and_item_evaluate_once_in_order(self):
+        self.compare('''
+            context Counter{trace:mut i32}
+            fn index()->usize using Counter {context.trace=context.trace*10+1 return 0}
+            fn item()->u8 using Counter {context.trace=context.trace*10+2 return 9 as u8}
+            fn work()->!i32 {
+                mut sinks=try reserve(Buffer(u8),1)
+                let inner=try buffer_reserve(u8,1)
+                try buffer_push(mut sinks,move inner)
+                with Counter=Counter{trace:0} {
+                    try buffer_push(mut sinks[index()],item())
+                    assert_eq(context.trace,12)
+                }
+                assert_eq(sinks[0].len,1) assert_eq(sinks[0][0],9 as u8)
+                return 53
+            }
+            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        ''',53)
+
+    def test_full_destroys_offered_owner_and_unwinds_nested_result_and_defers(self):
+        self.compare('''
+            type Packet{bytes:Buffer(u8),number:i32}
+            fn digit(trace:mut i32,n:i32){trace=trace*10+n}
+            fn produce(trace:mut i32)->!Packet {
+                defer digit(mut trace,9)
+                let retained=try buffer_fill(1,4 as u8)
+                defer assert_eq(retained[0],4 as u8)
+                mut sink=try reserve(Buffer(u8),0)
+                let offered=try buffer_fill(1,8 as u8)
+                if true {
+                    defer digit(mut trace,2)
+                    try buffer_push(mut sink,move offered)
+                    assert(false)
+                }
+                return Packet{bytes:try buffer_fill(1,0 as u8),number:0}
+            }
+            fn work()->!i32 {
+                mut trace=0
+                let recovered=produce(mut trace) catch Packet{bytes:try buffer_fill(1,7 as u8),number:11}
+                assert_eq(trace,29) assert_eq(recovered.bytes[0],7 as u8)
+                assert_eq(recovered.number,11)
+                return 59
+            }
+            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        ''',59)
+
+    def test_fallible_offered_value_exits_before_push_and_runs_defers(self):
+        self.compare('''
+            fn digit(trace:mut i32,n:i32){trace=trace*10+n}
+            fn offered(trace:mut i32)->!Buffer(u8) {digit(mut trace,1) return fail("offered failed")}
+            fn produce(trace:mut i32)->!Buffer(u8) {
+                mut sink=try reserve(Buffer(u8),1)
+                defer digit(mut trace,9)
+                try buffer_push(mut sink,try offered(mut trace))
+                return try buffer_fill(1,0 as u8)
+            }
+            fn work()->!i32 {
+                mut trace=0
+                let value=produce(mut trace) catch try buffer_fill(1,3 as u8)
+                assert_eq(trace,19)
+                return 61
+            }
+            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        ''',61)
+
+    def test_nonimmediate_error_value_and_catch_paths_remain_ordinary(self):
+        self.compare('''
+            fn work()->!i32 {
+                mut sink=try reserve(Buffer(u8),0)
+                let first=try buffer_fill(1,2 as u8)
+                let result=buffer_push(mut sink,move first)
+                mut caught=false
+                result catch assert(true)
+                let second=try buffer_fill(1,3 as u8)
+                buffer_push(mut sink,move second) catch assert(true)
+                assert_eq(sink.len,0)
+                return 67
+            }
+            export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        ''',67)
+
+    def test_full_mixed_domain_owner_is_destroyed_before_defer_observes_live_count(self):
+        self.compare('''
+            fn produce()->!i32 {
+                mut space=try arena(64)
+                mut sink=try reserve_in(Buffer(u8),mut space,0)
+                defer assert_eq(live_allocations(),2)
+                let offered=try buffer_fill(1,8 as u8)
+                try buffer_push(mut sink,move offered)
+                return -1
+            }
+            export fn probe()->i32 {
+                let n=produce() catch 71
+                assert_eq(live_allocations(),0)
+                return n
+            }
+        ''',71)
