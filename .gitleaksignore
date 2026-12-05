@@ -16,3 +16,12 @@ benchmarks/config/results/977a01f/raw.json:generic-api-key:102
 benchmarks/config-hashed/results/d2ef56e/raw.json:generic-api-key:102
 # Verified backend_access.py source SHA-256 in the hosted arena archive.
 benchmarks/config-arena/results/5fc5e15/raw.json:generic-api-key:109
+# Verified backend_access.py source SHA-256 in the allocator foundation archive.
+benchmarks/config-arena/results/36cdbe3/raw.json:generic-api-key:109
+# Verified source SHA-256 values for nominal key-policy files, not credentials.
+benchmarks/config-arena/results/36cdbe3/raw.json:generic-api-key:147
+benchmarks/config-arena/results/36cdbe3/raw.json:generic-api-key:148
+benchmarks/config-arena/results/36cdbe3/raw.json:generic-api-key:164
+benchmarks/config-arena/results/36cdbe3/raw.json:generic-api-key:172
+benchmarks/config-arena/results/36cdbe3/raw.json:generic-api-key:187
+benchmarks/config-arena/results/36cdbe3/raw.json:generic-api-key:202
