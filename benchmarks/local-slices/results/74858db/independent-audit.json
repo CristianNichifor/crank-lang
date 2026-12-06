@@ -1,0 +1,189 @@
+{
+  "source_files": 741,
+  "snapshot_files": 741,
+  "wasmtime_files": 44,
+  "samples": 108,
+  "pairs": 54,
+  "measured_calls": 108,
+  "warmups": 162,
+  "collector_ephemeral_binary_exists": false,
+  "summaries": [
+    {
+      "mode": "first",
+      "function": "control",
+      "baseline_ms": {
+        "median": 0.3845269999999985,
+        "min": 0.3505010000000013,
+        "max": 0.4836379999999991
+      },
+      "candidate_ms": {
+        "median": 0.3755880000000005,
+        "min": 0.347684000000001,
+        "max": 0.4276490000000024
+      },
+      "delta_ms": {
+        "median": -0.013621999999998025,
+        "min": -0.12574199999999536,
+        "max": 0.07139099999999843
+      },
+      "ratio": {
+        "median": 0.963242992369054,
+        "min": 0.7400080225292562,
+        "max": 1.2003912894587563
+      },
+      "wins": 6,
+      "ties": 0,
+      "losses": 3
+    },
+    {
+      "mode": "first",
+      "function": "benchmark",
+      "baseline_ms": {
+        "median": 12.937396,
+        "min": 12.488017,
+        "max": 14.091428999999998
+      },
+      "candidate_ms": {
+        "median": 13.500993999999999,
+        "min": 12.714113000000005,
+        "max": 15.849857
+      },
+      "delta_ms": {
+        "median": 0.49460999999999444,
+        "min": -1.2963239999999985,
+        "max": 2.6249329999999986
+      },
+      "ratio": {
+        "median": 1.0394047689800707,
+        "min": 0.9080062071774269,
+        "max": 1.1984837871280014
+      },
+      "wins": 2,
+      "ties": 0,
+      "losses": 7
+    },
+    {
+      "mode": "first",
+      "function": "clone_benchmark",
+      "baseline_ms": {
+        "median": 16.486094,
+        "min": 15.121795000000006,
+        "max": 17.325547999999998
+      },
+      "candidate_ms": {
+        "median": 15.932805000000002,
+        "min": 14.891692000000006,
+        "max": 17.617787999999997
+      },
+      "delta_ms": {
+        "median": -0.9503059999999977,
+        "min": -1.8584740000000082,
+        "max": 1.560735000000001
+      },
+      "ratio": {
+        "median": 0.9437126250013995,
+        "min": 0.8911041159997328,
+        "max": 1.101055493742172
+      },
+      "wins": 5,
+      "ties": 0,
+      "losses": 4
+    },
+    {
+      "mode": "fourth",
+      "function": "control",
+      "baseline_ms": {
+        "median": 0.2460009999999997,
+        "min": 0.23319299999999998,
+        "max": 0.43778199999999856
+      },
+      "candidate_ms": {
+        "median": 0.24469299999999805,
+        "min": 0.23765300000000167,
+        "max": 0.32191600000000165
+      },
+      "delta_ms": {
+        "median": 0.001997000000002913,
+        "min": -0.20012799999999942,
+        "max": 0.08872300000000166
+      },
+      "ratio": {
+        "median": 1.008228400962533,
+        "min": 0.542859231306906,
+        "max": 1.3804702542529221
+      },
+      "wins": 4,
+      "ties": 0,
+      "losses": 5
+    },
+    {
+      "mode": "fourth",
+      "function": "benchmark",
+      "baseline_ms": {
+        "median": 4.606051999999998,
+        "min": 4.460066000000012,
+        "max": 4.680078000000009
+      },
+      "candidate_ms": {
+        "median": 4.660017999999994,
+        "min": 4.390595000000005,
+        "max": 5.184879999999993
+      },
+      "delta_ms": {
+        "median": 0.08888100000000065,
+        "min": -0.12774699999999228,
+        "max": 0.5048019999999838
+      },
+      "ratio": {
+        "median": 1.0194439589100044,
+        "min": 0.9722654021274635,
+        "max": 1.107861877515713
+      },
+      "wins": 3,
+      "ties": 0,
+      "losses": 6
+    },
+    {
+      "mode": "fourth",
+      "function": "clone_benchmark",
+      "baseline_ms": {
+        "median": 6.886790000000005,
+        "min": 6.647573999999992,
+        "max": 7.133521999999999
+      },
+      "candidate_ms": {
+        "median": 6.959153000000001,
+        "min": 6.515935999999996,
+        "max": 7.504550999999992
+      },
+      "delta_ms": {
+        "median": 0.12642100000000767,
+        "min": -0.31887600000000305,
+        "max": 0.612088
+      },
+      "ratio": {
+        "median": 1.018919824547778,
+        "min": 0.9539351501402414,
+        "max": 1.088805409619174
+      },
+      "wins": 3,
+      "ties": 0,
+      "losses": 6
+    }
+  ],
+  "receipt_hashes": {
+    "raw.json": "df42202eae7236ba783cf87ac741a4fa6a7e741f61eb70c9b715be6485df842d",
+    "report.md": "3d8e11ccb7e9da06a7a256812b30bf2d7bc692d85fbd367a4e8c7e2449d51ad3",
+    "verification.json": "e87ba3df5d22248cb3d69e30b9bfa9571b576bafbf76f3174458535bddef5de4"
+  },
+  "artifact_hashes": {
+    "baseline": {
+      "sha256": "1d9be73163cfd6f4c7f8686339d9c5bb1c185c7c40fda4420d962eabbce85832",
+      "bytes": 44960
+    },
+    "candidate": {
+      "sha256": "6ae499f68b91a53269e36a1f85e2e99b29fdc663bc52873cb49541a971c8d152",
+      "bytes": 44916
+    }
+  }
+}

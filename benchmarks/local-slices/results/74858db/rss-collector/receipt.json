@@ -1,0 +1,26 @@
+{
+  "method": "linux-wait4-native-fork-supervisor",
+  "collector": {
+    "method": "linux-wait4-native-fork-supervisor",
+    "source": "/tmp/crank-local-slices-74858db-verify/rss-collector/benchmark_rss.c",
+    "source_sha256": "f9da2deff34cb14f6630874438a0ea41c68d9add7318d2b1cc7f2c97a15bf82f",
+    "binary": "/tmp/crank-local-slices-74858db-verify/rss-collector/rss-supervisor",
+    "binary_sha256": "cb9633e936bde31e597bbb0705afe9aeee767549d89cbfb3deb706993b45511a",
+    "compiler": "/usr/bin/clang-22",
+    "compiler_version": "clang version 22.1.8\nTarget: x86_64-pc-linux-gnu\nThread model: posix\nInstalledDir: /usr/bin",
+    "compiler_command": [
+      "/usr/bin/clang-22",
+      "-std=c11",
+      "-O2",
+      "-Wall",
+      "-Wextra",
+      "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/.worktrees/feat/direct-local-slices/benchmark_rss.c",
+      "-o",
+      "/tmp/benchmark-rss-afce7e154dba369a-j75e3zq8/collector"
+    ],
+    "build_binary": "/tmp/benchmark-rss-afce7e154dba369a-j75e3zq8/collector",
+    "build_source": "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/.worktrees/feat/direct-local-slices/benchmark_rss.c"
+  },
+  "separate_untimed_first_calls": true,
+  "scope": "Node whole process, not live heap"
+}
