@@ -116,20 +116,28 @@ class NativeLTOTests(unittest.TestCase):
             self.assertEqual(self.compile(optimize=True, native_lto="thin"), [])
         self.execute(22)
 
-    def test_ci_inventory_rejects_native_linker_from_another_major_version(self):
+    def test_ci_inventory_rejects_incompatible_tool_versions(self):
         from scripts import ci_verify
-        def capture(command):
-            name = Path(command[0]).name
-            return {"node": "v24.11.1", "clang": "clang version 22.1.8",
-                    "wasm-ld": "LLD 22.1.8", "ld.lld": "LLD 21.1.8"}[name]
-        with patch.dict(os.environ, {}, clear=True), \
-             patch.object(ci_verify.sys, "version_info", (3, 14, 0)), \
-             patch.object(ci_verify.importlib.metadata, "version", return_value="51.0.0"), \
-             patch.object(ci_verify.shutil, "which", side_effect=lambda name: "/tool/" + name), \
-             patch.object(ci_verify, "sha", return_value="digest"), \
-             patch.object(ci_verify, "capture", side_effect=capture):
-            with self.assertRaisesRegex(RuntimeError, "native LLD 22"):
-                ci_verify.metadata()
+        versions = {"node": "v24.11.1", "clang": "clang version 22.1.8",
+                    "wasm-ld": "LLD 22.1.8", "ld.lld": "LLD 22.1.8",
+                    "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
+                    "go": "go version go1.27.4 linux/amd64", "zig": "0.17.1"}
+        for tool, version, error in (
+            ("ld.lld", "LLD 21.1.8", "native LLD 22"),
+            ("zig", "0.16.0", "Zig 0.17.1"),
+            ("go", "go version go1.27.3 linux/amd64", "Go 1.27.4"),
+            ("rustc", "rustc 1.98.0 (example)", "Rust 1.99.0"),
+        ):
+            inventory = {**versions, tool: version}
+            with self.subTest(tool=tool), \
+                 patch.dict(os.environ, {}, clear=True), \
+                 patch.object(ci_verify.sys, "version_info", (3, 14, 0)), \
+                 patch.object(ci_verify.importlib.metadata, "version", return_value="51.0.0"), \
+                 patch.object(ci_verify.shutil, "which", side_effect=lambda name: "/tool/" + name), \
+                 patch.object(ci_verify, "sha", return_value="digest"), \
+                 patch.object(ci_verify, "capture", side_effect=lambda command: inventory[Path(command[0]).name]):
+                with self.assertRaisesRegex(RuntimeError, error):
+                    ci_verify.metadata()
 
     def test_thin_lto_objects_preserve_sanitized_owner_cleanup(self):
         self.dep.write_text('export fn make()->!Buffer(u8){return buffer_fill(3,7 as u8)}')
