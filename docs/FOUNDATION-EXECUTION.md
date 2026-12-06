@@ -330,3 +330,50 @@ ASan/UBSan/LeakSanitizer with stack-use-after-return checking. The first run's
 unit failures (stale admission expectations and a generated-C profile anchor)
 are preserved at `/tmp/owning-slices-gate`; its failed report is explicitly named
 `failed-run-report.json`. The corrected rerun had zero failures. No timings ran.
+
+## Parsing reuse and borrowing measurements
+
+An opt-in `ParseCache` now reuses unmodified parsed modules within a compiler
+client session. Sources are reread and keyed by resolved path/content; cached
+trees are copied before module resolution, checking or lowering. All semantic
+checks still run. This is the first incremental-frontend prerequisite, not
+incremental type checking or a measured compile-time improvement. See
+[FRONTEND-CACHE.md](FRONTEND-CACHE.md).
+
+The borrowing benchmark and standalone Wasmtime extensions are implemented
+as a separate slice. The workload populates arena-backed owning Map/List values,
+then performs repeated shared lookup, Text byte projection and owning-element
+traversal. An allocation-effect check and live/bump invariants distinguish the
+read phase from construction. Any cloning control deliberately performs extra
+copy/allocation work; compile-time mutable exclusivity is not a runtime lock.
+Benchmark readiness and measured speedups are separate milestones.
+
+The frozen `/tmp/borrowing-foundations-gate` passed 1,151/1,151 checks, compiler
+units (673 methods discovered separately), 119 native sanitizer fixtures and
+610 Direct/Clang entry comparisons over 154 supported fixtures, zero unsupported.
+All 14 frozen source hashes matched. Log SHA-256:
+`b2879c6b9313a5bef7b64dbaf093dfade587d5d4ac8d298de14013ae4da9cc9f`;
+report SHA-256:
+`051eabc5cd8298c5c342ed4bc82db1e6ffbbcd6f3e82637a854367f8dad02044`.
+Independent review rechecked the pins and counts before subsequent metadata-only
+benchmark reporting changes. Those changes receive focused harness validation;
+they do not alter compiler or workload behavior.
+
+The untimed borrowing preflight checked 90 calls, including three warmups before
+each fourth call, across Native, Direct Wasm and Clang Wasm. Its dirty-snapshot
+evidence at `/tmp/borrowing-6955f61-verify/verification.json` has SHA-256
+`299b1361150ddc181669aeb0ef16283460074caebc02da943e60e6a12952be7a`.
+The new Wasmtime readonly group checked eight modules and 48 calls, including
+binary input, bounded-memory OOM, recovery and zero-live checks. Its separately
+audited dirty-snapshot report at `/tmp/wasmtime-readonly-6955f61/report.json` has
+SHA-256 `919cbc0c73395a050187a485d1547d21f49bfd36f5169c5d1a1f7f95d38c66b4`.
+The borrowing workload additionally passed an untraced native
+ASan/UBSan/LeakSanitizer probe with repeated borrowed, copying and control calls.
+Clean-commit verification is required before measurement; no new timings are
+claimed. See [BORROWING-BENCHMARK.md](BORROWING-BENCHMARK.md).
+
+The larger remaining foundations are user-defined allocator implementations,
+an explicit foreign-code/unsafe boundary, semantic frontend dependency reuse,
+and a threading/transfer/sharing memory model followed by runtime support.
+Existing single-threaded borrowing does not by itself implement any of these.
+Real ARM64 execution still requires the configured published-repository CI.
