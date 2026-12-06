@@ -41,7 +41,7 @@ jobs:
           node-version: '24.11.1'
           architecture: ${{ matrix.arch }}
           package-manager-cache: false
-      - name: Install signed LLVM 22 toolchain
+      - name: Install LLVM and pinned reference compilers
         run: bash scripts/ci_bootstrap.sh
       - name: Install hash-pinned standalone Wasmtime
         run: |
