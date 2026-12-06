@@ -78,6 +78,8 @@ def audit_read_kernel(ir,entry='read_phase'):
         effect=fn.attrs.get('allocator_effects')
         if not isinstance(effect,dict) or effect.get('checked') is not True:
             raise ValueError('Unchecked allocator effect: '+name)
+        if effect.get('unknown_foreign'):
+            raise ValueError('Unknown foreign allocation effects: '+name)
         if set(effect)!={'checked','allocates_from','constructs'}:
             raise ValueError('Unknown allocator effect schema: '+name)
         if effect.get('allocates_from')!=[] or effect.get('constructs')!=[]:

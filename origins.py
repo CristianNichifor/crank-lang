@@ -163,7 +163,7 @@ class Origins:
 
     def call(self, node, borrowed, exclusive):
         name, arguments = self.ir.call_parts(node)
-        function = self.ir.functions.get(name)
+        function = self.ir.functions.get(name) or self.ir.foreign_functions.get(name)
         held = set(borrowed)
         writes = set(exclusive)
         actual_origins = []
@@ -397,8 +397,8 @@ class Origins:
                 self.redirects = joined
             elif node.kind in {"for", "while"}:
                 self.loop(node)
-            elif node.kind == "with":
-                self.expression(node.children[0])
+            elif node.kind in {"with", "unsafe"}:
+                if node.kind == "with": self.expression(node.children[0])
                 if not self.block(node.attrs["body"]):
                     falls_through = False
                     break

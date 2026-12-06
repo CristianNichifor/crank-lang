@@ -1,5 +1,6 @@
 """Typed IR -> checked, sequenced C -> native executable/library and core Wasm."""
 from pathlib import Path
+from hashlib import sha256
 import ctypes
 import json
 import shutil
@@ -31,6 +32,7 @@ class CBackend:
         if hasattr(checker, "exports"):
             from ir_verify import verify_ir
             verify_ir(self.ir)
+        self.foreign_functions = getattr(self.ir, "foreign_functions", {})
         self.profile = profile
         self.reachability = None
         if profile == "freestanding":
@@ -672,11 +674,22 @@ class CBackend:
             if name == "fail": return self.temporary(ty, f"({self.ctype(ty)}){{.failed=1, .error={values[0]}}}")
             self.line(f"if ({values[0]} < 0) uni_trap();")
             return self.temporary(ty, f"__builtin_sqrt({values[0]})")
-        fn = self.ir.functions[name]
+        foreign = name in self.foreign_functions
+        fn = self.foreign_functions[name] if foreign else self.ir.functions[name]
         parameters = [Parameter(p.attrs["type"], p.attrs["mutable"], p.attrs.get("readonly", False)) for p in fn.attrs["params"]]
         actuals = [arg.children[0] if p.mutable else arg for p, arg in zip(parameters, args)]
         steps = plan_call((self.ty(arg) for arg in actuals), parameters, self.ir.records)
+        if foreign:
+            from dataclasses import replace
+            steps = tuple(part for step in steps for part in
+                          ((step, replace(step, kind=StepKind.CAPTURE_VALUE))
+                           if step.kind == StepKind.ADAPT else (step,)))
         def invoke(values):
+            if foreign:
+                self.line("uni_foreign_active = 1;")
+                result = self.temporary(ty, f"{fn.attrs['c_symbol']}({', '.join(values)})")
+                self.line("uni_foreign_active = 0;")
+                return result
             cap = fn.attrs.get("using")
             if cap: values.append(next(v for c,v in reversed(self.caps) if c == cap))
             return self.temporary(ty, f"{self.function_symbols[name]}({', '.join(values)})")
@@ -904,6 +917,8 @@ class CBackend:
             for name,ty in getattr(self,"owned_params",[]): self.scopes.current.add_owner(name, ty)
             self.env["__entered"]="1"
         self.line("{"); self.indent += 1
+        if entering and self.foreign_functions and getattr(self, "public_entry", False):
+            self.line("if (uni_foreign_active) uni_trap();")
         if entering:
             for node, pointer in getattr(self, "raw_backings", ()):
                 self.line(f"unsigned char *{pointer} = __builtin_alloca_with_align(sizeof({self.ctype(node.attrs['resolved'])}), 128);")
@@ -1019,6 +1034,8 @@ class CBackend:
                 element = self.temporary(ty.elem, element)
             self.loops.append(len(self.scopes)); self.block(n.attrs["body"], {n.value: element}); self.loops.pop()
             self.indent -= 1; self.line("}")
+        elif k == "unsafe":
+            self.block(n.attrs["body"])
         elif k == "with":
             value = self.expr(n.children[0]); self.caps.append((n.value, f"&{value}"))
             self.block(n.attrs["body"]); self.caps.pop()
@@ -1080,6 +1097,17 @@ class CBackend:
                 raise ValueError(f"Unsupported checked operation: {plan.kind}")
             lines.append(f"static {c} uni_checked_{ty}_{op}({c} a, {c} b) {{ {body} }}")
         return "\n".join(lines)
+    def foreign_header(self):
+        """The exact scalar C prototypes for compiling trusted foreign definitions."""
+        types = {"i32": "int32_t", "u32": "uint32_t", "i64": "int64_t", "u64": "uint64_t",
+                 "f32": "float", "f64": "double", "void": "void"}
+        declarations = []
+        for fn in self.foreign_functions.values():
+            parameters = ", ".join(types[str(p.attrs["type"])] for p in fn.attrs["params"]) or "void"
+            declarations.append(f"{types[str(fn.attrs['return'])]} {fn.attrs['c_symbol']}({parameters});")
+        return ("#pragma once\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n"
+                + "\n".join(dict.fromkeys(declarations)) + "\n#ifdef __cplusplus\n}\n#endif\n")
+
     def generate(self):
         signatures = [self.signature(fn) + ";" for fn in self.ir.functions.values()]
         bodies = []
@@ -1111,6 +1139,7 @@ class CBackend:
             for p in fn.attrs["params"]:
                 self.env[p.value] = f"(*arg_{p.value})" if p.attrs.get("readonly") or (p.attrs["mutable"] and p.attrs["type"].name != "slice") else f"arg_{p.value}"
             if fn.attrs.get("using"): self.caps=[(fn.attrs["using"],"u_context")]
+            self.public_entry = fn.value in self.external_functions
             self.line(self.signature(fn))
             self.block(fn.children)
             bodies.append("\n".join(self.lines))
@@ -1138,7 +1167,8 @@ class CBackend:
                 report = "" if self.profile == "freestanding" else f" uni_write(r.error); uni_write({self.text(chr(10))});"
                 entry=f"{self.ctype(ret)} r={main_call}; if(r.failed) {{{report} return 1; }} return " + ("r.value;" if ret.elem!=VOID else "0;")
             else: entry="return " + main_call + ";"
-            bodies.append("int uni_run(void) { " + entry + " }")
+            guard = "if (uni_foreign_active) uni_trap(); " if self.foreign_functions else ""
+            bodies.append("int uni_run(void) { " + guard + entry + " }")
             bodies.append("#ifndef __wasm__\nint main(void) { return uni_run(); }\n#endif")
             manifest["__run"]={"symbol":"uni_run","params":[],"return":"i32"}
         for i,fn in enumerate(self.ir.tests):
@@ -1154,6 +1184,15 @@ class CBackend:
                 header = header[:start] + arena_runtime + "\n" + header[end:]
         if self.profile == "freestanding" and not self.region_only:
             header = "#define UNI_FREESTANDING 1\n" + header
+        if self.foreign_functions:
+            header += "\n#include <stdint.h>\nUNI_RUNTIME_STORAGE int uni_foreign_active UNI_RUNTIME_INIT(= 0);\n"
+            foreign_types = {"i32": "int32_t", "u32": "uint32_t", "i64": "int64_t",
+                             "u64": "uint64_t", "f32": "float", "f64": "double", "void": "void"}
+            prototypes = {}
+            for fn in self.foreign_functions.values():
+                parameters = ", ".join(foreign_types[str(p.attrs["type"])] for p in fn.attrs["params"]) or "void"
+                prototypes[fn.attrs["c_symbol"]] = f"extern {foreign_types[str(fn.attrs['return'])]} {fn.attrs['c_symbol']}({parameters});"
+            header += "\n".join(prototypes.values()) + "\n"
         prelude=header+"\n"+"\n".join(v[1] for v in self.types.values())+"\n"+self.layout_assertions()+"\n"+self.access_helpers()+"\n"+self.helper_source()+"\n"
         native_signatures = [('__attribute__((visibility("hidden"))) ' if fn.value not in self.external_functions else '')
                              + signature.removeprefix("static ")
@@ -1165,7 +1204,8 @@ class CBackend:
         return source,manifest
 
 def build(checker, output, target="both", optimize=False, *, native_artifact=None,
-          profile="hosted", wasm_memory_pages=None, native_lto="none"):
+          profile="hosted", wasm_memory_pages=None, native_lto="none",
+          foreign_objects=(), source_inputs=None):
     if target not in {"both", "native", "wasm"}:
         raise ValueError(f"Unknown build target: {target}")
     validate_profile(profile, target)
@@ -1176,7 +1216,39 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         raise ValueError("--native-artifact requires --target native or both")
     if native_lto != "none" and target == "wasm":
         raise ValueError("--native-lto requires --target native or both")
-    from native_build import lto_link_options
+    from native_build import (lto_link_options, foreign_object_inputs, stage_foreign_objects,
+                              verify_foreign_inputs, digest_file)
+    from frontend import expression_children, reject_foreign_features
+    program = checker if hasattr(checker, "exports") else checker.program
+    foreign = bool(getattr(checker, "foreign_functions", {}))
+    declarations = foreign
+    pending = list(getattr(program, "children", ())) + list(getattr(program, "functions", {}).values())
+    token_paths = set()
+    while pending:
+        node = pending.pop()
+        if node.token.file:
+            token_paths.add(str(node.token.file))
+        foreign |= node.kind == "unsafe" or bool(node.attrs.get("foreign"))
+        declarations |= bool(node.attrs.get("foreign"))
+        pending.extend(expression_children(node))
+        pending.extend(node.attrs.get("body", ()))
+        pending.extend(node.attrs.get("else", ()))
+    if target != "native":
+        reject_foreign_features(program, target)
+    foreign_objects = tuple(foreign_objects)
+    if (foreign or foreign_objects) and target != "native":
+        raise ValueError("C imports, unsafe blocks and foreign objects require --target native")
+    if declarations and not foreign_objects:
+        raise ValueError("C imports require explicit --foreign-object native opt-in")
+    foreign_inputs = foreign_object_inputs(foreign_objects)
+    source_inputs = source_inputs if source_inputs is not None else getattr(checker, "source_inputs", None)
+    snapshots = {}
+    if foreign or foreign_inputs:
+        for path, text in (source_inputs or {}).items():
+            snapshots[str(Path(path).resolve())] = sha256(text.encode()).hexdigest()
+        if not source_inputs:
+            snapshots.update((str(Path(path).resolve()), digest_file(path))
+                             for path in token_paths if Path(path).is_file())
     lto_link_options(native_lto)
     compiler=shutil.which("clang")
     if not compiler: raise ValueError("clang is required for compilation")
@@ -1185,6 +1257,25 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if native_artifact in {"exe", "both"} and "__run" not in manifest:
         raise ValueError(f"--native-artifact {native_artifact} requires a main entry point")
     output = Path(output).resolve()
+    if foreign or foreign_inputs:
+        staging_parent = output.parent
+        while not staging_parent.is_dir():
+            staging_parent = staging_parent.parent
+        with TemporaryDirectory(dir=staging_parent, prefix=".uni-native-build-") as staging:
+            staged_inputs = stage_foreign_objects(foreign_inputs, staging)
+            staged = _build_artifacts(emitter, source, manifest, compiler, Path(staging),
+                                      target, optimize, native_artifact, debug_dir=output,
+                                      native_lto=native_lto, foreign_objects=staged_inputs,
+                                      foreign_inputs=foreign_inputs)
+            verify_foreign_inputs(foreign_inputs)
+            for path, digest in snapshots.items():
+                if digest_file(path) != digest:
+                    raise ValueError(f"Source changed during build: {path}")
+            output.mkdir(parents=True, exist_ok=True)
+            from native_build import publish_cache
+            publish_cache(staging, output)
+            artifacts = [artifact.replace(output / artifact.name) for artifact in staged]
+        return artifacts, manifest
     output.mkdir(parents=True, exist_ok=True)
     preserve_previous = target in {"wasm", "both"} and has_wasm_evidence(output)
     if profile == "freestanding" or wasm_memory_pages is not None or preserve_previous:
@@ -1207,7 +1298,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
 
 
 def _build_artifacts(emitter, source, manifest, compiler, output, target, optimize,
-                     native_artifact, *, debug_dir=None, wasm_memory_pages=None, native_lto="none"):
+                     native_artifact, *, debug_dir=None, wasm_memory_pages=None, native_lto="none",
+                     foreign_objects=(), foreign_inputs=()):
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
     (output/"module.ir.json").write_text(json.dumps(emitter.ir.dump(),indent=2)+"\n")
@@ -1219,10 +1311,14 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         parameters=", ".join(public_types[t]+f" arg{i}" for i,t in enumerate(spec["params"])) or "void"
         declarations.append(f"{public_types[spec['return']]} {spec['symbol']}({parameters});")
     (output/"module.h").write_text("#ifndef UNIFIED_MODULE_H\n#define UNIFIED_MODULE_H\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n"+"\n".join(declarations)+"\n#ifdef __cplusplus\n}\n#endif\n#endif\n")
+    if emitter.foreign_functions:
+        (output / "module.imports.h").write_text(emitter.foreign_header())
     common=[compiler,"-std=c11","-O2" if optimize else "-O0","-g","-ffp-contract=off","-fno-fast-math","-Wall","-Werror","-Wno-unused-variable","-Wno-unused-function",str(cfile)]
     if debug_dir is not None:
         common.append(f"-fdebug-prefix-map={output}={debug_dir}")
     artifacts=[cfile,output/"module.h",output/"module.json",output/"module.ir.json",output/"module.layouts.json"]
+    if emitter.foreign_functions:
+        artifacts.append(output / "module.imports.h")
     if target in {"native","both"}:
         from native_build import build_objects, lto_link_options
         native_common = common.copy()
@@ -1233,14 +1329,33 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         objects = build_objects(emitter, debug_dir or output, native_common,
                                 cache_output=output if debug_dir is not None else None,
                                 link_options=link_options)
+        links = []
+        objects = [*objects, *foreign_objects]
         if native_artifact != "exe":
             dest=output/"module.so"
-            subprocess.run([*native_common,*link_options,*map(str,objects),"-shared","-fPIC","-lm","-o",str(dest)],check=True,capture_output=True,text=True,timeout=60)
+            command = [*native_common,*link_options,*map(str,objects),"-shared","-fPIC",*(["-Wl,--no-undefined"] if foreign_inputs else []),"-lm","-o",str(dest)]
+            subprocess.run(command,check=True,capture_output=True,text=True,timeout=60)
+            links.append(command)
             artifacts.append(dest)
         if native_artifact != "shared" and "__run" in manifest:
             dest=output/"program"
-            subprocess.run([*native_common,*link_options,*map(str,objects),"-lm","-o",str(dest)],check=True,capture_output=True,text=True,timeout=60)
+            command = [*native_common,*link_options,*map(str,objects),"-lm","-o",str(dest)]
+            subprocess.run(command,check=True,capture_output=True,text=True,timeout=60)
+            links.append(command)
             artifacts.append(dest)
+        if foreign_inputs:
+            from native_build import tool_identity, link_tool_identity, content_key, digest_file
+            receipt = {"format": "unified.native-foreign.v1", "foreign_objects": list(foreign_inputs),
+                       "tool": tool_identity(compiler), "link_options": link_options,
+                       "target": "native", "optimize": optimize, "native_artifact": native_artifact,
+                       "linker": link_tool_identity(links[0]),
+                       "commands": links, "generated_objects": [digest_file(p) for p in objects[:len(objects)-len(foreign_objects)]]}
+            receipt["key"] = content_key({**{k: v for k, v in receipt.items() if k != "commands"},
+                                          "commands": [[arg.replace(str(output), str(debug_dir or output))
+                                                        for arg in command] for command in links]})
+            path = output / "module.native.json"
+            path.write_text(json.dumps(receipt, indent=2) + "\n")
+            artifacts.append(path)
     if target in {"wasm","both"}:
         dest=output/"module.wasm"
         wasm_command = [*common, "--target=wasm32", "-ffreestanding", "-fno-builtin", "-nostdlib",

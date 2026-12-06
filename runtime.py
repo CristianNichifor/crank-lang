@@ -195,6 +195,8 @@ class Continue(Exception): pass
 
 class Interpreter:
     def __init__(self, checker, output=print, limit=200_000, input_reader=None, byte_writer=None):
+        from frontend import reject_foreign_features
+        reject_foreign_features(checker.program if hasattr(checker, "program") and not hasattr(checker, "exports") else checker, "interpreter")
         self.checker = checker
         self.layouts = BackendLayouts(checker.records)
         self.output = output

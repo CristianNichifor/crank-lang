@@ -178,3 +178,69 @@ def publish_cache(staging, output):
     # Publish the summary last, after all newly referenced objects and receipts.
     for path in sorted(staged.iterdir(), key=lambda path: path.name == "build.json"):
         path.replace(destination / path.name)
+
+
+def foreign_object_inputs(paths):
+    """Validate explicit trusted native relocatables without executing tools."""
+    import platform
+    import stat
+    import struct
+    import sys
+    machines = {"x86_64": (2, 62), "aarch64": (2, 183), "i386": (1, 3),
+                "i686": (1, 3), "armv7l": (1, 40), "riscv64": (2, 243)}
+    if paths and (not sys.platform.startswith("linux") or platform.machine() not in machines):
+        raise ValueError("Foreign objects require a supported Linux native ELF target")
+    expected = machines.get(platform.machine())
+    inputs = []
+    for value in paths:
+        invocation = Path(value).absolute()
+        resolved = invocation.resolve(strict=True)
+        if invocation.suffix != ".o" or not stat.S_ISREG(resolved.stat().st_mode):
+            raise ValueError(f"Foreign object must be a regular .o file: {invocation}")
+        with resolved.open("rb") as stream:
+            header = stream.read(64)
+        if (len(header) < 52 or header[:4] != b"\x7fELF" or header[4] not in {1, 2}
+                or header[5] not in {1, 2} or header[6] != 1):
+            raise ValueError(f"Foreign object must be native ELF ET_REL: {invocation}")
+        endian = "<" if header[5] == 1 else ">"
+        kind, machine = struct.unpack_from(endian + "HH", header, 16)
+        native_endian = 1 if sys.byteorder == "little" else 2
+        if kind != 1 or (header[4], machine) != expected or header[5] != native_endian:
+            raise ValueError(f"Foreign object must be matching native ELF ET_REL: {invocation}")
+        inputs.append({"path": str(invocation), "resolved_path": str(resolved),
+                       "sha256": digest_file(resolved)})
+    return inputs
+
+
+def stage_foreign_objects(inputs, staging):
+    directory = Path(staging) / "foreign-objects"
+    directory.mkdir()
+    result = []
+    for index, item in enumerate(inputs):
+        destination = directory / f"{index:04d}-{item['sha256']}.o"
+        shutil.copyfile(item["resolved_path"], destination)
+        if digest_file(destination) != item["sha256"]:
+            raise ValueError(f"Foreign object changed while staging: {item['path']}")
+        destination.chmod(0o444)
+        result.append(destination)
+    return result
+
+
+def verify_foreign_inputs(inputs):
+    for item in inputs:
+        if (str(Path(item["path"]).resolve(strict=True)) != item["resolved_path"]
+                or digest_file(item["resolved_path"]) != item["sha256"]):
+            raise ValueError(f"Foreign object changed during build: {item['path']}")
+
+
+def link_tool_identity(command):
+    """Record the actual linker selected by the native compiler driver."""
+    trace = run([*command, "-###"], check=True, capture_output=True, text=True, timeout=60)
+    for line in reversed(trace.stderr.splitlines()):
+        if not line.lstrip().startswith('"'):
+            continue
+        executable = shlex.split(line)[0]
+        selected = Path(executable if os.path.isabs(executable) else shutil.which(executable) or executable)
+        resolved = selected.resolve(strict=True)
+        return {"path": str(selected), "resolved_path": str(resolved), "binary": digest_file(resolved)}
+    raise ValueError("Native compiler did not identify its linker")

@@ -108,9 +108,10 @@ class Summary:
     allocates_from: frozenset = frozenset()
     constructs: frozenset = frozenset()
     checked: bool = False
+    unknown_foreign: bool = False
 
     def grow(self, other):
-        before = (self.returned, self.return_backing, self.stores, self.borrow_stores, self.deferred, self.restricted, self.allocates_from, self.constructs)
+        before = (self.returned, self.return_backing, self.stores, self.borrow_stores, self.deferred, self.restricted, self.allocates_from, self.constructs, self.unknown_foreign)
         self.returned = joined(self.returned, other.returned)
         self.return_backing |= other.return_backing
         self.stores = {key: joined(self.stores.get(key, {}), other.stores.get(key, {}))
@@ -121,7 +122,8 @@ class Summary:
         self.restricted |= other.restricted
         self.allocates_from |= other.allocates_from
         self.constructs |= other.constructs
-        return before != (self.returned, self.return_backing, self.stores, self.borrow_stores, self.deferred, self.restricted, self.allocates_from, self.constructs)
+        self.unknown_foreign |= other.unknown_foreign
+        return before != (self.returned, self.return_backing, self.stores, self.borrow_stores, self.deferred, self.restricted, self.allocates_from, self.constructs, self.unknown_foreign)
 
 
 class ArenaProvenance:
@@ -407,6 +409,10 @@ class ArenaProvenance:
 
     def call(self, node, constructor=False):
         name, args = self.ir.call_parts(node)
+        if name in self.ir.foreign_functions:
+            for arg in args: self.expr(arg)
+            self.found.unknown_foreign = True
+            return Value()
         if name == 'system_allocator':
             if self.enforce and not constructor: fail(node, 'system_allocator must be immediately bound to a local authority')
             self.found.constructs |= frozenset({'system'})
@@ -475,6 +481,7 @@ class ArenaProvenance:
                 actuals.append(value); places.append(self.place(actual))
                 providers.append(self.provider_atoms(actual.attrs["resolved"], value) if is_arena else frozenset())
             summary = self.summaries[name]
+            self.found.unknown_foreign |= summary.unknown_foreign
             self.found.allocates_from |= self.substitute_effects(summary.allocates_from, providers, actuals)
             self.found.constructs |= summary.constructs
             restricted = self.substitute_atoms(summary.restricted, actuals)
@@ -707,6 +714,8 @@ class ArenaProvenance:
                                    for atom in sorted(summary.allocates_from, key=lambda a: (a.kind, a.index, a.path))],
                 'constructs': sorted(summary.constructs),
             }
+            if summary.unknown_foreign:
+                fn.attrs['allocator_effects']['unknown_foreign'] = True
             arena_params = {a.index for a in all_atoms(summary.returned) if a.kind in {'arena', 'allocator'}}
             if arena_params: fn.attrs['arena_return_params'] = sorted(arena_params)
         self.ir.analysis_stats['owner_summary_updates'] = updates
@@ -718,7 +727,7 @@ def analyze_arena_provenance(ir):
         types += [fn.attrs['return'], *(p.attrs['type'] for p in fn.attrs['params'])]
         for node in walk(fn):
             types += [ty for key in ('resolved', 'type') if isinstance((ty := node.attrs.get(key)), Ty)]
-    if not any(contains_arena(t, {}) for t in types) and not any(node.kind == 'call' and node.children[0].value in ARENA_INTRINSICS | ALLOCATOR_INTRINSICS for fn in ir.functions.values() for node in walk(fn)):
+    if not ir.foreign_functions and not any(contains_arena(t, {}) for t in types) and not any(node.kind == 'call' and node.children[0].value in ARENA_INTRINSICS | ALLOCATOR_INTRINSICS for fn in ir.functions.values() for node in walk(fn)):
         return
     ArenaProvenance(ir).run()
 
@@ -802,7 +811,7 @@ class ArenaCleanupVerifier:
                 after = active.copy()
                 self.block(node.attrs['body'], after, loop_outer=active.copy())
                 active.update(after)
-            elif node.kind == 'with':
+            elif node.kind in {'with', 'unsafe'}:
                 if not self.block(node.attrs['body'], active, loop_outer=loop_outer): return False
             self.finish_statement(active, inherited, node)
         if body: self.cleanup(local, active, body[-1])
@@ -905,7 +914,7 @@ class RegionLoanVerifier:
                     after = dict(active)
                     self.block(node.attrs['body'], after, frames, len(frames))
                     active.update(after)
-                elif node.kind == 'with':
+                elif node.kind in {'with', 'unsafe'}:
                     if not self.block(node.attrs['body'], active, frames, loop_start): return False
             state = self.cleanup(active, frames, len(frames)-1)
             active.clear(); active.update(state)

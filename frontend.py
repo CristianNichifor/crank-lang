@@ -244,7 +244,7 @@ class Parser:
                 self.diagnostics.append(e.diagnostic)
                 nodes.append(Node("error", e.diagnostic.token))
                 if self.pos == start: self.take()
-                while self.t.kind != "eof" and self.t.text not in {"fn", "export", "type", "enum", "context", "test", "module", "import", "keypolicy"}: self.take()
+                while self.t.kind != "eof" and self.t.text not in {"fn", "extern", "export", "type", "enum", "context", "test", "module", "import", "keypolicy"}: self.take()
         return Node("program", self.tokens[0], children=nodes)
     def decl(self):
         t = self.take()
@@ -293,7 +293,13 @@ class Parser:
                 self.accept(","); self.accept(";")
             self.expect("}")
             return Node(t.text, t, name, fields, attrs)
-        if t.text == "fn":
+        foreign = t.text == "extern"
+        if foreign:
+            abi = self.take()
+            if abi.kind != "string" or abi.text != '"C"':
+                raise Fault("E210", 'Only extern "C" is supported', abi)
+            self.expect("fn")
+        if t.text == "fn" or foreign:
             name = self.ident().text
             self.expect("(")
             params = []
@@ -313,7 +319,12 @@ class Parser:
             if self.accept("where"):
                 constraints.append(self.expr(record=False))
                 while self.accept(","): constraints.append(self.expr(record=False))
-            return Node("fn", t, name, self.block(), {"params": params, "return": ret, "using": using, "constraints": constraints})
+            attrs = {"params": params, "return": ret, "using": using, "constraints": constraints}
+            if foreign:
+                self.expect(";")
+                attrs.update(foreign=True, foreign_abi="C", c_symbol=name)
+                return Node("fn", t, name, attrs=attrs)
+            return Node("fn", t, name, self.block(), attrs)
         if t.text == "test":
             label = self.take()
             if label.kind != "string": raise Fault("E002", "Expected a test name string", label)
@@ -395,6 +406,9 @@ class Parser:
             mutable = bool(self.accept("mut")); var = self.ident(); self.expect("in")
             seq = self.expr(record=False)
             n = Node("for", t, var.text, [seq], {"mutable": mutable, "body": self.block()})
+        elif t.text == "unsafe" and self.tokens[self.pos + 1].text == "{":
+            self.take()
+            n = Node("unsafe", t, attrs={"body": self.block()})
         elif self.accept("with"):
             cap = self.ident(); self.expect("="); value = self.expr(applied_record=False)
             n = Node("with", t, cap.text, [value], {"body": self.block()})
@@ -504,6 +518,7 @@ class Checker:
         self.integer_params = set()
         self.assumptions = []
         self.loop = 0
+        self.unsafe_depth = 0
         self.current = None
         self.instances = set()
         self.active_iteration = set()
@@ -862,7 +877,7 @@ class Checker:
         validate_declarations(self)
         for n in self.program.children:
             if n.kind in {"fn", "test"}:
-                self.scopes = [{}]; self.caps = []; self.loop = 0
+                self.scopes = [{}]; self.caps = []; self.loop = 0; self.unsafe_depth = 0
                 self.active_iteration = set()
                 self.current = n
                 self.ret = n.attrs.get("return", VOID)
@@ -871,6 +886,9 @@ class Checker:
                 self.integer_params = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == Ty("usize")}
                 self.assumptions = []
                 try:
+                    if n.attrs.get("foreign"):
+                        validate_foreign_declaration(n)
+                        continue
                     self.assumptions = affine.constraints(n.attrs.get("constraints", []), self.integer_params)
                     for condition in self.assumptions:
                         if not condition.terms and condition.constant < 0: self.fail("E182", "Unsatisfied compile-time constraint", n)
@@ -911,7 +929,7 @@ class Checker:
         for n in body:
             if n.kind == "return": return True
             if n.kind == "if" and self.returns(n.attrs["body"]) and self.returns(n.attrs["else"]): return True
-            if n.kind == "with" and self.returns(n.attrs["body"]): return True
+            if n.kind in {"with", "unsafe"} and self.returns(n.attrs["body"]): return True
             if n.kind == "match" and n.attrs["arms"] and all(self.returns(a.children) for a in n.attrs["arms"]): return True
         return False
     def block(self, body):
@@ -1104,6 +1122,10 @@ class Checker:
             self.scopes.append({n.value: Binding(ty.elem, n.attrs["mutable"], borrowed, bool(n.attrs.get("alias_mutable")))})
             self.loop += 1; self.block(n.attrs["body"]); self.loop -= 1; self.scopes.pop()
             self.active_iteration = old_iteration
+        elif n.kind == "unsafe":
+            self.unsafe_depth += 1
+            try: self.block(n.attrs["body"])
+            finally: self.unsafe_depth -= 1
         elif n.kind == "with":
             if n.value not in self.contexts: self.fail("E140", f"Unknown context {n.value}", n)
             self.expect_type(Ty(n.value), self.expr(n.children[0]), n.children[0])
@@ -1490,6 +1512,8 @@ class Checker:
         if not fn:
             hint = difflib.get_close_matches(name, list(self.functions), n=1)
             self.fail("E101", f"Unknown function {name}", n, f"Did you mean {hint[0]}?" if hint else "")
+        if fn.attrs.get("foreign") and not self.unsafe_depth:
+            self.fail("E211", f"Foreign call {name} requires a lexical unsafe block", n)
         cap = fn.attrs["using"]
         if cap and cap not in self.caps: self.fail("E140", f"Call to {name} requires using {cap}", n, f"Declare using {cap} or bind it with a with block.")
         if cap and "context" in self.active_iteration:
@@ -1617,3 +1641,40 @@ def compile_source(source):
         try: diagnostics += checker.check()
         except RecursionError: diagnostics.append(Diagnostic("E003", "Type or expression nesting exceeds the prototype limit", parser.t))
     return program, parser, checker, diagnostics
+
+
+FOREIGN_SCALARS = frozenset(Ty(name) for name in ("i32", "u32", "i64", "u64", "f32", "f64"))
+_C_KEYWORDS = frozenset("auto break case char const continue default do double else enum extern float for goto if inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while _Alignas _Alignof _Atomic _Bool _Complex _Generic _Imaginary _Noreturn _Static_assert _Thread_local".split())
+
+def validate_foreign_declaration(fn):
+    """The scalar C ABI is deliberately closed and independent of Uni aliases."""
+    def reject(message, node=fn): raise Fault("E210", message, node.token)
+    symbol = fn.attrs.get("c_symbol", "")
+    if (not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", symbol) or symbol in _C_KEYWORDS
+            or symbol == "main" or symbol.startswith(("uni_", "UNI_", "u_function_"))):
+        reject(f"Reserved or invalid C symbol {symbol!r}")
+    if not fn.attrs.get("foreign") or fn.attrs.get("foreign_abi") != "C" or fn.children or fn.attrs.get("using") or fn.attrs.get("constraints"):
+        reject('extern "C" declarations cannot have a body, using, or constraints')
+    names = set()
+    for param in fn.attrs["params"]:
+        if param.value in names: reject(f"Duplicate foreign parameter {param.value}", param)
+        names.add(param.value)
+        if (param.attrs["type"] not in FOREIGN_SCALARS or param.attrs.get("comptime")
+                or param.attrs.get("mutable") or param.attrs.get("readonly")):
+            reject("Foreign parameters require unqualified i32/u32/i64/u64/f32/f64", param)
+    if fn.attrs["return"] not in FOREIGN_SCALARS | {VOID}:
+        reject("Foreign results require i32/u32/i64/u64/f32/f64 or void")
+
+def reject_foreign_features(program, target):
+    """Fail before unsupported engines can emit or silently skip a scope."""
+    if hasattr(program, "foreign_functions") and program.foreign_functions:
+        node = next(iter(program.foreign_functions.values()))
+        raise Fault("E212", f"C interop and unsafe scopes require the native target; {target} is unsupported", node.token)
+    roots = program.functions.values() if hasattr(program, "functions") else [program]
+    pending = list(roots)
+    while pending:
+        node = pending.pop()
+        if node.kind == "unsafe" or node.attrs.get("foreign"):
+            raise Fault("E212", f"C interop and unsafe scopes require the native target; {target} is unsupported", node.token)
+        pending.extend(node.children)
+        for key in ("body", "else", "arms"): pending.extend(node.attrs.get(key, ()))

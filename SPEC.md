@@ -7,7 +7,7 @@ the original proposal or the later v2 suggestions.
 
 ```ebnf
 program      = { declaration } ;
-declaration  = module-line | import-line | ["export"] (record | enum-decl | context | function)
+declaration  = module-line | import-line | ["export"] (record | enum-decl | context | function | foreign-function)
              | test ;
 record       = "type" identifier [data-params] "{" { field [","] } "}" ;
 enum-decl    = "enum" identifier [data-params] "{" { variant [","] } "}" ;
@@ -18,6 +18,11 @@ field        = identifier ":" ["mut"] type ;
 function     = "fn" identifier "(" [parameters] ")"
                ["->" type] ["using" identifier]
                ["where" constraint {"," constraint}] block ;
+foreign-function = "extern" '"C"' "fn" identifier "(" [foreign-parameters] ")"
+                   ["->" foreign-result] ";" ;
+foreign-parameters = identifier ":" foreign-scalar {"," identifier ":" foreign-scalar} ;
+foreign-scalar = "i32" | "u32" | "i64" | "u64" | "f32" | "f64" ;
+foreign-result = foreign-scalar | "void" ;
 parameter    = ["comptime"] identifier ":" ["mut"] type ;
 test         = "test" string block ;
 type         = identifier | "[" affine-integer "]" type | "[]" type | "!" type
@@ -30,6 +35,7 @@ statement    = ("let" | "mut") identifier [":" type] "=" expression
              | "match" ["borrow"] expression "{" { match-arm [","] } "}"
              | "while" expression block
              | "for" ["mut"] identifier "in" expression block
+             | "unsafe" block
              | "with" identifier "=" expression block
              | "defer" call
              | "break" | "continue" | expression ;
@@ -575,6 +581,38 @@ signed zero. NaN payload bits are unspecified; compare NaN classification. A tra
 compared as a trap outcome, not by runtime-specific diagnostic text. Current execution
 uses Node, with additional host/capability checks through SpiderMonkey when GJS is
 available. A larger fuzz corpus and Wasmtime/WASI integration remain future work.
+
+## Native scalar C imports
+
+`extern "C" fn name(args) -> result;` declares a native C import. Parameters
+admit only i32/u32/i64/u64/f32/f64; results additionally admit void (the default).
+The terminating semicolon is required. Owners, pointers, borrowed values, bool,
+narrow integers, usize, error unions, callbacks, variadics, generics, parameter
+modifiers and using capabilities are excluded.
+
+Every direct imported call requires a lexical `unsafe { ... }` scope in its own
+function. Unsafe is an unconditional local scope with ordinary ownership, origin,
+liveness, defer and cleanup checks. Guest wrappers may encapsulate unsafe calls;
+calling a wrapper does not authorize foreign calls elsewhere. Unknown foreign
+allocation/side effects propagate through wrappers and exclude allocation-free
+and freestanding proofs.
+
+Module visibility uses `export extern` and selective imports without creating a
+guest export adapter. The original C symbol survives internal module renaming;
+identical cross-module signatures coalesce and conflicting declarations fail.
+Reserved C/generated identifiers are rejected. The unsafe author must supply a
+matching C definition and honor its behavioral preconditions.
+
+This feature requires native-only compilation and explicit ordered trusted Linux
+ELF `.o` inputs (`--foreign-object`). Unsupported engines reject declarations and
+unsafe scopes before execution/emission. Objects are hashed and staged before
+linking, with link evidence in `module.native.json`; their native code is trusted
+for the whole process, including constructors and interposition. Same-runtime
+reentry, callbacks, longjmp/foreign unwinding and background guest-runtime access
+are unsupported. The public-entry active-call guard is a synchronous diagnostic,
+not a sandbox or concurrency guarantee. See [the full contract and runnable
+example](docs/C-INTEROP.md). Pointer/callback transport and user-defined allocator
+implementations remain future work.
 
 ## Concrete generic data
 

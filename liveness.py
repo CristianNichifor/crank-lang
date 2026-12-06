@@ -98,7 +98,7 @@ def live_block(body, live_out=(), pending_deferred=()):
                     break
                 head = updated
             live = head
-        elif node.kind == "with":
+        elif node.kind in {"with", "unsafe"}:
             live = live_block(node.attrs["body"], live, deferred) | uses(node)
         elif node.kind == "return":
             live = uses(node) | deferred

@@ -176,6 +176,8 @@ def main():
                    help="Fix initial and maximum Wasm memory to N pages (2–65536), requires --target wasm")
     s.add_argument("--native-artifact", choices=["exe", "shared", "both"],
                    help="Select native link products (default: shared library plus executable when main exists)")
+    s.add_argument("--foreign-object", action="append", default=[], metavar="PATH",
+                   help="Link an explicit trusted native ELF relocatable .o (repeatable, native only)")
     s.add_argument("--release", action="store_true", help="Use Clang -O2 instead of -O0")
     s.add_argument("--native-lto", choices=["none", "thin", "full"], default="none",
                    help="Optional native link-time optimization through LLD (default: none)")
@@ -216,10 +218,12 @@ def main():
             _, parser, _, diagnostics = compile_source(source)
             print(json.dumps([vars(t) for t in parser.lossless], indent=2)); return 1 if diagnostics else 0
         if args.command == "build":
-            ast, checker, diagnostics, _ = compile_path(args.file)
+            ast, checker, diagnostics, source_inputs = compile_path(args.file)
             if diagnostics:
                 for d in diagnostics: print(d.render(source, args.file), file=sys.stderr)
                 return 1
+            if args.foreign_object and (args.target != "native" or args.wasm_backend == "direct"):
+                raise ValueError("--foreign-object requires --target native with the Clang backend")
             if args.wasm_backend == "direct":
                 if args.target != "wasm" or args.release:
                     raise ValueError("Direct Wasm requires --target wasm and does not support --release")
@@ -235,7 +239,8 @@ def main():
                 from backend import build
                 artifacts, _ = build(checker, args.output, args.target, args.release,
                                      native_artifact=args.native_artifact, profile=args.profile,
-                                     wasm_memory_pages=args.wasm_memory_pages, native_lto=args.native_lto)
+                                     wasm_memory_pages=args.wasm_memory_pages, native_lto=args.native_lto,
+                                     foreign_objects=args.foreign_object, source_inputs=source_inputs)
             for path in artifacts: print(path)
             return 0
         ast, checker, diagnostics, _ = compile_path(args.file)

@@ -43,6 +43,8 @@ def has_wasm_evidence(output):
 
 def prepare_freestanding(ir):
     """Return a filtered IR and reachability evidence without changing the input."""
+    from frontend import reject_foreign_features
+    reject_foreign_features(ir, "freestanding")
     region = _prepare_fixed_regions(ir)
     if region is not None: return region
     roots = dict.fromkeys([

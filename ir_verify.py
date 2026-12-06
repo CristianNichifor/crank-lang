@@ -3,7 +3,7 @@
 This pass validates representation contracts, not source ownership or lifetime
 soundness. Those remain the responsibility of ownership/origins/provenance.
 """
-from frontend import Fault, Ty, TYPES, expression_children, mentions_ref, borrowed_type
+from frontend import validate_foreign_declaration, Fault, Ty, TYPES, expression_children, mentions_ref, borrowed_type
 from ownership import owns
 
 
@@ -56,6 +56,16 @@ def verify_ir(ir):
             if mentions_ref(field.attrs.get('type')): fail('stored borrowed-result field', field)
             concrete(field.attrs.get('type'), field)
 
+    foreign_symbols = {}
+    for name, fn in ir.foreign_functions.items():
+        validate_foreign_declaration(fn)
+        if name != fn.value or name in ir.functions or name in ir.exports.values():
+            fail('foreign identity collides with guest function or export', fn)
+        signature = (tuple(p.attrs['type'] for p in fn.attrs['params']), fn.attrs['return'])
+        symbol = fn.attrs['c_symbol']
+        if symbol in foreign_symbols and foreign_symbols[symbol] != signature:
+            fail('conflicting foreign symbol signatures', fn)
+        foreign_symbols[symbol] = signature
     for fn in ir.functions.values():
         concrete(fn.attrs.get('return'), fn)
         if fn.attrs.get('export') and (borrowed_type(fn.attrs['return']) or any(borrowed_type(p.attrs['type']) for p in fn.attrs['params'])):
@@ -105,7 +115,7 @@ def verify_ir(ir):
                     return True
             return node.kind in {'member', 'index', 'deref', 'enum_borrow'} and readonly_owner_projection(node.children[0])
 
-        def visit(node, capability=None):
+        def visit(node, capability=None, unsafe_depth=0):
             if node.kind == 'assign' and readonly_owner_projection(node.children[0]):
                 fail('write through an owning-element view', node)
             if node.kind == 'prefix' and node.value == 'mut' and readonly_owner_projection(node.children[0]):
@@ -135,7 +145,13 @@ def verify_ir(ir):
                     fail('invalid borrowed-result dereference', node)
             if node.kind == 'call':
                 name, args = ir.call_parts(node)
-                target = ir.functions.get(name)
+                target = ir.functions.get(name) or ir.foreign_functions.get(name)
+                if name in ir.foreign_functions:
+                    if not unsafe_depth: fail('foreign call outside lexical unsafe scope', node)
+                    if node.attrs.get('resolved') != target.attrs['return']:
+                        fail('foreign call result type mismatch', node)
+                    if [a.attrs.get('resolved') for a in args] != [p.attrs['type'] for p in target.attrs['params']]:
+                        fail('foreign call scalar operand mismatch', node)
                 if target:
                     params = target.attrs['params']
                     if len(args) != len(params): fail('resolved call arity mismatch', node)
@@ -153,8 +169,8 @@ def verify_ir(ir):
                             injection = node.attrs.get('allocator_injections', {}).get(index)
                             if not (mut and want == Ty('Allocator') and got in {Ty('Arena'), Ty('Allocator'), Ty('SystemAllocator')} and injection == got):
                                 fail('borrowed operand storage type disagrees with parameter', arg)
-            for child in expression_children(node): visit(child, capability)
+            for child in expression_children(node): visit(child, capability, unsafe_depth)
             for key in ('body', 'else'):
-                for child in node.attrs.get(key, ()): visit(child, node.value if node.kind == 'with' and key == 'body' else capability)
+                for child in node.attrs.get(key, ()): visit(child, node.value if node.kind == 'with' and key == 'body' else capability, unsafe_depth + (node.kind == 'unsafe' and key == 'body'))
         for node in fn.children: visit(node, fn.attrs.get('using'))
     return ir
