@@ -82,6 +82,41 @@ def loop_slice_bindings(fn):
     return used
 
 
+def local_slice_bindings(fn, ir):
+    """Select immutable local descriptors; patch to empty for local-only controls.
+
+    Readonly owning-element iteration still borrows each original element. Only
+    its stable descriptor fields qualify, never the element contents themselves.
+    """
+    used = loop_slice_bindings(fn)
+    excluded = address_taken_bindings(fn, ir)
+    candidates = set()
+    pending = list(fn.children)
+    while pending:
+        node = pending.pop()
+        if node.kind == "bind":
+            if node.attrs.get("borrow_alias") or node.attrs.get("readonly"):
+                # Alias lowering may already have removed the source mut/ref
+                # prefix. Conservatively exclude every named initializer root.
+                aliases = list(node.children)
+                while aliases:
+                    source = aliases.pop()
+                    if source.kind == "name" and "binding" in source.attrs:
+                        excluded.add(source.attrs["binding"])
+                    aliases.extend(expression_children(source))
+            elif (node.attrs["resolved"].name == "slice"
+                  and not node.attrs.get("mutable") and not node.attrs.get("alias_mutable")):
+                candidates.add(node.attrs["binding"])
+        elif node.kind == "for" and not node.attrs["mutable"] and node.attrs.get("borrow_alias"):
+            source = node.children[0]
+            if source.kind == "name" and source.attrs["resolved"].name == "slice":
+                used.add(source.attrs["binding"])
+        pending.extend(expression_children(node))
+        pending.extend(node.attrs.get("body", ()))
+        pending.extend(node.attrs.get("else", ()))
+    return (candidates & used) - excluded
+
+
 class MemoryEmitter(FunctionEmitter):
     def __init__(self, backend, fn):
         self.backend, self.fn = backend, fn
@@ -92,6 +127,7 @@ class MemoryEmitter(FunctionEmitter):
         # Both survive the shallow environment snapshot used by deferred calls.
         self.address_taken = address_taken_bindings(fn, backend.ir)
         self.slice_fields = {}
+        self.local_slice_candidates = local_slice_bindings(fn, backend.ir)
         loop_slices = loop_slice_bindings(fn)
         self.frame_size = 0
         self.frame = self.local(Ty("u32"))
@@ -1126,6 +1162,13 @@ class MemoryEmitter(FunctionEmitter):
             if self.owns(ty):
                 self.cleanup.current.add_owner(address, ty)
                 self.bindings[n.attrs["binding"]] = address
+            if n.attrs["binding"] in self.local_slice_candidates:
+                # Preserve canonical storage, and initialize after successful
+                # transfer on every dynamic execution of this declaration.
+                data, length = self.local(Ty("u32")), self.local(Ty("usize"))
+                code += address + memory_op("i32.load", offset=self.layout(ty).offset("data")) + local_set(data)
+                code += address + load(Ty("usize"), self.layout(ty).offset("len")) + local_set(length)
+                self.slice_fields[n.attrs["binding"]] = (data, length)
             return code
         if k == "assign":
             lhs, rhs = n.children
@@ -1173,7 +1216,9 @@ class MemoryEmitter(FunctionEmitter):
         source = n.children[0]
         ty = source.attrs["resolved"]
         by_address = n.attrs["mutable"] or n.attrs.get("borrow_alias")
-        fields = self.cached_slice(source) if not by_address else None
+        local_borrow = (not n.attrs["mutable"] and n.attrs.get("borrow_alias")
+                        and source.attrs.get("binding") in self.local_slice_candidates)
+        fields = self.cached_slice(source) if not by_address or local_borrow else None
         if fields is None:
             source_code = self.expr(source) if ty.name == "slice" else self.place(source) if by_address else self.expr(source)
             code, base = self.capture(source_code, ty)
