@@ -46,11 +46,15 @@ def metadata():
     if capture(['node','--version'])!='v24.11.1': raise RuntimeError('CI requires Node 24.11.1')
     if importlib.metadata.version('wasmtime')!='51.0.0': raise RuntimeError('CI requires Wasmtime 51.0.0')
     tools={}
-    for name,args in {'clang':['--version'],'wasm-ld':['--version'],'ld.lld':['--version'],'node':['--version']}.items():
+    for name,args in {'clang':['--version'],'wasm-ld':['--version'],'ld.lld':['--version'],'node':['--version'],
+                      'rustc':['--version'],'go':['version'],'zig':['version']}.items():
         path=shutil.which(name)
         if path is None: raise RuntimeError(f'missing tool: {name}')
         tools[name]={'path':path,'resolved_path':str(Path(path).resolve()),
                      'sha256':sha(Path(path)),'version':capture([path,*args])}
+    if tools['zig']['version']!='0.17.1': raise RuntimeError('CI requires Zig 0.17.1')
+    if tools['go']['version'].split()[2]!='go1.27.4': raise RuntimeError('CI requires Go 1.27.4')
+    if tools['rustc']['version'].split()[1]!='1.99.0': raise RuntimeError('CI requires Rust 1.99.0')
     if '22.' not in tools['clang']['version']: raise RuntimeError('CI requires Clang 22')
     if '22.' not in tools['ld.lld']['version']: raise RuntimeError('CI requires native LLD 22')
     if '--no-growable-memory' not in capture(['wasm-ld','--help']):
