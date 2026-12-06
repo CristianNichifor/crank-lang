@@ -377,3 +377,10 @@ an explicit foreign-code/unsafe boundary, semantic frontend dependency reuse,
 and a threading/transfer/sharing memory model followed by runtime support.
 Existing single-threaded borrowing does not by itself implement any of these.
 Real ARM64 execution still requires the configured published-repository CI.
+
+The subsequent user-cleared borrowing measurement at clean commit `b2743e5`
+completed five paired rounds: 90 samples, 135 checked warmups and nine separate
+peak-RSS observations. Independent review reproduced source/artifact hashes,
+seeded order, summaries and report rendering. Borrowing won every fourth-call
+pair across all three engines; first-call Clang Wasm favored copying, with no
+causal explanation established. See the [archived evidence](../benchmarks/borrowing/results/b2743e5/NOTES.md).

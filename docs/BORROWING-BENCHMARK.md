@@ -112,3 +112,12 @@ statistics. Source, dirty-state, snapshot, tool or artifact drift rejects a run.
 Missing RSS or malformed/partial calls reject the report. Observed ranges are
 not confidence intervals; no universal speedup, cross-engine host equivalence
 or compiler optimization benefit follows from adding extra copy work.
+
+## Measured checkpoint
+
+The user-cleared five-round run at `b2743e5` is archived in
+[results/b2743e5](../benchmarks/borrowing/results/b2743e5/NOTES.md).
+Borrowing was faster in every fourth-call pair on all three engines; first-call
+Clang Wasm favored copying. The archive retains that reversal, all observed
+ranges, separate RSS observations and independently recomputed paired statistics.
+It establishes neither a universal runtime improvement nor lower process RSS.
