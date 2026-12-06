@@ -134,6 +134,59 @@ def unit_test_timeout():
     return seconds
 
 
+def verify_native_c_import_sanitizers(output):
+    """Strict leak-enabled gate; foreign .o bytes remain uninstrumented."""
+    from backend import CBackend
+    from native_build import digest_file
+    destination = Path(output)
+    destination.mkdir(parents=True, exist_ok=True)
+    fixture = ROOT / "tests/native-c-interop/cleanup.uni"
+    foreign_source = fixture.with_suffix(".c")
+    evidence = {"format": "unified.native-c-sanitizers.v1", "commands": [],
+                "coverage": "Generated guest and driver instrumented; trusted foreign object uninstrumented",
+                "sources": {str(p.relative_to(ROOT)): digest_file(p) for p in (fixture, foreign_source)}}
+    def run(args, *, env=None):
+        evidence["commands"].append([str(arg) for arg in args])
+        result = command(args, timeout=60, env=env)
+        if result.returncode:
+            raise RuntimeError(result.stderr.decode() or f"Exit status {result.returncode}")
+        return result
+    try:
+        ir = checked(fixture)
+        imports = destination / "module.imports.h"
+        imports.write_text(CBackend(ir).foreign_header())
+        foreign_object = destination / "cleanup.foreign.o"
+        run(["clang", "-std=c11", "-g", "-O1", "-fPIC", "-Wall", "-Werror", "-include", imports,
+             "-c", foreign_source, "-o", foreign_object])
+        evidence["foreign_object"] = {"sha256": digest_file(foreign_object), "instrumented": False}
+        build(ir, destination, target="native", native_artifact="exe", foreign_objects=[foreign_object])
+        driver = destination / "sanitizer.c"
+        driver.write_text('#define main uni_original_main\n#include "module.c"\n#undef main\n'
+                          'int main(void) { int status = uni_run(); '
+                          'if (uni_live_allocations) return 71; return status; }\n')
+        executable = destination / "sanitized"
+        run(["clang", "-std=c11", "-g", "-O1", "-fsanitize=address,undefined",
+             "-fsanitize-address-use-after-scope", "-fno-omit-frame-pointer",
+             driver, foreign_object, "-lm", "-o", executable])
+        if digest_file(foreign_object) != evidence["foreign_object"]["sha256"]:
+            raise RuntimeError("Foreign sanitizer fixture object changed during build")
+        options = {"ASAN_OPTIONS": "detect_leaks=1:detect_stack_use_after_return=1:halt_on_error=1",
+                   "UBSAN_OPTIONS": "halt_on_error=1"}
+        evidence["environment"] = options
+        executed = run([executable], env={**os.environ, **options})
+        evidence["execution"] = {"returncode": executed.returncode,
+                                 "stdout": executed.stdout.decode(), "stderr": executed.stderr.decode()}
+        if executed.stdout or executed.stderr:
+            raise RuntimeError(repr(evidence["execution"]))
+        result = {"case": "native C imports address/undefined/leak sanitizers (foreign object uninstrumented)",
+                  "passed": True, "detail": ""}
+    except Exception as error:
+        result = {"case": "native C imports sanitizer gate", "passed": False, "detail": str(error)}
+    evidence["results"] = [result]
+    (destination / "sanitizer.evidence.json").write_text(json.dumps(evidence, indent=2) + "\n")
+    return [result]
+
+
 def verify():
     start=time.monotonic(); results=[]
     direct_coverage = {"supported": [], "unsupported": [], "comparisons": 0}
@@ -166,6 +219,8 @@ def verify():
     # headroom for the growing suite and shared machines without skipping tests.
     unit = command([sys.executable,"-m","unittest","discover","-s",ROOT/"tests","-p","test_*.py"], timeout=unit_test_timeout())
     record("compiler unit tests",unit.returncode==0,unit.stderr.decode() if unit.returncode else "")
+    for result in verify_native_c_import_sanitizers(output / "native-c-interop"):
+        record(result["case"], result["passed"], result["detail"])
     for path in [*sorted((ROOT/"examples"/"invalid").glob("*.uni")),*sorted((ROOT/"tests"/"reject").rglob("main.uni")),*sorted((ROOT/"tests"/"reject").glob("*.uni"))]:
         expected=path.read_text().splitlines()[0].removeprefix("// expect: ").strip()
         try: checked(path); record("reject "+str(path.relative_to(ROOT)),False,"accepted invalid program")

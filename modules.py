@@ -240,6 +240,7 @@ class ModuleLoader:
         if any(node.attrs.get("type_params") for node in self.units):
             program.attrs["type_spellings"] = self.type_spellings
         checker=Checker(program)
+        checker.source_inputs = dict(self.sources)
         diagnostics=checker.check()
         return program,checker,diagnostics,self.sources
 

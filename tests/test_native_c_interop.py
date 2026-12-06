@@ -1,0 +1,620 @@
+"""Independent contract checks for the native scalar C boundary.
+
+Object symbols establish linkage, not the truth of an author's C signature.
+Fixtures are trusted process-wide native inputs, compiled without sanitizers.
+"""
+import copy
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from backend import CBackend, build
+from frontend import Fault
+from ir import lower
+from ir_verify import IRInvariantError, verify_ir
+from modules import compile_path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CLANG = shutil.which('clang')
+DECL = 'extern "C" fn foreign_value(x:i32)->i32;\n'
+
+
+class ScalarCTestCase(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.output = self.root / 'out'
+
+    def compile(self, source):
+        path = self.root / 'main.uni'
+        path.write_text(source)
+        _, checker, diagnostics, _ = compile_path(path)
+        if diagnostics:
+            d = diagnostics[0]
+            raise Fault(d.code, d.message, d.token, d.hint)
+        return lower(checker)
+
+    def reject(self, source, message=None, code=None):
+        with self.assertRaises(Fault, msg=source) as caught:
+            self.compile(source)
+        if message:
+            self.assertRegex(caught.exception.diagnostic.message, message)
+        if code:
+            self.assertEqual(caught.exception.diagnostic.code, code)
+        return caught.exception.diagnostic
+
+    def snapshot(self):
+        if not self.output.exists():
+            return None
+        return {str(p.relative_to(self.output)): p.read_bytes() if p.is_file() else None
+                for p in self.output.rglob('*')}
+
+
+class ScalarCContractTests(ScalarCTestCase):
+    def test_unsafe_remains_contextual_for_ordinary_identifiers(self):
+        from runtime import Interpreter
+        ir = self.compile('fn unsafe(x:i32)->i32 {return x+1}'
+                          'fn main()->i32 {return unsafe(2)}')
+        self.assertEqual(Interpreter(ir).run('main'), 3)
+        local = self.compile('fn main()->i32 {let unsafe=3 return unsafe}')
+        self.assertEqual(Interpreter(local).run('main'), 3)
+        source, _ = CBackend(ir).generate()
+        self.assertNotIn('uni_foreign_active', source)
+        self.assertNotIn('foreign_functions', ir.dump())
+
+    def test_foreign_calls_require_lexical_unsafe_in_each_function(self):
+        for body in (
+            'fn main()->i32 {return foreign_value(1)}',
+            'fn helper()->i32 {return foreign_value(1)} '
+            'fn main()->i32 {unsafe {return helper()}}',
+            'fn helper(comptime T:Type,x:T)->i32 {return foreign_value(x)} '
+            'fn main()->i32 {unsafe {return helper(i32,1)}}',
+            'fn main()->i32 {unsafe {let n=1} return foreign_value(1)}',
+        ):
+            with self.subTest(body=body):
+                self.reject(DECL + body, '[Uu]nsafe')
+        self.compile(DECL + 'fn main()->i32 {unsafe {unsafe {return foreign_value(1)}}}')
+
+    def test_only_fixed_width_numeric_values_cross_the_boundary(self):
+        for ty in ('void', 'bool', 'u8', 'u16', 'i8', 'i16', 'usize', 'str',
+                   'Buffer(u8)', '[]u8', 'ref i32', 'mut i32', '!i32'):
+            with self.subTest(parameter=ty):
+                self.reject(f'extern "C" fn bad(x:{ty})->void;\nfn main() {{}}', code='E210')
+        for ty in ('bool', 'u8', 'usize', 'str', 'Buffer(u8)', '[]u8', '!i32'):
+            with self.subTest(result=ty):
+                self.reject(f'extern "C" fn bad()->{ty};\nfn main() {{}}', code='E210')
+        for declaration in (
+            'extern "C" fn bad(comptime T:Type,x:T)->i32',
+            'extern "C" fn bad(x:i32)->i32 using IO',
+            'extern "Rust" fn bad(x:i32)->i32',
+            'extern "C" fn main()->i32',
+            'extern "C" fn uni_trap()->void',
+            'extern "C" fn u_function_0()->void',
+        ):
+            with self.subTest(declaration=declaration):
+                self.reject(declaration + ';\nfn probe() {}')
+        self.reject(DECL + 'fn main() {let callback=foreign_value}')
+
+    def test_unsafe_keeps_owner_moves_and_local_lifetimes_checked(self):
+        self.reject('''fn consume(b:Buffer(u8)) {} fn main()->!void {
+            let b=try buffer(u8,1)
+            unsafe {consume(move b)}
+            print(b.len)
+        }''')
+        self.reject('''fn visit(s:mut []u8)->!void {
+            unsafe {let local=try buffer_fill(2,3 as u8) s=local}
+            assert_eq(s[0],3) return
+        }''', '[Ll]ifetime|[Oo]utlive|[Ee]xpir|[Bb]orrow|[Ss]torage')
+        self.reject('''fn main() {
+            unsafe {let hidden=7}
+            print(hidden)
+        }''')
+
+    def test_ir_verifier_checks_scope_instead_of_trusting_call_metadata(self):
+        ir = self.compile(DECL + 'fn main()->i32 {unsafe {return foreign_value(1)}}')
+        malformed = copy.deepcopy(ir)
+        scope = malformed.functions['main'].children[0]
+        self.assertEqual(scope.kind, 'unsafe')
+        malformed.functions['main'].children = scope.attrs['body']
+        call = malformed.functions['main'].children[0].children[0]
+        call.attrs['unsafe_authorized'] = True
+        with self.assertRaises(IRInvariantError):
+            verify_ir(malformed)
+
+    def test_module_visibility_does_not_create_guest_export_adapter(self):
+        (self.root / 'dep.uni').write_text('export ' + DECL)
+        ir = self.compile('import dep.{foreign_value}\n'
+                          'fn main()->i32 {unsafe {return foreign_value(3)}}')
+        self.assertEqual(len(ir.foreign_functions), 1)
+        foreign = next(iter(ir.foreign_functions.values()))
+        self.assertEqual(foreign.attrs['c_symbol'], 'foreign_value')
+        self.assertNotEqual(foreign.value, 'foreign_value')
+        self.assertNotIn(foreign.value, ir.functions)
+        self.assertNotIn('foreign_value', ir.exports)
+        _, manifest = CBackend(ir).generate()
+        self.assertNotIn('foreign_value', manifest)
+        (self.root / 'dep.uni').write_text(DECL)
+        self.reject('import dep.{foreign_value}\nfn main() {}')
+
+    def test_conflicting_c_signatures_across_modules_reject(self):
+        (self.root / 'first.uni').write_text(DECL +
+            'export fn first()->i32 {unsafe {return foreign_value(1)}}')
+        (self.root / 'second.uni').write_text(
+            'extern "C" fn foreign_value(x:i64)->i32;'
+            'export fn second()->i32 {unsafe {return foreign_value(2)}}')
+        diagnostic = self.reject('''import first.{first}
+            import second.{second}
+            fn main()->i32 {return first()+second()}''', 'Conflicting', 'E210')
+        self.assertIn('first.uni', diagnostic.hint)
+        self.assertIn('second.uni', diagnostic.token.file)
+
+    def test_foreign_unknown_effect_propagates_through_safe_generic_and_recursive_helpers(self):
+        from benchmark_borrowing import audit_read_kernel
+        from resource_profile import prepare_freestanding
+        ir = self.compile(DECL + '''
+            fn wrap(comptime T:Type,x:T)->i32 {unsafe {return foreign_value(1)}}
+            fn recur(n:i32)->i32 {if n==0 {return wrap(i32,1)} return recur(n-1)}
+            export fn probe()->i32 {return recur(2)}
+            fn main()->i32 {return probe()}
+        ''')
+        for fn in ir.functions.values():
+            self.assertTrue(fn.attrs['allocator_effects']['unknown_foreign'], fn.value)
+        with self.assertRaisesRegex(ValueError, '[Ff]oreign'):
+            audit_read_kernel(ir, 'probe')
+        with self.assertRaises(Fault):
+            prepare_freestanding(ir)
+
+    def test_unsafe_keeps_fixed_backing_loan_checks_on_try_error_edges(self):
+        raw = '[64]u8{' + ','.join(['0'] * 64) + '}'
+        self.reject('fn work()->!void {mut raw=' + raw + '''
+            unsafe {
+                defer print(raw[0])
+                mut a=try arena_from_slice(mut raw)
+                let b=try arena_reserve(mut a,u8,1)
+                print(b.len)
+            }
+            return
+        }''')
+
+    def test_unsupported_engines_reject_before_output_or_toolchain_lookup(self):
+        from direct_wasm import build as direct_build
+        from runtime import Interpreter
+        # An unused declaration and an unsafe-only program are both native-only.
+        for source in (DECL + 'fn main() {}', 'fn main() {unsafe {let n=1}}'):
+            ir = self.compile(source)
+            for existing in (False, True):
+                if existing:
+                    self.output.mkdir(exist_ok=True)
+                    (self.output / 'sentinel').write_bytes(b'preserve me')
+                before = self.snapshot()
+                for action in (lambda: Interpreter(ir),
+                               lambda: direct_build(ir, self.output),
+                               lambda: build(ir, self.output, target='wasm'),
+                               lambda: build(ir, self.output, target='both')):
+                    with self.subTest(source=source, existing=existing, action=action):
+                        with patch('backend.shutil.which', return_value=None):
+                            with self.assertRaisesRegex((Fault, ValueError), '[Nn]ative|[Ff]oreign|[Uu]nsafe'):
+                                action()
+                        self.assertEqual(self.snapshot(), before)
+
+    def test_cli_unsupported_targets_fail_without_clang_and_preserve_output(self):
+        source = self.root / 'input.uni'
+        source.write_text(DECL + 'fn main() {}')
+        self.output.mkdir()
+        (self.output / 'sentinel').write_bytes(b'preserve me')
+        before = self.snapshot()
+        for args in (['run', source],
+                     ['build', source, '--target', 'both'],
+                     ['build', source, '--target', 'wasm'],
+                     ['build', source, '--target', 'wasm', '--wasm-backend', 'direct']):
+            if args[0] == 'build':
+                args = [*args, '-o', self.output]
+            with self.subTest(args=args):
+                result = subprocess.run([sys.executable, ROOT / 'uni.py', *args],
+                    capture_output=True, text=True, timeout=15, env={**os.environ, 'PATH': ''})
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('E212', result.stderr)
+                self.assertNotIn('clang is required', result.stderr)
+                self.assertEqual(self.snapshot(), before)
+
+
+@unittest.skipUnless(CLANG, 'Clang required for native C interop')
+class NativeScalarCTests(ScalarCTestCase):
+    def object(self, source, name='fixture'):
+        path = self.root / (name + '.c')
+        path.write_text('#include <stdint.h>\n#include <math.h>\n' + source)
+        obj = self.root / (name + '.o')
+        subprocess.run([CLANG, '-std=c11', '-fPIC', '-c', path, '-o', obj],
+                       check=True, capture_output=True, timeout=30)
+        return obj
+
+    def native(self, source, objects=(), **options):
+        ir = self.compile(source)
+        with patch('native_build.run', wraps=subprocess.run) as compiler:
+            build(ir, self.output, target='native', foreign_objects=objects, **options)
+        self.commands = [c.args[0] for c in compiler.call_args_list]
+        return ir
+
+    def execute(self, expected=0, stdout=''):
+        result = subprocess.run([self.output / 'program'], capture_output=True,
+                                text=True, timeout=10)
+        self.assertEqual((result.returncode, result.stdout), (expected, stdout), result.stderr)
+        return result
+
+    def test_all_scalar_abis_and_void_return_in_exe_and_shared(self):
+        obj = self.object('''
+            int32_t c_i32(int32_t x) {return x;}
+            uint32_t c_u32(uint32_t x) {return x;}
+            int64_t c_i64(int64_t x) {return x;}
+            uint64_t c_u64(uint64_t x) {return x;}
+            float c_f32(float x) {return x;}
+            double c_f64(double x) {return x;}
+            int32_t negative_zero(double x) {return x == 0 && signbit(x);}
+            static int32_t count;
+            void tick(void) {count++;}
+            int32_t ticks(void) {return count;}
+        ''')
+        source = '''extern "C" fn c_i32(x:i32)->i32;
+            extern "C" fn c_u32(x:u32)->u32;
+            extern "C" fn c_i64(x:i64)->i64;
+            extern "C" fn c_u64(x:u64)->u64;
+            extern "C" fn c_f32(x:f32)->f32;
+            extern "C" fn c_f64(x:f64)->f64;
+            extern "C" fn negative_zero(x:f64)->i32;
+            extern "C" fn tick()->void;
+            extern "C" fn ticks()->i32;
+            export fn probe()->i32 {unsafe {
+                let signed32:i32=-2147483647
+                let unsigned32:u32=4294967295
+                let signed64:i64=-9223372036854775807
+                let unsigned64:u64=18446744073709551615
+                assert_eq(c_i32(signed32),signed32)
+                assert_eq(c_u32(unsigned32),unsigned32)
+                assert_eq(c_i64(signed64),signed64)
+                assert_eq(c_u64(unsigned64),unsigned64)
+                assert_eq(c_f32(1.25 as f32),1.25 as f32)
+                assert_eq(c_f64(-17.5),-17.5)
+                assert_eq(negative_zero(-0.0),1)
+                tick() assert_eq(ticks(),1)
+                return 0
+            }}
+            fn main()->i32 {return probe()}
+        '''
+        for optimize in (False, True):
+            with self.subTest(optimize=optimize):
+                self.native(source, [obj], optimize=optimize)
+                self.execute()
+                result = subprocess.run([sys.executable, '-c',
+                    'from backend import native_call; import sys; assert native_call(sys.argv[1],"probe",[])==0',
+                    str(self.output)], capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_unsafe_scope_cleanup_return_try_break_continue_and_defer(self):
+        source = '''fn fail_now()->!void {return fail("expected")}
+            fn returns()->!i32 {
+                let outer=try buffer(u8,2)
+                defer assert_eq(outer.len,2)
+                defer print("outer")
+                unsafe {
+                    let inner=try buffer(u8,3)
+                    defer assert_eq(inner.len,3)
+                    defer print("inner")
+                    return 7
+                }
+            }
+            fn errors()->!void {
+                let b=try buffer(u8,1)
+                defer assert_eq(b.len,1)
+                defer print("error outer")
+                unsafe {
+                    let inner=try buffer(u8,2)
+                    defer assert_eq(inner.len,2)
+                    defer print("error inner")
+                    try fail_now()
+                }
+                return
+            }
+            fn main()->!i32 {
+                assert_eq(try returns(),7)
+                assert_eq(live_allocations(),0)
+                errors() catch print("caught")
+                assert_eq(live_allocations(),0)
+                mut i=0
+                while i<3 {i+=1 unsafe {
+                    let b=try buffer(u8,1)
+                    defer assert_eq(b.len,1)
+                    defer print(i)
+                    if i==1 {continue}
+                    break
+                }}
+                assert_eq(live_allocations(),0)
+                return 0
+            }'''
+        self.native(source)
+        self.execute(stdout='inner\nouter\nerror inner\nerror outer\ncaught\n1\n2\n')
+
+    def test_unsafe_retains_outer_views_and_releases_fixed_backing_at_scope_exit(self):
+        raw = '[96]u8{' + ','.join(['0'] * 96) + '}'
+        self.native('fn main()->!i32 {mut raw=' + raw + '''
+            let outer=try buffer_fill(3,7 as u8)
+            let view=outer.view()
+            unsafe {
+                let shadow=2
+                unsafe {let shadow=3 assert_eq(shadow,3)}
+                assert_eq(shadow,2)
+                mut a=try arena_from_slice(mut raw)
+                mut b=try arena_reserve(mut a,u8,1)
+                try buffer_push(mut b,9 as u8)
+                assert_eq(b[0],9 as u8)
+                defer print("first")
+                assert_eq(view[2],7 as u8)
+            }
+            assert_eq(view[0],7 as u8)
+            raw[0]=23 as u8
+            assert_eq(raw[0],23 as u8)
+            assert_eq(live_allocations(),0)
+            print("after") return 0
+        }''')
+        self.execute(stdout='first\nafter\n')
+
+    def test_operands_are_captured_once_left_to_right_before_foreign_entry(self):
+        obj = self.object('''static int32_t calls;
+            int32_t combine(int32_t a,int32_t b,int32_t c) {
+                calls++; return a*100+b*10+c;
+            }
+            int32_t invocations(void) {return calls;}
+        ''')
+        self.native('''extern "C" fn combine(a:i32,b:i32,c:i32)->i32;
+            extern "C" fn invocations()->i32;
+            fn step(n:mut i32)->i32 {n+=1 print(n) return n}
+            fn failing(n:mut i32)->!i32 {n+=1 print(n) return fail("expected")}
+            fn attempt(n:mut i32)->!i32 {unsafe {
+                return combine(step(mut n),try failing(mut n),step(mut n))
+            }}
+            fn main()->i32 {
+                mut n=0
+                unsafe {assert_eq(combine(step(mut n),step(mut n),step(mut n)),123)}
+                assert_eq(attempt(mut n) catch -1,-1)
+                assert_eq(n,5)
+                unsafe {assert_eq(invocations(),1)}
+                return 0
+            }''', [obj])
+        self.execute(stdout='1\n2\n3\n4\n5\n')
+
+    def test_module_c_symbol_coalescing_and_deferred_calls_use_original_link_name(self):
+        obj = self.object('int32_t foreign_value(int32_t x) {return x+11;}')
+        for module, name in (('first', 'first'), ('second', 'second')):
+            (self.root / (module + '.uni')).write_text(DECL +
+                f'export fn {name}()->i32 {{unsafe {{return foreign_value(1)}}}}')
+        self.native('''import first.{first}
+            import second.{second}
+            extern "C" fn foreign_value(x:i32)->i32;
+            fn main()->i32 {
+                assert_eq(first(),12) assert_eq(second(),12)
+                unsafe {defer print(foreign_value(9)) print("inside")}
+                print("after") return 0
+            }''', [obj])
+        self.execute(stdout='inside\n20\nafter\n')
+        header = (self.output / 'module.imports.h').read_text()
+        self.assertEqual(header.count('foreign_value('), 1)
+        # A C fixture can consume the compiler's declared import contract.
+        check = self.root / 'against-import-header.c'
+        check.write_text('#include "module.imports.h"\n'
+                         'int32_t foreign_value(int32_t x) {return x+11;}\n')
+        subprocess.run([CLANG, '-std=c11', '-I', self.output, '-fsyntax-only', check],
+                       check=True, capture_output=True, timeout=15)
+
+    def test_foreign_reentry_through_public_guest_export_traps(self):
+        import resource
+        def no_core():
+            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        obj = self.object('extern int32_t uni_probe(void);\n'
+                          'int32_t reenter(void) {return uni_probe();}')
+        self.native('''extern "C" fn reenter()->i32;
+            export fn probe()->i32 {unsafe {return reenter()}}
+            fn main()->i32 {return probe()}''', [obj])
+        result = subprocess.run([self.output / 'program'], capture_output=True,
+                                timeout=10, preexec_fn=no_core)
+        self.assertIn(result.returncode, (-signal.SIGILL, -signal.SIGTRAP))
+
+    def test_invalid_or_missing_object_optin_does_not_create_output(self):
+        ir = self.compile(DECL + 'fn main()->i32 {unsafe {return foreign_value(1)}}')
+        with self.assertRaisesRegex(ValueError, 'foreign-object'):
+            build(ir, self.output, target='native')
+        self.assertIsNone(self.snapshot())
+        valid = self.object('int32_t foreign_value(int32_t x) {return x;}')
+        wrong_machine = bytearray(valid.read_bytes())
+        wrong_machine[18:20] = b'\x00\x00'
+        invalid = {
+            'text.o': b'not ELF',
+            'archive.o': b'!<arch>\n',
+            'bitcode.o': b'BC\xc0\xde',
+            'shared.o': Path('/bin/true').read_bytes(),
+            'wrong-machine.o': bytes(wrong_machine),
+            'valid-but-wrong-suffix.bc': valid.read_bytes(),
+        }
+        for name, content in invalid.items():
+            path = self.root / name
+            path.write_bytes(content)
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError):
+                    build(ir, self.output, target='native', foreign_objects=[path])
+                self.assertIsNone(self.snapshot())
+
+    def test_link_receipt_records_order_and_exact_immutable_staged_bytes(self):
+        obj = self.object('int32_t foreign_value(int32_t x) {return x+11;}')
+        other = self.object('int32_t unused(int32_t x) {return x;}', 'other')
+        seen = []
+        real_run = subprocess.run
+        def inspect_link(command, **kwargs):
+            if '-o' in command and '-c' not in command and '-###' not in command and any('foreign-objects' in str(a) for a in command):
+                staged = [Path(a) for a in command if 'foreign-objects' in str(a)]
+                self.assertEqual(len(staged), 2)
+                for original, copy_path in zip((obj, other), staged):
+                    self.assertNotEqual(original.resolve(), copy_path.resolve())
+                    self.assertEqual(original.read_bytes(), copy_path.read_bytes())
+                    self.assertEqual(copy_path.stat().st_mode & 0o222, 0)
+                    self.assertIn(hashlib.sha256(copy_path.read_bytes()).hexdigest(), copy_path.name)
+                seen.append(command)
+            return real_run(command, **kwargs)
+        with patch('backend.subprocess.run', side_effect=inspect_link):
+            self.native(DECL + 'fn main()->i32 {unsafe {return foreign_value(1)}}', [obj, other])
+        self.assertEqual(len(seen), 2)
+        receipt = json.loads((self.output / 'module.native.json').read_text())
+        self.assertEqual(receipt['commands'], seen)
+        self.assertEqual([item['resolved_path'] for item in receipt['foreign_objects']],
+                         [str(obj.resolve()), str(other.resolve())])
+        self.assertEqual([item['sha256'] for item in receipt['foreign_objects']],
+                         [hashlib.sha256(p.read_bytes()).hexdigest() for p in (obj, other)])
+
+    def test_object_mutation_during_link_aborts_publication(self):
+        source = DECL + 'fn main()->i32 {unsafe {return foreign_value(1)}}'
+        obj = self.object('int32_t foreign_value(int32_t x) {return x+11;}')
+        self.native(source, [obj])
+        before = self.snapshot()
+        real_run = subprocess.run
+        def mutate_original(command, **kwargs):
+            if '-shared' in command:
+                obj.write_bytes(obj.read_bytes() + b'changed during link')
+            return real_run(command, **kwargs)
+        with patch('backend.subprocess.run', side_effect=mutate_original):
+            with self.assertRaisesRegex(ValueError, '[Cc]hanged'):
+                self.native(source, [obj])
+        self.assertEqual(self.snapshot(), before)
+        self.execute(12)
+
+    def test_source_mutation_after_check_or_during_link_aborts_publication(self):
+        source = DECL + 'fn main()->i32 {unsafe {return foreign_value(1)}}'
+        obj = self.object('int32_t foreign_value(int32_t x) {return x+11;}')
+        self.native(source, [obj])
+        before = self.snapshot()
+        ir = self.compile(source)
+        path = self.root / 'main.uni'
+        path.write_text(source + '\n// changed after checking\n')
+        with self.assertRaisesRegex(ValueError, 'Source changed'):
+            build(ir, self.output, target='native', foreign_objects=[obj])
+        self.assertEqual(self.snapshot(), before)
+        ir = self.compile(source)
+        real_run = subprocess.run
+        def mutate_source(command, **kwargs):
+            if '-shared' in command:
+                path.write_text(source + '\n// changed during linking\n')
+            return real_run(command, **kwargs)
+        with patch('backend.subprocess.run', side_effect=mutate_source):
+            with self.assertRaisesRegex(ValueError, 'Source changed'):
+                build(ir, self.output, target='native', foreign_objects=[obj])
+        self.assertEqual(self.snapshot(), before)
+        self.execute(12)
+
+    def test_workspace_output_publication_works_across_temp_filesystems(self):
+        # /tmp and the workspace may be separate mounts. Foreign staging must
+        # still publish both cache entries and artifacts successfully.
+        temporary = tempfile.TemporaryDirectory(dir=ROOT, prefix='.native-c-test-')
+        self.addCleanup(temporary.cleanup)
+        self.output = Path(temporary.name) / 'nested' / 'out'
+        obj = self.object('int32_t foreign_value(int32_t x) {return x+11;}')
+        source = DECL + 'fn main()->i32 {unsafe {return foreign_value(1)}}'
+        self.native(source, [obj])
+        self.execute(12)
+        self.assertTrue((self.output / '.native-cache' / 'build.json').is_file())
+        self.assertTrue((self.output / 'module.native.json').is_file())
+        self.native(source, [obj])
+        self.assertFalse([c for c in self.commands if '-c' in c and '-###' not in c])
+        self.execute(12)
+
+    def test_object_byte_change_relinks_without_recompiling_guest_units(self):
+        source = DECL + 'fn main()->i32 {unsafe {return foreign_value(1)}}'
+        obj = self.object('int32_t foreign_value(int32_t x) {return x+11;}')
+        self.native(source, [obj])
+        self.execute(12)
+        previous = obj.stat()
+        first_hash = hashlib.sha256(obj.read_bytes()).hexdigest()
+        self.object('int32_t foreign_value(int32_t x) {return x+22;}')
+        self.assertEqual(obj.stat().st_size, previous.st_size)
+        os.utime(obj, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+        self.assertNotEqual(hashlib.sha256(obj.read_bytes()).hexdigest(), first_hash)
+        self.native(source, [obj])
+        self.assertFalse([c for c in self.commands if '-c' in c and '-###' not in c])
+        self.execute(23)
+
+    @unittest.skipUnless(shutil.which('ld.lld'), 'LLD required for native LTO')
+    def test_uninstrumented_c_objects_link_with_thin_and_full_lto(self):
+        obj = self.object('int32_t foreign_value(int32_t x) {return x+11;}')
+        source = DECL + 'fn main()->i32 {unsafe {return foreign_value(1)}}'
+        for mode in ('thin', 'full'):
+            with self.subTest(mode=mode):
+                self.native(source, [obj], native_lto=mode, optimize=True)
+                self.execute(12)
+                self.native(source, [obj], native_lto=mode, optimize=True)
+                self.assertFalse([c for c in self.commands if '-c' in c and '-###' not in c])
+
+    def test_failed_foreign_link_preserves_every_previous_artifact_and_cache(self):
+        source = DECL + 'fn main()->i32 {unsafe {return foreign_value(1)}}'
+        obj = self.object('int32_t foreign_value(int32_t x) {return x+11;}')
+        self.native(source, [obj])
+        before = self.snapshot()
+        self.object('int32_t wrong_name(int32_t x) {return x+11;}')
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.native(source, [obj])
+        self.assertEqual(self.snapshot(), before)
+        self.execute(12)
+
+    def test_sanitized_guest_accepts_uninstrumented_foreign_object(self):
+        obj = self.object('int32_t foreign_value(int32_t x) {return x+1;}')
+        self.native(DECL + '''fn work()->!i32 {
+            let b=try buffer(u8,3) defer assert_eq(b.len,3)
+            unsafe {return foreign_value(b.len as i32)}
+        }
+        fn main()->i32 {let result=work() catch -1
+            assert_eq(result,4) assert_eq(live_allocations(),0) return 0}''', [obj])
+        sanitized = self.root / 'sanitized'
+        subprocess.run([CLANG, '-std=c11', '-g', '-O1',
+            '-fsanitize=address,undefined', '-fsanitize-address-use-after-scope',
+            '-fno-omit-frame-pointer', self.output / 'module.c', obj, '-lm', '-o', sanitized],
+            check=True, capture_output=True, timeout=60)
+        result = subprocess.run([sanitized], capture_output=True, text=True, timeout=15,
+            # The full conformance gate separately requires detect_leaks=1
+            # outside ptrace; this focused unit covers ASan/UBSan linkage.
+            env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1',
+                 'UBSAN_OPTIONS': 'halt_on_error=1'})
+        self.assertEqual((result.returncode, result.stderr), (0, ''))
+
+    def test_permanent_gate_builds_fixture_and_requires_leak_detection(self):
+        import conformance
+        real_command = conformance.command
+        executions = []
+        def capture_execution(args, **kwargs):
+            if len(args) == 1 and Path(args[0]).name == 'sanitized':
+                # The full gate performs this strict execution outside ptrace.
+                # Here verify its recipe and evidence without running LSan.
+                executions.append(kwargs['env'])
+                return subprocess.CompletedProcess(args, 0, b'', b'')
+            return real_command(args, **kwargs)
+        with patch('conformance.command', side_effect=capture_execution):
+            results = conformance.verify_native_c_import_sanitizers(self.output)
+        self.assertTrue(all(result['passed'] for result in results), results)
+        self.assertEqual(len(executions), 1)
+        self.assertIn('detect_leaks=1', executions[0]['ASAN_OPTIONS'])
+        self.assertIn('detect_stack_use_after_return=1', executions[0]['ASAN_OPTIONS'])
+        self.assertEqual(executions[0]['UBSAN_OPTIONS'], 'halt_on_error=1')
+        evidence = json.loads((self.output / 'sanitizer.evidence.json').read_text())
+        self.assertFalse(evidence['foreign_object']['instrumented'])
+        object_command = next(c for c in evidence['commands'] if '-c' in c)
+        self.assertIn('-include', object_command)
+        self.assertFalse(any(arg.startswith('-fsanitize') for arg in object_command))
+        driver_command = next(c for c in evidence['commands'] if '-fsanitize=address,undefined' in c)
+        self.assertIn(str(self.output / 'cleanup.foreign.o'), driver_command)
+
+
+if __name__ == '__main__':
+    unittest.main()

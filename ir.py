@@ -13,6 +13,7 @@ from frontend import Node, Ty, VOID, Fault, Checker, NUMBERS, TYPE_OPERAND_POSIT
 @dataclass
 class ProgramIR:
     functions: dict = field(default_factory=dict)
+    foreign_functions: dict = field(default_factory=dict)
     records: dict = field(default_factory=dict)
     contexts: dict = field(default_factory=dict)
     tests: list = field(default_factory=list)
@@ -26,16 +27,21 @@ class ProgramIR:
         return node.children[0].value, node.children[1:]
 
     def dump(self):
-        return {"format": "unified.typed-ir.v2", "exports": self.exports, "analysis": self.analysis_stats,
+        result = {"format": "unified.typed-ir.v2", "exports": self.exports, "analysis": self.analysis_stats,
                 "records": [n.dump() for n in self.records.values()],
                 "functions": [n.dump() for n in self.functions.values()],
                 "tests": [n.value for n in self.tests]}
+        if self.foreign_functions:
+            result["foreign_functions"] = [n.dump() for n in self.foreign_functions.values()]
+        return result
 
 class Lowerer:
     def __init__(self, checker):
         self.checker = checker
         self.data = checker.data.fork()
         self.ir = ProgramIR(records=copy.deepcopy(checker.records), contexts=copy.deepcopy(checker.contexts))
+        if hasattr(checker, "source_inputs"):
+            self.ir.source_inputs = dict(checker.source_inputs)
         self.pending = deque()
         self.specializations = {}
         self.specialization_sites = {}
@@ -112,7 +118,7 @@ class Lowerer:
         if n.kind == "call":
             name, args = self.checker.call_parts(n)
             n.attrs.pop("force_ufcs", None)
-            if name in self.checker.functions:
+            if name in self.checker.functions and not self.checker.functions[name].attrs.get("foreign"):
                 params = self.checker.functions[name].attrs["params"]
                 bindings = {}
                 for p,a in zip(params,args):
@@ -143,7 +149,18 @@ class Lowerer:
         for c in n.attrs.get("fields", {}).values(): self.node(c, mapping)
 
     def lower(self):
+        symbols = {}
         for name, fn in self.checker.functions.items():
+            if fn.attrs.get("foreign"):
+                symbol = fn.attrs["c_symbol"]
+                signature = (tuple(p.attrs["type"] for p in fn.attrs["params"]), fn.attrs["return"])
+                if symbol in symbols and symbols[symbol][0] != signature:
+                    old = symbols[symbol][1]
+                    raise Fault("E210", f"Conflicting declarations for C symbol {symbol}", fn.token,
+                                f"Previous declaration at {old.token.file}:{old.token.line}")
+                symbols[symbol] = (signature, fn)
+                self.ir.foreign_functions[name] = copy.deepcopy(fn)
+                continue
             if not any(p.attrs["comptime"] for p in fn.attrs["params"]):
                 self.specialize(name, {})
                 if fn.attrs.get("export"):
@@ -166,7 +183,7 @@ class Lowerer:
         # depends on T (e.g. modulo is invalid for a floating-point instantiation).
         self.ir.records.update(self.data.concrete)
         program = Node("program", self.checker.program.token,
-                       children=[*self.ir.records.values(), *self.ir.functions.values()])
+                       children=[*self.ir.records.values(), *self.ir.foreign_functions.values(), *self.ir.functions.values()])
         if self.data.concrete:
             self.data.check_storage_depth(program)
         checked = Checker(program)

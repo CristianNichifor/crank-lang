@@ -18,11 +18,14 @@ does not change those interfaces yet.
   access, shared borrowed lookup results, and read-only views.
 - Text, List, Map and Set libraries; hosted and fixed-region arenas with checked
   allocation-domain lifetimes.
+- Native scalar C imports through explicit `extern "C"` declarations and lexical
+  `unsafe` blocks, with trusted native object inputs.
 - Conformance, sanitizer and differential tests, plus standalone Wasmtime checks.
 
-C interoperability, user-defined allocator implementations, semantic incremental
-checking, and concurrency remain roadmap work. Real ARM64 CI validation is not
-yet established. Benchmark results describe particular workloads and machines,
+Broader C interoperability (including pointers and callbacks), user-defined
+allocator implementations, semantic incremental checking, and concurrency remain
+roadmap work. Real ARM64 CI validation is not yet established. Benchmark results
+describe particular workloads and machines,
 not universal performance or memory-safety guarantees.
 
 ## Try it
@@ -52,6 +55,7 @@ runner identity; configuration alone is not evidence that those runs passed.
 - [Language specification](SPEC.md)
 - [Implementation roadmap and evidence](docs/FOUNDATION-EXECUTION.md)
 - [Ownership and cleanup contract](docs/OPERATIONAL-CONTRACT.md)
+- [Native scalar C imports](docs/C-INTEROP.md)
 - [Contributing](CONTRIBUTING.md)
 - [Borrowing benchmark and limitations](docs/BORROWING-BENCHMARK.md)
 

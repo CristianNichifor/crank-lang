@@ -59,7 +59,7 @@ class Ownership:
             return
         if k=="call":
             name,args=self.ir.call_parts(n)
-            fn=self.ir.functions.get(name)
+            fn=self.ir.functions.get(name) or self.ir.foreign_functions.get(name)
             previous=set(self.protected)
             if fn:
                 for p,a in zip(fn.attrs["params"],args):
@@ -156,6 +156,7 @@ class Ownership:
                     if previous is None: self.env.pop(n.value,None)
                     else: self.env[n.value] = previous
                 self.loops.pop()
+            elif n.kind=="unsafe": self.block(n.attrs["body"])
             elif n.kind=="with": self.expr(n.children[0],self.owned(n.children[0])); self.block(n.attrs["body"])
         for name in set(self.env)-before: self.env.pop(name)
         for name in shadowed: self.env[name]=initial[name]

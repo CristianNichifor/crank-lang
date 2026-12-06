@@ -1,0 +1,43 @@
+extern "C" fn record_event(value:i32)->void;
+extern "C" fn event_state()->i32;
+
+fn fail_now()->!void {return fail("expected")}
+
+fn normal()->!i32 {
+    let outer=try buffer(u8,2)
+    defer assert_eq(outer.len,2)
+    unsafe {
+        defer record_event(1)
+        unsafe {
+            let inner=try buffer(u8,3)
+            defer assert_eq(inner.len,3)
+            defer record_event(2)
+            return 7
+        }
+    }
+}
+
+fn ordinary_error()->!void {
+    let outer=try buffer(u8,2)
+    defer assert_eq(outer.len,2)
+    unsafe {
+        defer record_event(3)
+        unsafe {
+            let inner=try buffer(u8,3)
+            defer assert_eq(inner.len,3)
+            defer record_event(4)
+            try fail_now()
+        }
+    }
+    return
+}
+
+fn main()->i32 {
+    assert_eq(normal() catch -1,7)
+    assert_eq(live_allocations(),0)
+    unsafe {assert_eq(event_state(),21)}
+    ordinary_error() catch assert_eq(live_allocations(),0)
+    assert_eq(live_allocations(),0)
+    unsafe {assert_eq(event_state(),2143)}
+    return 0
+}

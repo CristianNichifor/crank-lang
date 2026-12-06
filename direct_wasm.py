@@ -27,6 +27,8 @@ IO_INTRINSICS = {"print", "read_stdin", "write_stdout"}
 
 class DirectWasmBackend:
     def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None, fuse_try_push=False):
+        from frontend import reject_foreign_features
+        reject_foreign_features(checker.program if not hasattr(checker, "exports") else checker, "Direct Wasm")
         if type(fuse_try_push) is not bool:
             raise ValueError("fuse_try_push must be a bool")
         self.fuse_try_push = fuse_try_push
