@@ -1,6 +1,6 @@
-# Contributing to Unified
+# Contributing to Crank
 
-Unified is an experimental programming-language implementation. Language syntax,
+Crank is an experimental programming-language implementation. Language syntax,
 compiler interfaces and generated artifact formats may change. The specification
 and operational contract describe implemented behavior; proposals are not promises.
 
