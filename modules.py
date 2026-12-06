@@ -4,12 +4,76 @@
 declarations are importable; private helpers receive a module-qualified identity.
 """
 from pathlib import Path
+from collections import OrderedDict
 import copy
+import hashlib
 import re
 from frontend import Parser, Checker, Node, Ty, Fault, Diagnostic, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand
 
+class ParseCache:
+    """Bounded, process-local cache of unmodified parse trees.
+
+    Each loader still reads every reachable source and resolves/checks the whole
+    program. Module IDs, imports, generic instances and checker state are never
+    cached. Callers own the session; no disk deserialization or global state.
+    """
+    def __init__(self, max_entries=128):
+        if type(max_entries) is not int or max_entries < 1:
+            raise ValueError("max_entries must be a positive integer")
+        self.max_entries = max_entries
+        self._entries = OrderedDict()
+        self.hits = 0
+        self.misses = 0
+
+    def parse(self, path, source):
+        key = (str(path), hashlib.sha256(source.encode("utf-8")).digest())
+        if key in self._entries:
+            try:
+                result = copy.deepcopy(self._entries[key])
+            except RecursionError:
+                # Cache reuse must not lower the parser/checker's nesting limit.
+                del self._entries[key]
+            else:
+                self.hits += 1
+                self._entries.move_to_end(key)
+                return result
+        self.misses += 1
+        result = _parse_module(path, source)
+        # Never hand the private cached tree to module rewriting or checking.
+        try:
+            snapshot = copy.deepcopy(result)
+        except RecursionError:
+            return result  # Valid deep trees remain usable without caching.
+        # Keep only the current revision of a path within this session.
+        for old in tuple(self._entries):
+            if old[0] == key[0]:
+                del self._entries[old]
+        self._entries[key] = snapshot
+        while len(self._entries) > self.max_entries:
+            self._entries.popitem(last=False)
+        return result
+
+
+def _parse_module(path, source):
+    parser = Parser(source)
+    for token in parser.lossless:
+        token.file = str(path)
+    try:
+        program = parser.program()
+    except RecursionError:
+        raise Fault("E003", "Source nesting exceeds the frontend limit", parser.t)
+    if parser.diagnostics:
+        d = parser.diagnostics[0]
+        raise Fault(d.code, d.message, d.token, d.hint)
+    for token in parser.lossless:
+        if token.kind == "id" and re.match(r"m\d+__", token.text):
+            raise Fault("E207", f"Identifier {token.text} is reserved for compiler-generated names", token)
+    return program
+
+
 class ModuleLoader:
-    def __init__(self):
+    def __init__(self, parse_cache=None):
+        self.parse_cache = parse_cache
         self.modules = {}
         self.active = []
         self.units = []
@@ -27,17 +91,9 @@ class ModuleLoader:
         if not path.is_file(): self.error("E202", f"Module file not found: {path}", import_token)
         source = path.read_text()
         self.sources[str(path)] = source
-        parser = Parser(source)
-        for token in parser.lossless: token.file = str(path)
-        try: program = parser.program()
-        except RecursionError: self.error("E003","Source nesting exceeds the frontend limit",parser.t)
-        if parser.diagnostics:
-            d = parser.diagnostics[0]; raise Fault(d.code,d.message,d.token,d.hint)
+        program = (_parse_module(path, source) if self.parse_cache is None
+                   else self.parse_cache.parse(path, source))
         index = len(self.modules)
-        for token in parser.lossless:
-            # Compiler-generated symbols must not be spellable: m<N>__x names another module's declaration.
-            if token.kind == "id" and re.match(r"m\d+__", token.text):
-                self.error("E207", f"Identifier {token.text} is reserved for compiler-generated names", token)
         for node in program.children: node.attrs["module_id"] = index
         decls = {n.value:n for n in program.children if n.kind in {"fn","type","context","enum"}}
         renamed = {
@@ -187,5 +243,5 @@ class ModuleLoader:
         diagnostics=checker.check()
         return program,checker,diagnostics,self.sources
 
-def compile_path(path):
-    return ModuleLoader().load(path)
+def compile_path(path, *, parse_cache=None):
+    return ModuleLoader(parse_cache=parse_cache).load(path)
