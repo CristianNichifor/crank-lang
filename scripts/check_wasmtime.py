@@ -159,6 +159,43 @@ FOUNDATIONS = [
     ('tests/pass/allocator-authority.uni', b'43\n', 43),
     ('examples/owning-key-policies.uni', b'42\n', 42),
 ]
+# Read-only descriptors/results use the existing internal ABI. These examples
+# assert zero live allocations before emitting their exact CLI output.
+READONLY = [
+    ('examples/readonly-views.uni', b'readonly 42\n'),
+    ('examples/borrowed-lookup.uni', b'borrowed lookup 5\n'),
+    ('examples/owning-slices.uni', b'owning slices 9\n'),
+]
+READONLY_INPUT = bytes(range(256)) * 3
+READONLY_INPUT_OUTPUT = b'readonly input 768 32399\n'
+READONLY_INPUT_SOURCE = '''fn reserve(comptime T:Type,n:usize)->!Buffer(T){return buffer_reserve(T,n)}
+fn head(values:[]Buffer(u8))->!ref Buffer(u8){
+    if values.len==0 {return fail("empty")}
+    return ref values[0]
+}
+fn forward(values:[]Buffer(u8))->!ref Buffer(u8){return head(values)}
+fn bytes(value:ref Buffer(u8))->[]u8{return value.view()}
+type Summary{length:usize,digest:u32}
+fn work()->!Summary using IO {
+    let input=try read_stdin()
+    mut items=try reserve(Buffer(u8),1) try buffer_push(mut items,move input)
+    let view=items.view() let first=try forward(view[0..1])
+    let borrowed=bytes(first)
+    mut sum:u32=0
+    for byte in borrowed {sum=(sum+byte as u32)%65521}
+    return Summary{length:borrowed.len,digest:sum}
+}
+export fn live()->usize{return live_allocations()}
+fn main()->!void {
+    with IO=IO{} {
+        let result=try work()
+        assert_eq(live_allocations(),0)
+        print("readonly input",result.length,result.digest)
+    }
+    return
+}
+'''
+
 FIXED_NESTED_SOURCE = '''import core.map.{new_in,add_in,get}
 import core.owned_list.{with_capacity_in,push,pop}
 import core.set.{create_in,insert_in,has}
@@ -229,10 +266,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--compiler-root', type=Path, default=ROOT)
     parser.add_argument('--output-dir', type=Path, default=ROOT / 'outputs/wasmtime-check-v4')
-    parser.add_argument('--group', action='append', choices=('growable', 'bounded', 'bounded-oom', 'foundation', 'fixed-region', 'trap'),
+    parser.add_argument('--group', action='append', choices=('growable', 'bounded', 'bounded-oom', 'foundation', 'fixed-region', 'readonly', 'trap'),
                         help='validate only selected groups; repeat to select several')
     args = parser.parse_args()
-    selected = set(args.group or ('growable', 'bounded', 'bounded-oom', 'foundation', 'fixed-region', 'trap'))
+    selected = set(args.group or ('growable', 'bounded', 'bounded-oom', 'foundation', 'fixed-region', 'readonly', 'trap'))
     root, dest = args.compiler_root.resolve(), args.output_dir.resolve()
     if (dest / 'report.json').exists():
         raise SystemExit(f'{dest} already holds evidence; choose a fresh --output-dir')
@@ -240,6 +277,8 @@ def main():
     sources += [root / 'scripts/check_wasmtime.py', root / 'docs/PORTABILITY.md']
     sources += [root / name for name, _ in GROWABLE] + [root / name for name, _, _ in BOUNDED]
     sources += [root / name for name, _, _ in FOUNDATIONS]
+    sources += [root / name for name, _ in READONLY]
+    sources += [root / 'tests/test_wasmtime_runner.py']
     sources += [root / 'examples/config' / name for name, _, _ in CONFIG_FILES]
     sources = sorted(set(sources))
     pins = {str(p.relative_to(root)): sha(p) for p in sources}
@@ -323,6 +362,20 @@ def main():
             for source, expected, probe in FOUNDATIONS:
                 run_group('foundation', backend, source, None,
                           [('__run', b'', (0, expected)), ('probe', b'', (probe, b''))])
+        if 'readonly' in selected:
+            for source, expected in READONLY:
+                run_group('readonly', backend, source, None,
+                          [('__run', b'', (0, expected))])
+            fixture = dest / 'readonly-input.uni'
+            fixture.parent.mkdir(parents=True, exist_ok=True)
+            fixture.write_text(READONLY_INPUT_SOURCE)
+            evidence['readonly_input_source_sha256'] = sha(fixture)
+            run_group('readonly', backend, str(fixture), 3,
+                      [('__run', b'', (0, b'readonly input 0 0\n')),
+                       ('__run', READONLY_INPUT, (0, READONLY_INPUT_OUTPUT)),
+                       ('__run', big, ALLOCATION_FAILED),
+                       ('__run', READONLY_INPUT, (0, READONLY_INPUT_OUTPUT)),
+                       ('live', b'', (0, b''))])
         if 'fixed-region' in selected:
             fixture = dest / 'fixed-region-nested.uni'
             fixture.parent.mkdir(parents=True, exist_ok=True)

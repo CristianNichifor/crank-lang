@@ -42,6 +42,24 @@ key-policy collision/transfer (38), and explicit System/Hosted/Fixed allocator
 authority (43), each checking exact CLI bytes and its scalar
 `probe` export, three rounds on one instance.
 
+Read-only access (`readonly` group): `readonly-views`, `borrowed-lookup` and
+`owning-slices` check their exact CLI output and internal zero-live-allocation
+assertions, three calls on each instance. This covers returned slices from
+shared owner parameters, shared borrowed lookup values/keys (including an empty
+value), and nonowning descriptors over owning elements.
+
+The same group also builds an embedded input-driven fixture with a three-page
+ceiling. It reads owned binary input, exposes it through an owning-element slice,
+forwards a borrowed element result, and reads a helper-returned byte view. Each
+round checks empty input, 768 bytes including NUL and invalid UTF-8 bytes, an
+oversized input returning `allocation failed`, ordinary binary input again and
+an explicit `live` export returning zero. All five calls repeat three times on
+one instance. Successful calls must consume every input byte; the expected OOM
+records its actual consumed count and does not infer a parser phase. Both
+backends must declare exactly three initial/maximum pages. Selecting only
+`--group readonly` produces eight variants and 48 checked calls. It adds no
+public aggregate export or cross-instance ownership contract.
+
 Fixed-only nested allocation (`fixed-region` group): an embedded source fixture
 combines Map rehash, List(Buffer(u8)), Set, Text and ByteBuf through explicit
 allocator authority. Both emitters use `--profile freestanding` without a caller
@@ -69,7 +87,7 @@ reference interpreter when the corpus was assembled.
 
 Format `unified.wasmtime-check.v4`: compiler commit and the dirty tracked-source
 list (compared again after the run), SHA-256 of every compiler source, runtime
-header, library module, fixture, the script and this page, the exact build
+header, library module, fixture, the script, its focused runner test and this page, the exact build
 command and module hash per variant, the Wasmtime version and the path of the
 imported `wasmtime` module, Python and host versions, and a post-run recheck that
 neither the sources nor the repository state changed.
@@ -84,7 +102,7 @@ out-of-memory input (size and hash) is recorded once at the top of the report.
 
 Each variant records the module's memory limits, decoded from its binary without
 running it. Growable modules must declare no maximum; bounded modules must declare
-an initial size equal to the requested maximum (two or six pages). The fixed-region
+an initial size equal to the requested maximum (two, three or six pages). The fixed-region
 group also records binary resource proof with equal implicit memory limits.
 
 A run refuses an output directory that already holds a report, so earlier
