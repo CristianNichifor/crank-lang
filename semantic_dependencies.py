@@ -1,0 +1,152 @@
+"""Immutable whole-program dependency identities, without semantic result reuse.
+
+This opt-in prerequisite always resolves, checks, specializes and analyzes the
+entire program. It neither caches nor returns mutable AST/checker/IR objects.
+"""
+from dataclasses import asdict, dataclass
+from hashlib import sha256
+from io import BytesIO, TextIOWrapper
+import json
+from pathlib import Path
+import platform
+import sys
+
+from frontend import Fault
+from ir import lower
+from modules import ModuleLoader
+
+FORMAT = "unified.semantic-dependencies.v1"
+ROOT = Path(__file__).resolve().parent
+
+
+def _digest(value):
+    return sha256(value).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class SourceIdentity:
+    path: str
+    bytes_sha256: str
+    text_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class ImportIdentity:
+    importer: str
+    requested_path: str
+    resolved_path: str
+    start: int
+    end: int
+    line: int
+    column: int
+
+
+@dataclass(frozen=True, slots=True)
+class CompilerIdentity:
+    root: str
+    sources: tuple[tuple[str, str], ...]
+    executable: str
+    executable_sha256: str
+    python_version: str
+    implementation: str
+    cache_tag: str
+    machine: str
+    byteorder: str
+    python_flags: tuple[int, ...]
+    recursion_limit: int
+    text_encoding: str
+    filesystem_encoding: str
+
+
+def _compiler_identity():
+    # Deliberately over-invalidates: adding/changing any root Python source is a
+    # change, including the loader, generic/lifetime passes and this manifest code.
+    executable = Path(sys.executable).resolve(strict=True)
+    with TextIOWrapper(BytesIO()) as stream:
+        text_encoding = stream.encoding
+    return CompilerIdentity(str(ROOT), tuple((path.name, _digest(path.read_bytes()))
+                                            for path in sorted(ROOT.glob("*.py"))),
+                            str(executable), _digest(executable.read_bytes()), sys.version,
+                            sys.implementation.name, sys.implementation.cache_tag,
+                            platform.machine(), sys.byteorder, tuple(sys.flags),
+                            sys.getrecursionlimit(), text_encoding, sys.getfilesystemencoding())
+
+
+@dataclass(frozen=True, slots=True)
+class DependencyManifest:
+    entry_path: str
+    resolved_entry: str
+    sources: tuple[SourceIdentity, ...]
+    imports: tuple[ImportIdentity, ...]
+    compiler: CompilerIdentity
+    format: str = FORMAT
+
+    def to_dict(self):
+        """Return a detached serialization, never a shared mutable snapshot."""
+        return asdict(self)
+
+    @property
+    def key(self):
+        return _digest(json.dumps(self.to_dict(), sort_keys=True,
+                                  separators=(",", ":")).encode("utf-8"))
+
+    def revalidate(self, *, parse_cache=None):
+        """Resolve and run all checks again, including failed/new imports."""
+        current = capture_manifest(self.entry_path, parse_cache=parse_cache)
+        if current != self:
+            raise DependencyChanged("Program or compiler dependencies changed")
+        return current
+
+
+class DependencyChanged(ValueError):
+    pass
+
+
+class _RecordingLoader(ModuleLoader):
+    def __init__(self, parse_cache=None):
+        super().__init__(parse_cache=parse_cache)
+        self.import_edges = []
+
+    def visit(self, path, entry=False, import_token=None):
+        if import_token is not None:
+            self.import_edges.append(ImportIdentity(
+                import_token.file, str(Path(path).absolute()), str(Path(path).resolve()),
+                import_token.start, import_token.end, import_token.line, import_token.col))
+        return super().visit(path, entry=entry, import_token=import_token)
+
+
+def capture_manifest(entry, *, parse_cache=None):
+    """Capture a fully checked closure. Failure publishes no semantic result.
+
+    Source hashes include raw bytes and the exact decoded text checked by the
+    loader. Paths/order/spans are identities, so moving a tree is a change.
+    There are currently no frontend option overrides in compile_path; target,
+    profile and emission choices belong to a future separate artifact key.
+    """
+    entry_path = str(Path(entry).absolute())
+    resolved_entry = str(Path(entry_path).resolve())
+    compiler = _compiler_identity()
+    loader = _RecordingLoader(parse_cache=parse_cache)
+    _, checker, diagnostics, sources = loader.load(entry_path)
+    if diagnostics:
+        diagnostic = diagnostics[0]
+        raise Fault(diagnostic.code, diagnostic.message, diagnostic.token, diagnostic.hint)
+    lower(checker)  # Includes concrete generic recheck and every lifetime pass.
+    identities = []
+    for path, source in sources.items():
+        raw = Path(path).read_bytes()
+        # Match Path.read_text's default encoding and universal-newline handling.
+        with TextIOWrapper(BytesIO(raw)) as stream:
+            current_text = stream.read()
+        if current_text != source:
+            raise DependencyChanged(f"Source changed during checking: {path}")
+        identities.append(SourceIdentity(path, _digest(raw), _digest(source.encode("utf-8"))))
+    if str(Path(entry_path).resolve()) != resolved_entry:
+        raise DependencyChanged("Entry path changed during checking")
+    for edge in loader.import_edges:
+        if str(Path(edge.requested_path).resolve()) != edge.resolved_path:
+            raise DependencyChanged(f"Import path changed during checking: {edge.requested_path}")
+    if _compiler_identity() != compiler:
+        raise DependencyChanged("Compiler implementation changed during checking")
+    return DependencyManifest(entry_path, resolved_entry, tuple(identities),
+                              tuple(loader.import_edges), compiler)
