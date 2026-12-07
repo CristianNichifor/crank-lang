@@ -9,15 +9,16 @@ from tempfile import TemporaryDirectory
 from frontend import Fault, Ty, VOID, BOOL, NUMBERS
 from ir import lower
 from ownership import owns
-from backend_arena import uses_arena, uses_fixed_regions, uses_allocator_authority
+from backend_arena import uses_arena, uses_fixed_regions, uses_allocator_authority, uses_native_providers
 from backend_layouts import BackendLayouts, Scalar, Pointer, Reference, Array, Struct, Union, SCALARS
-from backend_cleanup import (DestructionPlans, ReleaseArena, ReleaseBuffer, OnSuccess, ForEach, ForEachBuffer,
+from backend_cleanup import (DestructionPlans, ReleaseArena, ReleaseNativeProvider, ReleaseBuffer, OnSuccess, ForEach, ForEachBuffer,
                              DestroyField, OnVariant, ClearTag, CleanupScheduler, Deferred)
 from backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constructor,
                               plan_call, plan_assignment, plan_return, plan_short_circuit,
                               plan_condition, plan_move)
 from backend_access import plan_index, plan_range
 from backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast
+from compiler_profile import phase
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
                               has_wasm_evidence, prepare_freestanding, validate_profile, validate_wasm_memory_pages,
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
@@ -33,11 +34,13 @@ class CBackend:
             from ir_verify import verify_ir
             verify_ir(self.ir)
         self.foreign_functions = getattr(self.ir, "foreign_functions", {})
+        self.native_providers = getattr(self.ir, "native_providers", {})
+        self.provider_enabled = uses_native_providers(self.ir)
         self.profile = profile
         self.reachability = None
         if profile == "freestanding":
             self.ir, self.reachability = prepare_freestanding(self.ir)
-        self.arena_enabled = uses_arena(self.ir)
+        self.arena_enabled = uses_arena(self.ir) or self.provider_enabled
         self.authority_enabled = uses_allocator_authority(self.ir)
         self.region_enabled = uses_fixed_regions(self.ir)
         self.region_only = profile == "freestanding" and self.region_enabled
@@ -86,7 +89,7 @@ class CBackend:
             return f"{kind} {{ {fields} }} {name}"
         raise ValueError(f"Unsupported representation: {rep}")
     def layout_types(self):
-        return [*(Ty(name) for name in CTYPES if name != "void" and (name != "Arena" or self.arena_enabled) and (name not in {"Allocator", "SystemAllocator"} or self.authority_enabled)), *self.types]
+        return [*(Ty(name) for name in CTYPES if name != "void" and (name != "Arena" or self.arena_enabled) and (name != "NativeAllocator" or self.provider_enabled) and (name not in {"Allocator", "SystemAllocator"} or self.authority_enabled)), *self.types]
     def describe_layout(self, rep, layout):
         result = dict(kind=layout.kind, size=layout.size, alignment=layout.alignment)
         if isinstance(rep, Reference):
@@ -564,6 +567,12 @@ class CBackend:
             value=self.expr(args[0]); result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
             self.line(f"if (uni_output({value}.data,(uni_u32){self.length(value,self.ty(args[0]))})) {{ {result}.failed=1; {result}.error={self.text('output write failed')}; }}")
             return result
+        if name == "native_allocator":
+            symbol = n.attrs["native_provider_symbol"]
+            result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+            self.line(f"{result}.value = uni_provider_open(&uni_native_provider_runtime, &{symbol});")
+            self.line(f"if (!{result}.value) {{ {result}.failed=1; {result}.error={self.text('allocation failed')}; }}")
+            return result
         if name == "arena":
             capacity = self.expr(args[0])
             result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
@@ -596,7 +605,9 @@ class CBackend:
             self.line(f"if (!({result}.value.data{empty})) {{ {result}.failed=1; {result}.error={self.text('allocation failed')}; }}")
             self.line(f"else {{ {result}.value.capacity={capacity}; }}")
             return result
-        if name == "live_allocations": return self.temporary(ty,"uni_live_allocations")
+        if name == "live_allocations":
+            count = "uni_live_allocations + uni_native_provider_runtime.live_allocations" if self.provider_enabled else "uni_live_allocations"
+            return self.temporary(ty, count)
         if name in {"bytebuf_with_capacity_in", "allocator_bytebuf_with_capacity"}:
             arena = self.place(args[0].children[0])
             capacity = self.expr(args[1])
@@ -757,7 +768,8 @@ class CBackend:
     def finish_bytebuf(self, ty, operand):
         source = self.expr(operand)
         result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
-        keep = f"{source}.len || uni_allocation_domain({source}.data)" if self.arena_enabled else f"{source}.len"
+        domain = "uni_allocation_authority" if self.provider_enabled else "uni_allocation_domain"
+        keep = f"{source}.len || {domain}({source}.data)" if self.arena_enabled else f"{source}.len"
         self.line(f"if ({keep}) {{ {result}.data = {source}.data; {result}.len = {source}.len; {result}.capacity = {source}.len; }}")
         self.line(f"else uni_release({source}.data);")
         self.clear(source, self.ty(operand))
@@ -867,7 +879,12 @@ class CBackend:
         self.emit_destruction(value, self.destruction.plan(ty))
     def emit_destruction(self, value, plan):
         for action in plan.actions:
-            if isinstance(action, ReleaseArena):
+            if isinstance(action, ReleaseNativeProvider):
+                closing = self.fresh("closing_provider")
+                self.line(f"uint64_t {closing} = {value};")
+                self.line(f"{value} = 0;")
+                self.line(f"uni_provider_close(&uni_native_provider_runtime, &{closing});")
+            elif isinstance(action, ReleaseArena):
                 self.line(f"uni_arena_destroy({value});")
                 self.clear(value, plan.ty)
             elif isinstance(action, ReleaseBuffer):
@@ -917,8 +934,11 @@ class CBackend:
             for name,ty in getattr(self,"owned_params",[]): self.scopes.current.add_owner(name, ty)
             self.env["__entered"]="1"
         self.line("{"); self.indent += 1
-        if entering and self.foreign_functions and getattr(self, "public_entry", False):
-            self.line("if (uni_foreign_active) uni_trap();")
+        if entering and getattr(self, "public_entry", False):
+            if self.provider_enabled:
+                self.line("uni_provider_entry_guard(&uni_native_provider_runtime);")
+            elif self.foreign_functions:
+                self.line("if (uni_foreign_active) uni_trap();")
         if entering:
             for node, pointer in getattr(self, "raw_backings", ()):
                 self.line(f"unsigned char *{pointer} = __builtin_alloca_with_align(sizeof({self.ctype(node.attrs['resolved'])}), 128);")
@@ -1105,6 +1125,10 @@ class CBackend:
         for fn in self.foreign_functions.values():
             parameters = ", ".join(types[str(p.attrs["type"])] for p in fn.attrs["params"]) or "void"
             declarations.append(f"{types[str(fn.attrs['return'])]} {fn.attrs['c_symbol']}({parameters});")
+        if self.provider_enabled:
+            declarations = ['#include "uni_allocator_provider.h"', *declarations,
+                            *(f"extern const uni_allocator_provider_v1 {n.attrs['c_symbol']};"
+                              for n in self.native_providers.values())]
         return ("#pragma once\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n"
                 + "\n".join(dict.fromkeys(declarations)) + "\n#ifdef __cplusplus\n}\n#endif\n")
 
@@ -1167,7 +1191,8 @@ class CBackend:
                 report = "" if self.profile == "freestanding" else f" uni_write(r.error); uni_write({self.text(chr(10))});"
                 entry=f"{self.ctype(ret)} r={main_call}; if(r.failed) {{{report} return 1; }} return " + ("r.value;" if ret.elem!=VOID else "0;")
             else: entry="return " + main_call + ";"
-            guard = "if (uni_foreign_active) uni_trap(); " if self.foreign_functions else ""
+            guard = ("uni_provider_entry_guard(&uni_native_provider_runtime); " if self.provider_enabled else
+                     "if (uni_foreign_active) uni_trap(); " if self.foreign_functions else "")
             bodies.append("int uni_run(void) { " + guard + entry + " }")
             bodies.append("#ifndef __wasm__\nint main(void) { return uni_run(); }\n#endif")
             manifest["__run"]={"symbol":"uni_run","params":[],"return":"i32"}
@@ -1176,6 +1201,13 @@ class CBackend:
         header=(Path(__file__).parent/"c_runtime.h").read_text()
         if self.arena_enabled:
             arena_runtime = (Path(__file__).parent / "c_arena_runtime.h").read_text()
+            if self.provider_enabled:
+                for name in ("uni_release", "uni_allocate_from", "uni_allocate_like"):
+                    arena_runtime = arena_runtime.replace(name + "(", "uni_builtin_" + name[4:] + "(")
+                self.provider_abi_header = (Path(__file__).parent / "uni_allocator_provider.h").read_text()
+                abi = self.provider_abi_header
+                provider = (Path(__file__).parent / "c_provider_runtime.h").read_text().replace('#include "uni_allocator_provider.h"', abi)
+                arena_runtime += "\n" + provider + "\n" + (Path(__file__).parent / "c_provider_domains.h").read_text()
             if self.region_only:
                 header = "#define UNI_FREESTANDING 1\n" + header + "\n#define UNI_REGION_ONLY 1\n" + arena_runtime
             else:
@@ -1185,7 +1217,8 @@ class CBackend:
         if self.profile == "freestanding" and not self.region_only:
             header = "#define UNI_FREESTANDING 1\n" + header
         if self.foreign_functions:
-            header += "\n#include <stdint.h>\nUNI_RUNTIME_STORAGE int uni_foreign_active UNI_RUNTIME_INIT(= 0);\n"
+            if not self.provider_enabled:
+                header += "\n#include <stdint.h>\nUNI_RUNTIME_STORAGE int uni_foreign_active UNI_RUNTIME_INIT(= 0);\n"
             foreign_types = {"i32": "int32_t", "u32": "uint32_t", "i64": "int64_t",
                              "u64": "uint64_t", "f32": "float", "f64": "double", "void": "void"}
             prototypes = {}
@@ -1193,6 +1226,8 @@ class CBackend:
                 parameters = ", ".join(foreign_types[str(p.attrs["type"])] for p in fn.attrs["params"]) or "void"
                 prototypes[fn.attrs["c_symbol"]] = f"extern {foreign_types[str(fn.attrs['return'])]} {fn.attrs['c_symbol']}({parameters});"
             header += "\n".join(prototypes.values()) + "\n"
+        if self.provider_enabled:
+            header += "\n" + "\n".join(f"extern const uni_allocator_provider_v1 {n.attrs['c_symbol']};" for n in self.native_providers.values()) + "\n"
         prelude=header+"\n"+"\n".join(v[1] for v in self.types.values())+"\n"+self.layout_assertions()+"\n"+self.access_helpers()+"\n"+self.helper_source()+"\n"
         native_signatures = [('__attribute__((visibility("hidden"))) ' if fn.value not in self.external_functions else '')
                              + signature.removeprefix("static ")
@@ -1220,7 +1255,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
                               verify_foreign_inputs, digest_file)
     from frontend import expression_children, reject_foreign_features
     program = checker if hasattr(checker, "exports") else checker.program
-    foreign = bool(getattr(checker, "foreign_functions", {}))
+    foreign = bool(getattr(checker, "foreign_functions", {}) or getattr(checker, "native_providers", {}))
     declarations = foreign
     pending = list(getattr(program, "children", ())) + list(getattr(program, "functions", {}).values())
     token_paths = set()
@@ -1253,7 +1288,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     compiler=shutil.which("clang")
     if not compiler: raise ValueError("clang is required for compilation")
     emitter=CBackend(checker, profile=profile)
-    source,manifest=emitter.generate()
+    with phase("emission"):
+        source,manifest=emitter.generate()
     if native_artifact in {"exe", "both"} and "__run" not in manifest:
         raise ValueError(f"--native-artifact {native_artifact} requires a main entry point")
     output = Path(output).resolve()
@@ -1311,14 +1347,18 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         parameters=", ".join(public_types[t]+f" arg{i}" for i,t in enumerate(spec["params"])) or "void"
         declarations.append(f"{public_types[spec['return']]} {spec['symbol']}({parameters});")
     (output/"module.h").write_text("#ifndef UNIFIED_MODULE_H\n#define UNIFIED_MODULE_H\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n"+"\n".join(declarations)+"\n#ifdef __cplusplus\n}\n#endif\n#endif\n")
-    if emitter.foreign_functions:
+    if emitter.foreign_functions or emitter.provider_enabled:
         (output / "module.imports.h").write_text(emitter.foreign_header())
     common=[compiler,"-std=c11","-O2" if optimize else "-O0","-g","-ffp-contract=off","-fno-fast-math","-Wall","-Werror","-Wno-unused-variable","-Wno-unused-function",str(cfile)]
     if debug_dir is not None:
         common.append(f"-fdebug-prefix-map={output}={debug_dir}")
     artifacts=[cfile,output/"module.h",output/"module.json",output/"module.ir.json",output/"module.layouts.json"]
-    if emitter.foreign_functions:
+    if emitter.foreign_functions or emitter.provider_enabled:
         artifacts.append(output / "module.imports.h")
+    if emitter.provider_enabled:
+        abi_path = output / "uni_allocator_provider.h"
+        abi_path.write_text(emitter.provider_abi_header)
+        artifacts.append(abi_path)
     if target in {"native","both"}:
         from native_build import build_objects, lto_link_options
         native_common = common.copy()
@@ -1326,21 +1366,24 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         link_options = lto_link_options(native_lto)
         if native_lto != "none":
             native_common.append("-flto=" + native_lto)
-        objects = build_objects(emitter, debug_dir or output, native_common,
-                                cache_output=output if debug_dir is not None else None,
-                                link_options=link_options)
+        with phase("native objects"):
+            objects = build_objects(emitter, debug_dir or output, native_common,
+                                    cache_output=output if debug_dir is not None else None,
+                                    link_options=link_options)
         links = []
         objects = [*objects, *foreign_objects]
         if native_artifact != "exe":
             dest=output/"module.so"
             command = [*native_common,*link_options,*map(str,objects),"-shared","-fPIC",*(["-Wl,--no-undefined"] if foreign_inputs else []),"-lm","-o",str(dest)]
-            subprocess.run(command,check=True,capture_output=True,text=True,timeout=60)
+            with phase("link"):
+                subprocess.run(command,check=True,capture_output=True,text=True,timeout=60)
             links.append(command)
             artifacts.append(dest)
         if native_artifact != "shared" and "__run" in manifest:
             dest=output/"program"
             command = [*native_common,*link_options,*map(str,objects),"-lm","-o",str(dest)]
-            subprocess.run(command,check=True,capture_output=True,text=True,timeout=60)
+            with phase("link"):
+                subprocess.run(command,check=True,capture_output=True,text=True,timeout=60)
             links.append(command)
             artifacts.append(dest)
         if foreign_inputs:
@@ -1350,6 +1393,10 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
                        "target": "native", "optimize": optimize, "native_artifact": native_artifact,
                        "linker": link_tool_identity(links[0]),
                        "commands": links, "generated_objects": [digest_file(p) for p in objects[:len(objects)-len(foreign_objects)]]}
+            if emitter.provider_enabled:
+                receipt["native_providers"] = {"abi_version": 1,
+                    "descriptor_symbols": [n.attrs['c_symbol'] for n in emitter.native_providers.values()],
+                    "abi_header_sha256": digest_file(output / "uni_allocator_provider.h")}
             receipt["key"] = content_key({**{k: v for k, v in receipt.items() if k != "commands"},
                                           "commands": [[arg.replace(str(output), str(debug_dir or output))
                                                         for arg in command] for command in links]})
@@ -1367,8 +1414,9 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
             size = wasm_memory_pages * WASM_PAGE_BYTES
             wasm_command.extend([f"-Wl,--initial-memory={size}", f"-Wl,--max-memory={size}"])
         try:
-            subprocess.run([*wasm_command, "-o", str(dest)], check=True,
-                           capture_output=True, text=True, timeout=60)
+            with phase("Clang Wasm compile/link"):
+                subprocess.run([*wasm_command, "-o", str(dest)], check=True,
+                               capture_output=True, text=True, timeout=60)
         except subprocess.CalledProcessError as error:
             detail = error.stderr or ""
             if wasm_memory_pages is not None and ("initial memory too small" in detail

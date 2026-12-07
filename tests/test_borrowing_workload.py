@@ -7,7 +7,9 @@ import os
 import shutil
 import subprocess
 import unittest
+from unittest.mock import patch
 
+from allocator_effects import require_allocation_free_effects
 from backend import CBackend, build, native_call
 from conformance import checked
 from direct_wasm import build as build_direct
@@ -53,10 +55,7 @@ class BorrowingWorkloadTests(unittest.TestCase):
                 continue
             seen.add(name)
             function = self.ir.functions[name]
-            effects = function.attrs['allocator_effects']
-            self.assertTrue(effects['checked'])
-            self.assertEqual(effects['allocates_from'], [], name)
-            self.assertEqual(effects['constructs'], [], name)
+            require_allocation_free_effects(function.attrs.get('allocator_effects'), function=name)
             nodes = list(function.children)
             while nodes:
                 node = nodes.pop()
@@ -71,6 +70,14 @@ class BorrowingWorkloadTests(unittest.TestCase):
                     nodes.extend(node.attrs.get(key, ()))
         self.assertEqual(intrinsics, {'view', 'fail'})
         self.assertGreater(len(seen), 5)
+
+    def test_read_phase_proof_rejects_unrecognized_summary_fields(self):
+        function = self.ir.functions['read_phase']
+        for field in ('unknown_foreign', 'unknown_native_provider', 'future_effect'):
+            effect = {**function.attrs['allocator_effects'], field: False}
+            with self.subTest(field=field), patch.dict(function.attrs, allocator_effects=effect):
+                with self.assertRaisesRegex(ValueError, 'read_phase'):
+                    self.test_read_phase_has_no_allocator_effect_or_allocating_intrinsic()
 
     def test_small_and_boundary_rounds_match_oracle_across_four_engines(self):
         cases = [('verify', [n]) for n in (0, 1, 12, 17, 65)]

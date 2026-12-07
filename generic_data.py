@@ -47,7 +47,7 @@ class GenericData:
 
     def check_argument(self, ty, parameters, node):
         if mentions_ref(ty): self.fail("E172", "Borrowed results cannot be generic storage arguments", node)
-        if ty.name in {"Arena", "Allocator", "SystemAllocator"}:
+        if ty.name in {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}:
             self.fail("E172", "Allocation authorities cannot be generic storage arguments", node)
         if ty.args:
             self.application(ty, node)
@@ -62,7 +62,7 @@ class GenericData:
 
     def check_field_type(self, ty, parameters, node):
         if mentions_ref(ty): self.fail("E172", "Borrowed results cannot be stored in fields or variant payloads", node)
-        if ty.name in {"Arena", "Allocator", "SystemAllocator"}:
+        if ty.name in {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}:
             self.fail("E172", f"{ty.name} cannot be stored in generic records or enums", node)
         if ty.args:
             self.application(ty, node)
