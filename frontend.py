@@ -1628,17 +1628,21 @@ class Checker:
         return result
 
 def compile_source(source):
-    parser = Parser(source)
-    try: program = parser.program()
-    except RecursionError:
-        parser.diagnostics.append(Diagnostic("E003", "Source nesting exceeds the prototype limit", parser.t))
-        program = Node("program", parser.tokens[0])
+    from compiler_profile import phase
+    with phase("parse"):
+        parser = Parser(source)
+        try: program = parser.program()
+        except RecursionError:
+            parser.diagnostics.append(Diagnostic("E003", "Source nesting exceeds the prototype limit", parser.t))
+            program = Node("program", parser.tokens[0])
     checker = Checker(program)
     diagnostics = list(parser.diagnostics)
     for node in program.children:
         if node.kind=="import": diagnostics.append(Diagnostic("E203","Imports require file-based compilation; use the CLI for modules",node.token))
     if not diagnostics:
-        try: diagnostics += checker.check()
+        try:
+            with phase("checking"):
+                diagnostics += checker.check()
         except RecursionError: diagnostics.append(Diagnostic("E003", "Type or expression nesting exceeds the prototype limit", parser.t))
     return program, parser, checker, diagnostics
 

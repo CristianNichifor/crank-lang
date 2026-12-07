@@ -106,8 +106,10 @@ class ModuleLoader:
         if not path.is_file(): self.error("E202", f"Module file not found: {path}", import_token)
         source = path.read_text()
         self.sources[str(path)] = source
-        program = (_parse_module(path, source) if self.parse_cache is None
-                   else self.parse_cache.parse(path, source))
+        from compiler_profile import phase
+        with phase("parse"):
+            program = (_parse_module(path, source) if self.parse_cache is None
+                       else self.parse_cache.parse(path, source))
         index = len(self.modules)
         for node in program.children: node.attrs["module_id"] = index
         decls = {n.value:n for n in program.children if n.kind in {"fn","type","context","enum"}}
@@ -247,14 +249,17 @@ class ModuleLoader:
         self.active.pop()
         return public
     def load(self, path):
-        self.visit(path,entry=True)
+        from compiler_profile import phase
+        with phase("resolution"):
+            self.visit(path,entry=True)
         token = self.units[0].token if self.units else Parser("").t
         program=Node("program",token,children=self.units)
         if any(node.attrs.get("type_params") for node in self.units):
             program.attrs["type_spellings"] = self.type_spellings
         checker=Checker(program)
         checker.source_inputs = dict(self.sources)
-        diagnostics=checker.check()
+        with phase("checking"):
+            diagnostics=checker.check()
         return program,checker,diagnostics,self.sources
 
 def compile_path(path, *, parse_cache=None):

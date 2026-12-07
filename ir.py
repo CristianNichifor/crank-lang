@@ -149,36 +149,38 @@ class Lowerer:
         for c in n.attrs.get("fields", {}).values(): self.node(c, mapping)
 
     def lower(self):
+        from compiler_profile import phase
         symbols = {}
-        for name, fn in self.checker.functions.items():
-            if fn.attrs.get("foreign"):
-                symbol = fn.attrs["c_symbol"]
-                signature = (tuple(p.attrs["type"] for p in fn.attrs["params"]), fn.attrs["return"])
-                if symbol in symbols and symbols[symbol][0] != signature:
-                    old = symbols[symbol][1]
-                    raise Fault("E210", f"Conflicting declarations for C symbol {symbol}", fn.token,
-                                f"Previous declaration at {old.token.file}:{old.token.line}")
-                symbols[symbol] = (signature, fn)
-                self.ir.foreign_functions[name] = copy.deepcopy(fn)
-                continue
-            if not any(p.attrs["comptime"] for p in fn.attrs["params"]):
-                self.specialize(name, {})
-                if fn.attrs.get("export"):
-                    if any(p.attrs.get("readonly") or borrowed_type(p.attrs["type"]) for p in fn.attrs["params"]) or borrowed_type(fn.attrs["return"]):
-                        raise Fault("E172", "Public borrowed parameters/results require a scalar adapter", fn.token)
-                    self.ir.exports[fn.attrs.get("public_name", name)] = name
-        for i, test in enumerate(n for n in self.checker.program.children if n.kind == "test"):
-            fn = copy.deepcopy(test)
-            fn.kind = "fn"
-            fn.attrs.update({"params": [], "return": VOID, "using": None, "test_name": test.value})
-            fn.value = f"__test_{i}"
-            self.ir.functions[fn.value] = fn
-            self.ir.tests.append(fn)
-            self.pending.append((fn, {}))
-        while self.pending:
-            fn, mapping = self.pending.popleft()
-            self.active_instantiation = self.specialization_sites.get(fn.value)
-            self.node(fn, mapping)
+        with phase("specialization"):
+            for name, fn in self.checker.functions.items():
+                if fn.attrs.get("foreign"):
+                    symbol = fn.attrs["c_symbol"]
+                    signature = (tuple(p.attrs["type"] for p in fn.attrs["params"]), fn.attrs["return"])
+                    if symbol in symbols and symbols[symbol][0] != signature:
+                        old = symbols[symbol][1]
+                        raise Fault("E210", f"Conflicting declarations for C symbol {symbol}", fn.token,
+                                    f"Previous declaration at {old.token.file}:{old.token.line}")
+                    symbols[symbol] = (signature, fn)
+                    self.ir.foreign_functions[name] = copy.deepcopy(fn)
+                    continue
+                if not any(p.attrs["comptime"] for p in fn.attrs["params"]):
+                    self.specialize(name, {})
+                    if fn.attrs.get("export"):
+                        if any(p.attrs.get("readonly") or borrowed_type(p.attrs["type"]) for p in fn.attrs["params"]) or borrowed_type(fn.attrs["return"]):
+                            raise Fault("E172", "Public borrowed parameters/results require a scalar adapter", fn.token)
+                        self.ir.exports[fn.attrs.get("public_name", name)] = name
+            for i, test in enumerate(n for n in self.checker.program.children if n.kind == "test"):
+                fn = copy.deepcopy(test)
+                fn.kind = "fn"
+                fn.attrs.update({"params": [], "return": VOID, "using": None, "test_name": test.value})
+                fn.value = f"__test_{i}"
+                self.ir.functions[fn.value] = fn
+                self.ir.tests.append(fn)
+                self.pending.append((fn, {}))
+            while self.pending:
+                fn, mapping = self.pending.popleft()
+                self.active_instantiation = self.specialization_sites.get(fn.value)
+                self.node(fn, mapping)
         # Recheck the concrete specializations, including operators whose legality
         # depends on T (e.g. modulo is invalid for a floating-point instantiation).
         self.ir.records.update(self.data.concrete)
@@ -187,7 +189,8 @@ class Lowerer:
         if self.data.concrete:
             self.data.check_storage_depth(program)
         checked = Checker(program)
-        errors = checked.check()
+        with phase("specialization checking"):
+            errors = checked.check()
         if errors:
             d = errors[0]
             raise Fault(d.code, d.message, d.token, d.hint)
@@ -199,7 +202,8 @@ class Lowerer:
         for context in self.ir.contexts.values():
             if owns(Ty(context.value),self.ir.records):
                 raise Fault("E122", "Contexts cannot own heap buffers in v0.1; pass buffers explicitly",context.token)
-        check_ownership(self.ir)
+        with phase("ownership"):
+            check_ownership(self.ir)
         import math
         def validate_literal(node,negative=False):
             if node.kind=="prefix" and node.value=="-" and node.children[0].kind=="literal":
@@ -222,18 +226,26 @@ class Lowerer:
         for fn in self.ir.functions.values(): validate_literal(fn)
         from liveness import analyze_liveness, insert_last_use_drops
         from origins import analyze_origins
-        analyze_liveness(self.ir)
-        analyze_origins(self.ir)
+        with phase("liveness"):
+            analyze_liveness(self.ir)
+        with phase("origins"):
+            analyze_origins(self.ir)
         from arena_provenance import analyze_arena_provenance, verify_arena_cleanup
-        analyze_arena_provenance(self.ir)
-        insert_last_use_drops(self.ir)
-        verify_arena_cleanup(self.ir)
+        with phase("arena provenance"):
+            analyze_arena_provenance(self.ir)
+        with phase("drop insertion"):
+            insert_last_use_drops(self.ir)
+        with phase("cleanup verification"):
+            verify_arena_cleanup(self.ir)
         self.ir.program = program
         from key_policies import validate_effects
         validate_effects(self.ir)
         from ir_verify import verify_ir
-        verify_ir(self.ir)
+        with phase("IR verification"):
+            verify_ir(self.ir)
         return self.ir
 
 def lower(checker):
-    return Lowerer(checker).lower()
+    from compiler_profile import phase
+    with phase("lower"):
+        return Lowerer(checker).lower()

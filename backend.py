@@ -18,6 +18,7 @@ from backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constr
                               plan_condition, plan_move)
 from backend_access import plan_index, plan_range
 from backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast
+from compiler_profile import phase
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
                               has_wasm_evidence, prepare_freestanding, validate_profile, validate_wasm_memory_pages,
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
@@ -1253,7 +1254,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     compiler=shutil.which("clang")
     if not compiler: raise ValueError("clang is required for compilation")
     emitter=CBackend(checker, profile=profile)
-    source,manifest=emitter.generate()
+    with phase("emission"):
+        source,manifest=emitter.generate()
     if native_artifact in {"exe", "both"} and "__run" not in manifest:
         raise ValueError(f"--native-artifact {native_artifact} requires a main entry point")
     output = Path(output).resolve()
@@ -1326,21 +1328,24 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         link_options = lto_link_options(native_lto)
         if native_lto != "none":
             native_common.append("-flto=" + native_lto)
-        objects = build_objects(emitter, debug_dir or output, native_common,
-                                cache_output=output if debug_dir is not None else None,
-                                link_options=link_options)
+        with phase("native objects"):
+            objects = build_objects(emitter, debug_dir or output, native_common,
+                                    cache_output=output if debug_dir is not None else None,
+                                    link_options=link_options)
         links = []
         objects = [*objects, *foreign_objects]
         if native_artifact != "exe":
             dest=output/"module.so"
             command = [*native_common,*link_options,*map(str,objects),"-shared","-fPIC",*(["-Wl,--no-undefined"] if foreign_inputs else []),"-lm","-o",str(dest)]
-            subprocess.run(command,check=True,capture_output=True,text=True,timeout=60)
+            with phase("link"):
+                subprocess.run(command,check=True,capture_output=True,text=True,timeout=60)
             links.append(command)
             artifacts.append(dest)
         if native_artifact != "shared" and "__run" in manifest:
             dest=output/"program"
             command = [*native_common,*link_options,*map(str,objects),"-lm","-o",str(dest)]
-            subprocess.run(command,check=True,capture_output=True,text=True,timeout=60)
+            with phase("link"):
+                subprocess.run(command,check=True,capture_output=True,text=True,timeout=60)
             links.append(command)
             artifacts.append(dest)
         if foreign_inputs:
@@ -1367,8 +1372,9 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
             size = wasm_memory_pages * WASM_PAGE_BYTES
             wasm_command.extend([f"-Wl,--initial-memory={size}", f"-Wl,--max-memory={size}"])
         try:
-            subprocess.run([*wasm_command, "-o", str(dest)], check=True,
-                           capture_output=True, text=True, timeout=60)
+            with phase("Clang Wasm compile/link"):
+                subprocess.run([*wasm_command, "-o", str(dest)], check=True,
+                               capture_output=True, text=True, timeout=60)
         except subprocess.CalledProcessError as error:
             detail = error.stderr or ""
             if wasm_memory_pages is not None and ("initial memory too small" in detail
