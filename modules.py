@@ -112,7 +112,7 @@ class ModuleLoader:
                        else self.parse_cache.parse(path, source))
         index = len(self.modules)
         for node in program.children: node.attrs["module_id"] = index
-        decls = {n.value:n for n in program.children if n.kind in {"fn","type","context","enum"}}
+        decls = {n.value:n for n in program.children if n.kind in {"fn","foreign_allocator","type","context","enum"}}
         renamed = {
             name: f"@template_{index}_{name}" if node.attrs.get("type_params") else (
                 name if entry else f"m{index}__{name}")
@@ -175,7 +175,7 @@ class ModuleLoader:
             if strict and n.kind == "record" and "instance_type" not in n.attrs and (
                     n.value not in mapping and n.value != "IO"):
                 self.error("E102", f"Unknown record {n.value} in this module", n.token)
-            if n.kind in {"fn","type","context","enum","record"}: n.value=mapping.get(n.value,n.value)
+            if n.kind in {"fn","foreign_allocator","type","context","enum","record"}: n.value=mapping.get(n.value,n.value)
             if n.kind == "name": n.value=mapping.get(n.value,n.value)
             if strict and not entry and n.kind == "arm" and n.attrs["enum"] not in mapping and n.attrs["enum"] not in parameters:
                 self.error("E102", f"Unknown enum {n.attrs['enum']} in this module", n.token)
@@ -240,7 +240,7 @@ class ModuleLoader:
             for parameter in n.attrs.get("type_params", ()): verify_local(parameter)
             original = n.value
             rewrite(n)
-            if n.kind in {"fn","type","context","enum"}:
+            if n.kind in {"fn","foreign_allocator","type","context","enum"}:
                 if n.kind in {"type", "enum"} and n.value != original:
                     self.type_spellings[n.value] = original
                 if entry and n.attrs.get("export"): n.attrs["public_name"]=original

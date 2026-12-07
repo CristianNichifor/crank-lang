@@ -13,7 +13,7 @@ SLAB = ('slab',)
 ELEMENT = ('element',)
 SUCCESS = ('success',)
 ARENA = ('arena',)
-AUTHORITY_TYPES = {'Arena', 'Allocator', 'SystemAllocator'}
+AUTHORITY_TYPES = {'Arena', 'NativeAllocator', 'Allocator', 'SystemAllocator'}
 ALLOCATOR_INTRINSICS = {'system_allocator', 'allocator_reserve', 'allocator_bytebuf_with_capacity'}
 MAX_PATHS = 8192
 MAX_UPDATES = 100000
@@ -179,7 +179,7 @@ class ArenaProvenance:
                 pending.append((current, True))
                 pending.extend((child, False) for _, child in children if child not in self.shapes)
                 continue
-            result = [ARENA] if current.name == 'Arena' else [SLAB] if current.name in {'buffer', 'ByteBuf'} else []
+            result = [ARENA] if current.name in {'Arena', 'NativeAllocator'} else [SLAB] if current.name in {'buffer', 'ByteBuf'} else []
             for part, child in children:
                 result.extend(part + path for path in self.shapes[child])
                 if len(result) > MAX_PATHS:
@@ -424,10 +424,11 @@ class ArenaProvenance:
             self.found.allocates_from |= self.provider_atoms(source.attrs['resolved'], value)
             self.expr(args[2] if name == 'allocator_reserve' else args[1])
             return Value(prefix({SLAB: value.pv.get(ARENA, frozenset())}, SUCCESS))
-        if name in {'arena', 'arena_from_slice'}:
-            self.found.constructs |= frozenset({'fixed' if name == 'arena_from_slice' else 'hosted'})
+        if name in {'arena', 'arena_from_slice', 'native_allocator'}:
+            self.found.constructs |= frozenset({'fixed' if name == 'arena_from_slice' else 'native' if name == 'native_allocator' else 'hosted'})
             if self.enforce and not constructor: fail(node, 'arena must be immediately bound with try to a local Arena')
-            for arg in args: self.expr(arg)
+            if name != "native_allocator":
+                for arg in args: self.expr(arg)
             return Value()
         if name == 'bytebuf_with_capacity_in':
             target = args[0].children[0]
@@ -529,14 +530,14 @@ class ArenaProvenance:
             self.reset_statement = node.children[0] if node.kind == 'expr' else None
             if node.kind == 'bind':
                 identity, ty, init = node.attrs['binding'], node.attrs['resolved'], node.children[0]
-                if ty == Ty('Arena'):
-                    direct = not node.attrs.get('borrow_alias') and init.kind == 'prefix' and init.value == 'try' and init.children[0].kind == 'call' and init.children[0].children[0].value in {'arena', 'arena_from_slice'}
+                if ty.name in {'Arena', 'NativeAllocator'}:
+                    direct = not node.attrs.get('borrow_alias') and init.kind == 'prefix' and init.value == 'try' and init.children[0].kind == 'call' and init.children[0].children[0].value in ({'native_allocator'} if ty.name == 'NativeAllocator' else {'arena', 'arena_from_slice'}) and (ty.name != 'NativeAllocator' or node.attrs.get('mutable'))
                     if self.enforce and not direct: fail(node, 'Arena must be directly constructed with try; aliases and copies are forbidden')
                     self.expr(init, constructor=direct)
                     self.local_arenas.add(identity)
                     call = init.children[0] if direct else None
                     region = direct and call.children[0].value == 'arena_from_slice'
-                    self.info[identity]['arena_kind'] = 'region' if region else 'hosted'
+                    self.info[identity]['arena_kind'] = 'region' if region else 'native' if ty.name == 'NativeAllocator' else 'hosted'
                     node.attrs['arena_kind'] = self.info[identity]['arena_kind']
                     if region:
                         backing = call.children[1].children[0]
@@ -659,7 +660,7 @@ class ArenaProvenance:
         self.found, self.defer_mode, self.reset_statement = Summary(), False, None
         for index, param in enumerate(self.params):
             ty, identity = param.attrs['type'], param.attrs['binding']
-            if ty.name in {'Arena', 'Allocator'}:
+            if ty.name in {'Arena', 'NativeAllocator', 'Allocator'}:
                 value = Value({ARENA: frozenset({Atom('allocator' if ty.name == 'Allocator' else 'arena', index)})})
             else:
                 pv = {path: frozenset({Atom('input', index, path)}) for path in self.shape(ty, param)}
@@ -727,7 +728,7 @@ def analyze_arena_provenance(ir):
         types += [fn.attrs['return'], *(p.attrs['type'] for p in fn.attrs['params'])]
         for node in walk(fn):
             types += [ty for key in ('resolved', 'type') if isinstance((ty := node.attrs.get(key)), Ty)]
-    if not ir.foreign_functions and not any(contains_arena(t, {}) for t in types) and not any(node.kind == 'call' and node.children[0].value in ARENA_INTRINSICS | ALLOCATOR_INTRINSICS for fn in ir.functions.values() for node in walk(fn)):
+    if not ir.native_providers and not ir.foreign_functions and not any(contains_arena(t, {}) for t in types) and not any(node.kind == 'call' and node.children[0].value in ARENA_INTRINSICS | ALLOCATOR_INTRINSICS for fn in ir.functions.values() for node in walk(fn)):
         return
     ArenaProvenance(ir).run()
 
@@ -745,7 +746,7 @@ class ArenaCleanupVerifier:
                 fail(node, 'Arena invalidation precedes cleanup of dependent storage')
 
     def release(self, identity, active, node):
-        if identity >= 0 and identity in active and self.info[identity]['type'] == Ty('Arena'):
+        if identity >= 0 and identity in active and self.info[identity]['type'].name in {'Arena', 'NativeAllocator'}:
             self.invalidate(identity, active, node)
         active.discard(identity)
 

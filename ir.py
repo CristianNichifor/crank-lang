@@ -8,12 +8,13 @@ from dataclasses import dataclass, field
 import copy
 import affine
 from collections import deque
-from frontend import Node, Ty, VOID, Fault, Checker, NUMBERS, TYPE_OPERAND_POSITIONS, borrowed_type
+from frontend import Node, Ty, VOID, Fault, Checker, NUMBERS, TYPE_OPERAND_POSITIONS, borrowed_type, native_only_feature_token
 
 @dataclass
 class ProgramIR:
     functions: dict = field(default_factory=dict)
     foreign_functions: dict = field(default_factory=dict)
+    native_providers: dict = field(default_factory=dict)
     records: dict = field(default_factory=dict)
     contexts: dict = field(default_factory=dict)
     tests: list = field(default_factory=list)
@@ -21,6 +22,7 @@ class ProgramIR:
     program: Node | None = None
     binding_info: dict = field(default_factory=dict)
     analysis_stats: dict = field(default_factory=dict)
+    source_native_only_token: object | None = None
 
     @staticmethod
     def call_parts(node):
@@ -33,13 +35,18 @@ class ProgramIR:
                 "tests": [n.value for n in self.tests]}
         if self.foreign_functions:
             result["foreign_functions"] = [n.dump() for n in self.foreign_functions.values()]
+        if self.native_providers:
+            result["native_providers"] = [n.dump() for n in self.native_providers.values()]
         return result
 
 class Lowerer:
     def __init__(self, checker):
         self.checker = checker
         self.data = checker.data.fork()
-        self.ir = ProgramIR(records=copy.deepcopy(checker.records), contexts=copy.deepcopy(checker.contexts))
+        self.ir = ProgramIR(native_providers=copy.deepcopy(checker.native_providers), records=copy.deepcopy(checker.records), contexts=copy.deepcopy(checker.contexts))
+        # Generic definitions may disappear during specialization. Preserve their
+        # target restrictions before erasing source declarations and bodies.
+        self.ir.source_native_only_token = native_only_feature_token(checker.program)
         if hasattr(checker, "source_inputs"):
             self.ir.source_inputs = dict(checker.source_inputs)
         self.pending = deque()
@@ -146,7 +153,7 @@ class Lowerer:
                     a.value = element.name
                     # Structural elements (Buffer, array, applied data) lose their shape in a name.
                     if element.elem is not None or element.args: a.attrs["comptime_type"] = element
-                else: self.node(a, mapping)
+                elif name != "native_allocator": self.node(a, mapping)
             return
         for c in n.children: self.node(c, mapping)
         for key in ("body", "else", "params", "arms"):
@@ -155,7 +162,7 @@ class Lowerer:
 
     def lower(self):
         from compiler_profile import phase
-        symbols = {}
+        symbols = {node.attrs["c_symbol"]: ("provider", node) for node in self.ir.native_providers.values()}
         with phase("specialization"):
             for name, fn in self.checker.functions.items():
                 if fn.attrs.get("foreign"):
@@ -190,7 +197,7 @@ class Lowerer:
         # depends on T (e.g. modulo is invalid for a floating-point instantiation).
         self.ir.records.update(self.data.concrete)
         program = Node("program", self.checker.program.token,
-                       children=[*self.ir.records.values(), *self.ir.foreign_functions.values(), *self.ir.functions.values()])
+                       children=[*self.ir.records.values(), *self.ir.native_providers.values(), *self.ir.foreign_functions.values(), *self.ir.functions.values()])
         if self.data.concrete:
             self.data.check_storage_depth(program)
         checked = Checker(program)
@@ -242,6 +249,9 @@ class Lowerer:
             insert_last_use_drops(self.ir)
         with phase("cleanup verification"):
             verify_arena_cleanup(self.ir)
+        if self.ir.native_providers:
+            from native_callback_effects import analyze_native_callback_effects
+            analyze_native_callback_effects(self.ir)
         self.ir.program = program
         from key_policies import validate_effects
         validate_effects(self.ir)

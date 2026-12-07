@@ -11,7 +11,7 @@ def uses_arena(ir):
             if id(value) in seen: continue
             seen.add(id(value))
         if isinstance(value, Ty):
-            if value.name in {'Arena', 'Allocator', 'SystemAllocator'}: return True
+            if value.name in {'Arena', 'Allocator', 'SystemAllocator', 'NativeAllocator'}: return True
             pending.extend([value.elem, *value.args])
         elif isinstance(value, Node):
             if value.kind == 'call' and value.children[0].value in {
@@ -44,8 +44,13 @@ def uses_allocator_authority(ir):
     while pending:
         node = pending.pop()
         if node.kind == 'call' and node.children[0].value in {'system_allocator', 'allocator_reserve', 'allocator_bytebuf_with_capacity'}: return True
-        if any(p.attrs['type'].name in {'Allocator', 'SystemAllocator'} for p in node.attrs.get('params', ())): return True
+        if any(p.attrs['type'].name in {'Allocator', 'SystemAllocator', 'NativeAllocator'} for p in node.attrs.get('params', ())): return True
         pending.extend(expression_children(node))
         pending.extend(node.attrs.get('body', ()))
         pending.extend(node.attrs.get('else', ()))
     return False
+
+
+def uses_native_providers(ir):
+    """Declarations remain features even when unused; no scalar import needed."""
+    return bool(getattr(ir, 'native_providers', {}))

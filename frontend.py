@@ -97,11 +97,11 @@ FLOAT = Ty("f64")
 STRING = Ty("str")
 BYTEBUF = Ty("ByteBuf")
 NUMBERS = {"i32", "i64", "u8", "u32", "u64", "usize", "f32", "f64"}
-TYPES = NUMBERS | {"bool", "str", "void", "Type", "ByteBuf", "Arena", "Allocator", "SystemAllocator"}
+TYPES = NUMBERS | {"bool", "str", "void", "Type", "ByteBuf", "Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
 BUFFER_TYPE_OPERANDS = {"buffer", "buffer_reserve"}
 TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "arena_reserve": 1, "allocator_reserve": 1}
-ALLOCATOR_TYPES = {"Arena", "Allocator", "SystemAllocator"}
-ALLOCATOR_INTRINSICS = {"system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity"}
+ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
+ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity"}
 ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_reserve", "arena_remaining", "arena_reset"}
 BUFFER_INDEXED_MUTATION_INTRINSICS = {"buffer_replace", "buffer_swap_remove"}
 BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow"} | BUFFER_INDEXED_MUTATION_INTRINSICS
@@ -161,7 +161,7 @@ def expression_children(node):
     """Yield runtime operands of a lowered expression, including record fields."""
     children = node.children
     if node.kind == "call":
-        type_index = TYPE_OPERAND_POSITIONS.get(children[0].value)
+        type_index = 0 if children[0].value == "native_allocator" else TYPE_OPERAND_POSITIONS.get(children[0].value)
         children = [child for index, child in enumerate(children[1:]) if index != type_index]
     yield from children
     yield from node.attrs.get("fields", {}).values()
@@ -257,7 +257,7 @@ class Parser:
             return Node(t.text, t, "".join(parts))
         if t.text == "export":
             n = self.decl()
-            if n.kind not in {"fn", "type", "context", "enum"}: raise Fault("E002", "Only functions, types, enums, and contexts can be exported", t)
+            if n.kind not in {"fn", "foreign_allocator", "type", "context", "enum"}: raise Fault("E002", "Only functions, allocator descriptors, types, enums, and contexts can be exported", t)
             n.attrs["export"] = True
             return n
         if t.text == "enum":
@@ -298,6 +298,10 @@ class Parser:
             abi = self.take()
             if abi.kind != "string" or abi.text != '"C"':
                 raise Fault("E210", 'Only extern "C" is supported', abi)
+            if self.accept("allocator"):
+                name = self.ident().text
+                self.expect(";")
+                return Node("foreign_allocator", t, name, attrs={"foreign": True, "foreign_abi": "C", "c_symbol": name})
             self.expect("fn")
         if t.text == "fn" or foreign:
             name = self.ident().text
@@ -510,6 +514,7 @@ class Checker:
     def __init__(self, program):
         self.program = program
         self.functions, self.records, self.contexts = {}, {}, {}
+        self.native_providers = {}
         self.diagnostics = []
         self.scopes = [{}]
         self.caps = []
@@ -818,13 +823,17 @@ class Checker:
         self.records["IO"]=io; self.contexts["IO"]=io
         names = set()
         for n in self.program.children:
-            if n.kind in {"fn", "type", "context", "enum"}:
+            if n.kind in {"fn", "foreign_allocator", "type", "context", "enum"}:
                 if n.value in RESERVED_DECLARATIONS and not (n.value == "IO" and n.attrs.get("intrinsic")):
                     self.diagnostics.append(Diagnostic("E104", f"Reserved declaration name {n.value}", n.token)); continue
                 if n.value in names:
                     self.diagnostics.append(Diagnostic("E104", f"Duplicate declaration {n.value}", n.token)); continue
                 names.add(n.value)
-                if n.kind == "fn": self.functions[n.value] = n
+                if n.kind == "foreign_allocator":
+                    try: validate_native_provider_declaration(n)
+                    except Fault as error: self.diagnostics.append(error.diagnostic)
+                    self.native_providers[n.value] = n
+                elif n.kind == "fn": self.functions[n.value] = n
                 else:
                     self.records[n.value] = n
                     if n.kind == "context": self.contexts[n.value] = n
@@ -904,6 +913,8 @@ class Checker:
                             self.fail('E172', 'Views of owning elements are read-only', p)
                         if borrowed_type(p.attrs["type"]) and p.attrs["mutable"]:
                             self.fail("E172", "Borrowed descriptors are immutable", p)
+                        if p.attrs["type"].name == "NativeAllocator" and n.attrs.get("export"):
+                            self.fail("E172", "NativeAllocator cannot appear in the export ABI", p)
                         if p.attrs["type"].name in ALLOCATOR_TYPES and not p.attrs["mutable"]:
                             self.fail("E172", "Arena parameters must be mutable borrows", p)
                         if p.attrs["type"].name=="void" or (p.attrs["type"].name=="Type" and not p.attrs["comptime"]): self.fail("E103", "Parameters must have runtime value types or be comptime Type", p)
@@ -1344,6 +1355,12 @@ class Checker:
         from key_policies import INTRINSICS, check_call
         if name in INTRINSICS: return check_call(self, n, name, args)
         if name in ALLOCATOR_INTRINSICS:
+            if name == "native_allocator":
+                if not self.unsafe_depth: self.fail("E210", "native_allocator requires lexical unsafe", n)
+                if len(args) != 1 or args[0].kind != "name" or args[0].value not in self.native_providers:
+                    self.fail("E210", "native_allocator expects a declared native allocator descriptor", n)
+                n.attrs["native_provider_symbol"] = self.native_providers[args[0].value].attrs["c_symbol"]
+                return Ty("error", Ty("NativeAllocator"))
             if name == "system_allocator":
                 if args: self.fail("E108", "system_allocator expects no arguments", n)
                 return Ty("SystemAllocator")
@@ -1669,16 +1686,39 @@ def validate_foreign_declaration(fn):
     if fn.attrs["return"] not in FOREIGN_SCALARS | {VOID}:
         reject("Foreign results require i32/u32/i64/u64/f32/f64 or void")
 
-def reject_foreign_features(program, target):
-    """Fail before unsupported engines can emit or silently skip a scope."""
-    if hasattr(program, "foreign_functions") and program.foreign_functions:
-        node = next(iter(program.foreign_functions.values()))
-        raise Fault("E212", f"C interop and unsafe scopes require the native target; {target} is unsupported", node.token)
+def validate_native_provider_declaration(node):
+    # Reuse the scalar ABI symbol restrictions without broadening that ABI.
+    probe = Node("fn", node.token, node.value, attrs={**node.attrs, "params": [], "return": VOID})
+    validate_foreign_declaration(probe)
+    if node.kind != "foreign_allocator" or node.children or set(node.attrs) & {"params", "return", "using", "constraints"}:
+        raise Fault("E210", "Invalid native allocator descriptor declaration", node.token)
+
+
+def native_only_feature_token(program):
+    """Find native-only source evidence, including unspecialized generic bodies."""
+    evidence = getattr(program, "source_native_only_token", None)
+    if evidence is not None: return evidence
+    declarations = getattr(program, "foreign_functions", {}) or getattr(program, "native_providers", {})
+    if declarations: return next(iter(declarations.values())).token
     roots = program.functions.values() if hasattr(program, "functions") else [program]
     pending = list(roots)
     while pending:
         node = pending.pop()
-        if node.kind == "unsafe" or node.attrs.get("foreign"):
-            raise Fault("E212", f"C interop and unsafe scopes require the native target; {target} is unsupported", node.token)
+        types = [node.attrs.get(key) for key in ("type", "resolved", "return")]
+        while types:
+            ty = types.pop()
+            if not isinstance(ty, Ty): continue
+            if ty.name == "NativeAllocator": return node.token
+            types.append(ty.elem)
+            types.extend(ty.args)
+        if node.kind == "unsafe" or node.attrs.get("foreign"): return node.token
         pending.extend(node.children)
-        for key in ("body", "else", "arms"): pending.extend(node.attrs.get(key, ()))
+        for key in ("body", "else", "arms", "params"): pending.extend(node.attrs.get(key, ()))
+    return None
+
+
+def reject_foreign_features(program, target):
+    """Fail before unsupported engines can emit or silently skip a scope."""
+    token = native_only_feature_token(program)
+    if token is not None:
+        raise Fault("E212", f"C interop and unsafe scopes require the native target; {target} is unsupported", token)
