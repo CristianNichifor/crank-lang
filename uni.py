@@ -187,7 +187,9 @@ def main():
                    help="Experimental direct emitter requires --target wasm and no --release")
     s = sub.add_parser("call", help="Call a compiled native export; run this in a separate process")
     s.add_argument("directory"); s.add_argument("name"); s.add_argument("args", nargs="*")
-    sub.add_parser("verify", help="Run interpreter/native/Wasm conformance and rejection tests")
+    s = sub.add_parser("verify", help="Run interpreter/native/Wasm conformance and rejection tests")
+    s.add_argument("--phase", choices=["all", "units", "corpus"], default="all",
+                   help="Run the complete serial gate (default), only unit tests, or only the fixture corpus")
     sub.add_parser("demo", help="Run all examples, rejection cases, and cross-backend smoke checks")
     sub.add_parser("play", help="Interactive terminal explorer")
     s = sub.add_parser("playground", help="Serve an editor on localhost")
@@ -196,7 +198,7 @@ def main():
     try:
         if args.command == "verify":
             from conformance import verify
-            return verify()
+            return verify(args.phase)
         if args.command == "demo": return demo()
         if args.command == "play": return play()
         if args.command == "playground":

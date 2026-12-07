@@ -32,6 +32,8 @@ conformance fixture when it affects execution, cleanup or diagnostics. Include
 all affected backends and ordinary-error paths. Runtime traps do not unwind
 owners or defers; do not write tests that assume recovery after a trap.
 
+See [correctness CI](docs/CI.md) for phase commands, evidence and rerun rules.
+
 ## Patches
 
 Keep each commit focused and use Conventional Commit subjects. Describe the

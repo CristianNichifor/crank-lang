@@ -1,70 +1,108 @@
 name: compiler correctness
 on:
-  push:
-    branches: [dev]
+  push: { branches: [dev] }
   pull_request:
   workflow_dispatch:
-permissions:
-  contents: read
+permissions: { contents: read }
 concurrency:
   group: correctness-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  linux:
-    name: correctness (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            arch: x64
-            machine: x86_64
-          - runner: ubuntu-24.04-arm
-            arch: arm64
-            machine: aarch64
-    env:
-      UNI_UNIT_TEST_TIMEOUT_SECONDS: '1800'
-      PYTHONUNBUFFERED: '1'
-      PYTHONDONTWRITEBYTECODE: '1'
-      CI_EXPECTED_MACHINE: ${{ matrix.machine }}
+  units-x64:
+    name: units (x64)
+    uses: ./.github/workflows/correctness-phase.yml
+    with:
+      arch: x64
+      machine: x86_64
+      phase: units
+  corpus-x64:
+    name: corpus (x64)
+    uses: ./.github/workflows/correctness-phase.yml
+    with:
+      arch: x64
+      machine: x86_64
+      phase: corpus
+  wasmtime-x64:
+    name: Wasmtime (x64)
+    uses: ./.github/workflows/correctness-phase.yml
+    with:
+      arch: x64
+      machine: x86_64
+      phase: wasmtime
+  units-arm64:
+    name: units (arm64)
+    uses: ./.github/workflows/correctness-phase.yml
+    with:
+      arch: arm64
+      machine: aarch64
+      phase: units
+  corpus-arm64:
+    name: corpus (arm64)
+    uses: ./.github/workflows/correctness-phase.yml
+    with:
+      arch: arm64
+      machine: aarch64
+      phase: corpus
+  wasmtime-arm64:
+    name: Wasmtime (arm64)
+    uses: ./.github/workflows/correctness-phase.yml
+    with:
+      arch: arm64
+      machine: aarch64
+      phase: wasmtime
+  correctness-x64:
+    name: correctness (x64)
+    if: ${{ always() }}
+    needs: [units-x64, corpus-x64, wasmtime-x64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+          ref: "${{ github.sha }}"
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
           python-version: '3.14.0'
-          architecture: ${{ matrix.arch }}
-      - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
-        with:
-          node-version: '24.11.1'
-          architecture: ${{ matrix.arch }}
-          package-manager-cache: false
-      - name: Install LLVM and pinned reference compilers
-        run: bash scripts/ci_bootstrap.sh
-      - name: Install hash-pinned standalone Wasmtime
-        run: |
+      - name: Install pinned Wasmtime for schedule inspection
+        run: >-
           python -m pip install --require-hashes --only-binary=:all: -r scripts/ci_requirements.txt
-      - name: Record and validate environment
-        id: environment
-        run: python scripts/ci_verify.py metadata
-      - name: Four-engine conformance and native sanitizers
-        if: ${{ !cancelled() && steps.environment.outcome == 'success' }}
-        run: python scripts/ci_verify.py conformance
-      - name: Standalone Wasmtime corpus
-        if: ${{ !cancelled() && steps.environment.outcome == 'success' }}
-        run: python scripts/ci_verify.py wasmtime
-      - name: Preserve correctness evidence
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
-          name: correctness-${{ matrix.arch }}-${{ github.run_attempt }}
-          path: |
-            outputs/ci/
-            outputs/conformance/report.json
-            outputs/conformance/unit.stdout.log
-            outputs/conformance/unit.stderr.log
-          if-no-files-found: warn
-          retention-days: 14
+          pattern: "correctness-*-x64-${{ github.run_id }}-${{ github.run_attempt }}"
+          path: outputs/ci/x64
+          merge-multiple: false
+      - name: Validate x64 phase receipts
+        run: |
+          test "${{ needs.units-x64.result }}" = success
+          test "${{ needs.corpus-x64.result }}" = success
+          test "${{ needs.wasmtime-x64.result }}" = success
+          python scripts/ci_aggregate.py --artifact-dir outputs/ci/x64 --arch x64 --machine x86_64 --commit "${{ github.sha }}" --run-id "${{ github.run_id }}" --attempt "${{ github.run_attempt }}"
+  correctness-arm64:
+    name: correctness (arm64)
+    if: ${{ always() }}
+    needs: [units-arm64, corpus-arm64, wasmtime-arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          ref: "${{ github.sha }}"
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14.0'
+      - name: Install pinned Wasmtime for schedule inspection
+        run: >-
+          python -m pip install --require-hashes --only-binary=:all: -r scripts/ci_requirements.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: "correctness-*-arm64-${{ github.run_id }}-${{ github.run_attempt }}"
+          path: outputs/ci/arm64
+          merge-multiple: false
+      - name: Validate arm64 phase receipts
+        run: |
+          test "${{ needs.units-arm64.result }}" = success
+          test "${{ needs.corpus-arm64.result }}" = success
+          test "${{ needs.wasmtime-arm64.result }}" = success
+          python scripts/ci_aggregate.py --artifact-dir outputs/ci/arm64 --arch arm64 --machine aarch64 --commit "${{ github.sha }}" --run-id "${{ github.run_id }}" --attempt "${{ github.run_attempt }}"

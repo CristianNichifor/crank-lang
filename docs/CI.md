@@ -1,10 +1,30 @@
-# GitHub CI
+# Correctness CI
 
-`.github/workflows/correctness.yml` configures native Linux x64 and ARM64
-correctness jobs. It has not been run on GitHub yet. This checkout has no Git
-remote, so there is no remote workflow run or ARM64 hardware result to cite.
+Pull requests and pushes to `dev` run correctness checks on native GitHub-hosted
+x64 and ARM64 runners. A feature-branch push does not start a second copy of the
+pull-request workflow. Manual dispatch remains available.
+
+Each architecture runs three independent phases in isolated jobs:
+
+- **Units:** the complete Python unittest discovery suite, including its existing
+  conditional skips and compiler/runtime integration tests.
+- **Corpus:** compile-time rejects, positive fixtures, debug/release engine
+  comparisons, native sanitizers, runtime traps and required Direct Wasm coverage.
+- **Wasmtime:** the complete standalone-runtime schedule, including bounded-memory
+  allocation failure and same-instance recovery checks.
+
+The required checks remain `correctness (x64)` and `correctness (arm64)`. Each
+aggregate requires its three jobs to succeed and validates their coverage records,
+checkout/source identity, architecture and workflow run/attempt. Missing, stale,
+failed, cancelled or skipped phase evidence cannot yield a successful aggregate.
+Conditional individual unittest skips remain recorded; they are not phase skips.
+
+Every job repeats pinned tool setup. This trades more runner work for shorter
+potential elapsed time; queue time and the slowest phase can limit the benefit.
+Do not infer a speedup from the workflow structure alone.
 
 ## Runner and tool contract
+
 
 The matrix uses `ubuntu-24.04` and `ubuntu-24.04-arm`. GitHub documents the latter
 as a standard ARM64 hosted runner. Availability and billing depend on repository
@@ -35,49 +55,58 @@ Wasmtime 51.0.0 is installed using the two Linux wheel SHA-256 hashes in
 `scripts/ci_requirements.txt`; pip must refuse source builds or unmatched wheels.
 [Wasmtime release metadata](https://pypi.org/pypi/wasmtime/51.0.0/json)
 
-## Checks and evidence
+## Local checks
 
-Each architecture runs these independent phases after environment validation:
+The full serial command remains:
 
-1. `python uni.py verify`, which runs full unittest discovery once, plus
-   interpreter/native/Clang-Wasm/direct-Wasm conformance, rejection tests and
-   the existing native AddressSanitizer,
-   UndefinedBehaviorSanitizer and LeakSanitizer corpus. Sanitizer failures are
-   failures, never converted into skips. The environment rejects ptrace before
-   running the leak checks.
-2. `scripts/check_wasmtime.py` for the standalone runtime corpus, including the
-   exact fixed-region, allocator-authority and key-policy outputs, same-instance
-   reuse, fresh-instance traps and freestanding nested region binary proofs.
-   See [PORTABILITY.md](PORTABILITY.md) for corpus and optimization limits.
+```sh
+python3 uni.py verify
+```
 
-The CI driver records source hashes, commit, dirty state, tool versions and
-binary hashes, installed package versions, runner identifiers, per-phase command,
-exit code and complete stdout/stderr. It rechecks source hashes after each phase.
-Timeouts kill the entire subprocess group. The job has a 90-minute ceiling;
-individual phases also have bounded timeouts (40 minutes for combined verification,
-20 for Wasmtime). CI sets the verifier’s inner unittest deadline to
-1800 seconds (the local default is 600); this is a failure deadline, not a claim that slower ARM64 execution
-has already completed within it. Nothing invokes benchmark timing.
+For debugging a specific phase:
 
-Artifacts retain `outputs/ci/` and the conformance JSON report for 14 days,
-including failure logs and Wasmtime modules/manifests. Later phases still run
-when an earlier test phase fails, provided environment setup succeeded. These
-artifacts are test evidence, not release packages or trusted build inputs.
+```sh
+python3 uni.py verify --phase units
+python3 uni.py verify --phase corpus
+python3 scripts/check_wasmtime.py --output-dir outputs/wasmtime-local
+```
 
-## Pull requests and owner steps
+A successful partial phase is not a full-gate pass. Do not run unit and corpus
+commands concurrently in the same checkout: their local output paths are shared.
+The GitHub jobs have separate checkouts. Run sanitizer checks outside ptrace.
 
-The workflow uses `pull_request`, `push` and manual dispatch, with only
-`contents: read`. It does not use `pull_request_target`, repository secrets,
-self-hosted machines, write permissions, package publishing or deployment.
-Checkout does not persist credentials; there are no caches restored from
-untrusted pull requests. GitHub may require an owner's approval before a
-first-time contributor's job starts.
-[GitHub secure use guidance](https://docs.github.com/en/actions/reference/security/secure-use)
+## Logs and reruns
 
-The owner still needs to publish the repository, choose its visibility, enable
-Actions under the account's policy, and select required checks in branch rules.
-No remote, repository setting, branch rule or publishing action was changed by
-this work. A green local gate does not establish a GitHub runner result. ARM64
-hardware validation remains pending until this workflow actually succeeds there.
+Outer phase stdout/stderr stream to the console and durable log files, with a
+heartbeat while a nested command is quiet. Unit output is buffered until its
+subprocess finishes and retained in `unit.stdout.log` and `unit.stderr.log`,
+including partial output on timeout. A heartbeat does not mean a test passed.
 
-CI sets `UNI_UNIT_TEST_TIMEOUT_SECONDS=1800` for the verifier’s single unit phase. The local default remains 600 seconds; values outside 60–3600 or non-integers are rejected. The outer conformance phase remains capped at 2400 seconds.
+Artifacts are separated by architecture, phase, workflow run and attempt. Download
+all artifacts from a single attempt when investigating a result. Rerun **all
+jobs** after a failure: the aggregator deliberately rejects mixed-attempt evidence
+from a failed-jobs-only rerun. No fallback to an earlier successful artifact is
+allowed.
+
+Compare workflow/job start and completion times after both architecture checks
+pass. Report queue/setup/phase/aggregation costs separately where available.
+Correctness CI timings are operational observations, not language runtime
+benchmarks. Further sharding should target the measured critical path and retain
+complete module or fixture boundaries and coverage accounting.
+
+## Permissions and limits
+
+Workflows use `contents: read`, GitHub-hosted runners and checkouts without
+persisted credentials. They do not publish packages or deploy the project.
+External actions remain pinned to full commit SHAs. No compiler artifact cache
+is introduced by this change.
+
+Each phase job has a 90-minute ceiling. Unit and corpus subprocesses have
+2400-second outer deadlines; Wasmtime has 1200 seconds. CI retains
+`UNI_UNIT_TEST_TIMEOUT_SECONDS=1800`; the local default is 600, and invalid values
+outside 60–3600 remain rejected. Environment validation rejects traced execution
+before running leak checks. Artifacts are retained for 14 days.
+
+The preceding serial workflow passed on both native runner architectures in
+[PR #7's run](https://github.com/CristianNichifor/crank-lang/actions/runs/47809877821).
+That evidence establishes the preceding revision, not this new parallel workflow.
