@@ -464,7 +464,9 @@ def build(checker, output, *, profile="hosted", wasm_memory_pages=None, fuse_try
     validate_wasm_memory_pages(wasm_memory_pages, "wasm")
     emitter = DirectWasmBackend(checker, profile=profile, wasm_memory_pages=wasm_memory_pages,
                                 fuse_try_push=fuse_try_push)
-    binary, manifest = emitter.generate()
+    from compiler_profile import phase
+    with phase("Direct Wasm emission"):
+        binary, manifest = emitter.generate()
     if profile == "freestanding":
         profile_verified = verify_freestanding_wasm(binary, fixed_memory=emitter.region_only)
     if wasm_memory_pages is not None:

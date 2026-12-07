@@ -3,7 +3,7 @@
 This pass validates representation contracts, not source ownership or lifetime
 soundness. Those remain the responsibility of ownership/origins/provenance.
 """
-from frontend import validate_foreign_declaration, Fault, Ty, TYPES, expression_children, mentions_ref, borrowed_type
+from frontend import validate_native_provider_declaration, validate_foreign_declaration, Fault, Ty, TYPES, expression_children, mentions_ref, borrowed_type
 from ownership import owns
 
 
@@ -66,7 +66,47 @@ def verify_ir(ir):
         if symbol in foreign_symbols and foreign_symbols[symbol] != signature:
             fail('conflicting foreign symbol signatures', fn)
         foreign_symbols[symbol] = signature
+    for name, provider in ir.native_providers.items():
+        validate_native_provider_declaration(provider)
+        if name != provider.value or name in ir.functions or name in ir.foreign_functions or name in ir.exports.values():
+            fail('native provider identity collision', provider)
+        symbol = provider.attrs['c_symbol']
+        if symbol in foreign_symbols: fail('provider symbol collides with foreign function', provider)
+    def contains_native(ty):
+        return isinstance(ty, Ty) and (ty.name == 'NativeAllocator' or (ty.elem is not None and contains_native(ty.elem)) or any(contains_native(t) for t in ty.args))
+    for record in ir.records.values():
+        for field in record.children:
+            if contains_native(field.attrs['type']): fail('stored native authority', field)
     for fn in ir.functions.values():
+        native_arguments, native_constructors = set(), set()
+        if contains_native(fn.attrs.get('return')): fail('returned native authority', fn)
+        for param in fn.attrs['params']:
+            if contains_native(param.attrs['type']) and (param.attrs['type'] != Ty('NativeAllocator') or not param.attrs.get('mutable') or fn.attrs.get('export')):
+                fail('native authority requires a private direct mutable parameter', param)
+        def native_scan(node, deferred=False):
+            if node.kind == 'bind' and contains_native(node.attrs.get('resolved')):
+                init = node.children[0]
+                valid = (node.attrs['resolved'] == Ty('NativeAllocator') and node.attrs.get('mutable') and not node.attrs.get('borrow_alias')
+                         and init.kind == 'prefix' and init.value == 'try' and init.children[0].kind == 'call'
+                         and init.children[0].children[0].value == 'native_allocator')
+                if not valid: fail('native authority must be directly constructed into a mutable local', node)
+                native_constructors.add(id(init.children[0]))
+            if node.kind == 'call':
+                name, args = ir.call_parts(node)
+                target = ir.functions.get(name)
+                for index, arg in enumerate(args):
+                    if arg.kind == 'prefix' and arg.value == 'mut' and arg.children[0].attrs.get('resolved') == Ty('NativeAllocator'):
+                        if deferred: fail('deferred native authority', arg)
+                        valid = name in {'allocator_reserve', 'allocator_bytebuf_with_capacity'} and index == 0
+                        if target and index < len(target.attrs['params']):
+                            param = target.attrs['params'][index]
+                            valid = param.attrs.get('mutable') and param.attrs['type'] in {Ty('NativeAllocator'), Ty('Allocator')}
+                        if not valid or arg.children[0].kind != 'name': fail('invalid native authority operand', arg)
+                        native_arguments.add(id(arg.children[0]))
+            for child in expression_children(node): native_scan(child, deferred or node.kind == 'defer')
+            for key in ('body', 'else'):
+                for child in node.attrs.get(key, ()): native_scan(child, deferred or node.kind == 'defer')
+        for node in fn.children: native_scan(node)
         concrete(fn.attrs.get('return'), fn)
         if fn.attrs.get('export') and (borrowed_type(fn.attrs['return']) or any(borrowed_type(p.attrs['type']) for p in fn.attrs['params'])):
             fail('borrowed result in public ABI', fn)
@@ -116,6 +156,8 @@ def verify_ir(ir):
             return node.kind in {'member', 'index', 'deref', 'enum_borrow'} and readonly_owner_projection(node.children[0])
 
         def visit(node, capability=None, unsafe_depth=0):
+            if node.kind == 'name' and node.attrs.get('resolved') == Ty('NativeAllocator') and id(node) not in native_arguments:
+                fail('native authority escaped a direct mutable argument', node)
             if node.kind == 'assign' and readonly_owner_projection(node.children[0]):
                 fail('write through an owning-element view', node)
             if node.kind == 'prefix' and node.value == 'mut' and readonly_owner_projection(node.children[0]):
@@ -146,6 +188,13 @@ def verify_ir(ir):
             if node.kind == 'call':
                 name, args = ir.call_parts(node)
                 target = ir.functions.get(name) or ir.foreign_functions.get(name)
+                if name == 'native_allocator':
+                    if not unsafe_depth or id(node) not in native_constructors:
+                        fail('native constructor requires lexical unsafe and immediate try binding', node)
+                    if len(args) != 1 or args[0].kind != 'name' or args[0].value not in ir.native_providers:
+                        fail('native constructor has no declared descriptor', node)
+                    if node.attrs.get('native_provider_symbol') != ir.native_providers[args[0].value].attrs['c_symbol'] or node.attrs.get('resolved') != Ty('error', Ty('NativeAllocator')):
+                        fail('native constructor descriptor or result mismatch', node)
                 if name in ir.foreign_functions:
                     if not unsafe_depth: fail('foreign call outside lexical unsafe scope', node)
                     if node.attrs.get('resolved') != target.attrs['return']:
@@ -167,10 +216,15 @@ def verify_ir(ir):
                         want, got = p.attrs['type'], actual.attrs.get('resolved')
                         if (mut or p.attrs.get('readonly') and addressable(actual)) and want.name != 'slice' and want != got:
                             injection = node.attrs.get('allocator_injections', {}).get(index)
-                            if not (mut and want == Ty('Allocator') and got in {Ty('Arena'), Ty('Allocator'), Ty('SystemAllocator')} and injection == got):
+                            if not (mut and want == Ty('Allocator') and got in {Ty('Arena'), Ty('NativeAllocator'), Ty('Allocator'), Ty('SystemAllocator')} and injection == got):
                                 fail('borrowed operand storage type disagrees with parameter', arg)
             for child in expression_children(node): visit(child, capability, unsafe_depth)
             for key in ('body', 'else'):
                 for child in node.attrs.get(key, ()): visit(child, node.value if node.kind == 'with' and key == 'body' else capability, unsafe_depth + (node.kind == 'unsafe' and key == 'body'))
         for node in fn.children: visit(node, fn.attrs.get('using'))
+    if ir.native_providers:
+        from native_callback_effects import verify_native_callback_effects
+        try: verify_native_callback_effects(ir)
+        except ValueError as error:
+            fail(str(error), next(iter(ir.functions.values()), next(iter(ir.native_providers.values()))))
     return ir

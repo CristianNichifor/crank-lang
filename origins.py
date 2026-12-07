@@ -163,6 +163,7 @@ class Origins:
 
     def call(self, node, borrowed, exclusive):
         name, arguments = self.ir.call_parts(node)
+        if name == "native_allocator": return set()
         function = self.ir.functions.get(name) or self.ir.foreign_functions.get(name)
         held = set(borrowed)
         writes = set(exclusive)

@@ -4,6 +4,7 @@ The emitter supplies structured module bodies and a common ABI/runtime header.
 Only objects with a matching receipt and digest may be reused. Cache entries are
 published after successful compilation; linking remains the caller's job.
 """
+from compiler_profile import phase
 from hashlib import sha256
 import json
 import os
@@ -116,7 +117,8 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
     header = cache / (sha256(header_text.encode()).hexdigest() + ".h")
     if not header.exists() or header.read_text() != header_text:
         write_atomic(header, header_text)
-    dependencies = dependency_identity(compile_command, header)
+    with phase("native dependencies"):
+        dependencies = dependency_identity(compile_command, header)
     # A transactional build reads the persistent cache but writes exclusively to
     # staging. Physical staging paths must not alter content keys or debug info.
     dependencies = [(str(canonical_cache / header.name) if path == str(header) else path, digest)
@@ -127,7 +129,9 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
             linker = Path(option.split("=", 1)[1])
             link_identity["linker"] = {"path": str(linker), "resolved_path": str(linker.resolve()),
                                        "binary": digest_file(linker.resolve())}
-    base = {"format": FORMAT, "command": command, "tool": tool_identity(command[0]),
+    with phase("native tool identity"):
+        compiler_identity = tool_identity(command[0])
+    base = {"format": FORMAT, "command": command, "tool": compiler_identity,
             "link": link_identity, "dependencies": dependencies}
     include = f'#include "{header.name}"\n'
     units = [("runtime", "#define UNI_NATIVE_RUNTIME\n" + include)]
@@ -136,6 +140,7 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
     if emitter.native_entry.strip():
         units.append(("entry", include + emitter.native_entry))
     objects, reports = [], []
+    from compiler_profile import active
     for name, source in units:
         key = content_key({"base": base, "name": name, "source": source})
         canonical_object = canonical_cache / (key + ".o")
@@ -143,14 +148,16 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
         object_path, receipt_path = cache / (key + ".o"), cache / (key + ".json")
         if reused:
             object_path = canonical_object
+            if active(): active().add_counter("native_objects_reused")
         if not reused:
             source_path = cache / (key + ".c")
             write_atomic(source_path, source)
             with NamedTemporaryFile(dir=cache, suffix=".o", delete=False) as stream:
                 temporary = Path(stream.name)
             try:
-                run([*compile_command, "-c", str(source_path), "-o", str(temporary)],
-                    check=True, capture_output=True, text=True, timeout=60)
+                with phase("native compilation"):
+                    run([*compile_command, "-c", str(source_path), "-o", str(temporary)],
+                        check=True, capture_output=True, text=True, timeout=60)
                 # Never publish an empty result from a failed/misbehaving tool.
                 if not temporary.stat().st_size:
                     raise ValueError("Native compiler produced an empty object")
@@ -160,6 +167,7 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
                                                        "object": object_digest}) + "\n")
             finally:
                 temporary.unlink(missing_ok=True)
+            if active(): active().add_counter("native_objects_compiled")
         objects.append(object_path)
         reports.append({"module": name, "key": key, "reused": reused,
                         "object": str(canonical_object)})

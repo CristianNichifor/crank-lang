@@ -60,6 +60,11 @@ calls, effect schemas or unchecked summaries fail closed. Traversal includes all
 Node children and structured attributes, including branches and arms. This is a
 static nonallocation proof plus independent runtime live/bump invariants, not a
 dynamic request counter. The clone kernel is intentionally outside that proof.
+The harness and workload oracle share only exact effect-summary acceptance;
+their graph/intrinsic checks remain separate. The validator requires literal
+`checked: True`, empty lists and exactly the known fields, rejecting foreign or
+future effect fields even when false. It validates the supplied summary; it does
+not establish completeness of cleanup effects or enable custom providers.
 
 ## Measurement and limits
 
