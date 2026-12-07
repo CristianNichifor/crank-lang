@@ -1,0 +1,65 @@
+"""Scalar leaves of structural equality use typed Wasm comparisons directly."""
+from pathlib import Path
+import unittest
+from direct_wasm import DirectWasmBackend
+from frontend import compile_source
+from conformance import checked
+import test_direct_wasm as direct_tests
+from wasm_numeric import comparison
+from wasm_binary import local_get, OP
+from wasm_abi import SCALARS
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class StructuralEqualityCodegenTests(unittest.TestCase):
+    def test_numeric_helpers_are_exact_inline_equivalent(self):
+        for name, value_type in SCALARS.items():
+            with self.subTest(name=name):
+                helper = comparison('==', 'i32' if name == 'bool' else name)
+                self.assertEqual(helper.locals, ())
+                self.assertEqual(helper.params, (value_type, value_type))
+                self.assertEqual(helper.result, 'i32')
+                self.assertEqual(helper.code, local_get(0) + local_get(1) + OP[value_type + '.eq'])
+
+    def test_structural_leaves_do_not_request_comparison_helpers(self):
+        for name in SCALARS:
+            with self.subTest(name=name):
+                source = f'export fn equal(a: {name}, b: {name}) -> bool {{ return [1]{name} {{a}} == [1]{name} {{b}} }}'
+                _, _, checker, diagnostics = compile_source(source)
+                self.assertEqual(diagnostics, [])
+                backend = DirectWasmBackend(checker)
+                backend.generate()
+                self.assertTrue(backend.equalities)
+                self.assertFalse(any(key[0] == 'comparison' for key in backend.helpers))
+
+    def test_scalar_edges_match_clang(self):
+        runner = direct_tests.DirectWasmTests()
+        for name, values in {
+            'u8': [('0','0'),('0','255'),('255','255')],
+            'bool': [('0','0'),('0','1'),('1','1')],
+            'i32': [('-2147483648','-2147483648'),('-1','2147483647')],
+            'u32': [('4294967295','4294967295'),('0','4294967295')],
+            'i64': [('-9223372036854775808','-9223372036854775808'),('-1','9223372036854775807')],
+            'u64': [('18446744073709551615','18446744073709551615'),('0','18446744073709551615'),('18446744073709551614','18446744073709551615')],
+            'usize': [('18446744073709551615','18446744073709551615'),('0','18446744073709551615'),('18446744073709551614','18446744073709551615')],
+            'f32': [('0','-0'),('NaN','NaN'),('Infinity','Infinity'),('Infinity','-Infinity'),('1','2')],
+            'f64': [('0','-0'),('NaN','NaN'),('Infinity','Infinity'),('Infinity','-Infinity'),('1','2')],
+        }.items():
+            with self.subTest(name=name):
+                source = f'export fn equal(a: {name}, b: {name}) -> bool {{ return [2]{name} {{a,b}} == [2]{name} {{b,a}} }}'
+                checker = runner.checked(source)
+                actual = runner.differential(checker, [('equal', list(pair)) for pair in values])
+                decode = float if name in {'f32', 'f64'} else int
+                expected = [{'value': str(int(decode(a) == decode(b)))} for a,b in values]
+                self.assertEqual(actual, expected)
+
+    def test_lengths_effects_padding_and_float_semantics_fixture(self):
+        runner = direct_tests.DirectWasmTests()
+        checker = checked(ROOT / 'tests/pass/native-byte-equality.uni')
+        self.assertEqual(runner.differential(checker, [('__run', []), ('__test_0', [])]),
+                         [{'value': '0'}, {'value': None}])
+
+
+if __name__ == '__main__':
+    unittest.main()
