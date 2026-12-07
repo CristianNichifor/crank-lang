@@ -8,7 +8,7 @@ from frontend import Ty, Fault, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INT
 
 def owns(ty, records):
     if ty.name in {"ref", "slice"}: return False
-    if ty.name in {"buffer", "ByteBuf", "Arena"}: return True
+    if ty.name in {"buffer", "ByteBuf", "Arena", "NativeAllocator"}: return True
     if ty.elem: return owns(ty.elem,records)
     if ty.name in records: return any(owns(f.attrs["type"],records) for f in records[ty.name].children)
     return False

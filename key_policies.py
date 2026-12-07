@@ -152,6 +152,11 @@ def validate_effects(ir):
         function = ir.functions.get(name)
         if function is None:
             raise Fault('E185', f'Key-policy function {name} has no checked body', ir.program.token)
+        from native_callback_effects import require_native_callback_free
+        try:
+            require_native_callback_free(ir, name)
+        except ValueError as error:
+            raise Fault('E185', str(error), function.token) from None
         if function.attrs.get('using'):
             raise Fault('E185', 'Key-policy helpers cannot use capabilities', function.token)
         nodes = list(function.children)
