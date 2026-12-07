@@ -287,4 +287,27 @@ def main():
     except KeyboardInterrupt:
         print("\nStopped.", file=sys.stderr); return 130
 
-if __name__ == "__main__": sys.exit(main())
+if __name__ == "__main__":
+    from compiler_profile import install_from_environment, phase
+    # The outer CLI consumes the opt-in setting; subprocesses cannot overwrite it.
+    try:
+        profiler = install_from_environment()
+    except (OSError, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        sys.exit(1)
+    try:
+        with phase("compiler invocation"):
+            code = main()
+    except SystemExit as error:
+        code = error.code if isinstance(error.code, int) else (0 if error.code is None else 1)
+        if profiler is not None:
+            profiler.finish("complete" if code == 0 else "failed", code)
+        raise
+    except BaseException:
+        if profiler is not None:
+            profiler.finish("error", None)
+        raise
+    else:
+        if profiler is not None:
+            profiler.finish("complete" if code == 0 else "failed", code)
+        sys.exit(code)
