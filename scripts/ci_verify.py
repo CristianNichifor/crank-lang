@@ -8,9 +8,13 @@ import os
 from pathlib import Path
 import platform
 import shutil
-import signal
 import subprocess
 import sys
+
+if __package__:
+    from .ci_stream import run as stream_process
+else:
+    from ci_stream import run as stream_process
 
 ROOT=Path(__file__).resolve().parents[1]
 OUTPUT=ROOT/'outputs/ci'
@@ -25,7 +29,7 @@ def sha(path):
 
 
 def sources():
-    tracked=subprocess.check_output(['git','ls-files','-z'],cwd=ROOT).decode().split('\0')
+    tracked=subprocess.check_output(['git','ls-files','-z','--cached','--others','--exclude-standard'],cwd=ROOT).decode().split('\0')
     paths=[ROOT/name for name in tracked if name]
     return {str(p.relative_to(ROOT)):sha(p) for p in paths if p.is_file()}
 
@@ -77,20 +81,16 @@ def phase(name):
     command,timeout=COMMANDS[name]
     before=sources()
     report={'command':command,'timeout_seconds':timeout,'sources':before}
-    process=subprocess.Popen(command,cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
-                             start_new_session=True)
+    print(f'[ci] starting {name}; child stdout/stderr are streamed to console and outputs/ci/', flush=True)
     try:
-        stdout,stderr=process.communicate(timeout=timeout)
-        report['returncode']=process.returncode
-    except subprocess.TimeoutExpired:
-        try: os.killpg(process.pid,signal.SIGKILL)
-        except ProcessLookupError: pass
-        stdout,stderr=process.communicate()
-        report.update(returncode=124,error='phase timeout; process group killed')
-    (OUTPUT/f'{name}.stdout.log').write_bytes(stdout)
-    (OUTPUT/f'{name}.stderr.log').write_bytes(stderr)
-    sys.stdout.buffer.write(stdout)
-    sys.stderr.buffer.write(stderr)
+        result=stream_process(command,cwd=ROOT,timeout=timeout,
+            stdout_log=OUTPUT/f'{name}.stdout.log',stderr_log=OUTPUT/f'{name}.stderr.log',label=name)
+        report.update(returncode=result.returncode,phase_returncode=result.returncode,
+                      child_returncode=result.child_returncode,timed_out=result.timed_out)
+        if result.timed_out: report['error']='phase timeout; process group killed'
+        if result.errors: report['stream_errors']=list(result.errors)
+    except OSError as error:
+        report.update(returncode=1,phase_returncode=1,child_returncode=None,error=str(error))
     report['post_hashes_verified']=before==sources()
     if not report['post_hashes_verified']: report['returncode']=1
     (OUTPUT/f'{name}.json').write_text(json.dumps(report,indent=2)+'\n')

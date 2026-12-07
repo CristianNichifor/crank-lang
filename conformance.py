@@ -217,8 +217,22 @@ def verify():
         if okay: direct_coverage["comparisons"] += compared
     # The full suite includes compiled multi-engine application checks. Allow
     # headroom for the growing suite and shared machines without skipping tests.
-    unit = command([sys.executable,"-m","unittest","discover","-s",ROOT/"tests","-p","test_*.py"], timeout=unit_test_timeout())
-    record("compiler unit tests",unit.returncode==0,unit.stderr.decode() if unit.returncode else "")
+    print("Starting compiler unit tests (nested output is buffered until completion)", flush=True)
+    try:
+        unit = command([sys.executable,"-m","unittest","discover","-s",ROOT/"tests","-p","test_*.py"], timeout=unit_test_timeout())
+    except subprocess.TimeoutExpired as error:
+        unit = error
+    unit_stdout = getattr(unit, "stdout", None)
+    if unit_stdout is None:
+        unit_stdout = getattr(unit, "output", b"") or b""
+    unit_stderr = getattr(unit, "stderr", b"") or b""
+    (output / "unit.stdout.log").write_bytes(unit_stdout)
+    (output / "unit.stderr.log").write_bytes(unit_stderr)
+    unit_timed_out = isinstance(unit, subprocess.TimeoutExpired)
+    unit_okay = not unit_timed_out and unit.returncode == 0
+    unit_detail = (f"unit tests timed out after {unit.timeout}s" if unit_timed_out
+                   else unit_stderr.decode(errors="replace") if not unit_okay else "")
+    record("compiler unit tests", unit_okay, unit_detail)
     for result in verify_native_c_import_sanitizers(output / "native-c-interop"):
         record(result["case"], result["passed"], result["detail"])
     for path in [*sorted((ROOT/"examples"/"invalid").glob("*.uni")),*sorted((ROOT/"tests"/"reject").rglob("main.uni")),*sorted((ROOT/"tests"/"reject").glob("*.uni"))]:
