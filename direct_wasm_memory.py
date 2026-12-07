@@ -1211,6 +1211,11 @@ class MemoryEmitter(FunctionEmitter):
         return code
 
 
+def cache_byte_equality_pointers(left, right):
+    """Local-only comparison control; other equality specializations stay intact."""
+    return left == right == Ty("slice", Ty("u8"))
+
+
 def equality_helper(backend, left, right, node):
     """Structural equality; no padding or inactive enum payload bytes are read."""
     locals_ = []
@@ -1232,12 +1237,22 @@ def equality_helper(backend, left, right, node):
         length_slot, index = new("i64"), new("i64")
         code += length(0, left) + local_set(length_slot)
         code += local_get(length_slot) + length(1, right) + OP["i64.eq"] + local_set(result)
+        pointers = None
+        if cache_byte_equality_pointers(left, right):
+            pointers = (new("i32"), new("i32"))
+            # Private descriptor snapshots are stable during this byte loop.
+            # Neither empty nor length-mismatched slices need their data fields.
+            code += (local_get(result) + local_get(length_slot) + const(0, "i64")
+                     + OP["i64.ne"] + OP["i32.and"] + OP["if"] + BLOCK_VOID)
+            code += data(0, left) + local_set(pointers[0])
+            code += data(1, right) + local_set(pointers[1]) + OP["end"]
         code += const(0, "i64") + local_set(index)
         code += OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
         code += local_get(result) + OP["i32.eqz"] + OP["br_if"] + uleb(1)
         code += local_get(index) + local_get(length_slot) + OP["i64.ge_u"] + OP["br_if"] + uleb(1)
         def element(i, ty):
-            return (data(i, ty) + local_get(index) + OP["i32.wrap_i64"]
+            pointer = data(i, ty) if pointers is None else local_get(pointers[i])
+            return (pointer + local_get(index) + OP["i32.wrap_i64"]
                     + const(1 if ty.name == "str" else layout(ty.elem).size, "i32") + OP["i32.mul"] + OP["i32.add"])
         code += compare(Ty("u8") if left.name == "str" else left.elem,
                         Ty("u8") if right.name == "str" else right.elem,
