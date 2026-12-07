@@ -50,6 +50,11 @@ class Lowerer:
     def subst(self, value, mapping):
         if isinstance(value, Ty):
             if value.name in mapping: return mapping[value.name]
+            # Concrete atomic types are immutable and have no children, affine
+            # length or application to substitute/resolve. Reuse them rather
+            # than allocating another identical Ty for every IR annotation.
+            if value.elem is None and value.size is None and not value.args:
+                return value
             size = value.size
             if isinstance(size, affine.Affine):
                 size = affine.concrete(size.substitute(mapping,self.token),self.token,affine.MAX_ARRAY)
