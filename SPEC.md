@@ -1,4 +1,8 @@
-# Unified compiling core: v0.4 foundation contract
+# Crank language specification — development draft
+
+This draft is identified by its Git commit, not a language release number.
+The former “v0.4 foundation contract” heading was a specification milestone,
+not a published Crank release. See [versioning policy](docs/VERSIONING.md).
 
 This specifies the implemented foundational subset. It does not adopt all goals in
 the original proposal or the later v2 suggestions.
