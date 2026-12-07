@@ -133,7 +133,6 @@ def unit_test_timeout():
         raise ValueError("UNI_UNIT_TEST_TIMEOUT_SECONDS must be an integer from 60 to 3600")
     return seconds
 
-
 def verify_native_c_import_sanitizers(output):
     """Strict leak-enabled gate; foreign .o bytes remain uninstrumented."""
     from backend import CBackend
@@ -187,10 +186,52 @@ def verify_native_c_import_sanitizers(output):
     return [result]
 
 
-def verify():
+def corpus_inventory(root=ROOT):
+    """Plan corpus fixture and operation identities without running guests."""
+    reject_paths=[*sorted((root/"examples"/"invalid").glob("*.uni")),
+                  *sorted((root/"tests"/"reject").rglob("main.uni")),
+                  *sorted((root/"tests"/"reject").glob("*.uni"))]
+    paths=[*sorted((root/"examples").glob("*.uni")),*sorted((root/"tests"/"pass").glob("*.uni")),
+           *sorted((root/"tests"/"exit").glob("*.uni")),root/"examples"/"cli"/"main.uni"]
+    trap_paths=sorted((root/"tests"/"trap").glob("*.uni"))
+    tasks=["corpus:native-c-import-sanitizers"]
+    tasks += ["corpus:reject:"+str(path.relative_to(root)) for path in reject_paths]
+    operations=[]
+    for path in [*paths, *trap_paths]:
+        ir=checked(path); label=str(path.relative_to(root)); kind="trap" if path in trap_paths else "positive"
+        tasks.append(f"corpus:{kind}:{label}")
+        operations.extend([f"corpus:{kind}:{label}:direct:{mode}" for mode in ("debug", "release")])
+        if kind == "positive":
+            operations.extend([f"corpus:{kind}:{label}:main:{mode}" for mode in ("debug", "release")])
+            operations.append(f"corpus:{kind}:{label}:sanitizer")
+            for ordinal, test in enumerate(ir.tests):
+                name=test.attrs.get("test_name", str(test))
+                operations.extend(f"corpus:{kind}:{label}:embedded:{ordinal}:{name}:{mode}" for mode in ("debug", "release"))
+        else:
+            operations.extend([f"corpus:{kind}:{label}:runtime:{mode}" for mode in ("debug", "release")])
+    tasks.append("corpus:direct-required-coverage")
+    return {"tasks":tasks, "operations":operations}
+
+
+def verify(phase="all"):
     start=time.monotonic(); results=[]
     direct_coverage = {"supported": [], "unsupported": [], "comparisons": 0}
     output=ROOT/"outputs"/"conformance"; output.mkdir(parents=True,exist_ok=True)
+    planned_tasks=[]; attempted_tasks=[]; completed_tasks=[]
+    planned_operations=[]; attempted_operations=[]; completed_operations=[]
+    unit_inventory_receipt=None
+    def task(key):
+        planned_tasks.append(key)
+    def begin(key):
+        attempted_tasks.append(key)
+    def complete(key):
+        completed_tasks.append(key)
+    def operation(key):
+        planned_operations.append(key)
+    def begin_operation(key):
+        attempted_operations.append(key)
+    def complete_operation(key):
+        completed_operations.append(key)
     def record(label,okay,detail=""):
         results.append({"case":label,"passed":bool(okay),"detail":detail})
         print(f"{'PASS' if okay else 'FAIL'} {label}"+(f": {detail}" if detail else ""),flush=True)
@@ -217,33 +258,100 @@ def verify():
         if okay: direct_coverage["comparisons"] += compared
     # The full suite includes compiled multi-engine application checks. Allow
     # headroom for the growing suite and shared machines without skipping tests.
-    print("Starting compiler unit tests (nested output is buffered until completion)", flush=True)
-    try:
-        unit = command([sys.executable,"-m","unittest","discover","-s",ROOT/"tests","-p","test_*.py"], timeout=unit_test_timeout())
-    except subprocess.TimeoutExpired as error:
-        unit = error
-    unit_stdout = getattr(unit, "stdout", None)
-    if unit_stdout is None:
-        unit_stdout = getattr(unit, "output", b"") or b""
-    unit_stderr = getattr(unit, "stderr", b"") or b""
-    (output / "unit.stdout.log").write_bytes(unit_stdout)
-    (output / "unit.stderr.log").write_bytes(unit_stderr)
-    unit_timed_out = isinstance(unit, subprocess.TimeoutExpired)
-    unit_okay = not unit_timed_out and unit.returncode == 0
-    unit_detail = (f"unit tests timed out after {unit.timeout}s" if unit_timed_out
-                   else unit_stderr.decode(errors="replace") if not unit_okay else "")
-    record("compiler unit tests", unit_okay, unit_detail)
+    if phase in {"all", "units"}:
+        task("units:unittest-discovery")
+        begin("units:unittest-discovery")
+        receipt_path = output / "unit.receipt.json"
+        receipt_path.unlink(missing_ok=True)
+        print("Starting compiler unit tests (nested output is buffered until completion)", flush=True)
+        try:
+            unit = command([sys.executable,ROOT/"scripts"/"ci_units.py","--tests",ROOT/"tests",
+                            "--receipt",receipt_path], timeout=unit_test_timeout())
+        except subprocess.TimeoutExpired as error:
+            unit = error
+        unit_stdout = getattr(unit, "stdout", None)
+        if unit_stdout is None:
+            unit_stdout = getattr(unit, "output", b"") or b""
+        unit_stderr = getattr(unit, "stderr", b"") or b""
+        (output / "unit.stdout.log").write_bytes(unit_stdout)
+        (output / "unit.stderr.log").write_bytes(unit_stderr)
+        unit_timed_out = isinstance(unit, subprocess.TimeoutExpired)
+        try:
+            inventory = json.loads(receipt_path.read_text())
+        except (FileNotFoundError, json.JSONDecodeError):
+            inventory = {"format":"missing", "complete":False, "passed":False,
+                         "error":"unit receipt missing or malformed"}
+        unit_inventory_receipt = inventory
+        receipt_error = ""
+        try:
+            from scripts.ci_units import validate_receipt
+            validate_receipt(inventory)
+        except (ImportError, ValueError) as error:
+            receipt_error = str(error)
+        unit_okay = not unit_timed_out and unit.returncode == 0 and not receipt_error
+        unit_detail = (f"unit tests timed out after {unit.timeout}s" if unit_timed_out
+                       else receipt_error or unit_stderr.decode(errors="replace") if not unit_okay else "")
+        record("compiler unit tests", unit_okay, unit_detail)
+        if unit_okay:
+            complete("units:unittest-discovery")
+        if phase == "units":
+            summary={"format":"unified.conformance.v2", "phase":phase,
+                     "complete":sorted(planned_tasks)==sorted(completed_tasks),
+                     "elapsed_seconds":round(time.monotonic()-start,2),
+                     "passed":sum(r["passed"] for r in results),"total":len(results),
+                     "results":results,"planned_tasks":planned_tasks,
+                     "attempted_tasks":attempted_tasks,"completed_tasks":completed_tasks,
+                     "unit_inventory":inventory,
+                     "direct_wasm":direct_coverage}
+            (output/"report.json").write_text(json.dumps(summary,indent=2)+"\n")
+            print(output/"report.json")
+            return 0 if summary["complete"] and all(r["passed"] for r in results) else 1
+    if phase not in {"all", "corpus"}:
+        raise ValueError(f"unknown conformance phase: {phase}")
+    sanitizer_task="corpus:native-c-import-sanitizers"
+    task(sanitizer_task); begin(sanitizer_task)
     for result in verify_native_c_import_sanitizers(output / "native-c-interop"):
         record(result["case"], result["passed"], result["detail"])
-    for path in [*sorted((ROOT/"examples"/"invalid").glob("*.uni")),*sorted((ROOT/"tests"/"reject").rglob("main.uni")),*sorted((ROOT/"tests"/"reject").glob("*.uni"))]:
+    complete(sanitizer_task)
+    reject_paths=[*sorted((ROOT/"examples"/"invalid").glob("*.uni")),*sorted((ROOT/"tests"/"reject").rglob("main.uni")),*sorted((ROOT/"tests"/"reject").glob("*.uni"))]
+    paths=[*sorted((ROOT/"examples").glob("*.uni")),*sorted((ROOT/"tests"/"pass").glob("*.uni")),
+           *sorted((ROOT/"tests"/"exit").glob("*.uni")),ROOT/"examples"/"cli"/"main.uni"]
+    trap_paths=sorted((ROOT/"tests"/"trap").glob("*.uni"))
+    planned_irs={}
+    planning_error=None
+    try:
+        for path in [*paths, *trap_paths]:
+            ir=checked(path); planned_irs[path]=ir
+            label=str(path.relative_to(ROOT))
+            kind="trap" if path in trap_paths else "positive"
+            operation(f"corpus:{kind}:{label}:direct:debug")
+            operation(f"corpus:{kind}:{label}:direct:release")
+            if kind == "positive":
+                operation(f"corpus:{kind}:{label}:main:debug")
+                operation(f"corpus:{kind}:{label}:main:release")
+                operation(f"corpus:{kind}:{label}:sanitizer")
+                for ordinal, test in enumerate(ir.tests):
+                    name=test.attrs.get("test_name", str(test))
+                    for mode in ("debug", "release"):
+                        operation(f"corpus:{kind}:{label}:embedded:{ordinal}:{name}:{mode}")
+            else:
+                operation(f"corpus:{kind}:{label}:runtime:debug")
+                operation(f"corpus:{kind}:{label}:runtime:release")
+    except Exception as error:
+        planning_error=str(error)
+    if planning_error:
+        record("corpus operation inventory planning",False,planning_error)
+    for path in reject_paths:
+        key="corpus:reject:"+str(path.relative_to(ROOT)); task(key); begin(key)
         expected=path.read_text().splitlines()[0].removeprefix("// expect: ").strip()
         try: checked(path); record("reject "+str(path.relative_to(ROOT)),False,"accepted invalid program")
         except Fault as e: record("reject "+str(path.relative_to(ROOT)),e.diagnostic.code==expected,e.diagnostic.code)
         except Exception as e: record("reject "+path.name,False,repr(e))
+        complete(key)
     paths=[*sorted((ROOT/"examples").glob("*.uni")),*sorted((ROOT/"tests"/"pass").glob("*.uni")),
            *sorted((ROOT/"tests"/"exit").glob("*.uni")),ROOT/"examples"/"cli"/"main.uni"]
     for path in paths:
-        label=str(path.relative_to(ROOT)); folder=output/path.parent.name/path.stem
+        label=str(path.relative_to(ROOT)); key="corpus:positive:"+label; task(key); begin(key); folder=output/path.parent.name/path.stem
         try:
             expected_exit, expected_output = 0, None
             if path.parent.name == "exit":
@@ -262,12 +370,19 @@ def verify():
                 mode="release" if release else "debug"; dest=folder/mode
                 artifacts,manifest=build(ir,dest,optimize=release)
                 sample=(path.parent/"sample.txt").read_bytes() if (path.parent/"sample.txt").exists() else b""
+                direct_key=f"corpus:positive:{label}:direct:{mode}"; begin_operation(direct_key)
                 compare_direct(dest, direct, f"{label} {mode}", sample)
+                complete_operation(direct_key)
                 for name,reference in references.items():
+                    ordinal=name.removeprefix("__test_")
+                    test_key=f"corpus:positive:{label}:embedded:{ordinal}:{manifest[name]['test_name']}:{mode}"
+                    begin_operation(test_key)
                     native=command([sys.executable,ROOT/"uni.py","call",dest,name])
                     wasm=command(["node",ROOT/"wasm-call.mjs",dest,name])
                     okay=native.returncode==wasm.returncode==0 and native.stdout==wasm.stdout==reference
                     record(f"{label} {mode} {manifest[name]['test_name']}",okay,"" if okay else repr({"reference":reference,"native":native.stdout.decode()+native.stderr.decode(),"wasm":wasm.stdout.decode()+wasm.stderr.decode()}))
+                    complete_operation(test_key)
+                main_key=f"corpus:positive:{label}:main:{mode}"; begin_operation(main_key)
                 sample=(path.parent/"sample.txt").read_bytes() if (path.parent/"sample.txt").exists() else b""
                 native=command([dest/"program"],sample)
                 wasm=command(["node",ROOT/"wasm-call.mjs",dest,"__run"],sample)
@@ -276,7 +391,9 @@ def verify():
                       and native.stdout==wasm.stdout==interpreted.stdout
                       and (expected_output is None or native.stdout==expected_output))
                 record(f"{label} {mode} main output",okay,"" if okay else repr({"native":native.stdout.decode(),"wasm":wasm.stdout.decode(),"interpreter":interpreted.stdout.decode(),"stderr":native.stderr.decode()+wasm.stderr.decode()+interpreted.stderr.decode()}))
+                complete_operation(main_key)
             # One instrumented executable runs all compiled tests in the same process.
+            sanitizer_key=f"corpus:positive:{label}:sanitizer"; begin_operation(sanitizer_key)
             dest=folder/"debug"
             driver=dest/"sanitizer.c"
             calls="\n".join(f"{spec['symbol']}();" for name,spec in manifest.items() if name.startswith("__test_"))
@@ -289,10 +406,13 @@ def verify():
                 okay=(run.returncode==expected_exit and not run.stderr
                       and (expected_output is None or run.stdout==expected_output))
                 record(label+" address/undefined/leak sanitizers",okay,run.stderr.decode())
+            complete_operation(sanitizer_key)
         except Exception as e:
             detail=e.stderr.decode() if isinstance(e,subprocess.CalledProcessError) and isinstance(e.stderr,bytes) else getattr(e,"stderr",None) or repr(e)
             record(label,False,detail)
+        complete(key)
     for path in sorted((ROOT/"tests"/"trap").glob("*.uni")):
+        key="corpus:trap:"+str(path.relative_to(ROOT)); task(key); begin(key)
         try:
             ir=checked(path); folder=output/"traps"/path.stem
             direct = direct_artifact(ir, folder, str(path.relative_to(ROOT)))
@@ -303,14 +423,28 @@ def verify():
                 mode = "release" if release else "debug"
                 dest = folder / mode
                 build(ir,dest,optimize=release)
+                direct_key=f"corpus:trap:{path.relative_to(ROOT)}:direct:{mode}"; begin_operation(direct_key)
                 compare_direct(dest, direct, f"runtime trap {path.name} {mode}")
+                complete_operation(direct_key)
                 native=command([dest/"program"]); wasm=command(["node",ROOT/"wasm-call.mjs",dest,"__run"])
+                runtime_key=f"corpus:trap:{path.relative_to(ROOT)}:runtime:{mode}"; begin_operation(runtime_key)
                 record(f"runtime trap {path.name} {mode}",code==expected and native.returncode!=0 and wasm.returncode!=0,f"interpreter={code}, native={native.returncode}, wasm={wasm.returncode}")
+                complete_operation(runtime_key)
         except Exception as e: record("runtime trap "+path.name,False,str(e))
+        complete(key)
+    task("corpus:direct-required-coverage"); begin("corpus:direct-required-coverage")
     missing = DIRECT_REQUIRED - set(direct_coverage["supported"])
     record("direct Wasm required corpus coverage", not missing, ", ".join(sorted(missing)))
-    summary={"elapsed_seconds":round(time.monotonic()-start,2),"passed":sum(r["passed"] for r in results),"total":len(results),"results":results,"direct_wasm":direct_coverage}
+    complete("corpus:direct-required-coverage")
+    summary={"format":"unified.conformance.v2", "phase":phase,
+             "complete":(sorted(planned_tasks)==sorted(completed_tasks)
+                         and sorted(planned_operations)==sorted(completed_operations)),
+             "elapsed_seconds":round(time.monotonic()-start,2),"passed":sum(r["passed"] for r in results),"total":len(results),"results":results,
+             "planned_tasks":planned_tasks,"attempted_tasks":attempted_tasks,"completed_tasks":completed_tasks,
+             "planned_operations":planned_operations,"attempted_operations":attempted_operations,
+             "completed_operations":completed_operations,
+             "unit_inventory":unit_inventory_receipt,"direct_wasm":direct_coverage}
     (output/"report.json").write_text(json.dumps(summary,indent=2)+"\n")
     print(f"\n{summary['passed']}/{summary['total']} conformance cases passed ({summary['elapsed_seconds']}s).")
     print(output/"report.json")
-    return 0 if all(r["passed"] for r in results) else 1
+    return 0 if summary["complete"] and all(r["passed"] for r in results) else 1

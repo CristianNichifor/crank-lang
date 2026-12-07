@@ -324,7 +324,7 @@ def main():
                 check((backend, source, name, repeat), actual, expected)
                 record = {'export': name, 'status': actual[0], 'output_sha256': digest(actual[1]),
                           'input_bytes': len(data), 'input_sha256': digest(data),
-                          'consumed_bytes': guest.consumed}
+                          'consumed_bytes': guest.consumed, 'round': repeat, 'args': []}
                 if expected == ALLOCATION_FAILED:
                     # An incomplete read is evidence of a read-phase failure; a complete read
                     # does not show which phase ran out of memory, so none is claimed.
@@ -393,17 +393,26 @@ def main():
     for backend in (('direct', 'clang') if 'trap' in selected else ()):
         out = trap_dir / backend
         command = build(root, trap_source, backend, out)
-        check((backend, 'ok'), Guest(out).call('ok'), (7, b''))
-        check((backend, 'in-bounds'), Guest(out).call('at', (2,)), (3, b''))
+        calls = []
+        guest = Guest(out)
+        actual = guest.call('ok'); check((backend, 'ok'), actual, (7, b''))
+        calls.append({'export':'ok','args':[],'status':actual[0],'output_sha256':digest(actual[1]),
+                      'input_bytes':0,'input_sha256':digest(b''),'round':0})
+        actual = guest.call('at', (2,)); check((backend, 'in-bounds'), actual, (3, b''))
+        calls.append({'export':'at','status':actual[0],'output_sha256':digest(actual[1]),
+                      'input_bytes':0,'input_sha256':digest(b''),'round':0,'args':[2]})
         try:
-            Guest(out).call('at', (3,))
+            guest.call('at', (3,))
         except wasmtime.Trap as trap:
             check((backend, 'trap-code'), trap.trap_code, wasmtime.TrapCode.UNREACHABLE)
+            calls.append({'export':'at','trap_code':'UNREACHABLE','input_bytes':0,
+                          'input_sha256':digest(b''),'round':0,'args':[3]})
         else:
             raise AssertionError((backend, 'out-of-bounds index did not trap'))
         evidence['variants'].append({'group': 'trap', 'backend': backend, 'source': 'trap.uni',
                                      'command': command, 'sha256': sha(out / 'module.wasm'),
-                                     'checked_calls': 3, 'trap_code': 'UNREACHABLE'})
+                                     'checked_calls': 3, 'calls': calls,
+                                     'trap_code': 'UNREACHABLE'})
         print(f'trap/{backend}: 3 checked calls')
 
     if pins != {str(p.relative_to(root)): sha(p) for p in sources}:

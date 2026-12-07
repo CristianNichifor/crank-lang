@@ -230,11 +230,26 @@ class NestedUnitLogTests(unittest.TestCase):
             destination.mkdir(parents=True, exist_ok=True)
             return (), {}
 
+        unit_inventory = {
+            'format': 'unified.units.v1', 'expected': ['fixture.Test.test_ok'],
+            'expected_occurrences': [{'raw_id': 'fixture.Test.test_ok', 'occurrence_id': 0}],
+            'loader_errors': [], 'outcomes': [{
+                'id': 'fixture.Test.test_ok', 'raw_id': 'fixture.Test.test_ok',
+                'occurrence_id': 0, 'outcome': 'ok', 'subtests': []}],
+            'fixture_events': [], 'runner_error': None,
+            'complete': True, 'passed': True,
+        }
+
         first_call = True
         def fake_command(*_args, **_kwargs):
             nonlocal first_call
             if first_call:
                 first_call = False
+                command_args = _args[0] if _args else []
+                if any(str(value).endswith('ci_units.py') for value in command_args):
+                    receipt_path = Path(command_args[command_args.index('--receipt') + 1])
+                    receipt_path.parent.mkdir(parents=True, exist_ok=True)
+                    receipt_path.write_text(json.dumps(unit_inventory) + '\n')
                 if isinstance(result, subprocess.TimeoutExpired):
                     raise result
                 return result

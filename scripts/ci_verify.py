@@ -20,6 +20,12 @@ ROOT=Path(__file__).resolve().parents[1]
 OUTPUT=ROOT/'outputs/ci'
 COMMANDS={
     'conformance':([sys.executable,'uni.py','verify'],2400),
+    # The two conformance entry points are deliberately separate.  The
+    # command-line implementations are supplied by conformance.py; keeping
+    # the command here makes the phase boundary explicit to CI and local
+    # callers alike.
+    'units':([sys.executable,'uni.py','verify','--phase','units'],2400),
+    'corpus':([sys.executable,'uni.py','verify','--phase','corpus'],2400),
     'wasmtime':([sys.executable,'scripts/check_wasmtime.py','--output-dir',str(OUTPUT/'wasmtime')],1200),
 }
 
@@ -32,6 +38,28 @@ def sources():
     tracked=subprocess.check_output(['git','ls-files','-z','--cached','--others','--exclude-standard'],cwd=ROOT).decode().split('\0')
     paths=[ROOT/name for name in tracked if name]
     return {str(p.relative_to(ROOT)):sha(p) for p in paths if p.is_file()}
+
+
+def source_hash(snapshot):
+    encoded=''.join(f'{name}\0{snapshot[name]}\n' for name in sorted(snapshot)).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def run_context(phase_name, snapshot=None):
+    machine=platform.machine()
+    snapshot=sources() if snapshot is None else snapshot
+    try:
+        commit=capture(['git','rev-parse','HEAD'])
+    except (OSError, RuntimeError, subprocess.CalledProcessError):
+        commit=os.environ.get('GITHUB_SHA','unknown')
+    return {'format':'unified.ci-receipt.v1',
+            'commit':commit,
+            'source_hash':source_hash(snapshot),
+            'arch':os.environ.get('RUNNER_ARCH', {'x86_64':'x64','aarch64':'arm64'}.get(machine,machine)).lower(),
+            'machine':machine,
+            'run_id':os.environ.get('GITHUB_RUN_ID','local'),
+            'attempt':os.environ.get('GITHUB_RUN_ATTEMPT','1'),
+            'phase':phase_name}
 
 
 
@@ -77,10 +105,71 @@ def metadata():
     (OUTPUT/'environment.json').write_text(json.dumps(report,indent=2)+'\n')
 
 
+def promote_detail(name, evidence, report):
+    if not isinstance(evidence, dict):
+        raise ValueError('phase detail is not an object')
+    if name in {'units', 'corpus', 'conformance'}:
+        wanted = 'all' if name == 'conformance' else name
+        if (evidence.get('format') != 'unified.conformance.v2'
+                or evidence.get('phase') != wanted or evidence.get('complete') is not True):
+            raise ValueError('incomplete or mismatched conformance detail receipt')
+        results = evidence.get('results')
+        if not isinstance(results, list) or not results or any(r.get('passed') is not True for r in results):
+            raise ValueError('conformance result missing or failed')
+        for field in ('planned_tasks','attempted_tasks','completed_tasks',
+                      'planned_operations','attempted_operations','completed_operations',
+                      'unit_inventory','direct_wasm'):
+            if field in evidence:
+                report[field] = evidence[field]
+        report.update(producer_format=evidence['format'], producer_phase=wanted, producer_complete=True)
+    elif name == 'wasmtime':
+        if (evidence.get('format') != 'unified.wasmtime-check.v4'
+                or evidence.get('post_hashes_verified') is not True
+                or evidence.get('compiler_commit') != report['commit']
+                or evidence.get('machine') != report['machine']
+                or evidence.get('post_run_git', {}).get('head') != report['commit']):
+            raise ValueError('incomplete or mismatched Wasmtime detail receipt')
+        variants = evidence.get('variants')
+        if not isinstance(variants, list) or not variants:
+            raise ValueError('Wasmtime variants missing')
+        tasks = []
+        for variant in variants:
+            source = variant.get('source')
+            # Generated fixtures have destination-specific absolute paths.
+            if variant.get('group') in {'fixed-region','trap'} or (
+                    variant.get('group') == 'readonly' and Path(source).name == 'readonly-input.uni'):
+                source = Path(source).name
+            calls = variant.get('calls')
+            if not isinstance(calls, list) or variant.get('checked_calls') != len(calls):
+                raise ValueError('Wasmtime call inventory is incomplete')
+            tasks.append({'group':variant.get('group'), 'backend':variant.get('backend'),
+                          'source':source, 'calls':calls})
+        report.update(planned_tasks=tasks, attempted_tasks=tasks, completed_tasks=tasks,
+                      expected_groups=evidence.get('selected_groups'),
+                      expected_calls=sum(len(t['calls']) for t in tasks),
+                      completed_calls=sum(v['checked_calls'] for v in variants),
+                      producer_format=evidence['format'], producer_phase='wasmtime', producer_complete=True)
+    if name in {'units','corpus','wasmtime'}:
+        if __package__:
+            from .ci_aggregate import check_inventory
+        else:
+            from ci_aggregate import check_inventory
+        check_inventory(name, report)
+
+
 def phase(name):
     command,timeout=COMMANDS[name]
     before=sources()
-    report={'command':command,'timeout_seconds':timeout,'sources':before}
+    report=run_context(name, before)
+    report.update(command=command,timeout_seconds=timeout,sources=before,
+                  planned_tasks=None,attempted_tasks=[],completed_tasks=[],
+                  status='running',completed=False)
+    detail = (ROOT/'outputs/conformance/report.json' if name in {'units','corpus','conformance'}
+              else OUTPUT/'wasmtime/report.json' if name == 'wasmtime' else None)
+    # Wasmtime intentionally refuses to overwrite an existing report. Other
+    # phases may be rerun locally, but cannot reuse an earlier detail report.
+    if detail and name != 'wasmtime':
+        detail.unlink(missing_ok=True)
     print(f'[ci] starting {name}; child stdout/stderr are streamed to console and outputs/ci/', flush=True)
     try:
         result=stream_process(command,cwd=ROOT,timeout=timeout,
@@ -93,6 +182,15 @@ def phase(name):
         report.update(returncode=1,phase_returncode=1,child_returncode=None,error=str(error))
     report['post_hashes_verified']=before==sources()
     if not report['post_hashes_verified']: report['returncode']=1
+    if detail and report['returncode'] == 0:
+        try:
+            promote_detail(name, json.loads(detail.read_text()), report)
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            report['inventory_error']=f'phase detail report is invalid: {error}'
+            report['returncode']=1
+    report['status']='passed' if report.get('returncode') == 0 else 'failed'
+    report['completed']=report['returncode'] == 0
+    report['completion']='phase process exited and source snapshot was rechecked'
     (OUTPUT/f'{name}.json').write_text(json.dumps(report,indent=2)+'\n')
     return report['returncode']
 
