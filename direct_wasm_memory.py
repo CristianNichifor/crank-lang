@@ -1220,8 +1220,12 @@ def equality_helper(backend, left, right, node):
     def compare(tya, tyb, a, b):
         if is_aggregate(tya):
             return a + b + call(backend.equality(tya, tyb, node))
-        name = "i32" if tya == BOOL else tya.name
-        return a + load(tya) + b + load(tyb) + call(backend.helper("comparison", "==", name, node=node))
+        # Scalar equality has no checks or side effects: its numeric helper is
+        # exactly local.get 0, local.get 1, <value-type>.eq. Keep typed loads
+        # (including byte/bool extension) and emit that operation here instead
+        # of calling a helper for every element/field. In particular, floating
+        # equality still treats signed zeros equally and NaNs as unequal.
+        return a + load(tya) + b + load(tyb) + OP[value_type(tya) + ".eq"]
     result = new("i32")
     code = const(1, "i32") + local_set(result)
     if left.name in {"array", "slice", "buffer", "str"} and right.name in {"array", "slice", "buffer", "str"}:
