@@ -1,6 +1,7 @@
 name: compiler correctness
 on:
   push:
+    branches: [dev]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -63,5 +64,7 @@ jobs:
           path: |
             outputs/ci/
             outputs/conformance/report.json
+            outputs/conformance/unit.stdout.log
+            outputs/conformance/unit.stderr.log
           if-no-files-found: warn
           retention-days: 14
