@@ -6,6 +6,8 @@ borrowing, deterministic cleanup, and native and WebAssembly compilation.
 **Status: an actively developed MVP, not a stable language release.** Syntax,
 APIs, artifact formats, and supported targets may change. The compiler is a
 Python bootstrap implementation; it is not self-hosted.
+Development snapshots are identified by their Git commit; specification milestone
+labels are not product versions. See the [versioning policy](docs/VERSIONING.md).
 
 The implementation and historical documentation currently use the name
 **Unified**, the `uni.py` command, and `.uni` source files. The Crank project name

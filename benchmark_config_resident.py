@@ -13,6 +13,7 @@ import random
 import shutil
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parent
 WRAPPER = ROOT / "benchmarks/config-arena/resident.uni"
@@ -162,6 +163,7 @@ if __name__ == "__main__" and len(sys.argv)>1 and sys.argv[1] == "_build":
 
 import benchmark_config_arena as arena
 import benchmark_optimizations as controlled
+from benchmark_borrowing import host_snapshot
 
 
 def build_command(snapshot, wrapper, output, lto="none"):
@@ -365,15 +367,171 @@ def prepare_and_verify(dest, lto="none", baseline=BASELINE):
     return report
 
 
+def _checkpoint(path, report):
+    """Publish a complete checkpoint, leaving the previous JSON intact on failure."""
+    temporary=None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w",dir=path.parent,prefix=".resident-partial-",delete=False) as output:
+            temporary=Path(output.name)
+            output.write(json.dumps(report,indent=2)+"\n")
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def _measure(dest, *, _attempt, rounds=5, seed=arena.SEED, warmups=3, calls=5, workloads=None,
+            quiet_clearance=False):
+    """Measure already verified artifacts; never rebuild either compiler or runner."""
+    if not quiet_clearance:
+        raise ValueError("measurement requires explicit owner quiet-machine clearance")
+    if type(seed) is not int:
+        raise ValueError("seed must be an integer")
+    if type(rounds) is not int or not 3 <= rounds <= 30:
+        raise ValueError("rounds must be between 3 and 30")
+    if type(warmups) is not int or not 0 <= warmups <= 20 or type(calls) is not int or not 1 <= calls <= 100:
+        raise ValueError("warmups must be 0..20 and calls must be 1..100")
+    dest=Path(dest).resolve()
+    if any((dest/name).exists() for name in ("raw.json", "report.md", "measurement.started", "measurement.partial.json")):
+        raise ValueError("resident measurement already attempted; choose fresh verified artifacts")
+    verification_path=dest/"verification.json"
+    digest_before=arena.sha(verification_path.read_bytes())
+    before=assert_verified(dest)
+    selected=list(before["workloads"]) if workloads is None else list(workloads)
+    if not selected or len(set(selected))!=len(selected) or any(size not in before["workloads"] for size in selected):
+        raise ValueError("choose distinct verified workloads")
+    # An interrupted or rejected attempt cannot silently reuse the same directory.
+    with (dest/"measurement.started").open("x") as marker:
+        _attempt["owned"]=True
+        marker.write("resident paired measurement attempted\n")
+    collector=controlled.prepare_rss(dest)
+    controlled.check_rss_collector(collector)
+    checks_before={variant:verify_library(dest/variant) for variant in ("baseline","candidate")}
+    host_before=host_snapshot()
+    jobs=[]
+    partial={"format":"unified.config-resident-measurement.v1","status":"running",
+             "verification_before":before,"verification_sha256_before":digest_before,
+             "rounds":rounds,"seed":seed,"warmups":warmups,"calls":calls,
+             "workloads":selected,"jobs":jobs,"checks_before":checks_before,
+             "host_before":host_before,"host_context_scope":"observational context, not isolation proof",
+             "rss_method":{"method":arena.RSS_METHOD,"collector_build":collector}}
+    partial_path=dest/"measurement.partial.json"
+    _checkpoint(partial_path,partial)
+    for round_id,size,variant in paired_jobs(rounds,seed):
+        if size not in selected: continue
+        record=before["workloads"][size]
+        command_line=runner_command(dest/variant,record["path"],record["expected"],
+                                    warmups=warmups,calls=calls,timed=True)
+        records=checked_runner(command_line,timed=True)
+        elapsed=[row["elapsed_ns"] for row in records if row["timed"]]
+        if any(type(value) is not int or value<=0 for value in elapsed):
+            raise AssertionError("resident elapsed time must be positive integer nanoseconds")
+        jobs.append({"round":round_id,"workload":size,"variant":variant,"command":command_line,
+                     "records":records,"elapsed_ns":arena.stats(elapsed)})
+        _checkpoint(partial_path,partial)
+    host_after=host_snapshot()
+    partial["host_after"]=host_after
+    _checkpoint(partial_path,partial)
+    # RSS observes a separate untimed large-input process even for small-only timing.
+    large=before["workloads"]["large"]
+    rss={variant:collect_rss(runner_command(dest/variant,large["path"],large["expected"],
+                         warmups=warmups,calls=calls,timed=False)) for variant in ("baseline","candidate")}
+    partial["rss"]=rss
+    _checkpoint(partial_path,partial)
+    checks_after={variant:verify_library(dest/variant) for variant in ("baseline","candidate")}
+    controlled.check_rss_collector(collector)
+    after=assert_verified(dest)
+    digest_after=arena.sha(verification_path.read_bytes())
+    if digest_before!=digest_after or before!=after:
+        raise AssertionError("resident verification evidence drift")
+    paired={}
+    for size in selected:
+        matches=[]
+        for round_id in range(rounds):
+            medians={job["variant"]:job["elapsed_ns"]["median"] for job in jobs
+                     if job["round"]==round_id and job["workload"]==size}
+            baseline,candidate=medians["baseline"],medians["candidate"]
+            matches.append({"round":round_id,"baseline_ns":baseline,"candidate_ns":candidate,
+                            "difference_ns":candidate-baseline,"ratio":candidate/baseline})
+        paired[size]={"rounds":matches,
+                      "difference_ns":arena.stats([pair["difference_ns"] for pair in matches]),
+                      "ratio":arena.stats([pair["ratio"] for pair in matches]),
+                      **{variant+"_ns":arena.stats([pair[variant+"_ns"] for pair in matches])
+                         for variant in ("baseline","candidate")}}
+    report={"format":"unified.config-resident-measurement.v1","status":"complete",
+            "rounds":rounds,"seed":seed,"warmups":warmups,"calls":calls,"workloads":selected,
+            "owner_quiet_clearance":True,"timing_scope":before["timing_scope"],
+            "host_before":host_before,"host_after":host_after,
+            "host_context_scope":"observational context, not isolation proof",
+            "verification_before":before,"verification_after":after,
+            "verification_sha256_before":digest_before,"verification_sha256_after":digest_after,
+            "checks_before":checks_before,"checks_after":checks_after,"jobs":jobs,"paired":paired,
+            "rss_method":{"method":arena.RSS_METHOD,"collector_build":collector},"rss":rss,
+            "post_hashes_verified":True}
+    text=["# Resident-input paired measurement", "", before["timing_scope"], "",
+          "Each round compares per-process medians of checked evaluator calls. Differences are candidate minus baseline; ratios are candidate / baseline. Summaries show median [min, max] across matched rounds.", "",
+          "| Workload | Baseline ns | Candidate ns | Difference ns | Ratio |",
+          "| --- | ---: | ---: | ---: | ---: |"]
+    def display(values):
+        return f'{values["median"]:.3f} [{values["min"]:.3f}, {values["max"]:.3f}]'
+    for size,summary in paired.items():
+        text.append("| "+size+" | "+" | ".join(display(summary[key]) for key in
+                    ("baseline_ns","candidate_ns","difference_ns","ratio"))+" |")
+    text.extend(["", "Before/after CPU, affinity, load and frequency-policy observations in raw.json provide host context, not isolation proof.", "", "RSS is a separate untimed large-input whole native runner process peak in KiB, including input and runtime storage. It is not live parser heap usage or resident evaluator time.", ""])
+    for variant,observation in rss.items():
+        text.append(f'- {variant}: {observation["peak_rss_kib"]} KiB')
+    text.extend(["", "Raw calls, execution order, matched rounds, commands and before/after source, tool, artifact and verification evidence are retained in raw.json. These measurements do not establish guest-time or CLI process-time gains.", ""])
+    with (dest/"raw.json").open("x") as output:
+        output.write(json.dumps(report,indent=2)+"\n")
+    with (dest/"report.md").open("x") as output:
+        output.write("\n".join(text))
+    return report
+
+
+def measure(dest, **options):
+    """Retain completed raw jobs and failure details if an attempt aborts."""
+    directory=Path(dest).resolve()
+    attempt={"owned":False}
+    try:
+        return _measure(directory,_attempt=attempt,**options)
+    except BaseException as error:
+        if attempt["owned"] and not (directory/"raw.json").exists():
+            try:
+                partial=directory/"measurement.partial.json"
+                report=json.loads(partial.read_text()) if partial.exists() else {
+                    "format":"unified.config-resident-measurement.v1","jobs":[]}
+                report.update(status="failed",failure={"type":type(error).__name__,"message":str(error)})
+                with (directory/"raw.json").open("x") as output:
+                    output.write(json.dumps(report,indent=2)+"\n")
+            except (OSError,ValueError) as evidence_error:
+                print(f"resident failure evidence unavailable: {evidence_error}",file=sys.stderr)
+        raise
+
+
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase",choices=("verify",))
+    parser.add_argument("phase",choices=("verify","measure"))
     parser.add_argument("--output-dir",type=Path,required=True)
     parser.add_argument("--lto",choices=("none","full"),default="none")
     parser.add_argument("--baseline",default=BASELINE)
+    parser.add_argument("--rounds",type=int,default=5)
+    parser.add_argument("--seed",type=int,default=arena.SEED)
+    parser.add_argument("--warmups",type=int,default=3)
+    parser.add_argument("--calls",type=int,default=5)
+    parser.add_argument("--workloads",nargs="+",choices=("small","medium","large"))
+    parser.add_argument("--quiet-clearance",action="store_true",
+                        help="owner confirms the machine is quiet and authorizes timed execution")
     args=parser.parse_args(argv)
-    report=prepare_and_verify(args.output_dir,args.lto,args.baseline)
-    print("resident verify: both archived compilers passed 223 oracle cases, operational recovery and untimed repeated workloads")
+    if args.phase=="verify":
+        prepare_and_verify(args.output_dir,args.lto,args.baseline)
+        print("resident verify: both archived compilers passed 223 oracle cases, operational recovery and untimed repeated workloads")
+    else:
+        try:
+            measure(args.output_dir,rounds=args.rounds,seed=args.seed,warmups=args.warmups,
+                    calls=args.calls,workloads=args.workloads,quiet_clearance=args.quiet_clearance)
+        except (ValueError,AssertionError,RuntimeError) as error:
+            parser.error(str(error))
+        print("resident measure: checked paired calls and separate untimed RSS saved in raw.json and report.md")
 
 
 if __name__=="__main__": main()
