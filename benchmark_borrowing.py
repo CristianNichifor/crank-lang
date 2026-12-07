@@ -12,6 +12,7 @@ import statistics
 import sys
 import time
 
+from allocator_effects import require_allocation_free_effects
 import benchmark_config_arena as arena
 import benchmark_optimizations as control
 
@@ -76,14 +77,7 @@ def audit_read_kernel(ir,entry='read_phase'):
         if name not in ir.functions:raise ValueError('Missing read-kernel function '+name)
         seen.add(name);fn=ir.functions[name]
         effect=fn.attrs.get('allocator_effects')
-        if not isinstance(effect,dict) or effect.get('checked') is not True:
-            raise ValueError('Unchecked allocator effect: '+name)
-        if effect.get('unknown_foreign'):
-            raise ValueError('Unknown foreign allocation effects: '+name)
-        if set(effect)!={'checked','allocates_from','constructs'}:
-            raise ValueError('Unknown allocator effect schema: '+name)
-        if effect.get('allocates_from')!=[] or effect.get('constructs')!=[]:
-            raise ValueError('Allocating read-kernel function: '+name)
+        require_allocation_free_effects(effect,function=name)
         effects[name]=effect
         for node in nodes(fn):
             if node.kind!='call':continue

@@ -19,6 +19,11 @@ class ReleaseArena:
 
 
 @dataclass(frozen=True)
+class ReleaseNativeProvider:
+    """Close after child cleanup, invalidating the owning authority first."""
+
+
+@dataclass(frozen=True)
 class ReleaseBuffer:
     """Release buffer storage and clear its descriptor."""
 
@@ -58,7 +63,7 @@ class ClearTag:
     """Set the enum tag to zero after destroying its active owning payload."""
 
 
-DestructionAction: TypeAlias = ReleaseArena | ReleaseBuffer | OnSuccess | ForEach | ForEachBuffer | DestroyField | OnVariant | ClearTag
+DestructionAction: TypeAlias = ReleaseNativeProvider | ReleaseArena | ReleaseBuffer | OnSuccess | ForEach | ForEachBuffer | DestroyField | OnVariant | ClearTag
 
 
 @dataclass(frozen=True)
@@ -95,6 +100,8 @@ class DestructionPlans:
             if ty.elem is None:
                 raise ValueError('Missing slice element type')
             return DestructionPlan(ty, False)
+        if ty.name == 'NativeAllocator':
+            return DestructionPlan(ty, True, (ReleaseNativeProvider(),))
         if ty.name == 'Arena':
             return DestructionPlan(ty, True, (ReleaseArena(),))
         if ty.name == 'ByteBuf':
