@@ -48,19 +48,70 @@ The record pins sources, archive, common wrapper, tools, generated adapter/layou
 metadata, artifacts, inputs, flags, commands and oracle fingerprint. A dirty
 verification is useful during development but cannot qualify for measurement.
 
-There is deliberately no general measurement CLI. The owner can use the verified
-runner in a quiet paired driver: call `assert_verified(directory)` before/after,
-use `paired_jobs()` (five seeded rounds by default), create commands with
-`runner_command(..., timed=True)` and check each via `checked_runner(...,
-timed=True)`. Calls are repeated in the same process/library with resident input;
-Python/ctypes/GIL, process startup and input loading are outside the C interval.
-Keep none/full experiments separate and record all raw calls, ranges and
-same-round paired differences without promising a runtime gain.
+After committing the harness and obtaining explicit owner clearance for a quiet
+machine, measure the existing verified artifacts without rebuilding:
 
-A measurement report must also include one checked large-input whole-process
-RSS observation for each variant, outside timers. Reuse
-`benchmark_optimizations.prepare_rss(directory)` to preserve/pin the existing
-collector, `collect_rss(untimed_runner_command)` for each artifact, and
-`check_rss_collector` afterward. RSS includes runner, input and runtime storage;
-it is not live parser heap usage. Missing RSS rejects a report. No measurements
-are established merely by preparing or verifying this experiment.
+```sh
+python3 benchmark_config_resident.py measure --output-dir outputs/resident-none \
+  --quiet-clearance --rounds 5 --seed 731947 --warmups 3 --calls 5
+```
+
+The owner must explicitly authorize the timed run; supplying `--quiet-clearance`
+records that authorization and quiet-machine assertion. Do not run this command
+merely to validate a change. The measurement tests use synthetic runner records
+and do not execute benchmark or guest timers. A development verification with
+dirty sources cannot qualify: commit first, then prepare a fresh clean
+verification. For a comparison against the pre-change baseline, prepare with
+`verify --baseline 24d0950` (or its full commit); measure reuses exactly the
+baseline recorded in that verification. `--lto` and `--baseline` are preparation
+options, not ways to alter an existing measurement's artifacts.
+
+Measurement refuses source/tool/artifact/input/oracle drift, dirty verification,
+existing `raw.json`, `report.md` or `measurement.partial.json`, and any previous
+`measurement.started` marker.
+An interrupted or rejected attempt requires fresh verified artifacts. Completed
+raw jobs are saved atomically after each process in `measurement.partial.json`; a caught
+failure also produces a `raw.json` with `status: failed` and the error. A failed
+attempt produces no successful Markdown summary. It checks
+all oracle and operational/recovery cases before and after timing, outside the
+C timer, and rechecks the verification file digest and all pinned evidence.
+None/full experiments use separate directories.
+
+`--rounds` accepts 3–30 rounds, `--warmups` 0–20 and `--calls` 1–100 per process.
+`--workloads small medium large` can select distinct timed workloads; the default
+is all three. Every seeded round shuffles workload order and baseline/candidate
+order within each adjacent pair. The runner repeats calls with resident input,
+checks every report field/status and zero live-owner count after each call, and
+retains warmups and every measured nanosecond value in `raw.json`, with commands
+and execution order. Python/ctypes/GIL, process startup and input loading are
+outside the C interval.
+
+Each matched round uses the median measured call time for its baseline process
+and its candidate process. The raw report retains each pair, candidate minus
+baseline differences, and candidate / baseline ratios. `report.md` shows the
+median and min/max across those round pairs, with baseline/candidate time
+ranges. Calls within one process are not treated as independent paired rounds.
+No runtime gain is promised; the metric excludes process startup and does not
+establish historical CLI process-time or Wasm guest-time improvements.
+
+Before and after timing, the harness records CPU model, affinity, load average,
+frequency/governor policies and boost context through the existing host snapshot
+helper. Missing observations stay explicit. These observations provide context;
+they are not proof that the machine was isolated or quiet.
+
+The report also requires one checked large-input whole-process RSS observation
+per variant, even when only small/medium timing is selected. Collection uses the
+existing pinned native wait4 supervisor, preserved with
+`benchmark_optimizations.prepare_rss`; collector hashes are checked afterward.
+The supervisor may be prepared before measurements; neither measured runner nor
+compiler is rebuilt. RSS calls have timers disabled and exact report/live-owner
+checks. Missing RSS rejects the report. RSS is the kernel peak in KiB for the
+whole native runner process, including input and runtime storage and the native
+launcher's small pre-exec baseline; valid zero readings remain valid. It is not
+live parser heap usage, Python driver memory, or resident evaluator time. The
+RSS observations and timer results must be interpreted separately.
+
+`raw.json` includes the full verification evidence before and after, its digests,
+source/tool/artifact hashes, all-case check counts, raw timed jobs, same-round
+pairs, and separate RSS records. `report.md` provides the readable summary.
+No measurements are established merely by preparing or verifying this experiment.
