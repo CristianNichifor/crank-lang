@@ -96,6 +96,8 @@ class ModuleLoader:
         self.type_spellings = {}
         self.type_operands = {}
         self.enums = set()
+    def resolve_import(self, importer, module_name):
+        return resolve_import(importer, module_name)
     def error(self, code, message, token, hint=""):
         raise Fault(code, message, token, hint)
     def visit(self, path, entry=False, import_token=None):
@@ -133,7 +135,7 @@ class ModuleLoader:
             match = re.fullmatch(r"([A-Za-z_][\w.]*)\.\{([A-Za-z_][\w,]*)\};?", n.value)
             if not match: self.error("E203", "Use selective imports: import math.{sum,average}", n.token)
             module_name, names = match.groups()
-            target = resolve_import(path, module_name)
+            target = self.resolve_import(path, module_name)
             symbols = self.visit(target, import_token=n.token)
             for name in names.split(','):
                 if name not in symbols: self.error("E204", f"{name} is not exported by {module_name}", n.token)
@@ -248,7 +250,8 @@ class ModuleLoader:
             if n.kind not in {"module","import"}: self.units.append(n)
         self.active.pop()
         return public
-    def load(self, path):
+    def discover(self, path):
+        """Resolve and rewrite fresh module trees without running the checker."""
         from compiler_profile import phase
         with phase("resolution"):
             self.visit(path,entry=True)
@@ -256,10 +259,17 @@ class ModuleLoader:
         program=Node("program",token,children=self.units)
         if any(node.attrs.get("type_params") for node in self.units):
             program.attrs["type_spellings"] = self.type_spellings
+        return program
+    def check(self, program):
+        from compiler_profile import phase
         checker=Checker(program)
         checker.source_inputs = dict(self.sources)
         with phase("checking"):
             diagnostics=checker.check()
+        return checker, diagnostics
+    def load(self, path):
+        program = self.discover(path)
+        checker, diagnostics = self.check(program)
         return program,checker,diagnostics,self.sources
 
 def compile_path(path, *, parse_cache=None):

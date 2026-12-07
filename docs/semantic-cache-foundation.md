@@ -1,9 +1,10 @@
-# Semantic dependency identity foundation
+# Semantic dependency identities and persistent session
 
-This opt-in API records dependency identity. It does **not** implement semantic
-cache reuse. Existing `compile_path`, `ParseCache`, checking, lowering and build
-behavior are unchanged. No CLI option, persistent cache, cache hit, skipped pass,
-or performance claim is introduced.
+The `semantic_dependencies` API records dependency identity and always reruns
+semantic checking. The separate opt-in `semantic_session` API below reuses complete
+successful semantic results within a strictly bootstrapped persistent interpreter.
+Existing `compile_path`, `ParseCache` and ordinary CLI/build behavior are unchanged.
+Neither API introduces a performance claim.
 
 ```python
 from semantic_dependencies import capture_manifest
@@ -33,13 +34,17 @@ allocator provenance, last-use drop insertion, arena cleanup verification,
 key-policy effect checks and IR verification. A checker signature table or
 per-file public API hash is not a sufficient reusable semantic boundary.
 
-The prerequisite subclasses `ModuleLoader` only to observe `visit` calls; the
-existing loader chooses every import target, including local `core.*` shadowing
-and builtin fallback. Capture invokes full checking and `lower(checker)` on
+The prerequisite subclasses `ModuleLoader` to observe `visit` and
+`resolve_import` calls. The default resolution method delegates to the existing
+resolver, which chooses every import target, including local `core.*` shadowing
+and builtin fallback. Its observation callback records the local `is_file()`
+predicate actually evaluated for each import. Capture invokes full checking and `lower(checker)` on
 every call, including warm parse-cache calls, and discards all mutable results.
 
 ## Identity contents and assumptions
 
+- The serialized manifest format is `unified.semantic-dependencies.v2`; this is
+  an observation schema version, not a compiler or product version.
 - Absolute invocation and resolved entry paths both participate. Moving a tree
   or retargeting its entry symlink changes identity. Diagnostic/source-location
   identity is deliberately not relocated.
@@ -52,6 +57,11 @@ every call, including warm parse-cache calls, and discards all mutable results.
   resolved target paths, importer identity and the import token's start/end,
   line and column. Spans index decoded source characters, not raw byte offsets.
   The full source hash carries selective import spelling and symbol order.
+- Frozen resolution probes retain evaluation order, repeated probes, absolute
+  local candidate paths and the observed `is_file()` result. False predicates
+  include absent files, directories and dangling symlinks. The probe path is
+  the search candidate before symlink resolution, so a newly usable local core
+  shadow changes the identity even when the previous builtin source is unchanged.
 - All reachable source bytes participate, including private bodies, unused
   declarations, generic templates/constraints, privacy/export flags, contexts,
   using capabilities, allocator policy and foreign declaration metadata.
@@ -67,10 +77,16 @@ every call, including warm parse-cache calls, and discards all mutable results.
   frontend-only identity; they still require their existing later checks and
   separate artifact keys. A future option that changes checking/lowering must
   become an explicit versioned identity field before reuse is considered.
-- Checked source text is compared with a fresh read before returning. Entry and
+- Local import-search predicates are checked again after lowering. Checked source
+  text is compared with a fresh read before returning. Entry and
   chosen import symlink resolution and compiler identity are checked again.
   This is consistency checking for cooperative local editing, not an atomic
   filesystem snapshot or defense against adversarial concurrent file swapping.
+
+Previously, creating a local core shadow during lowering could return a manifest
+for the old builtin choice because only the selected target was rechecked.
+Recording and rechecking the actual search predicate closes this observation
+consistency gap. There is still no semantic cache or semantic cache hit.
 
 `revalidate()` reruns actual resolution and the full semantic pipeline. Thus a
 new local core shadow, deleted dependency, symlink change, cycle or privacy/type
@@ -78,44 +94,93 @@ error cannot be hidden behind a previously successful manifest. It may raise a
 normal compile failure instead of reporting only an identity mismatch. File
 mtime, file size and a manifest alone never authorize reuse.
 
-## Conservative future reuse design, not implemented
+## Opt-in persistent semantic session
 
-The first plausible semantic cache boundary is an immutable **whole-program**
-checked/lowered snapshot after all existing analyses and IR verification, keyed
-by a freshly resolved, ordered closure plus compiler/session identity and every
-semantic option. Do not begin with per-function reuse: generic specialization
-order, private module identities, transitive effects, borrow roots and actual
-cleanup checks currently cross those boundaries.
+`semantic_session.py` adds actual process-local whole-program semantic reuse.
+The manifest API above still always checks and lowers; ordinary `compile_path`,
+CLI commands, builds and backend behavior retain their existing APIs.
 
-A future implementation must separate fresh resolution/dependency discovery
-from mutable checking, record resolver search decisions (including absence of a
-higher-priority local core shadow), and verify that the whole resolution graph
-and implementation stayed stable before publishing a cache entry. The current
-recording subclass and full-recheck `revalidate` are observation tools, not that
-reuse algorithm.
+The supported entry is a strict source bootstrap, before client code or compiler
+imports. For example, save this client as `/tmp/semantic-client.py`:
 
-Compiler disk hashes do not attest already imported Python code objects. A future
-reusable compiler session must establish its identity before imports (or start a
-fresh pinned subprocess) and reject implementation drift; simply hashing changed
-files after their old code was loaded would be insufficient. Imported compiler
-extensions, runtime dependencies and new configuration/environment inputs must
-also enter that contract if introduced. The present prerequisite never reuses a
-semantic result, so it makes no loaded-code attestation claim.
+```python
+import sys
+from semantic_session import SemanticSession
 
-Published snapshots must be deeply immutable or privately owned. Each consumer
-must receive an independent mutable copy with preserved token/path/span identity
-before passes that rewrite IR or attach analysis/backend metadata. Mutation of a
-returned serialization, parse result, lowered IR or failed compilation must not
-change any private successful snapshot. Negative results/diagnostics should not
-be cached in the first reuse slice. Exceptions and consistency failures must not
-publish entries. Every lifetime/generic/privacy/capability analysis continues to
-run until that separate design receives independent review and its equivalence
-tests pass.
+session = SemanticSession(max_entries=4)
+for _ in range(2):
+    ir = session.compile(sys.argv[1])
+    print(list(ir.functions), session.hits, session.misses)
+session.clear()  # Discard snapshots, retain the pinned compiler identity.
+session.close()
+```
+
+Run from the compiler root:
+
+```sh
+python -I -S semantic_session.py /tmp/semantic-client.py examples/numeric.uni
+```
+
+This runs the client in the same interpreter as the compiler and session. The
+first successful request runs full checking and lowering; an unchanged second
+request reuses their complete result. Session counters count successful hits and
+misses only. No timing or CLI speedup is implied: discovery, copying, hashing and
+backend emission still cost work. This helps repeated unchanged requests in a
+persistent client; separate CLI invocations share nothing.
+
+The bootstrap uses standard-library code only until it has pinned all root Python
+sources. It refuses already imported compiler modules, then imports compiler code
+through a private source-only loader that compiles those captured bytes directly.
+Lazy specialization/lifetime imports use the same loader; timestamp-valid stale
+bytecode cannot supply compiler code. Executing the source bootstrap directly with
+`-I -S` is the explicit trust root; its own later source pin does not attest the
+bootstrap code already executing. Ordinary imported construction is rejected.
+Around each `compile` operation, disk/interpreter identity, the source loader and
+loaded compiler module identities must still match. The `size`, `clear` and
+`close` operations do not perform identity checks. Drift clears the cache and permanently
+invalidates the session; clearing or restoring files cannot repin it. Restart the
+interpreter to change compiler implementation. The loader remains installed for
+that interpreter's lifetime.
+
+This is a trusted, single-threaded client API: one runtime and one session per
+interpreter, no compiler monkeypatching, module-global mutation, hostile client
+code, or adversarial concurrent file swapping. Standard-library/native runtime
+installation integrity is part of the trusted process environment. These checks
+are cooperative edit detection, not a sandbox or an atomic filesystem snapshot.
+
+`ModuleLoader.discover` performs the actual fresh import traversal, module identity
+assignment and tree rewriting without `Checker.check`; `check` performs ordinary
+checking, and `load` delegates to both while retaining its original return tuple.
+The session discovers on every request and validates the ordered full dependency
+manifest before lookup. Consequently higher-priority absent import candidates,
+private/unused bodies, generic constraints/instances, effects and ownership/origin
+contributors remain dependencies. A hit skips checking and lowering only when the
+whole manifest matches a previously successful entry. Observations are checked
+again after copying or lowering, before returning or publishing anything.
+
+The private cache retains the complete post-`lower()` `ProgramIR`, after concrete
+generic checking, ownership, liveness, origin fixed points, allocator provenance,
+drop insertion, cleanup/effect checks and IR verification. It never caches a
+checker or generic environment. Each consumer receives a deep copy of the complete
+graph, preserving internal aliases, diagnostic tokens and paths, binding metadata,
+source inputs, contexts, source native-only evidence and analysis annotations.
+`ProgramIR.dump()` is not used as a serialization boundary. Returned mutable graphs
+cannot mutate the private snapshot. Failures or copying/consistency exceptions
+publish no entry and do not cache diagnostics. LRU retention is bounded by the
+positive `max_entries` count; this is not a byte-memory limit.
+
+There is no disk deserialization, per-module/function result reuse, backend cache,
+or target/profile override. Returned IR remains target-independent: existing
+backend target, profile, foreign-feature, memory and IR validations remain
+mandatory. Native-only source evidence survives even when generic declarations
+are erased. The session itself neither emits artifacts nor certifies them for a
+target. Future semantic options, extensions or configuration inputs must extend
+the identity contract before reuse can support them.
 
 ## Focused validation
 
 ```sh
-PYTHONPATH=tests:. python -m unittest test_semantic_dependencies test_parse_cache
+PYTHONPATH=tests:. python -m unittest test_semantic_dependencies test_parse_cache test_semantic_session
 ```
 
 Tests cover deterministic ordered identities, same-size/same-mtime edits, private
@@ -125,3 +190,14 @@ identity, frozen records/detached serialization, full ownership/origin/lowering
 execution on warm capture, concrete generic failure, owner misuse, source changes
 during checking and compiler identity changes. No builds or timing measurements
 are required for this foundation.
+
+Resolution regressions also cover a core shadow appearing during lowering,
+selected local files disappearing or becoming directories, dangling links becoming
+files, ordered importer-relative probe paths, detached serialization, unchanged
+non-core resolution, and failure before manifest publication.
+
+Isolated session tests cover semantic-pass skipping on hits, full cold analysis,
+private same-mtime edits, generic/ownership/origin/privacy failures after a hit,
+source mutation during copying, complete graph isolation and aliases, bounded
+LRU retention, clear/close, target restriction evidence, strict startup refusal,
+stale lazy-import bytecode and permanent compiler-drift invalidation.

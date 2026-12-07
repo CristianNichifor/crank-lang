@@ -13,9 +13,9 @@ import sys
 
 from frontend import Fault
 from ir import lower
-from modules import ModuleLoader
+from modules import ModuleLoader, resolve_import
 
-FORMAT = "unified.semantic-dependencies.v1"
+FORMAT = "unified.semantic-dependencies.v2"
 ROOT = Path(__file__).resolve().parent
 
 
@@ -39,6 +39,12 @@ class ImportIdentity:
     end: int
     line: int
     column: int
+
+
+@dataclass(frozen=True, slots=True)
+class ResolutionProbe:
+    path: str
+    is_file: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +84,7 @@ class DependencyManifest:
     resolved_entry: str
     sources: tuple[SourceIdentity, ...]
     imports: tuple[ImportIdentity, ...]
+    resolution_probes: tuple[ResolutionProbe, ...]
     compiler: CompilerIdentity
     format: str = FORMAT
 
@@ -106,6 +113,12 @@ class _RecordingLoader(ModuleLoader):
     def __init__(self, parse_cache=None):
         super().__init__(parse_cache=parse_cache)
         self.import_edges = []
+        self.resolution_probes = []
+
+    def resolve_import(self, importer, module_name):
+        def observe(path, is_file):
+            self.resolution_probes.append(ResolutionProbe(str(path.absolute()), is_file))
+        return resolve_import(importer, module_name, observe=observe)
 
     def visit(self, path, entry=False, import_token=None):
         if import_token is not None:
@@ -127,13 +140,21 @@ def capture_manifest(entry, *, parse_cache=None):
     resolved_entry = str(Path(entry_path).resolve())
     compiler = _compiler_identity()
     loader = _RecordingLoader(parse_cache=parse_cache)
-    _, checker, diagnostics, sources = loader.load(entry_path)
+    _, checker, diagnostics, _ = loader.load(entry_path)
     if diagnostics:
         diagnostic = diagnostics[0]
         raise Fault(diagnostic.code, diagnostic.message, diagnostic.token, diagnostic.hint)
     lower(checker)  # Includes concrete generic recheck and every lifetime pass.
+    return _manifest_for_loader(loader, entry_path, resolved_entry, compiler)
+
+
+def _manifest_for_loader(loader, entry_path, resolved_entry, compiler):
+    """Validate the actual loader's observations, without a semantic verdict."""
+    for probe in loader.resolution_probes:
+        if Path(probe.path).is_file() != probe.is_file:
+            raise DependencyChanged(f"Import search changed during checking: {probe.path}")
     identities = []
-    for path, source in sources.items():
+    for path, source in loader.sources.items():
         raw = Path(path).read_bytes()
         # Match Path.read_text's default encoding and universal-newline handling.
         with TextIOWrapper(BytesIO(raw)) as stream:
@@ -149,4 +170,4 @@ def capture_manifest(entry, *, parse_cache=None):
     if _compiler_identity() != compiler:
         raise DependencyChanged("Compiler implementation changed during checking")
     return DependencyManifest(entry_path, resolved_entry, tuple(identities),
-                              tuple(loader.import_edges), compiler)
+                              tuple(loader.import_edges), tuple(loader.resolution_probes), compiler)

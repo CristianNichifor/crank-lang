@@ -1,0 +1,194 @@
+"""Strict source bootstrap for opt-in, process-local whole-program IR reuse.
+
+Run: python -I -S semantic_session.py client.py [arguments ...]
+The client imports SemanticSession from semantic_session in this same interpreter.
+Ordinary imported construction is deliberately unsupported.
+"""
+import collections
+import copy
+import hashlib
+import importlib.abc
+import importlib.util
+from pathlib import Path
+import runpy
+import sys
+import threading
+
+_ROOT = Path(__file__).resolve().parent
+_BOOTSTRAPPED = False
+_CREATED = False
+_RUNTIME = None
+
+
+class CompilerDrift(RuntimeError):
+    """The pinned compiler runtime can no longer authorize reuse."""
+
+
+class _PinnedLoader(importlib.abc.Loader):
+    def __init__(self, runtime, name):
+        self.runtime, self.name = runtime, name
+
+    def create_module(self, spec):
+        return None
+
+    def exec_module(self, module):
+        path, source = self.runtime.sources[self.name]
+        if path.read_bytes() != source:
+            raise CompilerDrift(f"Compiler source changed: {path}")
+        self.runtime.modules[self.name] = module
+        # Compile pinned source directly: timestamp-valid stale pyc is irrelevant.
+        exec(compile(source, str(path), 'exec', dont_inherit=True), module.__dict__)
+
+
+class _PinnedRuntime(importlib.abc.MetaPathFinder):
+    def __init__(self):
+        self.sources = {p.stem: (p, p.read_bytes()) for p in sorted(_ROOT.glob('*.py'))}
+        self.modules = {}
+        self.bootstrap = sys.modules['semantic_session']
+        existing = set(self.sources).intersection(sys.modules) - {'semantic_session'}
+        if existing:
+            raise CompilerDrift('Compiler modules already imported: ' + ', '.join(sorted(existing)))
+        sys.meta_path.insert(0, self)
+        try:
+            import semantic_dependencies
+            self.dependencies = semantic_dependencies
+            self.identity = semantic_dependencies._compiler_identity()
+            expected = tuple((path.name, hashlib.sha256(source).hexdigest())
+                             for path, source in self.sources.values())
+            if self.identity.sources != expected:
+                raise CompilerDrift('Compiler changed during bootstrap')
+            self.validate()
+        except BaseException:
+            sys.meta_path.remove(self)
+            raise
+
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname in self.sources and fullname != 'semantic_session':
+            loader = _PinnedLoader(self, fullname)
+            return importlib.util.spec_from_file_location(fullname, self.sources[fullname][0], loader=loader)
+        return None
+
+    def validate(self):
+        try:
+            valid = (sys.meta_path[0] is self
+                     and sys.modules.get('semantic_session') is self.bootstrap
+                     and self.dependencies._compiler_identity() == self.identity
+                     and all(sys.modules.get(name) is module and
+                             isinstance(module.__loader__, _PinnedLoader) and
+                             module.__loader__.runtime is self
+                             for name, module in self.modules.items()))
+        except Exception as error:
+            raise CompilerDrift('Compiler runtime identity cannot be verified') from error
+        if not valid:
+            raise CompilerDrift('Compiler runtime identity changed')
+
+
+class SemanticSession:
+    """One single-threaded, bounded session per strict bootstrap interpreter.
+
+    This API returns fully checked target-independent IR. Backend validation is
+    still mandatory. Callers must not monkeypatch compiler modules or globals.
+    """
+    def __init__(self, max_entries=8):
+        global _CREATED
+        if not _BOOTSTRAPPED:
+            raise CompilerDrift('Use the strict source bootstrap before compiler imports')
+        if _CREATED:
+            raise RuntimeError('Only one semantic session is supported per interpreter')
+        if type(max_entries) is not int or max_entries < 1:
+            raise ValueError('max_entries must be a positive integer')
+        self._runtime = _RUNTIME
+        self._runtime.validate()
+        _CREATED = True
+        self.max_entries = max_entries
+        self._entries = collections.OrderedDict()
+        self._thread = threading.get_ident()
+        self._closed = False
+        self.hits = self.misses = 0
+
+    @property
+    def size(self):
+        return len(self._entries)
+
+    def clear(self):
+        self._entries.clear()
+
+    def close(self):
+        self.clear()
+        self._closed = True
+
+    def _validate(self):
+        if self._closed:
+            raise CompilerDrift('Semantic session is closed or invalidated')
+        if threading.get_ident() != self._thread:
+            raise RuntimeError('Semantic session must remain on its creating thread')
+        try:
+            self._runtime.validate()
+        except CompilerDrift:
+            self.close()
+            raise
+
+    def compile(self, entry):
+        """Fresh discovery on every request; successful complete IR only."""
+        self._validate()
+        dep = self._runtime.dependencies
+        invocation = str(Path(entry).absolute())
+        resolved = str(Path(invocation).resolve())
+        loader = dep._RecordingLoader()
+        try:
+            program = loader.discover(invocation)
+            before = dep._manifest_for_loader(loader, invocation, resolved, self._runtime.identity)
+            self._validate()
+            key = before.key
+            if key in self._entries:
+                result = copy.deepcopy(self._entries[key])
+                self._validate()
+                after = dep._manifest_for_loader(loader, invocation, resolved, self._runtime.identity)
+                if after != before:
+                    raise dep.DependencyChanged('Dependencies changed during snapshot copying')
+                self._validate()
+                self._entries.move_to_end(key)
+                self.hits += 1
+                return result
+            checker, diagnostics = loader.check(program)
+            if diagnostics:
+                d = diagnostics[0]
+                raise dep.Fault(d.code, d.message, d.token, d.hint)
+            result = dep.lower(checker)
+            # Both copies complete before publication; returned graphs never own
+            # any mutable state reachable from the private successful snapshot.
+            snapshot = copy.deepcopy(result)
+            result = copy.deepcopy(snapshot)
+            self._validate()
+            after = dep._manifest_for_loader(loader, invocation, resolved, self._runtime.identity)
+            if after != before:
+                raise dep.DependencyChanged('Dependencies changed during semantic checking')
+            self._validate()
+            self._entries[key] = snapshot
+            while len(self._entries) > self.max_entries:
+                self._entries.popitem(last=False)
+            self.misses += 1
+            return result
+        except CompilerDrift:
+            self.close()
+            raise
+        except BaseException:
+            # Even a failed compilation cannot hide implementation drift.
+            self._validate()
+            raise
+
+
+def _main():
+    global _BOOTSTRAPPED, _RUNTIME
+    if not sys.flags.isolated or not sys.flags.no_site or len(sys.argv) < 2:
+        raise SystemExit('Usage: python -I -S semantic_session.py client.py [arguments ...]')
+    _BOOTSTRAPPED = True
+    sys.modules['semantic_session'] = sys.modules[__name__]
+    _RUNTIME = _PinnedRuntime()
+    client = str(Path(sys.argv[1]).resolve())
+    sys.argv = [client, *sys.argv[2:]]
+    runpy.run_path(client, run_name='__main__')
+
+
+if __name__ == '__main__':
+    _main()
