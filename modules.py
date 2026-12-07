@@ -71,6 +71,21 @@ def _parse_module(path, source):
     return program
 
 
+def resolve_import(importer, module_name, *, observe=None):
+    """Choose an import with the loader's local/core fallback precedence.
+
+    Observe only the local search predicate actually evaluated here. The
+    selected target's regular-file check belongs to visit, not to this choice.
+    """
+    target = Path(importer).parent.joinpath(*module_name.split('.')).with_suffix('.uni')
+    local_is_file = target.is_file()
+    if observe is not None:
+        observe(target, local_is_file)
+    if not local_is_file and module_name.startswith("core."):
+        target = Path(__file__).parent.joinpath(*module_name.split('.')).with_suffix('.uni')
+    return target
+
+
 class ModuleLoader:
     def __init__(self, parse_cache=None):
         self.parse_cache = parse_cache
@@ -116,9 +131,7 @@ class ModuleLoader:
             match = re.fullmatch(r"([A-Za-z_][\w.]*)\.\{([A-Za-z_][\w,]*)\};?", n.value)
             if not match: self.error("E203", "Use selective imports: import math.{sum,average}", n.token)
             module_name, names = match.groups()
-            target = path.parent.joinpath(*module_name.split('.')).with_suffix('.uni')
-            if not target.is_file() and module_name.startswith("core."):
-                target = Path(__file__).parent.joinpath(*module_name.split('.')).with_suffix('.uni')
+            target = resolve_import(path, module_name)
             symbols = self.visit(target, import_token=n.token)
             for name in names.split(','):
                 if name not in symbols: self.error("E204", f"{name} is not exported by {module_name}", n.token)
