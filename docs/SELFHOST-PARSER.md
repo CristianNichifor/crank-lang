@@ -6,7 +6,9 @@ parameters/returns, immutable `let` declarations, `return`, number and boolean
 literals, names, named calls, parentheses, unary `-`/`!`, and arithmetic,
 comparison, `and`, and `or` operators. Operator precedence follows
 `frontend.Parser.PRECEDENCE` for the supported operators. Unsupported language
-forms return E900 explicitly; malformed supported syntax returns E002. E001
+forms return E900 at the first unsupported construct (including unsupported type
+constructors and compile-time parameters); malformed
+supported syntax returns E002 at the frontend’s first error token. E001
 marks bad or non-ASCII input, E003 marks expression recursion beyond 24 levels,
 and E004 marks input, node, edge, parameter, or argument limits.
 

@@ -75,6 +75,22 @@ fn is_keypolicy(source: []u8, tokens: []Token, index: usize) -> bool {
         source[token.start + 7] == 99 and source[token.start + 8] == 121
 }
 
+fn is_unsupported_type_start(source: []u8, tokens: []Token, index: usize) -> bool {
+    // These are valid language type constructors, but are outside this parser's
+    // scalar type contract. Keep their diagnostic anchored to the constructor.
+    return is_text(source, tokens, index, 72057594037928027) or // [
+        is_text(source, tokens, index, 72057594037927969) // !
+}
+
+fn is_comptime(source: []u8, tokens: []Token, index: usize) -> bool {
+    let token = tokens[index]
+    return token.end - token.start == 8 and source[token.start] == 99 and
+        source[token.start + 1] == 111 and source[token.start + 2] == 109 and
+        source[token.start + 3] == 112 and source[token.start + 4] == 116 and
+        source[token.start + 5] == 105 and source[token.start + 6] == 109 and
+        source[token.start + 7] == 101
+}
+
 fn mark_error(state: mut State, code: u8, token_index: usize) {
     if !state.failed {
         state.failed = true
@@ -103,6 +119,10 @@ fn identifier(tokens: []Token, state: mut State) -> usize {
 
 fn type_code(source: []u8, tokens: []Token, index: usize, is_return: bool, state: mut State) -> u8 {
     let token = tokens[index]
+    if is_unsupported_type_start(source, tokens, index) {
+        mark_error(mut state, 9, index)
+        return 0
+    }
     if token.kind != 5 {
         mark_error(mut state, 2, index)
         return 0
@@ -303,6 +323,14 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> !
         mark_error(mut state, 9, start)
         return 0
     }
+    let expression_start = tokens[start].kind == 3 or tokens[start].kind == 4 or tokens[start].kind == 5 or
+        is_text(source, tokens, start, 72057594037927976) or is_text(source, tokens, start, 72057594037927979) or
+        is_text(source, tokens, start, 72057594037927981) or is_text(source, tokens, start, 72057594037927969)
+    if expression_start {
+        let expression = try expr(source, tokens, mut state, 0, depth + 1)
+        if !state.failed { mark_error(mut state, 9, start) }
+        return expression
+    }
     mark_error(mut state, 9, start)
     return 0
 }
@@ -336,6 +364,11 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> !usize {
                 mark_error(mut state, 4, at_limit)
                 break
             }
+            let param_start = current(tokens, mut state)
+            if is_comptime(source, tokens, param_start) {
+                mark_error(mut state, 9, param_start)
+                break
+            }
             let param_name = identifier(tokens, mut state)
             expect(source, tokens, mut state, 72057594037927994)
             let type_index = current(tokens, mut state)
@@ -358,6 +391,8 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> !usize {
             return_code = type_code(source, tokens, return_type, true, mut state)
             take(tokens, mut state)
         }
+        let body_start = current(tokens, mut state)
+        if is_text(source, tokens, body_start, 360288414423675765) { mark_error(mut state, 9, body_start) }
         expect(source, tokens, mut state, 72057594037928059)
         while !state.failed and !is_text(source, tokens, current(tokens, mut state), 72057594037928061) and
               tokens[current(tokens, mut state)].kind != 8 {
@@ -419,6 +454,7 @@ export fn parse(source: []u8) -> !ParseResult {
     mut state = State { pos: 0, failed: false, error_code: 0, error_token: 0,
         nodes: try with_capacity(Node, 32), edges: try with_capacity(usize, 64) }
     for token in token_view {
+        if state.failed { break }
         if token.kind == 7 {
             let token_index = state.pos
             // Preserve lexer error precedence over parser errors.
