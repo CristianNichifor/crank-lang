@@ -138,3 +138,32 @@ workload and scenario metadata. The older `verify`/`measure` modes remain
 available, with medium as their default size; all-size runs require explicit
 selection. This harness still measures `SemanticSession`, not the experimental
 scalar-leaf `FunctionReuseSession`.
+
+## Function-reuse comparison
+
+A separate mode exercises the newer producer on the same arithmetic generator:
+
+```sh
+python benchmark_semantic_session.py quick-function-reuse \
+  --output-dir /tmp/function-reuse-quick
+```
+
+The arms are `function-reuse` and `fresh-stable`. Both use stable declaration and
+binding identities; the fresh arm has no retained function cache. Producer
+manifest checks, snapshot work and dependency extraction are included in its
+compile interval. This is not a claim about ordinary fresh CLI build cost, code
+emission or runtime execution. Small acceptance tests compare emitted C and
+Direct Wasm against the ordinary fresh compiler as well as exact IR against the
+stable-ID compiler.
+
+The mode keeps separate `function-reuse-verification.json`,
+`function-reuse-raw.json` and `function-reuse-report.md` evidence. It requires
+useful reuse on the unchanged generator before admitting timed workers. It
+records eligibility, body/snapshot hits, snapshot builds and actual checked/
+skipped concrete-body and ownership counts. These counters establish omitted
+work, not a latency or RSS improvement.
+
+The fixed 50k workload, three scenarios, three paired rounds and shared
+300-second deadline remain mandatory. Full IR fingerprinting is preflight-only.
+No easier probe functions are inserted into the measured workload. Existing
+semantic-session archives and mode semantics remain intact.
