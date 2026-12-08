@@ -23,6 +23,7 @@ import benchmark_scalability as scaling
 ROOT = Path(__file__).resolve().parent
 SIZES = scaling.SIZES
 ARMS = ('session', 'fresh')
+FUNCTION_REUSE_ARMS = ('function-reuse', 'fresh-stable')
 SCENARIOS = scaling.EDIT_SCENARIOS
 FORMAT = 'unified.semantic-session-benchmark.v1'
 RSS_SCOPE = ('Whole worker process cumulative high-water RSS, including bootstrap, '
@@ -145,12 +146,25 @@ def compile_fresh(path):
     return lower(checker)
 
 
+def compile_fresh_stable(path):
+    """Fresh identity-aware lowering for the function-reuse comparison arm."""
+    from modules import ModuleLoader
+    from ir import lower
+    from frontend import Fault
+    _, checker, diagnostics, _ = ModuleLoader(stable_identities=True).load(path)
+    if diagnostics:
+        d = diagnostics[0]
+        raise Fault(d.code, d.message, d.token, d.hint)
+    return lower(checker, stable_bindings=True)
+
+
 def run_worker(config):
     """Private strict-bootstrap worker; never call through ordinary imports."""
     import semantic_session
     if not semantic_session._BOOTSTRAPPED:
         raise RuntimeError('Worker requires the strict semantic source bootstrap')
-    if config['mode'] not in ('verify', 'measure') or config['arm'] not in ARMS:
+    accepted_arms = ARMS + FUNCTION_REUSE_ARMS if config.get('benchmark_kind') == 'function-reuse' else ARMS
+    if config['mode'] not in ('verify', 'measure') or config['arm'] not in accepted_arms:
         raise ValueError('Unsupported worker mode/arm')
     scenarios = tuple(config.get('scenarios', SCENARIOS))
     if not scenarios or any(item not in SCENARIOS for item in scenarios):
@@ -164,11 +178,16 @@ def run_worker(config):
     workload = scaling.generate_workload(work, config['workload']['name'],
         lines=config['workload']['requested_lines'], modules=config['workload']['modules'])
     session = semantic_session.SemanticSession(max_entries=1) if config['arm'] == 'session' else None
+    reuse_session = None
+    if config['arm'] == 'function-reuse':
+        from incremental_functions import FunctionReuseSession
+        reuse_session = FunctionReuseSession()
     result = {'phase': 'incomplete', 'arm': config['arm'], 'work_dir': str(work),
               'workload': {'name': workload.name, 'requested_lines': workload.requested_lines,
                            'actual_lines': workload.lines, 'modules': workload.modules},
               'compiler': compiler, 'max_entries': 1 if session else None, 'samples': [],
-              'scenario_order': list(scenarios)}
+              'scenario_order': list(scenarios),
+              'benchmark_kind': config.get('benchmark_kind', 'semantic-session')}
     for scenario in scenarios:
         scaling.mutate(work, scenario)
         sources = scaling.inventory(work / 'bench')
@@ -179,8 +198,14 @@ def run_worker(config):
         runtime.validate()
         before = _cache(session)
         started = time.perf_counter_ns() if config['mode'] == 'measure' else None
-        if session:
+        reuse_result = None
+        if reuse_session:
+            reuse_result = reuse_session.compile(workload.source)
+            ir = reuse_result.ir
+        elif session:
             ir = session.compile(workload.source)
+        elif config['arm'] == 'fresh-stable':
+            ir = compile_fresh_stable(workload.source)
         else:
             ir = compile_fresh(workload.source)
         duration = time.perf_counter_ns() - started if started is not None else None
@@ -196,6 +221,17 @@ def run_worker(config):
             raise ValueError('Source changed during postcompile verification')
         sample = {'scenario': scenario, 'duration_ns': duration, 'cache_before': before,
                   'cache_after': _cache(session), 'sources': sources}
+        if reuse_result is not None:
+            sample['reuse_counters'] = {
+                'eligible_functions': reuse_result.eligible_functions,
+                'body_hits': reuse_result.lowered_body_hits,
+                'snapshot_hits': reuse_result.snapshot_hits,
+                'snapshots_built': reuse_result.snapshots_built,
+                'body_checks': reuse_result.body_checks,
+                'body_skips': reuse_result.body_skips,
+                'ownership_checks': reuse_result.ownership_checks,
+                'ownership_skips': reuse_result.ownership_skips,
+            }
         if fingerprint is not None:
             sample['ir_sha256'] = fingerprint
         result['samples'].append(sample)
@@ -210,6 +246,8 @@ def run_worker(config):
     validate_worker(result, config.get('reference'))
     if session:
         session.close()
+    if reuse_session:
+        reuse_session.close()
     return result
 
 
@@ -221,7 +259,8 @@ def validate_worker(record, reference=None):
 
 
 def _validate_worker(record, reference=None):
-    if record.get('phase') not in ('verified', 'measured') or record.get('arm') not in ARMS:
+    arms = FUNCTION_REUSE_ARMS if record.get('benchmark_kind') == 'function-reuse' else ARMS
+    if record.get('phase') not in ('verified', 'measured') or record.get('arm') not in arms:
         raise ValueError('Incomplete/unsupported worker receipt')
     samples = record.get('samples', [])
     scenarios = tuple(record.get('scenario_order', [row.get('scenario') for row in samples]))
@@ -255,6 +294,17 @@ def _validate_worker(record, reference=None):
             if record.get('max_entries') != 1 or row['cache_before'] != before or row['cache_after'] != after:
                 raise ValueError('Unexpected semantic hit/miss/retention')
             before = after
+        elif record['arm'] == 'function-reuse':
+            counters = row.get('reuse_counters')
+            fields = ('eligible_functions', 'body_hits', 'snapshot_hits', 'snapshots_built',
+                      'body_checks', 'body_skips', 'ownership_checks', 'ownership_skips')
+            if (not isinstance(counters, dict)
+                    or any(type(counters.get(name)) is not int or counters[name] < 0 for name in fields)
+                    or counters['body_hits'] > counters['eligible_functions']
+                    or counters['snapshot_hits'] > counters['eligible_functions']):
+                raise ValueError('Missing or inconsistent function-reuse counters')
+            if row['cache_before'] is not None or row['cache_after'] is not None:
+                raise ValueError('Function reuse claims semantic-session cache counters')
         elif row['cache_before'] is not None or row['cache_after'] is not None:
             raise ValueError('Fresh arm claims semantic reuse')
     if samples[0]['sources'] != samples[1]['sources']:
@@ -585,6 +635,195 @@ def quick(dest, *, deadline_seconds=QUICK_DEADLINE_SECONDS, clock=time.monotonic
         raise
 
 
+def _function_reuse_summary(report):
+    if report.get('phase') != 'quick-function-reuse' or len(report.get('rounds', ())) != 3:
+        raise ValueError('Function-reuse summary requires three complete paired rounds')
+    observations = {arm: {scenario: [] for scenario in QUICK_SCENARIOS}
+                    for arm in FUNCTION_REUSE_ARMS}
+    counters = {scenario: [] for scenario in QUICK_SCENARIOS}
+    for row in report['rounds']:
+        if set(row.get('workloads', {}).get('medium', {})) != set(FUNCTION_REUSE_ARMS):
+            raise ValueError('Incomplete function-reuse paired round')
+        for arm in FUNCTION_REUSE_ARMS:
+            record = row['workloads']['medium'][arm]
+            validate_worker(record, report['verification']['workloads']['medium'])
+            for index, scenario in enumerate(QUICK_SCENARIOS):
+                observations[arm][scenario].append(record['samples'][index]['duration_ns'])
+                if arm == 'function-reuse':
+                    counters[scenario].append(record['samples'][index]['reuse_counters'])
+    compile_rows, paired, reuse_counts = [], [], []
+    for scenario in QUICK_SCENARIOS:
+        for arm in FUNCTION_REUSE_ARMS:
+            compile_rows.append({'scenario': scenario, 'arm': arm,
+                                 'ns': stats(observations[arm][scenario])})
+        paired.append({'scenario': scenario, 'pairs': 3,
+                       'function_reuse_over_fresh_stable': stats([
+                           a / b for a, b in zip(observations['function-reuse'][scenario],
+                                                 observations['fresh-stable'][scenario])])})
+        if any(item != counters[scenario][0] for item in counters[scenario][1:]):
+            raise ValueError('Function-reuse work counters vary across paired rounds')
+        reuse_counts.append({'scenario': scenario, **counters[scenario][0]})
+    return {'compile': compile_rows, 'paired': paired, 'reuse_counters': reuse_counts}
+
+
+def _render_function_reuse(report):
+    summary = _function_reuse_summary(report)
+    lines = [
+        '# Function reuse comparison', '',
+        'Fixed 50k benchmark_scalability workload; cold, unchanged, then leaf-body edit.',
+        'Function-reuse uses stable source identities and stable binding IDs. Fresh-stable runs the same identity-aware lowering without cache reuse. Timings cover compile calls only; full IR verification occurred in preflight, and timed workers do not fingerprint.',
+        '', '| Scenario | Arm | Seconds median [min–max] |', '| --- | --- | ---: |']
+    for row in summary['compile']:
+        s = row['ns']
+        lines.append(f'| {row["scenario"]} | {row["arm"]} | {s["median"]/1e9:.3f} [{s["min"]/1e9:.3f}–{s["max"]/1e9:.3f}] |')
+    lines += ['', '| Scenario | Function reuse / fresh-stable ratio [min–max] |', '| --- | ---: |']
+    for row in summary['paired']:
+        s = row['function_reuse_over_fresh_stable']
+        lines.append(f'| {row["scenario"]} | {s["median"]:.3f} [{s["min"]:.3f}–{s["max"]:.3f}] |')
+    lines += ['', '| Scenario | Eligible cached functions | Lowered body hits | Snapshot hits | Snapshots built |',
+              '| --- | ---: | ---: | ---: | ---: |']
+    for row in summary['reuse_counters']:
+        lines.append(f'| {row["scenario"]} | {row["eligible_functions"]} | {row["body_hits"]} | {row["snapshot_hits"]} | {row["snapshots_built"]} |')
+    lines += ['', QUICK_RSS_SCOPE,
+              'Complete canonical IR fingerprints were compared to fresh-stable preflight receipts. Deterministic reuse counters show eligible work skipped; timings are three paired rounds and are not confidence intervals.', '']
+    return '\n'.join(lines)
+
+
+def _valid_function_reuse_preflight(verification, dest, current_pins):
+    if (verification.get('format') != FORMAT
+            or verification.get('phase') != 'verify-function-reuse'
+            or verification.get('pins') != current_pins
+            or verification.get('scenario_order') != list(QUICK_SCENARIOS)
+            or verification.get('benchmark_kind') != 'function-reuse'):
+        return False
+    references, checks = verification.get('workloads'), verification.get('function_reuse_checks')
+    if not isinstance(references, dict) or set(references) != {'medium'}:
+        return False
+    if not isinstance(checks, dict) or set(checks) != {'medium'}:
+        return False
+    reference, check = references['medium'], checks['medium']
+    expected_work = str((dest / 'medium' / 'work').resolve())
+    try:
+        validate_worker(reference)
+        validate_worker(check, reference)
+    except ValueError:
+        return False
+    workload = reference.get('workload', {})
+    modules = max(2, SIZES['medium'] // 250)
+    rows = max(1, (SIZES['medium'] - 12 - modules * 8) // (modules * 3))
+    actual = modules * (8 + 3 * rows) + (2 * modules + 7) + 2
+    samples = check.get('samples', ())
+    cold = samples[0]['reuse_counters'] if len(samples) == 3 else {}
+    unchanged = samples[1]['reuse_counters'] if len(samples) == 3 else {}
+    edited = samples[2]['reuse_counters'] if len(samples) == 3 else {}
+    useful = (len(samples) == 3 and cold['body_hits'] == 0
+              and unchanged['body_hits'] > 0 and unchanged['snapshot_hits'] > 0
+              and unchanged['body_skips'] > 0 and unchanged['ownership_skips'] > 0
+              and unchanged['body_checks'] < cold['body_checks']
+              and unchanged['ownership_checks'] < cold['ownership_checks']
+              and edited['body_hits'] > 0 and edited['snapshot_hits'] > 0
+              and edited['body_skips'] > 0 and edited['ownership_skips'] > 0
+              and edited['body_checks'] < cold['body_checks']
+              and edited['ownership_checks'] < cold['ownership_checks'])
+    return (reference.get('arm') == 'fresh-stable' and check.get('arm') == 'function-reuse'
+            and reference.get('work_dir') == expected_work and check.get('work_dir') == expected_work
+            and reference.get('scenario_order') == list(QUICK_SCENARIOS)
+            and check.get('scenario_order') == list(QUICK_SCENARIOS)
+            and workload == {'name': 'medium', 'requested_lines': SIZES['medium'],
+                             'actual_lines': actual, 'modules': modules}
+            and useful)
+
+
+def quick_function_reuse(dest, *, deadline_seconds=QUICK_DEADLINE_SECONDS, clock=time.monotonic):
+    """Bounded 50k comparison for the distinct FunctionReuseSession producer."""
+    if (type(deadline_seconds) not in (int, float) or not math.isfinite(deadline_seconds)
+            or deadline_seconds <= 0 or deadline_seconds > QUICK_DEADLINE_SECONDS):
+        raise ValueError('Quick deadline must be finite, positive and at most 300 seconds')
+    dest = Path(dest).resolve()
+    dest.mkdir(parents=True, exist_ok=True)
+    verification_path = dest / 'function-reuse-verification.json'
+    raw_path, report_path = dest / 'function-reuse-raw.json', dest / 'function-reuse-report.md'
+    if raw_path.exists() or report_path.exists():
+        raise ValueError('Function-reuse benchmark evidence already exists')
+    deadline = clock() + deadline_seconds
+    before = pins()
+    raw = {'format': FORMAT, 'phase': 'incomplete', 'mode': 'quick-function-reuse',
+           'benchmark_kind': 'function-reuse', 'deadline_seconds': deadline_seconds,
+           'verification_scope': 'preflight-only', 'scenario_order': list(QUICK_SCENARIOS),
+           'rss_scope': QUICK_RSS_SCOPE, 'rounds': []}
+    scaling.write_json(raw_path, raw)
+    verification_bytes = None
+    try:
+        _require_clean_checkout()
+        if verification_path.exists():
+            verification_bytes = verification_path.read_bytes()
+            verification = json.loads(verification_bytes)
+            if not _valid_function_reuse_preflight(verification, dest, before):
+                raise ValueError('Existing function-reuse preflight does not match exact pins, workload, hits or paths')
+        else:
+            verification = {'format': FORMAT, 'phase': 'incomplete', 'benchmark_kind': 'function-reuse',
+                            'pins': before, 'workloads': {}, 'function_reuse_checks': {},
+                            'scenario_order': list(QUICK_SCENARIOS)}
+            scaling.write_json(verification_path, verification)
+            config = {'mode': 'verify', 'benchmark_kind': 'function-reuse',
+                      'work_dir': str(dest / 'medium' / 'work'),
+                      'workload': {'name': 'medium', 'requested_lines': SIZES['medium'],
+                                   'modules': max(2, SIZES['medium'] // 250)},
+                      'scenarios': list(QUICK_SCENARIOS), 'fingerprint_ir': True}
+            verification['workloads']['medium'] = _launch(
+                dest, {**config, 'arm': 'fresh-stable'}, 'function-reuse-verify-fresh',
+                deadline=deadline, clock=clock)
+            scaling.write_json(verification_path, verification)
+            verification['function_reuse_checks']['medium'] = _launch(
+                dest, {**config, 'arm': 'function-reuse',
+                       'reference': verification['workloads']['medium']},
+                'function-reuse-verify-cache', deadline=deadline, clock=clock)
+            verification['phase'] = 'verify-function-reuse'
+            if not _valid_function_reuse_preflight(verification, dest, before):
+                raise ValueError('Function-reuse preflight did not demonstrate useful body and snapshot hits')
+            if pins() != before:
+                raise ValueError('Compiler/tool drift during function-reuse preflight')
+            verification_bytes = json.dumps(verification, sort_keys=True, indent=2).encode('utf-8') + b'\n'
+            verification_path.write_bytes(verification_bytes)
+        if not verification_bytes:
+            verification_bytes = verification_path.read_bytes()
+        raw['verification'] = verification
+        raw['verification_sha256'] = scaling.sha256(verification_bytes)
+        scaling.write_json(raw_path, raw)
+        reference = verification['workloads']['medium']
+        for index in range(3):
+            row = {'round': index,
+                   'arm_order': list(FUNCTION_REUSE_ARMS if index % 2 == 0 else reversed(FUNCTION_REUSE_ARMS)),
+                   'workloads': {'medium': {}}}
+            raw['rounds'].append(row)
+            for arm in row['arm_order']:
+                config = {'mode': 'measure', 'benchmark_kind': 'function-reuse', 'arm': arm,
+                          'work_dir': reference['work_dir'],
+                          'workload': {k: reference['workload'][k] for k in ('name', 'requested_lines', 'modules')},
+                          'reference': reference, 'scenarios': list(QUICK_SCENARIOS),
+                          'fingerprint_ir': False, 'verification_scope': 'preflight-only'}
+                row['workloads']['medium'][arm] = _launch(
+                    dest, config, f'function-reuse-{index}-medium-{arm}', deadline=deadline, clock=clock)
+                scaling.write_json(raw_path, raw)
+            if clock() >= deadline:
+                raise QuickDeadlineExceeded('Shared quick deadline expired between function-reuse workers')
+        _require_clean_checkout()
+        if clock() >= deadline:
+            raise QuickDeadlineExceeded('Shared quick deadline expired at function-reuse completion')
+        if verification_path.read_bytes() != verification_bytes or pins() != before:
+            raise ValueError('Source/compiler/tool/preflight drift after function-reuse measurement')
+        raw['phase'] = 'quick-function-reuse'
+        raw['summaries'] = _function_reuse_summary(raw)
+        scaling.write_json(raw_path, raw)
+        report_path.write_text(_render_function_reuse(raw))
+        return raw
+    except BaseException as error:
+        raw['phase'] = 'incomplete'
+        raw['error'] = {'type': type(error).__name__, 'message': str(error)}
+        scaling.write_json(raw_path, raw)
+        raise
+
+
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] == '_worker':
@@ -597,7 +836,7 @@ def main(argv=None):
         scaling.write_json(response, record)
         return
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('phase', choices=('verify', 'measure', 'quick'))
+    parser.add_argument('phase', choices=('verify', 'measure', 'quick', 'quick-function-reuse'))
     parser.add_argument('--output-dir', type=Path, required=True)
     parser.add_argument('--sizes', nargs='+', choices=tuple(SIZES), default=['medium'])
     parser.add_argument('--lines', type=int)
@@ -606,6 +845,8 @@ def main(argv=None):
     options = parser.parse_args(args)
     if options.phase == 'quick':
         quick(options.output_dir)
+    elif options.phase == 'quick-function-reuse':
+        quick_function_reuse(options.output_dir)
     elif options.phase == 'verify':
         prepare(options.output_dir, options.sizes, options.lines, options.modules)
     else:

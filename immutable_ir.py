@@ -301,7 +301,18 @@ def freeze_functions(ir, names=None):
     if len(set(selected)) != len(selected):
         raise SnapshotError('Function batch contains duplicate names')
     verify_ir(ir)
-    return tuple(_freeze_function_verified(ir, name) for name in selected)
+    return _freeze_functions_verified(ir, selected)
+
+
+def _freeze_functions_verified(ir, names):
+    """Capture at the private boundary immediately after producer IR verification.
+
+    This is not a public trust switch. Its sole caller is the incremental
+    producer, after `Lowerer.lower()` has completed `verify_ir` successfully.
+    """
+    if type(ir) is not ProgramIR:
+        raise TypeError('verified function capture requires a lowered ProgramIR')
+    return tuple(_freeze_function_verified(ir, name) for name in names)
 
 
 def freeze_function(ir, name):

@@ -62,6 +62,10 @@ class Lowerer:
                  _owned_entry=False):
         if type(stable_bindings) is not bool:
             raise TypeError("stable_bindings must be a boolean")
+        if _function_reuse is not None:
+            from incremental_functions import _Transaction
+            if type(_function_reuse) is not _Transaction:
+                raise TypeError("_function_reuse must be a compiler reuse transaction")
         consumed = getattr(checker, "__dict__", {}).get(_OWNED_LOWERING_CONSUMED, False)
         if consumed and not _owned_entry:
             raise RuntimeError("Checker was already consumed by owned lowering")
@@ -93,6 +97,8 @@ class Lowerer:
         self.specializations = {}
         self.specialization_sites = {}
         self.active_instantiation = None
+        self._active_source_function = None
+        self._reuse_target_is_leaf = {}
 
     def subst(self, value, mapping):
         if isinstance(value, Ty):
@@ -117,7 +123,10 @@ class Lowerer:
         signature = self.function_signatures[name]
         identity = (name, tuple((param.value, mapping[param.value])
                                 for param in signature.params if param.comptime))
-        if identity in self.specializations: return self.specializations[identity]
+        if identity in self.specializations:
+            key = self.specializations[identity]
+            self._record_reuse_recipe(original, mapping, site, key)
+            return key
         if mapping and sum(bool(k[1]) for k in self.specializations) >= affine.MAX_SPECIALIZATIONS:
             raise Fault("E183", "Module exceeds 256 compile-time specializations", original.token)
         key = name
@@ -140,7 +149,64 @@ class Lowerer:
         fn.attrs["constraints"] = []
         self.ir.functions[key] = fn
         self.pending.append((fn, mapping))
+        self._record_reuse_recipe(original, mapping, site, key)
         return key
+
+    def _record_reuse_recipe(self, original, mapping, site, generated_name):
+        if self._function_reuse is None or self._active_source_function is None:
+            return
+        attrs = original.attrs
+        if not mapping:
+            self._active_recipe_invalid = True
+            return
+        target_leaf = self._reuse_target_is_leaf.get(id(original))
+        if target_leaf is None:
+            target_leaf = not any(node.kind == "call" for node in self._source_nodes(original))
+            self._reuse_target_is_leaf[id(original)] = target_leaf
+        if not target_leaf:
+            self._active_recipe_invalid = True
+            return
+        source_id = attrs.get("source_declaration_id")
+        revisions = tuple(attrs.get(field) for field in (
+            "source_signature_sha256", "source_body_sha256", "source_location_sha256"))
+        if (source_id is None or any(type(value) is not str or len(value) != 64
+                                     for value in revisions)):
+            self._active_recipe_invalid = True
+            return
+        from semantic_identity import canonical_substitution
+        ordered_mapping = tuple((key, copy.deepcopy(value)) for key, value in mapping.items())
+        canonical = tuple((key, canonical_substitution(value, self.data))
+                          for key, value in ordered_mapping)
+        if any(value is None for _, value in canonical):
+            self._active_recipe_invalid = True
+            return
+        recipe_key = (source_id, canonical)
+        if recipe_key in self._active_recipe_keys:
+            return
+        self._active_recipe_keys.add(recipe_key)
+        token = copy.deepcopy(site or self.token)
+        self._active_recipe_list.append((source_id, revisions,
+                                         ordered_mapping, canonical, token,
+                                         generated_name))
+
+    @staticmethod
+    def _source_nodes(function):
+        pending = [function]
+        seen = set()
+        while pending:
+            node = pending.pop()
+            if type(node) is not Node or id(node) in seen:
+                continue
+            seen.add(id(node))
+            yield node
+            pending.extend(node.children)
+            for value in node.attrs.values():
+                if type(value) is Node:
+                    pending.append(value)
+                elif type(value) in (list, tuple):
+                    pending.extend(item for item in value if type(item) is Node)
+                elif type(value) is dict:
+                    pending.extend(item for item in value.values() if type(item) is Node)
 
     def _can_transfer_owned_function(self, fn, signature, mapping):
         if (not self._transfer_owned_functions or mapping
@@ -282,17 +348,26 @@ class Lowerer:
             while self.pending:
                 fn, mapping = self.pending.popleft()
                 self.active_instantiation = self.specialization_sites.get(fn.value)
+                self._active_source_function = fn
+                self._active_recipe_list = []
+                self._active_recipe_keys = set()
+                self._active_recipe_invalid = False
                 cacheable = (self._function_reuse is not None and not mapping
                              and fn.kind == "fn" and "test_name" not in fn.attrs
                              and "function_instance_id" in fn.attrs)
                 if cacheable:
                     reused = self._function_reuse.lookup(fn)
-                    if reused is not None:
+                    if (reused is not None
+                            and not self._active_recipe_invalid
+                            and self._function_reuse.prepare_replay(reused, self)):
                         self.ir.functions[fn.value] = reused
                         continue
+                    if reused is not None:
+                        self._function_reuse.discard_lookup(fn)
                 self.node(fn, mapping)
                 if cacheable:
-                    self._function_reuse.capture(fn)
+                    self._function_reuse.capture(fn, tuple(self._active_recipe_list),
+                                                 recipes_valid=not self._active_recipe_invalid)
         # Recheck the concrete specializations, including operators whose legality
         # depends on T (e.g. modulo is invalid for a floating-point instantiation).
         self.ir.records.update(self.data.concrete)
@@ -300,7 +375,7 @@ class Lowerer:
                        children=[*self.ir.records.values(), *self.ir.native_providers.values(), *self.ir.foreign_functions.values(), *self.ir.functions.values()])
         if self.data.concrete:
             self.data.check_storage_depth(program)
-        checked = Checker(program)
+        checked = Checker(program, _analysis_reuse=self._function_reuse)
         with phase("specialization checking"):
             errors = checked.check()
         if errors:
@@ -315,7 +390,7 @@ class Lowerer:
             if owns(Ty(context.value),self.ir.records):
                 raise Fault("E122", "Contexts cannot own heap buffers in v0.1; pass buffers explicitly",context.token)
         with phase("ownership"):
-            check_ownership(self.ir)
+            check_ownership(self.ir, _analysis_reuse=self._function_reuse)
         import math
         def validate_literal(node,negative=False):
             if node.kind=="prefix" and node.value=="-" and node.children[0].kind=="literal":

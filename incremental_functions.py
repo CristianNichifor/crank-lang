@@ -1,19 +1,21 @@
-"""Opt-in, producer-owned reuse of lowered scalar leaf functions.
+"""Opt-in, producer-owned reuse of lowered scalar functions.
 
-This slice skips lowering of eligible bodies, not source checking or whole-program
-analyses. Immutable final snapshots are shared only after those analyses succeed.
-No disk cache or installation of caller-supplied snapshots is supported.
+This slice skips lowering plus concrete body checking and ownership for eligible
+cache hits. Source checking and whole-program analyses remain fresh. Immutable
+final snapshots are shared only after the remaining analyses succeed. No disk
+cache or installation of caller-supplied snapshots is supported.
 """
 from dataclasses import dataclass
 from pathlib import Path
+import copy
 
 from frontend import Node, Ty, NUMBERS, native_only_feature_token
-from immutable_ir import (FunctionSnapshot, _Builder, freeze_functions,
+from immutable_ir import (FunctionSnapshot, _Builder, _freeze_functions_verified,
                           thaw_function)
 
 
 _SCALARS = frozenset(NUMBERS | {'bool', 'void'})
-_LEAF_KINDS = frozenset({'fn', 'param', 'parameter', 'bind', 'name', 'literal',
+_LEAF_KINDS = frozenset({'fn', 'param', 'parameter', 'bind', 'name', 'literal', 'call',
                          'binary', 'prefix', 'cast', 'return', 'if', 'while',
                          'assign', 'break', 'continue', 'expr'})
 
@@ -21,6 +23,15 @@ _LEAF_KINDS = frozenset({'fn', 'param', 'parameter', 'bind', 'name', 'literal',
 def _scalar(ty):
     return (type(ty) is Ty and ty.name in _SCALARS and ty.elem is None
             and ty.size is None and not ty.args)
+
+
+def _replayable_substitution(value):
+    from affine import Affine
+    if type(value) is int:
+        return True
+    if type(value) is Affine:
+        return not value.terms
+    return _scalar(value)
 
 
 def _key(function):
@@ -43,13 +54,15 @@ def _key(function):
     return (identity, function.value, attrs.get('module_id'), *revisions)
 
 
-def _pure_leaf(function):
+def _pure_leaf(function, *, has_generic_calls=False):
     """Classify once when capturing; an unchanged source key reuses the result."""
     pending = [function]
     while pending:
         node = pending.pop()
         if (type(node) is not Node or node.kind not in _LEAF_KINDS
                 or node.attrs.get('borrow_alias') or node.attrs.get('alias_mutable')):
+            return False
+        if node.kind == 'call' and not has_generic_calls:
             return False
         for field in ('resolved', 'type'):
             if node.attrs.get(field) is not None and not _scalar(node.attrs[field]):
@@ -60,6 +73,25 @@ def _pure_leaf(function):
         if node.attrs.get('fields'):
             return False
     return True
+
+
+def _walk_nodes(function):
+    pending = [function]
+    seen = set()
+    while pending:
+        node = pending.pop()
+        if type(node) is not Node or id(node) in seen:
+            continue
+        seen.add(id(node))
+        yield node
+        pending.extend(node.children)
+        for value in node.attrs.values():
+            if type(value) is Node:
+                pending.append(value)
+            elif type(value) in (list, tuple):
+                pending.extend(item for item in value if type(item) is Node)
+            elif type(value) is dict:
+                pending.extend(item for item in value.values() if type(item) is Node)
 
 
 def _capture_lowered_body(function):
@@ -78,6 +110,7 @@ class _Entry:
     body: FunctionSnapshot
     final: FunctionSnapshot
     dependencies: object
+    recipes: tuple = ()
 
 
 class _Transaction:
@@ -86,6 +119,19 @@ class _Transaction:
         self.disabled = disabled
         self.bodies = {}
         self.reused = set()
+        self.recipes = {}
+        self.eligible_functions = 0
+        self.body_hits = 0
+        self.snapshot_hits = 0
+        self.snapshots_built = 0
+        self.body_checks = 0
+        self.body_skips = 0
+        self.ownership_checks = 0
+        self.ownership_skips = 0
+        self._authorized_roots = {}
+        self._target_index_owner = None
+        self._target_index = None
+        self.remapped = set()
 
     def lookup(self, function):
         key = None if self.disabled else _key(function)
@@ -95,13 +141,123 @@ class _Transaction:
         if previous is None or previous.key != key:
             return None
         self.bodies[key[0]] = (key, previous.body)
+        self.recipes[key[0]] = previous.recipes
         self.reused.add(key[0])
         return thaw_function(previous.body)
 
-    def capture(self, function):
+    def capture(self, function, recipes=(), *, recipes_valid=True):
         key = None if self.disabled else _key(function)
-        if key is not None and _pure_leaf(function):
+        call_names = {recipe[5] for recipe in recipes}
+        seen_calls = {node.attrs.get('callee') for node in _walk_nodes(function)
+                      if node.kind == 'call'}
+        eligible = (key is not None and recipes_valid
+                    and seen_calls <= call_names
+                    and _pure_leaf(function, has_generic_calls=bool(recipes)))
+        if eligible:
+            self.eligible_functions += 1
+        if eligible:
             self.bodies[key[0]] = (key, _capture_lowered_body(function))
+            self.recipes[key[0]] = tuple(recipes)
+
+    def prepare_replay(self, function, lowerer):
+        key = _key(function)
+        recipes = self.recipes.get(key[0], ()) if key else ()
+        if self._target_index_owner != id(lowerer):
+            targets = {}
+            for candidate in lowerer.checker.functions.values():
+                source_id = candidate.attrs.get('source_declaration_id')
+                if source_id is not None:
+                    if source_id in targets:
+                        targets[source_id] = None
+                    else:
+                        targets[source_id] = candidate
+            self._target_index_owner = id(lowerer)
+            self._target_index = targets
+        self._current_targets = self._target_index
+        if not recipes:
+            self._authorized_roots[id(function)] = key
+            self.body_hits += 1
+            return True
+        requests = []
+        for source_id, revisions, mapping, canonical, site, old_name in recipes:
+            target = self._current_targets.get(source_id)
+            if target is None:
+                return False
+            if tuple(target.attrs.get(field) for field in (
+                    'source_signature_sha256', 'source_body_sha256',
+                    'source_location_sha256')) != revisions:
+                return False
+            from semantic_identity import canonical_substitution
+            if tuple((name, canonical_substitution(value, lowerer.data))
+                     for name, value in mapping) != canonical:
+                return False
+            if any(not _replayable_substitution(value) for _, value in mapping):
+                return False
+            requests.append((target.value, copy.deepcopy(dict(mapping)), copy.deepcopy(site), old_name))
+        # All checks finish before mutating specialization order/name state.
+        remaps = {}
+        for target_name, mapping, site, old_name in requests:
+            new_name = lowerer.specialize(target_name, mapping, site)
+            remaps[old_name] = new_name
+        if any(old_name != new_name for old_name, new_name in remaps.items()):
+            self._remap_calls(function, remaps)
+            self.remapped.add(key[0])
+            self.bodies[key[0]] = (key, _capture_lowered_body(function))
+            self.recipes[key[0]] = tuple(
+                (source_id, revisions, mapping, canonical, site,
+                 remaps.get(old_name, old_name))
+                for source_id, revisions, mapping, canonical, site, old_name in recipes)
+        self._authorized_roots[id(function)] = key
+        self.body_hits += 1
+        return True
+
+    def discard_lookup(self, function):
+        key = _key(function)
+        if key is not None:
+            self.bodies.pop(key[0], None)
+            self.recipes.pop(key[0], None)
+            self.reused.discard(key[0])
+
+    @staticmethod
+    def _remap_calls(function, remaps):
+        pending = [function]
+        seen = set()
+        while pending:
+            node = pending.pop()
+            if type(node) is not Node or id(node) in seen:
+                continue
+            seen.add(id(node))
+            if node.kind == 'call' and node.attrs.get('callee') in remaps:
+                new_name = remaps[node.attrs['callee']]
+                node.attrs['callee'] = new_name
+                if node.children and node.children[0].kind == 'name':
+                    node.children[0].value = new_name
+            pending.extend(node.children)
+            for value in node.attrs.values():
+                if type(value) is Node:
+                    pending.append(value)
+                elif type(value) in (list, tuple):
+                    pending.extend(item for item in value if type(item) is Node)
+                elif type(value) is dict:
+                    pending.extend(item for item in value.values() if type(item) is Node)
+
+    def skip_body_check(self, function, checker):
+        result = self._authorized(function)
+        if result:
+            self.body_skips += 1
+        return result
+
+    def skip_ownership(self, function, ir):
+        result = self._authorized(function)
+        if result:
+            self.ownership_skips += 1
+        return result
+
+    def _authorized(self, function):
+        key = _key(function)
+        if key is None or key[0] not in self.reused:
+            return False
+        return self._authorized_roots.get(id(function)) == key
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,6 +268,12 @@ class FunctionCompilation:
     snapshots: tuple
     lowered_body_hits: int
     snapshot_hits: int
+    eligible_functions: int = 0
+    body_checks: int = 0
+    body_skips: int = 0
+    ownership_checks: int = 0
+    ownership_skips: int = 0
+    snapshots_built: int = 0
 
     def snapshot(self, name):
         return next(snapshot for snapshot in self.snapshots if snapshot.name == name)
@@ -120,9 +282,10 @@ class FunctionCompilation:
 class FunctionReuseSession:
     """Experimental strict-bootstrap client, retaining one successful program.
 
-    All source checking, concrete checking and cross-function lifetime/effect
-    analyses run on every request. Only eligible leaf-body lowering and final
-    snapshot construction can be skipped. No speedup is implied.
+    Source checking and cross-function analyses run on every request. Eligible
+    hits skip body lowering, concrete body checking and ownership. Final
+    snapshot construction can also be reused after dependency validation. No
+    speedup is implied.
     """
     def __init__(self):
         from semantic_session import SemanticSession
@@ -167,30 +330,39 @@ class FunctionReuseSession:
             ir = lower(checker, stable_bindings=True, _function_reuse=transaction)
             dependencies = checked_function_dependencies(ir)
             reusable = {}
+            eligible = {}
             for name, function in ir.functions.items():
                 key = _key(function)
                 previous = self._entries.get(key[0]) if key is not None else None
-                if (previous is not None and key[0] in transaction.reused
-                        and previous.key == key and previous.dependencies == dependencies[name]
-                        and not dependencies[name].whole_program_fallback):
-                    reusable[name] = previous.final
-            missing = tuple(name for name in ir.functions if name not in reusable)
-            fresh = {snapshot.name: snapshot for snapshot in freeze_functions(ir, missing)}
-            snapshots = tuple(reusable.get(name) or fresh[name] for name in ir.functions)
+                staged = transaction.bodies.get(key[0]) if key is not None else None
+                if (staged is not None and not dependencies[name].whole_program_fallback):
+                    eligible[name] = (key, staged, dependencies[name])
+                    if (previous is not None and key[0] in transaction.reused
+                            and key[0] not in transaction.remapped
+                            and previous.key == key
+                            and previous.dependencies == dependencies[name]):
+                        reusable[name] = previous.final
+            missing = tuple(name for name in eligible if name not in reusable)
+            fresh = {snapshot.name: snapshot for snapshot in
+                     _freeze_functions_verified(ir, missing)}
+            snapshots = tuple(reusable.get(name) or fresh[name] for name in eligible)
             replacement = {}
-            for snapshot in snapshots:
-                key = _key(ir.functions[snapshot.name])
-                if (key is not None and key[0] in transaction.bodies
-                        and not dependencies[snapshot.name].whole_program_fallback):
-                    body_key, body = transaction.bodies[key[0]]
-                    replacement[key[0]] = _Entry(body_key, body, snapshot,
-                                                  dependencies[snapshot.name])
+            for name, snapshot in zip(eligible, snapshots):
+                key, (body_key, body), dependency = eligible[name]
+                replacement[key[0]] = _Entry(body_key, body, snapshot, dependency,
+                                              transaction.recipes.get(key[0], ()))
             after = dep._manifest_for_loader(loader, invocation, resolved,
                                              self._guard._runtime.identity)
             if after != before:
                 raise dep.DependencyChanged('Dependencies changed during function reuse')
             self._validate()
-            result = FunctionCompilation(ir, snapshots, len(transaction.reused), len(reusable))
+            transaction.snapshot_hits = len(reusable)
+            transaction.snapshots_built = len(fresh)
+            result = FunctionCompilation(
+                ir, snapshots, transaction.body_hits, len(reusable),
+                len(eligible), transaction.body_checks, transaction.body_skips,
+                transaction.ownership_checks, transaction.ownership_skips,
+                len(fresh))
             self._entries = replacement
             return result
         except CompilerDrift:
