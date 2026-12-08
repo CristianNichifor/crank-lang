@@ -47,23 +47,22 @@ case $(uname -m) in
 esac
 reference_dir="$RUNNER_TEMP/unified-reference-compilers"
 mkdir -p "$reference_dir"
+archive_cache="${REFERENCE_ARCHIVE_CACHE:-$RUNNER_TEMP/unified-reference-archives}"
+mkdir -p "$archive_cache"
+source scripts/ci_reference_archives.sh
 # Verify every archive before extraction; never use the runner's mutable tools.
 extract_reference() {
-  local url=$1 checksum=$2 destination=$3
-  local archive="$reference_dir/download.tar"
-  curl --fail --location --http1.1 --retry 3 --retry-all-errors --retry-delay 2 \
-    --connect-timeout 30 --max-time 300 --retry-max-time 900 \
-    --proto '=https' --tlsv1.2 "$url" --output "$archive"
-  printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --status
+  local url=$1 checksum=$2 archive_name=$3 destination=$4
+  local archive="$archive_cache/$archive_name"
+  fetch_reference_archive "$url" "$checksum" "$archive"
   mkdir -p "$destination"
   tar -xf "$archive" --strip-components=1 -C "$destination"
-  rm "$archive"
 }
-extract_reference "https://ziglang.org/download/0.17.1/zig-$(uname -m)-linux-0.17.1.tar.xz" "$zig_sha" "$reference_dir/zig"
-extract_reference "https://go.dev/dl/go1.27.4.linux-$go_arch.tar.gz" "$go_sha" "$reference_dir/go"
+extract_reference "https://ziglang.org/download/0.17.1/zig-$(uname -m)-linux-0.17.1.tar.xz" "$zig_sha" "zig-0.17.1-$(uname -m)-$zig_sha.tar.xz" "$reference_dir/zig"
+extract_reference "https://go.dev/dl/go1.27.4.linux-$go_arch.tar.gz" "$go_sha" "go1.27.4-$go_arch-$go_sha.tar.gz" "$reference_dir/go"
 for component in rustc rust-std; do
   if [[ $component == rustc ]]; then checksum=$rustc_sha; else checksum=$rust_std_sha; fi
-  extract_reference "https://static.rust-lang.org/dist/2026-10-01/$component-1.99.0-$(uname -m)-unknown-linux-gnu.tar.xz" "$checksum" "$reference_dir/$component"
+  extract_reference "https://static.rust-lang.org/dist/2026-10-01/$component-1.99.0-$(uname -m)-unknown-linux-gnu.tar.xz" "$checksum" "$component-1.99.0-$(uname -m)-$checksum.tar.xz" "$reference_dir/$component"
   "$reference_dir/$component/install.sh" --prefix="$reference_dir/rust" --disable-ldconfig
   rm -rf "$reference_dir/$component"
 done
