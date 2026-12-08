@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from frontend import Fault
 from ir import lower
-from modules import ParseCache
+from modules import ModuleLoader, ParseCache
 import semantic_dependencies as dependencies
 from semantic_dependencies import capture_manifest, DependencyChanged
 
@@ -100,6 +100,85 @@ class DependencyManifestTests(unittest.TestCase):
         after = self.capture(entry)
         self.assertNotEqual(before.key, after.key)
         self.assertEqual(after.imports[0].resolved_path, str(shadow))
+
+    def test_local_core_shadow_appearing_during_lowering_rejects_capture(self):
+        entry = self.write('main.uni', 'import core.text.{Text}\nfn main(){}')
+        def mutate(checker):
+            result = lower(checker)
+            self.write('core/text.uni', 'export type Text {value:i32}')
+            return result
+        with patch('semantic_dependencies.lower', side_effect=mutate):
+            with self.assertRaises(DependencyChanged):
+                self.capture(entry)
+
+    def test_selected_local_file_removed_or_replaced_by_directory_rejects_capture(self):
+        entry = self.write('main.uni', 'import core.text.{Text}\nfn main(){}')
+        for replacement in ('missing', 'directory'):
+            with self.subTest(replacement=replacement):
+                shadow = self.write('core/text.uni', 'export type Text {value:i32}')
+                def mutate(checker):
+                    result = lower(checker)
+                    shadow.unlink()
+                    if replacement == 'directory':
+                        shadow.mkdir()
+                    return result
+                with patch('semantic_dependencies.lower', side_effect=mutate), \
+                     patch('semantic_dependencies.DependencyManifest', wraps=dependencies.DependencyManifest) as publish:
+                    with self.assertRaises(DependencyChanged):
+                        self.capture(entry)
+                    publish.assert_not_called()
+                if shadow.is_dir():
+                    shadow.rmdir()
+                # The failed capture does not prevent a subsequent valid capture.
+                self.capture(entry)
+
+    def test_dangling_local_core_link_becoming_file_rejects_capture(self):
+        entry = self.write('main.uni', 'import core.text.{Text}\nfn main(){}')
+        shadow = self.root / 'core/text.uni'
+        shadow.parent.mkdir()
+        target = self.root / 'replacement.uni'
+        shadow.symlink_to(target)
+        before = self.capture(entry)
+        probe = next(probe for probe in before.resolution_probes if probe.path == str(shadow))
+        self.assertFalse(probe.is_file)
+        def mutate(checker):
+            result = lower(checker)
+            target.write_text('export type Text {value:i32}')
+            return result
+        with patch('semantic_dependencies.lower', side_effect=mutate):
+            with self.assertRaises(DependencyChanged):
+                self.capture(entry)
+        after = self.capture(entry)
+        self.assertNotEqual(before.key, after.key)
+        self.assertEqual(after.imports[0].resolved_path, str(target))
+
+    def test_resolution_probes_are_ordered_frozen_and_detached(self):
+        self.write('shared.uni', 'export fn value()->i32{return 1}')
+        library = self.write('nested/lib.uni', 'import other.{other}\nexport fn second()->i32{return other()}')
+        other = self.write('nested/other.uni', 'export fn other()->i32{return 2}')
+        entry = self.write('main.uni', 'import shared.{value}\nimport nested.lib.{second}\nfn main(){}')
+        manifest = self.capture(entry)
+        expected = [str(self.root / 'shared.uni'), str(library), str(other)]
+        self.assertEqual([probe.path for probe in manifest.resolution_probes], expected)
+        self.assertTrue(all(probe.is_file for probe in manifest.resolution_probes))
+        self.assertEqual(manifest.format, 'unified.semantic-dependencies.v2')
+        self.assertEqual(manifest.revalidate(parse_cache=self.cache), manifest)
+        with self.assertRaises(FrozenInstanceError):
+            manifest.resolution_probes[0].is_file = False
+        detached = manifest.to_dict()
+        detached['resolution_probes'][0]['is_file'] = False
+        self.assertTrue(manifest.resolution_probes[0].is_file)
+
+    def test_non_core_resolution_still_uses_only_local_target(self):
+        entry, library = self.program()
+        plain = ModuleLoader()
+        self.assertEqual(plain.resolve_import(entry, 'lib'), library)
+        missing = plain.resolve_import(entry, 'missing.library')
+        self.assertEqual(missing, self.root / 'missing/library.uni')
+        entry.write_text('import missing.library.{value}\nfn main(){}')
+        with self.assertRaises(Fault) as caught:
+            self.capture(entry)
+        self.assertEqual(caught.exception.diagnostic.code, 'E202')
 
     def test_equal_source_paths_and_symlink_targets_remain_distinct(self):
         a = self.write('a.uni', 'fn main(){}')

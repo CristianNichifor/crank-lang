@@ -1,0 +1,45 @@
+module workload.lexer
+import core.text.{Text,from_slice}
+import core.utf8.{validate}
+import core.owned_list.{List,new,push}
+
+// kind: name=1, integer=2, '='=3, '+'=4, '*'=5, ';'=6, let=7.
+export type Token { kind: u8, spelling: Text, value: u64 }
+fn letter(b: u8) -> bool { return b >= 97 and b <= 122 }
+fn digit(b: u8) -> bool { return b >= 48 and b <= 57 }
+export fn tokenize(data: []u8) -> !List(Token) {
+    if data.len > 65536 { return fail("source too large") }
+    try validate(data)
+    mut tokens = try new(Token)
+    mut i: usize = 0
+    while i < data.len {
+        let b = data[i]
+        if b == 32 or b == 9 or b == 10 or b == 13 { i += 1; continue }
+        let start = i
+        mut kind: u8 = 0
+        mut value: u64 = 0
+        if letter(b) {
+            kind = 1
+            while i < data.len and (letter(data[i]) or digit(data[i]) or data[i] == 95) { i += 1 }
+            if data[start..i] == [3]u8 {108,101,116} { kind = 7 }
+        } else if digit(b) {
+            kind = 2
+            while i < data.len and digit(data[i]) {
+                let d = (data[i] - 48) as u64
+                if value > (2147483647 - d) / 10 { return fail("integer overflow") }
+                value = value * 10 + d
+                i += 1
+            }
+        } else {
+            if b == 61 { kind = 3 }
+            else if b == 43 { kind = 4 }
+            else if b == 42 { kind = 5 }
+            else if b == 59 { kind = 6 }
+            else { return fail("invalid character") }
+            i += 1
+        }
+        let spelling = try from_slice(data[start..i])
+        try push(Token,mut tokens,Token { kind: kind, spelling: move spelling, value: value })
+    }
+    return move tokens
+}
