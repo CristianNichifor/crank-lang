@@ -11,6 +11,35 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class IncrementalFunctionTests(unittest.TestCase):
+    def test_capture_purity_fuses_nested_call_and_leaf_checks(self):
+        from frontend import Node, Token
+        from incremental_functions import _capture_is_pure
+
+        token = Token('identifier', 'x', 0, 1, 1, 1)
+        shared = Node('literal', token, attrs={})
+        call = Node('call', token, attrs={'callee': 'leaf'})
+        root = Node('fn', token, children=[shared, shared],
+                    attrs={'metadata': {'nested': [call]}})
+        self.assertTrue(_capture_is_pure(root, {'leaf'}))
+        self.assertFalse(_capture_is_pure(root, set()))
+        shared.attrs['alias_mutable'] = True
+        self.assertFalse(_capture_is_pure(root, {'leaf'}))
+        shared.attrs.pop('alias_mutable')
+        root.attrs['metadata']['nested'].append(Node('record', token))
+        self.assertFalse(_capture_is_pure(root, {'leaf'}))
+
+    def test_capture_purity_rejects_malformed_executable_collections(self):
+        from frontend import Node, Token
+        from incremental_functions import _capture_is_pure
+
+        token = Token('identifier', 'x', 0, 1, 1, 1)
+        self.assertFalse(_capture_is_pure(Node('fn', token, children=[None]), set()))
+        for field in ('body', 'else', 'params'):
+            for value in (None, 'not a node list', [None]):
+                with self.subTest(field=field, value=value):
+                    node = Node('fn', token, attrs={field: value})
+                    self.assertFalse(_capture_is_pure(node, set()))
+
     def client(self, body):
         with tempfile.TemporaryDirectory() as directory:
             script = Path(directory) / 'client.py'

@@ -110,6 +110,18 @@ class MemoryEmitter(FunctionEmitter):
                 self.env[p.value] = local_get(i)
             elif self.can_promote(p, ty):
                 self.env[p.value] = i
+            elif (ty.name == "slice" and not p.attrs["mutable"] and not p.attrs.get("readonly")
+                    and not self.owns(ty) and p.attrs["binding"] in loop_slices
+                    and p.attrs["binding"] not in self.address_taken):
+                # Ordinary internal call lowering stages slice arguments into
+                # caller-frame descriptor snapshots before evaluating later
+                # operands. That snapshot stays live until return; reuse its
+                # address when this callee only needs cached loop fields.
+                self.env[p.value] = local_get(i)
+                data, length = self.local(Ty("u32")), self.local(Ty("usize"))
+                self.setup += local_get(i) + memory_op("i32.load", offset=self.layout(ty).offset("data")) + local_set(data)
+                self.setup += local_get(i) + load(Ty("usize"), self.layout(ty).offset("len")) + local_set(length)
+                self.slice_fields[p.attrs["binding"]] = (data, length)
             else:
                 # Slice descriptors copy even for mutable parameters; their data
                 # pointer still refers to the caller's backing storage.
@@ -119,13 +131,6 @@ class MemoryEmitter(FunctionEmitter):
                 if self.owns(ty):
                     self.cleanup.current.add_owner(address, ty)
                     self.bindings[p.attrs["binding"]] = address
-                if (ty.name == "slice" and not p.attrs["mutable"] and not p.attrs.get("readonly")
-                        and not self.owns(ty) and p.attrs["binding"] in loop_slices
-                        and p.attrs["binding"] not in self.address_taken):
-                    data, length = self.local(Ty("u32")), self.local(Ty("usize"))
-                    self.setup += address + memory_op("i32.load", offset=self.layout(ty).offset("data")) + local_set(data)
-                    self.setup += address + load(Ty("usize"), self.layout(ty).offset("len")) + local_set(length)
-                    self.slice_fields[p.attrs["binding"]] = (data, length)
 
     def can_promote(self, binding, ty):
         return not binding.attrs.get("readonly") and ty.name in SCALARS and binding.attrs["binding"] not in self.address_taken

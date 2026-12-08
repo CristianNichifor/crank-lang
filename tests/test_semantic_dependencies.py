@@ -1,7 +1,9 @@
 """Dependency identity never authorizes reuse of checked mutable compiler state."""
 from dataclasses import FrozenInstanceError, replace
+from hashlib import sha256
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -260,6 +262,38 @@ class DependencyManifestTests(unittest.TestCase):
         with patch('semantic_dependencies._compiler_identity', side_effect=[before.compiler, changed]):
             with self.assertRaises(DependencyChanged):
                 self.capture(entry)
+
+    def test_compiler_executable_digest_matches_full_content_hash(self):
+        executable = Path(sys.executable).resolve(strict=True)
+        with patch('semantic_dependencies.sys.executable', str(executable)):
+            identity = dependencies._compiler_identity()
+        self.assertEqual(identity.executable, str(executable))
+        self.assertEqual(identity.executable_sha256,
+                         sha256(executable.read_bytes()).hexdigest())
+
+    def test_compiler_executable_digest_rehashes_mutation_across_buffers(self):
+        executable = self.root / 'python-image'
+        executable.write_bytes(b'a' * 600_000)
+        original_stat = executable.stat()
+        with patch('semantic_dependencies.sys.executable', str(executable)):
+            before = dependencies._compiler_identity()
+            with executable.open('r+b') as stream:
+                stream.seek(262_144 + 37)
+                stream.write(b'b')
+            os.utime(executable, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+            after = dependencies._compiler_identity()
+        self.assertEqual(before.executable, after.executable)
+        self.assertEqual(executable.stat().st_size, original_stat.st_size)
+        self.assertEqual(executable.stat().st_mtime_ns, original_stat.st_mtime_ns)
+        self.assertNotEqual(before.executable_sha256, after.executable_sha256)
+        self.assertEqual(after.executable_sha256,
+                         sha256(executable.read_bytes()).hexdigest())
+
+    def test_compiler_identity_preserves_missing_executable_error(self):
+        executable = self.root / 'missing-python'
+        with patch('semantic_dependencies.sys.executable', str(executable)):
+            with self.assertRaises(FileNotFoundError):
+                dependencies._compiler_identity()
 
 
 if __name__ == '__main__':

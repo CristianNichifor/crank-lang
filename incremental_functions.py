@@ -55,44 +55,52 @@ def _key(function):
     return (identity, function.value, attrs.get('module_id'), *revisions)
 
 
-def _pure_leaf(function, *, has_generic_calls=False):
-    """Classify once when capturing; an unchanged source key reuses the result."""
-    pending = [function]
-    while pending:
-        node = pending.pop()
-        if (type(node) is not Node or node.kind not in _LEAF_KINDS
-                or node.attrs.get('borrow_alias') or node.attrs.get('alias_mutable')):
-            return False
-        if node.kind == 'call' and not has_generic_calls:
-            return False
-        for field in ('resolved', 'type'):
-            if node.attrs.get(field) is not None and not _scalar(node.attrs[field]):
-                return False
-        pending.extend(node.children)
-        for field in ('body', 'else', 'params'):
-            pending.extend(node.attrs.get(field, ()))
-        if node.attrs.get('fields'):
-            return False
-    return True
-
-
-def _walk_nodes(function):
+def _capture_is_pure(function, call_names):
+    """Check call coverage and leaf purity during one graph traversal."""
     pending = [function]
     seen = set()
     while pending:
-        node = pending.pop()
-        if type(node) is not Node or id(node) in seen:
-            continue
-        seen.add(id(node))
-        yield node
-        pending.extend(node.children)
-        for value in node.attrs.values():
-            if type(value) is Node:
-                pending.append(value)
-            elif type(value) in (list, tuple):
-                pending.extend(item for item in value if type(item) is Node)
-            elif type(value) is dict:
-                pending.extend(item for item in value.values() if type(item) is Node)
+        value = pending.pop()
+        kind = type(value)
+        if kind is Node:
+            node = value
+            if id(node) in seen:
+                continue
+            seen.add(id(node))
+            if (node.kind not in _LEAF_KINDS or node.attrs.get('borrow_alias')
+                    or node.attrs.get('alias_mutable')):
+                return False
+            if node.kind == 'call' and node.attrs.get('callee') not in call_names:
+                return False
+            for field in ('resolved', 'type'):
+                if node.attrs.get(field) is not None and not _scalar(node.attrs[field]):
+                    return False
+            if node.attrs.get('fields'):
+                return False
+            # Child and executable-body collections must contain nodes. The
+            # checked IR guarantees this; keep a corrupted value fail-closed.
+            collections = [node.children]
+            collections.extend(node.attrs.get(field, ())
+                               for field in ('body', 'else', 'params'))
+            if any(type(items) not in (list, tuple)
+                   or any(type(item) is not Node for item in items)
+                   for items in collections):
+                return False
+            pending.extend(node.children)
+            pending.extend(node.attrs.values())
+        elif kind is dict:
+            if id(value) in seen:
+                continue
+            seen.add(id(value))
+            for key, item in value.items():
+                pending.append(key)
+                pending.append(item)
+        elif kind in (list, tuple):
+            if id(value) in seen:
+                continue
+            seen.add(id(value))
+            pending.extend(value)
+    return True
 
 
 def _capture_lowered_body(function):
@@ -145,11 +153,8 @@ class _Transaction:
     def capture(self, function, recipes=(), *, recipes_valid=True):
         key = None if self.disabled else _key(function)
         call_names = {recipe[5] for recipe in recipes}
-        seen_calls = {node.attrs.get('callee') for node in _walk_nodes(function)
-                      if node.kind == 'call'}
         eligible = (key is not None and recipes_valid
-                    and seen_calls <= call_names
-                    and _pure_leaf(function, has_generic_calls=bool(recipes)))
+                    and _capture_is_pure(function, call_names))
         if eligible:
             self.eligible_functions += 1
         if eligible:

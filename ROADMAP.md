@@ -3,6 +3,37 @@
 Each stage must preserve interpreter/native/Wasm agreement, diagnostic rejection
 cases, checked runtime failures, and ownership/lifetime sanitizer coverage.
 
+## Current execution priority: performance
+
+The sections below retain the implementation history. Current work prioritizes
+measured compiler and runtime costs over language expansion:
+
+1. Reduce cold persistent-session overhead, starting with profiles of snapshot
+   capture and repeated compiler walks. Preserve mutation isolation, complete
+   dependency validation, and atomic publication of successful cache entries.
+2. Improve unchanged and single-function edit reuse. Measure cold, unchanged,
+   leaf-body, and interface-edit requests separately; scalar reuse does not prove
+   aggregate-heavy applications benefit.
+3. Reduce Direct Wasm memory traffic on the allocation-free borrowing workload.
+   Use emitted instruction evidence and differential tests to select changes;
+   timing differences alone do not identify their cause. Evaluation order,
+   aliasing, checked arithmetic, bounds checks, and cleanup remain mandatory.
+4. Optimize library hashing, validation, copying, and collection layout only
+   when profiles show they dominate representative workloads.
+
+Use short focused tests during implementation, hosted correctness gates, and
+bounded paired benchmarks on a frozen revision. Report compile/emission,
+native compilation/linking, guest execution, startup, and whole-process memory
+separately where measured. A reduction in instruction count is not by itself a
+runtime speedup, and cumulative worker RSS is not isolated cache memory.
+
+The bounded self-hosted lexer/parser remain available, but further semantic
+checking, control flow, and module expansion are deferred until the performance
+foundation improves. Broader ABI expansion, SIMD, concurrency, and hardware
+features are also outside this immediate work.
+
+## Foundation implementation history
+
 1. **Implemented: bounded integer comptime.** `comptime N: usize`, affine array
    lengths, explicit `where` requirements, conservative proofs, concrete rechecking,
    specialization reuse and hard limits. See SPEC.md for the supported subset.

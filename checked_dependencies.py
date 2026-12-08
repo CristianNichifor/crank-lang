@@ -437,16 +437,23 @@ def checked_function_dependencies(ir):
             for name in owners:
                 fallback_by_function[name].add('duplicate function instance identity')
 
+    function_refs = {}
+
     def function_ref(name):
+        cached = function_refs.get(name)
+        if cached is not None:
+            return cached
         info = metadata.get(name)
         if info is None:
             return None
         source_id, instance, signature, body, _, generic = info
         if instance is None:
             return None
-        return FunctionDependencyRef(
+        result = FunctionDependencyRef(
             instance, signature, body, generic,
             layouts_by_function[name], facts_by_function[name])
+        function_refs[name] = result
+        return result
 
     direct_refs = {}
     direct_names = {}
