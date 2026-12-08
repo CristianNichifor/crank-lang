@@ -1,0 +1,16 @@
+// expect: E172
+import core.pool.{Pool,Handle,new,insert,get_ref,remove}
+
+fn attempt(pool: mut Pool(i32), handle: Handle) -> !void {
+    let value = try remove(i32, mut pool, handle)
+    assert(value == 0)
+    return
+}
+fn main() -> !void {
+    mut pool = try new(i32)
+    let handle = try insert(i32, mut pool, 4)
+    let borrowed = try get_ref(i32, pool, handle)
+    attempt(mut pool, handle) catch assert(true)
+    print(borrowed)
+    return
+}

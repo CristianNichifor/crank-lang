@@ -1,0 +1,38 @@
+# Generational pools
+
+`core.pool` stores values densely and gives callers copyable handles. A handle
+identifies one pool, one slot and one slot generation. Removing an entry swaps
+the last dense value into its place and updates that value's slot mapping.
+Lookup and removal therefore do not depend on dense order.
+
+See [generational-pool.uni](../examples/generational-pool.uni) for an owning
+`Buffer(u8)` example. It exercises removal and slot reuse, verifies that stale
+and foreign handles fail lookup, and checks that all values and pool storage are
+released when its helper returns.
+
+`contains` returns false for a stale or foreign handle. `get_ref` and `remove`
+return the ordinary error `invalid handle` for either case. A removed slot is
+reused in constant time with its generation incremented. At the maximum
+generation, removal retires the slot permanently instead of allowing wraparound.
+`replace(T, mut pool, handle, value) -> !T` swaps the stored value and returns
+the previous owner without allocating. The handle and generation remain valid,
+so graph edges can keep referring to the same logical node through an update.
+For an invalid handle, replacement leaves the pool unchanged and drops the
+offered value through ordinary error cleanup.
+`get_ref` borrows the stored value from the pool; the borrow cannot outlive the
+pool. Values are moved into and out of the pool, so ordinary owner cleanup
+applies.
+
+Insertion reserves dense-value and slot capacity before changing the logical
+contents. Allocation failure preserves all existing handles and values and
+drops the offered value through ordinary error cleanup. Private capacity may
+have grown before a later reservation fails. Construction obtains an
+`identity_token`; tokens are unique only within their originating runtime
+instance. Handles must not be serialized or transferred between instances.
+The current implementation is single-threaded.
+
+## Run the example
+
+```sh
+python uni.py run examples/generational-pool.uni
+```

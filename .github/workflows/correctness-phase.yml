@@ -30,6 +30,13 @@ jobs:
           node-version: '24.11.1'
           architecture: "${{ inputs.arch }}"
           package-manager-cache: false
+      - name: Restore pinned reference compiler archive cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/unified-reference-archives
+          key: compiler-archives-v1-${{ runner.os }}-${{ inputs.arch }}-${{ hashFiles('scripts/ci_bootstrap.sh') }}
+      # Only raw, SHA-pinned archives are cached; ci_bootstrap.sh rehashes each
+      # cache hit before extraction. A cold run still downloads each archive.
       - name: Install LLVM and pinned reference compilers
         run: bash scripts/ci_bootstrap.sh
       - name: Install hash-pinned standalone Wasmtime

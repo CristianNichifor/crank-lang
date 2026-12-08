@@ -120,8 +120,8 @@ complete module or fixture boundaries and coverage accounting.
 
 Workflows use `contents: read`, GitHub-hosted runners and checkouts without
 persisted credentials. They do not publish packages or deploy the project.
-External actions remain pinned to full commit SHAs. No compiler artifact cache
-is introduced by this change.
+External actions remain pinned to full commit SHAs. Correctness CI does not
+restore generated Crank artifacts from previous runs.
 
 Each phase job has a 90-minute ceiling. Unit and corpus subprocesses have
 2400-second outer deadlines; Wasmtime has 1200 seconds. CI retains
@@ -145,3 +145,15 @@ attribute costs and must not be reported as benchmark timings.
 
 Use the default `mode=benchmark` for the paired timing protocol. Neither mode
 runs automatically on pull requests.
+
+### Reference compiler archive cache
+
+Correctness shards cache the pinned Zig, Go, rustc and rust-std download archives,
+keyed by runner OS, architecture and the bootstrap script hash. Only raw archives
+are cached; installed compiler trees are rebuilt in each ephemeral runner. Every
+cache hit is checked against its expected SHA-256 before extraction. Invalid
+entries are discarded, and replacement downloads must pass the same check.
+
+This avoids repeated downloads on warm runs. It does not deduplicate sibling
+misses on a cold run, cache LLVM's apt installation, or bypass tool-version and
+binary-hash metadata checks. Timing savings have not yet been measured.
