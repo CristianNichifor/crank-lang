@@ -27,7 +27,8 @@ def receipt(config, *, measured=False):
         samples.append(row)
     return {'phase': 'measured' if measured else 'verified', 'arm': arm,
             'work_dir': config['work_dir'],
-            'workload': {'name': 'medium', 'requested_lines': 50000, 'actual_lines': 50009, 'modules': 200},
+            'workload': {'name': 'medium', 'requested_lines': 50000,
+                         'actual_lines': bench.expected_workload_lines(50000, 200), 'modules': 200},
             'compiler': {'revision': 'fake'}, 'max_entries': 1 if arm == 'session' else None,
             'scenario_order': scenarios, 'samples': samples,
             'verification_scope': config.get('verification_scope', 'full'),

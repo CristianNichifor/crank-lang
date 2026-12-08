@@ -35,15 +35,13 @@ def emitted_receipt(config, *, measured=False, hits=(0, 2, 1)):
                 'reused_bodies': hits[index],
             }
         samples.append(sample)
-    modules = max(2, bench.SIZES['medium'] // 250)
-    rows = max(1, (bench.SIZES['medium'] - 12 - modules * 8) // (modules * 3))
-    actual = modules * (8 + 3 * rows) + 2 * modules + 9
+    workload = config.get('workload') or bench.emitted_c_workload('standard-50k')
+    actual = bench.expected_workload_lines(workload['requested_lines'], workload['modules'])
     return {
         'phase': 'measured' if measured else 'verified',
         'benchmark_kind': 'emitted-c', 'arm': config['arm'],
         'work_dir': config['work_dir'],
-        'workload': {'name': 'medium', 'requested_lines': 50000,
-                     'actual_lines': actual, 'modules': modules},
+        'workload': {**workload, 'actual_lines': actual},
         'compiler': {'revision': 'pinned'},
         'scenario_order': list(bench.QUICK_SCENARIOS),
         'samples': samples,
@@ -54,6 +52,16 @@ def emitted_receipt(config, *, measured=False, hits=(0, 2, 1)):
 
 
 class EmittedCComparisonTests(unittest.TestCase):
+    def test_workload_line_formula_matches_generator_metadata(self):
+        import benchmark_scalability as scaling
+        with tempfile.TemporaryDirectory() as temp:
+            for requested, modules in ((120, 2), (500, 3), (1300, 4)):
+                workload = scaling.generate_workload(
+                    Path(temp) / f'{requested}-{modules}', 'small',
+                    lines=requested, modules=modules)
+                self.assertEqual(
+                    bench.expected_workload_lines(requested, modules), workload.lines)
+
     def test_exact_generator_worker_matches_full_ir_and_emitted_bundle(self):
         self.assertTrue(hasattr(bench, 'run_emitted_c_worker'))
         with tempfile.TemporaryDirectory() as directory:
@@ -119,6 +127,38 @@ class EmittedCComparisonTests(unittest.TestCase):
                 sample.pop('ir_sha256', None)
                 sample.pop('emitted_bundle_sha256', None)
             self.assertFalse(bench._emitted_c_preflight_valid(substituted, Path(temp), pins))
+
+    def test_hosted_10k_profile_is_pinned_across_all_workers_and_preflight_reuse(self):
+        pins = {'sources': {'compiler.py': 'pinned'}}
+        with tempfile.TemporaryDirectory() as temp:
+            calls = []
+            def fake_launch(dest, config, label, *, deadline=None, clock=bench.time.monotonic):
+                calls.append((label, config))
+                return emitted_receipt(config, measured=config['mode'] == 'measure')
+
+            with patch.object(bench, 'pins', return_value=pins), \
+                 patch.object(bench, '_require_clean_checkout'), \
+                 patch.object(bench, '_launch', side_effect=fake_launch):
+                report = bench.quick_emitted_c(temp, workload_profile='hosted-10k')
+            self.assertEqual(len(calls), 8)
+            self.assertEqual(report['workload_profile'], 'hosted-10k')
+            self.assertEqual(len(report['rounds']), 3)
+            for label, config in calls:
+                self.assertEqual(config['workload'], {
+                    'name': 'hosted-10k', 'requested_lines': 10_000, 'modules': 40})
+                self.assertEqual(config['work_dir'], str(Path(temp) / 'hosted-10k' / 'work'))
+            reused_preflight = report['verification']
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'emitted-c-verification.json'
+            path.write_text(json.dumps(reused_preflight))
+            calls = []
+            with patch.object(bench, 'pins', return_value=pins), \
+                 patch.object(bench, '_require_clean_checkout'), \
+                 patch.object(bench, '_launch', side_effect=lambda *a, **k: calls.append((a, k))):
+                with self.assertRaisesRegex(ValueError, 'different workload profile'):
+                    bench.quick_emitted_c(temp, workload_profile='standard-50k')
+            self.assertEqual(calls, [])
 
     def test_mocked_driver_requires_useful_hits_and_preserves_partial_deadline_receipt(self):
         self.assertTrue(hasattr(bench, 'quick_emitted_c'))

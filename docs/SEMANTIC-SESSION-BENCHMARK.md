@@ -166,12 +166,24 @@ work, not a latency or RSS improvement.
 ## Emitted-C comparison
 
 The separate bounded mode compares cached C emission against fresh stable
-lowering and emission on the same 50k arithmetic generator:
+lowering and emission on the same deterministic arithmetic generator. Its
+default `standard-50k` profile keeps the 50k protocol:
 
 ```sh
 python benchmark_semantic_session.py quick-emitted-c \
   --output-dir /tmp/emitted-c-quick
 ```
+
+Select the explicit `hosted-10k` profile for slower shared hosted runners:
+
+```sh
+python benchmark_semantic_session.py quick-emitted-c \
+  --workload-profile hosted-10k --output-dir /tmp/emitted-c-hosted-quick
+```
+
+Both profiles keep the same cold/unchanged/leaf-body sequence, exact parity and
+reuse gates, three paired rounds, and shared 300-second deadline. Preflight
+validates each profile's generated line count, module count and source path.
 
 The `emitted-c` arm uses `CEmissionSession`; `fresh-stable` compiles through
 stable-identity lowering and calls `CBackend.generate()` for every state. Both
@@ -192,7 +204,7 @@ Evidence uses `emitted-c-verification.json`, `emitted-c-raw.json`, and
 
 For a shared-runner observation, manually dispatch the
 [`emitted C benchmark` workflow](../.github/workflows/benchmark-emitted-c.yml).
-It uses a standard Ubuntu 24.04 x64 runner, runs Python compilation and C
+It selects `hosted-10k` on a standard Ubuntu 24.04 x64 runner, runs Python compilation and C
 emission only, and uploads the environment record, report, hashes, raw rounds,
 and any incomplete receipts. The workflow serializes this benchmark family and
 does not cancel an active run. Its 15-minute job timeout includes runner setup,
@@ -204,7 +216,8 @@ combine them with laptop archives or treat them as controlled hardware
 comparisons. Neither the workflow nor the measurements claim a speedup or
 end-to-end native build improvement.
 
-The fixed 50k workload, three scenarios, three paired rounds and shared
-300-second deadline remain mandatory. Full IR fingerprinting is preflight-only.
+Each profile fixes its workload, with `standard-50k` remaining the default.
+Three scenarios, three paired rounds and the shared 300-second deadline remain
+mandatory. Full IR fingerprinting is preflight-only.
 No easier probe functions are inserted into the measured workload. Existing
 semantic-session archives and mode semantics remain intact.

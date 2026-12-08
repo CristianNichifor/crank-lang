@@ -31,8 +31,7 @@ def _worker(config, *, measured=False, hits=((0, 0), (2, 2), (1, 1))):
             sample['ir_sha256'] = 'a' * 64
         samples.append(sample)
     modules = 200
-    rows = (50000 - 12 - modules * 8) // (modules * 3)
-    actual = modules * (8 + 3 * rows) + 2 * modules + 9
+    actual = bench.expected_workload_lines(bench.SIZES['medium'], modules)
     return {'phase': 'measured' if measured else 'verified',
             'benchmark_kind': 'function-reuse', 'arm': config['arm'],
             'work_dir': config['work_dir'],

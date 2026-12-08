@@ -213,25 +213,114 @@ def corpus_inventory(root=ROOT):
     return {"tasks":tasks, "operations":operations}
 
 
-def verify(phase="all"):
+def corpus_shard_inventory(root, shard_index, shard_count):
+    """Return the deterministic fixture partition used by corpus shards."""
+    if (type(shard_index) is not int or type(shard_count) is not int
+            or shard_count < 1 or not 0 <= shard_index < shard_count):
+        raise ValueError("invalid corpus shard identity")
+    reject_paths=[*sorted((root/"examples"/"invalid").glob("*.uni")),
+                  *sorted((root/"tests"/"reject").rglob("main.uni")),
+                  *sorted((root/"tests"/"reject").glob("*.uni"))]
+    paths=[*sorted((root/"examples").glob("*.uni")),*sorted((root/"tests"/"pass").glob("*.uni")),
+           *sorted((root/"tests"/"exit").glob("*.uni")),root/"examples"/"cli"/"main.uni"]
+    trap_paths=sorted((root/"tests"/"trap").glob("*.uni"))
+    fixture_paths=[*reject_paths,*paths,*trap_paths]
+    fixture_labels=sorted({str(path.relative_to(root)) for path in fixture_paths})
+    owner={label:ordinal % shard_count for ordinal,label in enumerate(fixture_labels)}
+    tasks=["corpus:native-c-import-sanitizers"] if shard_index == 0 else []
+    tasks.extend("corpus:reject:"+str(path.relative_to(root)) for path in reject_paths
+                 if owner[str(path.relative_to(root))] == shard_index)
+    operations=[]
+    for path in [*paths,*trap_paths]:
+        label=str(path.relative_to(root))
+        if owner[label] != shard_index:
+            continue
+        ir=checked(path)
+        kind="trap" if path in trap_paths else "positive"
+        tasks.append(f"corpus:{kind}:{label}")
+        operations.extend([f"corpus:{kind}:{label}:direct:{mode}" for mode in ("debug","release")])
+        if kind == "positive":
+            operations.extend([f"corpus:{kind}:{label}:main:{mode}" for mode in ("debug","release")])
+            operations.append(f"corpus:{kind}:{label}:sanitizer")
+            for ordinal,test in enumerate(ir.tests):
+                name=test.attrs.get("test_name",str(test))
+                operations.extend(f"corpus:{kind}:{label}:embedded:{ordinal}:{name}:{mode}"
+                                  for mode in ("debug","release"))
+        else:
+            operations.extend([f"corpus:{kind}:{label}:runtime:{mode}" for mode in ("debug","release")])
+    if shard_index == 0:
+        tasks.append("corpus:direct-required-coverage")
+    return {"tasks":tasks,"operations":operations}
+
+
+def _partition_corpus_inventory(inventory, shard_index, shard_count):
+    if (type(shard_index) is not int or type(shard_count) is not int
+            or shard_count < 1 or not 0 <= shard_index < shard_count):
+        raise ValueError("invalid corpus shard identity")
+    fixture_labels = sorted({task.split(":", 2)[2] for task in inventory["tasks"]
+                             if task.startswith(("corpus:reject:", "corpus:positive:", "corpus:trap:"))})
+    owner = {label: ordinal % shard_count for ordinal, label in enumerate(fixture_labels)}
+    tasks = []
+    for task in inventory["tasks"]:
+        if task == "corpus:native-c-import-sanitizers":
+            if shard_index == 0:
+                tasks.append(task)
+        elif task == "corpus:direct-required-coverage":
+            if shard_index == 0:
+                tasks.append(task)
+        elif owner[task.split(":", 2)[2]] == shard_index:
+            tasks.append(task)
+    operations = []
+    for operation in inventory["operations"]:
+        label = operation.split(":", 3)[2]
+        if owner[label] == shard_index:
+            operations.append(operation)
+    return {"tasks": tasks, "operations": operations}
+
+
+def verify(phase="all", shard_index=None, shard_count=None):
+    if (shard_index is None) != (shard_count is None):
+        raise ValueError("shard index and count must be supplied together")
+    if shard_index is not None:
+        if phase not in {"units", "corpus"}:
+            raise ValueError("sharding is supported only for units and corpus")
+        if phase == "corpus":
+            shard_plan = corpus_shard_inventory(ROOT, shard_index, shard_count)
+        elif (type(shard_index) is not int or type(shard_count) is not int
+              or shard_count < 1 or not 0 <= shard_index < shard_count):
+            raise ValueError("invalid unit shard identity")
+        else:
+            shard_plan = None
+    else:
+        shard_plan = None
     start=time.monotonic(); results=[]
     direct_coverage = {"supported": [], "unsupported": [], "comparisons": 0}
     output=ROOT/"outputs"/"conformance"; output.mkdir(parents=True,exist_ok=True)
     planned_tasks=[]; attempted_tasks=[]; completed_tasks=[]
     planned_operations=[]; attempted_operations=[]; completed_operations=[]
+    if shard_plan is not None and phase == "corpus":
+        planned_operations.extend(shard_plan["operations"])
     unit_inventory_receipt=None
+    selected_tasks = None if shard_plan is None else set(shard_plan["tasks"])
+    selected_operations = None if shard_plan is None else set(shard_plan["operations"])
     def task(key):
-        planned_tasks.append(key)
+        if selected_tasks is None or key in selected_tasks:
+            planned_tasks.append(key)
     def begin(key):
-        attempted_tasks.append(key)
+        if selected_tasks is None or key in selected_tasks:
+            attempted_tasks.append(key)
     def complete(key):
-        completed_tasks.append(key)
+        if selected_tasks is None or key in selected_tasks:
+            completed_tasks.append(key)
     def operation(key):
-        planned_operations.append(key)
+        if selected_operations is None or key in selected_operations:
+            planned_operations.append(key)
     def begin_operation(key):
-        attempted_operations.append(key)
+        if selected_operations is None or key in selected_operations:
+            attempted_operations.append(key)
     def complete_operation(key):
-        completed_operations.append(key)
+        if selected_operations is None or key in selected_operations:
+            completed_operations.append(key)
     def record(label,okay,detail=""):
         results.append({"case":label,"passed":bool(okay),"detail":detail})
         print(f"{'PASS' if okay else 'FAIL'} {label}"+(f": {detail}" if detail else ""),flush=True)
@@ -265,8 +354,11 @@ def verify(phase="all"):
         receipt_path.unlink(missing_ok=True)
         print("Starting compiler unit tests (nested output is buffered until completion)", flush=True)
         try:
-            unit = command([sys.executable,ROOT/"scripts"/"ci_units.py","--tests",ROOT/"tests",
-                            "--receipt",receipt_path], timeout=unit_test_timeout())
+            unit_command = [sys.executable,ROOT/"scripts"/"ci_units.py","--tests",ROOT/"tests",
+                            "--receipt",receipt_path]
+            if shard_index is not None:
+                unit_command.extend(["--shard-index", str(shard_index), "--shard-count", str(shard_count)])
+            unit = command(unit_command, timeout=unit_test_timeout())
         except subprocess.TimeoutExpired as error:
             unit = error
         unit_stdout = getattr(unit, "stdout", None)
@@ -303,6 +395,8 @@ def verify(phase="all"):
                      "attempted_tasks":attempted_tasks,"completed_tasks":completed_tasks,
                      "unit_inventory":inventory,
                      "direct_wasm":direct_coverage}
+            if shard_index is not None:
+                summary.update(shard_index=shard_index, shard_count=shard_count)
             (output/"report.json").write_text(json.dumps(summary,indent=2)+"\n")
             print(output/"report.json")
             return 0 if summary["complete"] and all(r["passed"] for r in results) else 1
@@ -310,39 +404,41 @@ def verify(phase="all"):
         raise ValueError(f"unknown conformance phase: {phase}")
     sanitizer_task="corpus:native-c-import-sanitizers"
     task(sanitizer_task); begin(sanitizer_task)
-    for result in verify_native_c_import_sanitizers(output / "native-c-interop"):
-        record(result["case"], result["passed"], result["detail"])
+    if selected_tasks is None or sanitizer_task in selected_tasks:
+        for result in verify_native_c_import_sanitizers(output / "native-c-interop"):
+            record(result["case"], result["passed"], result["detail"])
     complete(sanitizer_task)
     reject_paths=[*sorted((ROOT/"examples"/"invalid").glob("*.uni")),*sorted((ROOT/"tests"/"reject").rglob("main.uni")),*sorted((ROOT/"tests"/"reject").glob("*.uni"))]
     paths=[*sorted((ROOT/"examples").glob("*.uni")),*sorted((ROOT/"tests"/"pass").glob("*.uni")),
            *sorted((ROOT/"tests"/"exit").glob("*.uni")),ROOT/"examples"/"cli"/"main.uni"]
     trap_paths=sorted((ROOT/"tests"/"trap").glob("*.uni"))
-    planned_irs={}
-    planning_error=None
-    try:
-        for path in [*paths, *trap_paths]:
-            ir=checked(path); planned_irs[path]=ir
-            label=str(path.relative_to(ROOT))
-            kind="trap" if path in trap_paths else "positive"
-            operation(f"corpus:{kind}:{label}:direct:debug")
-            operation(f"corpus:{kind}:{label}:direct:release")
-            if kind == "positive":
-                operation(f"corpus:{kind}:{label}:main:debug")
-                operation(f"corpus:{kind}:{label}:main:release")
-                operation(f"corpus:{kind}:{label}:sanitizer")
-                for ordinal, test in enumerate(ir.tests):
-                    name=test.attrs.get("test_name", str(test))
-                    for mode in ("debug", "release"):
-                        operation(f"corpus:{kind}:{label}:embedded:{ordinal}:{name}:{mode}")
-            else:
-                operation(f"corpus:{kind}:{label}:runtime:debug")
-                operation(f"corpus:{kind}:{label}:runtime:release")
-    except Exception as error:
-        planning_error=str(error)
-    if planning_error:
-        record("corpus operation inventory planning",False,planning_error)
+    if shard_plan is None:
+        planning_error=None
+        try:
+            for path in [*paths, *trap_paths]:
+                ir=checked(path)
+                label=str(path.relative_to(ROOT))
+                kind="trap" if path in trap_paths else "positive"
+                operation(f"corpus:{kind}:{label}:direct:debug")
+                operation(f"corpus:{kind}:{label}:direct:release")
+                if kind == "positive":
+                    operation(f"corpus:{kind}:{label}:main:debug")
+                    operation(f"corpus:{kind}:{label}:main:release")
+                    operation(f"corpus:{kind}:{label}:sanitizer")
+                    for ordinal, test in enumerate(ir.tests):
+                        name=test.attrs.get("test_name", str(test))
+                        for mode in ("debug", "release"):
+                            operation(f"corpus:{kind}:{label}:embedded:{ordinal}:{name}:{mode}")
+                else:
+                    operation(f"corpus:{kind}:{label}:runtime:debug")
+                    operation(f"corpus:{kind}:{label}:runtime:release")
+        except Exception as error:
+            record("corpus operation inventory planning",False,str(error))
     for path in reject_paths:
-        key="corpus:reject:"+str(path.relative_to(ROOT)); task(key); begin(key)
+        key="corpus:reject:"+str(path.relative_to(ROOT))
+        if selected_tasks is not None and key not in selected_tasks:
+            continue
+        task(key); begin(key)
         expected=path.read_text().splitlines()[0].removeprefix("// expect: ").strip()
         try: checked(path); record("reject "+str(path.relative_to(ROOT)),False,"accepted invalid program")
         except Fault as e: record("reject "+str(path.relative_to(ROOT)),e.diagnostic.code==expected,e.diagnostic.code)
@@ -351,7 +447,10 @@ def verify(phase="all"):
     paths=[*sorted((ROOT/"examples").glob("*.uni")),*sorted((ROOT/"tests"/"pass").glob("*.uni")),
            *sorted((ROOT/"tests"/"exit").glob("*.uni")),ROOT/"examples"/"cli"/"main.uni"]
     for path in paths:
-        label=str(path.relative_to(ROOT)); key="corpus:positive:"+label; task(key); begin(key); folder=output/path.parent.name/path.stem
+        label=str(path.relative_to(ROOT)); key="corpus:positive:"+label
+        if selected_tasks is not None and key not in selected_tasks:
+            continue
+        task(key); begin(key); folder=output/path.parent.name/path.stem
         try:
             expected_exit, expected_output = 0, None
             if path.parent.name == "exit":
@@ -412,7 +511,10 @@ def verify(phase="all"):
             record(label,False,detail)
         complete(key)
     for path in sorted((ROOT/"tests"/"trap").glob("*.uni")):
-        key="corpus:trap:"+str(path.relative_to(ROOT)); task(key); begin(key)
+        key="corpus:trap:"+str(path.relative_to(ROOT))
+        if selected_tasks is not None and key not in selected_tasks:
+            continue
+        task(key); begin(key)
         try:
             ir=checked(path); folder=output/"traps"/path.stem
             direct = direct_artifact(ir, folder, str(path.relative_to(ROOT)))
@@ -432,10 +534,15 @@ def verify(phase="all"):
                 complete_operation(runtime_key)
         except Exception as e: record("runtime trap "+path.name,False,str(e))
         complete(key)
-    task("corpus:direct-required-coverage"); begin("corpus:direct-required-coverage")
-    missing = DIRECT_REQUIRED - set(direct_coverage["supported"])
-    record("direct Wasm required corpus coverage", not missing, ", ".join(sorted(missing)))
-    complete("corpus:direct-required-coverage")
+    if shard_index is None or shard_count == 1:
+        task("corpus:direct-required-coverage"); begin("corpus:direct-required-coverage")
+        missing = DIRECT_REQUIRED - set(direct_coverage["supported"])
+        record("direct Wasm required corpus coverage", not missing, ", ".join(sorted(missing)))
+        complete("corpus:direct-required-coverage")
+    elif shard_index == 0:
+        task("corpus:direct-required-coverage"); begin("corpus:direct-required-coverage")
+        record("direct Wasm required corpus coverage", True, "validated across shard receipts by aggregator")
+        complete("corpus:direct-required-coverage")
     summary={"format":"unified.conformance.v2", "phase":phase,
              "complete":(sorted(planned_tasks)==sorted(completed_tasks)
                          and sorted(planned_operations)==sorted(completed_operations)),
@@ -444,6 +551,8 @@ def verify(phase="all"):
              "planned_operations":planned_operations,"attempted_operations":attempted_operations,
              "completed_operations":completed_operations,
              "unit_inventory":unit_inventory_receipt,"direct_wasm":direct_coverage}
+    if shard_index is not None:
+        summary.update(shard_index=shard_index, shard_count=shard_count)
     (output/"report.json").write_text(json.dumps(summary,indent=2)+"\n")
     print(f"\n{summary['passed']}/{summary['total']} conformance cases passed ({summary['elapsed_seconds']}s).")
     print(output/"report.json")

@@ -64,7 +64,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          python benchmark_semantic_session.py quick-emitted-c --output-dir "$BENCH_OUTPUT" 2>&1 | tee "$BENCH_OUTPUT/driver.log"
+          python benchmark_semantic_session.py quick-emitted-c --workload-profile hosted-10k --output-dir "$BENCH_OUTPUT" 2>&1 | tee "$BENCH_OUTPUT/driver.log"
       - name: Add report to workflow summary
         if: always()
         run: |

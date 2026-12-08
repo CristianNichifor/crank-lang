@@ -11,15 +11,19 @@ ROOT = Path(__file__).parents[1]
 
 
 class StructuredUnitRunnerTests(unittest.TestCase):
-    def run_runner(self, source):
+    def run_runner(self, source, shard_index=None, shard_count=None):
         with tempfile.TemporaryDirectory() as temporary:
             tests = Path(temporary) / 'tests'
             tests.mkdir()
             (tests / 'test_fixture.py').write_text(source)
             receipt = Path(temporary) / 'unit.json'
+            command = [sys.executable, str(ROOT / 'scripts' / 'ci_units.py'),
+                       '--tests', str(tests), '--receipt', str(receipt)]
+            if shard_index is not None or shard_count is not None:
+                command.extend(['--shard-index', str(shard_index),
+                                '--shard-count', str(shard_count)])
             completed = subprocess.run(
-                [sys.executable, str(ROOT / 'scripts' / 'ci_units.py'),
-                 '--tests', str(tests), '--receipt', str(receipt)],
+                command,
                 cwd=ROOT, capture_output=True, text=True)
             return completed, json.loads(receipt.read_text())
 
@@ -66,6 +70,61 @@ def load_tests(loader, tests, pattern):
         self.assertEqual([x['occurrence_id'] for x in receipt['outcomes']], [0, 1])
         from scripts.ci_units import validate_receipt
         self.assertTrue(validate_receipt(receipt))
+
+    def test_shard_uses_global_occurrence_ids_and_exact_partition(self):
+        completed, receipt = self.run_runner("""
+import unittest
+class Fixture(unittest.TestCase):
+    def test_ok(self): pass
+def load_tests(loader, tests, pattern):
+    return unittest.TestSuite([Fixture('test_ok') for _ in range(15)])
+""", shard_index=4, shard_count=5)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(receipt['shard_index'], 4)
+        self.assertEqual(receipt['shard_count'], 5)
+        self.assertEqual(receipt['expected_occurrences'], [
+            {'raw_id': receipt['expected'][0], 'occurrence_id': index}
+            for index in (4, 9, 14)])
+        self.assertEqual([item['occurrence_id'] for item in receipt['outcomes']], [4, 9, 14])
+        from scripts.ci_units import validate_receipt
+        self.assertTrue(validate_receipt(receipt))
+
+    def test_shard_rejects_wrong_global_occurrence_even_when_raw_id_matches(self):
+        completed, receipt = self.run_runner("""
+import unittest
+class Fixture(unittest.TestCase):
+    def test_ok(self): pass
+def load_tests(loader, tests, pattern):
+    return unittest.TestSuite([Fixture('test_ok') for _ in range(15)])
+""", shard_index=4, shard_count=5)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        receipt['outcomes'][0]['occurrence_id'] = 8  # Same raw ID, wrong shard.
+        from scripts.ci_units import validate_receipt
+        with self.assertRaisesRegex(ValueError, 'occurrence|shard'):
+            validate_receipt(receipt)
+
+    def test_shard_partition_is_deterministic_and_has_no_gaps_or_overlap(self):
+        source = """
+import unittest
+class Fixture(unittest.TestCase):
+    def test_ok(self): pass
+def load_tests(loader, tests, pattern):
+    return unittest.TestSuite([Fixture('test_ok') for _ in range(17)])
+"""
+        first = [self.run_runner(source, shard_index=index, shard_count=5)
+                 for index in range(5)]
+        second = [self.run_runner(source, shard_index=index, shard_count=5)
+                  for index in range(5)]
+        for (result, left), (repeat_result, right) in zip(first, second):
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(repeat_result.returncode, 0, repeat_result.stderr)
+            self.assertEqual(left['expected_occurrences'], right['expected_occurrences'])
+            self.assertEqual([x['occurrence_id'] for x in left['outcomes']],
+                             [x['occurrence_id'] for x in right['outcomes']])
+        expected = [item['occurrence_id'] for _, receipt in first
+                    for item in receipt['expected_occurrences']]
+        self.assertEqual(sorted(expected), list(range(17)))
+        self.assertEqual(len(expected), len(set(expected)))
 
     def test_setup_class_skip_accounts_for_each_discovered_case(self):
         completed, receipt = self.run_runner("""

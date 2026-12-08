@@ -12,6 +12,7 @@ if str(Path(__file__).resolve().parents[1]) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 PHASES=('units','corpus','wasmtime')
+SHARD_COUNTS={'units':5,'corpus':4}
 REQUIRED=('format','commit','source_hash','arch','machine','run_id','attempt',
           'phase','command','timeout_seconds','status','completed','sources')
 
@@ -126,16 +127,20 @@ def check_inventory(phase, receipt):
         attempted={canonical(value) for value in receipt['attempted_operations']}
         if len(planned) != len(receipt['planned_operations']) or len(completed) != len(receipt['completed_operations']) or len(attempted) != len(receipt['attempted_operations']):
             raise ValueError('corpus: duplicate operation inventory')
-        try:
-            from conformance import corpus_inventory
-            checkout_plan = corpus_inventory(ROOT)
-            independent={canonical(value) for value in checkout_plan['operations']}
-            if {canonical(value) for value in expected} != {canonical(value) for value in checkout_plan['tasks']}:
-                raise ValueError('fixture tasks differ from independent plan')
-        except Exception as error:
-            raise ValueError(f'corpus: independent inventory planning failed: {error}') from error
-        if planned != independent:
-            raise ValueError('corpus: operation inventory differs from independent plan')
+        if 'shard_index' not in receipt:
+            try:
+                from conformance import corpus_inventory
+                checkout_plan = corpus_inventory(ROOT)
+                independent={canonical(value) for value in checkout_plan['operations']}
+                if {canonical(value) for value in expected} != {canonical(value) for value in checkout_plan['tasks']}:
+                    raise ValueError('fixture tasks differ from independent plan')
+            except Exception as error:
+                raise ValueError(f'corpus: independent inventory planning failed: {error}') from error
+            if planned != independent:
+                raise ValueError('corpus: operation inventory differs from independent plan')
+        elif (type(receipt.get('shard_index')) is not int or type(receipt.get('shard_count')) is not int
+              or receipt['shard_count'] < 1 or not 0 <= receipt['shard_index'] < receipt['shard_count']):
+            raise ValueError('corpus: invalid shard identity')
         if completed != planned or attempted != planned:
             raise ValueError('corpus: operation inventory is incomplete')
     if phase == 'wasmtime' and receipt.get('post_hashes_verified') is True:
@@ -176,25 +181,86 @@ def check_inventory(phase, receipt):
                     raise ValueError('wasmtime: incomplete input call identity')
 
 
-def load_receipt(root, phase):
-    paths=sorted(root.rglob(f'{phase}.json'))
-    if len(paths) != 1:
-        raise ValueError(f'{phase}: expected exactly one receipt, found {len(paths)}')
-    try:
-        value=json.loads(paths[0].read_text())
-    except (OSError, json.JSONDecodeError) as error:
-        raise ValueError(f'{phase}: malformed receipt: {error}') from error
-    if not isinstance(value,dict):
-        raise ValueError(f'{phase}: receipt must be an object')
-    missing=[key for key in REQUIRED if key not in value]
-    if missing: raise ValueError(f'{phase}: missing fields: {", ".join(missing)}')
-    return value
+def load_receipts(root, phase, expected):
+    pattern=f'{phase}.json' if expected == 1 else f'{phase}-shard-*.json'
+    paths=sorted(root.rglob(pattern))
+    all_phase_paths=sorted(root.rglob(f'{phase}*.json'))
+    if set(paths) != set(all_phase_paths):
+        raise ValueError(f'{phase}: legacy or unexpected receipts are mixed with this shard set')
+    if len(paths) != expected:
+        raise ValueError(f'{phase}: expected {expected} receipts, found {len(paths)}')
+    values=[]
+    for path in paths:
+        try:
+            value=json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError) as error:
+            raise ValueError(f'{phase}: malformed receipt: {error}') from error
+        if not isinstance(value,dict):
+            raise ValueError(f'{phase}: receipt must be an object')
+        missing=[key for key in REQUIRED if key not in value]
+        if missing: raise ValueError(f'{phase}: missing fields: {", ".join(missing)}')
+        values.append(value)
+    if expected > 1:
+        identities=[(item.get('shard_index'),item.get('shard_count')) for item in values]
+        expected_ids={(i,expected) for i in range(expected)}
+        if set(identities) != expected_ids or len(identities) != len(expected_ids):
+            raise ValueError(f'{phase}: shard receipts are missing, duplicated, or mismatched')
+        values.sort(key=lambda item:item['shard_index'])
+    return values
 
 
-def validate(root, *, arch, machine, commit, run_id, attempt):
-    receipts=[load_receipt(root, phase) for phase in PHASES]
+def unit_expected_inventory():
+    import unittest
+    from scripts.ci_units import flatten
+    loader=unittest.TestLoader()
+    suite=loader.discover(str(ROOT/'tests'),pattern='test_*.py')
+    tests=list(flatten(suite))
+    if loader.errors:
+        raise ValueError('units: independent discovery reported loader errors')
+    return [test.id() for test in tests]
+
+
+def validate_shard_unions(phase, receipts):
+    canonical=lambda value: json.dumps(value,sort_keys=True,separators=(',',':'))
+    if phase == 'units':
+        full=unit_expected_inventory()
+        if any(receipt['unit_inventory'].get('expected') != full for receipt in receipts):
+            raise ValueError('units: shard discovery differs from independent full inventory')
+        actual=[]
+        for receipt in receipts:
+            actual.extend(receipt['unit_inventory']['expected_occurrences'])
+        wanted=[{'raw_id':raw,'occurrence_id':i} for i,raw in enumerate(full)]
+        if sorted(map(canonical,actual)) != sorted(map(canonical,wanted)):
+            raise ValueError('units: shard occurrence union is incomplete or overlapping')
+    elif phase == 'corpus':
+        from conformance import corpus_inventory, _partition_corpus_inventory, DIRECT_REQUIRED
+        full=corpus_inventory(ROOT)
+        task_union=[]; operation_union=[]; supported=set()
+        for receipt in receipts:
+            shard=_partition_corpus_inventory(full,receipt['shard_index'],receipt['shard_count'])
+            if (receipt['planned_tasks'] != shard['tasks']
+                    or receipt['planned_operations'] != shard['operations']):
+                raise ValueError('corpus: shard inventory differs from deterministic partition')
+            task_union.extend(receipt['planned_tasks'])
+            operation_union.extend(receipt['planned_operations'])
+            supported.update(receipt.get('direct_wasm',{}).get('supported',[]))
+        if sorted(map(canonical,task_union)) != sorted(map(canonical,full['tasks'])):
+            raise ValueError('corpus: shard task union is incomplete or overlapping')
+        if sorted(map(canonical,operation_union)) != sorted(map(canonical,full['operations'])):
+            raise ValueError('corpus: shard operation union is incomplete or overlapping')
+        if not DIRECT_REQUIRED <= supported:
+            raise ValueError('corpus: required direct-Wasm coverage is missing across shards')
+
+
+def validate(root, *, arch, machine, commit, run_id, attempt, unit_shards=1, corpus_shards=1):
+    if type(unit_shards) is not int or unit_shards < 1 or type(corpus_shards) is not int or corpus_shards < 1:
+        raise ValueError('shard counts must be positive integers')
+    counts={'units':unit_shards,'corpus':corpus_shards}
+    groups={phase:load_receipts(root,phase,counts.get(phase,1)) for phase in PHASES}
+    receipts=[receipt for phase in PHASES for receipt in groups[phase]]
     errors=[]
-    for expected, receipt in zip(PHASES, receipts):
+    for expected in PHASES:
+      for receipt in groups[expected]:
         label=f'{expected}: '
         if receipt['phase'] != expected: errors.append(label+'wrong phase')
         if receipt['format'] != 'unified.ci-receipt.v1': errors.append(label+'unknown format')
@@ -204,6 +270,14 @@ def validate(root, *, arch, machine, commit, run_id, attempt):
             errors.append(label+'missing or nonzero return code')
         if receipt.get('post_hashes_verified') is not True:
             errors.append(label+'source post-hash verification missing or failed')
+        if expected in SHARD_COUNTS and counts[expected] > 1:
+            if receipt.get('shard_count') != counts[expected]:
+                errors.append(label+'shard count mismatch')
+            if expected == 'units':
+                unit=receipt.get('unit_inventory')
+                if (not isinstance(unit,dict) or unit.get('shard_index') != receipt.get('shard_index')
+                        or unit.get('shard_count') != receipt.get('shard_count')):
+                    errors.append(label+'envelope and unit shard identities differ')
         if expected in {'units','corpus'} and (
                 receipt.get('producer_format') != 'unified.conformance.v2' or
                 receipt.get('producer_phase') != expected or
@@ -221,6 +295,13 @@ def validate(root, *, arch, machine, commit, run_id, attempt):
         else:
             if inventory_hash(receipt['sources']) != receipt['source_hash']:
                 errors.append(label+'source hash does not match receipt inventory')
+    for phase in SHARD_COUNTS:
+        if counts[phase] == 1:
+            continue
+        try:
+            validate_shard_unions(phase,groups[phase])
+        except (ValueError, KeyError) as error:
+            errors.append(str(error))
     if len({(r['commit'],r['source_hash'],str(r['arch']),str(r['machine']),
              str(r['run_id']),str(r['attempt'])) for r in receipts}) != 1:
         errors.append('receipts do not share one source/run context')
@@ -247,11 +328,14 @@ def main(argv=None):
     parser.add_argument('--commit',required=True)
     parser.add_argument('--run-id',required=True)
     parser.add_argument('--attempt',required=True)
+    parser.add_argument('--unit-shards',type=int,default=1)
+    parser.add_argument('--corpus-shards',type=int,default=1)
     parser.add_argument('--output',type=Path)
     args=parser.parse_args(argv)
     try:
         result=validate(args.artifact_dir,arch=args.arch,machine=args.machine,
-                        commit=args.commit,run_id=args.run_id,attempt=args.attempt)
+                        commit=args.commit,run_id=args.run_id,attempt=args.attempt,
+                        unit_shards=args.unit_shards,corpus_shards=args.corpus_shards)
         destination=args.output or args.artifact_dir/'aggregate.json'
         destination.parent.mkdir(parents=True,exist_ok=True)
         destination.write_text(json.dumps(result,indent=2)+'\n')

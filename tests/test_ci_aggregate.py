@@ -54,6 +54,11 @@ class AggregateReceiptTests(unittest.TestCase):
                 'tasks': ['task-1'], 'operations': [{'key': 'operation-1'}]})
         self.corpus_patch.start()
         self.addCleanup(self.corpus_patch.stop)
+        unit_id = 'tests.test_example.Example.test_one'
+        self.unit_patch = patch.object(ci_aggregate, 'unit_expected_inventory',
+                                       return_value=[unit_id])
+        self.unit_patch.start()
+        self.addCleanup(self.unit_patch.stop)
         schedule_patch = None
         for phase in ci_aggregate.PHASES:
             (self.root / phase).mkdir()
@@ -61,11 +66,10 @@ class AggregateReceiptTests(unittest.TestCase):
             if phase == 'units':
                 fields['unit_inventory'] = {
                     'format': 'unified.units.v1', 'complete': True, 'passed': True,
-                    'expected': ['tests.test_example.Example.test_one'],
-                    'expected_occurrences': [{'raw_id': 'tests.test_example.Example.test_one',
-                                              'occurrence_id': 0}],
-                    'outcomes': [{'id': 'tests.test_example.Example.test_one',
-                                  'raw_id': 'tests.test_example.Example.test_one',
+                    'expected': [unit_id],
+                    'expected_occurrences': [{'raw_id': unit_id, 'occurrence_id': 0}],
+                    'outcomes': [{'id': unit_id,
+                                  'raw_id': unit_id,
                                   'occurrence_id': 0, 'outcome': 'ok', 'subtests': []}],
                     'loader_errors': [], 'runner_error': None, 'fixture_events': [],
                 }
@@ -74,9 +78,12 @@ class AggregateReceiptTests(unittest.TestCase):
             if phase == 'corpus':
                 fields.update(producer_format='unified.conformance.v2',
                               producer_phase='corpus', producer_complete=True,
+                              planned_tasks=['task-1'], attempted_tasks=['task-1'],
+                              completed_tasks=['task-1'],
                               planned_operations=[{'key': 'operation-1'}],
                               attempted_operations=[{'key': 'operation-1'}],
-                              completed_operations=[{'key': 'operation-1'}])
+                              completed_operations=[{'key': 'operation-1'}],
+                              direct_wasm={'supported': sorted(conformance.DIRECT_REQUIRED)})
             if phase == 'wasmtime':
                 groups = {
                     'growable': 16, 'bounded': 2, 'bounded-oom': 2,

@@ -4,20 +4,32 @@ Pull requests and pushes to `dev` run correctness checks on native GitHub-hosted
 x64 and ARM64 runners. A feature-branch push does not start a second copy of the
 pull-request workflow. Manual dispatch remains available.
 
-Each architecture runs three independent phases in isolated jobs:
+Each architecture runs ten phase jobs in isolated checkouts: five unittest
+shards, four corpus shards and one complete Wasmtime phase. Both architectures
+run in parallel, for twenty phase jobs total, followed by one same-architecture
+aggregate job per architecture.
 
-- **Units:** the complete Python unittest discovery suite, including its existing
-  conditional skips and compiler/runtime integration tests.
-- **Corpus:** compile-time rejects, positive fixtures, debug/release engine
-  comparisons, native sanitizers, runtime traps and required Direct Wasm coverage.
+- **Units:** all five shards independently perform full unittest discovery, then
+  run selected flattened discovery occurrences by global index modulo five.
+  Receipts retain raw test IDs plus global occurrence IDs, so duplicate unittest
+  IDs remain distinguishable and the aggregate can prove every discovered
+  occurrence appears exactly once. Existing conditional skips and integration
+  tests remain included.
+- **Corpus:** fixture labels are sorted and assigned by ordinal modulo four.
+  Each fixture and all of its compile/runtime operations stay on one shard. The
+  native sanitizer task and required Direct Wasm coverage task run on shard zero.
+  The aggregate checks the exact task and operation unions and requires all
+  required direct-Wasm coverage.
 - **Wasmtime:** the complete standalone-runtime schedule, including bounded-memory
-  allocation failure and same-instance recovery checks.
+  allocation failure and same-instance recovery checks, runs once per architecture.
 
 The required checks remain `correctness (x64)` and `correctness (arm64)`. Each
-aggregate requires its three jobs to succeed and validates their coverage records,
-checkout/source identity, architecture and workflow run/attempt. Missing, stale,
-failed, cancelled or skipped phase evidence cannot yield a successful aggregate.
-Conditional individual unittest skips remain recorded; they are not phase skips.
+aggregate requires all five unit receipts, all four corpus receipts and the one
+Wasmtime receipt to succeed. It validates shard identity and coverage,
+checkout/source identity, architecture and workflow run/attempt across every
+receipt. Missing, duplicate, stale, failed, cancelled or skipped phase evidence
+cannot yield a successful aggregate. Conditional individual unittest skips
+remain recorded; they are not phase skips.
 
 Every job repeats pinned tool setup. This trades more runner work for shorter
 potential elapsed time; queue time and the slowest phase can limit the benefit.
@@ -71,6 +83,16 @@ python3 uni.py verify --phase corpus
 python3 scripts/check_wasmtime.py --output-dir outputs/wasmtime-local
 ```
 
+To reproduce an individual shard locally, pass its zero-based index and fixed
+shard count:
+
+```sh
+python3 uni.py verify --phase units --shard-index 0 --shard-count 5
+python3 uni.py verify --phase corpus --shard-index 0 --shard-count 4
+```
+
+The default commands above still run the complete unsharded local phase.
+
 A successful partial phase is not a full-gate pass. Do not run unit and corpus
 commands concurrently in the same checkout: their local output paths are shared.
 The GitHub jobs have separate checkouts. Run sanitizer checks outside ptrace.
@@ -82,11 +104,11 @@ heartbeat while a nested command is quiet. Unit output is buffered until its
 subprocess finishes and retained in `unit.stdout.log` and `unit.stderr.log`,
 including partial output on timeout. A heartbeat does not mean a test passed.
 
-Artifacts are separated by architecture, phase, workflow run and attempt. Download
-all artifacts from a single attempt when investigating a result. Rerun **all
-jobs** after a failure: the aggregator deliberately rejects mixed-attempt evidence
-from a failed-jobs-only rerun. No fallback to an earlier successful artifact is
-allowed.
+Artifacts are separated by architecture, phase, shard, workflow run and attempt.
+Download all artifacts from a single attempt when investigating a result. Rerun
+**all jobs** after a failure: the aggregator deliberately rejects mixed-attempt
+evidence from a failed-jobs-only rerun. No fallback to an earlier successful
+artifact is allowed.
 
 Compare workflow/job start and completion times after both architecture checks
 pass. Report queue/setup/phase/aggregation costs separately where available.
