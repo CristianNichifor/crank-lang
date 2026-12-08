@@ -1,0 +1,259 @@
+"""Session-owned native builds: reuse must preserve the ordinary build contract."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class SessionNativeBuildTests(unittest.TestCase):
+    def client(self, body):
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / "client.py"
+            script.write_text("from pathlib import Path\n"
+                              "root = Path(__file__).parent\n" + textwrap.dedent(body))
+            result = subprocess.run(
+                [sys.executable, "-I", "-S", str(ROOT / "semantic_session.py"), str(script)],
+                capture_output=True, text=True, timeout=180)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_consecutive_native_builds_match_fresh_and_reuse_bodies_and_objects(self):
+        self.client('''
+            from emitted_c import CEmissionSession
+            from modules import ModuleLoader
+            from ir import lower
+            from backend import build as fresh_build
+            import subprocess
+
+            source = root / 'main.uni'
+            cached_out = root / 'cached'
+            fresh_out = root / 'fresh'
+            original = ('fn leaf(x:i32)->i32 { return x+1 }\\n'
+                        'fn other(x:i32)->i32 { return x+2 }\\n'
+                        'fn main()->i32 { return leaf(40) }')
+            source.write_text(original)
+
+            def fresh():
+                _, checker, diagnostics, _ = ModuleLoader(stable_identities=True).load(source)
+                assert not diagnostics
+                fresh_build(lower(checker, stable_bindings=True), fresh_out,
+                            target='native', native_artifact='exe')
+                return {name: (fresh_out / name).read_bytes() for name in (
+                    'module.c', 'module.h', 'module.json', 'module.ir.json',
+                    'module.layouts.json')}
+
+            def compare(result):
+                actual = {name: (cached_out / name).read_bytes() for name in (
+                    'module.c', 'module.h', 'module.json', 'module.ir.json',
+                    'module.layouts.json')}
+                assert actual == fresh()
+                assert result.manifest == __import__('json').loads(
+                    (cached_out / 'module.json').read_text())
+
+            session = CEmissionSession()
+            cold = session.build(source, cached_out, native_artifact='exe')
+            assert cold.body_hits == 0
+            assert cold.eligible_bodies_emitted > 0
+            assert cold.native_objects_reused == 0
+            compare(cold)
+            assert subprocess.run([cached_out / 'program']).returncode == 41
+
+            # The returned manifest is caller-owned; changing it cannot alter a
+            # subsequent artifact, emission cache entry, or build result.
+            cold.manifest.clear()
+            unchanged = session.build(source, cached_out, native_artifact='exe')
+            assert unchanged.body_hits > 0
+            assert unchanged.native_objects_reused > 0
+            compare(unchanged)
+            assert subprocess.run([cached_out / 'program']).returncode == 41
+
+            source.write_text(original.replace('return x+1', 'return x+2'))
+            edited = session.build(source, cached_out, native_artifact='exe')
+            assert edited.body_hits > 0
+            assert edited.eligible_bodies_emitted > 0
+            assert edited.native_objects_reused > 0
+            compare(edited)
+            assert subprocess.run([cached_out / 'program']).returncode == 42
+            session.close()
+        ''')
+
+    def test_native_executable_and_shared_variants_and_rejections(self):
+        self.client('''
+            from emitted_c import CEmissionSession
+            from pathlib import Path
+            import json
+
+            source = root / 'main.uni'
+            source.write_text('export fn answer()->i32 { return 42 }\\n'
+                              'fn main()->i32 { return answer() }')
+            session = CEmissionSession()
+            exe = session.build(source, root / 'exe', native_artifact='exe')
+            assert (root / 'exe' / 'program').is_file()
+            assert not (root / 'exe' / 'module.so').exists()
+            shared = session.build(source, root / 'shared', native_artifact='shared')
+            assert (root / 'shared' / 'module.so').is_file()
+            assert not (root / 'shared' / 'program').exists()
+            both = session.build(source, root / 'both', native_artifact='both')
+            assert (root / 'both' / 'program').is_file()
+            assert (root / 'both' / 'module.so').is_file()
+            for result, output in ((exe, root / 'exe'), (shared, root / 'shared'),
+                                   (both, root / 'both')):
+                assert result.manifest == json.loads((output / 'module.json').read_text())
+
+            for options in ({}, {'native_artifact': None},
+                            {'native_artifact': 'invalid'},
+                            {'native_artifact': 'exe', 'target': 'wasm'},
+                            {'native_artifact': 'exe', 'profile': 'freestanding'},
+                            {'native_artifact': 'exe', 'native_lto': 'invalid'}):
+                try:
+                    session.build(source, root / 'rejected', **options)
+                except (TypeError, ValueError):
+                    pass
+                else:
+                    raise AssertionError(f'unsupported native build options accepted: {options}')
+            session.close()
+        ''')
+
+    def test_emission_and_link_failures_preserve_published_outputs_and_body_cache(self):
+        self.client('''
+            from emitted_c import CEmissionSession
+            from backend import CBackend
+            from unittest.mock import patch
+            import backend
+
+            source = root / 'main.uni'
+            original = ('fn leaf(x:i32)->i32 { return x+1 }\\n'
+                        'fn other(x:i32)->i32 { return x+2 }\\n'
+                        'fn main()->i32 { return leaf(1)+other(2) }')
+            source.write_text(original)
+            output = root / 'output'
+            session = CEmissionSession()
+            first = session.build(source, output, native_artifact='exe')
+            def files():
+                return {path.relative_to(output).as_posix(): path.read_bytes()
+                        for path in output.rglob('*') if path.is_file()}
+            previous_files = files()
+            previous_bodies = dict(session._bodies)
+
+            source.write_text(original.replace('return x+1', 'return x+9'))
+            with patch.object(CBackend, 'generate', side_effect=RuntimeError('emission failed')):
+                try:
+                    session.build(source, output, native_artifact='exe')
+                except RuntimeError as error:
+                    assert str(error) == 'emission failed'
+                else:
+                    raise AssertionError('injected emission failure was ignored')
+            assert session._bodies == previous_bodies
+            assert files() == previous_files
+
+            real_run = backend.subprocess.run
+            def fail_program_link(command, *args, **kwargs):
+                if '-o' in command and any(
+                        Path(arg).name == 'program' for arg in command):
+                    raise RuntimeError('link failed')
+                return real_run(command, *args, **kwargs)
+            with patch.object(backend.subprocess, 'run', side_effect=fail_program_link):
+                try:
+                    session.build(source, output, native_artifact='exe')
+                except RuntimeError as error:
+                    assert str(error) == 'link failed'
+                else:
+                    raise AssertionError('injected link failure was ignored')
+            assert session._bodies == previous_bodies
+            assert files() == previous_files
+
+            recovered = session.build(source, output, native_artifact='exe')
+            assert recovered.body_hits > 0
+            assert recovered.eligible_bodies_emitted > 0
+            session.close()
+        ''')
+
+    def test_source_drift_before_publication_preserves_previous_build(self):
+        self.client('''
+            from emitted_c import CEmissionSession
+            from unittest.mock import patch
+            import backend
+
+            source = root / 'main.uni'
+            source.write_text('fn main()->i32 { return 1 }')
+            output = root / 'output'
+            session = CEmissionSession()
+            session.build(source, output, native_artifact='exe')
+            previous = {path.relative_to(output).as_posix(): path.read_bytes()
+                        for path in output.rglob('*') if path.is_file()}
+            original_build = backend._build_artifacts
+            def drift_after_artifacts(*args, **kwargs):
+                result = original_build(*args, **kwargs)
+                source.write_text('fn main()->i32 { return 2 }')
+                return result
+            with patch.object(backend, '_build_artifacts', side_effect=drift_after_artifacts):
+                try:
+                    session.build(source, output, native_artifact='exe')
+                except ValueError as error:
+                    assert 'Source changed during build' in str(error)
+                else:
+                    raise AssertionError('source drift before publication was ignored')
+            assert {path.relative_to(output).as_posix(): path.read_bytes()
+                    for path in output.rglob('*') if path.is_file()} == previous
+            session.close()
+        ''')
+
+    def test_imported_source_drift_before_publication_preserves_previous_build(self):
+        self.client('''
+            from emitted_c import CEmissionSession
+            from unittest.mock import patch
+            import backend
+
+            dependency = root / 'dep.uni'
+            source = root / 'main.uni'
+            dependency_text = 'export fn leaf(x:i32)->i32 { return x+1 }'
+            dependency.write_text(dependency_text)
+            source.write_text('import dep.{leaf}\\nfn main()->i32 { return leaf(40) }')
+            output = root / 'output'
+            session = CEmissionSession()
+            session.build(source, output, native_artifact='exe')
+            previous = {path.relative_to(output).as_posix(): path.read_bytes()
+                        for path in output.rglob('*') if path.is_file()}
+            original_build = backend._build_artifacts
+            def drift_dependency_after_artifacts(*args, **kwargs):
+                result = original_build(*args, **kwargs)
+                dependency.write_text(dependency_text.replace('x+1', 'x+2'))
+                return result
+            with patch.object(backend, '_build_artifacts',
+                              side_effect=drift_dependency_after_artifacts):
+                try:
+                    session.build(source, output, native_artifact='exe')
+                except ValueError as error:
+                    assert 'Source changed during build' in str(error)
+                else:
+                    raise AssertionError('imported source drift before publication was ignored')
+            assert {path.relative_to(output).as_posix(): path.read_bytes()
+                    for path in output.rglob('*') if path.is_file()} == previous
+            session.close()
+        ''')
+
+    def test_real_foreign_declaration_is_rejected(self):
+        self.client('''
+            from emitted_c import CEmissionSession
+
+            source = root / 'main.uni'
+            source.write_text('extern "C" fn foreign_value(x:i32)->i32;\\n'
+                              'fn main()->i32 {unsafe {return foreign_value(1)}}')
+            session = CEmissionSession()
+            try:
+                session.build(source, root / 'output', native_artifact='exe')
+            except ValueError as error:
+                assert 'foreign functions or providers' in str(error)
+            else:
+                raise AssertionError('native session accepted an actual C declaration')
+            assert not (root / 'output').exists()
+            session.close()
+        ''')
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -84,6 +84,15 @@ class CEmissionCompilation:
         return self.compilation.ir
 
 
+@dataclass(frozen=True, slots=True)
+class CEmissionBuild:
+    artifacts: tuple
+    manifest: dict
+    body_hits: int
+    eligible_bodies_emitted: int
+    native_objects_reused: int
+
+
 class CEmissionSession:
     """Compile and emit through trusted snapshots before returning mutable IR."""
     def __init__(self):
@@ -101,7 +110,7 @@ class CEmissionSession:
         self.clear()
         self._functions.close()
 
-    def compile(self, entry, *, profile="hosted"):
+    def _emit(self, entry, *, profile):
         from backend import CBackend
         compilation = self._functions.compile(entry)
         snapshots = {snapshot.name: snapshot for snapshot in compilation.snapshots}
@@ -109,12 +118,43 @@ class CEmissionSession:
         backend = CBackend(compilation.ir, profile=profile,
                            _function_emission_reuse=transaction)
         source, manifest = backend.generate()
-        # Publish only after every function, prelude, module and manifest has
-        # been generated successfully. Replaced entries bound memory to one
-        # successful compilation.
-        self._bodies = transaction.staged
-        self._environment = transaction.environment
-        return CEmissionCompilation(
+        result = CEmissionCompilation(
             compilation, source, manifest, backend.native_header,
             dict(backend.native_modules), backend.native_entry,
             transaction.body_hits, transaction.eligible_bodies_emitted)
+        return result, backend, transaction
+
+    def _commit_emission(self, transaction):
+        # Publish only after every function, prelude, module and manifest has
+        # been generated successfully. Build callers delay this commit until
+        # native linking and source/runtime freshness checks also succeed.
+        self._bodies = transaction.staged
+        self._environment = transaction.environment
+
+    def compile(self, entry, *, profile="hosted"):
+        result, _, transaction = self._emit(entry, profile=profile)
+        self._commit_emission(transaction)
+        return result
+
+    def build(self, entry, output, *, native_artifact, optimize=False,
+              native_lto="none"):
+        """Build hosted native artifacts while keeping the emitter private.
+
+        This entry is intended for repeated builds in one strict-bootstrap
+        client. The supported transaction is native-only and requires an
+        explicit executable/shared selection.
+        """
+        if native_artifact not in {"exe", "shared", "both"}:
+            raise ValueError("native_artifact must be exe, shared, or both")
+        result, backend, transaction = self._emit(entry, profile="hosted")
+        from backend import _build_emitted_native
+        artifacts, native_objects_reused = _build_emitted_native(
+            backend, result.source, result.manifest, output,
+            native_artifact=native_artifact, optimize=optimize,
+            native_lto=native_lto,
+            source_inputs=getattr(result.ir, "source_inputs", None),
+            validate_runtime=self._functions._validate)
+        self._commit_emission(transaction)
+        return CEmissionBuild(tuple(artifacts), result.manifest,
+                              result.body_hits, result.eligible_bodies_emitted,
+                              native_objects_reused)
