@@ -541,8 +541,15 @@ class Binding:
     alias_mutable: bool = False
 
 class Checker:
-    def __init__(self, program):
+    def __init__(self, program, *, _analysis_reuse=None):
+        if _analysis_reuse is not None:
+            from incremental_functions import _Transaction
+            if type(_analysis_reuse) is not _Transaction:
+                raise TypeError("Analysis reuse requires the compiler's private transaction")
         self.program = program
+        # Set only by ir.lower's private trusted reuse transaction. Source
+        # checking and ordinary callers always leave this unset.
+        self._analysis_reuse = _analysis_reuse
         self.functions, self.records, self.contexts = {}, {}, {}
         self.native_providers = {}
         self.diagnostics = []
@@ -961,9 +968,14 @@ class Checker:
                     if cap:
                         if cap not in self.contexts: self.fail("E140", f"Unknown context {cap}", n)
                         self.caps.append(cap)
-                    self.block(n.children)
-                    if self.ret != VOID and not self.returns(n.children):
-                        self.fail("E105", f"Function {n.value} may finish without returning {self.ret}", n)
+                    reused = (self._analysis_reuse is not None
+                              and self._analysis_reuse.skip_body_check(n, self))
+                    if not reused:
+                        if self._analysis_reuse is not None:
+                            self._analysis_reuse.body_checks += 1
+                        self.block(n.children)
+                        if self.ret != VOID and not self.returns(n.children):
+                            self.fail("E105", f"Function {n.value} may finish without returning {self.ret}", n)
                 except Fault as e: self.diagnostics.append(e.diagnostic)
         return self.diagnostics
     def returns(self, body):

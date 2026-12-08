@@ -14,8 +14,9 @@ def owns(ty, records):
     return False
 
 class Ownership:
-    def __init__(self, ir):
+    def __init__(self, ir, analysis_reuse=None):
         self.ir=ir
+        self.analysis_reuse=analysis_reuse
         self.env={}
         self.loops=[]
         self.deferred=set()
@@ -163,7 +164,17 @@ class Ownership:
         self.deferred=old_deferred
     def check(self):
         for fn in self.ir.functions.values():
+            if (self.analysis_reuse is not None
+                    and self.analysis_reuse.skip_ownership(fn, self.ir)):
+                continue
+            if self.analysis_reuse is not None:
+                self.analysis_reuse.ownership_checks += 1
             self.env={p.value:(p.attrs["type"],True,p.attrs["mutable"] or p.attrs.get("readonly", False)) for p in fn.attrs["params"]}
             self.loops=[]; self.deferred=set(); self.protected=set(); self.block(fn.children)
 
-def check_ownership(ir): Ownership(ir).check()
+def check_ownership(ir, *, _analysis_reuse=None):
+    if _analysis_reuse is not None:
+        from incremental_functions import _Transaction
+        if type(_analysis_reuse) is not _Transaction:
+            raise TypeError("Analysis reuse requires the compiler's private transaction")
+    Ownership(ir, _analysis_reuse).check()

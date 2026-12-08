@@ -88,20 +88,33 @@ evicts retained functions; `close()` rejects subsequent requests. Only the
 latest successful program's eligible entries remain retained; failed requests
 do not replace them.
 
-The first supported slice contains non-generic scalar leaf functions without
-calls, owners, aggregates, capabilities or borrowed parameters. A source-key
-hit thaws a private pre-analysis body and skips that function's initial lowering
-traversal. All source checking, concrete checking, ownership, liveness, origins,
-arena checks, drop insertion and whole-program effect/IR checks still run.
-After those passes, matching checked dependencies allow the previous immutable
-final snapshot object to be returned by identity. Unrelated or unsupported
-functions follow the normal path. Mangled-name/module-number changes also miss
-conservatively.
+The supported slice contains non-generic scalar leaves and scalar callers of
+generic targets with call-free source bodies. Call recipes record current
+source revisions, concrete substitutions and first-request order. A hit registers
+its concrete callees with the current Lowerer and remaps generated names when
+necessary. A changed target revision causes a miss. Ordinary/builtin calls,
+recursive generic calls, owners, aggregates, contexts and borrowed signatures
+remain outside this reuse slice. Generic callees themselves are freshly checked.
 
-This is function-reuse infrastructure, **not completed per-module semantic-pass
-caching**. It does not skip all checking, persist to disk, cache emitted code,
-or promise a speedup. The compatibility adapter still copies the cached
-pre-analysis body; broader immutable-pass integration remains future work.
+A hit skips initial body lowering, concrete body rechecking and ownership for
+that specific producer-owned body. Source checking, declaration/signature
+validation and whole-program lifetime/provenance/effect/IR checks still run.
+Matching fresh checked dependencies allow the previous immutable final snapshot
+to be shared. A generated-name remap forces a fresh final snapshot for that
+request. The updated body and recipes then support reuse on later requests.
+
+Only eligible functions are included in `result.snapshots`; requesting an
+ineligible name through `snapshot(name)` raises `StopIteration`. Use the separate
+public `freeze_functions` API if inspection requires all checked functions.
+`eligible_functions`, `lowered_body_hits`, `snapshot_hits`, `snapshots_built`,
+`body_checks`, `body_skips`, `ownership_checks` and `ownership_skips` describe
+actual work in that request. They are outside the IR. Cached mutable body
+compatibility copies remain; callers never receive cache-owned mutable graphs.
+
+This is not completed per-module semantic caching. It does not persist to disk,
+cache emitted code or skip source checking. These APIs are internal experimental
+compiler-client interfaces, not an isolation boundary against arbitrary Python
+code modifying the compiler. No speedup is implied by a cache-hit counter.
 
 ## Validation
 
