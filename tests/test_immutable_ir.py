@@ -7,7 +7,9 @@ import unittest
 from backend import CBackend
 from frontend import Node, Token
 from immutable_ir import (SnapshotError, freeze_function, thaw_function,
-                          thaw_function_with_context)
+                          thaw_function_with_context, FunctionSnapshot,
+                          FrozenNode, FrozenOrderedMapping, FrozenSequence,
+                          FrozenSet, Handle)
 from ir import lower
 from modules import compile_path
 
@@ -143,6 +145,29 @@ class ImmutableIRTests(unittest.TestCase):
             with self.subTest(record=type(record).__name__):
                 with self.assertRaises(FrozenInstanceError):
                     setattr(record, field, replacement)
+
+    def test_snapshot_boundary_revalidates_trusted_record_payloads(self):
+        def raw(record_type, **attributes):
+            record = object.__new__(record_type)
+            for name, value in attributes.items():
+                object.__setattr__(record, name, value)
+            return record
+
+        base = (raw(FrozenNode, fields=Handle(1)),
+                FrozenOrderedMapping(()), FrozenOrderedMapping(()),
+                FrozenOrderedMapping(()))
+        malformed = (
+            raw(FrozenSequence, kind='list', items=([1],)),
+            raw(FrozenSequence, kind='unsupported', items=()),
+            raw(FrozenOrderedMapping, items=((Handle(99), 1),)),
+            raw(FrozenOrderedMapping, items=((Handle(99),),)),
+            raw(FrozenOrderedMapping, items=(([], 1),)),
+            raw(FrozenSet, kind='set', items=frozenset((Handle(99),))),
+        )
+        for record in malformed:
+            with self.subTest(record=type(record).__name__, value=record):
+                with self.assertRaises((TypeError, SnapshotError)):
+                    FunctionSnapshot('work', Handle(0), Handle(2), Handle(3), base + (record,))
 
     def test_thaw_preserves_alias_to_token_state_without_sharing_with_builder(self):
         ir = self.compile()

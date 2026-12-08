@@ -41,10 +41,12 @@ class Handle:
 
 
 _ATOMS = (type(None), bool, int, float, str, bytes)
+_ATOM_TYPES = frozenset(_ATOMS)
 
 
 def _value(value):
-    if type(value) not in _ATOMS and type(value) is not Handle:
+    value_type = type(value)
+    if value_type not in _ATOM_TYPES and value_type is not Handle:
         raise TypeError('Immutable graph edges require an atom or Handle')
 
 
@@ -127,15 +129,10 @@ _MUTABLE_CLASSES = {value: key for key, value in _RECORD_CLASSES.items()}
 _GRAPH_CLASSES = tuple(_MUTABLE_CLASSES) + (FrozenOrderedMapping, FrozenSequence, FrozenSet)
 
 
-def _edges(record):
-    if type(record) in _MUTABLE_CLASSES:
-        yield record.fields
-    elif type(record) is FrozenOrderedMapping:
-        for key, value in record.items:
-            yield key
-            yield value
-    else:
-        yield from record.items
+def _validate_edge(edge, graph_size):
+    _value(edge)
+    if type(edge) is Handle and edge.index >= graph_size:
+        raise SnapshotError('Graph handle is outside its snapshot')
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -156,9 +153,35 @@ class FunctionSnapshot:
         for record in self.graph:
             if type(record) not in _GRAPH_CLASSES:
                 raise TypeError('Unsupported immutable graph record')
-            for edge in _edges(record):
-                if type(edge) is Handle and edge.index >= len(self.graph):
-                    raise SnapshotError('Graph handle is outside its snapshot')
+            # Validate each payload edge and its handle bound in one pass.
+            # Builder-created records defer per-record constructor validation
+            # here; caller-created records receive the same full validation.
+            if type(record) in _MUTABLE_CLASSES:
+                if type(record.fields) is not Handle:
+                    raise TypeError('Record fields require an ordered-mapping Handle')
+                _validate_edge(record.fields, len(self.graph))
+            elif type(record) is FrozenOrderedMapping:
+                if type(record.items) is not tuple:
+                    raise TypeError('Immutable mappings require a tuple of pairs')
+                for pair in record.items:
+                    if type(pair) is not tuple or len(pair) != 2:
+                        raise TypeError('Immutable mapping entries require tuple pairs')
+                    for edge in pair:
+                        _validate_edge(edge, len(self.graph))
+            elif type(record) is FrozenSequence:
+                if type(record.kind) is not str or record.kind not in ('list', 'tuple'):
+                    raise SnapshotError('Unsupported immutable sequence kind')
+                if type(record.items) is not tuple:
+                    raise TypeError('Immutable sequence payloads require a tuple')
+                for edge in record.items:
+                    _validate_edge(edge, len(self.graph))
+            else:
+                if type(record.kind) is not str or record.kind not in ('set', 'frozenset'):
+                    raise SnapshotError('Unsupported immutable set kind')
+                if type(record.items) is not frozenset:
+                    raise TypeError('Immutable set payloads require a frozenset')
+                for edge in record.items:
+                    _validate_edge(edge, len(self.graph))
             if type(record) in _MUTABLE_CLASSES and type(self.resolve(record.fields)) is not FrozenOrderedMapping:
                 raise SnapshotError('Record state must be an ordered mapping')
         if type(self.resolve(self.root)) is not FrozenNode:
@@ -181,7 +204,7 @@ class _Builder:
 
     def encode(self, value):
         kind = type(value)
-        if kind in _ATOMS:
+        if kind in _ATOM_TYPES:
             return value
         if kind not in (*_RECORD_CLASSES, dict, list, tuple, set, frozenset):
             raise TypeError('Unsupported function snapshot value: ' + kind.__name__)
@@ -196,16 +219,29 @@ class _Builder:
         self.active.add(identity)
         if kind in _RECORD_CLASSES:
             # Capture the state dict as its own object, preserving aliases to it.
-            record = _RECORD_CLASSES[kind](self.encode(vars(value)))
+            record = self._record(_RECORD_CLASSES[kind], self.encode(vars(value)))
         elif kind is dict:
-            record = FrozenOrderedMapping(tuple((self.encode(k), self.encode(v)) for k, v in value.items()))
+            record = self._record(FrozenOrderedMapping, tuple((self.encode(k), self.encode(v)) for k, v in value.items()))
         elif kind in (list, tuple):
-            record = FrozenSequence(kind.__name__, tuple(self.encode(v) for v in value))
+            record = self._record(FrozenSequence, kind.__name__, tuple(self.encode(v) for v in value))
         else:
-            record = FrozenSet(kind.__name__, frozenset(self.encode(v) for v in value))
+            record = self._record(FrozenSet, kind.__name__, frozenset(self.encode(v) for v in value))
         self.graph[handle.index] = record
         self.active.remove(identity)
         return handle
+
+    @staticmethod
+    def _record(record_type, first, second=None):
+        """Build trusted records; FunctionSnapshot validates the complete graph."""
+        record = object.__new__(record_type)
+        if record_type in _MUTABLE_CLASSES:
+            object.__setattr__(record, 'fields', first)
+        elif record_type is FrozenOrderedMapping:
+            object.__setattr__(record, 'items', first)
+        else:
+            object.__setattr__(record, 'kind', first)
+            object.__setattr__(record, 'items', second)
+        return record
 
 
 def _function_nodes(function):
@@ -351,7 +387,7 @@ def _thaw_payload(snapshot, *, include_context):
     memo, active = {}, set()
 
     def decode(value):
-        if type(value) in _ATOMS:
+        if type(value) in _ATOM_TYPES:
             return value
         record = snapshot.resolve(value)
         index = value.index
