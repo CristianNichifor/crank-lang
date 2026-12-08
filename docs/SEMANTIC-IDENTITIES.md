@@ -1,9 +1,9 @@
 # Syntax identity and immutable function snapshot foundations
 
 These opt-in foundations describe freshly parsed declarations and capture
-already checked function IR. They do not authorize semantic-pass skipping,
-validated-import reuse, function substitution across changed programs, or any
-persistent cache.
+already checked function IR. They do not independently authorize semantic-pass skipping or persistent
+caching. The experimental producer described below uses a deliberately narrow
+reuse policy while rerunning source checking and global analyses.
 
 ## Parsed declaration identities
 
@@ -44,12 +44,64 @@ metadata and aliases without exposing references to the original builder.
 Each thaw owns its mutable descendants independently of the builder and every
 other thaw.
 
-The snapshot captures metadata reachable from that function. It does not
-capture or validate independent program binding tables, analysis statistics,
-source inputs, imports or declaration environments. Reattaching a thawed
-function requires the same checked environment and binding identities. A
-snapshot is a representation boundary, not a reuse decision or a proof that a
-changed program is compatible.
+The snapshot includes the function's binding-table entries, their dependency
+closure and checked function summaries. `freeze_functions(ir, names)` verifies
+the program once and freezes a batch. `thaw_function_with_context(snapshot)`
+returns independent function, binding-table and summary objects. Program-wide
+statistics, declarations, imports and source-input tables remain outside the
+snapshot. Reattachment still requires a validated environment; a snapshot
+cannot authorize its own reuse.
+
+## Stable IDs and checked dependencies
+
+`ModuleLoader(stable_identities=True)` stamps primitive declaration identities,
+signature/body hashes and per-declaration location revisions before renaming.
+The parser's existing tokens supply these identities. Location changes cause
+conservative misses even when semantic spelling is unchanged. The ordinary
+loader remains unchanged unless opted in.
+
+`lower(checker, stable_bindings=True)` assigns bindings a function-specific
+positive integer namespace plus local ordinal. The full structural instance
+identity is retained and hash-prefix collisions are rejected. Negative origin
+sentinels retain their existing meaning. Generic identities use ordered concrete
+substitutions, not generated specialization ordinals; unsupported nominal
+identities fail closed. These IDs remain stable across unrelated declaration
+insertions but are not a cross-machine disk-cache format.
+
+`checked_function_dependencies(ir)` describes resolved callees, layouts,
+generic sources and checked lifetime/effect metadata with deeply immutable
+records. Missing identity or unsupported metadata requires whole-program
+fallback. Syntax hashes alone never authorize semantic reuse.
+
+## Experimental scalar-leaf reuse
+
+`incremental_functions.FunctionReuseSession` is an opt-in strict-bootstrap
+client. Run a client script with:
+
+```sh
+python3 -I -S semantic_session.py /absolute/path/client.py
+```
+
+The client may construct a session, call `compile(entry_path)`, and consume the
+returned caller-owned `result.ir` or immutable `result.snapshots`. `clear()`
+evicts retained functions; `close()` rejects subsequent requests. Only the
+latest successful program's eligible entries remain retained; failed requests
+do not replace them.
+
+The first supported slice contains non-generic scalar leaf functions without
+calls, owners, aggregates, capabilities or borrowed parameters. A source-key
+hit thaws a private pre-analysis body and skips that function's initial lowering
+traversal. All source checking, concrete checking, ownership, liveness, origins,
+arena checks, drop insertion and whole-program effect/IR checks still run.
+After those passes, matching checked dependencies allow the previous immutable
+final snapshot object to be returned by identity. Unrelated or unsupported
+functions follow the normal path. Mangled-name/module-number changes also miss
+conservatively.
+
+This is function-reuse infrastructure, **not completed per-module semantic-pass
+caching**. It does not skip all checking, persist to disk, cache emitted code,
+or promise a speedup. The compatibility adapter still copies the cached
+pre-analysis body; broader immutable-pass integration remains future work.
 
 ## Validation
 
@@ -71,7 +123,14 @@ dictionary alias on thaw, and rejects unsupported or cyclic metadata.
 Program source and analysis metadata remain fresh and unchanged by that local
 replacement. These checks do not claim compatibility across semantic edits.
 
-Focused validation: all 16 tests pass with
+Run the focused representation tests with
 `PYTHONPATH=tests python -m unittest -v test_semantic_identity test_immutable_ir`.
-The requested neighboring parse-cache, semantic dependency/session, generic
-data, private field and IR verification batch also passes all 69 tests.
+
+`tests/test_stable_function_ids.py` covers unrelated insertion, shadowing,
+generic and nominal substitutions, import-order changes and diagnostic locations.
+`tests/test_function_snapshot_context.py` checks detached binding and summary
+metadata. `tests/test_incremental_functions.py` edits one real imported leaf,
+asserts unrelated final snapshot object identity, instruments the skipped
+lowering traversal, and compares complete IR, C outputs and Direct Wasm bytes
+against fresh compilation. It also checks failed-request diagnostics, mutation
+isolation and location changes. These are correctness tests, not timings.

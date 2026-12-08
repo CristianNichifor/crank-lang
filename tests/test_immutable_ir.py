@@ -6,7 +6,8 @@ import unittest
 
 from backend import CBackend
 from frontend import Node, Token
-from immutable_ir import SnapshotError, freeze_function, thaw_function
+from immutable_ir import (SnapshotError, freeze_function, thaw_function,
+                          thaw_function_with_context)
 from ir import lower
 from modules import compile_path
 
@@ -157,6 +158,25 @@ class ImmutableIRTests(unittest.TestCase):
         self.assertEqual(first.token.line, 999)
         self.assertEqual(second.token.line, fn.token.line)
         self.assertEqual(thaw_function(snapshot).token.line, fn.token.line)
+
+    def test_snapshot_captures_binding_metadata_with_node_aliases(self):
+        ir = self.compile()
+        fn = ir.functions['work']
+        snapshot = freeze_function(ir, 'work')
+        thawed, bindings, summaries = thaw_function_with_context(snapshot)
+        self.assertEqual(summaries, {key: fn.attrs[key] for key in (
+            'owner_effects', 'allocator_effects') if key in fn.attrs})
+        by_binding = {node.attrs['binding']: node
+                      for node in [*thawed.attrs['params'], *thawed.children]
+                      if 'binding' in node.attrs}
+        self.assertTrue(bindings)
+        self.assertTrue(set(bindings) <= set(ir.binding_info))
+        for identity, info in bindings.items():
+            if identity in by_binding:
+                self.assertIs(info['token'], by_binding[identity].token)
+        self.assertIsNot(bindings, ir.binding_info)
+        self.assertTrue(mutable_ids(thawed).isdisjoint(mutable_ids(fn)))
+        self.assertTrue(mutable_ids(bindings).isdisjoint(mutable_ids(ir.binding_info)))
 
     def test_unsupported_and_cyclic_metadata_fail_without_poisoning_later_freeze(self):
         ir = self.compile()

@@ -120,8 +120,11 @@ def resolve_import(importer, module_name, *, observe=None):
 
 
 class ModuleLoader:
-    def __init__(self, parse_cache=None):
+    def __init__(self, parse_cache=None, *, stable_identities=False):
+        if type(stable_identities) is not bool:
+            raise TypeError("stable_identities must be a boolean")
         self.parse_cache = parse_cache
+        self.stable_identities = stable_identities
         self.modules = {}
         self.active = []
         self.units = []
@@ -134,6 +137,29 @@ class ModuleLoader:
         return resolve_import(importer, module_name)
     def error(self, code, message, token, hint=""):
         raise Fault(code, message, token, hint)
+
+    def _stamp_declaration_identities(self, program, identity):
+        from semantic_identity import _DECLARATIONS
+        declarations = iter(identity.declarations)
+        for node in program.children:
+            if node.kind not in _DECLARATIONS:
+                continue
+            declaration = next(declarations)
+            source_id = declaration.declaration_id
+            node.attrs["source_declaration_id"] = (
+                None if declaration.ambiguous else
+                (source_id.module_path, source_id.namespace,
+                 source_id.kind, source_id.name))
+            node.attrs["source_signature_sha256"] = declaration.signature_sha256
+            node.attrs["source_body_sha256"] = declaration.body_sha256
+            node.attrs["source_location_sha256"] = declaration.source_location_sha256
+            node.attrs["source_spelling_sha256"] = declaration.spelling_sha256
+        try:
+            next(declarations)
+        except StopIteration:
+            return
+        raise ValueError("Syntax identity has declarations absent from the parsed program")
+
     def visit(self, path, entry=False, import_token=None):
         path = Path(path).resolve()
         if len(self.active)>128: self.error("E201","Import nesting exceeds 128 modules",import_token)
@@ -144,13 +170,33 @@ class ModuleLoader:
         self.sources[str(path)] = source
         from compiler_profile import phase
         with phase("parse"):
-            if self.parse_cache is None:
+            identity = None
+            if self.stable_identities and (
+                    self.parse_cache is None or not self.parse_cache.collect_identities):
+                # Identity capture shares this parse's lossless token stream.
+                # A non-identity ParseCache is bypassed rather than re-lexed.
+                from hashlib import sha256
+                from semantic_identity import build_module_identity
+                identities = []
+                def capture_identity(parsed, tokens):
+                    identities.append(build_module_identity(
+                        path, source, parsed,
+                        source_sha256=sha256(source.encode("utf-8")).hexdigest(),
+                        _tokens=tokens))
+                program = _parse_module(path, source, _identity_sink=capture_identity)
+                identity, = identities
+                self.module_identities[str(path)] = identity
+            elif self.parse_cache is None:
                 program = _parse_module(path, source)
             elif self.parse_cache.collect_identities:
                 program, identity = self.parse_cache.parse_with_identity(path, source)
                 self.module_identities[str(path)] = identity
             else:
                 program = self.parse_cache.parse(path, source)
+            if self.stable_identities:
+                if identity is None:
+                    raise ValueError("Stable declaration IDs require parser-token identities")
+                self._stamp_declaration_identities(program, identity)
         index = len(self.modules)
         for node in program.children: node.attrs["module_id"] = index
         decls = {n.value:n for n in program.children if n.kind in {"fn","foreign_allocator","type","context","enum"}}

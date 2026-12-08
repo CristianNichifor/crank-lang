@@ -5,13 +5,14 @@ ownership. Callers must run the normal checking, specialization, lifetime,
 provenance, drop insertion and IR verification pipeline before capture. The
 additional structural verification here cannot replace those passes.
 
-Only the function's reachable graph is captured. Independent ProgramIR globals
-(binding_info, analysis_stats, source_inputs, declarations and export tables) are
-not included or authenticated. Existing numeric binding IDs are retained as
-values, not stable declaration identities. There is deliberately no installation,
-revision-selection, interning, hashing, cross-edit reuse or binding-remapping API.
-Thawed functions can be reattached only with the original compatible checked
-program context; a future trusted producer must establish any reuse authority.
+The function's reachable graph, its binding_info closure, and selected
+per-function checked summaries are captured. Other ProgramIR globals
+(analysis_stats, source_inputs, declarations and export tables) are not included
+or authenticated. Numeric binding IDs and any opt-in structural function/local
+metadata are retained as values; neither grants reuse authority. There is deliberately no installation,
+revision-selection, interning, hashing, cross-edit reuse or binding-remapping
+API. Thawed functions can be reattached only with compatible checked program
+context; a trusted producer must establish any reuse authority.
 
 All graph records are slot-frozen and contain only immutable values/handles.
 Handles belong to their snapshot. Mutable aliases, including record state-dict
@@ -141,6 +142,8 @@ def _edges(record):
 class FunctionSnapshot:
     name: str
     root: Handle
+    binding_info: Handle
+    summary_context: Handle
     graph: tuple
 
     def __post_init__(self):
@@ -148,6 +151,8 @@ class FunctionSnapshot:
             raise TypeError('Function snapshots require a name and immutable graph tuple')
         if type(self.root) is not Handle:
             raise TypeError('Function snapshots require a root Handle')
+        if type(self.binding_info) is not Handle or type(self.summary_context) is not Handle:
+            raise TypeError('Function snapshots require binding and summary Handles')
         for record in self.graph:
             if type(record) not in _GRAPH_CLASSES:
                 raise TypeError('Unsupported immutable graph record')
@@ -158,6 +163,10 @@ class FunctionSnapshot:
                 raise SnapshotError('Record state must be an ordered mapping')
         if type(self.resolve(self.root)) is not FrozenNode:
             raise SnapshotError('Function snapshot root must be a node')
+        if type(self.resolve(self.binding_info)) is not FrozenOrderedMapping:
+            raise SnapshotError('Function binding metadata must be an ordered mapping')
+        if type(self.resolve(self.summary_context)) is not FrozenOrderedMapping:
+            raise SnapshotError('Function summary context must be an ordered mapping')
 
     def resolve(self, handle):
         """Inspect an immutable record in O(1); this grants no reuse authority."""
@@ -199,30 +208,135 @@ class _Builder:
         return handle
 
 
-def freeze_function(ir, name):
-    """Capture one function after normal full compilation; never select reuse.
+def _function_nodes(function):
+    """Walk a function's own nodes and container metadata without global IR edges."""
+    pending = [function]
+    seen = set()
+    while pending:
+        value = pending.pop()
+        kind = type(value)
+        if kind is Node:
+            if id(value) in seen:
+                continue
+            seen.add(id(value))
+            yield value
+            pending.extend(value.children)
+            pending.extend(value.attrs.values())
+        elif kind is dict:
+            if id(value) in seen:
+                continue
+            seen.add(id(value))
+            for key, item in value.items():
+                pending.append(key); pending.append(item)
+        elif kind in (list, tuple, set, frozenset):
+            if id(value) in seen:
+                continue
+            seen.add(id(value))
+            pending.extend(value)
 
-    Program-global metadata stays outside this snapshot. Structural verification
-    is an extra guard, not proof that the caller ran the required semantic passes.
-    """
-    if type(ir) is not ProgramIR or type(name) is not str:
-        raise TypeError('freeze_function requires a lowered ProgramIR and function name')
-    verify_ir(ir)
+
+def _declared_bindings(function):
+    # Bindings assigns IDs in declaration order. The IR's IDs are already that
+    # order, even when nested branches are visited through attrs containers.
+    return {node.attrs['binding'] for node in _function_nodes(function)
+            if type(node.attrs.get('binding')) is int and node.kind in {'param', 'bind', 'for', 'destructure_field'}}
+
+
+def _binding_closure(ir, declared):
+    selected = set(declared)
+    pending = list(declared)
+    while pending:
+        identity = pending.pop()
+        if identity not in ir.binding_info:
+            raise SnapshotError('Function references missing binding metadata')
+        info = ir.binding_info[identity]
+        roots = []
+        for key in ('origins', 'arena_roots'):
+            roots.extend(info.get(key, ()))
+        roots.append(info.get('arena_backing_binding'))
+        for root in roots:
+            if type(root) is int and root >= 0 and root not in selected:
+                selected.add(root)
+                pending.append(root)
+    return selected
+
+
+_SUMMARY_FIELDS = ('return_origins', 'owner_effects', 'allocator_effects',
+                   'arena_return_params', 'native_callback_effects')
+
+
+def _freeze_function_verified(ir, name):
     function = ir.functions[name]
     if type(function) is not Node or function.kind != 'fn' or function.value != name:
         raise SnapshotError('Function name does not identify a lowered function')
+    ids = _binding_closure(ir, _declared_bindings(function))
+    bindings = {identity: ir.binding_info[identity] for identity in sorted(ids)}
+    summaries = {key: function.attrs[key] for key in _SUMMARY_FIELDS if key in function.attrs}
     builder = _Builder()
     try:
         root = builder.encode(function)
-        return FunctionSnapshot(name, root, tuple(builder.graph))
+        binding_info = builder.encode(bindings)
+        summary_context = builder.encode(summaries)
+        return FunctionSnapshot(name, root, binding_info, summary_context, tuple(builder.graph))
     except RecursionError as error:
         raise SnapshotError('Function snapshot exceeds the traversal depth limit') from error
+
+
+def freeze_functions(ir, names=None):
+    """Batch-capture checked functions with one whole-IR verification.
+
+    Binding metadata and checked per-function summaries are descriptive snapshot
+    contents only. They neither authorize reuse nor supply global dependencies.
+    """
+    if type(ir) is not ProgramIR:
+        raise TypeError('freeze_functions requires a lowered ProgramIR')
+    if names is None:
+        selected = tuple(ir.functions)
+    else:
+        if type(names) not in (tuple, list):
+            raise TypeError('Function names must be a tuple or list')
+        selected = tuple(names)
+    if any(type(name) is not str for name in selected):
+        raise TypeError('Function names must be strings')
+    if len(set(selected)) != len(selected):
+        raise SnapshotError('Function batch contains duplicate names')
+    verify_ir(ir)
+    return tuple(_freeze_function_verified(ir, name) for name in selected)
+
+
+def freeze_function(ir, name):
+    """Compatibility wrapper around the one-function batch path."""
+    if type(name) is not str:
+        raise TypeError('freeze_function requires a function name')
+    return freeze_functions(ir, (name,))[0]
 
 
 def thaw_function(snapshot):
     """Rebuild one detached mutable function; do not install or remap bindings."""
     if type(snapshot) is not FunctionSnapshot:
         raise TypeError('thaw_function requires a FunctionSnapshot')
+    function, _, _ = _thaw_payload(snapshot, include_context=False)
+    if function.kind != 'fn' or function.value != snapshot.name:
+        raise SnapshotError('Snapshot does not contain its named function')
+    return function
+
+
+def thaw_function_with_context(snapshot):
+    """Thaw a function and its binding/summary context as detached mutable data.
+
+    The returned tuple is `(function, binding_info, summary_context)`. It grants
+    no installation or reuse authority; a trusted producer must supply current
+    global dependencies and validate any cache decision.
+    """
+    if type(snapshot) is not FunctionSnapshot:
+        raise TypeError('thaw_function_with_context requires a FunctionSnapshot')
+    function, binding_info, summary_context = _thaw_payload(snapshot, include_context=True)
+    if function.kind != 'fn' or function.value != snapshot.name:
+        raise SnapshotError('Snapshot does not contain its named function')
+    return function, binding_info, summary_context
+
+
+def _thaw_payload(snapshot, *, include_context):
     memo, active = {}, set()
 
     def decode(value):
@@ -262,8 +376,11 @@ def thaw_function(snapshot):
 
     try:
         function = decode(snapshot.root)
+        if include_context:
+            binding_info = decode(snapshot.binding_info)
+            summary_context = decode(snapshot.summary_context)
+        else:
+            binding_info = summary_context = None
     except RecursionError as error:
         raise SnapshotError('Function snapshot exceeds the traversal depth limit') from error
-    if function.kind != 'fn' or function.value != snapshot.name:
-        raise SnapshotError('Snapshot does not contain its named function')
-    return function
+    return function, binding_info, summary_context

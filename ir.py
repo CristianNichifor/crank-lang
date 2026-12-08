@@ -58,13 +58,18 @@ class _FunctionSignature:
 
 
 class Lowerer:
-    def __init__(self, checker, *, _owned_entry=False):
+    def __init__(self, checker, *, stable_bindings=False, _function_reuse=None,
+                 _owned_entry=False):
+        if type(stable_bindings) is not bool:
+            raise TypeError("stable_bindings must be a boolean")
         consumed = getattr(checker, "__dict__", {}).get(_OWNED_LOWERING_CONSUMED, False)
         if consumed and not _owned_entry:
             raise RuntimeError("Checker was already consumed by owned lowering")
         if _owned_entry and not consumed:
             raise RuntimeError("Owned lowering entry requires a consumed checker")
         self.checker = checker
+        self.stable_bindings = stable_bindings
+        self._function_reuse = _function_reuse
         self.source_function_names = frozenset(checker.functions)
         self.function_signatures = {
             name: _FunctionSignature(
@@ -128,6 +133,7 @@ class Lowerer:
             if required.terms or required.constant < 0: raise Fault("E182", "Unsatisfied compile-time constraint", original.token)
         fn = (original if self._can_transfer_owned_function(original, signature, mapping)
               else copy.deepcopy(original))
+        self._attach_function_instance_id(fn, original, signature, mapping)
         fn.value = key
         fn.attrs["params"] = [p for p, param in zip(fn.attrs["params"], signature.params)
                                if not param.comptime]
@@ -156,6 +162,23 @@ class Lowerer:
                     for index, param in enumerate(signature.params))
                 and (scalar(signature.return_type)
                      or signature.return_type == VOID))
+
+    def _attach_function_instance_id(self, target, source, signature, mapping):
+        source_id = source.attrs.get("source_declaration_id")
+        if source_id is None:
+            target.attrs.pop("function_instance_id", None)
+            return
+        from semantic_identity import function_instance_id
+        identity = function_instance_id(
+            source_id,
+            tuple((param.value, param.comptime) for param in signature.params),
+            mapping,
+            data=self.data,
+        )
+        if identity is None:
+            target.attrs.pop("function_instance_id", None)
+        else:
+            target.attrs["function_instance_id"] = identity
 
     def node(self, n, mapping):
         self.token = n.token
@@ -248,6 +271,8 @@ class Lowerer:
                         self.ir.exports[fn.attrs.get("public_name", name)] = name
             for i, test in enumerate(n for n in self.checker.program.children if n.kind == "test"):
                 fn = copy.deepcopy(test)
+                self._attach_function_instance_id(
+                    fn, test, _FunctionSignature((), False, VOID), {})
                 fn.kind = "fn"
                 fn.attrs.update({"params": [], "return": VOID, "using": None, "test_name": test.value})
                 fn.value = f"__test_{i}"
@@ -257,7 +282,17 @@ class Lowerer:
             while self.pending:
                 fn, mapping = self.pending.popleft()
                 self.active_instantiation = self.specialization_sites.get(fn.value)
+                cacheable = (self._function_reuse is not None and not mapping
+                             and fn.kind == "fn" and "test_name" not in fn.attrs
+                             and "function_instance_id" in fn.attrs)
+                if cacheable:
+                    reused = self._function_reuse.lookup(fn)
+                    if reused is not None:
+                        self.ir.functions[fn.value] = reused
+                        continue
                 self.node(fn, mapping)
+                if cacheable:
+                    self._function_reuse.capture(fn)
         # Recheck the concrete specializations, including operators whose legality
         # depends on T (e.g. modulo is invalid for a floating-point instantiation).
         self.ir.records.update(self.data.concrete)
@@ -304,7 +339,7 @@ class Lowerer:
         from liveness import analyze_liveness, insert_last_use_drops
         from origins import analyze_origins
         with phase("liveness"):
-            analyze_liveness(self.ir)
+            analyze_liveness(self.ir, stable=self.stable_bindings)
         with phase("origins"):
             analyze_origins(self.ir)
         from arena_provenance import analyze_arena_provenance, verify_arena_cleanup
@@ -341,9 +376,10 @@ def _lower_owned_fresh(checker):
         return Lowerer(checker, _owned_entry=True).lower()
 
 
-def lower(checker):
+def lower(checker, *, stable_bindings=False, _function_reuse=None):
     from compiler_profile import phase
     if getattr(checker, "__dict__", {}).get(_OWNED_LOWERING_CONSUMED):
         raise RuntimeError("Checker was already consumed by owned lowering")
     with phase("lower"):
-        return Lowerer(checker).lower()
+        return Lowerer(checker, stable_bindings=stable_bindings,
+                       _function_reuse=_function_reuse).lower()

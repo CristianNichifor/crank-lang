@@ -110,8 +110,8 @@ class DependencyChanged(ValueError):
 
 
 class _RecordingLoader(ModuleLoader):
-    def __init__(self, parse_cache=None):
-        super().__init__(parse_cache=parse_cache)
+    def __init__(self, parse_cache=None, *, stable_identities=False):
+        super().__init__(parse_cache=parse_cache, stable_identities=stable_identities)
         self.import_edges = []
         self.resolution_probes = []
         self._owned_discovery_started = False

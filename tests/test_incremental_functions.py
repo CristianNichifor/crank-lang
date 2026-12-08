@@ -1,0 +1,146 @@
+"""Trusted incremental producer contracts, without timing measurements."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class IncrementalFunctionTests(unittest.TestCase):
+    def client(self, body):
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / 'client.py'
+            script.write_text('from pathlib import Path\n'
+                              'root = Path(__file__).parent\n' + textwrap.dedent(body))
+            result = subprocess.run([sys.executable, '-I', '-S',
+                                     str(ROOT / 'semantic_session.py'), str(script)],
+                                    capture_output=True, text=True, timeout=90)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_leaf_edit_reuses_unrelated_snapshot_and_skips_lowering(self):
+        self.client('''
+            from incremental_functions import FunctionReuseSession
+            from backend import CBackend
+            from direct_wasm import DirectWasmBackend
+            from benchmark_semantic_session import canonical_ir_sha256
+            from modules import ModuleLoader
+            from ir import lower
+            import ir as lowering
+            from unittest.mock import patch
+            from runtime import Interpreter
+            helper = root / 'helpers.uni'
+            helper.write_text('module helpers\\n'
+                'export fn keep(x:i32)->i32 { let n = x+2 return n }\\n'
+                'export fn edit(x:i32)->i32 { return x+1 }\\n')
+            entry = root / 'main.uni'
+            entry.write_text('import helpers.{keep,edit}\\n'
+                             'fn main()->i32 { return keep(3)+edit(4) }')
+            session = FunctionReuseSession()
+            def fresh():
+                _, checker, diagnostics, _ = ModuleLoader(stable_identities=True).load(entry)
+                assert not diagnostics
+                return lower(checker, stable_bindings=True)
+            def bundle(ir):
+                graph = canonical_ir_sha256(ir)
+                c = CBackend(ir)
+                source, manifest = c.generate()
+                return (graph, source, manifest, c.native_header,
+                        tuple(c.native_modules.items()), c.native_entry,
+                        DirectWasmBackend(ir).generate())
+            first = session.compile(entry)
+            assert bundle(first.ir) == bundle(fresh())
+            keep = next(name for name in first.ir.functions if name.endswith('__keep'))
+            edit = next(name for name in first.ir.functions if name.endswith('__edit'))
+            assert first.lowered_body_hits == first.snapshot_hits == 0
+            helper.write_text(helper.read_text().replace('return x+1', 'return x+9'))
+            visited = []
+            original_node = lowering.Lowerer.node
+            def observe(self, node, mapping):
+                if node.kind == 'fn': visited.append(node.value)
+                return original_node(self, node, mapping)
+            with patch.object(lowering.Lowerer, 'node', new=observe):
+                second = session.compile(entry)
+            assert second.snapshot(keep) is first.snapshot(keep)
+            assert second.snapshot(edit) is not first.snapshot(edit)
+            assert second.lowered_body_hits >= 1 and second.snapshot_hits >= 1
+            assert keep not in visited and edit in visited
+            assert bundle(second.ir) == bundle(fresh())
+            assert Interpreter(second.ir).run('main') == 18
+            # Caller-owned compatibility IR must never be the cache's graph.
+            second.ir.functions[keep].attrs['poison'] = [1]
+            third = session.compile(entry)
+            assert 'poison' not in third.ir.functions[keep].attrs
+            assert third.snapshot(keep) is first.snapshot(keep)
+            assert bundle(third.ir) == bundle(fresh())
+        ''')
+
+    def test_invalidated_guard_discards_retained_functions(self):
+        self.client('''
+            from incremental_functions import FunctionReuseSession
+            from semantic_session import CompilerDrift
+            entry = root / 'main.uni'
+            entry.write_text('fn main()->i32 { return 1 }')
+            session = FunctionReuseSession()
+            session.compile(entry)
+            assert session._entries
+            session._guard.close()
+            try: session.compile(entry)
+            except CompilerDrift: pass
+            else: raise AssertionError('invalidated producer accepted work')
+            assert not session._entries
+        ''')
+
+    def test_failure_retains_last_success_and_diagnostics_match_fresh(self):
+        self.client('''
+            from incremental_functions import FunctionReuseSession
+            from frontend import Fault
+            from modules import ModuleLoader
+            path = root / 'main.uni'
+            good = ('fn leaf(x:i32)->i32 { return x+1 }\\n'
+                    'fn main()->i32 { return leaf(2) }')
+            path.write_text(good)
+            session = FunctionReuseSession()
+            first = session.compile(path)
+            path.write_text(good.replace('return leaf(2)', 'return true'))
+            _, _, errors, _ = ModuleLoader(stable_identities=True).load(path)
+            assert errors
+            try: session.compile(path)
+            except Fault as caught:
+                assert caught.diagnostic.code == errors[0].code
+                assert caught.diagnostic.message == errors[0].message
+                assert caught.diagnostic.token.start == errors[0].token.start
+            else: raise AssertionError('bad edit accepted')
+            path.write_text(good)
+            recovered = session.compile(path)
+            assert recovered.snapshot('leaf') is first.snapshot('leaf')
+            session.clear()
+            assert session.compile(path).snapshot('leaf') is not first.snapshot('leaf')
+            session.close()
+            try: session.compile(path)
+            except RuntimeError: pass
+            else: raise AssertionError('closed producer accepted work')
+        ''')
+
+    def test_source_location_edit_invalidates_snapshot_without_changing_binding_ids(self):
+        self.client('''
+            from incremental_functions import FunctionReuseSession
+            path = root / 'main.uni'
+            source = 'fn leaf(x:i32)->i32 { let n = x+1 return n }'
+            path.write_text(source)
+            session = FunctionReuseSession()
+            before = session.compile(path)
+            ids = set(before.ir.binding_info)
+            path.write_text('\\n' + source)
+            after = session.compile(path)
+            assert set(after.ir.binding_info) == ids
+            assert after.snapshot('leaf') is not before.snapshot('leaf')
+            assert after.ir.functions['leaf'].token.line == 2
+        ''')
+
+
+if __name__ == '__main__':
+    unittest.main()
