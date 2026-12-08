@@ -1,12 +1,188 @@
 """AST specialization copies preserve identity relationships without sharing mutation."""
 import copy
+from contextlib import nullcontext
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
 from frontend import Node, Token, Ty, compile_source
 
 
+def reference_token_copy(token, memo):
+    """The original Token copy hook before scalar state-copy optimization."""
+    result = object.__new__(type(token))
+    memo[id(token)] = result
+    result.__dict__ = copy.deepcopy(vars(token), memo)
+    return result
+
+
 class AstCopyTests(unittest.TestCase):
+    def test_scalar_token_state_aliases_survive_both_graph_orders_and_shared_state(self):
+        for state_first in (False, True):
+            with self.subTest(state_first=state_first):
+                token = Token('id', 'value', 0, 5, 1, 1, 'source.uni')
+                other = Token('id', 'other', 8, 13, 2, 1, 'other.uni')
+                other.__dict__ = token.__dict__
+                state = vars(token)
+                graph = [state, token, other, token] if state_first else [token, state, other, token]
+                cloned = copy.deepcopy(graph)
+                cloned_state, cloned_token = (cloned[0], cloned[1]) if state_first else (cloned[1], cloned[0])
+                self.assertIs(vars(cloned_token), cloned_state)
+                self.assertIs(vars(cloned[2]), cloned_state)
+                self.assertIs(cloned[-1], cloned_token)
+                self.assertIsNot(cloned_token, token)
+                self.assertIsNot(cloned_state, state)
+                self.assertEqual(list(cloned_state.items()), list(state.items()))
+                cloned_state['file'] = 'changed.uni'
+                self.assertEqual(cloned_token.file, 'changed.uni')
+                self.assertEqual(cloned[2].file, 'changed.uni')
+                self.assertEqual(token.file, 'source.uni')
+
+    def test_token_copy_obeys_preseeded_object_and_state_memo(self):
+        token = Token('id', 'value', 0, 5, 1, 1, 'source.uni')
+        existing = Token('id', 'memo', 0, 4, 1, 1, 'memo.uni')
+        self.assertIs(copy.deepcopy(token, {id(token): existing}), existing)
+        replacement_state = dict(vars(token), file='state-memo.uni')
+        memo = {id(vars(token)): replacement_state}
+        cloned = copy.deepcopy(token, memo)
+        self.assertIs(vars(cloned), replacement_state)
+        self.assertIs(memo[id(token)], cloned)
+        self.assertEqual(cloned.file, 'state-memo.uni')
+        self.assertEqual(token.file, 'source.uni')
+        memo = {}
+        cloned = copy.deepcopy(token, memo)
+        self.assertIs(memo[id(token)], cloned)
+        self.assertIs(memo[id(vars(token))], vars(cloned))
+        self.assertTrue(any(value is vars(token) for value in memo.get(id(memo), ())))
+
+    def test_atomic_memo_overrides_match_original_hook_on_current_python(self):
+        token = Token('id', 'value', 0, 5, 1, 1, 'source.uni')
+        key = next(iter(vars(token)))
+        for overrides in ({id(key): 'copied-key'}, {id(token.text): 'copied-value'}):
+            with self.subTest(overrides=overrides):
+                candidate = copy.deepcopy(token, dict(overrides))
+                with patch.object(Token, '__deepcopy__', reference_token_copy):
+                    reference = copy.deepcopy(token, dict(overrides))
+                # Atomic memo handling differs between supported Python versions.
+                self.assertEqual(list(vars(candidate).items()), list(vars(reference).items()))
+
+    def test_subclass_state_access_matches_original_hook(self):
+        observations = []
+        class ObservedToken(Token):
+            def __getattribute__(self, name):
+                if name == '__dict__':
+                    observations.append(name)
+                return super().__getattribute__(name)
+        token = ObservedToken('id', 'value', 0, 5, 1, 1, 'source.uni')
+        copy.deepcopy(token)
+        candidate_accesses = tuple(observations)
+        observations.clear()
+        with patch.object(Token, '__deepcopy__', reference_token_copy):
+            copy.deepcopy(token)
+        self.assertEqual(candidate_accesses, tuple(observations))
+
+    def test_token_mutable_unknown_and_subclass_metadata_keep_standard_copy_behavior(self):
+        class ExtendedToken(Token): pass
+        class CopiedString(str):
+            def __deepcopy__(self, memo):
+                return CopiedString(str(self) + '-copied')
+        class Metadata:
+            def __deepcopy__(self, memo):
+                result = Metadata()
+                memo[id(self)] = result
+                return result
+        for token_type in (Token, ExtendedToken):
+            with self.subTest(token_type=token_type):
+                token = token_type('id', 'value', 0, 5, 1, 1, CopiedString('source.uni'))
+                token.metadata = {'items': [1, 2], 'token': token}
+                token.items_alias = token.metadata['items']
+                token.state_alias = vars(token)
+                token.unknown = Metadata()
+                token.unknown_alias = token.unknown
+                cloned = copy.deepcopy(token)
+                with patch.object(Token, '__deepcopy__', reference_token_copy):
+                    reference = copy.deepcopy(token)
+                for result in (cloned, reference):
+                    self.assertIs(type(result), token_type)
+                    self.assertIs(result.metadata['token'], result)
+                    self.assertIs(result.items_alias, result.metadata['items'])
+                    self.assertIs(result.state_alias, vars(result))
+                    self.assertIs(result.unknown_alias, result.unknown)
+                    self.assertIsNot(result.metadata, token.metadata)
+                    self.assertIsNot(result.items_alias, token.items_alias)
+                    self.assertIsNot(result.unknown, token.unknown)
+                    self.assertEqual(result.file, 'source.uni-copied')
+                cloned.items_alias.append(3)
+                self.assertEqual(token.items_alias, [1, 2])
+                self.assertEqual(reference.items_alias, [1, 2])
+        scalar_extension = Token('id', 'value', 0, 5, 1, 1, CopiedString('source.uni'))
+        self.assertEqual(copy.deepcopy(scalar_extension).file, 'source.uni-copied')
+        # A non-exact string key must retain its own deepcopy behavior as well.
+        plain = Token('id', 'value', 0, 5, 1, 1, 'source.uni')
+        vars(plain)[CopiedString('extension')] = 7
+        copied_plain = copy.deepcopy(plain)
+        self.assertIn('extension-copied', vars(copied_plain))
+        self.assertNotIn('extension', vars(copied_plain))
+        observations = []
+        class ObservedMetaclass(type):
+            def __hash__(cls):
+                observations.append('hash')
+                return super().__hash__()
+        class UnknownValue(metaclass=ObservedMetaclass): pass
+        plain = Token('id', 'value', 0, 5, 1, 1, 'source.uni')
+        plain.unknown = UnknownValue()
+        copy.deepcopy(plain)
+        candidate_observations = tuple(observations)
+        observations.clear()
+        with patch.object(Token, '__deepcopy__', reference_token_copy):
+            copy.deepcopy(plain)
+        self.assertEqual(candidate_observations, tuple(observations))
+
+    def test_real_generic_and_owner_ir_and_c_match_original_token_copy(self):
+        from backend import CBackend
+        from benchmark_semantic_session import canonical_ir_sha256
+        from ir import lower
+        from modules import compile_path
+        programs = (
+            '''type Box(comptime U:Type){value:U}
+               fn keep(comptime T:Type,x:T)->T{return x}
+               fn sum(comptime N:usize,values:[N]i32)->i32{
+                   mut total=0 for value in values {total+=value} return total
+               }
+               fn main()->i32{
+                   let box=keep(Box(i32),Box(i32){value:7})
+                   return box.value+sum(2,[2]i32{1,2})
+               }''',
+            '''type Pair {second:i32,first:i32}
+               fn inspect(data:ref Buffer(u8))->usize{return data.len}
+               fn work()->!usize{
+                   let data=try buffer(u8,2)
+                   let pair=Pair{second:2,first:1}
+                   assert_eq(pair.first,1)
+                   return inspect(ref data)
+               }
+               fn main()->i32{return (work() catch 0) as i32}''',
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'main.uni'
+            for source in programs:
+                with self.subTest(source=source):
+                    path.write_text(source)
+                    outputs = []
+                    for reference in (False, True):
+                        context = patch.object(Token, '__deepcopy__', reference_token_copy) if reference else nullcontext()
+                        with context:
+                            _, checker, diagnostics, _ = compile_path(path)
+                            self.assertEqual(diagnostics, [])
+                            ir = lower(checker)
+                            backend = CBackend(ir)
+                            generated, manifest = backend.generate()
+                            outputs.append((canonical_ir_sha256(ir), generated, manifest,
+                                            backend.native_header, tuple(backend.native_modules.items()),
+                                            backend.native_entry))
+                    self.assertEqual(outputs[0], outputs[1])
+
     def test_graph_aliases_cycles_extensions_and_locations_remain_independent(self):
         token = Token('id', 'value', 0, 5, 1, 1, 'source.uni')
         child = Node('name', token, 'value', attrs={'resolved': Ty('i32')})
