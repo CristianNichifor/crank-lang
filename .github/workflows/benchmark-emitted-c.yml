@@ -1,6 +1,12 @@
 name: emitted C benchmark
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Timing comparison or diagnostic profile (not timing evidence)
+        type: choice
+        options: [benchmark, profile]
+        default: benchmark
 permissions: { contents: read }
 concurrency:
   group: emitted-c-benchmark
@@ -60,7 +66,14 @@ jobs:
           Path(os.environ['BENCH_OUTPUT'], 'environment.json').write_text(
               json.dumps(record, indent=2, sort_keys=True) + '\n')
           PY
+      - name: Profile emitted C session costs
+        if: inputs.mode == 'profile'
+        shell: bash
+        run: |
+          set -o pipefail
+          timeout 300s python -I -S semantic_session.py profile_emitted_c_session.py --output-dir "$BENCH_OUTPUT/profile" 2>&1 | tee "$BENCH_OUTPUT/driver.log"
       - name: Run bounded emitted C comparison
+        if: inputs.mode != 'profile'
         shell: bash
         run: |
           set -o pipefail
@@ -74,6 +87,8 @@ jobs:
           report="$BENCH_OUTPUT/emitted-c-report.md"
           if [[ -f "$report" ]]; then
             cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          elif [[ -f "$BENCH_OUTPUT/profile/profile.json" ]]; then
+            echo 'Diagnostic profile completed with fresh IR and emitted C parity. This is not a timing benchmark; inspect the per-scenario profile artifacts.' >> "$GITHUB_STEP_SUMMARY"
           else
             echo 'The benchmark did not produce a complete report. Inspect the uploaded partial receipts and worker logs.' >> "$GITHUB_STEP_SUMMARY"
           fi

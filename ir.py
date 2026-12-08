@@ -435,7 +435,7 @@ class Lowerer:
             verify_ir(self.ir)
         return self.ir
 
-def _lower_owned_fresh(checker):
+def _lower_owned_fresh(checker, *, stable_bindings=False, _function_reuse=None):
     """Lower a fresh compiler-owned checker once, consuming its function ASTs.
 
     This is an internal entry for trusted producers. Callers must discard
@@ -448,7 +448,8 @@ def _lower_owned_fresh(checker):
     checker.__dict__[_OWNED_LOWERING_CONSUMED] = True
     from compiler_profile import phase
     with phase("lower"):
-        return Lowerer(checker, _owned_entry=True).lower()
+        return Lowerer(checker, stable_bindings=stable_bindings,
+                       _function_reuse=_function_reuse, _owned_entry=True).lower()
 
 
 def lower(checker, *, stable_bindings=False, _function_reuse=None):

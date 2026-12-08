@@ -139,7 +139,8 @@ class _RecordingLoader(ModuleLoader):
         checker, diagnostics = super().check(program)
         return checker, diagnostics
 
-    def _check_and_lower_owned_fresh(self):
+    def _check_and_lower_owned_fresh(self, *, stable_bindings=False,
+                                     _function_reuse=None):
         """Check and consume only this loader's single discovered program."""
         if self._owned_attempted:
             raise RuntimeError("Recording loader owned lowering is one-shot")
@@ -156,7 +157,8 @@ class _RecordingLoader(ModuleLoader):
                 diagnostic = diagnostics[0]
                 raise Fault(diagnostic.code, diagnostic.message,
                             diagnostic.token, diagnostic.hint)
-            return _lower_owned_fresh(checker)
+            return _lower_owned_fresh(checker, stable_bindings=stable_bindings,
+                                      _function_reuse=_function_reuse)
         finally:
             self._owned_program = None
 
