@@ -128,26 +128,34 @@ class EmittedCComparisonTests(unittest.TestCase):
                 sample.pop('emitted_bundle_sha256', None)
             self.assertFalse(bench._emitted_c_preflight_valid(substituted, Path(temp), pins))
 
-    def test_hosted_10k_profile_is_pinned_across_all_workers_and_preflight_reuse(self):
+    def test_hosted_profiles_are_pinned_across_all_workers_and_preflight_reuse(self):
         pins = {'sources': {'compiler.py': 'pinned'}}
-        with tempfile.TemporaryDirectory() as temp:
-            calls = []
-            def fake_launch(dest, config, label, *, deadline=None, clock=bench.time.monotonic):
-                calls.append((label, config))
-                return emitted_receipt(config, measured=config['mode'] == 'measure')
+        for profile, lines, modules in (('hosted-10k', 10_000, 40),
+                                         ('hosted-100k', 100_000, 400)):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temp:
+                calls = []
+                def fake_launch(dest, config, label, *, deadline=None, clock=bench.time.monotonic):
+                    calls.append((label, config))
+                    return emitted_receipt(config, measured=config['mode'] == 'measure')
 
-            with patch.object(bench, 'pins', return_value=pins), \
-                 patch.object(bench, '_require_clean_checkout'), \
-                 patch.object(bench, '_launch', side_effect=fake_launch):
-                report = bench.quick_emitted_c(temp, workload_profile='hosted-10k')
-            self.assertEqual(len(calls), 8)
-            self.assertEqual(report['workload_profile'], 'hosted-10k')
-            self.assertEqual(len(report['rounds']), 3)
-            for label, config in calls:
-                self.assertEqual(config['workload'], {
-                    'name': 'hosted-10k', 'requested_lines': 10_000, 'modules': 40})
-                self.assertEqual(config['work_dir'], str(Path(temp) / 'hosted-10k' / 'work'))
-            reused_preflight = report['verification']
+                with patch.object(bench, 'pins', return_value=pins), \
+                     patch.object(bench, '_require_clean_checkout'), \
+                     patch.object(bench, '_launch', side_effect=fake_launch):
+                    report = bench.quick_emitted_c(temp, workload_profile=profile)
+                rounds = 1 if profile == 'hosted-100k' else 3
+                self.assertEqual(len(calls), 2 + 2 * rounds)
+                self.assertEqual(report['workload_profile'], profile)
+                self.assertEqual(len(report['rounds']), rounds)
+                self.assertEqual(report['deadline_seconds'], 300)
+                if rounds == 1:
+                    self.assertIn('One exploratory paired round only', bench._render_emitted_c(report))
+                    with self.assertRaisesRegex(ValueError, '1 complete paired rounds'):
+                        bench._emitted_c_summary({**report, 'rounds': report['rounds'] * 2})
+                for label, config in calls:
+                    self.assertEqual(config['workload'], {
+                        'name': profile, 'requested_lines': lines, 'modules': modules})
+                    self.assertEqual(config['work_dir'], str(Path(temp) / profile / 'work'))
+                reused_preflight = report['verification']
 
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'emitted-c-verification.json'

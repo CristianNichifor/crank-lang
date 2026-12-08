@@ -28,6 +28,7 @@ EMITTED_C_ARMS = ('emitted-c', 'fresh-stable')
 EMITTED_C_WORKLOAD_PROFILES = {
     'standard-50k': {'name': 'medium', 'requested_lines': 50_000},
     'hosted-10k': {'name': 'hosted-10k', 'requested_lines': 10_000},
+    'hosted-100k': {'name': 'hosted-100k', 'requested_lines': 100_000},
 }
 SCENARIOS = scaling.EDIT_SCENARIOS
 FORMAT = 'unified.semantic-session-benchmark.v1'
@@ -57,6 +58,11 @@ def emitted_c_workload(profile):
     spec['modules'] = max(2, spec['requested_lines'] // 250)
     spec['actual_lines'] = expected_workload_lines(spec['requested_lines'], spec['modules'])
     return spec
+
+
+def emitted_c_rounds(profile):
+    emitted_c_workload(profile)  # Reject unknown profiles before choosing a protocol.
+    return 1 if profile == 'hosted-100k' else 3
 
 
 def stats(values):
@@ -1060,8 +1066,9 @@ def _emitted_c_preflight_valid(verification, dest, current_pins):
 
 
 def _emitted_c_summary(report):
-    if report.get('phase') != 'quick-emitted-c' or len(report.get('rounds', ())) != 3:
-        raise ValueError('Emitted-C summary requires three complete paired rounds')
+    rounds = emitted_c_rounds(report.get('workload_profile', 'standard-50k'))
+    if report.get('phase') != 'quick-emitted-c' or len(report.get('rounds', ())) != rounds:
+        raise ValueError(f'Emitted-C summary requires {rounds} complete paired rounds for this profile')
     verification = report.get('verification', {})
     if report.get('workload_profile') != verification.get('workload_profile'):
         raise ValueError('Emitted-C report profile differs from its verified workload')
@@ -1106,10 +1113,14 @@ def _emitted_c_summary(report):
 def _render_emitted_c(report):
     summary = _emitted_c_summary(report)
     requested = report['verification']['workloads']['medium']['workload']['requested_lines']
+    sampling = ('One exploratory paired round only: no repeatability or reliable percentage-speedup claim.'
+                if emitted_c_rounds(report['workload_profile']) == 1 else
+                'Three paired rounds are descriptive, not confidence intervals.')
     lines = [
         '# Emitted C comparison', '',
         f"benchmark_scalability workload profile `{report['workload_profile']}` ({requested} requested lines); cold, unchanged, then leaf-body edit.",
         'The candidate uses CEmissionSession; fresh-stable lowers and emits C with CBackend for each state. Timings cover frontend compile plus C emission. They exclude native compilation, linking, and program execution.',
+        sampling,
         '', '| Scenario | Arm | Seconds median [min–max] |', '| --- | --- | ---: |']
     for row in summary['compile_plus_emission']:
         s = row['ns']
@@ -1129,7 +1140,7 @@ def _render_emitted_c(report):
     for row in summary['reuse_counters']:
         lines.append(f'| {row["scenario"]} | {row["eligible_bodies_emitted"]} | {row["reused_bodies"]} |')
     lines += ['', EMITTED_C_RSS_SCOPE,
-              'Complete canonical IR and ordered emitted-bundle fingerprints were compared to fresh-stable preflight. Timed workers omit both fingerprints. Three paired rounds are descriptive, not confidence intervals.', '']
+              'Complete canonical IR and ordered emitted-bundle fingerprints were compared to fresh-stable preflight. Timed workers omit both fingerprints. ' + sampling, '']
     return '\n'.join(lines)
 
 
@@ -1202,7 +1213,7 @@ def quick_emitted_c(dest, *, workload_profile='standard-50k',
         raw['verification_sha256'] = scaling.sha256(verification_bytes)
         scaling.write_json(raw_path, raw)
         reference = verification['workloads']['medium']
-        for index in range(3):
+        for index in range(emitted_c_rounds(workload_profile)):
             row = {'round': index,
                    'arm_order': list(EMITTED_C_ARMS if index % 2 == 0 else reversed(EMITTED_C_ARMS)),
                    'workloads': {'medium': {}}}
