@@ -66,6 +66,85 @@ fn main() {}
         self.assertEqual(grows, 3)
         self.assertEqual(vm.live, 0)
 
+    def test_failed_insert_preserves_existing_entries_and_drops_offered_owner(self):
+        source = '''
+import core.pool.{Pool,new,insert,get_ref,len,contains}
+fn value(byte: u8) -> !Buffer(u8) {
+    mut result = try buffer(u8, 1)
+    result[0] = byte
+    return move result
+}
+fn insert_owned(pool: mut Pool(Buffer(u8)), offered: Buffer(u8)) -> !void {
+    let handle = try insert(Buffer(u8), mut pool, move offered)
+    return
+}
+fn probe() -> !i32 {
+    mut pool = try new(Buffer(u8))
+    let first = try insert(Buffer(u8), mut pool, try value(11))
+    let before = live_allocations()
+    insert_owned(mut pool, try value(22)) catch assert(true)
+    assert_eq(len(Buffer(u8), pool), 1)
+    assert(contains(Buffer(u8), pool, first))
+    assert_eq((try get_ref(Buffer(u8), pool, first))[0], 11)
+    assert_eq(live_allocations(), before)
+    let second = try insert(Buffer(u8), mut pool, try value(33))
+    assert_eq(len(Buffer(u8), pool), 2)
+    assert_eq((try get_ref(Buffer(u8), pool, first))[0], 11)
+    assert_eq((try get_ref(Buffer(u8), pool, second))[0], 33)
+    return 1
+}
+fn main() {}
+'''
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'nonempty-failure.uni'
+            path.write_text(source)
+            ir = checked(path)
+        vm = Interpreter(ir)
+        real_call = vm.call
+        grows = 0
+
+        def fail_fourth_growth(node):
+            nonlocal grows
+            name, _ = vm.checker.call_parts(node)
+            if name == 'buffer_grow':
+                grows += 1
+                if grows == 4:
+                    return Result(error='allocation failed')
+            return real_call(node)
+
+        vm.call = fail_fourth_growth
+        self.assertEqual(vm.run('probe'), Result(1))
+        self.assertEqual(grows, 5)
+        self.assertEqual(vm.live, 0)
+
+    def test_empty_buffer_owner_survives_insert_remove_and_reuse(self):
+        source = '''
+import core.pool.{Pool,new,insert,get_ref,remove,contains,len}
+fn probe() -> !i32 {
+    mut pool = try new(Buffer(u8))
+    let first = try insert(Buffer(u8), mut pool, try buffer(u8, 0))
+    assert_eq(len(Buffer(u8), pool), 1)
+    assert_eq((try get_ref(Buffer(u8), pool, first)).len, 0)
+    let removed = try remove(Buffer(u8), mut pool, first)
+    assert_eq(removed.len, 0)
+    assert(!contains(Buffer(u8), pool, first))
+    let second = try insert(Buffer(u8), mut pool, try buffer(u8, 0))
+    assert(contains(Buffer(u8), pool, second))
+    assert(!contains(Buffer(u8), pool, first))
+    assert_eq((try get_ref(Buffer(u8), pool, second)).len, 0)
+    assert_eq(len(Buffer(u8), pool), 1)
+    return 2
+}
+fn main() {}
+'''
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'empty-owner.uni'
+            path.write_text(source)
+            ir = checked(path)
+        vm = Interpreter(ir)
+        self.assertEqual(vm.run('probe'), Result(2))
+        self.assertEqual(vm.live, 0)
+
     def test_handle_fields_are_private(self):
         path = ROOT / 'tests/reject/pool-handle-fields-private.uni'
         with self.assertRaises(Fault) as caught:
