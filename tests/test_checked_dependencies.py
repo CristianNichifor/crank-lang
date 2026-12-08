@@ -2,7 +2,9 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
+import checked_dependencies
 from checked_dependencies import checked_function_dependencies
 from ir import lower
 from modules import ModuleLoader
@@ -132,6 +134,51 @@ class CheckedDependencyTests(unittest.TestCase):
         ir.binding_info = counted
         checked_function_dependencies(ir)
         self.assertLessEqual(counted.scans, 1)
+
+    def test_function_refs_are_constructed_once_per_target(self):
+        fan_in = 24
+        branches = [f'b{i}' for i in range(fan_in)]
+        source = '\n'.join(
+            ['fn leaf(value:i32)->i32 { return value + 1 }']
+            + [f'fn {name}(value:i32)->i32 {{ return leaf(value) }}'
+               for name in branches]
+            + ['fn root(value:i32)->i32 { return ' + '+'.join(
+                f'{name}(value)' for name in branches) + ' }',
+               'fn main()->i32 { return root(1) }']
+        )
+        ir, _ = self.summaries(source)
+        expected = checked_function_dependencies(ir)
+        original = checked_dependencies.FunctionDependencyRef
+
+        def summarize_with_count():
+            constructions = []
+
+            def count_construction(*args, **kwargs):
+                constructions.append(1)
+                return original(*args, **kwargs)
+
+            with patch.object(checked_dependencies, 'FunctionDependencyRef', count_construction):
+                summaries = checked_function_dependencies(ir)
+            return summaries, len(constructions)
+
+        actual, count = summarize_with_count()
+
+        self.assertEqual(actual, expected)
+        # main is not a callee; every other function has one canonical ref,
+        # reused across direct and transitive tuples and across diamond arms.
+        self.assertEqual(count, len(ir.functions) - 1)
+        self.assertIs(actual[branches[0]].direct_callees[0],
+                      actual[branches[-1]].direct_callees[0])
+        leaf_ref = actual[branches[0]].direct_callees[0]
+        self.assertIn(leaf_ref, actual['root'].transitive_callees)
+
+        # A fresh extraction rebuilds refs and carries a changed callee digest
+        # through every caller's transitive summary.
+        ir.functions['leaf'].attrs['source_body_sha256'] = 'f' * 64
+        changed, changed_count = summarize_with_count()
+        self.assertEqual(changed_count, count)
+        self.assertNotEqual(changed['root'], actual['root'])
+        self.assertIsNot(changed[branches[0]].direct_callees[0], leaf_ref)
 
     def test_incomplete_dependency_propagates_independent_of_declaration_order(self):
         ir, _ = self.summaries('''
