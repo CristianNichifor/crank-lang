@@ -874,6 +874,22 @@ class Checker:
                 else:
                     self.records[n.value] = n
                     if n.kind == "context": self.contexts[n.value] = n
+        foreign_symbols = {}
+        for fn in self.functions.values():
+            if not fn.attrs.get("foreign"):
+                continue
+            signature = (tuple((p.attrs["type"], bool(p.attrs.get("mutable")),
+                                bool(p.attrs.get("readonly")))
+                               for p in fn.attrs["params"]), fn.attrs["return"])
+            symbol = fn.attrs.get("c_symbol", fn.value)
+            previous = foreign_symbols.get(symbol)
+            if previous is not None and previous[0] != signature:
+                first = previous[1].token
+                self.diagnostics.append(Diagnostic(
+                    "E210", f"Conflicting C signature for {symbol}", fn.token,
+                    f"First declaration is at {first.file}:{first.line}."))
+            else:
+                foreign_symbols[symbol] = (signature, fn)
         for ty, node in data_arguments:
             try: self.valid_type(ty, node)
             except Fault as error: self.diagnostics.append(error.diagnostic)
@@ -1722,9 +1738,12 @@ def validate_foreign_declaration(fn):
     for param in fn.attrs["params"]:
         if param.value in names: reject(f"Duplicate foreign parameter {param.value}", param)
         names.add(param.value)
-        if (param.attrs["type"] not in FOREIGN_SCALARS or param.attrs.get("comptime")
-                or param.attrs.get("mutable") or param.attrs.get("readonly")):
-            reject("Foreign parameters require unqualified i32/u32/i64/u64/f32/f64", param)
+        ty = param.attrs["type"]
+        byte_slice = ty == Ty("slice", Ty("u8"))
+        if (param.attrs.get("comptime") or param.attrs.get("readonly")
+                or not (ty in FOREIGN_SCALARS or byte_slice)
+                or (param.attrs.get("mutable") and not byte_slice)):
+            reject("Foreign parameters require i32/u32/i64/u64/f32/f64 or []u8/mut []u8", param)
     if fn.attrs["return"] not in FOREIGN_SCALARS | {VOID}:
         reject("Foreign results require i32/u32/i64/u64/f32/f64 or void")
 

@@ -24,7 +24,8 @@ function     = "fn" identifier "(" [parameters] ")"
                ["where" constraint {"," constraint}] block ;
 foreign-function = "extern" '"C"' "fn" identifier "(" [foreign-parameters] ")"
                    ["->" foreign-result] ";" ;
-foreign-parameters = identifier ":" foreign-scalar {"," identifier ":" foreign-scalar} ;
+foreign-parameters = foreign-parameter {"," foreign-parameter} ;
+foreign-parameter = identifier ":" (foreign-scalar | ["mut"] "[]u8") ;
 foreign-scalar = "i32" | "u32" | "i64" | "u64" | "f32" | "f64" ;
 foreign-result = foreign-scalar | "void" ;
 parameter    = ["comptime"] identifier ":" ["mut"] type ;
@@ -589,10 +590,17 @@ available. A larger fuzz corpus and Wasmtime/WASI integration remain future work
 ## Native scalar C imports
 
 `extern "C" fn name(args) -> result;` declares a native C import. Parameters
-admit only i32/u32/i64/u64/f32/f64; results additionally admit void (the default).
-The terminating semicolon is required. Owners, pointers, borrowed values, bool,
-narrow integers, usize, error unions, callbacks, variadics, generics, parameter
-modifiers and using capabilities are excluded.
+admit i32/u32/i64/u64/f32/f64 and byte-slice parameters (`[]u8` or `mut []u8`).
+Results admit only those scalar types and void (the default), never slices.
+Each byte-slice parameter expands to a pointer followed by `size_t` length:
+`const uint8_t *` for `[]u8`, `uint8_t *` for `mut []u8`. The descriptor is
+captured once in left-to-right operand order. No allocation, byte copy or
+null terminator is added. An empty slice may have a null pointer; C must honor
+its length and must not retain or use the pointer after returning. Mutable
+arguments require writable backing and remain subject to ordinary loan checks.
+The terminating semicolon is required. Owners, raw pointers, references, bool,
+narrow scalar integers, usize, error unions, callbacks, variadics, generics,
+other parameter modifiers and using capabilities are excluded.
 
 Every direct imported call requires a lexical `unsafe { ... }` scope in its own
 function. Unsafe is an unconditional local scope with ordinary ownership, origin,
@@ -608,7 +616,9 @@ Reserved C/generated identifiers are rejected. The unsafe author must supply a
 matching C definition and honor its behavioral preconditions.
 
 This feature requires native-only compilation and explicit ordered trusted Linux
-ELF `.o` inputs (`--foreign-object`). Unsupported engines reject declarations and
+ELF `.o` inputs or regular `.a` archives (`--foreign-object`), preserving CLI
+link order. Archive object members must match the native ELF target; thin
+archives, bitcode and malformed archives are rejected. Unsupported engines reject declarations and
 unsafe scopes before execution/emission. Objects are hashed and staged before
 linking, with link evidence in `module.native.json`; their native code is trusted
 for the whole process, including constructors and interposition. Same-runtime

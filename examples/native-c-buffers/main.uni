@@ -1,0 +1,12 @@
+// Native only. See docs/C-INTEROP.md for the archive build command.
+extern "C" fn byte_sum(bytes: []u8) -> u64;
+extern "C" fn byte_increment(bytes: mut []u8) -> void;
+
+fn main() {
+    mut bytes = [4]u8 {0, 1, 254, 255}
+    unsafe {
+        print(byte_sum(bytes.view()))
+        byte_increment(mut bytes)
+        print(byte_sum(bytes.view()))
+    }
+}

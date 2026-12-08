@@ -6,7 +6,9 @@ source /etc/os-release
 [[ $ID == ubuntu && $VERSION_ID == 24.04 ]]
 key=$(mktemp)
 trap 'rm -f "$key"' EXIT
-curl --fail --location --proto '=https' --tlsv1.2 \
+# Retry interrupted transfers too (curl exit 92 is not retried by --retry alone).
+curl --fail --location --http1.1 --retry 3 --retry-all-errors --retry-delay 2 \
+  --connect-timeout 30 --max-time 300 --retry-max-time 900 --proto '=https' --tlsv1.2 \
   https://apt.llvm.org/llvm-snapshot.gpg.key --output "$key"
 fingerprint=$(gpg --batch --show-keys --with-colons "$key" | awk -F: '$1 == "fpr" {print $10; exit}')
 [[ $fingerprint == 6084F3CF814B57C1CF12EFD515CF4D18AF4F7421 ]]
@@ -49,7 +51,9 @@ mkdir -p "$reference_dir"
 extract_reference() {
   local url=$1 checksum=$2 destination=$3
   local archive="$reference_dir/download.tar"
-  curl --fail --location --retry 3 --proto '=https' --tlsv1.2 "$url" --output "$archive"
+  curl --fail --location --http1.1 --retry 3 --retry-all-errors --retry-delay 2 \
+    --connect-timeout 30 --max-time 300 --retry-max-time 900 \
+    --proto '=https' --tlsv1.2 "$url" --output "$archive"
   printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --status
   mkdir -p "$destination"
   tar -xf "$archive" --strip-components=1 -C "$destination"

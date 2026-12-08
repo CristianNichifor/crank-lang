@@ -1,5 +1,7 @@
 extern "C" fn record_event(value:i32)->void;
 extern "C" fn event_state()->i32;
+extern "C" fn fill_bytes(bytes:mut []u8)->void;
+extern "C" fn sum_bytes(bytes:[]u8)->u64;
 
 fn fail_now()->!void {return fail("expected")}
 
@@ -9,7 +11,9 @@ fn normal()->!i32 {
     unsafe {
         defer record_event(1)
         unsafe {
-            let inner=try buffer(u8,3)
+            mut inner=try buffer(u8,3)
+            fill_bytes(mut inner)
+            assert_eq(sum_bytes(inner.view()),18 as u64)
             defer assert_eq(inner.len,3)
             defer record_event(2)
             return 7
@@ -23,7 +27,9 @@ fn ordinary_error()->!void {
     unsafe {
         defer record_event(3)
         unsafe {
-            let inner=try buffer(u8,3)
+            mut inner=try buffer(u8,3)
+            fill_bytes(mut inner)
+            assert_eq(sum_bytes(inner.view()),18 as u64)
             defer assert_eq(inner.len,3)
             defer record_event(4)
             try fail_now()
