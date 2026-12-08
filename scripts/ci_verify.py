@@ -113,6 +113,10 @@ def promote_detail(name, evidence, report):
         if (evidence.get('format') != 'unified.conformance.v2'
                 or evidence.get('phase') != wanted or evidence.get('complete') is not True):
             raise ValueError('incomplete or mismatched conformance detail receipt')
+        if ('shard_index' in report or 'shard_count' in report) and (
+                evidence.get('shard_index') != report.get('shard_index')
+                or evidence.get('shard_count') != report.get('shard_count')):
+            raise ValueError('conformance detail shard identity differs from phase request')
         results = evidence.get('results')
         if not isinstance(results, list) or not results or any(r.get('passed') is not True for r in results):
             raise ValueError('conformance result missing or failed')
@@ -157,10 +161,20 @@ def promote_detail(name, evidence, report):
         check_inventory(name, report)
 
 
-def phase(name):
+def phase(name, shard_index=None, shard_count=None):
+    if (shard_index is None) != (shard_count is None):
+        raise ValueError('shard index and count must be supplied together')
+    if shard_index is not None and (name not in {'units','corpus'} or type(shard_index) is not int
+                                    or type(shard_count) is not int or shard_count < 1
+                                    or not 0 <= shard_index < shard_count):
+        raise ValueError('invalid phase shard identity')
     command,timeout=COMMANDS[name]
+    if shard_index is not None:
+        command = [*command, '--shard-index', str(shard_index), '--shard-count', str(shard_count)]
     before=sources()
     report=run_context(name, before)
+    if shard_index is not None:
+        report.update(shard_index=shard_index, shard_count=shard_count)
     report.update(command=command,timeout_seconds=timeout,sources=before,
                   planned_tasks=None,attempted_tasks=[],completed_tasks=[],
                   status='running',completed=False)
@@ -191,17 +205,20 @@ def phase(name):
     report['status']='passed' if report.get('returncode') == 0 else 'failed'
     report['completed']=report['returncode'] == 0
     report['completion']='phase process exited and source snapshot was rechecked'
-    (OUTPUT/f'{name}.json').write_text(json.dumps(report,indent=2)+'\n')
+    receipt_name = f'{name}-shard-{shard_index}.json' if shard_index is not None else f'{name}.json'
+    (OUTPUT/receipt_name).write_text(json.dumps(report,indent=2)+'\n')
     return report['returncode']
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('phase',choices=['metadata',*COMMANDS])
+    parser.add_argument('--shard-index',type=int)
+    parser.add_argument('--shard-count',type=int)
     args=parser.parse_args()
     OUTPUT.mkdir(parents=True,exist_ok=True)
     if args.phase=='metadata': metadata(); return 0
-    return phase(args.phase)
+    return phase(args.phase,args.shard_index,args.shard_count)
 
 
 if __name__=='__main__':

@@ -30,15 +30,25 @@ def validate_receipt(receipt):
     outcomes = receipt.get('outcomes')
     if not isinstance(expected, list) or not expected or not all(isinstance(x, str) for x in expected):
         raise ValueError('unit discovery inventory is missing or empty')
-    wanted = [{'raw_id': raw, 'occurrence_id': i} for i, raw in enumerate(expected)]
+    shard_index = receipt.get('shard_index')
+    shard_count = receipt.get('shard_count')
+    if shard_index is None and shard_count is None:
+        wanted = [{'raw_id': raw, 'occurrence_id': i} for i, raw in enumerate(expected)]
+    else:
+        if (type(shard_index) is not int or type(shard_count) is not int
+                or shard_count < 1 or not 0 <= shard_index < shard_count):
+            raise ValueError('invalid unit shard identity')
+        wanted = [{'raw_id': raw, 'occurrence_id': i} for i, raw in enumerate(expected)
+                  if i % shard_count == shard_index]
     if occurrences != wanted or not isinstance(outcomes, list) or len(outcomes) != len(wanted):
         raise ValueError('unit occurrence inventory does not match discovery')
+    selected_ids = {item['occurrence_id'] for item in wanted}
     seen = set()
     for item in outcomes:
         if not isinstance(item, dict):
             raise ValueError('malformed unit outcome')
         index = item.get('occurrence_id')
-        if type(index) is not int or index in seen or index < 0 or index >= len(wanted):
+        if type(index) is not int or index in seen or index not in selected_ids:
             raise ValueError('duplicate or invalid unit occurrence')
         seen.add(index)
         if item.get('raw_id') != expected[index] or item.get('id') != expected[index]:
@@ -55,6 +65,8 @@ def validate_receipt(receipt):
                 raise ValueError('unsuccessful unit subtest')
             if sub['outcome'] == 'skipped' and not isinstance(sub.get('reason'), str):
                 raise ValueError('subtest skip reason missing')
+    if seen != selected_ids:
+        raise ValueError('unit outcomes do not cover the shard occurrence inventory')
     events = receipt.get('fixture_events')
     if not isinstance(events, list) or any(not isinstance(e, dict) or e.get('outcome') != 'skipped'
                                         or not isinstance(e.get('reason'), str) for e in events):
@@ -63,13 +75,13 @@ def validate_receipt(receipt):
 
 
 class ReceiptResult(unittest.TextTestResult):
-    def __init__(self, stream, descriptions, verbosity, receipt, tests):
+    def __init__(self, stream, descriptions, verbosity, receipt, tests, occurrence_ids):
         super().__init__(stream, descriptions, verbosity)
         self.receipt = receipt
         self.current = None
         self.pending = defaultdict(deque)
         self.metadata = {}
-        for i, test in enumerate(tests):
+        for i, test in zip(occurrence_ids, tests):
             self.pending[test.id()].append(i)
             cls = type(test)
             self.metadata[i] = (cls.__module__, cls.__module__ + '.' + cls.__qualname__)
@@ -151,11 +163,18 @@ class ReceiptResult(unittest.TextTestResult):
         self.current['subtests'].append(item)
 
 
-def run(tests_path, receipt_path):
+def run(tests_path, receipt_path, shard_index=None, shard_count=None):
+    if (shard_index is None) != (shard_count is None):
+        raise ValueError('unit shard index and count must be supplied together')
+    if shard_index is not None and (type(shard_index) is not int or type(shard_count) is not int
+                                    or shard_count < 1 or not 0 <= shard_index < shard_count):
+        raise ValueError('invalid unit shard identity')
     sys.path.insert(0, str(tests_path.resolve().parent))
     receipt = {'format': 'unified.units.v1', 'expected': [], 'expected_occurrences': [],
                'loader_errors': [], 'outcomes': [], 'fixture_events': [],
                'runner_error': None, 'complete': False, 'passed': False}
+    if shard_index is not None:
+        receipt.update(shard_index=shard_index, shard_count=shard_count)
     receipt_path.parent.mkdir(parents=True, exist_ok=True)
     def save():
         receipt_path.write_text(json.dumps(receipt, indent=2) + '\n')
@@ -164,14 +183,21 @@ def run(tests_path, receipt_path):
         loader = unittest.TestLoader()
         suite = loader.discover(str(tests_path), pattern='test_*.py')
         tests = list(flatten(suite))
-        receipt['expected'] = [test.id() for test in tests]
-        receipt['expected_occurrences'] = [{'raw_id': test.id(), 'occurrence_id': i}
-                                           for i, test in enumerate(tests)]
+        all_tests = tests
+        occurrence_ids = [i for i in range(len(all_tests))
+                          if shard_index is None or i % shard_count == shard_index]
+        tests = [all_tests[i] for i in occurrence_ids]
+        if not tests:
+            raise ValueError('unit shard has no discovered test occurrences')
+        receipt['expected'] = [test.id() for test in all_tests]
+        receipt['expected_occurrences'] = [{'raw_id': all_tests[i].id(), 'occurrence_id': i}
+                                           for i in occurrence_ids]
         receipt['loader_errors'] = list(loader.errors)
         save()
         def result_class(stream, descriptions, verbosity):
-            return ReceiptResult(stream, descriptions, verbosity, receipt, tests)
-        result = unittest.TextTestRunner(verbosity=2, resultclass=result_class).run(suite)
+            return ReceiptResult(stream, descriptions, verbosity, receipt, tests, occurrence_ids)
+        runner_suite = unittest.TestSuite(tests) if shard_index is not None else suite
+        result = unittest.TextTestRunner(verbosity=2, resultclass=result_class).run(runner_suite)
         receipt['outcomes'].sort(key=lambda item: item['occurrence_id'])
         receipt['complete'] = len(receipt['outcomes']) == len(tests)
         receipt['passed'] = result.wasSuccessful() and not loader.errors
@@ -194,8 +220,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--tests', required=True, type=Path)
     parser.add_argument('--receipt', required=True, type=Path)
+    parser.add_argument('--shard-index', type=int)
+    parser.add_argument('--shard-count', type=int)
     args = parser.parse_args()
-    return run(args.tests, args.receipt)
+    return run(args.tests, args.receipt, args.shard_index, args.shard_count)
 
 
 if __name__ == '__main__':

@@ -5,6 +5,8 @@ on:
       arch: { required: true, type: string }
       machine: { required: true, type: string }
       phase: { required: true, type: string }
+      shard-index: { required: false, type: number, default: -1 }
+      shard-count: { required: false, type: number, default: 0 }
 permissions: { contents: read }
 jobs:
   phase:
@@ -38,12 +40,14 @@ jobs:
         run: python scripts/ci_verify.py metadata
       - name: Run correctness phase
         if: ${{ !cancelled() && steps.environment.outcome == 'success' }}
-        run: python scripts/ci_verify.py ${{ inputs.phase }}
+        run: >-
+          python scripts/ci_verify.py ${{ inputs.phase }}
+          ${{ inputs['shard-index'] >= 0 && format('--shard-index {0} --shard-count {1}', inputs['shard-index'], inputs['shard-count']) || '' }}
       - name: Preserve correctness evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: correctness-${{ inputs.phase }}-${{ inputs.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: correctness-${{ inputs.phase }}${{ inputs['shard-index'] >= 0 && format('-shard-{0}', inputs['shard-index']) || '' }}-${{ inputs.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             outputs/ci/
             outputs/conformance/report.json

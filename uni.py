@@ -190,6 +190,8 @@ def main():
     s = sub.add_parser("verify", help="Run interpreter/native/Wasm conformance and rejection tests")
     s.add_argument("--phase", choices=["all", "units", "corpus"], default="all",
                    help="Run the complete serial gate (default), only unit tests, or only the fixture corpus")
+    s.add_argument("--shard-index", type=int)
+    s.add_argument("--shard-count", type=int)
     sub.add_parser("demo", help="Run all examples, rejection cases, and cross-backend smoke checks")
     sub.add_parser("play", help="Interactive terminal explorer")
     s = sub.add_parser("playground", help="Serve an editor on localhost")
@@ -198,7 +200,7 @@ def main():
     try:
         if args.command == "verify":
             from conformance import verify
-            return verify(args.phase)
+            return verify(args.phase, args.shard_index, args.shard_count)
         if args.command == "demo": return demo()
         if args.command == "play": return play()
         if args.command == "playground":

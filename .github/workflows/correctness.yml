@@ -9,19 +9,31 @@ concurrency:
   cancel-in-progress: true
 jobs:
   units-x64:
-    name: units (x64)
+    name: units (x64 shard ${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4]
     uses: ./.github/workflows/correctness-phase.yml
     with:
       arch: x64
       machine: x86_64
       phase: units
+      shard-index: ${{ matrix.shard }}
+      shard-count: 5
   corpus-x64:
-    name: corpus (x64)
+    name: corpus (x64 shard ${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     uses: ./.github/workflows/correctness-phase.yml
     with:
       arch: x64
       machine: x86_64
       phase: corpus
+      shard-index: ${{ matrix.shard }}
+      shard-count: 4
   wasmtime-x64:
     name: Wasmtime (x64)
     uses: ./.github/workflows/correctness-phase.yml
@@ -30,19 +42,31 @@ jobs:
       machine: x86_64
       phase: wasmtime
   units-arm64:
-    name: units (arm64)
+    name: units (arm64 shard ${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4]
     uses: ./.github/workflows/correctness-phase.yml
     with:
       arch: arm64
       machine: aarch64
       phase: units
+      shard-index: ${{ matrix.shard }}
+      shard-count: 5
   corpus-arm64:
-    name: corpus (arm64)
+    name: corpus (arm64 shard ${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     uses: ./.github/workflows/correctness-phase.yml
     with:
       arch: arm64
       machine: aarch64
       phase: corpus
+      shard-index: ${{ matrix.shard }}
+      shard-count: 4
   wasmtime-arm64:
     name: Wasmtime (arm64)
     uses: ./.github/workflows/correctness-phase.yml
@@ -77,7 +101,7 @@ jobs:
           test "${{ needs.units-x64.result }}" = success
           test "${{ needs.corpus-x64.result }}" = success
           test "${{ needs.wasmtime-x64.result }}" = success
-          python scripts/ci_aggregate.py --artifact-dir outputs/ci/x64 --arch x64 --machine x86_64 --commit "${{ github.sha }}" --run-id "${{ github.run_id }}" --attempt "${{ github.run_attempt }}"
+          python scripts/ci_aggregate.py --artifact-dir outputs/ci/x64 --arch x64 --machine x86_64 --commit "${{ github.sha }}" --run-id "${{ github.run_id }}" --attempt "${{ github.run_attempt }}" --unit-shards 5 --corpus-shards 4
   correctness-arm64:
     name: correctness (arm64)
     if: ${{ always() }}
@@ -105,4 +129,4 @@ jobs:
           test "${{ needs.units-arm64.result }}" = success
           test "${{ needs.corpus-arm64.result }}" = success
           test "${{ needs.wasmtime-arm64.result }}" = success
-          python scripts/ci_aggregate.py --artifact-dir outputs/ci/arm64 --arch arm64 --machine aarch64 --commit "${{ github.sha }}" --run-id "${{ github.run_id }}" --attempt "${{ github.run_attempt }}"
+          python scripts/ci_aggregate.py --artifact-dir outputs/ci/arm64 --arch arm64 --machine aarch64 --commit "${{ github.sha }}" --run-id "${{ github.run_id }}" --attempt "${{ github.run_attempt }}" --unit-shards 5 --corpus-shards 4
