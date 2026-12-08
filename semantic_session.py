@@ -104,6 +104,11 @@ class SemanticSession:
         _CREATED = True
         self.max_entries = max_entries
         self._entries = collections.OrderedDict()
+        # Track the invocation path for each successful snapshot so a later
+        # successful revision of that same invocation supersedes it. The
+        # invocation path (rather than the resolved target) keeps symlink
+        # retargeting within one family while distinct entry paths stay apart.
+        self._entry_invocations = {}
         self._thread = threading.get_ident()
         self._closed = False
         self.hits = self.misses = 0
@@ -114,6 +119,7 @@ class SemanticSession:
 
     def clear(self):
         self._entries.clear()
+        self._entry_invocations.clear()
 
     def close(self):
         self.clear()
@@ -172,9 +178,23 @@ class SemanticSession:
                 raise dep.DependencyChanged('Dependencies changed during semantic checking')
             self._validate()
             with phase('semantic session publication'):
-                self._entries[key] = snapshot
-                while len(self._entries) > self.max_entries:
-                    self._entries.popitem(last=False)
+                # Supersede an older successful revision only after the new
+                # snapshot and post-lowering dependency check both succeeded.
+                # Stage both bounded indexes before swapping either one so an
+                # allocation failure during publication keeps the old snapshot.
+                entries = self._entries.copy()
+                entry_invocations = self._entry_invocations.copy()
+                for previous_key, previous_invocation in tuple(entry_invocations.items()):
+                    if previous_invocation == invocation:
+                        entries.pop(previous_key, None)
+                        entry_invocations.pop(previous_key, None)
+                entries[key] = snapshot
+                entry_invocations[key] = invocation
+                while len(entries) > self.max_entries:
+                    evicted, _ = entries.popitem(last=False)
+                    entry_invocations.pop(evicted, None)
+                self._entries = entries
+                self._entry_invocations = entry_invocations
                 self.misses += 1
             return result
         except CompilerDrift:
