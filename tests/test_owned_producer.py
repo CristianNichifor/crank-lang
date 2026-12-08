@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from frontend import Fault
+from incremental_functions import _Transaction
 from ir import lower
 from semantic_dependencies import _RecordingLoader, capture_manifest
 
@@ -43,7 +44,24 @@ class OwnedProducerTests(unittest.TestCase):
 
     def test_owned_method_accepts_no_caller_supplied_checker(self):
         parameters = inspect.signature(_RecordingLoader._check_and_lower_owned_fresh).parameters
-        self.assertEqual(tuple(parameters), ("self",))
+        self.assertEqual(tuple(parameters), ("self", "stable_bindings", "_function_reuse"))
+
+    def test_owned_method_forwards_stable_bindings_and_reuse_transaction(self):
+        source = "fn main()->i32 { return helper(7) }\nfn helper(x:i32)->i32 { return x+1 }"
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.write_source(directory, source)
+            expected_loader = _RecordingLoader(stable_identities=True)
+            _, checker, diagnostics, _ = expected_loader.load(path)
+            self.assertEqual(diagnostics, [])
+            expected = lower(checker, stable_bindings=True)
+
+            loader = _RecordingLoader(stable_identities=True)
+            loader.discover(path)
+            transaction = _Transaction({}, False)
+            actual = loader._check_and_lower_owned_fresh(
+                stable_bindings=True, _function_reuse=transaction)
+            self.assertEqual(actual.dump(), expected.dump())
+            self.assertEqual(transaction.body_hits, 0)
 
     def test_owned_check_failure_is_reported_and_loader_is_consumed(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -310,7 +310,6 @@ class FunctionReuseSession:
 
     def compile(self, entry):
         from semantic_session import CompilerDrift
-        from ir import lower
         from checked_dependencies import checked_function_dependencies
         self._validate()
         dep = self._guard._runtime.dependencies
@@ -321,13 +320,10 @@ class FunctionReuseSession:
             program = loader.discover(invocation)
             before = dep._manifest_for_loader(loader, invocation, resolved,
                                               self._guard._runtime.identity)
-            checker, diagnostics = loader.check(program)
-            if diagnostics:
-                d = diagnostics[0]
-                raise dep.Fault(d.code, d.message, d.token, d.hint)
             transaction = _Transaction(self._entries,
                                        native_only_feature_token(program) is not None)
-            ir = lower(checker, stable_bindings=True, _function_reuse=transaction)
+            ir = loader._check_and_lower_owned_fresh(
+                stable_bindings=True, _function_reuse=transaction)
             dependencies = checked_function_dependencies(ir)
             reusable = {}
             eligible = {}
