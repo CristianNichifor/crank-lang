@@ -190,6 +190,20 @@ three paired rounds are descriptive observations, not confidence intervals.
 Evidence uses `emitted-c-verification.json`, `emitted-c-raw.json`, and
 `emitted-c-report.md`, separate from existing benchmark modes.
 
+For a shared-runner observation, manually dispatch the
+[`emitted C benchmark` workflow](../.github/workflows/benchmark-emitted-c.yml).
+It uses a standard Ubuntu 24.04 x64 runner, runs Python compilation and C
+emission only, and uploads the environment record, report, hashes, raw rounds,
+and any incomplete receipts. The workflow serializes this benchmark family and
+does not cancel an active run. Its 15-minute job timeout includes runner setup,
+artifact upload, and the harness's stricter 300-second end-to-end deadline.
+
+GitHub-runner results are informational shared-CI observations. Compare runs
+only alongside their recorded runner image, CPU, memory, load and commit; do not
+combine them with laptop archives or treat them as controlled hardware
+comparisons. Neither the workflow nor the measurements claim a speedup or
+end-to-end native build improvement.
+
 The fixed 50k workload, three scenarios, three paired rounds and shared
 300-second deadline remain mandatory. Full IR fingerprinting is preflight-only.
 No easier probe functions are inserted into the measured workload. Existing
