@@ -14,6 +14,11 @@ released when its helper returns.
 return the ordinary error `invalid handle` for either case. A removed slot is
 reused in constant time with its generation incremented. At the maximum
 generation, removal retires the slot permanently instead of allowing wraparound.
+`replace(T, mut pool, handle, value) -> !T` swaps the stored value and returns
+the previous owner without allocating. The handle and generation remain valid,
+so graph edges can keep referring to the same logical node through an update.
+For an invalid handle, replacement leaves the pool unchanged and drops the
+offered value through ordinary error cleanup.
 `get_ref` borrows the stored value from the pool; the borrow cannot outlive the
 pool. Values are moved into and out of the pool, so ordinary owner cleanup
 applies.

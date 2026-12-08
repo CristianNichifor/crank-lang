@@ -157,6 +157,52 @@ fn main() {}
             checked(path)
         self.assertEqual(caught.exception.diagnostic.code, 'E172')
 
+    def test_replace_preserves_handle_and_invalid_replace_drops_offered_owner(self):
+        source = '''
+import core.pool.{Pool,Handle,new,insert,contains,get_ref,replace,len}
+fn missing() -> !void { return fail("invalid handle") }
+fn bytes(value: u8) -> !Buffer(u8) {
+    mut result = try buffer(u8, 1)
+    result[0] = value
+    return move result
+}
+fn rejected(pool: mut Pool(Buffer(u8)), handle: Handle) -> !void {
+    let discarded = try replace(Buffer(u8), mut pool, handle, try bytes(9))
+    return
+}
+fn work() -> !i32 {
+    mut pool = try new(Buffer(u8))
+    mut other = try new(Buffer(u8))
+    let handle = try insert(Buffer(u8), mut pool, try bytes(3))
+    let foreign = try insert(Buffer(u8), mut other, try bytes(8))
+    let old = try replace(Buffer(u8), mut pool, handle, try bytes(7))
+    assert_eq(old[0], 3)
+    assert(contains(Buffer(u8), pool, handle))
+    assert_eq((try get_ref(Buffer(u8), pool, handle))[0], 7)
+    assert_eq(len(Buffer(u8), pool), 1)
+    let before_invalid = live_allocations()
+    assert(rejected(mut pool, foreign) == missing())
+    assert_eq(live_allocations(), before_invalid)
+    assert(contains(Buffer(u8), pool, handle))
+    assert_eq((try get_ref(Buffer(u8), pool, handle))[0], 7)
+    assert_eq(len(Buffer(u8), pool), 1)
+    return 1
+}
+export fn probe() -> i32 {
+    let result = work() catch -1
+    assert_eq(live_allocations(), 0)
+    return result
+}
+fn main() {}
+'''
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'replace.uni'
+            path.write_text(source)
+            ir = checked(path)
+        vm = Interpreter(ir)
+        self.assertEqual(vm.run('probe'), 1)
+        self.assertEqual(vm.live, 0)
+
     def test_max_generation_retires_slot_without_aba(self):
         from runtime import Cell
 

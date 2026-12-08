@@ -122,4 +122,15 @@ export fn remove(comptime T: Type, pool: mut Pool(T), handle: Handle) -> !T {
     return move extracted
 }
 
+// Replacing a value preserves its slot and generation, so existing handles
+// continue to identify the same logical entry across graph updates.
+export fn replace(comptime T: Type, pool: mut Pool(T), handle: Handle, value: T) -> !T {
+    if !valid(T, pool, handle) { return fail("invalid handle") }
+    let dense = pool.slots[handle.slot].dense
+    let old = buffer_replace(mut pool.items, dense,
+        Item(T) { slot: handle.slot, value: move value })
+    let Item(T) { slot: discarded_slot, value: previous } = move old
+    return move previous
+}
+
 export fn len(comptime T: Type, pool: ref Pool(T)) -> usize { return pool.count }
