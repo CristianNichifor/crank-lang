@@ -69,18 +69,20 @@ class _PinnedRuntime(importlib.abc.MetaPathFinder):
         return None
 
     def validate(self):
-        try:
-            valid = (sys.meta_path[0] is self
-                     and sys.modules.get('semantic_session') is self.bootstrap
-                     and self.dependencies._compiler_identity() == self.identity
-                     and all(sys.modules.get(name) is module and
-                             isinstance(module.__loader__, _PinnedLoader) and
-                             module.__loader__.runtime is self
-                             for name, module in self.modules.items()))
-        except Exception as error:
-            raise CompilerDrift('Compiler runtime identity cannot be verified') from error
-        if not valid:
-            raise CompilerDrift('Compiler runtime identity changed')
+        from compiler_profile import phase
+        with phase('semantic session runtime identity'):
+            try:
+                valid = (sys.meta_path[0] is self
+                         and sys.modules.get('semantic_session') is self.bootstrap
+                         and self.dependencies._compiler_identity() == self.identity
+                         and all(sys.modules.get(name) is module and
+                                 isinstance(module.__loader__, _PinnedLoader) and
+                                 module.__loader__.runtime is self
+                                 for name, module in self.modules.items()))
+            except Exception as error:
+                raise CompilerDrift('Compiler runtime identity cannot be verified') from error
+            if not valid:
+                raise CompilerDrift('Compiler runtime identity changed')
 
 
 class SemanticSession:
@@ -131,43 +133,53 @@ class SemanticSession:
     def compile(self, entry):
         """Fresh discovery on every request; successful complete IR only."""
         self._validate()
+        from compiler_profile import phase
         dep = self._runtime.dependencies
         invocation = str(Path(entry).absolute())
         resolved = str(Path(invocation).resolve())
         loader = dep._RecordingLoader()
         try:
-            program = loader.discover(invocation)
-            before = dep._manifest_for_loader(loader, invocation, resolved, self._runtime.identity)
+            with phase('semantic session discovery'):
+                program = loader.discover(invocation)
+            with phase('semantic session dependency manifest'):
+                before = dep._manifest_for_loader(loader, invocation, resolved, self._runtime.identity)
             self._validate()
-            key = before.key
+            with phase('semantic session dependency key'):
+                key = before.key
             if key in self._entries:
-                result = copy.deepcopy(self._entries[key])
+                with phase('semantic session hit return copy'):
+                    result = copy.deepcopy(self._entries[key])
                 self._validate()
-                after = dep._manifest_for_loader(loader, invocation, resolved, self._runtime.identity)
+                with phase('semantic session dependency manifest'):
+                    after = dep._manifest_for_loader(loader, invocation, resolved, self._runtime.identity)
                 if after != before:
                     raise dep.DependencyChanged('Dependencies changed during snapshot copying')
                 self._validate()
-                self._entries.move_to_end(key)
-                self.hits += 1
+                with phase('semantic session publication'):
+                    self._entries.move_to_end(key)
+                    self.hits += 1
                 return result
-            checker, diagnostics = loader.check(program)
-            if diagnostics:
-                d = diagnostics[0]
-                raise dep.Fault(d.code, d.message, d.token, d.hint)
-            result = dep.lower(checker)
-            # Both copies complete before publication; returned graphs never own
-            # any mutable state reachable from the private successful snapshot.
-            snapshot = copy.deepcopy(result)
-            result = copy.deepcopy(snapshot)
+            with phase('semantic session miss checking/lowering'):
+                checker, diagnostics = loader.check(program)
+                if diagnostics:
+                    d = diagnostics[0]
+                    raise dep.Fault(d.code, d.message, d.token, d.hint)
+                result = dep.lower(checker)
+            # Keep one private clone; the original fresh IR belongs to this
+            # caller. Only immutable Ty/Affine compiler records share identity.
+            with phase('semantic session snapshot copy'):
+                snapshot = copy.deepcopy(result)
             self._validate()
-            after = dep._manifest_for_loader(loader, invocation, resolved, self._runtime.identity)
+            with phase('semantic session dependency manifest'):
+                after = dep._manifest_for_loader(loader, invocation, resolved, self._runtime.identity)
             if after != before:
                 raise dep.DependencyChanged('Dependencies changed during semantic checking')
             self._validate()
-            self._entries[key] = snapshot
-            while len(self._entries) > self.max_entries:
-                self._entries.popitem(last=False)
-            self.misses += 1
+            with phase('semantic session publication'):
+                self._entries[key] = snapshot
+                while len(self._entries) > self.max_entries:
+                    self._entries.popitem(last=False)
+                self.misses += 1
             return result
         except CompilerDrift:
             self.close()

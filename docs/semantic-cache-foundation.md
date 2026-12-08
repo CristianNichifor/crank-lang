@@ -161,13 +161,34 @@ again after copying or lowering, before returning or publishing anything.
 The private cache retains the complete post-`lower()` `ProgramIR`, after concrete
 generic checking, ownership, liveness, origin fixed points, allocator provenance,
 drop insertion, cleanup/effect checks and IR verification. It never caches a
-checker or generic environment. Each consumer receives a deep copy of the complete
-graph, preserving internal aliases, diagnostic tokens and paths, binding metadata,
-source inputs, contexts, source native-only evidence and analysis annotations.
+checker or generic environment. On a miss, the fresh lowered IR belongs to the
+caller and one deep copy becomes the private snapshot. On a hit, the caller
+receives a deep copy of that snapshot. These independent graphs preserve internal
+aliases, diagnostic tokens and paths, binding metadata, source inputs, contexts,
+source native-only evidence and analysis annotations. Mutable nodes, tokens and
+containers are copied; the compiler's immutable `Ty` and `Affine` records may share
+identity, as may ordinary immutable Python values. This relies on their existing
+immutability contract and does not freeze generic or checker state.
 `ProgramIR.dump()` is not used as a serialization boundary. Returned mutable graphs
 cannot mutate the private snapshot. Failures or copying/consistency exceptions
 publish no entry and do not cache diagnostics. LRU retention is bounded by the
 positive `max_entries` count; this is not a byte-memory limit.
+The previous successful snapshot remains retained until a miss has completed its
+copy and consistency checks and publishes a replacement. A failed miss preserves
+that entry and the successful-request counters.
+
+Existing `compiler_profile.phase` scopes expose these session stages when a
+recorder is explicitly installed: `semantic session runtime identity`,
+`semantic session discovery`, `semantic session dependency manifest`,
+`semantic session dependency key`, `semantic session miss checking/lowering`,
+`semantic session snapshot copy`, `semantic session hit return copy`, and
+`semantic session publication`. Manifest scopes cover both validation points;
+publication includes cache ordering, counters and eviction. Existing checking and
+lowering scopes remain nested, so their exclusive time must not be added again
+to the enclosing stage. Without a recorder, the scopes read no clocks and
+produce no output. No environment activation or ordinary CLI behavior changes.
+These scopes provide attribution hooks; removing the redundant second miss copy
+does not itself establish a measured performance or peak-memory improvement.
 
 There is no disk deserialization, per-module/function result reuse, backend cache,
 or target/profile override. Returned IR remains target-independent: existing
