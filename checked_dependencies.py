@@ -1,0 +1,518 @@
+"""Frozen structural dependencies of fully checked concrete functions.
+
+These records describe checked IR, not syntax-only authorization. Every source
+identity is producer-stamped; missing or ambiguous identity data fails closed.
+"""
+from dataclasses import dataclass
+
+from frontend import Node, NUMBERS, RESERVED_DECLARATIONS, TYPES, Ty, VOID
+
+
+@dataclass(frozen=True, slots=True)
+class StableBindingRef:
+    function_instance_id: tuple
+    local_ordinal: int
+
+
+@dataclass(frozen=True, slots=True)
+class GenericSourceDependency:
+    source_declaration_id: tuple
+    source_signature_sha256: str
+    source_body_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class RecordLayoutDependency:
+    instance_id: tuple
+    source_declaration_id: tuple
+    source_signature_sha256: str
+    source_body_sha256: str
+    fields: tuple
+
+
+@dataclass(frozen=True, slots=True)
+class FunctionDependencyRef:
+    function_instance_id: tuple
+    source_signature_sha256: str
+    source_body_sha256: str
+    generic_source: GenericSourceDependency | None
+    record_layouts: tuple[RecordLayoutDependency, ...]
+    checked_facts: tuple
+
+
+@dataclass(frozen=True, slots=True)
+class ExternalCallDependency:
+    kind: str
+    name: str
+
+
+@dataclass(frozen=True, slots=True)
+class FunctionDependencySummary:
+    name: str
+    source_declaration_id: tuple | None
+    function_instance_id: tuple | None
+    source_signature_sha256: str | None
+    source_body_sha256: str | None
+    source_location_sha256: str | None
+    direct_callees: tuple
+    transitive_callees: tuple[FunctionDependencyRef, ...]
+    record_layouts: tuple[RecordLayoutDependency, ...]
+    generic_source: GenericSourceDependency | None
+    checked_facts: tuple
+    whole_program_fallback: bool
+    fallback_reasons: tuple[str, ...]
+
+
+_CHECKED_FUNCTION_ATTRS = (
+    'owner_effects', 'allocator_effects', 'arena_return_params', 'return_origins',
+    'using', 'constraints', 'mutable', 'readonly',
+)
+_CHECKED_NODE_ATTRS = frozenset({
+    'borrow_alias', 'alias_mutable', 'readonly', 'mutable', 'origins',
+    'arena_roots', 'arena_value_roots', 'arena_backing_binding',
+    'arena_backing_storage', 'arena_kind', 'owner_provenance', 'binding',
+    'live_before', 'live_after', 'deferred_live', 'allocator_effects',
+    'owner_effects', 'return_origins', 'arena_return_params',
+})
+_BINDING_LIST_KEYS = frozenset({
+    'binding', 'origins', 'arena_roots', 'arena_value_roots',
+    'arena_backing_binding', 'live_before', 'live_after', 'deferred_live',
+})
+_BUILTIN_TYPES = frozenset(TYPES | NUMBERS | {'bool', 'void', 'array', 'slice', 'buffer', 'error', 'ref'})
+_UNSUPPORTED = object()
+
+
+def _is_digest(value):
+    return (type(value) is str and len(value) == 64
+            and all(char in '0123456789abcdef' for char in value))
+
+
+def _source_id(value):
+    return (type(value) is tuple and len(value) == 4
+            and all(type(part) is str and part for part in value))
+
+
+def _primitive_tree(value):
+    if value is None or type(value) in (str, int, bool, bytes):
+        return True
+    return type(value) is tuple and all(_primitive_tree(part) for part in value)
+
+
+def _instance_id(value, source_id):
+    if (type(value) is not tuple or len(value) != 2 or value[0] != source_id
+            or type(value[1]) is not tuple):
+        return False
+    for substitution in value[1]:
+        if (type(substitution) is not tuple or len(substitution) != 2
+                or type(substitution[0]) is not str or not substitution[0]
+                or not _primitive_tree(substitution[1])):
+            return False
+    return True
+
+
+def _walk_nodes(value):
+    pending = [value]
+    seen = set()
+    while pending:
+        item = pending.pop()
+        if type(item) is Node:
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
+            yield item
+            pending.extend(reversed(item.children))
+            pending.extend(reversed(tuple(item.attrs.values())))
+        elif type(item) in (tuple, list):
+            pending.extend(reversed(item))
+        elif type(item) is dict:
+            pending.extend(reversed(tuple(item.values())))
+
+
+def _iter_types(value, seen=None):
+    if seen is None:
+        seen = set()
+    if type(value) is Ty:
+        if id(value) not in seen:
+            seen.add(id(value))
+            yield value
+            if value.elem is not None:
+                yield from _iter_types(value.elem, seen)
+            for argument in value.args:
+                yield from _iter_types(argument, seen)
+        return
+    if type(value) is Node:
+        if id(value) in seen:
+            return
+        seen.add(id(value))
+        for child in value.children:
+            yield from _iter_types(child, seen)
+        for child in value.attrs.values():
+            yield from _iter_types(child, seen)
+        return
+    if type(value) in (tuple, list, set, frozenset):
+        for child in value:
+            yield from _iter_types(child, seen)
+    elif type(value) is dict:
+        for key, child in value.items():
+            yield from _iter_types(key, seen)
+            yield from _iter_types(child, seen)
+
+
+def _freeze(value, *, binding_ids=None, key=None):
+    """Convert supported checked facts to immutable tagged tuples.
+
+    Unknown values return a sentinel so ``None`` stays a valid fact.
+    """
+    if value is None or type(value) in (str, int, bool, bytes):
+        if key in _BINDING_LIST_KEYS and type(value) is int and value >= 0:
+            return binding_ids.get(value, _UNSUPPORTED) if binding_ids is not None else _UNSUPPORTED
+        return value
+    if type(value) is float:
+        return ('float', value.hex())
+    if type(value) is Ty:
+        size = _freeze(value.size, binding_ids=binding_ids, key='type_size')
+        if value.size is not None and size is _UNSUPPORTED:
+            return _UNSUPPORTED
+        elem = _freeze(value.elem, binding_ids=binding_ids, key='type_elem')
+        if value.elem is not None and elem is _UNSUPPORTED:
+            return _UNSUPPORTED
+        args = tuple(_freeze(item, binding_ids=binding_ids, key='type_arg')
+                     for item in value.args)
+        if any(item is _UNSUPPORTED for item in args):
+            return _UNSUPPORTED
+        return ('type', value.name, elem, size, args)
+    from affine import Affine
+    if type(value) is Affine:
+        return ('affine', value.constant, tuple(value.terms))
+    if type(value) in (list, tuple):
+        if key in _BINDING_LIST_KEYS and binding_ids is not None:
+            converted = []
+            for item in value:
+                if type(item) is int and item >= 0:
+                    stable = binding_ids.get(item)
+                    if stable is None:
+                        return _UNSUPPORTED
+                    converted.append(stable)
+                else:
+                    converted.append(_freeze(item, binding_ids=binding_ids, key=key))
+            return tuple(converted)
+        items = tuple(_freeze(item, binding_ids=binding_ids) for item in value)
+        return _UNSUPPORTED if any(item is _UNSUPPORTED for item in items) else (('list' if type(value) is list else 'tuple'), items)
+    if type(value) in (set, frozenset):
+        items = []
+        for item in value:
+            if key in _BINDING_LIST_KEYS and type(item) is int and item >= 0:
+                stable = binding_ids.get(item) if binding_ids is not None else None
+                if stable is None:
+                    return _UNSUPPORTED
+                items.append(stable)
+            else:
+                items.append(_freeze(item, binding_ids=binding_ids, key=key))
+        if any(item is _UNSUPPORTED for item in items):
+            return _UNSUPPORTED
+        return ('set', tuple(sorted(items, key=repr)))
+    if type(value) is dict:
+        items = []
+        for item_key, item_value in value.items():
+            frozen_key = _freeze(item_key, binding_ids=binding_ids)
+            frozen_value = _freeze(item_value, binding_ids=binding_ids, key=item_key)
+            if frozen_key is _UNSUPPORTED or frozen_value is _UNSUPPORTED:
+                return _UNSUPPORTED
+            items.append((frozen_key, frozen_value))
+        return ('dict', tuple(items))
+    return _UNSUPPORTED
+
+
+def _source_metadata(node, *, require_instance=False):
+    attrs = node.attrs
+    source_id = attrs.get('source_declaration_id')
+    signature = attrs.get('source_signature_sha256')
+    body = attrs.get('source_body_sha256')
+    location = attrs.get('source_location_sha256')
+    instance = attrs.get('function_instance_id')
+    if (not _source_id(source_id) or not _is_digest(signature)
+            or not _is_digest(body) or not _is_digest(location)
+            or require_instance and not _instance_id(instance, source_id)):
+        return None
+    if instance is not None and not _instance_id(instance, source_id):
+        return None
+    generic = None
+    if instance is not None and instance[1]:
+        generic = GenericSourceDependency(source_id, signature, body)
+    return source_id, instance, signature, body, location, generic
+
+
+def _layout_id(node, name):
+    metadata = _source_metadata(node)
+    if metadata is None:
+        return None
+    source_id, _, _, _, _, _ = metadata
+    display = node.attrs.get('display_name')
+    instance = (source_id, ('display', display)) if type(display) is str else (source_id, ())
+    return name, instance
+
+
+def _layout_dependencies(ir, function, layout_map, fallback):
+    pending = set()
+    for ty in _iter_types(function):
+        if ty.name in ir.records:
+            pending.add(ty.name)
+        elif ty.name in ir.contexts:
+            fallback.add('context layout dependency')
+        elif ty.name not in _BUILTIN_TYPES:
+            fallback.add('unresolved type layout')
+    result = {}
+    visited = set()
+    while pending:
+        name = pending.pop()
+        if name in visited:
+            continue
+        visited.add(name)
+        layout = layout_map.get(name)
+        if layout is None:
+            fallback.add('missing stable record layout identity')
+            continue
+        result[layout.instance_id] = layout
+        declaration = ir.records[name]
+        # Layout dependencies are transitive through every field/variant payload.
+        for field in declaration.children:
+            for ty in _iter_types(field.attrs.get('type')):
+                if ty.name in ir.records:
+                    pending.add(ty.name)
+                elif ty.name in ir.contexts:
+                    fallback.add('context layout dependency')
+                elif ty.name not in _BUILTIN_TYPES:
+                    fallback.add('unresolved descendant layout')
+    return tuple(result[key] for key in sorted(result, key=repr))
+
+
+def _record_layouts(ir):
+    result = {}
+    for name, node in ir.records.items():
+        if node.attrs.get('intrinsic'):
+            continue
+        metadata = _source_metadata(node)
+        if metadata is None:
+            continue
+        source_id, _, signature, body, _, _ = metadata
+        fields = []
+        invalid = False
+        for field in node.children:
+            field_type = field.attrs.get('type')
+            frozen_type = _freeze(field_type)
+            if frozen_type is _UNSUPPORTED:
+                invalid = True
+                break
+            fields.append((field.kind, field.value, frozen_type))
+        if invalid:
+            continue
+        display = node.attrs.get('display_name')
+        instance_id = (source_id, ('display', display)) if type(display) is str else (source_id, ())
+        result[name] = RecordLayoutDependency(instance_id, source_id, signature, body, tuple(fields))
+    return result
+
+
+def _binding_index(ir):
+    result, by_instance = {}, {}
+    for identity, info in ir.binding_info.items():
+        instance = info.get('function_instance_id') if type(info) is dict else None
+        ordinal = info.get('local_ordinal') if type(info) is dict else None
+        if (type(instance) is tuple and len(instance) == 2
+                and _source_id(instance[0]) and _primitive_tree(instance)
+                and type(ordinal) is int and ordinal >= 0):
+            result[identity] = StableBindingRef(instance, ordinal)
+            by_instance.setdefault(instance, []).append((identity, info))
+    return result, {instance: tuple(entries) for instance, entries in by_instance.items()}
+
+
+def _checked_facts(function, binding_ids, local_binding_info, fallback):
+    facts = []
+    for key in _CHECKED_FUNCTION_ATTRS:
+        if key not in function.attrs:
+            continue
+        frozen = _freeze(function.attrs[key], binding_ids=binding_ids, key=key)
+        if frozen is _UNSUPPORTED:
+            fallback.add('unsupported checked function attribute: ' + key)
+        else:
+            facts.append(('function', key, frozen))
+    for node in _walk_nodes(function):
+        selected = []
+        for key in sorted(_CHECKED_NODE_ATTRS):
+            if key not in node.attrs:
+                continue
+            frozen = _freeze(node.attrs[key], binding_ids=binding_ids, key=key)
+            if frozen is _UNSUPPORTED:
+                fallback.add('unsupported checked node attribute: ' + key)
+            else:
+                selected.append((key, frozen))
+        if selected:
+            facts.append(('node', node.kind, tuple(selected)))
+    local_bindings = []
+    for identity, info in local_binding_info:
+        if type(info) is dict:
+            ordinal = info.get('local_ordinal')
+            if type(ordinal) is not int or ordinal < 0:
+                fallback.add('binding lacks stable local ordinal')
+                continue
+            entry = []
+            for key in ('name', 'type', 'kind', 'parameter', 'mutable', 'origins',
+                        'arena_roots', 'arena_kind', 'owner_provenance'):
+                if key not in info:
+                    continue
+                frozen = _freeze(info[key], binding_ids=binding_ids, key=key)
+                if frozen is _UNSUPPORTED:
+                    fallback.add('unsupported binding fact: ' + key)
+                else:
+                    entry.append((key, frozen))
+            local_bindings.append((ordinal, tuple(entry)))
+    if local_bindings:
+        facts.append(('bindings', tuple(sorted(local_bindings))))
+    return tuple(facts)
+
+
+def _function_calls(function, ir, fallback):
+    direct = []
+    for node in _walk_nodes(function):
+        if node.kind != 'call':
+            continue
+        name = node.attrs.get('callee')
+        if type(name) is not str:
+            fallback.add('call lacks resolved callee')
+            continue
+        if name in ir.functions or name in ir.foreign_functions:
+            direct.append(('function', name))
+        elif name in RESERVED_DECLARATIONS:
+            direct.append(('builtin', name))
+        else:
+            fallback.add('unresolved call target: ' + name)
+    return tuple(dict.fromkeys(direct))
+
+
+def checked_function_dependencies(ir):
+    """Extract immutable per-function checked dependencies from a completed IR.
+
+    Missing/ambiguous producer IDs, unresolved edges, unknown checked metadata,
+    contexts, or unsupported layouts set ``whole_program_fallback``. This routine
+    never treats syntax hashes alone as proof that a function is reusable.
+    """
+    program_fallback = set()
+    if getattr(ir, 'source_native_only_token', None) is not None:
+        program_fallback.add('native-only source')
+    if ir.native_providers:
+        # Provider contracts span functions and need whole-program proof.
+        program_fallback.add('native provider state')
+
+    layouts = _record_layouts(ir)
+    binding_ids, binding_info_by_instance = _binding_index(ir)
+    metadata = {}
+    calls = {}
+    layouts_by_function = {}
+    facts_by_function = {}
+    fallback_by_function = {}
+    ids_by_function = {}
+    for name, function in ir.functions.items():
+        fallback = set(program_fallback)
+        info = _source_metadata(function, require_instance=True)
+        if info is None:
+            fallback.add('function lacks stable source/instance metadata')
+            metadata[name] = None
+        else:
+            metadata[name] = info
+            ids_by_function[name] = info[1]
+        if function.attrs.get('using') is not None:
+            fallback.add('ambient context dependency')
+        calls[name] = _function_calls(function, ir, fallback)
+        layouts_by_function[name] = _layout_dependencies(ir, function, layouts, fallback)
+        instance = info[1] if info is not None else None
+        local_binding_info = binding_info_by_instance.get(instance, ())
+        facts_by_function[name] = _checked_facts(
+            function, binding_ids, local_binding_info, fallback)
+        fallback_by_function[name] = fallback
+
+    id_owners = {}
+    for name, instance in ids_by_function.items():
+        id_owners.setdefault(instance, []).append(name)
+    for owners in id_owners.values():
+        if len(owners) > 1:
+            for name in owners:
+                fallback_by_function[name].add('duplicate function instance identity')
+
+    def function_ref(name):
+        info = metadata.get(name)
+        if info is None:
+            return None
+        source_id, instance, signature, body, _, generic = info
+        if instance is None:
+            return None
+        return FunctionDependencyRef(
+            instance, signature, body, generic,
+            layouts_by_function[name], facts_by_function[name])
+
+    direct_refs = {}
+    direct_names = {}
+    for name, targets in calls.items():
+        refs, resolved_names = [], []
+        for kind, target_name in targets:
+            if kind == 'builtin':
+                refs.append(ExternalCallDependency(kind, target_name))
+                continue
+            if target_name in ir.foreign_functions:
+                foreign = ir.foreign_functions[target_name]
+                info = _source_metadata(foreign)
+                if info is None:
+                    fallback_by_function[name].add('foreign callee lacks stable source metadata')
+                    continue
+                source_id, instance, signature, body, _, generic = info
+                if instance is None:
+                    instance = (source_id, ())
+                refs.append(FunctionDependencyRef(instance, signature, body, generic, (), ()))
+                continue
+            target_ref = function_ref(target_name)
+            if target_ref is None:
+                fallback_by_function[name].add('callee lacks stable function identity')
+                continue
+            refs.append(target_ref)
+            resolved_names.append(target_name)
+            if fallback_by_function.get(target_name):
+                fallback_by_function[name].add('callee has incomplete checked dependencies')
+        direct_refs[name] = tuple(refs)
+        direct_names[name] = tuple(resolved_names)
+
+    # Propagate incompleteness independently of declaration/call ordering.
+    changed = True
+    while changed:
+        changed = False
+        for name, targets in direct_names.items():
+            if ('callee has incomplete checked dependencies' not in fallback_by_function[name]
+                    and any(fallback_by_function.get(target) for target in targets)):
+                fallback_by_function[name].add('callee has incomplete checked dependencies')
+                changed = True
+
+    summaries = {}
+    for name, function in ir.functions.items():
+        info = metadata.get(name)
+        transitive_names = set()
+        pending = list(direct_names[name])
+        visited = {name}
+        while pending:
+            target = pending.pop()
+            if target in visited:
+                continue
+            visited.add(target)
+            transitive_names.add(target)
+            pending.extend(direct_names.get(target, ()))
+        transitive = tuple(
+            ref for target in sorted(transitive_names)
+            if (ref := function_ref(target)) is not None
+        )
+        if info is None:
+            source_id = instance = signature = body = location = generic = None
+        else:
+            source_id, instance, signature, body, location, generic = info
+        summaries[name] = FunctionDependencySummary(
+            name, source_id, instance, signature, body, location,
+            direct_refs[name], transitive, layouts_by_function[name], generic,
+            facts_by_function[name], bool(fallback_by_function[name]),
+            tuple(sorted(fallback_by_function[name])),
+        )
+    return summaries

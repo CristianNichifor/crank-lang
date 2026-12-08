@@ -1,0 +1,170 @@
+"""Structural checked-function dependency summary regressions."""
+from pathlib import Path
+import tempfile
+import unittest
+
+from checked_dependencies import checked_function_dependencies
+from ir import lower
+from modules import ModuleLoader
+
+
+class CheckedDependencyTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.path = Path(temporary.name) / 'main.uni'
+
+    def summaries(self, source):
+        self.path.write_text(source)
+        loader = ModuleLoader(stable_identities=True)
+        _, checker, diagnostics, _ = loader.load(self.path)
+        self.assertEqual(diagnostics, [], [item.message for item in diagnostics])
+        ir = lower(checker, stable_bindings=True)
+        return ir, checked_function_dependencies(ir)
+
+    def test_direct_transitive_dependencies_and_pure_leaf_identity(self):
+        _, summaries = self.summaries('''
+            fn main()->i32 { return caller(4) }
+            fn caller(value:i32)->i32 { return callee(value) }
+            fn callee(value:i32)->i32 { return value + 1 }
+            fn leaf(value:i32)->i32 { return value + 2 }
+        ''')
+        caller = summaries['caller']
+        self.assertFalse(caller.whole_program_fallback, caller.fallback_reasons)
+        self.assertEqual(len(caller.direct_callees), 1)
+        self.assertEqual(caller.direct_callees[0].function_instance_id,
+                         summaries['callee'].function_instance_id)
+        self.assertEqual(tuple(ref.function_instance_id for ref in caller.transitive_callees),
+                         (summaries['callee'].function_instance_id,))
+        self.assertFalse(summaries['leaf'].whole_program_fallback,
+                         summaries['leaf'].fallback_reasons)
+        self.assertEqual(summaries['leaf'].direct_callees, ())
+
+    def test_callee_layout_generic_constraint_and_effect_changes_invalidate_dependents(self):
+        source = '''
+            fn independent()->i32 { return 7 }
+            type Pair { first:i32, second:i32 }
+            enum State { Ready, Done }
+            fn caller(value:i32)->i32 { return callee(value) }
+            fn callee(value:i32)->i32 { return value + 1 }
+            fn layout_reader(pair:Pair)->i32 { return pair.first }
+            fn enum_reader(state:State)->i32 {
+                match state { State.Ready { return 1 } State.Done { return 2 } }
+            }
+            fn bounded(comptime N:usize, value:i32)->i32 where N<=8 { return value + N as i32 }
+            fn generic_user()->i32 { return bounded(4,2) }
+            fn main()->i32 { return caller(1)+layout_reader(Pair{first:1,second:2})+generic_user()+independent() }
+        '''
+        ir, base = self.summaries(source)
+        self.assertFalse(base['caller'].whole_program_fallback, base['caller'].fallback_reasons)
+        self.assertEqual(len(base['layout_reader'].record_layouts), 1)
+        self.assertEqual(len(base['enum_reader'].record_layouts), 1)
+        generic_ref = base['generic_user'].direct_callees[0]
+        self.assertIsNotNone(generic_ref.generic_source)
+
+        changed_body_source = source.replace('return value + 1', 'return value + 2')
+        _, changed_body = self.summaries(changed_body_source)
+        self.assertNotEqual(base['caller'], changed_body['caller'])
+        self.assertEqual(base['independent'], changed_body['independent'])
+
+        changed_layout_source = source.replace('second:i32', 'second:i64')
+        _, changed_layout = self.summaries(changed_layout_source)
+        self.assertNotEqual(base['layout_reader'], changed_layout['layout_reader'])
+        self.assertEqual(base['independent'], changed_layout['independent'])
+
+        changed_constraint_source = source.replace('N<=8', 'N<=9')
+        _, changed_constraint = self.summaries(changed_constraint_source)
+        self.assertNotEqual(base['generic_user'], changed_constraint['generic_user'])
+        self.assertEqual(base['independent'], changed_constraint['independent'])
+
+        ir.functions['callee'].attrs['allocator_effects'] = {
+            'checked': True, 'allocates_from': [{'kind': 'parameter', 'index': 0}],
+            'constructs': ['Buffer(u8)'],
+        }
+        changed_effect = checked_function_dependencies(ir)
+        self.assertNotEqual(base['caller'], changed_effect['caller'])
+        self.assertEqual(base['independent'], changed_effect['independent'])
+
+    def test_missing_or_ambiguous_stable_metadata_fails_closed(self):
+        ir, summaries = self.summaries('fn main()->i32{return 1}')
+        self.assertFalse(summaries['main'].whole_program_fallback)
+        ir.functions['main'].attrs['source_declaration_id'] = None
+        fallback = checked_function_dependencies(ir)['main']
+        self.assertTrue(fallback.whole_program_fallback)
+        self.assertIn('function lacks stable source/instance metadata', fallback.fallback_reasons)
+
+    def test_nested_record_layouts_are_transitive_and_missing_descendants_fallback(self):
+        source = '''
+            type Inner { value:i32 }
+            type Outer { child:Inner }
+            fn read(value:Outer)->i32 { return value.child.value as i32 }
+            fn main()->i32 { return read(Outer{child:Inner{value:3}}) }
+        '''
+        _, base = self.summaries(source)
+        read_layouts = base['read'].record_layouts
+        self.assertEqual({layout.source_declaration_id[3] for layout in read_layouts},
+                         {'Inner', 'Outer'})
+        _, changed = self.summaries(source.replace('value:i32', 'value:i64'))
+        self.assertNotEqual(base['read'], changed['read'])
+
+        ir, _ = self.summaries(source)
+        inner_id = next(layout.source_declaration_id for layout in read_layouts
+                        if layout.source_declaration_id[3] == 'Inner')
+        inner = next(node for node in ir.records.values()
+                     if node.attrs.get('source_declaration_id') == inner_id)
+        inner.attrs.pop('source_declaration_id')
+        fallback = checked_function_dependencies(ir)['read']
+        self.assertTrue(fallback.whole_program_fallback)
+
+    def test_binding_info_is_indexed_once_not_rescanned_per_function(self):
+        source = '\n'.join(
+            [f'fn f{index}(value:i32)->i32 {{ return value + {index} }}'
+             for index in range(32)]
+            + ['fn main()->i32 { return f0(1) }']
+        )
+        ir, _ = self.summaries(source)
+        class CountingBindingInfo(dict):
+            scans = 0
+            def items(self):
+                self.scans += 1
+                return super().items()
+        counted = CountingBindingInfo(ir.binding_info)
+        ir.binding_info = counted
+        checked_function_dependencies(ir)
+        self.assertLessEqual(counted.scans, 1)
+
+    def test_incomplete_dependency_propagates_independent_of_declaration_order(self):
+        ir, _ = self.summaries('''
+            fn top()->i32 { return middle() }
+            fn middle()->i32 { return bottom() }
+            fn bottom()->i32 { return leaf() }
+            fn leaf()->i32 { return 1 }
+            fn main()->i32 { return top() }
+        ''')
+        bottom_call = next(node for node in _walk(ir.functions['bottom']) if node.kind == 'call')
+        bottom_call.attrs['callee'] = 'unregistered'
+        summaries = checked_function_dependencies(ir)
+        for name in ('bottom', 'middle', 'top', 'main'):
+            self.assertTrue(summaries[name].whole_program_fallback, name)
+
+
+def _walk(root):
+    pending = [root]
+    seen = set()
+    while pending:
+        node = pending.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        yield node
+        pending.extend(node.children)
+        for value in node.attrs.values():
+            if hasattr(value, 'kind') and hasattr(value, 'attrs'):
+                pending.append(value)
+            elif type(value) in (tuple, list):
+                pending.extend(item for item in value
+                               if hasattr(item, 'kind') and hasattr(item, 'attrs'))
+
+
+if __name__ == '__main__':
+    unittest.main()

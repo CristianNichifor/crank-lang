@@ -11,7 +11,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
-from frontend import lex
+from frontend import Ty, lex
 
 FORMAT = 'unified.syntax-identities.v1'
 _DECLARATIONS = frozenset({'fn', 'foreign_allocator', 'type', 'context', 'enum', 'test'})
@@ -69,6 +69,12 @@ class DeclarationIdentity:
                       self.diagnostic_revision_sha256, self.spelling_sha256):
             _digest(value)
 
+    @property
+    def source_location_sha256(self):
+        """Revision of this declaration's spelling and diagnostic coordinates."""
+        return _hash((self.declaration_id.module_path, self.start, self.end,
+                      self.line, self.column, self.spelling_sha256))
+
 
 @dataclass(frozen=True, slots=True)
 class ModuleIdentity:
@@ -102,6 +108,83 @@ def _body_start(tokens):
         elif token.text == '{' and parentheses == brackets == 0:
             return index
     return len(tokens)
+
+
+def canonical_substitution(value, data=None, *, _depth=0):
+    """Encode a supported compile-time substitution as immutable primitives."""
+    if _depth > 128:
+        return None
+    if type(value) is int:
+        return ('int', value)
+    if type(value) is Ty:
+        if value.name.startswith('@data_'):
+            if data is None:
+                return None
+            for (name, arguments), instance in data.instances.items():
+                if type(instance) is Ty and instance.name == value.name:
+                    declaration = data.declarations.get(name)
+                    source_id = (declaration.attrs.get('source_declaration_id')
+                                 if declaration is not None else None)
+                    if source_id is None:
+                        return None
+                    canonical_arguments = tuple(canonical_substitution(arg, data, _depth=_depth + 1)
+                                                for arg in arguments)
+                    if any(argument is None for argument in canonical_arguments):
+                        return None
+                    return ('data-instance', source_id, canonical_arguments)
+            return None
+        size = value.size
+        if size is not None:
+            if type(size) is int:
+                size = ('int', size)
+            else:
+                from affine import Affine
+                if type(size) is not Affine:
+                    return None
+                size = ('affine', size.constant, tuple(size.terms))
+        element = canonical_substitution(value.elem, data, _depth=_depth + 1) if value.elem is not None else None
+        if value.elem is not None and element is None:
+            return None
+        arguments = tuple(canonical_substitution(argument, data, _depth=_depth + 1)
+                          for argument in value.args)
+        if any(argument is None for argument in arguments):
+            return None
+        if value.args or value.name not in {
+                'array', 'error', 'ref', 'buffer', 'slice', 'i32', 'i64', 'u8',
+                'u32', 'u64', 'usize', 'f32', 'f64', 'bool', 'str', 'void',
+                'Type', 'ByteBuf', 'Arena', 'NativeAllocator', 'Allocator',
+                'SystemAllocator', 'IO'}:
+            declaration = data.declarations.get(value.name) if data is not None else None
+            source_id = (declaration.attrs.get('source_declaration_id')
+                         if declaration is not None else None)
+            if source_id is None:
+                return None
+            return ('nominal-type', source_id, arguments)
+        return ('type', value.name, element, size, arguments)
+    from affine import Affine
+    if type(value) is Affine:
+        return ('affine', value.constant, tuple(value.terms))
+    return None
+
+
+def function_instance_id(source_declaration_id, parameters, mapping, *, data=None):
+    """Build a stable structural instance ID without using specialization order."""
+    if (type(source_declaration_id) is not tuple or len(source_declaration_id) != 4
+            or any(type(part) is not str for part in source_declaration_id)):
+        return None
+    substitutions = []
+    for name, comptime in parameters:
+        if type(name) is not str or type(comptime) is not bool:
+            return None
+        if not comptime:
+            continue
+        if name not in mapping:
+            return None
+        value = canonical_substitution(mapping[name], data)
+        if value is None:
+            return None
+        substitutions.append((name, value))
+    return (source_declaration_id, tuple(substitutions))
 
 
 def build_module_identity(path, source, program, *, source_sha256=None, _tokens=None):

@@ -28,6 +28,10 @@ FORMAT = 'unified.semantic-session-benchmark.v1'
 RSS_SCOPE = ('Whole worker process cumulative high-water RSS, including bootstrap, '
              'all compile scenarios, retained snapshot/returned IR and post-call '
              'canonical verification; not isolated per-call or cache-only memory.')
+QUICK_SCENARIOS = ('cold', 'unchanged', 'leaf-body')
+QUICK_DEADLINE_SECONDS = 300
+QUICK_RSS_SCOPE = ('Whole worker process cumulative high-water RSS; measured workers '
+                   'exclude canonical IR hashing (preflight fingerprints only).')
 
 
 def stats(values):
@@ -148,6 +152,9 @@ def run_worker(config):
         raise RuntimeError('Worker requires the strict semantic source bootstrap')
     if config['mode'] not in ('verify', 'measure') or config['arm'] not in ARMS:
         raise ValueError('Unsupported worker mode/arm')
+    scenarios = tuple(config.get('scenarios', SCENARIOS))
+    if not scenarios or any(item not in SCENARIOS for item in scenarios):
+        raise ValueError('Unsupported worker scenarios')
     runtime = semantic_session._RUNTIME
     runtime.validate()
     compiler = json.loads(json.dumps(asdict(runtime.identity)))
@@ -160,8 +167,9 @@ def run_worker(config):
     result = {'phase': 'incomplete', 'arm': config['arm'], 'work_dir': str(work),
               'workload': {'name': workload.name, 'requested_lines': workload.requested_lines,
                            'actual_lines': workload.lines, 'modules': workload.modules},
-              'compiler': compiler, 'max_entries': 1 if session else None, 'samples': []}
-    for scenario in SCENARIOS:
+              'compiler': compiler, 'max_entries': 1 if session else None, 'samples': [],
+              'scenario_order': list(scenarios)}
+    for scenario in scenarios:
         scaling.mutate(work, scenario)
         sources = scaling.inventory(work / 'bench')
         if config.get('reference'):
@@ -181,21 +189,24 @@ def run_worker(config):
         runtime.validate()
         if scaling.inventory(work / 'bench') != sources:
             raise ValueError('Source changed during compilation')
-        fingerprint = canonical_ir_sha256(ir)
+        fingerprint = canonical_ir_sha256(ir) if config.get('fingerprint_ir', True) else None
         del ir
         runtime.validate()
         if scaling.inventory(work / 'bench') != sources:
-            raise ValueError('Source changed during canonical verification')
+            raise ValueError('Source changed during postcompile verification')
         sample = {'scenario': scenario, 'duration_ns': duration, 'cache_before': before,
-                  'cache_after': _cache(session), 'sources': sources, 'ir_sha256': fingerprint}
+                  'cache_after': _cache(session), 'sources': sources}
+        if fingerprint is not None:
+            sample['ir_sha256'] = fingerprint
         result['samples'].append(sample)
-        if config.get('reference') and fingerprint != expected['ir_sha256']:
+        if config.get('reference') and config.get('fingerprint_ir', True) and fingerprint != expected['ir_sha256']:
             raise ValueError('Complete IR differs from fresh checked reference')
     runtime.validate()
     result['phase'] = 'measured' if config['mode'] == 'measure' else 'verified'
     result['peak_rss'] = {'value': resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
                           'unit': 'KiB' if sys.platform.startswith('linux') else 'platform-dependent',
-                          'scope': RSS_SCOPE}
+                          'scope': RSS_SCOPE if config.get('fingerprint_ir', True) else QUICK_RSS_SCOPE}
+    result['verification_scope'] = config.get('verification_scope', 'full')
     validate_worker(result, config.get('reference'))
     if session:
         session.close()
@@ -213,12 +224,15 @@ def _validate_worker(record, reference=None):
     if record.get('phase') not in ('verified', 'measured') or record.get('arm') not in ARMS:
         raise ValueError('Incomplete/unsupported worker receipt')
     samples = record.get('samples', [])
-    if [row.get('scenario') for row in samples] != list(SCENARIOS):
+    scenarios = tuple(record.get('scenario_order', [row.get('scenario') for row in samples]))
+    if not scenarios or [row.get('scenario') for row in samples] != list(scenarios):
         raise ValueError('Missing, duplicate or reordered scenario')
     if (record['peak_rss']['unit'] != 'KiB' or type(record['peak_rss']['value']) is not int
             or record['peak_rss']['value'] < 0):
         raise ValueError('Benchmark requires Linux KiB process peak RSS')
-    if record['peak_rss']['scope'] != RSS_SCOPE:
+    verification_scope = record.get('verification_scope', 'full')
+    expected_rss_scope = QUICK_RSS_SCOPE if verification_scope == 'preflight-only' and record['phase'] == 'measured' else RSS_SCOPE
+    if record['peak_rss']['scope'] != expected_rss_scope:
         raise ValueError('Ambiguous process peak RSS scope')
     before = {'hits': 0, 'misses': 0, 'size': 0}
     for index, row in enumerate(samples):
@@ -228,8 +242,13 @@ def _validate_worker(record, reference=None):
                 raise ValueError('Missing positive compile duration')
         elif duration is not None:
             raise ValueError('Verification contains compile timing')
-        if not row.get('sources') or len(row.get('ir_sha256', '')) != 64:
-            raise ValueError('Missing source/complete IR evidence')
+        if not row.get('sources'):
+            raise ValueError('Missing source evidence')
+        if verification_scope == 'preflight-only' and record['phase'] == 'measured':
+            if 'ir_sha256' in row:
+                raise ValueError('Timed worker must not fingerprint IR')
+        elif len(row.get('ir_sha256', '')) != 64:
+            raise ValueError('Missing complete IR evidence')
         if record['arm'] == 'session':
             after = {'hits': 1 if index >= 1 else 0,
                      'misses': 1 if index < 2 else index, 'size': 1}
@@ -240,19 +259,23 @@ def _validate_worker(record, reference=None):
             raise ValueError('Fresh arm claims semantic reuse')
     if samples[0]['sources'] != samples[1]['sources']:
         raise ValueError('Unchanged scenario changed sources')
-    if samples[1]['sources'] == samples[2]['sources'] or samples[2]['sources'] == samples[3]['sources']:
+    if samples[1]['sources'] == samples[2]['sources']:
+        raise ValueError('Edit scenario did not change sources')
+    if len(samples) > 3 and samples[2]['sources'] == samples[3]['sources']:
         raise ValueError('Edit scenario did not change sources')
     if reference:
         validate_worker(reference)
         if record['work_dir'] != reference['work_dir'] or record['workload'] != reference['workload'] or record['compiler'] != reference['compiler']:
             raise ValueError('Reference path/workload/compiler identity drift')
         for row, expected in zip(samples, reference['samples']):
-            if row['sources'] != expected['sources'] or row['ir_sha256'] != expected['ir_sha256']:
+            if row['sources'] != expected['sources']:
+                raise ValueError('Source differs from reference')
+            if verification_scope != 'preflight-only' and row['ir_sha256'] != expected['ir_sha256']:
                 raise ValueError('Source or complete IR differs from reference')
 
 
 def summarize(report):
-    if report.get('phase') != 'measure' or len(report.get('rounds', [])) < 3:
+    if report.get('phase') not in ('measure', 'quick') or len(report.get('rounds', [])) < 3:
         raise ValueError('At least three complete paired rounds are required')
     rounds = report['rounds']
     if [r['round'] for r in rounds] != list(range(len(rounds))):
@@ -268,13 +291,14 @@ def summarize(report):
             for arm in ARMS:
                 validate_worker(r['workloads'][size][arm], report['verification']['workloads'][size])
     for size in sizes:
-        for index, scenario in enumerate(SCENARIOS):
+        scenarios = report.get('scenario_order', SCENARIOS)
+        for index, scenario in enumerate(scenarios):
             observations = {arm: [r['workloads'][size][arm]['samples'][index]['duration_ns'] for r in rounds] for arm in ARMS}
             for arm in ARMS:
                 compile_rows.append({'size': size, 'scenario': scenario, 'arm': arm, 'ns': stats(observations[arm])})
             paired.append({'size': size, 'scenario': scenario, 'pairs': len(rounds),
                            'session_over_fresh': stats([a / b for a, b in zip(observations['session'], observations['fresh'])])})
-        for index, scenario in enumerate(SCENARIOS[1:], 1):
+        for index, scenario in enumerate(scenarios[1:], 1):
             rebuild.append({'size': size, 'scenario': scenario, 'pairs': len(rounds),
                             'rebuild_over_cold': stats([r['workloads'][size]['session']['samples'][index]['duration_ns'] /
                                 r['workloads'][size]['session']['samples'][0]['duration_ns'] for r in rounds])})
@@ -283,10 +307,11 @@ def summarize(report):
 
 def render(report):
     summary = summarize(report)
+    scenarios = report.get('scenario_order', SCENARIOS)
     def display(s, divisor=1):
         return f'{s["median"]/divisor:.3f} [{s["min"]/divisor:.3f}–{s["max"]/divisor:.3f}]'
     lines = ['# Persistent semantic session comparison', '',
-        'Same compiler revision; fixed cold → unchanged → leaf-body → public-interface order.',
+        'Same compiler revision; fixed ' + ' → '.join(scenarios) + ' order.',
         'Compile-operation wall time includes discovery/checking/lowering and session guards/copies as applicable. It excludes bootstrap, harness guards, canonical verification, emission and execution. This is not end-to-end CLI time.',
         'Session max_entries=1; cold/mutated requests miss, only unchanged requests hit. Fresh arm has no ParseCache or semantic cache.', '',
         '| Size | Scenario | Arm | Seconds median [min–max] |', '| --- | --- | --- | ---: |']
@@ -303,24 +328,69 @@ def render(report):
         for size, workers in r['workloads'].items():
             for arm in ARMS:
                 lines.append(f'| {r["round"]} | {size} | {arm} | {workers[arm]["peak_rss"]["value"]} |')
-    lines += ['', RSS_SCOPE, '',
-        'Reference and measured complete IR graph fingerprints agree, including metadata and alias edges. This checks equivalence to a fresh compile, not independent numeric execution correctness.',
+    lines += ['', QUICK_RSS_SCOPE if report.get('mode') == 'quick' else RSS_SCOPE, '',
+        ('Complete IR graph fingerprints agree during preflight; timed workers do not fingerprint.' if report.get('mode') == 'quick' else 'Reference and measured complete IR graph fingerprints agree, including metadata and alias edges. This checks equivalence to a fresh compile, not independent numeric execution correctness.'),
         'Three or more paired rounds; observed ranges are not confidence intervals. Fixed dependency-ordered scenarios and unmanaged OS caches prevent causal attribution to one compiler phase. Separate processes per size/round/arm; arm order alternates by round.',
         'Synthetic arithmetic scalability workload; no real-application or universal speedup claim. Source/compiler/tool pins and exact order are retained in raw.json.', '']
     return '\n'.join(lines)
 
 
-def _launch(destination, config, label):
+class QuickDeadlineExceeded(TimeoutError):
+    pass
+
+
+def _worker_response_text(path):
+    try:
+        return path.read_text()
+    except OSError:
+        return None
+
+
+def _launch(destination, config, label, *, deadline=None, clock=time.monotonic):
     request = destination / (label + '.request.json')
     response = destination / (label + '.json')
     if request.exists() or response.exists():
         raise ValueError('Worker evidence already exists')
     scaling.write_json(request, config)
     command = [sys.executable, '-I', '-S', str(ROOT / 'semantic_session.py'), str(Path(__file__).resolve()), '_worker', str(request), str(response)]
-    result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
+    if deadline is None:
+        result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
+    else:
+        remaining = deadline - clock()
+        if remaining <= 0:
+            scaling.write_json(response, {'phase': 'incomplete', 'error': {'type': 'QuickDeadlineExceeded', 'message': 'Shared quick deadline expired before worker start'}})
+            raise QuickDeadlineExceeded('Shared quick deadline expired before worker start')
+        child = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        remaining = deadline - clock()
+        if remaining <= 0:
+            child.kill()
+            stdout, stderr = child.communicate()
+            scaling.write_json(response, {'phase': 'incomplete', 'error': {'type': 'QuickDeadlineExceeded', 'message': 'Worker killed at shared quick deadline during process start'}, 'stdout': stdout, 'stderr': stderr, 'returncode': child.returncode, 'worker_response': _worker_response_text(response)})
+            raise QuickDeadlineExceeded('Shared quick deadline expired during worker start')
+        try:
+            stdout, stderr = child.communicate(timeout=remaining)
+            result = subprocess.CompletedProcess(command, child.returncode, stdout, stderr)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            stdout, stderr = child.communicate()
+            scaling.write_json(response, {'phase': 'incomplete', 'error': {'type': 'QuickDeadlineExceeded', 'message': 'Worker killed at shared quick deadline'}, 'stdout': stdout, 'stderr': stderr, 'returncode': child.returncode, 'worker_response': _worker_response_text(response)})
+            raise QuickDeadlineExceeded('Shared quick deadline expired during worker')
+        if clock() >= deadline:
+            scaling.write_json(response, {'phase': 'incomplete', 'error': {'type': 'QuickDeadlineExceeded', 'message': 'Worker completed at or after shared quick deadline'}, 'stdout': result.stdout, 'stderr': result.stderr, 'returncode': result.returncode, 'worker_response': _worker_response_text(response)})
+            raise QuickDeadlineExceeded('Shared quick deadline expired at worker completion')
     if result.returncode:
+        if deadline is not None:
+            scaling.write_json(destination / (label + '.logs.json'),
+                               {'command': command, 'returncode': result.returncode,
+                                'stdout': result.stdout, 'stderr': result.stderr,
+                                'worker_response': _worker_response_text(response)})
         raise ValueError(f'Worker failed ({label}): {result.stderr}')
     receipt = json.loads(response.read_text())
+    expected_scope = config.get('verification_scope', 'full')
+    if receipt.get('verification_scope', 'full') != expected_scope:
+        raise ValueError(f'Worker scope mismatch ({label})')
+    if config.get('fingerprint_ir', True) is False and any('ir_sha256' in row for row in receipt.get('samples', [])):
+        raise ValueError(f'Timed worker emitted forbidden IR fingerprints ({label})')
     validate_worker(receipt, config.get('reference'))
     return receipt
 
@@ -407,6 +477,114 @@ def measure(dest, rounds=3):
     return result
 
 
+def _quick_verification_valid(verification, dest, current_pins):
+    if (verification.get('format') != FORMAT or verification.get('phase') != 'verify'
+            or verification.get('pins') != current_pins
+            or verification.get('scenario_order') != list(QUICK_SCENARIOS)
+            or verification.get('quick') is not True):
+        return False
+    references, checks = verification.get('workloads'), verification.get('session_checks')
+    if not isinstance(references, dict) or set(references) != {'medium'} or not isinstance(checks, dict) or set(checks) != {'medium'}:
+        return False
+    reference = references['medium']
+    check = checks['medium']
+    expected_work = str((dest / 'medium' / 'work').resolve())
+    try:
+        validate_worker(reference)
+        validate_worker(check, reference)
+    except ValueError:
+        return False
+    workload = reference.get('workload', {})
+    modules = max(2, SIZES['medium'] // 250)
+    rows = max(1, (SIZES['medium'] - 12 - modules * 8) // (modules * 3))
+    expected_actual_lines = modules * (8 + 3 * rows) + (2 * modules + 7) + 2
+    return (reference.get('phase') == 'verified' and reference.get('arm') == 'fresh'
+            and check.get('phase') == 'verified' and check.get('arm') == 'session'
+            and reference.get('scenario_order') == list(QUICK_SCENARIOS)
+            and check.get('scenario_order') == list(QUICK_SCENARIOS)
+            and reference.get('work_dir') == expected_work and check.get('work_dir') == expected_work
+            and workload == {'name': 'medium', 'requested_lines': SIZES['medium'],
+                             'actual_lines': expected_actual_lines, 'modules': modules})
+
+
+def quick(dest, *, deadline_seconds=QUICK_DEADLINE_SECONDS, clock=time.monotonic):
+    """Run fixed 50k, three-scenario paired comparison under one wall deadline."""
+    if (type(deadline_seconds) not in (int, float) or not math.isfinite(deadline_seconds)
+            or deadline_seconds <= 0 or deadline_seconds > QUICK_DEADLINE_SECONDS):
+        raise ValueError('Quick deadline must be finite, positive and at most 300 seconds')
+    dest = Path(dest).resolve()
+    dest.mkdir(parents=True, exist_ok=True)
+    raw_path, verification_path = dest / 'raw.json', dest / 'verification.json'
+    if raw_path.exists() or (dest / 'report.md').exists():
+        raise ValueError('Quick evidence already exists')
+    started = clock()
+    deadline = started + deadline_seconds
+    before = pins()
+    raw = {'format': FORMAT, 'phase': 'incomplete', 'mode': 'quick', 'deadline_seconds': deadline_seconds,
+           'verification_scope': 'preflight-only', 'scenario_order': list(QUICK_SCENARIOS),
+           'rss_scope': QUICK_RSS_SCOPE, 'rounds': []}
+    scaling.write_json(raw_path, raw)
+    verification_bytes = None
+    try:
+        _require_clean_checkout()
+        if verification_path.exists():
+            verification_bytes = verification_path.read_bytes()
+            verification = json.loads(verification_bytes)
+            if not _quick_verification_valid(verification, dest, before):
+                raise ValueError('Existing preflight does not exactly match quick pins, 50k workload, scenarios and paths')
+        else:
+            verification = {'format': FORMAT, 'phase': 'incomplete', 'quick': True, 'pins': before,
+                            'workloads': {}, 'session_checks': {}, 'scenario_order': list(QUICK_SCENARIOS),
+                            'session_max_entries': 1}
+            scaling.write_json(verification_path, verification)
+            config = {'mode': 'verify', 'arm': 'fresh', 'work_dir': str(dest / 'medium' / 'work'),
+                      'workload': {'name': 'medium', 'requested_lines': SIZES['medium'],
+                                   'modules': max(2, SIZES['medium'] // 250)},
+                      'scenarios': list(QUICK_SCENARIOS), 'fingerprint_ir': True}
+            verification['workloads']['medium'] = _launch(dest, config, 'quick-verify-fresh', deadline=deadline, clock=clock)
+            scaling.write_json(verification_path, verification)
+            session_config = {**config, 'arm': 'session', 'reference': verification['workloads']['medium']}
+            verification['session_checks']['medium'] = _launch(dest, session_config, 'quick-verify-session', deadline=deadline, clock=clock)
+            if pins() != before:
+                raise ValueError('Source/compiler/tool drift during quick preflight')
+            verification['phase'] = 'verify'
+            verification_bytes = json.dumps(verification, sort_keys=True, indent=2).encode('utf-8') + b'\n'
+            verification_path.write_bytes(verification_bytes)
+        if not verification_bytes:
+            verification_bytes = verification_path.read_bytes()
+        raw['verification'] = verification
+        raw['verification_sha256'] = scaling.sha256(verification_bytes)
+        scaling.write_json(raw_path, raw)
+        reference = verification['workloads']['medium']
+        for index in range(3):
+            row = {'round': index, 'arm_order': list(ARMS if index % 2 == 0 else reversed(ARMS)), 'workloads': {'medium': {}}}
+            raw['rounds'].append(row)
+            for arm in row['arm_order']:
+                config = {'mode': 'measure', 'arm': arm, 'work_dir': reference['work_dir'],
+                          'workload': {k: reference['workload'][k] for k in ('name', 'requested_lines', 'modules')},
+                          'reference': reference, 'scenarios': list(QUICK_SCENARIOS),
+                          'fingerprint_ir': False, 'verification_scope': 'preflight-only'}
+                row['workloads']['medium'][arm] = _launch(dest, config, f'quick-{index}-medium-{arm}', deadline=deadline, clock=clock)
+                scaling.write_json(raw_path, raw)
+            if clock() >= deadline:
+                raise QuickDeadlineExceeded('Shared quick deadline expired between workers')
+        _require_clean_checkout()
+        if clock() >= deadline:
+            raise QuickDeadlineExceeded('Shared quick deadline expired at completion')
+        if verification_path.read_bytes() != verification_bytes or pins() != before:
+            raise ValueError('Source/compiler/tool/verification drift after quick measurement')
+        raw['phase'] = 'quick'
+        raw['summaries'] = summarize(raw)
+        scaling.write_json(raw_path, raw)
+        (dest / 'report.md').write_text(render(raw))
+        return raw
+    except BaseException as error:
+        raw['phase'] = 'incomplete'
+        raw['error'] = {'type': type(error).__name__, 'message': str(error)}
+        scaling.write_json(raw_path, raw)
+        raise
+
+
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] == '_worker':
@@ -419,14 +597,16 @@ def main(argv=None):
         scaling.write_json(response, record)
         return
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('phase', choices=('verify', 'measure'))
+    parser.add_argument('phase', choices=('verify', 'measure', 'quick'))
     parser.add_argument('--output-dir', type=Path, required=True)
-    parser.add_argument('--sizes', nargs='+', choices=tuple(SIZES), default=list(SIZES))
+    parser.add_argument('--sizes', nargs='+', choices=tuple(SIZES), default=['medium'])
     parser.add_argument('--lines', type=int)
     parser.add_argument('--modules', type=int)
     parser.add_argument('--rounds', type=int, default=3)
     options = parser.parse_args(args)
-    if options.phase == 'verify':
+    if options.phase == 'quick':
+        quick(options.output_dir)
+    elif options.phase == 'verify':
         prepare(options.output_dir, options.sizes, options.lines, options.modules)
     else:
         measure(options.output_dir, options.rounds)

@@ -3,6 +3,9 @@
 IDs distinguish shadowed names. Loop liveness is solved to a fixed point, and
 pending deferred expressions remain live through their scope's cleanup boundary.
 """
+import hashlib
+import json
+
 from frontend import Node, expression_children
 from ownership import owns
 
@@ -17,15 +20,43 @@ def uses(node):
 
 
 class Bindings:
-    def __init__(self, ir):
+    def __init__(self, ir, *, stable=False):
         self.ir = ir
+        self.stable = stable
         self.info = {}
         self.env = {}
+        self._function_identity = None
+        self._stable_prefix = None
+        self._local_ordinal = 0
+        self._prefix_identities = {}
+
+    @staticmethod
+    def _prefix_for_identity(identity):
+        def primitive(value):
+            if value is None or type(value) is str or type(value) is int:
+                return True
+            return type(value) is tuple and all(primitive(item) for item in value)
+
+        if type(identity) is not tuple or not primitive(identity):
+            raise ValueError("Stable function identity must be a tuple")
+        encoded = json.dumps(identity, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+        return (1 << 256) | int.from_bytes(hashlib.sha256(encoded).digest(), "big")
 
     def declare(self, node, ty, kind="local", parameter=None):
-        identity = len(self.info)
+        if self._function_identity is not None:
+            ordinal = self._local_ordinal
+            self._local_ordinal += 1
+            if ordinal >= 1 << 32:
+                raise OverflowError("Stable function binding ordinal exceeds 32 bits")
+            identity = (self._stable_prefix << 32) | ordinal
+            if identity in self.info:
+                raise RuntimeError("Stable binding identity collides with an existing binding")
+        else:
+            identity = len(self.info)
+            while identity in self.info:
+                identity += 1
         node.attrs["binding"] = identity
-        self.info[identity] = {
+        binding = {
             "name": node.value,
             "type": ty,
             "kind": kind,
@@ -33,6 +64,10 @@ class Bindings:
             "mutable": node.attrs.get("mutable", False),
             "token": node.token,
         }
+        if self._function_identity is not None:
+            binding["function_instance_id"] = self._function_identity
+            binding["local_ordinal"] = ordinal
+        self.info[identity] = binding
         self.env[node.value] = identity
         return identity
 
@@ -66,6 +101,16 @@ class Bindings:
     def run(self):
         for function in self.ir.functions.values():
             self.env = {}
+            self._local_ordinal = 0
+            self._function_identity = None
+            self._stable_prefix = None
+            if self.stable and "function_instance_id" in function.attrs:
+                self._function_identity = function.attrs["function_instance_id"]
+                self._stable_prefix = self._prefix_for_identity(self._function_identity)
+                previous = self._prefix_identities.get(self._stable_prefix)
+                if previous is not None and previous != self._function_identity:
+                    raise RuntimeError("Stable function identity hash prefix collision")
+                self._prefix_identities[self._stable_prefix] = self._function_identity
             for index, parameter in enumerate(function.attrs["params"]):
                 self.declare(parameter, parameter.attrs["type"], "parameter", index)
             self.block(function.children)
@@ -113,8 +158,10 @@ def live_block(body, live_out=(), pending_deferred=()):
     return live
 
 
-def analyze_liveness(ir):
-    Bindings(ir).run()
+def analyze_liveness(ir, *, stable=False):
+    if type(stable) is not bool:
+        raise TypeError("stable must be a boolean")
+    Bindings(ir, stable=stable).run()
     for function in ir.functions.values():
         live_block(function.children)
 
