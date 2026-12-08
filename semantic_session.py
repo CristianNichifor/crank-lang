@@ -160,11 +160,7 @@ class SemanticSession:
                     self.hits += 1
                 return result
             with phase('semantic session miss checking/lowering'):
-                checker, diagnostics = loader.check(program)
-                if diagnostics:
-                    d = diagnostics[0]
-                    raise dep.Fault(d.code, d.message, d.token, d.hint)
-                result = dep.lower(checker)
+                result = loader._check_and_lower_owned_fresh()
             # Keep one private clone; the original fresh IR belongs to this
             # caller. Only immutable Ty/Affine compiler records share identity.
             with phase('semantic session snapshot copy'):

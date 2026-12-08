@@ -12,7 +12,7 @@ import platform
 import sys
 
 from frontend import Fault
-from ir import lower
+from ir import _lower_owned_fresh, lower
 from modules import ModuleLoader, resolve_import
 
 FORMAT = "unified.semantic-dependencies.v2"
@@ -114,6 +114,51 @@ class _RecordingLoader(ModuleLoader):
         super().__init__(parse_cache=parse_cache)
         self.import_edges = []
         self.resolution_probes = []
+        self._owned_discovery_started = False
+        self._owned_program = None
+        self._owned_checked = False
+        self._owned_attempted = False
+
+    def discover(self, path):
+        if self._owned_discovery_started or self._owned_attempted:
+            raise RuntimeError("Recording loader discovery is one-shot")
+        self._owned_discovery_started = True
+        try:
+            program = super().discover(path)
+        except BaseException:
+            self._owned_attempted = True
+            raise
+        self._owned_program = program
+        return program
+
+    def check(self, program):
+        if self._owned_attempted:
+            raise RuntimeError("Recording loader owned lowering is one-shot")
+        if program is self._owned_program:
+            self._owned_checked = True
+        checker, diagnostics = super().check(program)
+        return checker, diagnostics
+
+    def _check_and_lower_owned_fresh(self):
+        """Check and consume only this loader's single discovered program."""
+        if self._owned_attempted:
+            raise RuntimeError("Recording loader owned lowering is one-shot")
+        self._owned_attempted = True
+        program = self._owned_program
+        try:
+            if program is None:
+                raise RuntimeError("Recording loader has no discovered program")
+            if self._owned_checked:
+                raise RuntimeError("Recording loader program was already checked")
+            self._owned_checked = True
+            checker, diagnostics = super().check(program)
+            if diagnostics:
+                diagnostic = diagnostics[0]
+                raise Fault(diagnostic.code, diagnostic.message,
+                            diagnostic.token, diagnostic.hint)
+            return _lower_owned_fresh(checker)
+        finally:
+            self._owned_program = None
 
     def resolve_import(self, importer, module_name):
         def observe(path, is_file):
