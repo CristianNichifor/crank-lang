@@ -15,20 +15,42 @@ does not change those interfaces yet.
 
 ## What works
 
-- An interpreter, native C/Clang backend, Direct Wasm backend, and Clang Wasm backend.
-- Modules, generic records/enums/functions, owning collections, scoped mutable
-  access, shared borrowed lookup results, and read-only views.
-- Text, List, Map and Set libraries; hosted and fixed-region arenas with checked
-  allocation-domain lifetimes.
-- Native scalar C imports through explicit `extern "C"` declarations and lexical
-  `unsafe` blocks, with trusted native object inputs.
-- Conformance, sanitizer and differential tests, plus standalone Wasmtime checks.
+- Four execution paths: interpreter, native C/Clang, Direct Wasm, and Clang Wasm.
+- Modules, generic types and functions, tagged enums, explicit ownership,
+  deterministic last-use cleanup, scoped mutable aliases, borrowed lookup results,
+  and read-only views over owning collections.
+- Text, List, Map, Set and generational Pool libraries; hosted and fixed-region
+  arenas, checked allocation-domain lifetimes, and native allocator providers.
+- Native C imports for supported scalars and borrowed byte slices, lexical
+  `unsafe` call sites, and content-pinned foreign objects/static archives.
+- Persistent compiler sessions with checked function reuse, immutable snapshots,
+  eligible emitted-C body reuse, and native object reuse. These paths retain
+  conservative invalidation; they do not yet provide sub-second large builds.
+- Informational function-effect reports, a bounded multi-module dependency-graph
+  application, and a bounded ASCII lexer/parser written in Crank as initial
+  self-hosting steps.
 
-Broader C interoperability (including pointers and callbacks), user-defined
-allocator implementations, semantic incremental checking, and concurrency remain
-roadmap work. Real ARM64 CI validation is not yet established. Benchmark results
-describe particular workloads and machines,
-not universal performance or memory-safety guarantees.
+## Validation and current limits
+
+GitHub Actions runs correctness checks on Linux x64 and ARM64, including unit
+and conformance shards, native sanitizers, Direct/Clang Wasm differential checks,
+and standalone Wasmtime checks. Both architectures passed for the merged
+[compiler development tools change](https://github.com/CristianNichifor/crank-lang/pull/32).
+See [CI](docs/CI.md) for the matrix and recorded toolchain versions; a passing
+commit does not establish support for every platform or runtime.
+
+Benchmarks cover parsing, borrowing and compiler iteration workloads. Reports
+separate process startup from guest execution where applicable and identify
+workloads, source revisions, toolchains and measurement limits. Warm compiler
+reuse is useful, but cold session compilation and cache memory remain active
+performance work. Results are workload-specific, not a claim of universal
+performance or complete memory safety.
+
+The Python compiler remains authoritative. The self-hosting experiments are
+bounded subsets, not a replacement compiler. General raw-pointer/callback C
+interop, automatic header ingestion, concurrency, explicit SIMD, and broader
+hardware/freestanding support remain roadmap work. Runtime traps do not unwind
+owners or defers; recoverable error propagation does run cleanup.
 
 ## Try it
 
@@ -49,15 +71,20 @@ python3 uni.py verify
 
 See the [quickstart](docs/MVP-QUICKSTART.md) and
 [compiler guide](docs/COMPILER-GUIDE.md) for toolchain details and more examples.
-The GitHub workflow records its pinned tool versions and validates x64/ARM64
-runner identity; configuration alone is not evidence that those runs passed.
 
 ## Documentation
 
 - [Language specification](SPEC.md)
 - [Implementation roadmap and evidence](docs/FOUNDATION-EXECUTION.md)
 - [Ownership and cleanup contract](docs/OPERATIONAL-CONTRACT.md)
-- [Native scalar C imports](docs/C-INTEROP.md)
+- [Native C imports and borrowed byte slices](docs/C-INTEROP.md)
+- [Native allocator providers](docs/NATIVE-PROVIDER-RUNTIME.md)
+- [Generational pools](docs/POOL.md)
+- [Emitted-C reuse and its limits](docs/EMITTED-C-REUSE.md)
+- [Function effect reports](docs/function-effects.md)
+- [Graph analyzer application](applications/graph_analyzer/README.md)
+- [Self-hosted lexer slice](docs/SELFHOST-LEXER.md)
+- [Bounded self-hosted parser](docs/SELFHOST-PARSER.md)
 - [Contributing](CONTRIBUTING.md)
 - [Borrowing benchmark and limitations](docs/BORROWING-BENCHMARK.md)
 
