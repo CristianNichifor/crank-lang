@@ -12,8 +12,9 @@ jobs:
     timeout-minutes: 15
     env:
       PYTHONDONTWRITEBYTECODE: '1'
-      BENCH_OUTPUT: ${{ runner.temp }}/emitted-c-benchmark
     steps:
+      - name: Set evidence directory
+        run: echo "BENCH_OUTPUT=$RUNNER_TEMP/emitted-c-benchmark" >> "$GITHUB_ENV"
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
