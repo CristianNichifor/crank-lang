@@ -1412,6 +1412,66 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     return artifacts, manifest
 
 
+def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
+                          optimize, native_lto, source_inputs, validate_runtime):
+    """Publish a session-produced C emission through a staged hosted-native build.
+
+    This private path is called only by CEmissionSession while it still owns the
+    emitter. It does not accept a public prebuilt-emitter option on ``build``.
+    """
+    if type(emitter) is not CBackend:
+        raise TypeError("emitted native build requires a producer-owned CBackend")
+    if emitter.profile != "hosted":
+        raise ValueError("Session-native builds currently require the hosted profile")
+    if native_artifact not in {"exe", "shared", "both"}:
+        raise ValueError("Session-native builds require native_artifact exe, shared, or both")
+    if emitter.foreign_functions or emitter.native_providers or emitter.provider_enabled:
+        raise ValueError("Session-native builds do not support foreign functions or providers")
+    if not isinstance(source_inputs, dict) or not source_inputs:
+        raise ValueError("Session-native builds require the exact loaded source_inputs mapping")
+    if native_artifact in {"exe", "both"} and "__run" not in manifest:
+        raise ValueError(f"--native-artifact {native_artifact} requires a main entry point")
+
+    from native_build import lto_link_options, publish_cache
+
+    def verify_sources():
+        for path, text in source_inputs.items():
+            if type(path) is not str or type(text) is not str:
+                raise TypeError("Loaded source_inputs must map string paths to source text")
+            try:
+                current = Path(path).read_text()
+            except OSError as error:
+                raise ValueError(f"Source changed during build: {path}") from error
+            if current != text:
+                raise ValueError(f"Source changed during build: {path}")
+
+    verify_sources()
+    validate_runtime()
+    lto_link_options(native_lto)
+    compiler = shutil.which("clang")
+    if not compiler:
+        raise ValueError("clang is required for compilation")
+    output = Path(output).resolve()
+    staging_parent = output.parent
+    while not staging_parent.is_dir():
+        staging_parent = staging_parent.parent
+    with TemporaryDirectory(dir=staging_parent, prefix=".uni-session-native-build-") as staging:
+        staged = _build_artifacts(
+            emitter, source, manifest, compiler, Path(staging), "native", optimize,
+            native_artifact, debug_dir=output, native_lto=native_lto)
+        verify_sources()
+        validate_runtime()
+        cache_report = json.loads((Path(staging) / ".native-cache" / "build.json").read_text())
+        native_objects_reused = sum(bool(unit.get("reused"))
+                                    for unit in cache_report.get("units", ()))
+        output.mkdir(parents=True, exist_ok=True)
+        # Source/compiler guards precede both persistent-cache and artifact
+        # publication. Compilation/link failures leave the destination intact.
+        publish_cache(staging, output)
+        artifacts = [artifact.replace(output / artifact.name) for artifact in staged]
+    return artifacts, native_objects_reused
+
+
 def _build_artifacts(emitter, source, manifest, compiler, output, target, optimize,
                      native_artifact, *, debug_dir=None, wasm_memory_pages=None, native_lto="none",
                      foreign_objects=(), foreign_inputs=()):

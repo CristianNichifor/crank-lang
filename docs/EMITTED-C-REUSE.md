@@ -25,6 +25,22 @@ finally:
     session.close()
 ```
 
+For repeated hosted native builds in one strict-bootstrap client, use the
+session build path. It keeps the C backend private through linking and returns
+only published artifact paths, the manifest, and reuse counters:
+
+```python
+from emitted_c import CEmissionSession
+
+session = CEmissionSession()
+try:
+    result = session.build("main.uni", "out", native_artifact="exe")
+    print(result.artifacts)
+    print(f"reused {result.body_hits} C bodies and {result.native_objects_reused} native objects")
+finally:
+    session.close()
+```
+
 The cache uses immutable snapshots from `FunctionReuseSession` as its function
 identity and retains only generated body text plus that body's full helper
 requirements. The complete ordered C function-symbol mapping and backend mode
@@ -41,3 +57,13 @@ native modules, native entry wrappers and manifests are assembled on every
 request. The existing native object hash cache is separate.
 
 This API does not change default CLI/build behavior and makes no speedup claim.
+Session native builds require `native_artifact="exe"`, `"shared"`, or
+`"both"`, use the hosted profile, and reject foreign/provider features. They
+stage generated files and native-cache entries, then check the exact loaded
+source inputs and strict compiler identity before publishing C-body cache
+entries, native-cache entries, and build artifacts. A successful semantic
+compile may remain cached if later C emission or linking fails; those failures
+do not commit staged C-body entries, native-cache entries, or artifacts.
+Compilation, link, and freshness failures leave the published build untouched.
+Publishing several files uses filesystem renames and is not crash-atomic if a
+rename itself fails partway through publication.
