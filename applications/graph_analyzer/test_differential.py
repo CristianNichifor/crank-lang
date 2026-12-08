@@ -1,0 +1,49 @@
+"""Focused differential checks against the actual Crank interpreter entrypoint."""
+from pathlib import Path
+import unittest
+import uni
+from applications.graph_analyzer.oracle import analyze, syntax_error
+
+SOURCE = Path("applications/graph_analyzer/main.uni").read_text()
+
+class DifferentialTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        _, ast, _, checker, diagnostics = uni.load("applications/graph_analyzer/main.uni")
+        cls.compiled = (ast, checker, diagnostics)
+
+    def crank(self, data):
+        return uni.evaluate(SOURCE, compiled=self.compiled,
+                            input_reader=lambda _limit: data, steps=2_000_000)
+
+    def test_valid_and_malformed_inputs_match_oracle(self):
+        cases = [b"", b"a -> b\n", b"a -> b\na -> b\nb -> c\nx -> x\n",
+                 b"\r\na\t->\tb\r\nb->c", b"! -> a\n", b"a - b", b"a -> b\r!"]
+        for data in cases:
+            with self.subTest(data=data):
+                result = self.crank(data)
+                bad = syntax_error(data)
+                if bad is not None:
+                    expected, status = f"error: invalid syntax at byte {bad}\n", 1
+                else:
+                    nodes, edges, cycle = analyze(data)
+                    expected, status = f"nodes {nodes} edges {edges} cycle {str(cycle).lower()}\n", 0
+                self.assertEqual(result["stdout"], expected)
+                self.assertEqual(result["exit_code"], status)
+                self.assertTrue(result["ok"] == (status == 0))
+
+    def test_graph_capacity_failure_is_not_reported_as_syntax(self):
+        data = b"".join(f"n{i} -> n{i + 1}\n".encode() for i in range(256))
+        result = self.crank(data)
+        self.assertEqual(result["stdout"], "error: operation failed\n")
+        self.assertEqual(result["exit_code"], 1)
+        self.assertFalse(result["diagnostics"])
+
+    def test_input_limit_is_reported_without_graph_construction(self):
+        data = b" " * (1_048_576 + 1)
+        result = self.crank(data)
+        self.assertEqual(result["stdout"], "error: input exceeds 1048576 bytes\n")
+        self.assertEqual(result["exit_code"], 1)
+        self.assertFalse(result["diagnostics"])
+
+if __name__ == "__main__": unittest.main()

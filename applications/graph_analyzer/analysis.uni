@@ -1,0 +1,49 @@
+module applications.graph_analyzer.analysis
+
+import model.{Graph}
+
+type Frame { node: usize, edge_at: usize }
+
+// Iterative depth-first search; no recursion even for deep input graphs.
+export fn has_cycle(graph: ref Graph) -> !bool {
+    mut state = try buffer(u8, graph.names.len)
+    mut i: usize = 0
+    while i < state.len { state[i] = 0; i += 1 }
+    mut nodes = try buffer_reserve(usize, graph.names.len)
+    mut frames = try buffer_reserve(Frame, graph.names.len)
+    mut root: usize = 0
+    while root < graph.names.len {
+        if state[root] == 0 {
+            try buffer_push(mut nodes, root)
+            try buffer_push(mut frames, Frame { node: root, edge_at: 0 })
+            state[root] = 1
+            while frames.len > 0 {
+                let top = frames.len - 1
+                let node = frames[top].node
+                mut found = false
+                mut edge_at = frames[top].edge_at
+                while edge_at < graph.edges.len and !found {
+                    let source = graph.edges[edge_at].from
+                    let target = graph.edges[edge_at].to
+                    edge_at += 1
+                    if source == node {
+                        frames[top].edge_at = edge_at
+                        if state[target] == 1 { return true }
+                        if state[target] == 0 {
+                            state[target] = 1
+                            try buffer_push(mut nodes, target)
+                            try buffer_push(mut frames, Frame { node: target, edge_at: 0 })
+                        }
+                        found = true
+                    }
+                }
+                if !found {
+                    state[node] = 2
+                    let discarded = try buffer_pop(mut frames)
+                }
+            }
+        }
+        root += 1
+    }
+    return false
+}
