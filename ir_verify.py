@@ -58,10 +58,15 @@ def verify_ir(ir):
 
     foreign_symbols = {}
     for name, fn in ir.foreign_functions.items():
-        validate_foreign_declaration(fn)
+        try:
+            validate_foreign_declaration(fn)
+        except Fault:
+            fail('invalid foreign declaration', fn)
         if name != fn.value or name in ir.functions or name in ir.exports.values():
             fail('foreign identity collides with guest function or export', fn)
-        signature = (tuple(p.attrs['type'] for p in fn.attrs['params']), fn.attrs['return'])
+        signature = (tuple((p.attrs['type'], bool(p.attrs.get('mutable')),
+                            bool(p.attrs.get('readonly')))
+                           for p in fn.attrs['params']), fn.attrs['return'])
         symbol = fn.attrs['c_symbol']
         if symbol in foreign_symbols and foreign_symbols[symbol] != signature:
             fail('conflicting foreign symbol signatures', fn)
@@ -199,8 +204,15 @@ def verify_ir(ir):
                     if not unsafe_depth: fail('foreign call outside lexical unsafe scope', node)
                     if node.attrs.get('resolved') != target.attrs['return']:
                         fail('foreign call result type mismatch', node)
-                    if [a.attrs.get('resolved') for a in args] != [p.attrs['type'] for p in target.attrs['params']]:
-                        fail('foreign call scalar operand mismatch', node)
+                    actuals = [a.children[0] if a.kind == 'prefix' and a.value == 'mut' else a
+                               for a in args]
+                    for actual, parameter in zip(actuals, target.attrs['params']):
+                        got, want = actual.attrs.get('resolved'), parameter.attrs['type']
+                        byte_slice = Ty('slice', Ty('u8'))
+                        byte_storage = (got is not None and got.name in {'array', 'buffer', 'slice'}
+                                        and got.elem == Ty('u8'))
+                        if got != want and not (want == byte_slice and byte_storage):
+                            fail('foreign call operand type mismatch', actual)
                 if target:
                     params = target.attrs['params']
                     if len(args) != len(params): fail('resolved call arity mismatch', node)

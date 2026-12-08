@@ -697,13 +697,35 @@ class CBackend:
         steps = plan_call((self.ty(arg) for arg in actuals), parameters, self.ir.records)
         if foreign:
             from dataclasses import replace
-            steps = tuple(part for step in steps for part in
-                          ((step, replace(step, kind=StepKind.CAPTURE_VALUE))
-                           if step.kind == StepKind.ADAPT else (step,)))
+            captured = []
+            for index, step in enumerate(steps):
+                captured.append(step)
+                if step.kind == StepKind.ADAPT:
+                    # Scalar conversions and mutable slice descriptors are
+                    # frozen before later foreign operands execute.
+                    next_step = steps[index + 1] if index + 1 < len(steps) else None
+                    already_captured = (next_step is not None
+                                        and next_step.kind == StepKind.CAPTURE_VALUE
+                                        and next_step.index == step.index)
+                    if not already_captured:
+                        captured.append(replace(step, kind=StepKind.CAPTURE_VALUE))
+                elif step.kind == StepKind.BORROW and step.target_type == Ty("slice", Ty("u8")):
+                    # BORROW of an existing slice can otherwise remain a live
+                    # descriptor expression until INVOKE; capture it now.
+                    captured.append(replace(step, kind=StepKind.CAPTURE_VALUE))
+            steps = tuple(captured)
         def invoke(values):
             if foreign:
+                arguments = []
+                for parameter, value in zip(parameters, values):
+                    if parameter.ty == Ty("slice", Ty("u8")):
+                        pointer = "uint8_t *" if parameter.mutable else "const uint8_t *"
+                        arguments.extend((f"({pointer})({value}.data)",
+                                          f"(size_t)({value}.len)"))
+                    else:
+                        arguments.append(value)
                 self.line("uni_foreign_active = 1;")
-                result = self.temporary(ty, f"{fn.attrs['c_symbol']}({', '.join(values)})")
+                result = self.temporary(ty, f"{fn.attrs['c_symbol']}({', '.join(arguments)})")
                 self.line("uni_foreign_active = 0;")
                 return result
             cap = fn.attrs.get("using")
@@ -1123,19 +1145,34 @@ class CBackend:
             lines.append(f"static {c} uni_checked_{ty}_{op}({c} a, {c} b) {{ {body} }}")
         return "\n".join(lines)
     def foreign_header(self):
-        """The exact scalar C prototypes for compiling trusted foreign definitions."""
+        """Exact C prototypes for compiling trusted foreign definitions."""
         types = {"i32": "int32_t", "u32": "uint32_t", "i64": "int64_t", "u64": "uint64_t",
                  "f32": "float", "f64": "double", "void": "void"}
         declarations = []
+        has_slices = False
         for fn in self.foreign_functions.values():
-            parameters = ", ".join(types[str(p.attrs["type"])] for p in fn.attrs["params"]) or "void"
-            declarations.append(f"{types[str(fn.attrs['return'])]} {fn.attrs['c_symbol']}({parameters});")
+            parameters = []
+            for p in fn.attrs["params"]:
+                expanded, is_slice = self.foreign_parameter_types(p, types)
+                parameters.extend(expanded)
+                has_slices |= is_slice
+            parameter_text = ", ".join(parameters) or "void"
+            declarations.append(f"{types[str(fn.attrs['return'])]} {fn.attrs['c_symbol']}({parameter_text});")
         if self.provider_enabled:
             declarations = ['#include "uni_allocator_provider.h"', *declarations,
                             *(f"extern const uni_allocator_provider_v1 {n.attrs['c_symbol']};"
                               for n in self.native_providers.values())]
-        return ("#pragma once\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n"
+        standard_headers = "#include <stdint.h>\n" + ("#include <stddef.h>\n" if has_slices else "")
+        return ("#pragma once\n" + standard_headers + "#ifdef __cplusplus\nextern \"C\" {\n#endif\n"
                 + "\n".join(dict.fromkeys(declarations)) + "\n#ifdef __cplusplus\n}\n#endif\n")
+
+    @staticmethod
+    def foreign_parameter_types(parameter, scalar_types):
+        ty = parameter.attrs["type"]
+        if ty == Ty("slice", Ty("u8")):
+            return (("uint8_t *" if parameter.attrs["mutable"] else "const uint8_t *",
+                     "size_t"), True)
+        return ((scalar_types[str(ty)],), False)
 
     def generate(self):
         signatures = [self.signature(fn) + ";" for fn in self.ir.functions.values()]
@@ -1254,12 +1291,19 @@ class CBackend:
         if self.foreign_functions:
             if not self.provider_enabled:
                 header += "\n#include <stdint.h>\nUNI_RUNTIME_STORAGE int uni_foreign_active UNI_RUNTIME_INIT(= 0);\n"
+            if any(p.attrs["type"] == Ty("slice", Ty("u8"))
+                   for fn in self.foreign_functions.values() for p in fn.attrs["params"]):
+                header += "#include <stddef.h>\n"
             foreign_types = {"i32": "int32_t", "u32": "uint32_t", "i64": "int64_t",
                              "u64": "uint64_t", "f32": "float", "f64": "double", "void": "void"}
             prototypes = {}
             for fn in self.foreign_functions.values():
-                parameters = ", ".join(foreign_types[str(p.attrs["type"])] for p in fn.attrs["params"]) or "void"
-                prototypes[fn.attrs["c_symbol"]] = f"extern {foreign_types[str(fn.attrs['return'])]} {fn.attrs['c_symbol']}({parameters});"
+                parameters = []
+                for p in fn.attrs["params"]:
+                    expanded, _ = self.foreign_parameter_types(p, foreign_types)
+                    parameters.extend(expanded)
+                parameter_text = ", ".join(parameters) or "void"
+                prototypes[fn.attrs["c_symbol"]] = f"extern {foreign_types[str(fn.attrs['return'])]} {fn.attrs['c_symbol']}({parameter_text});"
             header += "\n".join(prototypes.values()) + "\n"
         if self.provider_enabled:
             header += "\n" + "\n".join(f"extern const uni_allocator_provider_v1 {n.attrs['c_symbol']};" for n in self.native_providers.values()) + "\n"
