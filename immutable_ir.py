@@ -17,9 +17,10 @@ context; a trusted producer must establish any reuse authority.
 All graph records are slot-frozen and contain only immutable values/handles.
 Handles belong to their snapshot. Mutable aliases, including record state-dict
 aliases, survive thaw; each thaw allocates its own mutable graph. Cycles and
-unknown Python representations fail explicitly. No deserialization is supported.
+unknown Python representations fail explicitly. Public APIs accept no serialized data.
 """
 from dataclasses import dataclass
+import marshal
 
 from affine import Affine
 from frontend import Node, Token, Ty
@@ -126,6 +127,7 @@ class FrozenSet:
 
 _RECORD_CLASSES = {Node: FrozenNode, Token: FrozenToken, Ty: FrozenType, Affine: FrozenAffine}
 _MUTABLE_CLASSES = {value: key for key, value in _RECORD_CLASSES.items()}
+_CAPTURE_TYPES = frozenset((*_RECORD_CLASSES, dict, list, tuple, set, frozenset))
 _GRAPH_CLASSES = tuple(_MUTABLE_CLASSES) + (FrozenOrderedMapping, FrozenSequence, FrozenSet)
 
 
@@ -199,6 +201,8 @@ class FunctionSnapshot:
 
 
 class _Builder:
+    _handle = Handle
+
     def __init__(self):
         self.graph, self.seen, self.active = [], {}, set()
 
@@ -206,14 +210,15 @@ class _Builder:
         kind = type(value)
         if kind in _ATOM_TYPES:
             return value
-        if kind not in (*_RECORD_CLASSES, dict, list, tuple, set, frozenset):
+        if kind not in _CAPTURE_TYPES:
             raise TypeError('Unsupported function snapshot value: ' + kind.__name__)
         identity = id(value)
         if identity in self.active:
             raise SnapshotError('Cyclic function snapshot graph')
         if identity in self.seen:
             return self.seen[identity]
-        handle = Handle(len(self.graph))
+        index = len(self.graph)
+        handle = self._handle(index)
         self.seen[identity] = handle
         self.graph.append(None)
         self.active.add(identity)
@@ -226,7 +231,7 @@ class _Builder:
             record = self._record(FrozenSequence, kind.__name__, tuple(self.encode(v) for v in value))
         else:
             record = self._record(FrozenSet, kind.__name__, frozenset(self.encode(v) for v in value))
-        self.graph[handle.index] = record
+        self.graph[index] = record
         self.active.remove(identity)
         return handle
 
@@ -301,13 +306,18 @@ _SUMMARY_FIELDS = ('return_origins', 'owner_effects', 'allocator_effects',
                    'arena_return_params', 'native_callback_effects')
 
 
-def _freeze_function_verified(ir, name):
+def _function_capture_inputs(ir, name):
     function = ir.functions[name]
     if type(function) is not Node or function.kind != 'fn' or function.value != name:
         raise SnapshotError('Function name does not identify a lowered function')
     ids = _binding_closure(ir, _declared_bindings(function))
     bindings = {identity: ir.binding_info[identity] for identity in sorted(ids)}
     summaries = {key: function.attrs[key] for key in _SUMMARY_FIELDS if key in function.attrs}
+    return function, bindings, summaries
+
+
+def _freeze_function_verified(ir, name):
+    function, bindings, summaries = _function_capture_inputs(ir, name)
     builder = _Builder()
     try:
         root = builder.encode(function)
@@ -316,6 +326,103 @@ def _freeze_function_verified(ir, name):
         return FunctionSnapshot(name, root, binding_info, summary_context, tuple(builder.graph))
     except RecursionError as error:
         raise SnapshotError('Function snapshot exceeds the traversal depth limit') from error
+
+
+# Compact images stay inside one producer. All graph edges are atoms or singleton
+# index tuples. The codec never serializes Python classes or application objects.
+_GRAPH_TAGS = {kind: index for index, kind in enumerate(_GRAPH_CLASSES)}
+
+
+class _ImageBuilder(_Builder):
+    @classmethod
+    def capture(cls, *values):
+        builder = cls()
+        try:
+            roots = tuple(builder.encode(value) for value in values)
+            return marshal.dumps((roots, builder.graph))
+        except RecursionError as error:
+            raise SnapshotError('Function snapshot exceeds the traversal depth limit') from error
+
+    @staticmethod
+    def _handle(index):
+        return (index,)
+
+    @staticmethod
+    def _record(record_type, *fields):
+        return (_GRAPH_TAGS[record_type], *fields)
+
+
+def _thaw_lowered_body(image):
+    # The encoder rejects cycles and emits only exact supported types. Each call
+    # reconstructs an independent mutable graph, including aliased state dicts.
+    (root,), records = marshal.loads(image)
+    memo = {}
+
+    def decode(edge):
+        if type(edge) is not tuple:
+            return edge
+        index = edge[0]
+        if index in memo:
+            return memo[index]
+        record = records[index]
+        kind = _GRAPH_CLASSES[record[0]]
+        if kind in _MUTABLE_CLASSES:
+            value = object.__new__(_MUTABLE_CLASSES[kind])
+            object.__setattr__(value, '__dict__', decode(record[1]))
+        elif kind is FrozenOrderedMapping:
+            value = {decode(k): decode(v) for k, v in record[1]}
+        else:
+            collection = _CONTAINERS[record[1]]
+            value = collection(decode(item) for item in record[2])
+        memo[index] = value
+        return value
+
+    try:
+        return decode(root)
+    except RecursionError as error:
+        raise SnapshotError('Function snapshot exceeds the traversal depth limit') from error
+    finally:
+        # Release the decoded record table and memo at the end of replay, even
+        # when Python has not yet collected the recursive decoder closure.
+        records.clear()
+        memo.clear()
+
+
+_CONTAINERS = {kind.__name__: kind for kind in (list, tuple, set, frozenset)}
+
+
+class _CheckedGeneration:
+    """Identity for one dependency-validated generation, with isolated snapshot data."""
+    __slots__ = ('name', '_image', '_snapshot', '__weakref__')
+
+    def __init__(self, ir, name):
+        self.name = name
+        self._image = _ImageBuilder.capture(*_function_capture_inputs(ir, name))
+        self._snapshot = None
+
+    def snapshot(self):
+        if self._snapshot is None:
+            roots, records = marshal.loads(self._image)
+            handles = tuple(Handle(i) for i in range(len(records)))
+
+            def edge(value):
+                return handles[value[0]] if type(value) is tuple else value
+
+            graph = []
+            for tag, *fields in records:
+                kind = _GRAPH_CLASSES[tag]
+                if kind in _MUTABLE_CLASSES:
+                    record = _Builder._record(kind, edge(fields[0]))
+                elif kind is FrozenOrderedMapping:
+                    items = tuple((edge(k), edge(v)) for k, v in fields[0])
+                    record = _Builder._record(kind, items)
+                else:
+                    container, items = fields
+                    record = _Builder._record(kind, container, type(items)(edge(v) for v in items))
+                graph.append(record)
+            self._snapshot = FunctionSnapshot(self.name, *(edge(v) for v in roots), tuple(graph))
+            self._image = None
+        return self._snapshot
 
 
 def freeze_functions(ir, names=None):

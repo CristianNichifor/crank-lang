@@ -41,13 +41,24 @@ finally:
     session.close()
 ```
 
-The cache uses immutable snapshots from `FunctionReuseSession` as its function
-identity and retains only generated body text plus that body's full helper
-requirements. The complete ordered C function-symbol mapping and backend mode
-are checked once per emission. Snapshot misses, unsupported backend modes and
-functions outside the scalar eligibility set use ordinary C emission. The
-cache publishes only after the whole C bundle is generated successfully and
-retains only the latest successful bundle.
+The producer gives each eligible function a checked generation. An unchanged
+source key, successful body replay without a name remap, and equal checked
+dependencies allow it to share the previous generation. C fragments are keyed
+by that generation and the C signature. The emitter also checks the complete
+ordered C symbol mapping and backend mode. Unsupported functions and modes
+use ordinary C emission.
+
+The producer keeps compact, process-local images of the lowered replay body
+and the final checked function with its binding and summary context. The two
+images describe different compiler phases. Reading `result.ir` or the generated
+artifacts leaves these images compact. Reading `result.compilation.snapshots`
+or calling `result.compilation.snapshot(name)` materializes the ordinary
+immutable snapshots from isolated final images. Shared generations return the
+same snapshot object, including after a caller mutates its own IR. Direct
+`FunctionReuseSession.compile()` callers still receive eagerly built snapshots.
+On the emission path, `snapshots_built` counts newly captured checked generations,
+not materialized `FunctionSnapshot` objects. Inspecting snapshots can add work
+and memory after compilation; timing reports must state whether they inspect them.
 
 Supported functions have scalar signatures and bodies; scalar callers may call
 the validated generic scalar leaf specializations supported by
@@ -61,9 +72,9 @@ Session native builds require `native_artifact="exe"`, `"shared"`, or
 `"both"`, use the hosted profile, and reject foreign/provider features. They
 stage generated files and native-cache entries, then check the exact loaded
 source inputs and strict compiler identity before publishing C-body cache
-entries, native-cache entries, and build artifacts. A successful semantic
-compile may remain cached if later C emission or linking fails; those failures
-do not commit staged C-body entries, native-cache entries, or artifacts.
+entries, native-cache entries, and build artifacts. A successful request
+replaces the previous semantic generations and C-body entries together. Emission
+or linking failures preserve the previous successful cache.
 Compilation, link, and freshness failures leave the published build untouched.
 Publishing several files uses filesystem renames and is not crash-atomic if a
 rename itself fails partway through publication.

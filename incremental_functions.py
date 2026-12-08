@@ -7,11 +7,12 @@ cache or installation of caller-supplied snapshots is supported.
 """
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
 import copy
 
 from frontend import Node, Ty, NUMBERS, native_only_feature_token
-from immutable_ir import (FunctionSnapshot, _Builder, _freeze_functions_verified,
-                          thaw_function)
+from immutable_ir import (FunctionSnapshot, _CheckedGeneration, _ImageBuilder,
+                          _freeze_functions_verified, _thaw_lowered_body)
 
 
 _SCALARS = frozenset(NUMBERS | {'bool', 'void'})
@@ -97,18 +98,14 @@ def _walk_nodes(function):
 def _capture_lowered_body(function):
     # This is explicitly BEFORE concrete checking and lifetime analyses. It is
     # private cache data, never presented as a checked FunctionSnapshot result.
-    builder = _Builder()
-    root = builder.encode(function)
-    bindings = builder.encode({})
-    context = builder.encode({})
-    return FunctionSnapshot(function.value, root, bindings, context, tuple(builder.graph))
+    return _ImageBuilder.capture(function)
 
 
 @dataclass(frozen=True, slots=True)
 class _Entry:
     key: tuple
-    body: FunctionSnapshot
-    final: FunctionSnapshot
+    body: bytes
+    final: FunctionSnapshot | _CheckedGeneration
     dependencies: object
     recipes: tuple = ()
 
@@ -143,7 +140,7 @@ class _Transaction:
         self.bodies[key[0]] = (key, previous.body)
         self.recipes[key[0]] = previous.recipes
         self.reused.add(key[0])
-        return thaw_function(previous.body)
+        return _thaw_lowered_body(previous.body)
 
     def capture(self, function, recipes=(), *, recipes_valid=True):
         key = None if self.disabled else _key(function)
@@ -260,6 +257,16 @@ class _Transaction:
         return self._authorized_roots.get(id(function)) == key
 
 
+# Results can outlive their single-threaded session and share a generation.
+# Publish one immutable object per generation even across concurrent readers.
+_SNAPSHOT_LOCK = Lock()
+
+
+@dataclass(frozen=True, slots=True)
+class _DeferredSnapshots:
+    generations: tuple
+
+
 @dataclass(frozen=True, slots=True)
 class FunctionCompilation:
     # The compatibility IR belongs to this caller; cached snapshots never retain
@@ -274,6 +281,18 @@ class FunctionCompilation:
     ownership_checks: int = 0
     ownership_skips: int = 0
     snapshots_built: int = 0
+
+    def __getattribute__(self, field):
+        value = object.__getattribute__(self, field)
+        if field == 'snapshots' and type(value) is _DeferredSnapshots:
+            # Keep the public dataclass field a tuple on every access, including
+            # repr, asdict and replace. Only emitted-C results defer this work.
+            with _SNAPSHOT_LOCK:
+                value = object.__getattribute__(self, field)
+                if type(value) is _DeferredSnapshots:
+                    value = tuple(generation.snapshot() for generation in value.generations)
+                    object.__setattr__(self, field, value)
+        return value
 
     def snapshot(self, name):
         return next(snapshot for snapshot in self.snapshots if snapshot.name == name)
@@ -309,6 +328,11 @@ class FunctionReuseSession:
             raise
 
     def compile(self, entry):
+        compilation, replacement = self._stage(entry, for_emission=False)
+        self._entries = replacement
+        return compilation
+
+    def _stage(self, entry, *, for_emission):
         from semantic_session import CompilerDrift
         from checked_dependencies import checked_function_dependencies
         self._validate()
@@ -339,8 +363,11 @@ class FunctionReuseSession:
                             and previous.dependencies == dependencies[name]):
                         reusable[name] = previous.final
             missing = tuple(name for name in eligible if name not in reusable)
-            fresh = {snapshot.name: snapshot for snapshot in
-                     _freeze_functions_verified(ir, missing)}
+            if for_emission:
+                fresh = {name: _CheckedGeneration(ir, name) for name in missing}
+            else:
+                fresh = {snapshot.name: snapshot for snapshot in
+                         _freeze_functions_verified(ir, missing)}
             snapshots = tuple(reusable.get(name) or fresh[name] for name in eligible)
             replacement = {}
             for name, snapshot in zip(eligible, snapshots):
@@ -355,12 +382,12 @@ class FunctionReuseSession:
             transaction.snapshot_hits = len(reusable)
             transaction.snapshots_built = len(fresh)
             result = FunctionCompilation(
-                ir, snapshots, transaction.body_hits, len(reusable),
+                ir, _DeferredSnapshots(snapshots) if for_emission else snapshots,
+                transaction.body_hits, len(reusable),
                 len(eligible), transaction.body_checks, transaction.body_skips,
                 transaction.ownership_checks, transaction.ownership_skips,
                 len(fresh))
-            self._entries = replacement
-            return result
+            return result, replacement
         except CompilerDrift:
             self.close()
             raise

@@ -138,6 +138,7 @@ class SessionNativeBuildTests(unittest.TestCase):
                         for path in output.rglob('*') if path.is_file()}
             previous_files = files()
             previous_bodies = dict(session._bodies)
+            previous_functions = session._functions._entries
 
             source.write_text(original.replace('return x+1', 'return x+9'))
             with patch.object(CBackend, 'generate', side_effect=RuntimeError('emission failed')):
@@ -148,6 +149,7 @@ class SessionNativeBuildTests(unittest.TestCase):
                 else:
                     raise AssertionError('injected emission failure was ignored')
             assert session._bodies == previous_bodies
+            assert session._functions._entries is previous_functions
             assert files() == previous_files
 
             real_run = backend.subprocess.run
@@ -164,6 +166,7 @@ class SessionNativeBuildTests(unittest.TestCase):
                 else:
                     raise AssertionError('injected link failure was ignored')
             assert session._bodies == previous_bodies
+            assert session._functions._entries is previous_functions
             assert files() == previous_files
 
             recovered = session.build(source, output, native_artifact='exe')

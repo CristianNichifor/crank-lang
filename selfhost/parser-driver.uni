@@ -1,0 +1,45 @@
+module selfhost.parser_driver
+
+import parser.{Node,ParseResult,parse}
+import lexer.{Token,lex}
+import core.owned_list.{len,as_slice}
+
+fn drive() -> !void using IO {
+    let source = try read_stdin()
+    mut result = try parse(source.view())
+    if result.ok {
+        let root = result.root
+        let node_count = len(Node, mut result.nodes)
+        let edge_count = len(usize, mut result.edges)
+        print("OK", root, node_count, edge_count)
+        for node in as_slice(Node, result.nodes) {
+            print("N", node.kind, node.token_index, node.aux_token_index, node.value_code,
+                  node.type_code, node.first_child, node.child_count)
+        }
+        for child in as_slice(usize, result.edges) { print("E", child) }
+    } else {
+        mut code_name: str = "E002"
+        if result.error_code == 1 { code_name = "E001" }
+        else if result.error_code == 3 { code_name = "E003" }
+        else if result.error_code == 4 { code_name = "E004" }
+        else if result.error_code == 9 { code_name = "E900" }
+        if result.error_span_direct {
+            print("ERR", code_name, result.error_token, result.error_start, result.error_end,
+                  result.error_line, result.error_col)
+        } else {
+            let tokens = try lex(source.view())
+            let token = as_slice(Token, tokens)[result.error_token]
+            print("ERR", code_name, result.error_token, token.start, token.end, token.line, token.col)
+        }
+    }
+    return
+}
+
+fn main() -> !i32 {
+    with IO = IO {} {
+        let outcome = drive()
+        assert_eq(live_allocations(), 0)
+        try outcome
+    }
+    return 0
+}

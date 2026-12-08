@@ -1,0 +1,7 @@
+// Bounded scalar program used as source input to the parser worker.
+fn add_then_scale(left:i32, right:i32)->i32 {
+    let sum:i32 = left + right
+    return sum * 2
+}
+
+fn main()->i32 { return add_then_scale(20, 1) - 42 }

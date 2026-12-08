@@ -28,11 +28,11 @@ class EmittedCReuseTests(unittest.TestCase):
             from modules import ModuleLoader
             from ir import lower
             from backend import CBackend
-            from frontend import Node
+            from benchmark_semantic_session import canonical_ir_sha256
             from pathlib import Path
 
             def emitted(result):
-                return (result.source, result.manifest, result.native_header,
+                return (canonical_ir_sha256(result.ir), result.source, result.manifest, result.native_header,
                         tuple(result.native_modules.items()), result.native_entry)
 
             def fresh(entry):
@@ -41,7 +41,7 @@ class EmittedCReuseTests(unittest.TestCase):
                 ir = lower(checker, stable_bindings=True)
                 backend = CBackend(ir)
                 source, manifest = backend.generate()
-                return (source, manifest, backend.native_header,
+                return (canonical_ir_sha256(ir), source, manifest, backend.native_header,
                         tuple(backend.native_modules.items()), backend.native_entry)
 
             workload = generate_workload(root, lines=120, modules=2)
@@ -71,6 +71,20 @@ class EmittedCReuseTests(unittest.TestCase):
             recovered = session.compile(workload.source)
             assert recovered.body_hits >= 2
             assert emitted(recovered) == fresh(workload.source)
+            # Insert an earlier specialization, leaving worker1's source intact.
+            score = next(name for name in recovered.ir.functions if name.endswith('__score_1'))
+            previous = recovered.compilation.snapshot(score)
+            worker = root / 'bench' / 'worker0.uni'
+            worker.write_text(worker.read_text().replace('export fn score_0',
+                'fn extra(x:i64)->i64 { return identity(i64, x) }\\nexport fn score_0', 1))
+            remapped = session.compile(workload.source)
+            assert emitted(remapped) == fresh(workload.source)
+            assert remapped.compilation.snapshot(score) is not previous
+            generic = root / 'bench' / 'generic.uni'
+            generic.write_text(generic.read_text().replace('return value', 'return value + value', 1))
+            revised = session.compile(workload.source)
+            assert emitted(revised) == fresh(workload.source)
+            assert revised.compilation.snapshot(score) is not remapped.compilation.snapshot(score)
             session.close()
         ''')
 
@@ -132,6 +146,112 @@ class EmittedCReuseTests(unittest.TestCase):
             else: raise AssertionError('closed emission session accepted work')
         ''')
 
+    def test_snapshot_inspection_after_ir_mutation_and_generation_release(self):
+        self.client('''
+            from unittest.mock import patch
+            import gc
+            from weakref import ref
+            from emitted_c import CEmissionSession
+            from immutable_ir import freeze_function, FunctionSnapshot, _CheckedGeneration
+            from incremental_functions import FunctionCompilation
+            path = root / 'main.uni'
+            source = 'fn leaf(x:i32)->i32 { let n = x + 1 return n }'
+            path.write_text(source)
+            session = CEmissionSession()
+            with patch('incremental_functions._freeze_functions_verified',
+                       side_effect=AssertionError('eager checked snapshots')), \\
+                 patch.object(_CheckedGeneration, 'snapshot',
+                              side_effect=AssertionError('eager image expansion')):
+                cold = session.compile(path)
+                warm = session.compile(path)
+                assert warm.body_hits == 1
+                expected = freeze_function(cold.ir, 'leaf')
+            old = ref(next(iter(session._functions._entries.values())).final)
+            cold.ir.functions['leaf'].attrs.clear()
+            cold.ir.binding_info.clear()
+            assert type(cold.compilation) is FunctionCompilation
+            snapshot = cold.compilation.snapshot('leaf')
+            assert type(snapshot) is FunctionSnapshot
+            assert snapshot.graph == expected.graph
+            assert (snapshot.root, snapshot.binding_info, snapshot.summary_context) == (
+                expected.root, expected.binding_info, expected.summary_context)
+            assert warm.compilation.snapshots == (snapshot,)
+            path.write_text(source.replace('x + 1', 'x + 2'))
+            edited = session.compile(path)
+            gc.collect()
+            assert old() is None
+            assert edited.compilation.snapshot('leaf') is not snapshot
+            current = ref(next(iter(session._functions._entries.values())).final)
+            session.clear()
+            gc.collect()
+            assert current() is None and not session._bodies and not session._functions._entries
+            again = session.compile(path)
+            assert again.body_hits == 0
+            # A caller-held result remains inspectable after the producer closes.
+            session.close()
+            assert again.compilation.snapshot('leaf').graph == edited.compilation.snapshot('leaf').graph
+        ''')
+
+    def test_failed_check_and_drift_do_not_publish_generations(self):
+        self.client('''
+            from unittest.mock import patch
+            from emitted_c import CEmissionSession
+            from semantic_dependencies import DependencyChanged
+            from semantic_session import CompilerDrift
+            from frontend import Fault
+            import checked_dependencies
+            path = root / 'main.uni'
+            original = 'fn leaf(x:i32)->i32 { return x+1 }'
+            path.write_text(original)
+            session = CEmissionSession()
+            cold = session.compile(path)
+            previous = session._functions._entries
+            fragments = session._bodies
+            path.write_text(original.replace('x+1', 'true'))
+            try: session.compile(path)
+            except Fault: pass
+            else: raise AssertionError('invalid function accepted')
+            assert session._functions._entries is previous and session._bodies is fragments
+            path.write_text(original)
+            extract = checked_dependencies.checked_function_dependencies
+            def change_source(ir):
+                path.write_text(original.replace('x+1', 'x+2'))
+                return extract(ir)
+            with patch.object(checked_dependencies, 'checked_function_dependencies', change_source):
+                try: session.compile(path)
+                except DependencyChanged: pass
+                else: raise AssertionError('source drift accepted')
+            assert session._functions._entries is previous and session._bodies is fragments
+            path.write_text(original)
+            recovered = session.compile(path)
+            assert recovered.compilation.snapshot('leaf') is cold.compilation.snapshot('leaf')
+            session._functions._guard.close()
+            try: session.compile(path)
+            except CompilerDrift: pass
+            else: raise AssertionError('invalidated runtime accepted')
+            assert not session._functions._entries and not session._bodies
+        ''')
+
+    def test_foreign_and_provider_sources_disable_generations(self):
+        self.client('''
+            from emitted_c import CEmissionSession
+            from backend import CBackend
+            path = root / 'main.uni'
+            source = 'fn leaf(x:i32)->i32 { return x+1 }'
+            session = CEmissionSession()
+            for declaration in ('extern "C" fn external(x:i32)->i32;',
+                                'extern "C" allocator foreign_pool;'):
+                path.write_text(source)
+                assert session.compile(path).eligible_bodies_emitted == 1
+                path.write_text(source + '\\n' + declaration)
+                external = session.compile(path)
+                assert external.body_hits == external.eligible_bodies_emitted == 0
+                assert external.compilation.snapshots == ()
+                assert not session._bodies and not session._functions._entries
+                assert CBackend(external.ir).generate() == (external.source, external.manifest)
+            session.close()
+        ''')
+
     def test_cached_body_keeps_its_complete_helper_requirements(self):
         self.client('''
             from emitted_c import CEmissionSession
@@ -177,12 +297,13 @@ class EmittedCReuseTests(unittest.TestCase):
             session = CEmissionSession()
             first = session.compile(path)
             previous = dict(session._bodies)
+            entries = session._functions._entries
             path.write_text(original.replace('return x+1', 'return x+9'))
             with patch.object(CBackend, 'helper_source', side_effect=RuntimeError('injected')):
                 try: session.compile(path)
                 except RuntimeError as error: assert str(error) == 'injected'
                 else: raise AssertionError('injected emission failure was ignored')
-            assert session._bodies == previous
+            assert session._bodies == previous and session._functions._entries is entries
             recovered = session.compile(path)
             _, checker, diagnostics, _ = __import__('modules').ModuleLoader(
                 stable_identities=True).load(path)
