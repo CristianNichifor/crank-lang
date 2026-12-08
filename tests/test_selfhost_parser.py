@@ -132,10 +132,11 @@ def _flat_tree(source, stdout):
 
 class SelfhostParserTests(unittest.TestCase):
     def parse_worker(self, source, timeout=20, backend='interpreter'):
+        source_bytes = source if isinstance(source, bytes) else source.encode('ascii')
         return subprocess.run(
             [sys.executable, str(ROOT / 'uni.py'), 'run', str(DRIVER),
              '--backend', backend],
-            input=source.encode('ascii'), capture_output=True, cwd=ROOT, timeout=timeout,
+            input=source_bytes, capture_output=True, cwd=ROOT, timeout=timeout,
         )
 
     def assert_matches_frontend(self, source):
@@ -154,6 +155,10 @@ class SelfhostParserTests(unittest.TestCase):
             'fn calculate(a:i32,b:i64)->i64 { let sum:i64 = a + b * 3 return sum }',
             'fn flags(x:bool)->bool { let y = !x return y }',
             'fn truth()->bool { return true } fn falsity()->bool { return false }',
+            'fn numeric()->f64 { let ratio:f64 = 0.5 return ratio + 3e4 / 1.0 }',
+            'fn operators(a:i32,b:i32)->bool { return a < b and b != 0 or a == 1 }',
+            'fn types(a:i32,b:i64,c:u8,d:u32,e:u64,f:usize,g:f32,h:f64,i:bool,j:str)->void { return }',
+            'fn precedence(x:i32)->i32 { return -x + 5 % 2 * 3 }',
             'fn invoke(x:i32)->i32 { return wrap(x + 1, 2) } fn wrap(a:i32,b:i32)->i32 {return a-b}',
             'fn empty()->void { return }',
             'fn empty_next()->void { return\n}',
@@ -200,12 +205,15 @@ class SelfhostParserTests(unittest.TestCase):
                 self.assertEqual(error[0], 'E900')
 
     def test_recursion_depth_and_flat_node_edge_budgets_are_enforced(self):
+        self.assert_matches_frontend('fn nested()->i32 { return ' + ('(' * 20) + '1' + (')' * 20) + ' }')
         deep = 'fn deep()->i32 { return ' + '(' * 66 + '1' + ')' * 66 + ' }'
         run = self.parse_worker(deep)
         self.assertEqual(run.returncode, 0, run.stderr.decode('utf-8', 'replace'))
         _, error = _flat_tree(deep, run.stdout)
         self.assertIsNotNone(error)
         self.assertEqual(error[0], 'E003')
+        self.assertEqual((int(error[2]), int(error[3])),
+                         (deep.index('(') + 40, deep.index('(') + 41))
 
         expression = '+'.join(['1'] * 32770)
         large = 'fn large()->i32 { return ' + expression + ' }'
@@ -218,6 +226,16 @@ class SelfhostParserTests(unittest.TestCase):
         _, error = _flat_tree(large, run.stdout)
         self.assertIsNotNone(error)
         self.assertEqual(error[0], 'E004')
+
+    def test_non_ascii_input_reports_first_byte_span(self):
+        source = b'fn bad()->i32 { return \xc3\xa9 }'
+        run = self.parse_worker(source)
+        self.assertEqual(run.returncode, 0, run.stderr.decode('utf-8', 'replace'))
+        error = run.stdout.decode('ascii').splitlines()[0].split()
+        self.assertEqual(error[:2], ['ERR', 'E001'])
+        start, end, line, col = map(int, error[3:7])
+        first = source.index(b'\xc3')
+        self.assertEqual((start, end, line, col), (first, first + 1, 1, first + 1))
 
 
 if __name__ == '__main__':
