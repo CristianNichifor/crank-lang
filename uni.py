@@ -177,7 +177,7 @@ def main():
     s.add_argument("--native-artifact", choices=["exe", "shared", "both"],
                    help="Select native link products (default: shared library plus executable when main exists)")
     s.add_argument("--foreign-object", action="append", default=[], metavar="PATH",
-                   help="Link an explicit trusted native ELF relocatable .o (repeatable, native only)")
+                   help="Link a trusted native ELF .o or regular .a archive (repeatable, ordered, native only)")
     s.add_argument("--release", action="store_true", help="Use Clang -O2 instead of -O0")
     s.add_argument("--native-lto", choices=["none", "thin", "full"], default="none",
                    help="Optional native link-time optimization through LLD (default: none)")

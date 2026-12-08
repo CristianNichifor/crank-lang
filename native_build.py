@@ -189,10 +189,14 @@ def publish_cache(staging, output):
 
 
 def foreign_object_inputs(paths):
-    """Validate explicit trusted native relocatables without executing tools."""
+    """Validate explicit native relocatables and regular static archives.
+
+    Archives stay opaque link inputs: members are validated in-place and are
+    never flattened or reordered. GNU and BSD symbol/name tables are metadata,
+    not object members.
+    """
     import platform
     import stat
-    import struct
     import sys
     machines = {"x86_64": (2, 62), "aarch64": (2, 183), "i386": (1, 3),
                 "i686": (1, 3), "armv7l": (1, 40), "riscv64": (2, 243)}
@@ -203,21 +207,161 @@ def foreign_object_inputs(paths):
     for value in paths:
         invocation = Path(value).absolute()
         resolved = invocation.resolve(strict=True)
-        if invocation.suffix != ".o" or not stat.S_ISREG(resolved.stat().st_mode):
-            raise ValueError(f"Foreign object must be a regular .o file: {invocation}")
-        with resolved.open("rb") as stream:
-            header = stream.read(64)
-        if (len(header) < 52 or header[:4] != b"\x7fELF" or header[4] not in {1, 2}
-                or header[5] not in {1, 2} or header[6] != 1):
-            raise ValueError(f"Foreign object must be native ELF ET_REL: {invocation}")
-        endian = "<" if header[5] == 1 else ">"
-        kind, machine = struct.unpack_from(endian + "HH", header, 16)
-        native_endian = 1 if sys.byteorder == "little" else 2
-        if kind != 1 or (header[4], machine) != expected or header[5] != native_endian:
-            raise ValueError(f"Foreign object must be matching native ELF ET_REL: {invocation}")
+        if invocation.suffix not in {".o", ".a"} or not stat.S_ISREG(resolved.stat().st_mode):
+            raise ValueError(f"Foreign input must be a regular .o or .a file: {invocation}")
+        data = resolved.read_bytes()
+        if invocation.suffix == ".o":
+            _validate_native_elf(data, expected, invocation)
+        else:
+            _validate_native_archive(data, expected, invocation)
         inputs.append({"path": str(invocation), "resolved_path": str(resolved),
-                       "sha256": digest_file(resolved)})
+                       "sha256": sha256(data).hexdigest()})
     return inputs
+
+
+def _validate_native_elf(data, expected, invocation):
+    """Validate a complete enough ELF header/section table for one ET_REL."""
+    import struct
+    import sys
+    if (len(data) < 52 or data[:4] != b"\x7fELF" or data[4] not in {1, 2}
+            or data[5] not in {1, 2} or data[6] != 1):
+        raise ValueError(f"Foreign member must be native ELF ET_REL: {invocation}")
+    elf_class, encoding = data[4], data[5]
+    endian = "<" if encoding == 1 else ">"
+    kind, machine = struct.unpack_from(endian + "HH", data, 16)
+    native_endian = 1 if sys.byteorder == "little" else 2
+    if kind != 1 or (elf_class, machine) != expected or encoding != native_endian:
+        raise ValueError(f"Foreign member must be matching native ELF ET_REL: {invocation}")
+    if struct.unpack_from(endian + "I", data, 20)[0] != 1:
+        raise ValueError(f"Malformed ELF version in foreign input: {invocation}")
+    if elf_class == 2:
+        if len(data) < 64:
+            raise ValueError(f"Malformed ELF header in foreign input: {invocation}")
+        shoff = struct.unpack_from(endian + "Q", data, 40)[0]
+        ehsize = struct.unpack_from(endian + "H", data, 52)[0]
+        shentsize, shnum = struct.unpack_from(endian + "HH", data, 58)
+        sh_size_offset, min_shentsize = 32, 64
+    else:
+        shoff = struct.unpack_from(endian + "I", data, 32)[0]
+        ehsize = struct.unpack_from(endian + "H", data, 40)[0]
+        shentsize, shnum = struct.unpack_from(endian + "HH", data, 46)
+        sh_size_offset, min_shentsize = 20, 40
+    if (ehsize < (64 if elf_class == 2 else 52) or shoff < ehsize
+            or shentsize < min_shentsize):
+        raise ValueError(f"Malformed ELF section table in foreign input: {invocation}")
+    if shnum == 0:
+        # ELF extended section counts are stored in section zero's sh_size.
+        if shoff + shentsize > len(data):
+            raise ValueError(f"Truncated ELF section table in foreign input: {invocation}")
+        fmt = endian + ("Q" if elf_class == 2 else "I")
+        shnum = struct.unpack_from(fmt, data, shoff + sh_size_offset)[0]
+    if shnum == 0 or shoff + shentsize * shnum > len(data):
+        raise ValueError(f"Truncated ELF section table in foreign input: {invocation}")
+
+
+_GNU_AR_MAGIC = b"!<arch>\n"
+_THIN_AR_MAGIC = b"!<thin>\n"
+_AR_HEADER_SIZE = 60
+_AR_SYMBOL_TABLES = frozenset({"/", "/SYM64/", "__.SYMDEF", "__.SYMDEF SORTED",
+                               "__.SYMDEF_64", "__.SYMDEF_64 SORTED"})
+
+
+def _validate_gnu_string_table(table, invocation):
+    offset = 0
+    starts = set()
+    while offset < len(table):
+        if table[offset:offset + 1] == b"\n":
+            offset += 1
+            continue
+        starts.add(offset)
+        end = table.find(b"/\n", offset)
+        if end < 0:
+            raise ValueError(f"Malformed GNU archive name table: {invocation}")
+        if end == offset:
+            raise ValueError(f"Malformed GNU archive name table: {invocation}")
+        offset = end + 2
+    return starts
+
+
+def _gnu_long_name(table, starts, offset, invocation):
+    if table is None or offset not in starts:
+        raise ValueError(f"Invalid GNU archive member name offset: {invocation}")
+    end = table.find(b"/\n", offset)
+    if end < 0 or end == offset:
+        raise ValueError(f"Malformed GNU archive member name: {invocation}")
+    try:
+        return table[offset:end].decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ValueError(f"Invalid GNU archive member name encoding: {invocation}") from error
+
+
+def _validate_native_archive(data, expected, invocation):
+    """Validate GNU/BSD archive framing and every nonmetadata object member."""
+    if data.startswith(_THIN_AR_MAGIC):
+        raise ValueError(f"Thin archives are unsupported: {invocation}")
+    if not data.startswith(_GNU_AR_MAGIC):
+        raise ValueError(f"Foreign archive must be a regular ar archive: {invocation}")
+    offset, string_table, string_starts, objects = len(_GNU_AR_MAGIC), None, None, 0
+    while offset < len(data):
+        if offset + _AR_HEADER_SIZE > len(data):
+            raise ValueError(f"Truncated archive member header: {invocation}")
+        header = data[offset:offset + _AR_HEADER_SIZE]
+        if header[58:60] != b"`\n":
+            raise ValueError(f"Malformed archive member header: {invocation}")
+        raw_name = header[:16].decode("ascii", errors="strict").strip()
+        for field, base in ((header[16:28], 10), (header[28:34], 10),
+                            (header[34:40], 10), (header[40:48], 8)):
+            value = field.strip()
+            allowed = b"01234567" if base == 8 else b"0123456789"
+            if value and any(byte not in allowed for byte in value):
+                raise ValueError(f"Malformed archive member metadata: {invocation}")
+        size_field = header[48:58].strip()
+        if not size_field or not size_field.isdigit():
+            raise ValueError(f"Malformed archive member size: {invocation}")
+        member_size = int(size_field)
+        payload_start = offset + _AR_HEADER_SIZE
+        payload_end = payload_start + member_size
+        if payload_end > len(data):
+            raise ValueError(f"Truncated archive member: {invocation}")
+        payload = data[payload_start:payload_end]
+        name = raw_name.rstrip("/") if raw_name not in {"/", "//", "/SYM64/"} else raw_name
+        object_start = payload_start
+        if raw_name == "//":
+            if string_table is not None:
+                raise ValueError(f"Duplicate GNU archive name table: {invocation}")
+            string_starts = _validate_gnu_string_table(payload, invocation)
+            string_table = payload
+        elif raw_name in _AR_SYMBOL_TABLES:
+            pass
+        elif raw_name.startswith("#1/"):
+            length = raw_name[3:]
+            if not length.isdigit() or int(length) <= 0 or int(length) > member_size:
+                raise ValueError(f"Malformed BSD archive member name: {invocation}")
+            name_bytes = payload[:int(length)].rstrip(b"\x00")
+            try:
+                name = name_bytes.decode("utf-8")
+            except UnicodeDecodeError as error:
+                raise ValueError(f"Invalid BSD archive member name encoding: {invocation}") from error
+            object_start += int(length)
+            if name in _AR_SYMBOL_TABLES:
+                pass
+            else:
+                _validate_native_elf(data[object_start:payload_end], expected, invocation)
+                objects += 1
+        elif raw_name.startswith("/") and raw_name[1:].isdigit():
+            _gnu_long_name(string_table, string_starts, int(raw_name[1:]), invocation)
+            _validate_native_elf(payload, expected, invocation)
+            objects += 1
+        elif raw_name.startswith("/"):
+            raise ValueError(f"Unsupported archive metadata/member name {raw_name!r}: {invocation}")
+        elif name not in _AR_SYMBOL_TABLES:
+            _validate_native_elf(payload, expected, invocation)
+            objects += 1
+        offset = payload_end + (member_size & 1)
+        if offset > len(data) or (member_size & 1 and data[payload_end:offset] not in (b"\n", b"\x00")):
+            raise ValueError(f"Malformed archive member padding: {invocation}")
+    if offset != len(data) or objects == 0:
+        raise ValueError(f"Archive contains no supported native object members: {invocation}")
 
 
 def stage_foreign_objects(inputs, staging):
@@ -225,7 +369,8 @@ def stage_foreign_objects(inputs, staging):
     directory.mkdir()
     result = []
     for index, item in enumerate(inputs):
-        destination = directory / f"{index:04d}-{item['sha256']}.o"
+        suffix = Path(item["path"]).suffix
+        destination = directory / f"{index:04d}-{item['sha256']}{suffix}"
         shutil.copyfile(item["resolved_path"], destination)
         if digest_file(destination) != item["sha256"]:
             raise ValueError(f"Foreign object changed while staging: {item['path']}")
