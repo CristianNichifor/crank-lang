@@ -9,6 +9,16 @@ from copy import deepcopy, _keep_alive
 _NONE_TYPE = type(None)
 
 
+def _deepcopy_atomics_ignore_memo():
+    sentinel = object()
+    representatives = ("crank", 987654321, True, 1.25, b"crank", None)
+    return all(deepcopy(value, {id(value): sentinel}) is value
+               for value in representatives)
+
+
+_COPY_ATOMICS_IGNORE_MEMO = _deepcopy_atomics_ignore_memo()
+
+
 def _copy_ast_record(value, memo):
     """Copy the compiler's dict-backed AST records without reconstruction overhead.
 
@@ -40,7 +50,8 @@ class Token:
                 and all(type(k) is str
                         and ((kind := type(v)) is str or kind is int or kind is bool
                              or kind is float or kind is bytes or kind is _NONE_TYPE)
-                        and id(k) not in memo and id(v) not in memo
+                        and (_COPY_ATOMICS_IGNORE_MEMO
+                             or (id(k) not in memo and id(v) not in memo))
                         for k, v in state.items())):
             result = object.__new__(Token)
             memo[id(self)] = result

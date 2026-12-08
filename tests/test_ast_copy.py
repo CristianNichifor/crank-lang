@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import frontend
 from frontend import Node, Token, Ty, compile_source
 
 
@@ -66,6 +67,44 @@ class AstCopyTests(unittest.TestCase):
                     reference = copy.deepcopy(token, dict(overrides))
                 # Atomic memo handling differs between supported Python versions.
                 self.assertEqual(list(vars(candidate).items()), list(vars(reference).items()))
+
+    def test_atomic_memo_capability_matches_live_deepcopy_behavior(self):
+        values = ('value', 12345, True, 1.25, b'value', None)
+        observed = all(
+            copy.deepcopy(value, {id(value): object()}) is value
+            for value in values
+        )
+        self.assertIs(frontend._COPY_ATOMICS_IGNORE_MEMO, observed)
+
+    def test_atomic_key_and_value_memo_overrides_match_original_for_supported_types(self):
+        values = ('value', 12345, True, 1.25, b'value', None)
+        for value in values:
+            with self.subTest(value_type=type(value)):
+                token = Token('id', value, 0, 5, 1, 1, 'source.uni')
+                key = next(key for key in vars(token) if key == 'text')
+                overrides = ({id(key): 'memo-key'}, {id(value): 'memo-value'})
+                for override in overrides:
+                    with self.subTest(override=tuple(override)):
+                        candidate = copy.deepcopy(token, dict(override))
+                        with patch.object(Token, '__deepcopy__', reference_token_copy):
+                            reference = copy.deepcopy(token, dict(override))
+                        self.assertEqual(list(vars(candidate).items()), list(vars(reference).items()))
+
+    def test_conservative_atomic_memo_mode_preserves_compiled_ir(self):
+        from benchmark_semantic_session import canonical_ir_sha256
+        from ir import lower
+        source = '''type Box(comptime T:Type){value:T}
+            fn unbox(comptime T:Type,b:Box(T))->T {return b.value}
+            fn main()->i32 {return unbox(i32,Box(i32){value:17})}
+        '''
+        ast, _, checker, diagnostics = compile_source(source)
+        self.assertEqual(diagnostics, [])
+        normal = canonical_ir_sha256(lower(checker))
+        with patch.object(frontend, '_COPY_ATOMICS_IGNORE_MEMO', False):
+            conservative_ast, _, conservative_checker, conservative_diagnostics = compile_source(source)
+        self.assertEqual(conservative_diagnostics, [])
+        self.assertEqual(ast.dump(), conservative_ast.dump())
+        self.assertEqual(normal, canonical_ir_sha256(lower(conservative_checker)))
 
     def test_subclass_state_access_matches_original_hook(self):
         observations = []
