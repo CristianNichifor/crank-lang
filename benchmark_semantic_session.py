@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parent
 SIZES = scaling.SIZES
 ARMS = ('session', 'fresh')
 FUNCTION_REUSE_ARMS = ('function-reuse', 'fresh-stable')
+EMITTED_C_ARMS = ('emitted-c', 'fresh-stable')
 SCENARIOS = scaling.EDIT_SCENARIOS
 FORMAT = 'unified.semantic-session-benchmark.v1'
 RSS_SCOPE = ('Whole worker process cumulative high-water RSS, including bootstrap, '
@@ -33,6 +34,8 @@ QUICK_SCENARIOS = ('cold', 'unchanged', 'leaf-body')
 QUICK_DEADLINE_SECONDS = 300
 QUICK_RSS_SCOPE = ('Whole worker process cumulative high-water RSS; measured workers '
                    'exclude canonical IR hashing (preflight fingerprints only).')
+EMITTED_C_RSS_SCOPE = ('Whole worker process cumulative high-water RSS across compile and C emission; '
+                       'timed workers exclude canonical IR and emitted-bundle hashing.')
 
 
 def stats(values):
@@ -160,6 +163,8 @@ def compile_fresh_stable(path):
 
 def run_worker(config):
     """Private strict-bootstrap worker; never call through ordinary imports."""
+    if config.get('benchmark_kind') == 'emitted-c':
+        return run_emitted_c_worker(config)
     import semantic_session
     if not semantic_session._BOOTSTRAPPED:
         raise RuntimeError('Worker requires the strict semantic source bootstrap')
@@ -249,6 +254,170 @@ def run_worker(config):
     if reuse_session:
         reuse_session.close()
     return result
+
+
+def _emitted_bundle_sha256(source, manifest, native_header, native_modules, native_entry):
+    bundle = [source, list(manifest.items()), native_header,
+              list(native_modules.items()), native_entry]
+    encoded = json.dumps(bundle, separators=(',', ':'), ensure_ascii=True).encode('utf-8')
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def run_emitted_c_worker(config):
+    """Strict worker timing compile plus C emission, never native linking."""
+    import semantic_session
+    if not semantic_session._BOOTSTRAPPED:
+        raise RuntimeError('Worker requires the strict semantic source bootstrap')
+    if config.get('benchmark_kind') != 'emitted-c' or config.get('mode') not in ('verify', 'measure'):
+        raise ValueError('Unsupported emitted-C worker mode')
+    if config.get('arm') not in EMITTED_C_ARMS:
+        raise ValueError('Unsupported emitted-C arm')
+    scenarios = tuple(config.get('scenarios', QUICK_SCENARIOS))
+    if scenarios != QUICK_SCENARIOS:
+        raise ValueError('Emitted-C quick worker requires cold/unchanged/leaf-body scenarios')
+    runtime = semantic_session._RUNTIME
+    runtime.validate()
+    compiler = json.loads(json.dumps(asdict(runtime.identity)))
+    work = Path(config['work_dir']).resolve()
+    if (work / 'bench').exists():
+        shutil.rmtree(work / 'bench')
+    workload = scaling.generate_workload(work, config['workload']['name'],
+        lines=config['workload']['requested_lines'], modules=config['workload']['modules'])
+    emission_session = None
+    if config['arm'] == 'emitted-c':
+        from emitted_c import CEmissionSession
+        emission_session = CEmissionSession()
+    result = {'phase': 'incomplete', 'benchmark_kind': 'emitted-c', 'arm': config['arm'],
+              'work_dir': str(work),
+              'workload': {'name': workload.name, 'requested_lines': workload.requested_lines,
+                           'actual_lines': workload.lines, 'modules': workload.modules},
+              'compiler': compiler, 'samples': [], 'scenario_order': list(scenarios),
+              'verification_scope': config.get('verification_scope', 'full')}
+    for scenario in scenarios:
+        scaling.mutate(work, scenario)
+        sources = scaling.inventory(work / 'bench')
+        expected = None
+        if config.get('reference'):
+            expected = config['reference']['samples'][len(result['samples'])]
+            if expected['scenario'] != scenario or expected['sources'] != sources:
+                raise ValueError('Generated source/reference drift before emitted-C compilation')
+        runtime.validate()
+        started = time.perf_counter_ns() if config['mode'] == 'measure' else None
+        emission = backend = None
+        if emission_session is not None:
+            emission = emission_session.compile(workload.source, profile=config.get('profile', 'hosted'))
+            ir = emission.ir
+            source, manifest = emission.source, emission.manifest
+            native_header, native_modules, native_entry = (
+                emission.native_header, emission.native_modules, emission.native_entry)
+            reuse_counters = {'eligible_bodies_emitted': emission.eligible_bodies_emitted,
+                              'reused_bodies': emission.body_hits}
+        else:
+            ir = compile_fresh_stable(workload.source)
+            from backend import CBackend
+            backend = CBackend(ir, profile=config.get('profile', 'hosted'))
+            source, manifest = backend.generate()
+            native_header, native_modules, native_entry = (
+                backend.native_header, backend.native_modules, backend.native_entry)
+            reuse_counters = None
+        duration = time.perf_counter_ns() - started if started is not None else None
+        runtime.validate()
+        if scaling.inventory(work / 'bench') != sources:
+            raise ValueError('Source changed during emitted-C compilation')
+        ir_fingerprint = bundle_fingerprint = None
+        if config.get('fingerprint_ir', True):
+            ir_fingerprint = canonical_ir_sha256(ir)
+            bundle_fingerprint = _emitted_bundle_sha256(
+                source, manifest, native_header, native_modules, native_entry)
+            if expected and (ir_fingerprint != expected.get('ir_sha256')
+                             or bundle_fingerprint != expected.get('emitted_bundle_sha256')):
+                raise ValueError('Fresh-stable IR or complete emitted C bundle mismatch')
+        sample = {'scenario': scenario, 'duration_ns': duration, 'sources': sources}
+        emitted_count = len(ir.functions) - (0 if reuse_counters is None else reuse_counters['reused_bodies'])
+        sample['emission_counters'] = {'bodies_emitted': emitted_count,
+                                       'bodies_reused': 0 if reuse_counters is None else reuse_counters['reused_bodies']}
+        if reuse_counters is not None:
+            sample['reuse_counters'] = reuse_counters
+        if ir_fingerprint is not None:
+            sample['ir_sha256'] = ir_fingerprint
+            sample['emitted_bundle_sha256'] = bundle_fingerprint
+        result['samples'].append(sample)
+        # Do not keep prior returned IR or emitted bundles alive across scenarios.
+        del ir, source, manifest, native_header, native_modules, native_entry
+        del emission, backend
+        runtime.validate()
+        if scaling.inventory(work / 'bench') != sources:
+            raise ValueError('Source changed during emitted-C verification')
+    runtime.validate()
+    result['phase'] = 'measured' if config['mode'] == 'measure' else 'verified'
+    result['peak_rss'] = {'value': resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+                          'unit': 'KiB' if sys.platform.startswith('linux') else 'platform-dependent',
+                          'scope': EMITTED_C_RSS_SCOPE}
+    validate_emitted_worker(result, config.get('reference'))
+    if emission_session is not None:
+        emission_session.close()
+    return result
+
+
+def validate_emitted_worker(record, reference=None):
+    if (record.get('phase') not in ('verified', 'measured')
+            or record.get('benchmark_kind') != 'emitted-c'
+            or record.get('arm') not in EMITTED_C_ARMS
+            or record.get('scenario_order') != list(QUICK_SCENARIOS)
+            or [sample.get('scenario') for sample in record.get('samples', ())] != list(QUICK_SCENARIOS)):
+        raise ValueError('Incomplete/unsupported emitted-C worker receipt')
+    rss = record.get('peak_rss', {})
+    if (rss.get('unit') != 'KiB' or type(rss.get('value')) is not int
+            or rss['value'] < 0 or rss.get('scope') != EMITTED_C_RSS_SCOPE):
+        raise ValueError('Invalid emitted-C worker RSS evidence')
+    scope = record.get('verification_scope', 'full')
+    if scope not in ('full', 'preflight-only'):
+        raise ValueError('Invalid emitted-C verification scope')
+    for sample in record['samples']:
+        if not sample.get('sources'):
+            raise ValueError('Missing emitted-C source inventory')
+        duration = sample.get('duration_ns')
+        if record['phase'] == 'measured':
+            if type(duration) is not int or duration <= 0:
+                raise ValueError('Missing positive emitted-C duration')
+        elif duration is not None:
+            raise ValueError('Emitted-C preflight contains timing')
+        if scope == 'preflight-only' and record['phase'] == 'measured':
+            if 'ir_sha256' in sample or 'emitted_bundle_sha256' in sample:
+                raise ValueError('Timed emitted-C worker must not fingerprint IR or bundle')
+        elif (len(sample.get('ir_sha256', '')) != 64
+              or len(sample.get('emitted_bundle_sha256', '')) != 64):
+            raise ValueError('Missing full emitted-C preflight fingerprints')
+        if record['arm'] == 'emitted-c':
+            counters = sample.get('reuse_counters', {})
+            if any(type(counters.get(field)) is not int or counters[field] < 0
+                   for field in ('eligible_bodies_emitted', 'reused_bodies')):
+                raise ValueError('Missing emitted-C body counters')
+        elif 'reuse_counters' in sample:
+            raise ValueError('Fresh-stable arm claims emitted-C cache counters')
+        emitted = sample.get('emission_counters', {})
+        if (any(type(emitted.get(field)) is not int or emitted[field] < 0
+                for field in ('bodies_emitted', 'bodies_reused'))
+                or (record['arm'] == 'fresh-stable' and emitted['bodies_reused'] != 0)):
+            raise ValueError('Missing or inconsistent emitted-C emission counters')
+    if record['samples'][0]['sources'] != record['samples'][1]['sources']:
+        raise ValueError('Unchanged emitted-C scenario changed sources')
+    if record['samples'][1]['sources'] == record['samples'][2]['sources']:
+        raise ValueError('Emitted-C leaf edit did not change sources')
+    if reference:
+        validate_emitted_worker(reference)
+        if (reference['arm'] != 'fresh-stable'
+                or record['work_dir'] != reference['work_dir']
+                or record['workload'] != reference['workload']
+                or record['compiler'] != reference['compiler']):
+            raise ValueError('Emitted-C reference path/workload/compiler drift')
+        for sample, expected in zip(record['samples'], reference['samples']):
+            if sample['sources'] != expected['sources']:
+                raise ValueError('Emitted-C source drift from fresh-stable reference')
+            if record.get('verification_scope') != 'preflight-only':
+                if (sample['ir_sha256'] != expected['ir_sha256']
+                        or sample['emitted_bundle_sha256'] != expected['emitted_bundle_sha256']):
+                    raise ValueError('Emitted-C IR/bundle differs from fresh-stable reference')
 
 
 def validate_worker(record, reference=None):
@@ -441,7 +610,13 @@ def _launch(destination, config, label, *, deadline=None, clock=time.monotonic):
         raise ValueError(f'Worker scope mismatch ({label})')
     if config.get('fingerprint_ir', True) is False and any('ir_sha256' in row for row in receipt.get('samples', [])):
         raise ValueError(f'Timed worker emitted forbidden IR fingerprints ({label})')
-    validate_worker(receipt, config.get('reference'))
+    if config.get('benchmark_kind') == 'emitted-c':
+        validate_emitted_worker(receipt, config.get('reference'))
+        if config.get('fingerprint_ir', True) is False and any(
+                'emitted_bundle_sha256' in row for row in receipt.get('samples', [])):
+            raise ValueError(f'Timed worker emitted forbidden emitted-bundle fingerprints ({label})')
+    else:
+        validate_worker(receipt, config.get('reference'))
     return receipt
 
 
@@ -824,6 +999,204 @@ def quick_function_reuse(dest, *, deadline_seconds=QUICK_DEADLINE_SECONDS, clock
         raise
 
 
+def _emitted_c_preflight_valid(verification, dest, current_pins):
+    if (verification.get('format') != FORMAT
+            or verification.get('phase') != 'verify-emitted-c'
+            or verification.get('pins') != current_pins
+            or verification.get('scenario_order') != list(QUICK_SCENARIOS)
+            or verification.get('benchmark_kind') != 'emitted-c'):
+        return False
+    references, checks = verification.get('workloads'), verification.get('emitted_c_checks')
+    if not isinstance(references, dict) or set(references) != {'medium'}:
+        return False
+    if not isinstance(checks, dict) or set(checks) != {'medium'}:
+        return False
+    reference, check = references['medium'], checks['medium']
+    expected_work = str((dest / 'medium' / 'work').resolve())
+    try:
+        validate_emitted_worker(reference)
+        validate_emitted_worker(check, reference)
+    except (ValueError, KeyError, TypeError):
+        return False
+    if any(record.get('phase') != 'verified' or record.get('verification_scope') != 'full'
+           for record in (reference, check)):
+        return False
+    workload = reference.get('workload', {})
+    modules = max(2, SIZES['medium'] // 250)
+    rows = max(1, (SIZES['medium'] - 12 - modules * 8) // (modules * 3))
+    actual = modules * (8 + 3 * rows) + (2 * modules + 7) + 2
+    samples = check.get('samples', ())
+    hits = [row.get('reuse_counters', {}).get('reused_bodies') for row in samples]
+    useful = (len(samples) == 3 and hits == [0, hits[1], hits[2]]
+              and type(hits[1]) is int and hits[1] > 0
+              and type(hits[2]) is int and hits[2] > 0)
+    return (reference.get('arm') == 'fresh-stable' and check.get('arm') == 'emitted-c'
+            and reference.get('work_dir') == expected_work and check.get('work_dir') == expected_work
+            and reference.get('scenario_order') == list(QUICK_SCENARIOS)
+            and check.get('scenario_order') == list(QUICK_SCENARIOS)
+            and workload == {'name': 'medium', 'requested_lines': SIZES['medium'],
+                             'actual_lines': actual, 'modules': modules}
+            and useful)
+
+
+def _emitted_c_summary(report):
+    if report.get('phase') != 'quick-emitted-c' or len(report.get('rounds', ())) != 3:
+        raise ValueError('Emitted-C summary requires three complete paired rounds')
+    observations = {arm: {scenario: [] for scenario in QUICK_SCENARIOS} for arm in EMITTED_C_ARMS}
+    counters = {arm: {scenario: [] for scenario in QUICK_SCENARIOS} for arm in EMITTED_C_ARMS}
+    for row in report['rounds']:
+        workloads = row.get('workloads', {}).get('medium', {})
+        if set(workloads) != set(EMITTED_C_ARMS):
+            raise ValueError('Incomplete emitted-C paired round')
+        for arm in EMITTED_C_ARMS:
+            record = workloads[arm]
+            validate_emitted_worker(record, report['verification']['workloads']['medium'])
+            if record.get('phase') != 'measured' or record.get('verification_scope') != 'preflight-only':
+                raise ValueError('Emitted-C summary requires timed preflight-only receipts')
+            for index, scenario in enumerate(QUICK_SCENARIOS):
+                observations[arm][scenario].append(record['samples'][index]['duration_ns'])
+                counters[arm][scenario].append(record['samples'][index]['emission_counters'])
+    compile_rows, paired, emission_rows, reuse_rows = [], [], [], []
+    for scenario in QUICK_SCENARIOS:
+        for arm in EMITTED_C_ARMS:
+            compile_rows.append({'scenario': scenario, 'arm': arm, 'ns': stats(observations[arm][scenario])})
+            if any(item != counters[arm][scenario][0] for item in counters[arm][scenario][1:]):
+                raise ValueError('Emitted-C body counters vary across rounds')
+            emission_rows.append({'scenario': scenario, 'arm': arm, **counters[arm][scenario][0]})
+        paired.append({'scenario': scenario, 'pairs': 3,
+                       'emitted_c_over_fresh_stable': stats([
+                           a / b for a, b in zip(observations['emitted-c'][scenario],
+                                                 observations['fresh-stable'][scenario])])})
+        hit_rows = [row['samples'][QUICK_SCENARIOS.index(scenario)]['reuse_counters']
+                    for row in [round_['workloads']['medium']['emitted-c'] for round_ in report['rounds']]]
+        if any(item != hit_rows[0] for item in hit_rows[1:]):
+            raise ValueError('Emitted-C reuse counters vary across rounds')
+        reuse_rows.append({'scenario': scenario, **hit_rows[0]})
+    rss_rows = []
+    for arm in EMITTED_C_ARMS:
+        rss_rows.append({'arm': arm, 'KiB': stats([
+            row['workloads']['medium'][arm]['peak_rss']['value'] for row in report['rounds']])})
+    return {'compile_plus_emission': compile_rows, 'paired': paired, 'peak_rss': rss_rows,
+            'emission_counters': emission_rows, 'reuse_counters': reuse_rows}
+
+
+def _render_emitted_c(report):
+    summary = _emitted_c_summary(report)
+    lines = [
+        '# Emitted C comparison', '',
+        'Fixed 50k benchmark_scalability workload; cold, unchanged, then leaf-body edit.',
+        'The candidate uses CEmissionSession; fresh-stable lowers and emits C with CBackend for each state. Timings cover frontend compile plus C emission. They exclude native compilation, linking, and program execution.',
+        '', '| Scenario | Arm | Seconds median [min–max] |', '| --- | --- | ---: |']
+    for row in summary['compile_plus_emission']:
+        s = row['ns']
+        lines.append(f'| {row["scenario"]} | {row["arm"]} | {s["median"]/1e9:.3f} [{s["min"]/1e9:.3f}–{s["max"]/1e9:.3f}] |')
+    lines += ['', '| Scenario | Emitted C / fresh-stable ratio [min–max] |', '| --- | ---: |']
+    for row in summary['paired']:
+        s = row['emitted_c_over_fresh_stable']
+        lines.append(f'| {row["scenario"]} | {s["median"]:.3f} [{s["min"]:.3f}–{s["max"]:.3f}] |')
+    lines += ['', '| Arm | Worker peak RSS KiB median [min–max] |', '| --- | ---: |']
+    for row in summary['peak_rss']:
+        s = row['KiB']
+        lines.append(f'| {row["arm"]} | {s["median"]:.0f} [{s["min"]:.0f}–{s["max"]:.0f}] |')
+    lines += ['', '| Scenario | Arm | Bodies emitted | Bodies reused |', '| --- | --- | ---: | ---: |']
+    for row in summary['emission_counters']:
+        lines.append(f'| {row["scenario"]} | {row["arm"]} | {row["bodies_emitted"]} | {row["bodies_reused"]} |')
+    lines += ['', '| Scenario | Eligible bodies emitted | Reused bodies |', '| --- | ---: | ---: |']
+    for row in summary['reuse_counters']:
+        lines.append(f'| {row["scenario"]} | {row["eligible_bodies_emitted"]} | {row["reused_bodies"]} |')
+    lines += ['', EMITTED_C_RSS_SCOPE,
+              'Complete canonical IR and ordered emitted-bundle fingerprints were compared to fresh-stable preflight. Timed workers omit both fingerprints. Three paired rounds are descriptive, not confidence intervals.', '']
+    return '\n'.join(lines)
+
+
+def quick_emitted_c(dest, *, deadline_seconds=QUICK_DEADLINE_SECONDS, clock=time.monotonic):
+    """Bounded 50k comparison for CEmissionSession versus fresh stable emission."""
+    if (type(deadline_seconds) not in (int, float) or not math.isfinite(deadline_seconds)
+            or deadline_seconds <= 0 or deadline_seconds > QUICK_DEADLINE_SECONDS):
+        raise ValueError('Quick deadline must be finite, positive and at most 300 seconds')
+    dest = Path(dest).resolve()
+    dest.mkdir(parents=True, exist_ok=True)
+    verification_path = dest / 'emitted-c-verification.json'
+    raw_path, report_path = dest / 'emitted-c-raw.json', dest / 'emitted-c-report.md'
+    if raw_path.exists() or report_path.exists():
+        raise ValueError('Emitted-C benchmark evidence already exists')
+    deadline = clock() + deadline_seconds
+    before = pins()
+    raw = {'format': FORMAT, 'phase': 'incomplete', 'mode': 'quick-emitted-c',
+           'benchmark_kind': 'emitted-c', 'deadline_seconds': deadline_seconds,
+           'verification_scope': 'preflight-only', 'scenario_order': list(QUICK_SCENARIOS),
+           'rss_scope': EMITTED_C_RSS_SCOPE, 'rounds': []}
+    scaling.write_json(raw_path, raw)
+    verification_bytes = None
+    try:
+        _require_clean_checkout()
+        if verification_path.exists():
+            verification_bytes = verification_path.read_bytes()
+            verification = json.loads(verification_bytes)
+            if not _emitted_c_preflight_valid(verification, dest, before):
+                raise ValueError('Existing emitted-C preflight does not match exact pins, workload, hits or paths')
+        else:
+            verification = {'format': FORMAT, 'phase': 'incomplete', 'benchmark_kind': 'emitted-c',
+                            'pins': before, 'workloads': {}, 'emitted_c_checks': {},
+                            'scenario_order': list(QUICK_SCENARIOS)}
+            scaling.write_json(verification_path, verification)
+            config = {'mode': 'verify', 'benchmark_kind': 'emitted-c',
+                      'work_dir': str(dest / 'medium' / 'work'),
+                      'workload': {'name': 'medium', 'requested_lines': SIZES['medium'],
+                                   'modules': max(2, SIZES['medium'] // 250)},
+                      'scenarios': list(QUICK_SCENARIOS), 'fingerprint_ir': True}
+            verification['workloads']['medium'] = _launch(
+                dest, {**config, 'arm': 'fresh-stable'}, 'emitted-c-verify-fresh', deadline=deadline, clock=clock)
+            scaling.write_json(verification_path, verification)
+            verification['emitted_c_checks']['medium'] = _launch(
+                dest, {**config, 'arm': 'emitted-c', 'reference': verification['workloads']['medium']},
+                'emitted-c-verify-cache', deadline=deadline, clock=clock)
+            verification['phase'] = 'verify-emitted-c'
+            if not _emitted_c_preflight_valid(verification, dest, before):
+                raise ValueError('Emitted-C preflight did not demonstrate exact parity and useful body reuse')
+            if pins() != before:
+                raise ValueError('Compiler/tool drift during emitted-C preflight')
+            verification_bytes = json.dumps(verification, sort_keys=True, indent=2).encode('utf-8') + b'\n'
+            verification_path.write_bytes(verification_bytes)
+        if not verification_bytes:
+            verification_bytes = verification_path.read_bytes()
+        raw['verification'] = verification
+        raw['verification_sha256'] = scaling.sha256(verification_bytes)
+        scaling.write_json(raw_path, raw)
+        reference = verification['workloads']['medium']
+        for index in range(3):
+            row = {'round': index,
+                   'arm_order': list(EMITTED_C_ARMS if index % 2 == 0 else reversed(EMITTED_C_ARMS)),
+                   'workloads': {'medium': {}}}
+            raw['rounds'].append(row)
+            for arm in row['arm_order']:
+                config = {'mode': 'measure', 'benchmark_kind': 'emitted-c', 'arm': arm,
+                          'work_dir': reference['work_dir'],
+                          'workload': {k: reference['workload'][k] for k in ('name', 'requested_lines', 'modules')},
+                          'reference': reference, 'scenarios': list(QUICK_SCENARIOS),
+                          'fingerprint_ir': False, 'verification_scope': 'preflight-only'}
+                row['workloads']['medium'][arm] = _launch(
+                    dest, config, f'emitted-c-{index}-medium-{arm}', deadline=deadline, clock=clock)
+                scaling.write_json(raw_path, raw)
+            if clock() >= deadline:
+                raise QuickDeadlineExceeded('Shared quick deadline expired between emitted-C workers')
+        _require_clean_checkout()
+        if clock() >= deadline:
+            raise QuickDeadlineExceeded('Shared quick deadline expired at emitted-C completion')
+        if verification_path.read_bytes() != verification_bytes or pins() != before:
+            raise ValueError('Source/compiler/tool/preflight drift after emitted-C measurement')
+        raw['phase'] = 'quick-emitted-c'
+        raw['summaries'] = _emitted_c_summary(raw)
+        scaling.write_json(raw_path, raw)
+        report_path.write_text(_render_emitted_c(raw))
+        return raw
+    except BaseException as error:
+        raw['phase'] = 'incomplete'
+        raw['error'] = {'type': type(error).__name__, 'message': str(error)}
+        scaling.write_json(raw_path, raw)
+        raise
+
+
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] == '_worker':
@@ -836,7 +1209,7 @@ def main(argv=None):
         scaling.write_json(response, record)
         return
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('phase', choices=('verify', 'measure', 'quick', 'quick-function-reuse'))
+    parser.add_argument('phase', choices=('verify', 'measure', 'quick', 'quick-function-reuse', 'quick-emitted-c'))
     parser.add_argument('--output-dir', type=Path, required=True)
     parser.add_argument('--sizes', nargs='+', choices=tuple(SIZES), default=['medium'])
     parser.add_argument('--lines', type=int)
@@ -847,6 +1220,8 @@ def main(argv=None):
         quick(options.output_dir)
     elif options.phase == 'quick-function-reuse':
         quick_function_reuse(options.output_dir)
+    elif options.phase == 'quick-emitted-c':
+        quick_emitted_c(options.output_dir)
     elif options.phase == 'verify':
         prepare(options.output_dir, options.sizes, options.lines, options.modules)
     else:

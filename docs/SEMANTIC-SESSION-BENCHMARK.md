@@ -163,6 +163,33 @@ records eligibility, body/snapshot hits, snapshot builds and actual checked/
 skipped concrete-body and ownership counts. These counters establish omitted
 work, not a latency or RSS improvement.
 
+## Emitted-C comparison
+
+The separate bounded mode compares cached C emission against fresh stable
+lowering and emission on the same 50k arithmetic generator:
+
+```sh
+python benchmark_semantic_session.py quick-emitted-c \
+  --output-dir /tmp/emitted-c-quick
+```
+
+The `emitted-c` arm uses `CEmissionSession`; `fresh-stable` compiles through
+stable-identity lowering and calls `CBackend.generate()` for every state. Both
+arms run cold, unchanged, and leaf-body edit scenarios in three paired rounds.
+The shared 300 second deadline includes preflight and all workers. Preflight
+checks canonical IR and the complete ordered C/native output bundle against the
+fresh-stable arm, and requires nonzero body reuse on unchanged and leaf-body
+states before measurements start. Timed workers omit both fingerprints and
+retain only source/compiler pins, cache counters, compile-plus-emission elapsed
+time, and process peak RSS. Returned IR and bundles are dropped between states
+in both arms.
+
+This compares frontend compilation plus C emission. It excludes native
+compilation, linking, and execution, and does not claim CLI build latency. The
+three paired rounds are descriptive observations, not confidence intervals.
+Evidence uses `emitted-c-verification.json`, `emitted-c-raw.json`, and
+`emitted-c-report.md`, separate from existing benchmark modes.
+
 The fixed 50k workload, three scenarios, three paired rounds and shared
 300-second deadline remain mandatory. Full IR fingerprinting is preflight-only.
 No easier probe functions are inserted into the measured workload. Existing
