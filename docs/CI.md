@@ -132,3 +132,16 @@ before running leak checks. Artifacts are retained for 14 days.
 The preceding serial workflow passed on both native runner architectures in
 [PR #7's run](https://github.com/CristianNichifor/crank-lang/actions/runs/47809877821).
 That evidence establishes the preceding revision, not this new parallel workflow.
+
+### Compiler session diagnostics
+
+The manual **emitted C benchmark** workflow accepts `mode=profile`. This runs a
+bounded 10,000-line/40-module `cProfile` diagnostic for cold, unchanged, and
+leaf-body-edit requests, with a 300-second execution limit. Each request must
+match a fresh compile's complete IR and emitted C bundle before its profile is
+accepted. Evidence includes source pins, compiler identity, reuse counters, and
+per-function cumulative/self times. The profiler adds overhead: these artifacts
+attribute costs and must not be reported as benchmark timings.
+
+Use the default `mode=benchmark` for the paired timing protocol. Neither mode
+runs automatically on pull requests.
