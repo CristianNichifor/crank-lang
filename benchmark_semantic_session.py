@@ -25,6 +25,10 @@ SIZES = scaling.SIZES
 ARMS = ('session', 'fresh')
 FUNCTION_REUSE_ARMS = ('function-reuse', 'fresh-stable')
 EMITTED_C_ARMS = ('emitted-c', 'fresh-stable')
+EMITTED_C_WORKLOAD_PROFILES = {
+    'standard-50k': {'name': 'medium', 'requested_lines': 50_000},
+    'hosted-10k': {'name': 'hosted-10k', 'requested_lines': 10_000},
+}
 SCENARIOS = scaling.EDIT_SCENARIOS
 FORMAT = 'unified.semantic-session-benchmark.v1'
 RSS_SCOPE = ('Whole worker process cumulative high-water RSS, including bootstrap, '
@@ -36,6 +40,23 @@ QUICK_RSS_SCOPE = ('Whole worker process cumulative high-water RSS; measured wor
                    'exclude canonical IR hashing (preflight fingerprints only).')
 EMITTED_C_RSS_SCOPE = ('Whole worker process cumulative high-water RSS across compile and C emission; '
                        'timed workers exclude canonical IR and emitted-bundle hashing.')
+
+
+def expected_workload_lines(requested_lines, modules):
+    """Return the generator's newline-count for its exact arithmetic source shape."""
+    rows = max(1, (requested_lines - 12 - modules * 8) // (modules * 3))
+    # generic.uni contributes 2; each worker contributes 7+3*rows; main contributes
+    # 6+2*modules newline characters. The generator's trailing newline is counted.
+    return 8 + modules * (9 + 3 * rows)
+
+
+def emitted_c_workload(profile):
+    if profile not in EMITTED_C_WORKLOAD_PROFILES:
+        raise ValueError(f'Unsupported emitted-C workload profile: {profile}')
+    spec = dict(EMITTED_C_WORKLOAD_PROFILES[profile])
+    spec['modules'] = max(2, spec['requested_lines'] // 250)
+    spec['actual_lines'] = expected_workload_lines(spec['requested_lines'], spec['modules'])
+    return spec
 
 
 def stats(values):
@@ -721,8 +742,7 @@ def _quick_verification_valid(verification, dest, current_pins):
         return False
     workload = reference.get('workload', {})
     modules = max(2, SIZES['medium'] // 250)
-    rows = max(1, (SIZES['medium'] - 12 - modules * 8) // (modules * 3))
-    expected_actual_lines = modules * (8 + 3 * rows) + (2 * modules + 7) + 2
+    expected_actual_lines = expected_workload_lines(SIZES['medium'], modules)
     return (reference.get('phase') == 'verified' and reference.get('arm') == 'fresh'
             and check.get('phase') == 'verified' and check.get('arm') == 'session'
             and reference.get('scenario_order') == list(QUICK_SCENARIOS)
@@ -885,8 +905,7 @@ def _valid_function_reuse_preflight(verification, dest, current_pins):
         return False
     workload = reference.get('workload', {})
     modules = max(2, SIZES['medium'] // 250)
-    rows = max(1, (SIZES['medium'] - 12 - modules * 8) // (modules * 3))
-    actual = modules * (8 + 3 * rows) + (2 * modules + 7) + 2
+    actual = expected_workload_lines(SIZES['medium'], modules)
     samples = check.get('samples', ())
     cold = samples[0]['reuse_counters'] if len(samples) == 3 else {}
     unchanged = samples[1]['reuse_counters'] if len(samples) == 3 else {}
@@ -1000,6 +1019,11 @@ def quick_function_reuse(dest, *, deadline_seconds=QUICK_DEADLINE_SECONDS, clock
 
 
 def _emitted_c_preflight_valid(verification, dest, current_pins):
+    workload_profile = verification.get('workload_profile')
+    try:
+        workload_spec = emitted_c_workload(workload_profile)
+    except (ValueError, TypeError):
+        return False
     if (verification.get('format') != FORMAT
             or verification.get('phase') != 'verify-emitted-c'
             or verification.get('pins') != current_pins
@@ -1012,7 +1036,7 @@ def _emitted_c_preflight_valid(verification, dest, current_pins):
     if not isinstance(checks, dict) or set(checks) != {'medium'}:
         return False
     reference, check = references['medium'], checks['medium']
-    expected_work = str((dest / 'medium' / 'work').resolve())
+    expected_work = str((dest / workload_profile / 'work').resolve())
     try:
         validate_emitted_worker(reference)
         validate_emitted_worker(check, reference)
@@ -1022,9 +1046,6 @@ def _emitted_c_preflight_valid(verification, dest, current_pins):
            for record in (reference, check)):
         return False
     workload = reference.get('workload', {})
-    modules = max(2, SIZES['medium'] // 250)
-    rows = max(1, (SIZES['medium'] - 12 - modules * 8) // (modules * 3))
-    actual = modules * (8 + 3 * rows) + (2 * modules + 7) + 2
     samples = check.get('samples', ())
     hits = [row.get('reuse_counters', {}).get('reused_bodies') for row in samples]
     useful = (len(samples) == 3 and hits == [0, hits[1], hits[2]]
@@ -1034,14 +1055,16 @@ def _emitted_c_preflight_valid(verification, dest, current_pins):
             and reference.get('work_dir') == expected_work and check.get('work_dir') == expected_work
             and reference.get('scenario_order') == list(QUICK_SCENARIOS)
             and check.get('scenario_order') == list(QUICK_SCENARIOS)
-            and workload == {'name': 'medium', 'requested_lines': SIZES['medium'],
-                             'actual_lines': actual, 'modules': modules}
+            and workload == workload_spec
             and useful)
 
 
 def _emitted_c_summary(report):
     if report.get('phase') != 'quick-emitted-c' or len(report.get('rounds', ())) != 3:
         raise ValueError('Emitted-C summary requires three complete paired rounds')
+    verification = report.get('verification', {})
+    if report.get('workload_profile') != verification.get('workload_profile'):
+        raise ValueError('Emitted-C report profile differs from its verified workload')
     observations = {arm: {scenario: [] for scenario in QUICK_SCENARIOS} for arm in EMITTED_C_ARMS}
     counters = {arm: {scenario: [] for scenario in QUICK_SCENARIOS} for arm in EMITTED_C_ARMS}
     for row in report['rounds']:
@@ -1082,9 +1105,10 @@ def _emitted_c_summary(report):
 
 def _render_emitted_c(report):
     summary = _emitted_c_summary(report)
+    requested = report['verification']['workloads']['medium']['workload']['requested_lines']
     lines = [
         '# Emitted C comparison', '',
-        'Fixed 50k benchmark_scalability workload; cold, unchanged, then leaf-body edit.',
+        f"benchmark_scalability workload profile `{report['workload_profile']}` ({requested} requested lines); cold, unchanged, then leaf-body edit.",
         'The candidate uses CEmissionSession; fresh-stable lowers and emits C with CBackend for each state. Timings cover frontend compile plus C emission. They exclude native compilation, linking, and program execution.',
         '', '| Scenario | Arm | Seconds median [min–max] |', '| --- | --- | ---: |']
     for row in summary['compile_plus_emission']:
@@ -1109,11 +1133,13 @@ def _render_emitted_c(report):
     return '\n'.join(lines)
 
 
-def quick_emitted_c(dest, *, deadline_seconds=QUICK_DEADLINE_SECONDS, clock=time.monotonic):
-    """Bounded 50k comparison for CEmissionSession versus fresh stable emission."""
+def quick_emitted_c(dest, *, workload_profile='standard-50k',
+                    deadline_seconds=QUICK_DEADLINE_SECONDS, clock=time.monotonic):
+    """Bounded emitted-C comparison; standard-50k remains the default workload."""
     if (type(deadline_seconds) not in (int, float) or not math.isfinite(deadline_seconds)
             or deadline_seconds <= 0 or deadline_seconds > QUICK_DEADLINE_SECONDS):
         raise ValueError('Quick deadline must be finite, positive and at most 300 seconds')
+    workload_spec = emitted_c_workload(workload_profile)
     dest = Path(dest).resolve()
     dest.mkdir(parents=True, exist_ok=True)
     verification_path = dest / 'emitted-c-verification.json'
@@ -1124,6 +1150,7 @@ def quick_emitted_c(dest, *, deadline_seconds=QUICK_DEADLINE_SECONDS, clock=time
     before = pins()
     raw = {'format': FORMAT, 'phase': 'incomplete', 'mode': 'quick-emitted-c',
            'benchmark_kind': 'emitted-c', 'deadline_seconds': deadline_seconds,
+           'workload_profile': workload_profile,
            'verification_scope': 'preflight-only', 'scenario_order': list(QUICK_SCENARIOS),
            'rss_scope': EMITTED_C_RSS_SCOPE, 'rounds': []}
     scaling.write_json(raw_path, raw)
@@ -1133,17 +1160,20 @@ def quick_emitted_c(dest, *, deadline_seconds=QUICK_DEADLINE_SECONDS, clock=time
         if verification_path.exists():
             verification_bytes = verification_path.read_bytes()
             verification = json.loads(verification_bytes)
+            if verification.get('workload_profile') != workload_profile:
+                raise ValueError('Existing emitted-C preflight uses a different workload profile')
             if not _emitted_c_preflight_valid(verification, dest, before):
                 raise ValueError('Existing emitted-C preflight does not match exact pins, workload, hits or paths')
         else:
             verification = {'format': FORMAT, 'phase': 'incomplete', 'benchmark_kind': 'emitted-c',
+                            'workload_profile': workload_profile,
                             'pins': before, 'workloads': {}, 'emitted_c_checks': {},
                             'scenario_order': list(QUICK_SCENARIOS)}
             scaling.write_json(verification_path, verification)
             config = {'mode': 'verify', 'benchmark_kind': 'emitted-c',
-                      'work_dir': str(dest / 'medium' / 'work'),
-                      'workload': {'name': 'medium', 'requested_lines': SIZES['medium'],
-                                   'modules': max(2, SIZES['medium'] // 250)},
+                      'work_dir': str(dest / workload_profile / 'work'),
+                      'workload': {key: workload_spec[key]
+                                   for key in ('name', 'requested_lines', 'modules')},
                       'scenarios': list(QUICK_SCENARIOS), 'fingerprint_ir': True}
             verification['workloads']['medium'] = _launch(
                 dest, {**config, 'arm': 'fresh-stable'}, 'emitted-c-verify-fresh', deadline=deadline, clock=clock)
@@ -1151,9 +1181,17 @@ def quick_emitted_c(dest, *, deadline_seconds=QUICK_DEADLINE_SECONDS, clock=time
             verification['emitted_c_checks']['medium'] = _launch(
                 dest, {**config, 'arm': 'emitted-c', 'reference': verification['workloads']['medium']},
                 'emitted-c-verify-cache', deadline=deadline, clock=clock)
+            scaling.write_json(verification_path, verification)
             verification['phase'] = 'verify-emitted-c'
             if not _emitted_c_preflight_valid(verification, dest, before):
-                raise ValueError('Emitted-C preflight did not demonstrate exact parity and useful body reuse')
+                expected_workload = workload_spec
+                observed = verification.get('workloads', {}).get('medium', {}).get('workload')
+                candidate = verification.get('emitted_c_checks', {}).get('medium', {})
+                hits = [sample.get('reuse_counters', {}).get('reused_bodies')
+                        for sample in candidate.get('samples', ())]
+                raise ValueError('Emitted-C preflight did not demonstrate exact parity/useful body reuse; '
+                                 f'workload expected={expected_workload}, observed={observed}, '
+                                 f'candidate body hits={hits}')
             if pins() != before:
                 raise ValueError('Compiler/tool drift during emitted-C preflight')
             verification_bytes = json.dumps(verification, sort_keys=True, indent=2).encode('utf-8') + b'\n'
@@ -1215,13 +1253,15 @@ def main(argv=None):
     parser.add_argument('--lines', type=int)
     parser.add_argument('--modules', type=int)
     parser.add_argument('--rounds', type=int, default=3)
+    parser.add_argument('--workload-profile', choices=tuple(EMITTED_C_WORKLOAD_PROFILES),
+                        default='standard-50k')
     options = parser.parse_args(args)
     if options.phase == 'quick':
         quick(options.output_dir)
     elif options.phase == 'quick-function-reuse':
         quick_function_reuse(options.output_dir)
     elif options.phase == 'quick-emitted-c':
-        quick_emitted_c(options.output_dir)
+        quick_emitted_c(options.output_dir, workload_profile=options.workload_profile)
     elif options.phase == 'verify':
         prepare(options.output_dir, options.sizes, options.lines, options.modules)
     else:
