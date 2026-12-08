@@ -1,8 +1,9 @@
-# Native scalar C imports
+# Native C imports and borrowed byte slices
 
-The native backend supports explicit C function imports with fixed scalar
-signatures. This is an unsafe boundary into trusted native code. It does not
-provide a sandbox or extend the language's memory-safety guarantees to C.
+The native backend supports explicit C function imports with fixed scalar and
+borrowed byte-slice parameters. This is an unsafe boundary into trusted native
+code. It does not provide a sandbox or extend the language's memory-safety
+guarantees to C.
 
 ## Build the example
 
@@ -22,6 +23,28 @@ The program prints `42` and exits with status zero. The nested example directory
 keeps this native-only program outside the ordinary four-engine example discovery.
 The build also emits the usual native shared library by default; use
 `--native-artifact exe`, `shared`, or `both` to select products explicitly.
+
+For borrowed byte buffers, the example uses an ordinary static archive:
+
+```sh
+mkdir -p outputs/native-c-buffers-inputs
+clang -std=c11 -fPIC -c examples/native-c-buffers/bytes.c \
+  -o outputs/native-c-buffers-inputs/bytes.o
+ar rcs outputs/native-c-buffers-inputs/libbytes.a \
+  outputs/native-c-buffers-inputs/bytes.o
+python3 uni.py build examples/native-c-buffers/main.uni --target native \
+  --foreign-object outputs/native-c-buffers-inputs/libbytes.a \
+  -o outputs/native-c-buffers
+./outputs/native-c-buffers/program
+```
+
+It prints `510` and `258`. The archive is passed as one ordered link input and
+staged whole; its members are not extracted or reordered by the compiler. Every
+nonmetadata member must be a matching native Linux ELF relocatable object.
+Regular GNU and BSD archives are supported; thin archives are rejected. Every
+member is format-checked, including members the linker may not select. The
+archive is trusted native input; constructors in selected members execute as
+part of the process.
 
 ## Source contract
 
@@ -46,13 +69,24 @@ An extern declaration has no body and ends with a required semicolon. Only the
 | `u64` | `uint64_t` |
 | `f32` | `float` |
 | `f64` | `double` |
+| `[]u8` parameter | `const uint8_t *`, followed by `size_t` length |
+| `mut []u8` parameter | `uint8_t *`, followed by `size_t` length |
 | `void` (result only) | `void` |
 
+Byte slices are borrowed only for the duration of the call. The backend captures
+each slice descriptor once, in left-to-right argument order, then passes its
+pointer and length as adjacent C arguments. It adds no allocation, byte copy or
+null terminator. A zero-length slice is valid and may have a null pointer; C
+must use the length and must not retain or use the pointer after returning.
+Mutable slices require writable backing and remain subject to ordinary
+mutability, overlapping-access and loan checks.
+
 No other types cross this boundary: this excludes bool, u8 and other narrow
-integers, usize, pointers, references, slices, strings, arrays, records, owners,
-error unions and allocation authorities. Mutable/read-only parameter modifiers,
-comptime parameters, constraints, capabilities (`using`), variadics, function
-values and callbacks are unavailable.
+integer values, usize, raw pointers, references, non-byte slices, strings,
+arrays as ABI values, records, owners, error unions and allocation authorities.
+Slice results, comptime parameters, constraints, capabilities (`using`),
+variadics, function values and callbacks are unavailable. Only `[]u8` and
+`mut []u8` parameters are admitted; scalar parameters keep their existing ABI.
 
 Every direct foreign call must occur lexically inside `unsafe { ... }` in its own
 function. A caller's unsafe block does not authorize a callee's body. A guest
@@ -68,8 +102,8 @@ rules. It grants no permission to move borrowed values or escape local storage.
 Inner defers run at the block's cleanup boundary. Return, try-error propagation,
 break and continue retain normal cleanup behavior. A foreign call registered by
 `defer` inside unsafe remains authorized when that scope later cleans up.
-Scalar arguments evaluate once, from left to right, before entering C. An early
-try failure prevents later argument evaluation and the foreign invocation.
+Arguments evaluate once, from left to right, before entering C. An early try
+failure prevents later argument evaluation and the foreign invocation.
 
 ## Names and module visibility
 
@@ -79,9 +113,10 @@ privacy apply. `export extern "C" fn ...;` makes the declaration visible to Uni
 importers; it does not create a callable guest export adapter. Export a guest
 wrapper when an adapter is needed.
 
-Declarations of the same C symbol across modules may share an identical scalar
-signature; their native prototypes are coalesced. Conflicting signatures are
-rejected. Reserved C identifiers, `main`, and generated `uni_`, `UNI_`, and
+Declarations of the same C symbol across modules may share an identical
+signature, including whether each byte-slice parameter is read-only or mutable;
+their native prototypes are coalesced. Conflicting signatures are rejected.
+Reserved C identifiers, `main`, and generated `uni_`, `UNI_`, and
 `u_function_` names are rejected. The generated `module.imports.h` records the C
 prototypes; `module.h` describes guest exports.
 
@@ -94,12 +129,14 @@ link time.
 ## Native objects and build evidence
 
 Use one `--foreign-object PATH` per input, in the intended link order. Imports
-require at least one explicit object input. The Python build API takes the same
-ordered inputs through `foreign_objects=`. Paths are object inputs, not linker
-flags. Accepted inputs are regular `.o` files with a matching native Linux ELF
-relocatable (`ET_REL`) header, class, machine and byte order. Archives, shared
-libraries, LLVM bitcode and cross-architecture objects are unsupported. Shared
-outputs normally require position-independent C objects (`-fPIC`).
+require at least one explicit native input. The Python build API takes the same
+ordered inputs through `foreign_objects=`. Paths are object/archive inputs, not
+linker flags. Accepted inputs are regular `.o` files with a matching native Linux
+ELF relocatable (`ET_REL`) header, class, machine and byte order, or regular GNU
+and BSD `.a` archives whose nonmetadata members all satisfy that ELF check. Thin
+archives, shared libraries, LLVM bitcode and cross-architecture objects are
+unsupported. Shared outputs normally require position-independent C objects
+(`-fPIC`).
 
 The build resolves each input path, hashes its bytes with SHA-256, copies it into
 private staging, verifies the staged hash and links the staged copy. It rechecks
