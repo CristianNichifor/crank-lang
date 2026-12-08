@@ -94,13 +94,13 @@ and use a clean checkout before measurement. Retain the verification evidence
 and every individual round with the report. At least three rounds are needed
 for measurement; small smoke timings still support no scaling conclusion.
 
-For the default three sizes (approximately 10k, 50k and 100k generated lines),
+For an explicitly requested extended run (approximately 10k, 50k and 100k lines),
 run the experiment from a clean committed compiler checkout while other workers
 are idle:
 
 ```sh
-python benchmark_semantic_session.py verify --output-dir /tmp/semantic-session
-python benchmark_semantic_session.py measure --output-dir /tmp/semantic-session --rounds 3
+python benchmark_semantic_session.py verify --output-dir /tmp/semantic-session --sizes small medium large
+python benchmark_semantic_session.py measure --output-dir /tmp/semantic-session --sizes small medium large --rounds 3
 ```
 
 Verification performs 24 untimed compile requests: three sizes, two arms and
@@ -114,3 +114,27 @@ summaries, paired ratios and raw worker RSS observations. A failed/incomplete
 report is not a successful experiment. Measurement refuses missing or altered
 session checks, failed git-status checks, drift, and existing measurement
 artifacts. Use a new directory to repeat; existing evidence is preserved.
+
+## Bounded quick protocol
+
+The normal short experiment is now:
+
+```sh
+python benchmark_semantic_session.py quick --output-dir /tmp/semantic-quick
+```
+
+It fixes one approximately 50k-line workload, cold/unchanged/leaf-body scenarios
+and three paired rounds. A single 300-second deadline covers preflight and
+measurement. Child workers are killed at the remaining deadline; partial
+receipts are preserved, `raw.json` stays incomplete, and no performance summary
+is published. A timeout is a failed experiment, not evidence of a speedup.
+
+Full IR fingerprints run in preflight only. Measured receipts explicitly mark
+`verification_scope=preflight-only`; they retain pin, source and cache checks
+but do not invent per-sample fingerprints. Their RSS scope excludes canonical
+IR fingerprinting and therefore differs from older full-verification worker
+RSS. Existing verification is reused only for matching pins, source paths,
+workload and scenario metadata. The older `verify`/`measure` modes remain
+available, with medium as their default size; all-size runs require explicit
+selection. This harness still measures `SemanticSession`, not the experimental
+scalar-leaf `FunctionReuseSession`.
