@@ -1,0 +1,24 @@
+module selfhost.driver
+
+import lexer.{Token,lex}
+import core.owned_list.{List,as_slice}
+
+fn drive() -> !void using IO {
+    let source = try read_stdin()
+    let tokens = try lex(source.view())
+    for token in as_slice(Token, tokens) {
+        // Stable space-separated protocol consumed by tests/test_selfhost_lexer.py.
+        print(token.kind, token.start, token.end, token.line, token.col)
+    }
+    return
+}
+
+fn main() -> !i32 {
+    with IO = IO {} {
+        // drive's locals have left scope on either outcome before this check.
+        let outcome = drive()
+        assert_eq(live_allocations(), 0)
+        try outcome
+    }
+    return 0
+}

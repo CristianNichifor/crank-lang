@@ -1,0 +1,51 @@
+module tests.pass.selfhost_lexer
+
+import selfhost.lexer.{Token,lex}
+import core.owned_list.{List,as_slice,len,with_capacity,push}
+
+fn valid_tokens() -> !void {
+    let source = [7]u8 { 120, 13, 10, 47, 47, 99, 10 }
+    mut tokens = try lex(source)
+    assert_eq(len(Token, mut tokens), 6)
+    let items = as_slice(Token, tokens)
+    assert_eq(items[0].kind, 5)
+    assert_eq(items[0].start, 0)
+    assert_eq(items[0].end, 1)
+    assert_eq(items[0].line, 1)
+    assert_eq(items[0].col, 1)
+    assert_eq(items[1].kind, 0)
+    assert_eq(items[1].start, 1)
+    assert_eq(items[2].kind, 2)
+    assert_eq(items[2].line, 1)
+    assert_eq(items[3].kind, 1)
+    assert_eq(items[3].start, 3)
+    assert_eq(items[3].end, 6)
+    assert_eq(items[3].line, 2)
+    assert_eq(items[4].kind, 2)
+    assert_eq(items[5].kind, 8)
+    assert_eq(items[5].start, 7)
+    assert_eq(items[5].line, 3)
+    return
+}
+
+fn marker() -> !List(Token) {
+    mut tokens = try with_capacity(Token, 1)
+    try push(Token, mut tokens, Token { kind: 255, start: 0, end: 0, line: 1, col: 1 })
+    return move tokens
+}
+
+fn rejects_non_ascii() -> !void {
+    let source = [4]u8 { 47, 47, 32, 233 }
+    mut tokens = lex(source) catch try marker()
+    assert_eq(len(Token, mut tokens), 1)
+    assert_eq(as_slice(Token, tokens)[0].kind, 255)
+    return
+}
+
+fn main() -> !void {
+    try valid_tokens()
+    assert_eq(live_allocations(), 0)
+    try rejects_non_ascii()
+    assert_eq(live_allocations(), 0)
+    return
+}
