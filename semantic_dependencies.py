@@ -4,7 +4,7 @@ This opt-in prerequisite always resolves, checks, specializes and analyzes the
 entire program. It neither caches nor returns mutable AST/checker/IR objects.
 """
 from dataclasses import asdict, dataclass
-from hashlib import sha256
+from hashlib import file_digest, sha256
 from io import BytesIO, TextIOWrapper
 import json
 from pathlib import Path
@@ -68,11 +68,13 @@ def _compiler_identity():
     # Deliberately over-invalidates: adding/changing any root Python source is a
     # change, including the loader, generic/lifetime passes and this manifest code.
     executable = Path(sys.executable).resolve(strict=True)
+    with executable.open('rb') as stream:
+        executable_sha256 = file_digest(stream, 'sha256').hexdigest()
     with TextIOWrapper(BytesIO()) as stream:
         text_encoding = stream.encoding
     return CompilerIdentity(str(ROOT), tuple((path.name, _digest(path.read_bytes()))
                                             for path in sorted(ROOT.glob("*.py"))),
-                            str(executable), _digest(executable.read_bytes()), sys.version,
+                            str(executable), executable_sha256, sys.version,
                             sys.implementation.name, sys.implementation.cache_tag,
                             platform.machine(), sys.byteorder, tuple(sys.flags),
                             sys.getrecursionlimit(), text_encoding, sys.getfilesystemencoding())
