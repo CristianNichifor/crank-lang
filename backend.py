@@ -28,7 +28,12 @@ CTYPES = {name: scalar.ctype for name, scalar in SCALARS.items()} | {"str": "uni
 PYCTYPES = {"i32": ctypes.c_int32, "u32": ctypes.c_uint32, "i64": ctypes.c_int64, "u64": ctypes.c_uint64, "usize": ctypes.c_uint64, "u8": ctypes.c_uint8, "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
 
 class CBackend:
-    def __init__(self, checker, *, profile="hosted"):
+    def __init__(self, checker, *, profile="hosted", _function_emission_reuse=None):
+        if _function_emission_reuse is not None:
+            from emitted_c import _EmissionTransaction
+            if type(_function_emission_reuse) is not _EmissionTransaction:
+                raise TypeError("_function_emission_reuse must be a C emission transaction")
+        self._function_emission_reuse = _function_emission_reuse
         self.ir = lower(checker) if not hasattr(checker, "exports") else checker
         if hasattr(checker, "exports"):
             from ir_verify import verify_ir
@@ -1136,39 +1141,69 @@ class CBackend:
         signatures = [self.signature(fn) + ";" for fn in self.ir.functions.values()]
         bodies = []
         native_modules = {}
-        for fn in self.ir.functions.values():
-            self.counter = 0
-            self.lines=[]; self.env={}; self.caps=[]; self.scopes=CleanupScheduler(); self.loops=[]; self.indent=0
-            self.raw_arrays = {}
-            self.raw_backings = []
-            if self.region_enabled:
-                from frontend import expression_children
-                pending = list(fn.children)
-                while pending:
-                    node = pending.pop()
-                    if node.kind == "bind" and node.attrs.get("arena_backing_storage"):
-                        pointer = self.fresh("region_storage")
-                        self.raw_arrays[node.attrs["binding"]] = pointer
-                        self.raw_backings.append((node, pointer))
-                    pending.extend(expression_children(node))
-                    pending.extend(node.attrs.get("body", ()))
-                    pending.extend(node.attrs.get("else", ()))
-                for parameter in fn.attrs["params"]:
-                    ty = parameter.attrs["type"]
-                    if (parameter.attrs["mutable"] or parameter.attrs.get("readonly")) and ty.name == "array" and ty.elem == Ty("u8"):
-                        qualifier = "const " if parameter.attrs.get("readonly") else ""
-                        self.raw_arrays[parameter.attrs["binding"]] = f"(({qualifier}unsigned char *)arg_{parameter.value})"
-            self.return_type=fn.attrs["return"]
-            self.owned_params=[(f"arg_{p.value}",p.attrs["type"]) for p in fn.attrs["params"] if not p.attrs["mutable"] and not p.attrs.get("readonly") and owns(p.attrs["type"],self.ir.records)]
-            for p in fn.attrs["params"]:
-                self.env[p.value] = f"(*arg_{p.value})" if p.attrs.get("readonly") or (p.attrs["mutable"] and p.attrs["type"].name != "slice") else f"arg_{p.value}"
-            if fn.attrs.get("using"): self.caps=[(fn.attrs["using"],"u_context")]
-            self.public_entry = fn.value in self.external_functions
-            self.line(self.signature(fn))
-            self.block(fn.children)
-            bodies.append("\n".join(self.lines))
+        emission_environment = None
+        if self._function_emission_reuse is not None:
+            emission_environment = (
+                self.profile, self.region_enabled, self.region_only,
+                self.arena_enabled, self.authority_enabled, self.provider_enabled,
+                tuple(self.function_symbols.items()), tuple(sorted(self.external_functions)))
+            self._function_emission_reuse.set_environment(emission_environment)
+        for index, fn in enumerate(self.ir.functions.values()):
+            helper_accumulator = self.helpers
+            if self._function_emission_reuse is not None:
+                self.helpers = set()
+            signature = signatures[index].removesuffix(";")
+            cached = None
+            if self._function_emission_reuse is not None:
+                cached = self._function_emission_reuse.lookup(
+                    fn, signature,
+                    disabled=(self.region_enabled or self.arena_enabled
+                              or self.authority_enabled or self.provider_enabled))
+            if cached is not None:
+                body = cached.text
+                self.helpers.update(cached.helpers)
+            else:
+                self.counter = 0
+                self.lines=[]; self.env={}; self.caps=[]; self.scopes=CleanupScheduler(); self.loops=[]; self.indent=0
+                self.raw_arrays = {}
+                self.raw_backings = []
+                if self.region_enabled:
+                    from frontend import expression_children
+                    pending = list(fn.children)
+                    while pending:
+                        node = pending.pop()
+                        if node.kind == "bind" and node.attrs.get("arena_backing_storage"):
+                            pointer = self.fresh("region_storage")
+                            self.raw_arrays[node.attrs["binding"]] = pointer
+                            self.raw_backings.append((node, pointer))
+                        pending.extend(expression_children(node))
+                        pending.extend(node.attrs.get("body", ()))
+                        pending.extend(node.attrs.get("else", ()))
+                    for parameter in fn.attrs["params"]:
+                        ty = parameter.attrs["type"]
+                        if (parameter.attrs["mutable"] or parameter.attrs.get("readonly")) and ty.name == "array" and ty.elem == Ty("u8"):
+                            qualifier = "const " if parameter.attrs.get("readonly") else ""
+                            self.raw_arrays[parameter.attrs["binding"]] = f"(({qualifier}unsigned char *)arg_{parameter.value})"
+                self.return_type=fn.attrs["return"]
+                self.owned_params=[(f"arg_{p.value}",p.attrs["type"]) for p in fn.attrs["params"] if not p.attrs["mutable"] and not p.attrs.get("readonly") and owns(p.attrs["type"],self.ir.records)]
+                for p in fn.attrs["params"]:
+                    self.env[p.value] = f"(*arg_{p.value})" if p.attrs.get("readonly") or (p.attrs["mutable"] and p.attrs["type"].name != "slice") else f"arg_{p.value}"
+                if fn.attrs.get("using"): self.caps=[(fn.attrs["using"],"u_context")]
+                self.public_entry = fn.value in self.external_functions
+                self.line(signature)
+                self.block(fn.children)
+                body = "\n".join(self.lines)
+                if self._function_emission_reuse is not None:
+                    self._function_emission_reuse.capture(
+                        fn, signature, body, self.helpers,
+                        disabled=(self.region_enabled or self.arena_enabled
+                                  or self.authority_enabled or self.provider_enabled))
+            if self._function_emission_reuse is not None:
+                emitted_helpers = set(self.helpers)
+                self.helpers = helper_accumulator | emitted_helpers
+            bodies.append(body)
             module = str(fn.token.file or "<memory>")
-            native_body = bodies[-1].removeprefix("static ")
+            native_body = body.removeprefix("static ")
             if fn.value not in self.external_functions:
                 native_body = '__attribute__((visibility("hidden"))) ' + native_body
             native_modules.setdefault(module, []).append(native_body)
