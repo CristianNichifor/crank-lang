@@ -47,6 +47,8 @@ class SemanticSessionTests(unittest.TestCase):
                 first = session.compile(path)
             phases = {event['phase'] for event in cold.events}
             assert {'checking', 'specialization checking', 'ownership', 'origins', 'IR verification'} <= phases
+            assert {'semantic session snapshot copy', 'semantic session miss checking/lowering',
+                    'semantic session publication', 'semantic session dependency key'} <= phases
             expected = lower(compile_path(path)[1]).dump()
             assert first.dump() == expected
             name = next(iter(first.functions))
@@ -59,12 +61,161 @@ class SemanticSessionTests(unittest.TestCase):
                 second = session.compile(path)
             assert second.dump() == expected
             assert 'resolution' in {event['phase'] for event in warm.events}
+            assert 'semantic session hit return copy' in {event['phase'] for event in warm.events}
             assert not ({'checking', 'specialization checking', 'ownership', 'origins', 'IR verification'} &
                         {event['phase'] for event in warm.events})
             assert second.source_inputs and second.binding_info
             assert 'poison' not in second.program.attrs
             assert next(n for n in second.program.children if n.kind == 'fn' and n.value == name) is second.functions[name]
             assert (session.hits, session.misses, session.size) == (1, 1, 1)
+        ''')
+
+    def test_miss_takes_one_private_snapshot_and_hit_takes_one_return_copy(self):
+        self.client('''
+            import copy
+            from unittest.mock import patch
+            from ir import ProgramIR
+            path = root / 'main.uni'; path.write_text('fn main()->i32{return 7}')
+            session = SemanticSession(max_entries=1)
+            original = copy.deepcopy
+            copied = []
+            def count(value, *args, **kwargs):
+                if type(value) is ProgramIR: copied.append(value)
+                return original(value, *args, **kwargs)
+            with patch('copy.deepcopy', side_effect=count):
+                first = session.compile(path)
+                assert len(copied) == 1, ('miss ProgramIR copies', len(copied))
+                assert copied[0] is first, 'Miss must return the original lowered graph'
+                copied.clear()
+                second = session.compile(path)
+                assert len(copied) == 1, ('hit ProgramIR copies', len(copied))
+                assert copied[0] is not first and copied[0] is not second
+            assert first is not second and first.dump() == second.dump()
+            assert (session.hits, session.misses, session.size) == (1, 1, 1)
+        ''')
+
+    def test_original_miss_and_each_hit_own_disjoint_mutable_graphs(self):
+        self.client('''
+            from affine import Affine
+            from frontend import Ty
+            from benchmark_semantic_session import canonical_ir_sha256
+            path = root / 'main.uni'
+            path.write_text('type Pair {left:i32,right:i32} '
+                            'fn main()->i32 {let pair=Pair{left:7,right:9} return pair.left+pair.right}')
+            session = SemanticSession(max_entries=1)
+            first = session.compile(path)
+            snapshot = next(iter(session._entries.values()))
+            def mutable_ids(value, seen=None):
+                if seen is None: seen = set()
+                if isinstance(value, (Ty, Affine)) or value is None or type(value) in (str,int,float,bool,bytes):
+                    return set()
+                identity = id(value)
+                if identity in seen: return set()
+                seen.add(identity)
+                if type(value) is dict:
+                    children = [child for pair in value.items() for child in pair]
+                    result = {identity}
+                elif type(value) in (list,set,tuple,frozenset):
+                    children = value
+                    result = {identity} if type(value) in (list,set) else set()
+                else:
+                    children = [vars(value)]
+                    result = {identity}
+                for child in children: result.update(mutable_ids(child,seen))
+                return result
+            def aliases(ir):
+                assert ir.functions['main'] is next(n for n in ir.program.children
+                    if n.kind == 'fn' and n.value == 'main')
+            aliases(first); aliases(snapshot)
+            expected = canonical_ir_sha256(first)
+            assert canonical_ir_sha256(snapshot) == expected
+            assert mutable_ids(first).isdisjoint(mutable_ids(snapshot))
+            # Poison every major mutable category reachable from the original
+            # miss result, including nested attributes and diagnostic tokens.
+            first.functions['main'].attrs['caller_poison'] = {'values':[1]}
+            first.functions['main'].token.line = 999
+            first.functions['main'].children.clear()
+            first.program.attrs['caller_poison'] = True
+            record = next(iter(first.records.values()))
+            record.attrs['caller_poison'] = ['record']
+            record.token.file = 'caller-mutated.uni'
+            first.binding_info.clear(); first.source_inputs.clear(); first.analysis_stats.clear()
+            assert canonical_ir_sha256(snapshot) == expected
+            second = session.compile(path)
+            aliases(second)
+            assert canonical_ir_sha256(second) == expected
+            assert mutable_ids(second).isdisjoint(mutable_ids(first) | mutable_ids(snapshot))
+            second.program.children.clear()
+            second.records.clear()
+            third = session.compile(path)
+            aliases(third)
+            assert canonical_ir_sha256(third) == expected
+            assert mutable_ids(third).isdisjoint(mutable_ids(second) | mutable_ids(snapshot))
+            assert (session.hits, session.misses, session.size) == (2,1,1)
+        ''')
+
+    def test_failed_miss_copy_or_edited_compile_keeps_prior_entry_at_capacity_one(self):
+        self.client('''
+            import copy
+            from unittest.mock import patch
+            from frontend import Fault
+            from ir import ProgramIR
+            path = root / 'main.uni'; source = 'fn main()->i32{return 7}'
+            path.write_text(source)
+            session = SemanticSession(max_entries=1)
+            expected = session.compile(path).dump()
+            before = (session.hits, session.misses, session.size)
+            snapshot = next(iter(session._entries.values()))
+            original = copy.deepcopy
+            attempts = []
+            class SnapshotFailure(Exception): pass
+            def fail_snapshot(value,*args,**kwargs):
+                if type(value) is ProgramIR:
+                    attempts.append(value)
+                    raise SnapshotFailure('snapshot allocation failed')
+                return original(value,*args,**kwargs)
+            path.write_text('fn main()->i32{return 9}')
+            with patch('copy.deepcopy', side_effect=fail_snapshot):
+                try: session.compile(path)
+                except SnapshotFailure: pass
+                else: raise AssertionError('failed snapshot was published')
+            assert len(attempts) == 1
+            assert (session.hits, session.misses, session.size) == before
+            assert next(iter(session._entries.values())) is snapshot
+            path.write_text('fn main()->i32{return true}')
+            for _ in range(2):
+                try: session.compile(path)
+                except Fault: pass
+                else: raise AssertionError('failed edited compile was cached')
+                assert (session.hits, session.misses, session.size) == before
+                assert next(iter(session._entries.values())) is snapshot
+            path.write_text(source)
+            assert session.compile(path).dump() == expected
+            assert (session.hits, session.misses, session.size) == (1,1,1)
+            path.write_text('fn main()->i32{return 9}')
+            session.compile(path)
+            assert (session.hits, session.misses, session.size) == (1,2,1)
+        ''')
+
+    def test_downstream_emission_and_profile_validation_do_not_mutate_snapshot(self):
+        self.client('''
+            from backend import CBackend
+            from direct_wasm import DirectWasmBackend
+            from resource_profile import prepare_freestanding
+            from benchmark_semantic_session import canonical_ir_sha256
+            path = root / 'main.uni'; path.write_text('fn main()->i32{return 7}')
+            session = SemanticSession(max_entries=1)
+            first = session.compile(path)
+            expected = canonical_ir_sha256(first)
+            CBackend(first).generate()
+            DirectWasmBackend(first).generate()
+            prepare_freestanding(first)
+            CBackend(first,profile='freestanding').generate()
+            first.functions['main'].attrs['downstream_poison'] = ['mutable']
+            first.source_inputs.clear()
+            second = session.compile(path)
+            assert canonical_ir_sha256(second) == expected
+            assert (session.hits,session.misses,session.size) == (1,1,1)
         ''')
 
     def test_bounded_lru_clear_close_and_successful_only_publication(self):
