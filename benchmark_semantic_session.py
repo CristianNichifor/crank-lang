@@ -39,7 +39,7 @@ def stats(values):
 def canonical_ir_sha256(ir):
     """Stream complete supported IR graphs, preserving aliases without repr.
 
-    Object numbers follow deterministic sorted-field traversal. Active backedges
+    Object numbers follow deterministic insertion-order traversal. Active backedges
     fail closed; repeated completed objects emit references rather than duplicate
     potentially large subgraphs. No semantic/dynamic record fields are omitted.
     """
@@ -99,7 +99,7 @@ def canonical_ir_sha256(ir):
             visit(vars(value))
         elif type(value) is dict:
             emit(str(len(value)))
-            for k in sorted(value, key=lambda k: encoded_key(key(k))):
+            for k in value:
                 visit(k); visit(value[k])
         else:
             emit(str(len(value)))

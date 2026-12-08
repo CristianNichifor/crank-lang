@@ -36,9 +36,11 @@ The compile interval excludes source generation and edits, expected-checksum
 calculation, result validation, JSON serialization, process startup and
 bootstrap. Reported samples therefore describe requests made by an already
 running client. They must not be used as subprocess startup or end-to-end build
-speedups. Verification compares a canonical fingerprint of the complete supported IR
-graph against dedicated fresh-compilation references, including binding/source
-metadata and graph aliases. Unsupported graph state is rejected rather than
+speedups. Verification compares an ordered-graph fingerprint of the complete supported
+IR against dedicated fresh-compilation references, including binding/source
+metadata and graph aliases. Mapping insertion order is preserved: record
+initializer field order determines evaluation order and side effects. Only
+explicitly unordered sets are normalized without order. Unsupported graph state is rejected rather than
 falling back to incomplete dumps or object representations. Fingerprinting is outside the compile timer but
 inside the process RSS history. This checks structural equivalence to full
 compilation; it is not an independent evaluator, guest execution, or a backend

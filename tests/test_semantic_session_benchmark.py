@@ -1,5 +1,7 @@
 """Small evidence-contract tests for persistent compile comparisons."""
 import copy
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
 import tempfile
@@ -40,13 +42,49 @@ class SemanticSessionBenchmarkTests(unittest.TestCase):
         fingerprint = bench.canonical_ir_sha256(shared)
         reordered = copy.deepcopy(shared)
         reordered.functions = dict(reversed(list(reordered.functions.items())))
-        self.assertEqual(bench.canonical_ir_sha256(reordered), fingerprint)
+        self.assertNotEqual(bench.canonical_ir_sha256(reordered), fingerprint)
         unshared = copy.deepcopy(shared)
         unshared.functions['b'] = copy.deepcopy(unshared.functions['b'])
         self.assertNotEqual(bench.canonical_ir_sha256(unshared), fingerprint)
         shared.future_cycle = shared
         with self.assertRaises((ValueError, TypeError)):
             bench.canonical_ir_sha256(shared)
+
+    def test_record_field_evaluation_order_changes_graph_fingerprint(self):
+        from conformance import checked
+        from frontend import expression_children
+        from runtime import Interpreter
+        with tempfile.TemporaryDirectory() as directory:
+            entry = Path(directory) / 'main.uni'
+            entry.write_text(
+                'type Pair { first: i32, second: i32 }\n'
+                'fn tick(n: i32)->i32 { print(n) return n }\n'
+                'fn main()->i32 { let pair = Pair { first: tick(1), second: tick(2) } '
+                'return pair.first + pair.second }')
+            original = checked(entry)
+        changed = copy.deepcopy(original)
+        pending = [changed.functions['main']]
+        while pending:
+            node = pending.pop()
+            if node.kind == 'record':
+                fields = node.attrs['fields']
+                self.assertEqual(list(fields), ['first', 'second'])
+                self.assertTrue(all(value.kind == 'call' for value in fields.values()))
+                # Preserve expression nodes/tokens and values; reverse only order.
+                node.attrs['fields'] = dict(reversed(list(fields.items())))
+                break
+            pending.extend(expression_children(node))
+        else:
+            self.fail('Expected a real lowered record constructor')
+        before = bench.canonical_ir_sha256(original)
+        self.assertEqual(bench.canonical_ir_sha256(copy.deepcopy(original)), before)
+        self.assertNotEqual(bench.canonical_ir_sha256(changed), before)
+        for ir, trace in ((original, '1\n2\n'), (changed, '2\n1\n')):
+            output = StringIO()
+            with redirect_stdout(output):
+                value = Interpreter(ir).invoke(ir.functions['main'], {})
+            self.assertEqual(value, 3)
+            self.assertEqual(output.getvalue(), trace)
 
     def test_statistics_refuse_empty_evidence(self):
         self.assertEqual(bench.stats([4, 1, 3, 2]), {'median': 2.5, 'min': 1, 'max': 4})
