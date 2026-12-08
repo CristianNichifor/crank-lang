@@ -101,6 +101,32 @@ class FunctionSnapshotContextTests(unittest.TestCase):
         self.assertEqual(second.attrs['return_origins'], [0])
         self.assertEqual(thaw_function(snapshot).attrs['return_origins'], [0])
 
+    def test_compact_images_preserve_state_aliases_and_snapshot_context(self):
+        from immutable_ir import _CheckedGeneration, _ImageBuilder, _thaw_lowered_body, SnapshotError
+        ir = self.compile()
+        function = ir.functions['borrowed_view']
+        function.attrs['token_state'] = vars(function.token)
+        function.attrs['container_kinds'] = ([1], (2,), {3}, frozenset({4}))
+        image = _ImageBuilder.capture(function)
+        first = _thaw_lowered_body(image)
+        second = _thaw_lowered_body(image)
+        self.assertIs(first.attrs['token_state'], vars(first.token))
+        self.assertIsNot(first.attrs['token_state'], second.attrs['token_state'])
+        self.assertEqual(tuple(map(type, first.attrs['container_kinds'])),
+                         (list, tuple, set, frozenset))
+        expected = freeze_function(ir, 'borrowed_view')
+        generation = _CheckedGeneration(ir, 'borrowed_view')
+        function.attrs.clear()
+        ir.binding_info.clear()
+        self.assertEqual(generation.snapshot().graph, expected.graph)
+        self.assertIs(generation.snapshot(), generation.snapshot())
+        function.attrs['cycle'] = function
+        with self.assertRaises(SnapshotError):
+            _ImageBuilder.capture(function)
+        function.attrs['cycle'] = object()
+        with self.assertRaises(TypeError):
+            _ImageBuilder.capture(function)
+
     def test_snapshot_payload_is_deeply_immutable_including_context(self):
         snapshot, = freeze_functions(self.compile(), ('borrowed_view',))
         seen = set()
