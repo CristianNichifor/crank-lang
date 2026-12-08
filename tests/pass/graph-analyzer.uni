@@ -1,0 +1,39 @@
+module tests.pass.graph_analyzer
+
+import applications.graph_analyzer.parser.{parse}
+import applications.graph_analyzer.analysis.{has_cycle}
+import applications.graph_analyzer.model.{node_count,edge_count}
+
+fn cyclic_fixture() -> !void {
+    let graph = try parse([24]u8 {97,32,45,62,32,98,10,97,32,45,62,32,98,10,98,45,62,99,10,120,45,62,120,10})
+    assert_eq(node_count(graph), 4)
+    assert_eq(edge_count(graph), 3)
+    assert(try has_cycle(graph))
+    return
+}
+
+fn acyclic_fixture() -> !void {
+    let graph = try parse([13]u8 {10,32,32,10,97,45,62,98,10,98,45,62,99})
+    assert_eq(node_count(graph), 3)
+    assert_eq(edge_count(graph), 2)
+    assert(!try has_cycle(graph))
+    return
+}
+
+test "graph analyzer owns and releases cyclic deduplicated graph" {
+    cyclic_fixture() catch assert(false)
+    assert_eq(live_allocations(), 0)
+}
+
+test "graph analyzer owns and releases acyclic graph" {
+    acyclic_fixture() catch assert(false)
+    assert_eq(live_allocations(), 0)
+}
+
+fn main() -> !void {
+    try cyclic_fixture()
+    assert_eq(live_allocations(), 0)
+    try acyclic_fixture()
+    assert_eq(live_allocations(), 0)
+    return
+}

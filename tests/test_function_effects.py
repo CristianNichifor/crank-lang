@@ -1,0 +1,149 @@
+"""Standalone conservative transitive function effect analysis."""
+from pathlib import Path
+import tempfile
+import unittest
+
+from conformance import checked
+from frontend import Node, Ty
+from function_effects import compute_function_effects
+
+
+class FunctionEffectsTests(unittest.TestCase):
+    def program(self, source):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'program.uni'
+            path.write_text(source)
+            return checked(path)
+
+    def effects(self, source):
+        return compute_function_effects(self.program(source))
+
+    def test_scalar_and_recursive_transitive_summaries(self):
+        summaries = self.effects('''
+            fn scalar(x:i32)->i32 {return x}
+            fn pure_rec(n:i32)->i32 {if n>0 {return pure_rec(n-1)} return 0}
+            fn observe()->u64 {return identity_token()}
+            fn relay()->u64 {return observe()}
+        ''')
+        self.assertFalse(summaries['scalar']['may_unknown'])
+        self.assertFalse(summaries['scalar']['may_mutable_state'])
+        self.assertFalse(summaries['pure_rec']['may_mutable_state'])
+        self.assertTrue(summaries['pure_rec']['may_diverge'])
+        self.assertTrue(summaries['observe']['may_mutable_state'])
+        self.assertTrue(summaries['observe']['may_trap'])
+        self.assertTrue(summaries['relay']['may_mutable_state'])
+
+    def test_io_allocator_cleanup_and_mutation(self):
+        summaries = self.effects('''
+            fn output()->void {print(1)}
+            fn allocate()->!Buffer(u8) {return buffer(u8,1)}
+            fn release(b:Buffer(u8)) {}
+            fn mutate(x:mut i32) {x=2}
+            fn read_allocations()->usize {return live_allocations()}
+        ''')
+        self.assertTrue(summaries['output']['may_io'])
+        self.assertTrue(summaries['allocate']['may_allocate'])
+        self.assertTrue(summaries['release']['may_release'])
+        self.assertTrue(summaries['mutate']['may_mutable_state'])
+        self.assertTrue(summaries['read_allocations']['may_mutable_state'])
+
+    def test_foreign_and_unknown_fail_closed(self):
+        ir = self.program('fn helper()->i32 {return 1}')
+        function = ir.functions['helper']
+        call = Node('call', function.token, children=[Node('name', function.token, 'future_builtin')], attrs={'resolved': Ty('i32')})
+        function.children.insert(0, call)
+        summary = compute_function_effects(ir)['helper']
+        self.assertTrue(summary['may_unknown'])
+        for flag in ('may_mutable_state', 'may_io', 'may_allocate', 'may_release',
+                     'may_allocator_mutation', 'may_foreign', 'may_trap', 'may_diverge'):
+            self.assertTrue(summary[flag], flag)
+        self.assertTrue(summary['may_mutable_state'])
+        self.assertTrue(summary['may_io'])
+        self.assertTrue(summary['may_allocate'])
+        ir.foreign_functions['foreign_fn'] = Node('fn', function.token, attrs={'params': [], 'return': Ty('i32')})
+        call.children[0].value = 'foreign_fn'
+        summary = compute_function_effects(ir)['helper']
+        self.assertTrue(summary['may_foreign'])
+        self.assertTrue(summary['may_release'])
+
+    def test_unknown_node_is_conservative(self):
+        ir = self.program('fn helper()->i32 {return 1}')
+        function = ir.functions['helper']
+        function.children.insert(0, Node('future_statement', function.token))
+        summary = compute_function_effects(ir)['helper']
+        self.assertTrue(summary['may_unknown'])
+        for flag in ('may_mutable_state', 'may_io', 'may_allocate', 'may_release',
+                     'may_allocator_mutation', 'may_foreign', 'may_trap', 'may_diverge'):
+            self.assertTrue(summary[flag], flag)
+
+    def test_allocator_operations_and_traps_are_conservative(self):
+        summaries = self.effects('''
+            fn grow(b:mut Buffer(u8))->!void {try buffer_grow(mut b, 2) return}
+            fn inspect(b:Buffer(u8), i:usize)->u8 {return b[i]}
+            fn arithmetic(x:i32, y:i32)->i32 {return (x+y)*y}
+        ''')
+        self.assertTrue(summaries['grow']['may_allocate'])
+        self.assertTrue(summaries['grow']['may_release'])
+        self.assertTrue(summaries['inspect']['may_trap'])
+        self.assertTrue(summaries['arithmetic']['may_trap'])
+
+    def test_native_provider_cleanup_may_call_foreign_callback(self):
+        ir = self.program('fn consume(b:Buffer(u8)) {}')
+        ir.native_providers = {'fixture': object()}
+        summary = compute_function_effects(ir)['consume']
+        self.assertTrue(summary['may_release'])
+        self.assertTrue(summary['may_foreign'])
+        self.assertTrue(summary['may_unknown'])
+        for flag in ('may_mutable_state', 'may_io', 'may_allocate', 'may_release',
+                     'may_allocator_mutation', 'may_trap', 'may_diverge'):
+            self.assertTrue(summary[flag], flag)
+
+    def test_unknown_node_value_fails_closed(self):
+        ir = self.program('fn helper()->i32 {return 1}')
+        ir.functions['helper'].children.insert(0, None)
+        summary = compute_function_effects(ir)['helper']
+        self.assertTrue(summary['may_unknown'])
+        for flag in ('may_mutable_state', 'may_io', 'may_allocate', 'may_release',
+                     'may_allocator_mutation', 'may_foreign', 'may_trap', 'may_diverge'):
+            self.assertTrue(summary[flag], flag)
+
+    def test_long_helper_chain_and_mutual_recursion(self):
+        token = self.program('fn seed()->i32 {return 1}').functions['seed'].token
+        functions = {}
+        count = 2000
+        for index in range(count):
+            name = 'f' + str(index)
+            target = ('f' + str(index + 1)) if index + 1 < count else 'effect'
+            fn = Node('fn', token, name, children=[Node('call', token, children=[Node('name', token, target)])], attrs={'params': []})
+            functions[name] = fn
+        functions['effect'] = Node('fn', token, 'effect', children=[Node('call', token, children=[Node('name', token, 'identity_token')])], attrs={'params': []})
+        functions['left'] = Node('fn', token, 'left', children=[Node('call', token, children=[Node('name', token, 'right')])], attrs={'params': []})
+        functions['right'] = Node('fn', token, 'right', children=[Node('call', token, children=[Node('name', token, 'left')])], attrs={'params': []})
+        class FakeIR:
+            records = {}
+            foreign_functions = {}
+            native_providers = {}
+            def __init__(self): self.functions = functions
+            def call_parts(self, node): return node.children[0].value, node.children[1:]
+        summaries = compute_function_effects(FakeIR())
+        self.assertTrue(summaries['f0']['may_mutable_state'])
+        self.assertTrue(summaries['left']['may_diverge'])
+        self.assertTrue(summaries['right']['may_diverge'])
+
+    def test_summary_is_insertion_order_independent_and_does_not_mutate_ir(self):
+        source = '''
+            fn leaf()->u64 {return identity_token()}
+            fn relay()->u64 {return leaf()}
+            fn scalar()->i32 {return 1}
+        '''
+        ir = self.program(source)
+        before = ir.dump()
+        first = compute_function_effects(ir)
+        self.assertEqual(ir.dump(), before)
+        ir.functions = dict(reversed(tuple(ir.functions.items())))
+        second = compute_function_effects(ir)
+        self.assertEqual(first, second)
+
+
+if __name__ == '__main__':
+    unittest.main()

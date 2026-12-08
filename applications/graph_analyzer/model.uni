@@ -1,0 +1,23 @@
+module applications.graph_analyzer.model
+import core.map.{Map,new,contains,get,add}
+import core.text.{Text,from_slice}
+type Edge { from: usize, to: usize }
+export type Graph { names: Buffer(Text), edges: Buffer(Edge), index: Map(usize) }
+export fn empty() -> !Graph { return Graph { names: try buffer_reserve(Text, 256), edges: try buffer_reserve(Edge, 1024), index: try new(usize, 0) } }
+export fn node_count(graph: ref Graph) -> usize { return graph.names.len }
+export fn edge_count(graph: ref Graph) -> usize { return graph.edges.len }
+export fn intern(graph: mut Graph, name: []u8) -> !usize {
+ if contains(usize, mut graph.index, name) { return try get(usize, mut graph.index, name) }
+ if graph.names.len >= 256 { return fail("graph limit exceeded") }
+ let id = graph.names.len
+ let text = try from_slice(name)
+ try add(usize, mut graph.index, name, id)
+ try buffer_push(mut graph.names, move text)
+ return id
+}
+export fn add_edge(graph: mut Graph, from: usize, to: usize) -> !void {
+ for edge in graph.edges { if edge.from == from and edge.to == to { return } }
+ if graph.edges.len >= 1024 { return fail("graph limit exceeded") }
+ try buffer_push(mut graph.edges, Edge {from: from, to: to})
+ return
+}

@@ -55,8 +55,18 @@ def evaluate(source, action="run", name="playground.uni", steps=200_000, compile
               "issues": [{"code": d.code, "message": d.message, "line": d.token.line, "column": d.token.col, "start": d.token.start, "end": d.token.end, "hint": d.hint} for d in diagnostics],
               "tokens": len(parser.lossless) if parser else None, "functions": list(checker.functions), "steps": 0}
     if not diagnostics:
-        vm = Interpreter(typed, emit, steps, input_reader, emit_bytes)
         try:
+            if action == "effects":
+                from function_effects import compute_function_effects
+                report = {
+                    "schema": "uni.function_effects",
+                    "version": 1,
+                    "scope": "Informational may-effects only; this report certifies neither purity nor optimization safety.",
+                    "functions": compute_function_effects(typed),
+                }
+                output.append(json.dumps(report, indent=2, sort_keys=True))
+            else:
+                vm = Interpreter(typed, emit, steps, input_reader, emit_bytes)
             if action == "run":
                 value = vm.run()
                 if isinstance(value, Result):
@@ -82,8 +92,9 @@ def evaluate(source, action="run", name="playground.uni", steps=200_000, compile
             elif action == "check": output.append("Type and access checks passed.")
             elif action == "ast": output.append(json.dumps(ast.dump(), indent=2))
             elif action == "ir": output.append(json.dumps(typed.dump(), indent=2))
+            elif action == "effects": pass
             else: raise ValueError(f"Unknown action {action}")
-            result["steps"] = vm.steps
+            if action != "effects": result["steps"] = vm.steps
         except Fault as e:
             result["ok"] = False
             result["diagnostics"].append(e.diagnostic.render(source, name))
@@ -160,7 +171,7 @@ def play():
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
-    for command in ["run", "check", "test", "ast", "tokens", "ir"]:
+    for command in ["run", "check", "test", "ast", "tokens", "ir", "effects"]:
         s = sub.add_parser(command)
         s.add_argument("file")
         s.add_argument("--json", action="store_true", help="Emit machine-readable diagnostics and results")
