@@ -169,7 +169,9 @@ class SelfhostParserTests(unittest.TestCase):
     def test_first_syntax_error_matches_frontend_token_span(self):
         for source in ('fn broken(x:i32 -> i32 { return x }',
                        'fn broken()->i32 { return (1 + ) }',
-                       'fn broken()->i32 { return x } trailing'):
+                       'fn broken()->i32 { return x } trailing',
+                       'fn broken()->f64 { return 1e+ }',
+                       'fn broken(x:i32 -> i32 { return 1e+ }'):
             with self.subTest(source=source):
                 _, diagnostic = _python_tree(source)
                 self.assertIsNotNone(diagnostic)
@@ -191,18 +193,28 @@ class SelfhostParserTests(unittest.TestCase):
 
     def test_unsupported_declarations_statements_and_owned_cleanup_are_explicit(self):
         cases = (
-            'type Pair {left:i32}',
-            'fn branch(x:bool)->i32 { if x {return 1} return 0 }',
-            'fn owner(x:Buffer(u8))->void { return }',
-            'fn mutable()->i32 { mut x:i32 = 1 return x }',
+            ('type Pair {left:i32}', 'type'),
+            ('fn branch(x:bool)->i32 { if x {return 1} return 0 }', 'if'),
+            ('fn owner(x:Buffer(u8))->void { return }', 'Buffer'),
+            ('fn mutable()->i32 { mut x:i32 = 1 return x }', 'mut'),
+            ('fn needs()->void using IO { return }', 'using'),
+            ('fn comptime_type(comptime T:Type)->void { return }', 'comptime'),
+            ('fn array()->[4]i32 { return 0 }', '['),
+            ('fn error()->!i32 { return 0 }', '!'),
+            ('fn borrowed(x:ref i32)->void { return }', 'ref'),
+            ('fn mutable(x:mut i32)->void { return }', 'mut'),
+            ('fn call()->i32 { work() return 1 }', 'work'),
+            ('fn call_then_let()->i32 { work() let value = 1 return value }', 'work'),
         )
-        for source in cases:
+        for source, unsupported in cases:
             with self.subTest(source=source):
                 run = self.parse_worker(source)
                 self.assertEqual(run.returncode, 0, run.stderr.decode('utf-8', 'replace'))
                 _, error = _flat_tree(source, run.stdout)
                 self.assertIsNotNone(error)
                 self.assertEqual(error[0], 'E900')
+                self.assertEqual((int(error[2]), int(error[3])),
+                                 (source.rindex(unsupported), source.rindex(unsupported) + len(unsupported)))
 
     def test_recursion_depth_and_flat_node_edge_budgets_are_enforced(self):
         self.assert_matches_frontend('fn nested()->i32 { return ' + ('(' * 20) + '1' + (')' * 20) + ' }')
@@ -236,6 +248,14 @@ class SelfhostParserTests(unittest.TestCase):
         start, end, line, col = map(int, error[3:7])
         first = source.index(b'\xc3')
         self.assertEqual((start, end, line, col), (first, first + 1, 1, first + 1))
+        malformed_then_non_ascii = b'fn bad()->i32 { return 1e+ \xc3 }'
+        run = self.parse_worker(malformed_then_non_ascii)
+        self.assertEqual(run.returncode, 0, run.stderr.decode('utf-8', 'replace'))
+        later_error = run.stdout.decode('ascii').splitlines()[0].split()
+        bad_byte = malformed_then_non_ascii.index(b'\xc3')
+        self.assertEqual(later_error[:2], ['ERR', 'E001'])
+        self.assertEqual(tuple(map(int, later_error[3:7])),
+                         (bad_byte, bad_byte + 1, 1, bad_byte + 1))
 
 
 if __name__ == '__main__':
