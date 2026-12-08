@@ -177,6 +177,33 @@ The previous successful snapshot remains retained until a miss has completed its
 copy and consistency checks and publishes a replacement. A failed miss preserves
 that entry and the successful-request counters.
 
+Successful edits now supersede the previous snapshot for the same absolute
+invocation path, instead of retaining multiple historical revisions of that
+entry until LRU eviction. Retargeting an entry symlink therefore replaces that
+entry's previous revision; distinct invocation paths remain separate LRU entries.
+Publication stages the replacement maps before changing the session state. The
+entry bound still is not a byte limit: compilation temporarily needs the old
+snapshot, the new result, and its private snapshot, and callers can retain returned
+IR independently.
+
+On a miss, the private recording loader checks and consumes its own freshly
+discovered program through a one-shot method. Eligible nongeneric functions use
+their existing nodes as lowering work items, avoiding their function-root deep
+copy. Immutable signature records preserve forward and recursive call lookup
+while bodies change. This path still runs every checking, ownership, provenance,
+cleanup and IR-validation pass. Scalar signatures do not imply owner-free bodies.
+Generic definitions, tests and global declarations retain their copy paths;
+native-only source and functions sharing the program-root token conservatively
+fall back to copying. Ordinary `lower(checker)` remains reusable and independent
+of its input. A consumed checker cannot be lowered again, including after failure.
+This is private ownership transfer inside the trusted session producer, not a
+public API for sharing or mutating arbitrary caller-supplied graphs.
+
+These changes establish fewer function copies and bounded revision retention,
+not a measured CPU-time or peak-RSS improvement. Whole-application regressions
+compare complete IR graphs, native C bundles and Direct Wasm bytes against fresh
+clone-based lowering.
+
 Existing `compiler_profile.phase` scopes expose these session stages when a
 recorder is explicitly installed: `semantic session runtime identity`,
 `semantic session discovery`, `semantic session dependency manifest`,

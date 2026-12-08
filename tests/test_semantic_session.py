@@ -13,6 +13,47 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class SemanticSessionTests(unittest.TestCase):
+    def test_compiler_application_dependency_edit_and_failure_match_fresh(self):
+        workload = self.root / 'workload'
+        shutil.copytree(ROOT / 'examples/compiler-workload', workload)
+        self.client('''
+            from backend import CBackend
+            from benchmark_semantic_session import canonical_ir_sha256
+            from direct_wasm import DirectWasmBackend
+            from frontend import Fault
+            from ir import lower
+            from modules import compile_path
+            path = root / 'workload/main.uni'
+            dependency = root / 'workload/lexer.uni'
+            session = SemanticSession(max_entries=4)
+            def bundle(ir):
+                fingerprint = canonical_ir_sha256(ir)
+                c = CBackend(ir)
+                generated, manifest = c.generate()
+                return (fingerprint, generated, manifest, c.native_header,
+                        tuple(c.native_modules.items()), c.native_entry,
+                        DirectWasmBackend(ir).generate())
+            def verify():
+                _, checker, diagnostics, _ = compile_path(path)
+                assert not diagnostics
+                assert bundle(session.compile(path)) == bundle(lower(checker))
+            verify()
+            verify()
+            original = dependency.read_text()
+            dependency.write_text(original + '\\n// dependency revision\\n')
+            verify()
+            assert (session.hits, session.misses, session.size) == (1, 2, 1)
+            dependency.write_text(original + '\\nfn broken(\\n')
+            before = (session.hits, session.misses, session.size)
+            try: session.compile(path)
+            except Fault: pass
+            else: raise AssertionError('invalid dependency accepted')
+            assert (session.hits, session.misses, session.size) == before
+            dependency.write_text(original + '\\n// dependency revision\\n')
+            verify()
+            assert session.hits == 2
+        ''')
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

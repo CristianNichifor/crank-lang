@@ -10,6 +10,9 @@ import affine
 from collections import deque
 from frontend import Node, Ty, VOID, Fault, Checker, NUMBERS, TYPE_OPERAND_POSITIONS, borrowed_type, native_only_feature_token
 
+_OWNED_LOWERING_CONSUMED = "_ir_owned_lowering_consumed"
+
+
 @dataclass
 class ProgramIR:
     functions: dict = field(default_factory=dict)
@@ -39,9 +42,41 @@ class ProgramIR:
             result["native_providers"] = [n.dump() for n in self.native_providers.values()]
         return result
 
+
+@dataclass(frozen=True)
+class _FunctionParameter:
+    value: str
+    type: Ty
+    comptime: bool
+
+
+@dataclass(frozen=True)
+class _FunctionSignature:
+    params: tuple[_FunctionParameter, ...]
+    foreign: bool
+    return_type: Ty
+
+
 class Lowerer:
-    def __init__(self, checker):
+    def __init__(self, checker, *, _owned_entry=False):
+        consumed = getattr(checker, "__dict__", {}).get(_OWNED_LOWERING_CONSUMED, False)
+        if consumed and not _owned_entry:
+            raise RuntimeError("Checker was already consumed by owned lowering")
+        if _owned_entry and not consumed:
+            raise RuntimeError("Owned lowering entry requires a consumed checker")
         self.checker = checker
+        self.source_function_names = frozenset(checker.functions)
+        self.function_signatures = {
+            name: _FunctionSignature(
+                tuple(_FunctionParameter(param.value, param.attrs["type"],
+                                         param.attrs["comptime"])
+                      for param in fn.attrs["params"]),
+                bool(fn.attrs.get("foreign")),
+                fn.attrs["return"],
+            )
+            for name, fn in checker.functions.items()
+        }
+        self._transfer_owned_functions = _owned_entry
         self.data = checker.data.fork()
         self.ir = ProgramIR(native_providers=copy.deepcopy(checker.native_providers), records=copy.deepcopy(checker.records), contexts=copy.deepcopy(checker.contexts))
         # Generic definitions may disappear during specialization. Preserve their
@@ -74,27 +109,53 @@ class Lowerer:
 
     def specialize(self, name, mapping, site=None):
         original = self.checker.functions[name]
-        identity = (name,tuple((p.value,mapping[p.value]) for p in original.attrs["params"] if p.attrs["comptime"]))
+        signature = self.function_signatures[name]
+        identity = (name, tuple((param.value, mapping[param.value])
+                                for param in signature.params if param.comptime))
         if identity in self.specializations: return self.specializations[identity]
         if mapping and sum(bool(k[1]) for k in self.specializations) >= affine.MAX_SPECIALIZATIONS:
             raise Fault("E183", "Module exceeds 256 compile-time specializations", original.token)
         key = name
         if mapping:
             key = name + "__ct_" + str(len(self.specializations))
-            while key in self.checker.functions or key in self.ir.functions: key += "_"
+            while key in self.source_function_names or key in self.ir.functions: key += "_"
         self.specializations[identity] = key
         if mapping and site is not None: self.specialization_sites[key] = site
-        integer_names = {p.value for p in original.attrs["params"] if p.attrs["comptime"] and p.attrs["type"] == Ty("usize")}
+        integer_names = {param.value for param in signature.params
+                         if param.comptime and param.type == Ty("usize")}
         for condition in affine.constraints(original.attrs.get("constraints", []),integer_names):
             required = condition.substitute(mapping,original.token)
             if required.terms or required.constant < 0: raise Fault("E182", "Unsatisfied compile-time constraint", original.token)
-        fn = copy.deepcopy(original)
+        fn = (original if self._can_transfer_owned_function(original, signature, mapping)
+              else copy.deepcopy(original))
         fn.value = key
-        fn.attrs["params"] = [p for p in fn.attrs["params"] if not p.attrs["comptime"]]
+        fn.attrs["params"] = [p for p, param in zip(fn.attrs["params"], signature.params)
+                               if not param.comptime]
         fn.attrs["constraints"] = []
         self.ir.functions[key] = fn
         self.pending.append((fn, mapping))
         return key
+
+    def _can_transfer_owned_function(self, fn, signature, mapping):
+        if (not self._transfer_owned_functions or mapping
+                or self.ir.source_native_only_token is not None
+                or type(fn) is not Node or fn.kind != "fn"
+                or fn.token is self.checker.program.token
+                or signature.foreign or any(param.comptime for param in signature.params)
+                or fn.attrs.get("constraints") or fn.attrs.get("using") is not None):
+            return False
+        scalar_names = NUMBERS | {"bool"}
+
+        def scalar(ty):
+            return (type(ty) is Ty and ty.name in scalar_names
+                    and ty.elem is None and ty.size is None and not ty.args)
+
+        return (all(scalar(param.type)
+                    and not fn.attrs["params"][index].attrs.get("mutable")
+                    and not fn.attrs["params"][index].attrs.get("readonly")
+                    for index, param in enumerate(signature.params))
+                and (scalar(signature.return_type)
+                     or signature.return_type == VOID))
 
     def node(self, n, mapping):
         self.token = n.token
@@ -130,21 +191,22 @@ class Lowerer:
         if n.kind == "call":
             name, args = self.checker.call_parts(n)
             n.attrs.pop("force_ufcs", None)
-            if name in self.checker.functions and not self.checker.functions[name].attrs.get("foreign"):
-                params = self.checker.functions[name].attrs["params"]
+            signature = self.function_signatures.get(name)
+            if signature is not None and not signature.foreign:
+                params = signature.params
                 bindings = {}
-                for p,a in zip(params,args):
-                    if not p.attrs["comptime"]: continue
-                    if p.attrs["type"] == Ty("Type"):
-                        bindings[p.value] = self.subst(a.attrs["comptime_type"], mapping)
-                    else: bindings[p.value] = affine.concrete(affine.expression(a).substitute(mapping,a.token),a.token)
+                for param, a in zip(params, args):
+                    if not param.comptime: continue
+                    if param.type == Ty("Type"):
+                        bindings[param.value] = self.subst(a.attrs["comptime_type"], mapping)
+                    else: bindings[param.value] = affine.concrete(affine.expression(a).substitute(mapping,a.token),a.token)
                 name = self.specialize(name, bindings, self.active_instantiation or n.token)
                 injections = n.attrs.get("allocator_injections", {})
                 if injections:
                     n.attrs["allocator_injections"] = {new_index: injections[old_index]
-                        for new_index, old_index in enumerate(i for i, p in enumerate(params) if not p.attrs["comptime"])
+                        for new_index, old_index in enumerate(i for i, p in enumerate(params) if not p.comptime)
                         if old_index in injections}
-                args = [a for p, a in zip(params, args) if not p.attrs["comptime"]]
+                args = [a for a, param in zip(args, params) if not param.comptime]
             n.children = [Node("name", n.token, name), *args]
             n.attrs["callee"] = name
             for i, a in enumerate(args):
@@ -161,6 +223,9 @@ class Lowerer:
         for c in n.attrs.get("fields", {}).values(): self.node(c, mapping)
 
     def lower(self):
+        consumed = getattr(self.checker, "__dict__", {}).get(_OWNED_LOWERING_CONSUMED, False)
+        if consumed != self._transfer_owned_functions:
+            raise RuntimeError("Checker lowering mode does not match its ownership state")
         from compiler_profile import phase
         symbols = {node.attrs["c_symbol"]: ("provider", node) for node in self.ir.native_providers.values()}
         with phase("specialization"):
@@ -260,7 +325,25 @@ class Lowerer:
             verify_ir(self.ir)
         return self.ir
 
+def _lower_owned_fresh(checker):
+    """Lower a fresh compiler-owned checker once, consuming its function ASTs.
+
+    This is an internal entry for trusted producers. Callers must discard
+    the checker/program after the call, including when lowering raises.
+    """
+    if type(checker) is not Checker:
+        raise TypeError("Owned lowering requires a compiler Checker")
+    if checker.__dict__.get(_OWNED_LOWERING_CONSUMED):
+        raise RuntimeError("Checker was already consumed by owned lowering")
+    checker.__dict__[_OWNED_LOWERING_CONSUMED] = True
+    from compiler_profile import phase
+    with phase("lower"):
+        return Lowerer(checker, _owned_entry=True).lower()
+
+
 def lower(checker):
     from compiler_profile import phase
+    if getattr(checker, "__dict__", {}).get(_OWNED_LOWERING_CONSUMED):
+        raise RuntimeError("Checker was already consumed by owned lowering")
     with phase("lower"):
         return Lowerer(checker).lower()
