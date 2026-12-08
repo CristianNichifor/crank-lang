@@ -1,0 +1,86 @@
+name: emitted C benchmark
+on:
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency:
+  group: emitted-c-benchmark
+  cancel-in-progress: false
+jobs:
+  benchmark:
+    name: emitted C comparison (x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      BENCH_OUTPUT: ${{ runner.temp }}/emitted-c-benchmark
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          ref: "${{ github.sha }}"
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14.0'
+          architecture: x64
+      - name: Record runner environment
+        run: |
+          mkdir -p "$BENCH_OUTPUT"
+          python - <<'PY'
+          import json
+          import os
+          import platform
+          import subprocess
+          from pathlib import Path
+
+          def output(*args):
+              result = subprocess.run(args, check=True, capture_output=True, text=True)
+              return result.stdout.strip()
+
+          assert platform.machine() == 'x86_64', 'Unexpected benchmark architecture'
+          memory = output('free', '-b')
+          cpu = output('lscpu')
+          record = {
+              'commit': output('git', 'rev-parse', 'HEAD'),
+              'git_status': output('git', 'status', '--porcelain'),
+              'github_run_id': os.environ['GITHUB_RUN_ID'],
+              'github_run_attempt': os.environ['GITHUB_RUN_ATTEMPT'],
+              'runner_name': os.environ.get('RUNNER_NAME'),
+              'runner_os': os.environ.get('RUNNER_OS'),
+              'runner_arch': os.environ.get('RUNNER_ARCH'),
+              'runner_image_os': os.environ.get('ImageOS'),
+              'runner_image_version': os.environ.get('ImageVersion'),
+              'python': platform.python_version(),
+              'platform': platform.platform(),
+              'uname': output('uname', '-a'),
+              'cpu': cpu,
+              'memory': memory,
+              'loadavg': Path('/proc/loadavg').read_text().strip(),
+          }
+          Path(os.environ['BENCH_OUTPUT'], 'environment.json').write_text(
+              json.dumps(record, indent=2, sort_keys=True) + '\n')
+          PY
+      - name: Run bounded emitted C comparison
+        shell: bash
+        run: |
+          set -o pipefail
+          python benchmark_semantic_session.py quick-emitted-c --output-dir "$BENCH_OUTPUT" 2>&1 | tee "$BENCH_OUTPUT/driver.log"
+      - name: Add report to workflow summary
+        if: always()
+        run: |
+          if [[ -d "$BENCH_OUTPUT" ]]; then
+            cat /proc/loadavg > "$BENCH_OUTPUT/loadavg-after.txt"
+          fi
+          report="$BENCH_OUTPUT/emitted-c-report.md"
+          if [[ -f "$report" ]]; then
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'The benchmark did not produce a complete report. Inspect the uploaded partial receipts and worker logs.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload benchmark evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: emitted-c-benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/emitted-c-benchmark/
+          if-no-files-found: error
+          retention-days: 30
