@@ -1,0 +1,4 @@
+// expect: E206
+import core.pool.{Handle}
+fn read(value: Handle) -> u64 { return value.pool_id }
+fn main() {}

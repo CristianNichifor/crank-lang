@@ -1,0 +1,75 @@
+import core.pool.{Pool,Handle,new,insert,contains,get_ref,remove,len}
+
+fn missing() -> !void { return fail("invalid handle") }
+fn bytes(value: u8) -> !Buffer(u8) {
+    mut result = try buffer(u8, 1)
+    result[0] = value
+    return move result
+}
+fn attempt_get(pool: ref Pool(i32), handle: Handle) -> !void {
+    let value = try get_ref(i32, pool, handle)
+    assert(value == 0)
+    return
+}
+fn attempt_remove(pool: mut Pool(i32), handle: Handle) -> !void {
+    let value = try remove(i32, mut pool, handle)
+    assert(value == 0)
+    return
+}
+
+fn basic() -> !i32 {
+    mut first = try new(i32)
+    mut other = try new(i32)
+    let a = try insert(i32, mut first, 11)
+    let b = try insert(i32, mut first, 22)
+    let c = try insert(i32, mut first, 33)
+    let foreign = try insert(i32, mut other, 44)
+    assert_eq(len(i32, first), 3)
+    assert(contains(i32, first, a))
+    assert(!contains(i32, first, foreign))
+    assert(attempt_get(first, foreign) == missing())
+    assert(attempt_remove(mut first, foreign) == missing())
+    assert_eq(len(i32, first), 3)
+    assert_eq(try remove(i32, mut first, b), 22)
+    assert(!contains(i32, first, b))
+    assert(attempt_remove(mut first, b) == missing())
+    // Swap removal moves c into b's dense position; its handle still resolves.
+    assert_eq(try get_ref(i32, first, c), 33)
+    assert_eq(try get_ref(i32, first, a), 11)
+    assert_eq(len(i32, first), 2)
+    let reused = try insert(i32, mut first, 55)
+    assert(contains(i32, first, reused))
+    assert(!contains(i32, first, b))
+    assert_eq(try get_ref(i32, first, reused), 55)
+    return 1
+}
+
+fn owning() -> !i32 {
+    mut pool = try new(Buffer(u8))
+    let base = live_allocations()
+    let a = try insert(Buffer(u8), mut pool, try bytes(7))
+    let b = try insert(Buffer(u8), mut pool, try bytes(8))
+    assert_eq(live_allocations(), base + 4)
+    if true {
+        let held = try get_ref(Buffer(u8), pool, a)
+        assert_eq(held[0], 7)
+    }
+    let removed = try remove(Buffer(u8), mut pool, a)
+    assert_eq(live_allocations(), base + 4)
+    assert_eq(removed[0], 7)
+    assert(!contains(Buffer(u8), pool, a))
+    assert_eq((try get_ref(Buffer(u8), pool, b))[0], 8)
+    // Returning drops removed and both pool slabs and remaining value exactly once.
+    return 2
+}
+
+export fn probe() -> i32 {
+    let answer = (basic() catch -1) + (owning() catch -1)
+    assert_eq(live_allocations(), 0)
+    return answer
+}
+fn main() {}
+test "pool rejects stale and foreign handles and repairs swapped dense mapping" {
+    assert_eq(probe(), 3)
+    assert_eq(probe(), 3)
+}
