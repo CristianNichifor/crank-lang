@@ -12,13 +12,22 @@ on:
         type: choice
         options: [hosted-10k, standard-50k, hosted-100k]
         default: hosted-10k
+      scenario:
+        description: 100k scenario (all runs three independent jobs)
+        type: choice
+        options: [all, cold, unchanged, leaf-body]
+        default: all
 permissions: { contents: read }
 concurrency:
   group: emitted-c-benchmark
   cancel-in-progress: false
 jobs:
   benchmark:
-    name: benchmark (${{ inputs.mode }}, x64)
+    name: benchmark (${{ inputs.mode }}, ${{ matrix.scenario }}, x64)
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: ${{ fromJSON(inputs.mode == 'benchmark' && inputs.workload_profile == 'hosted-100k' && (inputs.scenario == 'all' || inputs.scenario == '') && '["cold","unchanged","leaf-body"]' || format('["{0}"]', inputs.scenario || 'all')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.mode == 'borrowing' && 10 || 15 }}
     env:
@@ -89,9 +98,10 @@ jobs:
         shell: bash
         env:
           WORKLOAD_PROFILE: ${{ inputs.workload_profile }}
+          SCENARIO: ${{ matrix.scenario }}
         run: |
           set -o pipefail
-          python benchmark_semantic_session.py quick-emitted-c --workload-profile "${WORKLOAD_PROFILE:-hosted-10k}" --output-dir "$BENCH_OUTPUT" 2>&1 | tee "$BENCH_OUTPUT/driver.log"
+          python benchmark_semantic_session.py quick-emitted-c --workload-profile "${WORKLOAD_PROFILE:-hosted-10k}" --scenario "${SCENARIO:-all}" --output-dir "$BENCH_OUTPUT" 2>&1 | tee "$BENCH_OUTPUT/driver.log"
       - name: Run no-clock Direct Wasm borrowing preflight
         if: inputs.mode == 'borrowing'
         shell: bash
@@ -125,7 +135,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: emitted-c-benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          name: emitted-c-benchmark-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.scenario }}
           path: |
             ${{ runner.temp }}/emitted-c-benchmark/
             !${{ runner.temp }}/emitted-c-benchmark/borrowing/*/source/**

@@ -181,23 +181,37 @@ python benchmark_semantic_session.py quick-emitted-c \
   --workload-profile hosted-10k --output-dir /tmp/emitted-c-hosted-quick
 ```
 
-Use `--workload-profile hosted-100k` for the larger scaling check: it requests
-100,000 lines across 400 modules, with the actual generated line count recorded
-in the receipt. This profile is an exploratory scaling probe with one paired
-round after full correctness preflight, not a repeatability or percentage-speedup
-result. Run it on a hosted runner rather than a busy developer
-machine. It has the same 300-second total deadline; a timeout preserves incomplete
-evidence and is not reported as a successful timing result. Do not retry with
-weaker validation or silently extend the deadline.
+For the 100k scaling check, select one scenario per invocation:
 
-All profiles keep the same cold/unchanged/leaf-body sequence, exact parity and
-reuse gates, and shared 300-second deadline. The 10k and 50k profiles keep three
-paired rounds; the 100k probe uses one. Preflight
-validates each profile's generated line count, module count and source path.
+```sh
+python benchmark_semantic_session.py quick-emitted-c \
+  --workload-profile hosted-100k --scenario leaf-body \
+  --output-dir /tmp/emitted-c-100k-leaf
+```
+
+The profile requests 100,000 lines across 400 modules; receipts record the actual
+line count. `cold`, `unchanged`, and `leaf-body` each run one exploratory paired
+round after their own exact correctness preflight. Cached unchanged/edit arms
+prepare a real cold cache before the selected request. Preparation is outside
+the measured request but inside the invocation's 300-second deadline and process
+RSS. A single pair cannot establish repeatability or a reliable speedup.
+
+The hosted workflow's `hosted-100k` / `all` selection fans out these three
+scenarios to independent runners, with separate receipts and deadlines. Compare
+candidate and fresh only within each scenario's runner; do not combine timings
+across runners. Queueing, runner setup and artifact upload are outside the
+300-second driver limit. A timeout preserves incomplete evidence; it does not
+trigger a retry or a longer deadline.
+
+The 10k and 50k profiles retain their three-scenario sequence and three paired
+rounds under one 300-second deadline. Full-sequence 100k CLI mode remains
+available with `--scenario all`, but is not the hosted default: the first hosted
+attempt spent about 277 seconds on exact preflight and timed out during its first
+measurement worker. Its preflight passed; its timings are incomplete.
 
 The `emitted-c` arm uses `CEmissionSession`; `fresh-stable` compiles through
 stable-identity lowering and calls `CBackend.generate()` for every state. Both
-arms run cold, unchanged, and leaf-body edit scenarios in the profile's paired rounds.
+arms run the selected scenarios in the profile's paired rounds.
 The shared 300 second deadline includes preflight and all workers. Preflight
 checks canonical IR and the complete ordered C/native output bundle against the
 fresh-stable arm, and requires nonzero body reuse on unchanged and leaf-body
@@ -230,7 +244,7 @@ comparisons. Neither the workflow nor the measurements claim a speedup or
 end-to-end native build improvement.
 
 Each profile fixes its workload, with `standard-50k` remaining the default.
-Three scenarios, the profile's fixed paired-round count and the shared
+The selected scenarios, the profile's fixed paired-round count and the shared
 300-second deadline remain mandatory. Full IR fingerprinting is preflight-only.
 No easier probe functions are inserted into the measured workload. Existing
 semantic-session archives and mode semantics remain intact.
