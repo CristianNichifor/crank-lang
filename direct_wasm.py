@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from frontend import BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL
 from ir import lower
 from backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
-from wasm_binary import Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, const, call
+from wasm_binary import Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, global_get, global_set, const, call
 from backend_arena import uses_arena, uses_fixed_regions
 from backend_layouts import BackendLayouts
 from wasm_abi import SCALARS, is_aggregate, signature, align, STACK_TOP, MEMORY_PAGES
@@ -55,8 +55,17 @@ class DirectWasmBackend:
         self.strings = {}
         self.pool_end = STACK_TOP
         self.needs_allocator = False
+        self.identity_global = None
         self.destruction = DestructionPlans(self.ir.records)
         self.allocator = None
+
+    def emit_identity_token(self):
+        identity = self.identity_global
+        assert identity is not None
+        return (global_get(identity) + const(-1, "i64") + OP["i64.eq"]
+                + OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
+                + global_get(identity) + const(1, "i64") + OP["i64.add"]
+                + global_set(identity) + global_get(identity))
 
     def intern_string(self, text, node):
         try:
@@ -126,7 +135,7 @@ class DirectWasmBackend:
                             "arena", "arena_from_slice", "arena_reserve", "arena_remaining", "arena_reset",
                             "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity"}
         allocation_calls |= BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS
-        supported = {"assert", "assert_eq", "sqrt", "view", "fail", "buffer_capacity"} | allocation_calls
+        supported = {"identity_token", "assert", "assert_eq", "sqrt", "view", "fail", "buffer_capacity"} | allocation_calls
         def expression(n):
             if n.kind not in expressions:
                 self.fail(n, f"unsupported expression {n.kind}")
@@ -140,6 +149,8 @@ class DirectWasmBackend:
                 self.fail(n, f"unsupported prefix {n.value}")
             if n.kind == "call":
                 name, args = self.ir.call_parts(n)
+                if name == "identity_token" and self.identity_global is None:
+                    self.identity_global = self.module.declare_global("i64", 0)
                 if name in IO_INTRINSICS:
                     self.memory = True
                     self.io_calls.append((name, n, args))
@@ -382,6 +393,7 @@ class FunctionEmitter:
             code, slots = self.eager(args)
             code += b"".join(local_get(i) for i in slots)
             if name in self.backend.functions: return code + call(self.backend.functions[name])
+            if name == "identity_token": return self.backend.emit_identity_token()
             if name == "sqrt": return code + self.numeric("sqrt", (ty.name,), n)
             if name == "assert_eq":
                 operand_type = args[0].attrs["resolved"].name

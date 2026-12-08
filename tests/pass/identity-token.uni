@@ -1,0 +1,21 @@
+// Runtime identities are unique, nonzero and captured left-to-right.
+fn ordered(first: u64, second: u64) -> u64 {
+    assert(first > 0)
+    assert_eq(second, first + 1)
+    return second
+}
+fn failed() -> !void {
+    let consumed = identity_token()
+    assert(consumed > 0)
+    return fail("expected")
+}
+fn main() {
+    let first = identity_token()
+    let second = ordered(identity_token(), identity_token())
+    assert_eq(second, first + 2)
+    failed() catch assert(true)
+    let after = identity_token()
+    assert_eq(after, second + 2)
+    assert_eq(live_allocations(), 0)
+    print("identity ok")
+}
