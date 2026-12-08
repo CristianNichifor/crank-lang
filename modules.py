@@ -17,15 +17,31 @@ class ParseCache:
     program. Module IDs, imports, generic instances and checker state are never
     cached. Callers own the session; no disk deserialization or global state.
     """
-    def __init__(self, max_entries=128):
+    def __init__(self, max_entries=128, *, collect_identities=False):
         if type(max_entries) is not int or max_entries < 1:
             raise ValueError("max_entries must be a positive integer")
+        if type(collect_identities) is not bool:
+            raise ValueError("collect_identities must be a boolean")
         self.max_entries = max_entries
+        self._collect_identities = collect_identities
         self._entries = OrderedDict()
+        self._identities = {}
         self.hits = 0
         self.misses = 0
 
     def parse(self, path, source):
+        return self._parse(path, source)[0]
+
+    @property
+    def collect_identities(self):
+        return self._collect_identities
+
+    def parse_with_identity(self, path, source):
+        if not self._collect_identities:
+            raise ValueError("Syntax identity collection requires collect_identities=True")
+        return self._parse(path, source)
+
+    def _parse(self, path, source):
         key = (str(path), hashlib.sha256(source.encode("utf-8")).digest())
         if key in self._entries:
             try:
@@ -33,28 +49,43 @@ class ParseCache:
             except RecursionError:
                 # Cache reuse must not lower the parser/checker's nesting limit.
                 del self._entries[key]
+                self._identities.pop(key, None)
             else:
                 self.hits += 1
                 self._entries.move_to_end(key)
-                return result
+                return result, self._identities.get(key)
         self.misses += 1
-        result = _parse_module(path, source)
+        identity = None
+        if self._collect_identities:
+            import semantic_identity
+            identities = []
+            def capture_identity(program, tokens):
+                identities.append(semantic_identity.build_module_identity(
+                    path, source, program, source_sha256=key[1].hex(), _tokens=tokens))
+            result = _parse_module(path, source, _identity_sink=capture_identity)
+            identity, = identities
+        else:
+            result = _parse_module(path, source)
         # Never hand the private cached tree to module rewriting or checking.
         try:
             snapshot = copy.deepcopy(result)
         except RecursionError:
-            return result  # Valid deep trees remain usable without caching.
+            return result, identity  # Valid deep trees remain usable without caching.
         # Keep only the current revision of a path within this session.
         for old in tuple(self._entries):
             if old[0] == key[0]:
                 del self._entries[old]
+                self._identities.pop(old, None)
         self._entries[key] = snapshot
+        if identity is not None:
+            self._identities[key] = identity
         while len(self._entries) > self.max_entries:
-            self._entries.popitem(last=False)
-        return result
+            evicted, _ = self._entries.popitem(last=False)
+            self._identities.pop(evicted, None)
+        return result, identity
 
 
-def _parse_module(path, source):
+def _parse_module(path, source, *, _identity_sink=None):
     parser = Parser(source)
     for token in parser.lossless:
         token.file = str(path)
@@ -68,6 +99,8 @@ def _parse_module(path, source):
     for token in parser.lossless:
         if token.kind == "id" and re.match(r"m\d+__", token.text):
             raise Fault("E207", f"Identifier {token.text} is reserved for compiler-generated names", token)
+    if _identity_sink is not None:
+        _identity_sink(program, parser.lossless)
     return program
 
 
@@ -93,6 +126,7 @@ class ModuleLoader:
         self.active = []
         self.units = []
         self.sources = {}
+        self.module_identities = {}
         self.type_spellings = {}
         self.type_operands = {}
         self.enums = set()
@@ -110,8 +144,13 @@ class ModuleLoader:
         self.sources[str(path)] = source
         from compiler_profile import phase
         with phase("parse"):
-            program = (_parse_module(path, source) if self.parse_cache is None
-                       else self.parse_cache.parse(path, source))
+            if self.parse_cache is None:
+                program = _parse_module(path, source)
+            elif self.parse_cache.collect_identities:
+                program, identity = self.parse_cache.parse_with_identity(path, source)
+                self.module_identities[str(path)] = identity
+            else:
+                program = self.parse_cache.parse(path, source)
         index = len(self.modules)
         for node in program.children: node.attrs["module_id"] = index
         decls = {n.value:n for n in program.children if n.kind in {"fn","foreign_allocator","type","context","enum"}}
