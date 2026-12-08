@@ -141,7 +141,7 @@ BYTEBUF_INTRINSICS = BYTEBUF_MUTATION_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS
     "bytebuf_with_capacity", "bytebuf_with_capacity_in", "bytebuf_into_bytes",
 }
 RESERVED_DECLARATIONS = TYPES | {"key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "sqrt", "context",
-                                 "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
+                                 "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations", "identity_token",
                                  "buffer_capacity", "Buffer", "read_stdin", "write_stdout",
                                  "view", "IO"} | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
 
@@ -1554,6 +1554,9 @@ class Checker:
             if self.contains_owning_buffer(ty):
                 self.fail("E122", "clone requires a buffer of copyable elements", args[0])
             return Ty("error", ty)
+        if name == "identity_token":
+            if args: self.fail("E108", "identity_token takes no arguments", n)
+            return Ty("u64")
         if name == "live_allocations":
             if args: self.fail("E108", "live_allocations takes no arguments", n)
             return Ty("usize")

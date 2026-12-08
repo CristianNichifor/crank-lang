@@ -212,6 +212,7 @@ class Interpreter:
         self.return_scopes = []
         self.return_types = []
         self.live = 0
+        self.identity_counter = 0
         self.temporaries = {}
         self.arena_slots = [None] * 8
         self.arena_generations = [0] * 8
@@ -721,6 +722,11 @@ class Interpreter:
             self.live += 1
             self.transfer(buffer, self.resource_scopes[-1])
             return Result(buffer)
+        if name == "identity_token":
+            if self.identity_counter == (1 << 64) - 1:
+                raise Fault("R005", "Identity token space exhausted", n.token)
+            self.identity_counter += 1
+            return self.identity_counter
         if name == "live_allocations": return self.live
         if name == "bytebuf_with_capacity_in":
             arena = self.ref(args[0].children[0]).get()

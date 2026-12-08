@@ -938,6 +938,8 @@ class MemoryEmitter(FunctionEmitter):
             code += payload + local_get(count) + store(Ty("usize"), self.layout(buffer_ty).offset("capacity"))
             code += OP["else"] + self.write_static_failure(result, ty, "allocation failed", n) + OP["end"]
             return code + result
+        if name == "identity_token":
+            return self.backend.emit_identity_token()
         if name == "live_allocations":
             return global_get(self.backend.allocator.live)
         if name in {"bytebuf_with_capacity_in", "allocator_bytebuf_with_capacity"}:

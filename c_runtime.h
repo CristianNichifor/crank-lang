@@ -47,6 +47,12 @@ static void uni_integer(uni_i64 x, int is_unsigned) {
 }
 #endif
 static void uni_trap(void) { __builtin_trap(); }
+/* Single-threaded runtime identity namespace; tokens never recycle. */
+UNI_RUNTIME_STORAGE uni_u64 uni_identity_counter UNI_RUNTIME_INIT(= 0);
+static uni_u64 uni_identity_token(void) {
+    if (uni_identity_counter == ~0ULL) uni_trap();
+    return ++uni_identity_counter;
+}
 static int uni_str_eq(uni_str a, uni_str b) {
     if (a.len != b.len) return 0;
     for (uni_u64 i = 0; i < a.len; ++i) if (a.data[i] != b.data[i]) return 0;
