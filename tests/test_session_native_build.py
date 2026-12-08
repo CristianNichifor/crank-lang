@@ -118,6 +118,75 @@ class SessionNativeBuildTests(unittest.TestCase):
             session.close()
         ''')
 
+    def test_build_omits_checked_images_without_breaking_compile_snapshot_identity(self):
+        self.client('''
+            from backend import CBackend
+            from emitted_c import CEmissionSession
+            from immutable_ir import _ImageBuilder, freeze_function
+            from unittest.mock import patch
+
+            source = root / 'main.uni'
+            source.write_text('fn main()->i32 { return 1 }')
+            output = root / 'output'
+            session = CEmissionSession()
+
+            def shape(snapshot):
+                return snapshot.root, snapshot.binding_info, snapshot.summary_context, snapshot.graph
+
+            with patch.object(_ImageBuilder, 'capture', wraps=_ImageBuilder.capture) as captures:
+                cold = session.build(source, output, native_artifact='exe')
+                assert cold.body_hits == 0 and cold.eligible_bodies_emitted == 1
+                # The lowered replay image still exists, but no final image.
+                assert [len(call.args) for call in captures.call_args_list] == [1]
+                captures.reset_mock()
+                warm = session.build(source, output, native_artifact='exe')
+                assert warm.body_hits == 1 and warm.eligible_bodies_emitted == 0
+                emitted = session.emit(source)
+                assert emitted.body_hits == 1 and emitted.eligible_bodies_emitted == 0
+                assert emitted.source == (output / 'module.c').read_text()
+                captures.assert_not_called()
+
+            previous_entries = session._functions._entries
+            previous_bodies = session._bodies
+            with patch.object(CBackend, 'generate', side_effect=RuntimeError('emission failed')):
+                try:
+                    session.compile(source)
+                except RuntimeError as error:
+                    assert str(error) == 'emission failed'
+                else:
+                    raise AssertionError('staged snapshot upgrade did not fail')
+            assert session._functions._entries is previous_entries
+            assert session._bodies is previous_bodies
+
+            first = session.compile(source)
+            assert first.body_hits == first.compilation.lowered_body_hits == 1
+            assert first.compilation.snapshot_hits == 0
+            assert first.compilation.snapshots_built == 1
+            expected = freeze_function(first.ir, 'main')
+            first.ir.functions['main'].attrs.clear()
+            first.ir.binding_info.clear()
+
+            built = session.build(source, output, native_artifact='exe')
+            assert built.body_hits == 1
+            second = session.compile(source)
+            assert second.body_hits == second.compilation.snapshot_hits == 1
+            assert second.compilation.snapshots_built == 0
+            assert second.compilation.snapshot('main') is first.compilation.snapshot('main')
+            assert shape(second.compilation.snapshot('main')) == shape(expected)
+
+            source.write_text('fn main()->i32 { return 2 }')
+            with patch.object(_ImageBuilder, 'capture', wraps=_ImageBuilder.capture) as captures:
+                edited = session.build(source, output, native_artifact='exe')
+                assert edited.body_hits == 0 and edited.eligible_bodies_emitted == 1
+                assert [len(call.args) for call in captures.call_args_list] == [1]
+            third = session.compile(source)
+            assert third.body_hits == 1 and third.compilation.snapshots_built == 1
+            revised = shape(third.compilation.snapshot('main'))
+            assert revised == shape(freeze_function(third.ir, 'main'))
+            assert revised != shape(expected)
+            session.close()
+        ''')
+
     def test_emission_and_link_failures_preserve_published_outputs_and_body_cache(self):
         self.client('''
             from emitted_c import CEmissionSession
@@ -186,6 +255,8 @@ class SessionNativeBuildTests(unittest.TestCase):
             output = root / 'output'
             session = CEmissionSession()
             session.build(source, output, native_artifact='exe')
+            previous_entries = session._functions._entries
+            previous_bodies = session._bodies
             previous = {path.relative_to(output).as_posix(): path.read_bytes()
                         for path in output.rglob('*') if path.is_file()}
             original_build = backend._build_artifacts
@@ -202,6 +273,8 @@ class SessionNativeBuildTests(unittest.TestCase):
                     raise AssertionError('source drift before publication was ignored')
             assert {path.relative_to(output).as_posix(): path.read_bytes()
                     for path in output.rglob('*') if path.is_file()} == previous
+            assert session._functions._entries is previous_entries
+            assert session._bodies is previous_bodies
             session.close()
         ''')
 

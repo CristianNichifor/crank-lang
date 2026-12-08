@@ -1,12 +1,12 @@
 """Producer-owned reuse of emitted scalar C function bodies.
 
-Use ``CEmissionSession`` to compile and emit atomically before exposing its
-mutable IR. Cached C fragments are keyed by trusted immutable function
-generations and the complete function-name/mode environment used by emission.
+Use ``CEmissionSession`` to emit a C bundle, optionally with inspectable IR.
+Cached C fragments are keyed by trusted function generation identities and the
+complete function-name/mode environment used by emission.
 """
 from contextlib import contextmanager
 from dataclasses import dataclass
-from immutable_ir import _CheckedGeneration
+from incremental_functions import _EmissionIdentity, _SnapshotMode, _scalar
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,9 +27,8 @@ class _EmissionTransaction:
 
     @staticmethod
     def _eligible(function, generation, disabled):
-        if disabled or type(generation) is not _CheckedGeneration:
+        if disabled or type(generation) is not _EmissionIdentity:
             return False
-        from incremental_functions import _scalar
         if function.attrs.get("using") is not None:
             return False
         if not _scalar(function.attrs.get("return")):
@@ -67,6 +66,17 @@ class _EmissionTransaction:
             return
         self.staged[key] = _Body(body, frozenset(helpers))
         self.eligible_bodies_emitted += 1
+
+
+@dataclass(frozen=True, slots=True)
+class CEmission:
+    source: str
+    manifest: dict
+    native_header: str
+    native_modules: dict
+    native_entry: str
+    body_hits: int
+    eligible_bodies_emitted: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,20 +130,21 @@ class CEmissionSession:
             self.close()
             raise
 
-    def _emit(self, entry, *, profile):
+    def _emit(self, entry, *, profile, snapshot_mode):
         from backend import CBackend
         with self._guard_runtime():
-            compilation, replacement = self._functions._stage(entry, for_emission=True)
-        generations = {entry.final.name: entry.final for entry in replacement.values()}
-        transaction = _EmissionTransaction(self._bodies, generations, self._environment)
-        backend = CBackend(compilation.ir, profile=profile,
-                           _function_emission_reuse=transaction)
-        source, manifest = backend.generate()
-        result = CEmissionCompilation(
-            compilation, source, manifest, backend.native_header,
-            dict(backend.native_modules), backend.native_entry,
-            transaction.body_hits, transaction.eligible_bodies_emitted)
-        return result, backend, transaction, replacement
+            stage = self._functions._stage(entry, snapshot_mode=snapshot_mode)
+            generations = {entry.emission_identity.name: entry.emission_identity
+                           for entry in stage.entries.values()}
+            transaction = _EmissionTransaction(self._bodies, generations, self._environment)
+            try:
+                backend = CBackend(stage.ir, profile=profile,
+                                   _function_emission_reuse=transaction)
+                source, manifest = backend.generate()
+            except BaseException:
+                self._functions._validate()
+                raise
+        return stage, backend, source, manifest, transaction
 
     def _commit_emission(self, transaction, replacement):
         # Publish only after every function, prelude, module and manifest has
@@ -143,10 +154,22 @@ class CEmissionSession:
         self._bodies = transaction.staged
         self._environment = transaction.environment
 
-    def compile(self, entry, *, profile="hosted"):
-        result, _, transaction, replacement = self._emit(entry, profile=profile)
-        self._commit_emission(transaction, replacement)
+    def _emit_bundle(self, entry, *, profile, snapshot_mode):
+        stage, backend, source, manifest, transaction = self._emit(
+            entry, profile=profile, snapshot_mode=snapshot_mode)
+        outputs = (source, manifest, backend.native_header, dict(backend.native_modules),
+                   backend.native_entry, transaction.body_hits, transaction.eligible_bodies_emitted)
+        result = (CEmission(*outputs) if stage.compilation is None else
+                  CEmissionCompilation(stage.compilation, *outputs))
+        self._commit_emission(transaction, stage.entries)
         return result
+
+    def compile(self, entry, *, profile="hosted"):
+        return self._emit_bundle(entry, profile=profile, snapshot_mode=_SnapshotMode.DEFERRED)
+
+    def emit(self, entry, *, profile="hosted"):
+        """Return the complete C bundle without exposing IR or capturing new final snapshots."""
+        return self._emit_bundle(entry, profile=profile, snapshot_mode=_SnapshotMode.OMIT)
 
     def build(self, entry, output, *, native_artifact, optimize=False,
               native_lto="none"):
@@ -158,16 +181,17 @@ class CEmissionSession:
         """
         if native_artifact not in {"exe", "shared", "both"}:
             raise ValueError("native_artifact must be exe, shared, or both")
-        result, backend, transaction, replacement = self._emit(entry, profile="hosted")
+        stage, backend, source, manifest, transaction = self._emit(
+            entry, profile="hosted", snapshot_mode=_SnapshotMode.OMIT)
         from backend import _build_emitted_native
         with self._guard_runtime():
             artifacts, native_objects_reused = _build_emitted_native(
-                backend, result.source, result.manifest, output,
+                backend, source, manifest, output,
                 native_artifact=native_artifact, optimize=optimize,
                 native_lto=native_lto,
-                source_inputs=getattr(result.ir, "source_inputs", None),
+                source_inputs=getattr(stage.ir, "source_inputs", None),
                 validate_runtime=self._functions._validate)
-        self._commit_emission(transaction, replacement)
-        return CEmissionBuild(tuple(artifacts), result.manifest,
-                              result.body_hits, result.eligible_bodies_emitted,
+        self._commit_emission(transaction, stage.entries)
+        return CEmissionBuild(tuple(artifacts), manifest,
+                              transaction.body_hits, transaction.eligible_bodies_emitted,
                               native_objects_reused)

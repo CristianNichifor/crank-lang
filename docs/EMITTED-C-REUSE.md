@@ -25,6 +25,12 @@ finally:
     session.close()
 ```
 
+Use `session.emit("main.uni")` when you only need the C bundle. It returns
+the same `source`, `manifest`, `native_header`, `native_modules`, `native_entry`,
+`body_hits` and `eligible_bodies_emitted` fields as `compile()`, with no `ir` or
+`compilation` field. Both methods finish checking the program and assembling
+the C bundle before returning.
+
 For repeated hosted native builds in one strict-bootstrap client, use the
 session build path. It keeps the C backend private through linking and returns
 only published artifact paths, the manifest, and reuse counters:
@@ -48,17 +54,27 @@ by that generation and the C signature. The emitter also checks the complete
 ordered C symbol mapping and backend mode. Unsupported functions and modes
 use ordinary C emission.
 
-The producer keeps compact, process-local images of the lowered replay body
-and the final checked function with its binding and summary context. The two
-images describe different compiler phases. Reading `result.ir` or the generated
-artifacts leaves these images compact. Reading `result.compilation.snapshots`
-or calling `result.compilation.snapshot(name)` materializes the ordinary
+The producer keeps a compact, process-local image of the lowered replay body.
+`compile()` also captures the final checked function with its binding and
+summary context. The images describe different compiler phases. `emit()` and
+`build()` do not capture new final images because they do not return IR or
+snapshots. They still retain the lowered replay image and reuse C bodies. A
+later `compile()` can reuse the C body and capture a missing final image from
+its verified IR. An intervening `emit()` or `build()` keeps any existing image
+for a generation that remains valid. Timings for `emit()` and `compile()` cover
+different return contracts and should be labeled separately.
+
+Reading `result.ir` or the generated artifacts leaves the images compact.
+Reading `result.compilation.snapshots` or calling
+`result.compilation.snapshot(name)` materializes the ordinary
 immutable snapshots from isolated final images. Shared generations return the
 same snapshot object, including after a caller mutates its own IR. Direct
 `FunctionReuseSession.compile()` callers still receive eagerly built snapshots.
-On the emission path, `snapshots_built` counts newly captured checked generations,
-not materialized `FunctionSnapshot` objects. Inspecting snapshots can add work
-and memory after compilation; timing reports must state whether they inspect them.
+On the `compile()` emission path, `snapshots_built` counts newly captured final
+images, not materialized `FunctionSnapshot` objects. `snapshot_hits` counts
+reused images or already materialized snapshots. Inspecting snapshots can add
+work and memory after compilation; timing reports must state whether they
+inspect them.
 
 Supported functions have scalar signatures and bodies; scalar callers may call
 the validated generic scalar leaf specializations supported by
@@ -68,6 +84,9 @@ native modules, native entry wrappers and manifests are assembled on every
 request. The existing native object hash cache is separate.
 
 This API does not change default CLI/build behavior and makes no speedup claim.
+`compile()` and `emit()` check source and compiler freshness through checked
+staging. A successful request does not recheck after generating C. If C
+generation fails, compiler drift closes the session and clears both caches.
 Session native builds require `native_artifact="exe"`, `"shared"`, or
 `"both"`, use the hosted profile, and reject foreign/provider features. They
 stage generated files and native-cache entries, then check the exact loaded
