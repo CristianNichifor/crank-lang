@@ -1,0 +1,114 @@
+# Persistent semantic-session experiment
+
+This experiment measures compilation inside a persistent Python process. It
+compares ordinary full compilation without a parse cache against complete
+successful IR reuse with `SemanticSession`. It does not measure a
+faster CLI invocation: separate CLI processes share no semantic session.
+
+The workload comes from the deterministic multi-module arithmetic generator in
+`benchmark_scalability.py`. It exercises imports and generic specialization with
+an independently calculated checksum. Source-line counts describe synthetic
+source, not the size or complexity of a production application. Small test
+shapes establish harness correctness; they establish no large-scale performance
+result.
+
+Each mode follows the same ordered scenario sequence at fixed source paths.
+The cold request populates its permitted cache, the unchanged request repeats
+identical source, the leaf-body edit changes an arithmetic literal, and the
+public-interface edit changes a signature and its caller. The edit states are
+cumulative. A semantic hit is expected only for the unchanged whole program;
+both edits require full checking and lowering. The fresh arm calls
+`compile_path` and `lower` every time without `ParseCache`. The comparison does
+not isolate parsing cost or establish a benefit over a parse-cache baseline.
+
+`SemanticSession` runs through its source-only bootstrap before any compiler
+imports, with `python -I -S semantic_session.py CLIENT`. Each size/round/arm starts a new worker; its four scenario samples share that
+worker and cache.
+The worker explicitly sets `SemanticSession(max_entries=1)`, retaining at most
+one complete whole-program snapshot rather than the API default of eight. This
+is an entry-count bound, not a byte-memory limit. The bootstrap pins compiler
+sources and interpreter identity. Requests still
+perform dependency discovery and identity validation; warm semantic requests
+also deep-copy retained IR. Those costs belong to the measured compile call.
+No backend artifact or native object-cache reuse is being timed.
+
+The compile interval excludes source generation and edits, expected-checksum
+calculation, result validation, JSON serialization, process startup and
+bootstrap. Reported samples therefore describe requests made by an already
+running client. They must not be used as subprocess startup or end-to-end build
+speedups. Verification compares a canonical fingerprint of the complete supported IR
+graph against dedicated fresh-compilation references, including binding/source
+metadata and graph aliases. Unsupported graph state is rejected rather than
+falling back to incomplete dumps or object representations. Fingerprinting is outside the compile timer but
+inside the process RSS history. This checks structural equivalence to full
+compilation; it is not an independent evaluator, guest execution, or a backend
+correctness proof. Verification must establish matching results and cache
+behavior before performance interpretation. Source or compiler drift invalidates
+comparisons;
+restoring a file after a drift failure cannot revive an invalidated session.
+
+Peak RSS is the final process high-water observation for an entire worker. It
+includes all four requests, imports, retained snapshots and temporary
+allocations in that process's history. It is not the memory allocated by the current request, a steady-state
+heap measurement, or an exact retained-cache size. Subtracting two high-water
+values does not recover those quantities. Unit conversion must follow the
+platform. This harness requires Linux, where `ru_maxrss` is KiB, and rejects
+other unit conventions rather than guessing a conversion. Compare memory figures only under the same
+workload, scenario history, platform and worker lifetime.
+
+Samples and their order remain available alongside min/median/max summaries.
+`session_over_fresh` divides session duration by fresh duration in the same
+round, size and scenario, then summarizes those paired ratios. It is not the
+ratio of independently summarized medians. A ratio below one means less compile
+time in the session arm; above one means more. `rebuild_over_cold` divides each
+session edit duration by that round's session cold duration. All durations must
+be positive; a zero denominator is invalid evidence. Ratios of small timings
+and few samples are particularly sensitive to scheduling, CPU frequency and
+filesystem caches. Scenario order is fixed; arm order alternates by round. This is not
+randomization. Run measurements only when
+other work is idle, and distinguish warm operating-system caches from cold disk
+conditions.
+
+This document describes methodology and limits; it contains no measured speedup
+or memory-saving claim. The focused tests use small shapes and validate evidence
+and failure contracts, not statistical significance.
+
+Run the focused small tests from the compiler repository root:
+
+```sh
+python -m unittest discover -s tests -p test_semantic_session_benchmark.py -v
+```
+
+A small verification shape can be selected explicitly:
+
+```sh
+python benchmark_semantic_session.py verify --output-dir /tmp/semantic-smoke \
+  --sizes small --lines 40 --modules 2
+```
+
+Use a new empty output directory for each experiment. Timing requires the
+verified compiler/harness and sources to remain pinned; commit the experiment
+and use a clean checkout before measurement. Retain the verification evidence
+and every individual round with the report. At least three rounds are needed
+for measurement; small smoke timings still support no scaling conclusion.
+
+For the default three sizes (approximately 10k, 50k and 100k generated lines),
+run the experiment from a clean committed compiler checkout while other workers
+are idle:
+
+```sh
+python benchmark_semantic_session.py verify --output-dir /tmp/semantic-session
+python benchmark_semantic_session.py measure --output-dir /tmp/semantic-session --rounds 3
+```
+
+Verification performs 24 untimed compile requests: three sizes, two arms and
+four ordered scenarios. The default three measurement rounds perform 72 timed
+compile requests, with a new strict worker for each round/size/arm. These counts
+include semantic hits as compile API requests, not full semantic rechecks.
+`verification.json` retains fresh references and verified session checks; worker
+`*.request.json` and `*.json` files retain configurations and receipts.
+`raw.json` retains individual round records and errors; `report.md` contains
+summaries, paired ratios and raw worker RSS observations. A failed/incomplete
+report is not a successful experiment. Measurement refuses missing or altered
+session checks, failed git-status checks, drift, and existing measurement
+artifacts. Use a new directory to repeat; existing evidence is preserved.
