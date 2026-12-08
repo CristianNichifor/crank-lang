@@ -4,7 +4,9 @@ from dataclasses import dataclass, field, asdict
 import difflib
 import re
 import affine
-from copy import deepcopy
+from copy import deepcopy, _keep_alive
+
+_NONE_TYPE = type(None)
 
 
 def _copy_ast_record(value, memo):
@@ -29,6 +31,23 @@ class Token:
     file: str = ""
 
     def __deepcopy__(self, memo):
+        if type(self) is not Token:
+            return _copy_ast_record(self, memo)
+        if id(self) in memo:
+            return memo[id(self)]
+        state = vars(self)
+        if (type(state) is dict and id(state) not in memo
+                and all(type(k) is str
+                        and ((kind := type(v)) is str or kind is int or kind is bool
+                             or kind is float or kind is bytes or kind is _NONE_TYPE)
+                        and id(k) not in memo and id(v) not in memo
+                        for k, v in state.items())):
+            result = object.__new__(Token)
+            memo[id(self)] = result
+            result.__dict__ = state.copy()
+            memo[id(state)] = result.__dict__
+            _keep_alive(state, memo)
+            return result
         return _copy_ast_record(self, memo)
 
 @dataclass
