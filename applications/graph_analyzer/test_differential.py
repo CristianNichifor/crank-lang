@@ -14,7 +14,7 @@ class DifferentialTests(unittest.TestCase):
 
     def crank(self, data):
         return uni.evaluate(SOURCE, compiled=self.compiled,
-                            input_reader=lambda _limit: data, steps=2_000_000)
+                            input_reader=lambda _limit: data, steps=20_000_000)
 
     def test_valid_and_malformed_inputs_match_oracle(self):
         cases = [b"", b"a -> b\n", b"a -> b\na -> b\nb -> c\nx -> x\n",
@@ -32,11 +32,13 @@ class DifferentialTests(unittest.TestCase):
                 self.assertEqual(result["exit_code"], status)
                 self.assertTrue(result["ok"] == (status == 0))
 
-    def test_graph_capacity_failure_is_not_reported_as_syntax(self):
-        data = b"".join(f"n{i} -> n{i + 1}\n".encode() for i in range(256))
+    def test_large_deep_graph_with_late_cycle_and_duplicate_edges(self):
+        count = 1300
+        data = b"".join(f"n{i} -> n{i + 1}\n".encode() for i in range(count))
+        data += f"n{count} -> n0\nn0 -> n1\n".encode()
         result = self.crank(data)
-        self.assertEqual(result["stdout"], "error: operation failed\n")
-        self.assertEqual(result["exit_code"], 1)
+        self.assertEqual(result["stdout"], f"nodes {count + 1} edges {count + 1} cycle true\n")
+        self.assertEqual(result["exit_code"], 0)
         self.assertFalse(result["diagnostics"])
 
     def test_input_limit_is_reported_without_graph_construction(self):
