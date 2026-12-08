@@ -96,6 +96,102 @@ class SliceFieldTests(unittest.TestCase):
             build_direct(ir,temporary)
             self.assertEqual(self.execute(Path(temporary),[('bounds',[])]),[{'trap':True}])
 
+    def test_cached_slice_parameter_skips_shadow_descriptor_copy(self):
+        source='''
+            fn sum(input:[]u8)->i32 {
+                mut i:usize=0 mut total:i32=0
+                while i<input.len {total+=input[i] as i32 i+=1}
+                return total
+            }
+            export fn probe()->i32 {return sum([3]u8{1,2,3}.view())}
+        '''
+        self.compare(source,6)
+        ir=self.compile(source)
+        from direct_wasm import DirectWasmBackend
+        import direct_wasm_memory as memory
+        original_init=MemoryEmitter.__init__
+        original_generate=MemoryEmitter.generate
+        original_memory_op=memory.memory_op
+        original_memory_copy=memory.memory_copy
+        evidence={}
+        active=None
+        def count_memory_op(name,*args,**kwargs):
+            if active=='sum' and name in {'i32.load','i64.load'}:
+                evidence.setdefault(active,{}).setdefault(name,0)
+                evidence[active][name]+=1
+            return original_memory_op(name,*args,**kwargs)
+        def count_memory_copy():
+            if active=='sum':
+                evidence.setdefault(active,{}).setdefault('memory_copy',0)
+                evidence[active]['memory_copy']+=1
+            return original_memory_copy()
+        def record(emitter):
+            nonlocal active
+            active=emitter.fn.value
+            code=original_generate(emitter)
+            evidence.setdefault(active,{})['frame_bytes']=emitter.frame_size
+            active=None
+            return code
+        def initialize(emitter,backend,fn):
+            nonlocal active
+            active=fn.value
+            original_init(emitter,backend,fn)
+            active=None
+        with patch.object(memory,'memory_op',count_memory_op), patch.object(memory,'memory_copy',count_memory_copy), patch.object(MemoryEmitter,'__init__',initialize), patch.object(MemoryEmitter,'generate',record):
+            DirectWasmBackend(ir).generate()
+        cached=dict(evidence['sum'])
+        evidence.clear()
+        with patch('direct_wasm_memory.loop_slice_bindings',return_value=set()), patch.object(memory,'memory_op',count_memory_op), patch.object(memory,'memory_copy',count_memory_copy), patch.object(MemoryEmitter,'__init__',initialize), patch.object(MemoryEmitter,'generate',record):
+            DirectWasmBackend(ir).generate()
+        uncached=dict(evidence['sum'])
+        self.assertEqual({key:cached.get(key,0) for key in ('i32.load','i64.load','memory_copy')},{'i32.load':1,'i64.load':1,'memory_copy':0})
+        self.assertEqual({key:uncached.get(key,0) for key in ('i32.load','i64.load','memory_copy')},{'i32.load':1,'i64.load':2,'memory_copy':1})
+        self.assertLess(cached['frame_bytes'],uncached['frame_bytes'])
+        with tempfile.TemporaryDirectory() as temporary, patch('direct_wasm_memory.loop_slice_bindings',return_value=set()):
+            build_direct(ir,temporary)
+            self.assertEqual(self.execute(Path(temporary),[('probe',[])]),[{'value':'6'}])
+
+    def test_slice_parameter_snapshot_survives_later_argument_mutation_and_recursion(self):
+        source='''
+            fn recurse(bytes:[]u8,n:usize)->i32 {
+                mut i:usize=0 mut total:i32=0
+                while i<bytes.len {total+=bytes[i] as i32 i+=1}
+                if n==0 {return total}
+                return total+recurse(bytes,n-1)
+            }
+            export fn probe()->i32 {return recurse([1]u8{9}.view(),3)}
+        '''
+        self.compare(source,36)
+        ir=self.compile(source)
+        observed={}
+        generate=MemoryEmitter.generate
+        def record(emitter):
+            code=generate(emitter)
+            observed[emitter.fn.value]=dict(emitter.slice_fields)
+            return code
+        from direct_wasm import DirectWasmBackend
+        with patch.object(MemoryEmitter,'generate',record):
+            DirectWasmBackend(ir).generate()
+        self.assertTrue(observed['recurse'])
+        # A later argument cannot mutate the owner whose earlier view argument
+        # has already been staged; this protects the caller-frame snapshot
+        # contract relied on by the callee fast path.
+        with self.assertRaises(Fault) as caught:
+            self.compile('''
+                fn grow(bytes:mut Buffer(u8))->!i32 {try buffer_push(mut bytes,9 as u8) return 0}
+                fn observe(bytes:[]u8,ignored:i32)->i32 {
+                    mut i:usize=0 mut total:i32=0
+                    while i<bytes.len {total+=bytes[i] as i32 i+=1}
+                    return total
+                }
+                export fn probe()->!i32 {
+                    mut owner=try buffer(u8,2)
+                    try buffer_push(mut owner,3 as u8)
+                    return observe(owner.view(),try grow(mut owner))
+                }
+            ''')
+        self.assertEqual(caught.exception.diagnostic.code,'E172')
+
     def test_fixed_region_owner_cleanup_and_raw_backing_view(self):
         raw='[64]u8{'+','.join(['85']*64)+'}'
         self.compare('''
