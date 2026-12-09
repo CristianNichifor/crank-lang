@@ -35,7 +35,7 @@ class SessionRetentionTests(unittest.TestCase):
                 extra = 'fn extra()->i32 { return 7 }\\n' if revision % 2 else ''
                 return ('fn stable(x:i32)->i32 { return x + 1 }\\n'
                         f'{export}fn edited(x:{ty})->{ty} {{ return x + {revision} }}\\n'
-                        'fn main()->i32 { return stable(40) }\\n' + extra)
+                        'fn main()->i32 { return stable(40) / 1 }\\n' + extra)
 
             def bundle(source, manifest, output):
                 return (source, manifest, output.native_header,
@@ -50,7 +50,7 @@ class SessionRetentionTests(unittest.TestCase):
                     assert canonical_ir_sha256(output.ir) == canonical_ir_sha256(ir)
 
             def check_current(expected):
-                # main calls an ordinary function and is not cache-eligible.
+                # The division keeps main outside the compact replay grammar.
                 identities = {entry.emission_identity for entry in session._functions._entries.values()}
                 assert {identity.name for identity in identities} == expected
                 assert len(session._functions._entries) == len(session._bodies) == len(expected)

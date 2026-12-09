@@ -25,7 +25,8 @@ from liveness_sidecar import _ScalarBody
 path = root / 'main.uni'
 source = ('fn alpha(x:i32)->i32 { let n=x-1 return n }\n'
           'fn beta(x:i32)->i32 { return x*2147483647 }\n'
-          'fn main()->i32 { return alpha(beta(1)) }\n')
+          # Division keeps this driver outside the compact replay grammar.
+          'fn main()->i32 { return alpha(beta(1)) / 1 }\n')
 leaves = {'alpha', 'beta'}
 path.write_text(source)
 session = CEmissionSession()

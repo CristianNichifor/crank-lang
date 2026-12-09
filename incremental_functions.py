@@ -12,10 +12,10 @@ from pathlib import Path
 from threading import Lock
 import copy
 
-from frontend import Node, Ty, NUMBERS, native_only_feature_token
+from frontend import INT, Node, Ty, NUMBERS, native_only_feature_token
 from immutable_ir import (FunctionSnapshot, _CheckedGeneration, _ImageBuilder,
                           _freeze_functions_verified, _thaw_lowered_body)
-from liveness_sidecar import _ScalarBody, _project, _restore_i32_body
+from liveness_sidecar import _ScalarBody, _project, _raw_ordinary_call, _restore_i32_body
 
 
 _SCALARS = frozenset(NUMBERS | {'bool', 'void'})
@@ -165,6 +165,7 @@ class _Transaction:
         self.disabled = disabled
         self._allow_parser_replay = _allow_parser_replay
         self._scalar_source_keys = set()
+        self._scalar_call_keys = set()
         self.bodies = {}
         self.reused = set()
         self.fresh_shape_matches = set()
@@ -174,6 +175,8 @@ class _Transaction:
         self.source_body_skips = 0
         self._source_program = None
         self._source_candidates = ()
+        self._source_call_candidates = ()
+        self._source_functions = {}
         self._source_handoffs = {}
         self._source_decode_misses = set()
         self.body_checks = 0
@@ -185,8 +188,8 @@ class _Transaction:
         self._target_index = None
         self.remapped = set()
 
-    def admit_source_program(self, program, candidates, sources):
-        if not candidates or self.disabled:
+    def admit_source_program(self, program, candidates, call_candidates, sources):
+        if not (candidates or call_candidates) or self.disabled:
             return False
         # These spellings cover raw native-only declarations, scopes and type
         # operands, including the only intrinsic that produces NativeAllocator.
@@ -196,14 +199,24 @@ class _Transaction:
             return False
         self._source_program = program
         self._source_candidates = candidates
+        self._source_call_candidates = call_candidates
         return True
+
+    def _ordinary_target_key(self, name):
+        target = self._source_functions.get(name)
+        if (target is None or id(target) not in self._source_candidates
+                or target.attrs.get('return') != INT
+                or any(param.attrs['type'] != INT for param in target.attrs['params'])):
+            return None
+        return _key(target, _source=True)
 
     def skip_source_body_check(self, function, checker):
         # GenericData replaces the root when it rewrites declarations. Do not
         # apply certificates from pre-rewrite trees to those checker inputs.
         # Lexical name lookup checks even unselected nominal declarations first.
+        with_calls = id(function) in self._source_call_candidates
         if (self.disabled or checker.program is not self._source_program
-                or id(function) not in self._source_candidates
+                or (not with_calls and id(function) not in self._source_candidates)
                 or checker.functions.get(function.value) is not function
                 or len(checker.records) != 1
                 or 'IO' not in checker.records
@@ -212,16 +225,26 @@ class _Transaction:
         key = _key(function, _source=True)
         if key is None:
             return False
-        if self._allow_parser_replay:
+        if with_calls:
+            if not self._allow_parser_replay:
+                return False
+            self._source_functions = checker.functions
+            self._scalar_call_keys.add(key)
+        elif self._allow_parser_replay:
             self._scalar_source_keys.add(key)
         previous = self.previous.get(key[0])
         if previous is None or previous.key != key or previous.recipes:
             return False
         if type(previous.body) is _ScalarBody:
-            if not self._allow_parser_replay or not _restore_i32_body(function, previous.body):
+            if (not self._allow_parser_replay or bool(previous.body.ordinary_targets) != with_calls
+                    or not _restore_i32_body(
+                        function, previous.body,
+                        _ordinary_target=self._ordinary_target_key if with_calls else None)):
                 return False
             replayed = function
         else:
+            if with_calls:
+                return False
             replayed = _thaw_lowered_body(previous.body, _validate_node=_closed_scalar_node)
         if replayed is not function and _key(replayed) != key:
             # Checking this declaration normally must not cause another thaw
@@ -255,7 +278,19 @@ class _Transaction:
 
     def capture(self, function, recipes=(), *, recipes_valid=True):
         key = None if self.disabled else _key(function)
-        if key is None or not recipes_valid:
+        if key is None:
+            return
+        if key in self._scalar_call_keys:
+            # Ordinary specializations are not generic recipes. They can only
+            # produce a compact payload after this independent call proof.
+            if not recipes:
+                projected = _project(function, _ordinary_target=self._ordinary_target_key)
+                if projected is not None and projected.shape.ordinary_targets:
+                    self.eligible_functions += 1
+                    self.bodies[key[0]] = (key, projected.shape)
+                    self.recipes[key[0]] = ()
+                    return
+        if not recipes_valid:
             return
         body = self._parser_payload(key, function) if not recipes else None
         previous = self.previous.get(key[0]) if not recipes else None
@@ -348,7 +383,8 @@ class _Transaction:
         self.bodies[key[0]] = (key, body)
         self.recipes[key[0]] = recipes
         self.reused.add(key[0])
-        self._authorized_roots[id(replayed)] = key
+        if type(body) is not _ScalarBody or not body.ordinary_targets:
+            self._authorized_roots[id(replayed)] = key
         self.body_hits += 1
         return replayed
 
@@ -522,7 +558,8 @@ class FunctionReuseSession:
                                   for entry in self._entries.values()))
         loader = dep._RecordingLoader(
             stable_identities=True,
-            _certify_source_node=_closed_scalar_node if source_eligible else None)
+            _certify_source_node=_closed_scalar_node if source_eligible else None,
+            _certify_source_call=_raw_ordinary_call if _allow_parser_replay else None)
         try:
             program = loader.discover(invocation)
             before = dep._manifest_for_loader(loader, invocation, resolved,

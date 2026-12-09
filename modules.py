@@ -121,7 +121,7 @@ def resolve_import(importer, module_name, *, observe=None):
 
 class ModuleLoader:
     def __init__(self, parse_cache=None, *, stable_identities=False,
-                 _certify_source_node=None):
+                 _certify_source_node=None, _certify_source_call=None):
         if type(stable_identities) is not bool:
             raise TypeError("stable_identities must be a boolean")
         self.parse_cache = parse_cache
@@ -136,6 +136,8 @@ class ModuleLoader:
         self.enums = set()
         self._certify_source_node = _certify_source_node
         self._closed_source_bodies = set()
+        self._certify_source_call = _certify_source_call
+        self._scalar_call_bodies = set()
     def resolve_import(self, importer, module_name):
         return resolve_import(importer, module_name)
     def error(self, code, message, token, hint=""):
@@ -255,9 +257,10 @@ class ModuleLoader:
                     operand = arguments[index]
                     ty(type_operand(operand), operand, parameters, argument=True)
         certify_node = self._certify_source_node
-        certifying = False
-        def rewrite(n, parameters=frozenset(), strict=not entry):
-            nonlocal certifying
+        certify_call = self._certify_source_call
+        certifying = has_calls = False
+        def rewrite(n, parameters=frozenset(), strict=not entry, *, _call_head=False):
+            nonlocal certifying, has_calls
             if n.attrs.get("type_params"):
                 parameters = {param.value for param in n.attrs["type_params"]}
                 strict = True
@@ -311,9 +314,17 @@ class ModuleLoader:
             if n.attrs.get("using") and not entry and n.attrs["using"] not in mapping and n.attrs["using"] != "IO":
                 self.error("E102", f"Unknown context {n.attrs['using']} in this module", n.token)
             if n.attrs.get("using"): n.attrs["using"]=mapping.get(n.attrs["using"],n.attrs["using"])
-            if certifying and not certify_node(n):
-                certifying = False
-            for c in n.children: rewrite(c, parameters, strict)
+            if (certifying and certify_call is not None
+                    and n.kind == "call" and certify_call(n)):
+                has_calls = True
+                # A direct callee is resolved as a function name, not a local
+                # expression. Rewrite it normally without the lexical test.
+                rewrite(n.children[0], parameters, strict, _call_head=True)
+                for c in n.children[1:]: rewrite(c, parameters, strict)
+            else:
+                if certifying and not _call_head and not certify_node(n):
+                    certifying = False
+                for c in n.children: rewrite(c, parameters, strict)
             for key in ("params", "type_params", "body", "else", "arms"):
                 for c in n.attrs.get(key,[]): rewrite(c, parameters, strict)
             for c in n.attrs.get("fields",{}).values(): rewrite(c, parameters, strict)
@@ -335,9 +346,11 @@ class ModuleLoader:
             for parameter in n.attrs.get("type_params", ()): verify_local(parameter)
             original = n.value
             certifying = certify_node is not None and n.kind == "fn"
+            has_calls = False
             rewrite(n)
             if certifying:
-                self._closed_source_bodies.add(id(n))
+                candidates = self._scalar_call_bodies if has_calls else self._closed_source_bodies
+                candidates.add(id(n))
             if n.kind in {"fn","foreign_allocator","type","context","enum"}:
                 if n.kind in {"type", "enum"} and n.value != original:
                     self.type_spellings[n.value] = original
