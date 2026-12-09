@@ -158,20 +158,26 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
     header = cache / (sha256(header_text.encode()).hexdigest() + ".h")
     if not header.exists() or header.read_text() != header_text:
         write_atomic(header, header_text)
-    with phase("native dependencies"):
-        dependencies = dependency_identity(compile_command, header)
-    # A transactional build reads the persistent cache but writes exclusively to
-    # staging. Physical staging paths must not alter content keys or debug info.
-    dependencies = [(str(canonical_cache / header.name) if path == str(header) else path, digest)
-                    for path, digest in dependencies]
-    link_identity = {"options": list(link_options)}
-    for option in link_options:
-        if option.startswith("-fuse-ld="):
-            linker = Path(option.split("=", 1)[1])
-            link_identity["linker"] = {"path": str(linker), "resolved_path": str(linker.resolve()),
-                                       "binary": digest_file(linker.resolve())}
-    with phase("native tool identity"):
-        compiler_identity = tool_identity(command[0])
+    # The tool identity and include scan are independent subprocesses, so run
+    # them concurrently; both still execute in full on every build. Only this
+    # thread records profile scopes, and the executor joins before returning,
+    # so a dependency failure still surfaces first and leaves no worker behind.
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pending_identity = executor.submit(tool_identity, command[0])
+        with phase("native dependencies"):
+            dependencies = dependency_identity(compile_command, header)
+        # A transactional build reads the persistent cache but writes exclusively to
+        # staging. Physical staging paths must not alter content keys or debug info.
+        dependencies = [(str(canonical_cache / header.name) if path == str(header) else path, digest)
+                        for path, digest in dependencies]
+        link_identity = {"options": list(link_options)}
+        for option in link_options:
+            if option.startswith("-fuse-ld="):
+                linker = Path(option.split("=", 1)[1])
+                link_identity["linker"] = {"path": str(linker), "resolved_path": str(linker.resolve()),
+                                           "binary": digest_file(linker.resolve())}
+        with phase("native tool identity"):
+            compiler_identity = pending_identity.result()
     base = {"format": FORMAT, "command": command, "tool": compiler_identity,
             "link": link_identity, "dependencies": dependencies}
     include = f'#include "{header.name}"\n'

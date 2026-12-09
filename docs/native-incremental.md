@@ -42,6 +42,8 @@ header, compile options (including optimization and PIC), compiler executable
 content and identity, driver defaults/target, relevant tool environment and the
 resolved contents of included headers, including system headers. Include paths
 are resolved afresh each build so a newly shadowed header also invalidates reuse.
+The compiler identity probe and include scan still run in full on every build;
+they run concurrently because neither depends on the other.
 The emitted common header includes all concrete signatures, layouts, access
 helpers and checked-operation helpers. Changing it conservatively invalidates
 every object. A body-only edit that leaves this common header unchanged rebuilds
