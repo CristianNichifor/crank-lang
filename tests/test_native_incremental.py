@@ -4,6 +4,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -75,6 +76,40 @@ class NativeIncrementalTests(unittest.TestCase):
             return real_dependencies(command, header) + [("toolchain-header", "changed")]
         with patch("native_build.dependency_identity", side_effect=changed_dependencies):
             self.assertEqual(len(self.compile()), 4)
+
+    def test_tool_identity_overlaps_dependency_scan(self):
+        started = threading.Event()
+        real_identity, real_dependencies = native_build.tool_identity, native_build.dependency_identity
+        def identity(compiler):
+            started.set()
+            return real_identity(compiler)
+        def dependencies(command, header):
+            # Sequential execution would reach this wait before tool identity starts.
+            self.assertTrue(started.wait(timeout=30))
+            return real_dependencies(command, header)
+        with patch("native_build.tool_identity", side_effect=identity), \
+                patch("native_build.dependency_identity", side_effect=dependencies):
+            self.assertEqual(len(self.compile()), 4)
+        self.assertEqual(self.compile(), [])
+        self.execute(22)
+
+    def test_identity_failures_keep_dependency_error_first_and_publish_nothing(self):
+        def failed(name):
+            return lambda *args: (_ for _ in ()).throw(ValueError(name))
+        for failing, expected in ((("dependency", "tool"), "dependency"), (("tool",), "tool")):
+            with self.subTest(failing=failing):
+                shutil.rmtree(self.output, ignore_errors=True)
+                patches = [patch("native_build.dependency_identity", side_effect=failed("dependency"))
+                           if "dependency" in failing else patch("native_build.dependency_identity",
+                                                                wraps=native_build.dependency_identity),
+                           patch("native_build.tool_identity", side_effect=failed("tool"))]
+                with patches[0], patches[1], patch("native_build.run", wraps=subprocess.run) as compiler:
+                    with self.assertRaisesRegex(ValueError, f"^{expected}$"):
+                        build(self.checker(), self.output, target="native")
+                self.assertFalse([call for call in compiler.call_args_list if "-c" in call.args[0]
+                                  and "-###" not in call.args[0] and "-M" not in call.args[0]])
+                self.assertFalse(list((self.output / ".native-cache").glob("*.o")))
+                self.assertFalse((self.output / "program").exists())
 
     def test_corrupt_object_or_receipt_is_recompiled(self):
         self.compile()

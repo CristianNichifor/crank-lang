@@ -5,14 +5,22 @@ cases, checked runtime failures, and ownership/lifetime sanitizer coverage.
 
 ## Next actions
 
-1. Review the generic-data expansion change in
-   [#55](https://github.com/CristianNichifor/crank-lang/pull/55). The
-   implementation and four-scenario benchmark are complete.
+1. Review parallel native object compilation and the overlapped tool
+   identity probe (cold native build pipeline). Outputs are byte-identical
+   with `UNI_NATIVE_JOBS=1`; see "Recent compiler and Direct Wasm results".
 2. Compare a pre-sized hash index with the current growth policy on the
    2,048-entry config-arena workload. Interleave ordinary native and Direct
    Wasm runs, verify output against the oracle, and check collision and
    allocation-failure behavior. Measure peak memory alongside elapsed time
-   to capture the cost of reserving capacity up front.
+   to capture the cost of reserving capacity up front. Structural counts on
+   the large input: the index grows seven times (8 to 1,024 buckets), each
+   growth hashes every existing key twice (about 4,064 extra key hashes),
+   each insert validates the composite key as UTF-8 twice, and key bytes are
+   copied three times per entry. These are work counts, not timings.
+3. Move toward the [compiler data layout](docs/COMPILER-DATA-LAYOUT.md):
+   interned symbols, hash-consed types, spans, an immutable flat AST with
+   side tables and a separate flat IR, so the immutable-analysis migration
+   and the later self-hosted compiler share one representation.
 
 ### Large config-arena library measurements
 
@@ -32,6 +40,19 @@ increased native process time by 19.8% and Wasm invocation time by 38.1%.
 The ordinary paired index experiment will measure the achievable speedup.
 
 ### Recent compiler and Direct Wasm results
+
+Native objects missing from the cache now compile concurrently, bounded by
+`UNI_NATIVE_JOBS` (default: available CPUs; `1` restores sequential
+materialization). Objects, receipts, `build.json` and failure cleanup are
+published in unit order, so results match a sequential build; the earliest
+failing unit reports deterministically. The compiler identity probe now
+overlaps the include scan. On `examples/compiler-workload` (10 units, 16
+CPUs, three local runs, not a controlled benchmark) median cold native build
+time fell from 1,038 to 521 ms; unchanged builds stayed within noise
+(342 vs 365 ms). Reusing linked artifacts was investigated and rejected:
+startup objects, `libgcc.a` and shared-library resolution found by linker
+search cannot be fingerprinted without the driver trace, and the possible
+saving was about 15 ms per artifact.
 
 The private, uncached loader can transfer eligible ordinary function trees
 into generic-data expansion in [#55](https://github.com/CristianNichifor/crank-lang/pull/55).

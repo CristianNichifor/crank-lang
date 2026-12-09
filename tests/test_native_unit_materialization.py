@@ -1,6 +1,7 @@
 """Native module source is materialized only when its unit is processed."""
 import json
 from pathlib import Path
+import os
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -21,6 +22,13 @@ class _Body(str):
 
 
 class NativeUnitMaterializationTests(unittest.TestCase):
+    # One native job keeps the streaming schedule: each unit is compiled before
+    # the next one is materialized.
+    def setUp(self):
+        jobs = patch.dict(os.environ, {"UNI_NATIVE_JOBS": "1"})
+        jobs.start()
+        self.addCleanup(jobs.stop)
+
     def test_module_sources_materialize_in_compile_order_and_cache_exactly(self):
         events = []
 
