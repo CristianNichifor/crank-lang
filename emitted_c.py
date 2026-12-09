@@ -145,7 +145,7 @@ class CEmissionSession:
                 # this factory can initialize the emitter before it escapes.
                 backend = object.__new__(CBackend)
                 backend._initialize(stage.ir, profile=profile,
-                                    _function_emission_reuse=transaction)
+                                    _function_emission_reuse=transaction, _producer_owned=True)
                 source, manifest = backend.generate()
             except BaseException:
                 self._functions._validate()

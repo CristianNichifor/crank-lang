@@ -180,6 +180,56 @@ class CheckedDependencyTests(unittest.TestCase):
         self.assertNotEqual(changed['root'], actual['root'])
         self.assertIsNot(changed[branches[0]].direct_callees[0], leaf_ref)
 
+    def test_record_edges_are_shared_only_within_one_summary_request(self):
+        from frontend import Ty
+        source = """
+            type Leaf { value:i32 }
+            enum Branch { Empty, Data([2]Leaf) }
+            type Outer { branch:Branch }
+            type Unused { value:i32 }
+            context C { value:i32 }
+            fn independent()->i32 { return 7 }
+        """ + '\n'.join(f'fn read{i}(value:Outer)->i32 {{ return {i} }}' for i in range(24))
+        ir, baseline = self.summaries(source)
+        original = checked_dependencies._record_layout_edges
+
+        def extract():
+            with patch.object(checked_dependencies, '_record_layout_edges', wraps=original) as scan:
+                result = checked_function_dependencies(ir)
+            names = [call.args[1] for call in scan.call_args_list]
+            self.assertEqual(len(names), len(set(names)))
+            self.assertNotIn('Unused', names)
+            return result, set(names)
+
+        actual, scanned = extract()
+        self.assertEqual(actual, baseline)
+        self.assertEqual(scanned, {'Leaf', 'Branch', 'Outer'})
+        self.assertEqual({layout.source_declaration_id[3] for layout in actual['read0'].record_layouts},
+                         {'Leaf', 'Branch', 'Outer'})
+        leaf = ir.records['Leaf']
+        leaf.children[0].attrs['type'] = Ty('i64')
+        changed, scanned = extract()
+        self.assertEqual(scanned, {'Leaf', 'Branch', 'Outer'})
+        self.assertNotEqual(changed['read0'], actual['read0'])
+        self.assertEqual(changed['independent'], actual['independent'])
+
+        ir.contexts['ContextOnly'] = ir.contexts['C']
+        for field_type, reason in ((Ty('Missing'), 'unresolved descendant layout'),
+                                   (Ty('ContextOnly'), 'context layout dependency')):
+            leaf.children[0].attrs['type'] = field_type
+            changed, _ = extract()
+            for i in range(24):
+                self.assertEqual(changed[f'read{i}'].fallback_reasons, (reason,))
+            self.assertEqual(changed['independent'], actual['independent'])
+
+        # An incomplete layout stops at its declaration; cached field edges
+        # from a previous request must not leak into this extraction.
+        leaf.attrs.pop('source_declaration_id')
+        changed, scanned = extract()
+        self.assertEqual(scanned, {'Branch', 'Outer'})
+        self.assertEqual(changed['read0'].fallback_reasons,
+                         ('missing stable record layout identity',))
+
     def test_incomplete_dependency_propagates_independent_of_declaration_order(self):
         ir, _ = self.summaries('''
             fn top()->i32 { return middle() }
