@@ -120,7 +120,8 @@ def resolve_import(importer, module_name, *, observe=None):
 
 
 class ModuleLoader:
-    def __init__(self, parse_cache=None, *, stable_identities=False):
+    def __init__(self, parse_cache=None, *, stable_identities=False,
+                 _certify_source_node=None):
         if type(stable_identities) is not bool:
             raise TypeError("stable_identities must be a boolean")
         self.parse_cache = parse_cache
@@ -133,6 +134,8 @@ class ModuleLoader:
         self.type_spellings = {}
         self.type_operands = {}
         self.enums = set()
+        self._certify_source_node = _certify_source_node
+        self._closed_source_bodies = set()
     def resolve_import(self, importer, module_name):
         return resolve_import(importer, module_name)
     def error(self, code, message, token, hint=""):
@@ -251,7 +254,10 @@ class ModuleLoader:
                 if index < len(arguments):
                     operand = arguments[index]
                     ty(type_operand(operand), operand, parameters, argument=True)
+        certify_node = self._certify_source_node
+        certifying = False
         def rewrite(n, parameters=frozenset(), strict=not entry):
+            nonlocal certifying
             if n.attrs.get("type_params"):
                 parameters = {param.value for param in n.attrs["type_params"]}
                 strict = True
@@ -305,6 +311,8 @@ class ModuleLoader:
             if n.attrs.get("using") and not entry and n.attrs["using"] not in mapping and n.attrs["using"] != "IO":
                 self.error("E102", f"Unknown context {n.attrs['using']} in this module", n.token)
             if n.attrs.get("using"): n.attrs["using"]=mapping.get(n.attrs["using"],n.attrs["using"])
+            if certifying and not certify_node(n):
+                certifying = False
             for c in n.children: rewrite(c, parameters, strict)
             for key in ("params", "type_params", "body", "else", "arms"):
                 for c in n.attrs.get(key,[]): rewrite(c, parameters, strict)
@@ -326,7 +334,10 @@ class ModuleLoader:
             if n.kind in {"fn","test"}: verify_local(n)
             for parameter in n.attrs.get("type_params", ()): verify_local(parameter)
             original = n.value
+            certifying = certify_node is not None and n.kind == "fn"
             rewrite(n)
+            if certifying:
+                self._closed_source_bodies.add(id(n))
             if n.kind in {"fn","foreign_allocator","type","context","enum"}:
                 if n.kind in {"type", "enum"} and n.value != original:
                     self.type_spellings[n.value] = original
@@ -345,9 +356,9 @@ class ModuleLoader:
         if any(node.attrs.get("type_params") for node in self.units):
             program.attrs["type_spellings"] = self.type_spellings
         return program
-    def check(self, program):
+    def check(self, program, *, _source_body_reuse=None):
         from compiler_profile import phase
-        checker=Checker(program)
+        checker=Checker(program, _source_body_reuse=_source_body_reuse)
         checker.source_inputs = dict(self.sources)
         with phase("checking"):
             diagnostics=checker.check()

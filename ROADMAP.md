@@ -52,6 +52,14 @@ copy request-owned specialization inputs, preserve specialization order and
 remap generated names before authorization. This reduces rejected-replay work;
 it does not remove accepted-hit thawing or change cold capture.
 
+The production session also skips source body checking for unchanged,
+certified call-free scalar functions with nongeneric signatures. Admission
+requires the intrinsic-only nominal namespace, no generic-data rewrite, and no
+native-only source evidence. Source declaration, signature and global checks
+remain fresh. An admitted body still thaws once, and lowering consumes that
+same root before it would copy the source function. This removes a body-check
+visit on eligible hits. Its impact on compile time has not been measured.
+
 The next architectural boundary is immutable function structure with phase-owned
 analysis state. Current hits reconstruct mutable bodies and rerun global passes;
 changing serialization alone cannot eliminate that cost. Broader incremental
@@ -78,8 +86,8 @@ The remaining migration proceeds in dependency order:
    effect change must invalidate every affected consumer.
 4. Validate those boundaries on a connected application with records, enums,
    owners and generics, then take bounded cold/unchanged/edit measurements on a
-   frozen revision. Until then, selective emission reuse remains the production
-   contract.
+   frozen revision. Until then, production source-body reuse remains limited
+   to the certified scalar case above.
 
 Use short focused tests during implementation, hosted correctness gates, and
 bounded paired benchmarks on a frozen revision. Report compile/emission,

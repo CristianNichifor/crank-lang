@@ -112,8 +112,10 @@ class DependencyChanged(ValueError):
 
 
 class _RecordingLoader(ModuleLoader):
-    def __init__(self, parse_cache=None, *, stable_identities=False):
-        super().__init__(parse_cache=parse_cache, stable_identities=stable_identities)
+    def __init__(self, parse_cache=None, *, stable_identities=False,
+                 _certify_source_node=None):
+        super().__init__(parse_cache=parse_cache, stable_identities=stable_identities,
+                         _certify_source_node=_certify_source_node)
         self.import_edges = []
         self.resolution_probes = []
         self._owned_discovery_started = False
@@ -154,7 +156,11 @@ class _RecordingLoader(ModuleLoader):
             if self._owned_checked:
                 raise RuntimeError("Recording loader program was already checked")
             self._owned_checked = True
-            checker, diagnostics = super().check(program)
+            reuse_source = (_function_reuse is not None
+                            and _function_reuse.admit_source_program(
+                                program, self._closed_source_bodies, self.sources.values()))
+            checker, diagnostics = super().check(
+                program, _source_body_reuse=_function_reuse if reuse_source else None)
             if diagnostics:
                 diagnostic = diagnostics[0]
                 raise Fault(diagnostic.code, diagnostic.message,

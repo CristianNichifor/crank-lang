@@ -167,15 +167,23 @@ class Lowerer:
         for condition in affine.constraints(original.attrs.get("constraints", []),integer_names):
             required = condition.substitute(mapping,original.token)
             if required.terms or required.constant < 0: raise Fault("E182", "Unsatisfied compile-time constraint", original.token)
-        fn = (original if self._can_transfer_owned_function(original, signature, mapping)
-              else copy.deepcopy(original))
-        self._attach_function_instance_id(fn, original, signature, mapping)
-        fn.value = key
-        fn.attrs["params"] = [p for p, param in zip(fn.attrs["params"], signature.params)
-                               if not param.comptime]
-        fn.attrs["constraints"] = []
+        # A committed source replay is already the owned pre-concrete root.
+        # Consume it before transfer eligibility can cause a discarded deep copy.
+        replayed = (self._function_reuse.take_source_body(original)
+                    if self._function_reuse is not None and self._transfer_owned_functions
+                    and not mapping else None)
+        if replayed is None:
+            fn = (original if self._can_transfer_owned_function(original, signature, mapping)
+                  else copy.deepcopy(original))
+            self._attach_function_instance_id(fn, original, signature, mapping)
+            fn.value = key
+            fn.attrs["params"] = [p for p, param in zip(fn.attrs["params"], signature.params)
+                                   if not param.comptime]
+            fn.attrs["constraints"] = []
+        else:
+            fn = replayed
         self.ir.functions[key] = fn
-        self.pending.append((fn, mapping))
+        self.pending.append((fn, mapping, replayed is not None))
         self._record_reuse_recipe(original, mapping, site, key)
         return key
 
@@ -371,9 +379,11 @@ class Lowerer:
                 fn.value = f"__test_{i}"
                 self.ir.functions[fn.value] = fn
                 self.ir.tests.append(fn)
-                self.pending.append((fn, {}))
+                self.pending.append((fn, {}, False))
             while self.pending:
-                fn, mapping = self.pending.popleft()
+                fn, mapping, source_replayed = self.pending.popleft()
+                if source_replayed:
+                    continue
                 self.active_instantiation = self.specialization_sites.get(fn.value)
                 self._active_source_function = fn
                 self._active_recipe_list = []

@@ -541,15 +541,16 @@ class Binding:
     alias_mutable: bool = False
 
 class Checker:
-    def __init__(self, program, *, _analysis_reuse=None):
-        if _analysis_reuse is not None:
+    def __init__(self, program, *, _analysis_reuse=None, _source_body_reuse=None):
+        if _analysis_reuse is not None or _source_body_reuse is not None:
             from incremental_functions import _Transaction
-            if type(_analysis_reuse) is not _Transaction:
+            if any(value is not None and type(value) is not _Transaction
+                   for value in (_analysis_reuse, _source_body_reuse)):
                 raise TypeError("Analysis reuse requires the compiler's private transaction")
         self.program = program
-        # Set only by ir.lower's private trusted reuse transaction. Source
-        # checking and ordinary callers always leave this unset.
+        # Only the strict owned loader and lowerer may supply reuse hooks.
         self._analysis_reuse = _analysis_reuse
+        self._source_body_reuse = _source_body_reuse
         self.functions, self.records, self.contexts = {}, {}, {}
         self.native_providers = {}
         self.diagnostics = []
@@ -984,8 +985,10 @@ class Checker:
                     if cap:
                         if cap not in self.contexts: self.fail("E140", f"Unknown context {cap}", n)
                         self.caps.append(cap)
-                    reused = (self._analysis_reuse is not None
-                              and self._analysis_reuse.skip_body_check(n, self))
+                    reused = ((self._source_body_reuse is not None
+                               and self._source_body_reuse.skip_source_body_check(n, self))
+                              or (self._analysis_reuse is not None
+                                  and self._analysis_reuse.skip_body_check(n, self)))
                     if not reused:
                         if self._analysis_reuse is not None:
                             self._analysis_reuse.body_checks += 1
