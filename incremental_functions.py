@@ -144,18 +144,6 @@ class _Transaction:
         self._target_index = None
         self.remapped = set()
 
-    def lookup(self, function):
-        key = None if self.disabled else _key(function)
-        if key is None:
-            return None
-        previous = self.previous.get(key[0])
-        if previous is None or previous.key != key:
-            return None
-        self.bodies[key[0]] = (key, previous.body)
-        self.recipes[key[0]] = previous.recipes
-        self.reused.add(key[0])
-        return _thaw_lowered_body(previous.body)
-
     def capture(self, function, recipes=(), *, recipes_valid=True):
         key = None if self.disabled else _key(function)
         call_names = {recipe[5] for recipe in recipes}
@@ -167,9 +155,10 @@ class _Transaction:
             self.bodies[key[0]] = (key, _capture_lowered_body(function))
             self.recipes[key[0]] = tuple(recipes)
 
-    def prepare_replay(self, function, lowerer):
-        key = _key(function)
-        recipes = self.recipes.get(key[0], ()) if key else ()
+    def _preflight_recipes(self, recipes, lowerer):
+        """Resolve every recipe without thawing the body or specializing targets."""
+        if not recipes:
+            return ()
         if self._target_index_owner != id(lowerer):
             targets = {}
             for candidate in lowerer.checker.functions.values():
@@ -181,50 +170,60 @@ class _Transaction:
                         targets[source_id] = candidate
             self._target_index_owner = id(lowerer)
             self._target_index = targets
-        self._current_targets = self._target_index
-        if not recipes:
-            self._authorized_roots[id(function)] = key
-            self.body_hits += 1
-            return True
         requests = []
         for source_id, revisions, mapping, canonical, site, old_name in recipes:
-            target = self._current_targets.get(source_id)
+            target = self._target_index.get(source_id)
             if target is None:
-                return False
+                return None
             if tuple(target.attrs.get(field) for field in (
                     'source_signature_sha256', 'source_body_sha256',
                     'source_location_sha256')) != revisions:
-                return False
+                return None
             from semantic_identity import canonical_substitution
             if tuple((name, canonical_substitution(value, lowerer.data))
                      for name, value in mapping) != canonical:
-                return False
+                return None
             if any(not _replayable_substitution(value) for _, value in mapping):
-                return False
-            requests.append((target.value, copy.deepcopy(dict(mapping)), copy.deepcopy(site), old_name))
-        # All checks finish before mutating specialization order/name state.
+                return None
+            requests.append((target.value, mapping, site, old_name))
+        return requests
+
+    def replay(self, function, lowerer):
+        key = None if self.disabled else _key(function)
+        if key is None:
+            return None
+        previous = self.previous.get(key[0])
+        if previous is None or previous.key != key:
+            return None
+        body, recipes = previous.body, previous.recipes
+        requests = self._preflight_recipes(recipes, lowerer)
+        if requests is None:
+            return None
+        replayed = _thaw_lowered_body(body)
+        if _key(replayed) != key:
+            return None
+        # Complete validation, decoding and ownership copies before mutating
+        # specialization order/name state.
+        owned_requests = [(target, copy.deepcopy(dict(mapping)), copy.deepcopy(site), old_name)
+                          for target, mapping, site, old_name in requests]
         remaps = {}
-        for target_name, mapping, site, old_name in requests:
+        for target_name, mapping, site, old_name in owned_requests:
             new_name = lowerer.specialize(target_name, mapping, site)
             remaps[old_name] = new_name
         if any(old_name != new_name for old_name, new_name in remaps.items()):
-            self._remap_calls(function, remaps)
+            self._remap_calls(replayed, remaps)
             self.remapped.add(key[0])
-            self.bodies[key[0]] = (key, _capture_lowered_body(function))
-            self.recipes[key[0]] = tuple(
+            body = _capture_lowered_body(replayed)
+            recipes = tuple(
                 (source_id, revisions, mapping, canonical, site,
                  remaps.get(old_name, old_name))
                 for source_id, revisions, mapping, canonical, site, old_name in recipes)
-        self._authorized_roots[id(function)] = key
+        self.bodies[key[0]] = (key, body)
+        self.recipes[key[0]] = recipes
+        self.reused.add(key[0])
+        self._authorized_roots[id(replayed)] = key
         self.body_hits += 1
-        return True
-
-    def discard_lookup(self, function):
-        key = _key(function)
-        if key is not None:
-            self.bodies.pop(key[0], None)
-            self.recipes.pop(key[0], None)
-            self.reused.discard(key[0])
+        return replayed
 
     @staticmethod
     def _remap_calls(function, remaps):
