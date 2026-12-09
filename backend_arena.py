@@ -12,7 +12,9 @@ def uses_arena(ir):
             seen.add(id(value))
         if isinstance(value, Ty):
             if value.name in {'Arena', 'Allocator', 'SystemAllocator', 'NativeAllocator'}: return True
-            pending.extend([value.elem, *value.args])
+            if value.elem is not None:
+                pending.append(value.elem)
+            pending.extend(value.args)
         elif isinstance(value, Node):
             if value.kind == 'call' and value.children[0].value in {
                     'arena', 'arena_from_slice', 'arena_reserve', 'arena_remaining', 'arena_reset',
