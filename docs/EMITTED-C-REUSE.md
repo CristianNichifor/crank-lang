@@ -83,6 +83,12 @@ paths are emitted fresh. Function signatures, runtime headers, helper source,
 native modules, native entry wrappers and manifests are assembled on every
 request. The existing native object hash cache is separate.
 
+The Lowerer verifies the complete IR, including replayed bodies, on every
+request. Session staging then only reads that IR and keeps it private through
+C backend construction, so it avoids repeating the same verification there.
+Passing IR to `CBackend()` directly still verifies it, including an IR returned
+by an earlier `compile()` request.
+
 This API does not change default CLI/build behavior and makes no speedup claim.
 `compile()` and `emit()` check source and compiler freshness through checked
 staging. A successful request does not recheck after generating C. If C
