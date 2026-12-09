@@ -426,6 +426,11 @@ def checked_function_dependencies(ir):
     contexts, or unsupported layouts set ``whole_program_fallback``. This routine
     never treats syntax hashes alone as proof that a function is reusable.
     """
+    return _checked_function_dependencies(ir)
+
+
+def _checked_function_dependencies(ir, *, select=None):
+    """Extract global evidence before materializing the requested summaries."""
     program_fallback = set()
     if getattr(ir, 'source_native_only_token', None) is not None:
         program_fallback.add('native-only source')
@@ -519,6 +524,10 @@ def checked_function_dependencies(ir):
 
     summaries = {}
     for name, function in ir.functions.items():
+        # Unselected functions still supply facts, identities, edges and
+        # fallback evidence for the selected functions that reach them.
+        if select is not None and not select(name, function):
+            continue
         info = metadata.get(name)
         transitive_names = set()
         pending = list(direct_names[name])

@@ -2,7 +2,7 @@
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import checked_dependencies
 from checked_dependencies import checked_function_dependencies
@@ -314,8 +314,37 @@ class CheckedDependencyTests(unittest.TestCase):
         self.assertEqual(summaries['missing_caller'].transitive_callees, ())
         self.assertEqual(summaries['clean_a'].transitive_callees, summaries['clean_a'].direct_callees)
 
-        ir.functions = dict(reversed(tuple(ir.functions.items())))
-        self.assertEqual(checked_function_dependencies(ir), summaries)
+        # Select callers (and just one of the duplicate-ID declarations), but
+        # still derive their public summaries from every reachable/ambiguous
+        # function, including ones whose own summaries will never be built.
+        wanted = {'root', 'loop_a', 'clean_a', 'missing_caller', 'duplicate_caller', 'duplicate_a'}
+        for order in (tuple(ir.functions), tuple(reversed(ir.functions))):
+            ir.functions = {name: ir.functions[name] for name in order}
+            expected = {name: summaries[name] for name in order if name in wanted}
+            with patch.object(checked_dependencies, 'FunctionDependencySummary',
+                              wraps=checked_dependencies.FunctionDependencySummary) as constructed:
+                selected = checked_dependencies._checked_function_dependencies(
+                    ir, select=lambda name, function: name in wanted)
+            self.assertEqual(checked_function_dependencies(ir), summaries)
+            self.assertEqual(selected, expected)
+            self.assertEqual(tuple(selected), tuple(expected))
+            self.assertEqual([call.args[0] for call in constructed.call_args_list], list(expected))
+
+    def test_selection_does_not_skip_or_precede_global_malformed_metadata(self):
+        from frontend import Ty
+        ir, _ = self.summaries('fn selected()->i32 { return 1 } fn omitted()->i32 { return 2 }')
+        # The type walk sees malformed metadata in the omitted function before
+        # the materialization decision can inspect or omit any function.
+        ir.functions['omitted'].attrs['metadata'] = Ty('i32', args=None)
+        with self.assertRaises(TypeError) as expected:
+            checked_function_dependencies(ir)
+        with patch.object(checked_dependencies, 'FunctionDependencySummary') as constructed:
+            selected = Mock(return_value=False)
+            with self.assertRaises(TypeError) as actual:
+                checked_dependencies._checked_function_dependencies(ir, select=selected)
+            selected.assert_not_called()
+            constructed.assert_not_called()
+        self.assertEqual(actual.exception.args, expected.exception.args)
 
 
 def _walk(root):

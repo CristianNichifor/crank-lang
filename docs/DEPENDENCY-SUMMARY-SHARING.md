@@ -4,9 +4,15 @@ This design targets memory retained by a function reuse session. Its value depen
 
 ## What is allocated today
 
-`checked_function_dependencies()` memoizes one `FunctionDependencyRef` per resolved internal callee name per extraction. Direct and transitive tuples for different callers already point to those same immutable records. Each caller still discovers its own reachable set, sorts the names, and builds a tuple of references. `FunctionReuseSession._stage()` constructs summaries for the entire IR and retains the summaries of eligible functions in its replacement entries.
+`checked_function_dependencies()` memoizes one `FunctionDependencyRef` per resolved internal callee name per extraction. Direct and transitive tuples for different callers already point to those same immutable records. Each requested caller still discovers its own reachable set, sorts the names, and builds a tuple of references. The public extractor returns all summaries. `FunctionReuseSession._stage()` uses a private selector to materialize final summaries only for staged body candidates, then retains those that pass the existing fallback and reuse checks. All functions still contribute metadata, checked facts, layouts, direct edges, duplicate-identity checks and fallback propagation before selection.
 
 For a chain of `n` functions, fully expanded transitive tuples contain `n(n-1)/2` reference slots for at most `n-1` distinct callee records. In a diamond, both branches can refer to the same leaf record, and the root includes the leaf once. Building every concrete tuple has a cost proportional to the expanded output even with perfect sharing of the records. Peak extraction memory and the memory remaining after publication answer different questions.
+
+That full-output bound describes the public extractor. Ordinary non-generic
+callers are not currently eligible for body replay, so the session selector
+avoids their transitive tuple construction. Any further shared-graph design must
+justify its cost using callers the session actually retains, such as supported
+generic-leaf callers, rather than discarded ordinary-call chains.
 
 ## Compatibility contract
 

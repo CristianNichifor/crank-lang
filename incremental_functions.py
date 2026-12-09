@@ -358,7 +358,7 @@ class FunctionReuseSession:
 
     def _stage(self, entry, *, snapshot_mode):
         from semantic_session import CompilerDrift
-        from checked_dependencies import checked_function_dependencies
+        from checked_dependencies import _checked_function_dependencies
         self._validate()
         dep = self._guard._runtime.dependencies
         invocation = str(Path(entry).absolute())
@@ -372,20 +372,30 @@ class FunctionReuseSession:
                                        native_only_feature_token(program) is not None)
             ir = loader._check_and_lower_owned_fresh(
                 stable_bindings=True, _function_reuse=transaction)
-            dependencies = checked_function_dependencies(ir)
+            candidates = {}
+
+            def select(name, function):
+                key = _key(function)
+                staged = transaction.bodies.get(key[0]) if key is not None else None
+                if staged is None:
+                    return False
+                candidates[name] = (key, staged)
+                return True
+
+            dependencies = _checked_function_dependencies(ir, select=select)
             reusable = {}
             eligible = {}
-            for name, function in ir.functions.items():
-                key = _key(function)
-                previous = self._entries.get(key[0]) if key is not None else None
-                staged = transaction.bodies.get(key[0]) if key is not None else None
-                if (staged is not None and not dependencies[name].whole_program_fallback):
-                    eligible[name] = (key, staged, dependencies[name])
-                    if (previous is not None and key[0] in transaction.reused
-                            and key[0] not in transaction.remapped
-                            and previous.key == key
-                            and previous.dependencies == dependencies[name]):
-                        reusable[name] = previous
+            for name, dependency in dependencies.items():
+                if dependency.whole_program_fallback:
+                    continue
+                key, staged = candidates[name]
+                eligible[name] = (key, staged, dependency)
+                previous = self._entries.get(key[0])
+                if (previous is not None and key[0] in transaction.reused
+                        and key[0] not in transaction.remapped
+                        and previous.key == key
+                        and previous.dependencies == dependency):
+                    reusable[name] = previous
             finals = {name: previous.final for name, previous in reusable.items()
                       if previous.final is not None}
             snapshot_hits = len(finals)
