@@ -3,12 +3,12 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Emitted C timing/profile or Direct Wasm borrowing A/B
+        description: Inspectable/artifact-only C timing, profile or Wasm borrowing A/B
         type: choice
-        options: [benchmark, profile, borrowing]
+        options: [benchmark, artifact, profile, borrowing]
         default: benchmark
       workload_profile:
-        description: Workload size (emitted C benchmark mode only)
+        description: Workload size (benchmark and artifact modes)
         type: choice
         options: [hosted-10k, standard-50k, hosted-100k]
         default: hosted-10k
@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: ${{ fromJSON(inputs.mode == 'benchmark' && inputs.workload_profile == 'hosted-100k' && (inputs.scenario == 'all' || inputs.scenario == '') && '["cold","unchanged","leaf-body"]' || format('["{0}"]', inputs.scenario || 'all')) }}
+        scenario: ${{ fromJSON((inputs.mode == 'benchmark' || inputs.mode == 'artifact') && inputs.workload_profile == 'hosted-100k' && (inputs.scenario == 'all' || inputs.scenario == '') && '["cold","unchanged","leaf-body"]' || format('["{0}"]', inputs.scenario || 'all')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.mode == 'borrowing' && 10 || 15 }}
     env:
@@ -102,6 +102,15 @@ jobs:
         run: |
           set -o pipefail
           python benchmark_semantic_session.py quick-emitted-c --workload-profile "${WORKLOAD_PROFILE:-hosted-10k}" --scenario "${SCENARIO:-all}" --output-dir "$BENCH_OUTPUT" 2>&1 | tee "$BENCH_OUTPUT/driver.log"
+      - name: Run bounded artifact-only C comparison
+        if: inputs.mode == 'artifact'
+        shell: bash
+        env:
+          WORKLOAD_PROFILE: ${{ inputs.workload_profile }}
+          SCENARIO: ${{ matrix.scenario }}
+        run: |
+          set -o pipefail
+          python benchmark_semantic_session.py quick-emitted-c-artifact --workload-profile "${WORKLOAD_PROFILE:-hosted-10k}" --scenario "${SCENARIO:-all}" --output-dir "$BENCH_OUTPUT" 2>&1 | tee "$BENCH_OUTPUT/driver.log"
       - name: Run no-clock Direct Wasm borrowing preflight
         if: inputs.mode == 'borrowing'
         shell: bash
@@ -121,7 +130,9 @@ jobs:
             cat /proc/loadavg > "$BENCH_OUTPUT/loadavg-after.txt"
           fi
           report="$BENCH_OUTPUT/emitted-c-report.md"
-          if [[ -d "$BENCH_OUTPUT/borrowing" ]]; then
+          if [[ -f "$BENCH_OUTPUT/emitted-c-artifact-report.md" ]]; then
+            report="$BENCH_OUTPUT/emitted-c-artifact-report.md"
+          elif [[ -d "$BENCH_OUTPUT/borrowing" ]]; then
             report="$BENCH_OUTPUT/borrowing/borrowing-ab-report.md"
           fi
           if [[ -f "$report" ]]; then

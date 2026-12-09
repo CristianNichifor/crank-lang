@@ -227,6 +227,34 @@ the single-round 100k probe cannot establish repeatability.
 Evidence uses `emitted-c-verification.json`, `emitted-c-raw.json`, and
 `emitted-c-report.md`, separate from existing benchmark modes.
 
+### Artifact-only emitted C
+
+`quick-emitted-c-artifact` is a separate mode for the `CEmissionSession.emit()`
+return contract. It compares the complete C bundle without returning an IR:
+
+```sh
+python benchmark_semantic_session.py quick-emitted-c-artifact \
+  --workload-profile hosted-100k --scenario cold \
+  --output-dir /tmp/emitted-c-artifact-100k-cold
+```
+
+Its candidate receipt claims `complete-emitted-bundle` coverage and makes no
+candidate IR fingerprint claim. Exact preflight first records a full IR and
+ordered bundle fingerprint from the fresh-stable reference, then requires the
+artifact-only candidate's complete ordered bundle fingerprint to match. Timed
+workers omit IR and bundle hashing. The fresh reference and artifact-only
+candidate run in separate strict-bootstrap workers against pinned sources and
+tools. Split warm/edit scenarios seed one untimed cold `emit()` in the
+candidate worker; the cold scenario has no setup request.
+
+The artifact-only mode has its own format, verifier, work directory and
+evidence files (`emitted-c-artifact-verification.json`,
+`emitted-c-artifact-raw.json`, and `emitted-c-artifact-report.md`). It uses the
+same profiles, scenario rules and 300-second end-to-end cap as the inspectable
+mode. `emit()` and `compile()` return different data and retain different
+snapshot state, so their measurements are labeled separately and are not
+substitutes for the historical inspectable compile comparison.
+
 For a shared-runner observation, manually dispatch the
 [`emitted C benchmark` workflow](../.github/workflows/benchmark-emitted-c.yml).
 Its compiler benchmark mode defaults to `hosted-10k`; the workload selector also
@@ -236,6 +264,8 @@ emission only, and uploads the environment record, report, hashes, raw rounds,
 and any incomplete receipts. The workflow serializes this benchmark family and
 does not cancel an active run. Its 15-minute job timeout includes runner setup,
 artifact upload, and the harness's stricter 300-second end-to-end deadline.
+Choose the workflow's separate `artifact` mode to run the artifact-only
+comparison; its receipt and report paths use the `emitted-c-artifact-` prefix.
 
 GitHub-runner results are informational shared-CI observations. Compare runs
 only alongside their recorded runner image, CPU, memory, load and commit; do not
