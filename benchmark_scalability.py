@@ -147,7 +147,7 @@ def pins():
                             if key in {'PATH', 'CPATH', 'C_INCLUDE_PATH', 'LIBRARY_PATH', 'LD_LIBRARY_PATH',
                                        'COMPILER_PATH', 'GCC_EXEC_PREFIX', 'SDKROOT', 'LANG', 'LC_ALL',
                                        'SOURCE_DATE_EPOCH', 'MACOSX_DEPLOYMENT_TARGET', 'CPLUS_INCLUDE_PATH',
-                                       'OBJC_INCLUDE_PATH', 'UNI_COMPILER_PROFILE'}}}
+                                       'OBJC_INCLUDE_PATH', 'UNI_COMPILER_PROFILE', 'UNI_NATIVE_JOBS'}}}
 
 
 def run_artifact(engine, out):
