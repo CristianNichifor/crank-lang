@@ -81,18 +81,25 @@ function normalize(value, type) {
   if (type === 'u32') return String(value >>> 0);
   return String(value);
 }
-let instance = null;
+let instance = null, output = [];
 const results = [];
+// Printed text is compared as whitespace-separated tokens, and only when present.
+const record = result => {
+  const tokens = output.join('').split(/\s+/).filter(Boolean);
+  if (tokens.length) result.output = tokens;
+  output = [];
+  results.push(result);
+};
 for (const [name, args] of cases) {
   const spec = manifest[name];
   if (!spec) throw new Error('missing export: ' + name);
-  instance ??= await instantiate(module, () => {});
+  instance ??= await instantiate(module, text => output.push(String(text)));
   const values = args.map((value, i) => ['i64', 'u64', 'usize'].includes(spec.params[i])
     ? BigInt(value) : Number(value));
-  try { results.push({value: normalize(instance.exports[spec.symbol](...values), spec.return)}); }
+  try { record({value: normalize(instance.exports[spec.symbol](...values), spec.return)}); }
   catch (error) {
     if (!(error instanceof WebAssembly.RuntimeError)) throw error;
-    results.push({trap: true});
+    record({trap: true});
     instance = null;
   }
 }
@@ -241,62 +248,81 @@ def float_outcome(value, ty):
     return struct.pack('>d', value).hex()
 
 
+def execute_differential(source, cases):
+    """Build source with both Wasm emitters and run cases; return (typed IR, direct, clang)."""
+    from backend import build as clang_build
+    from direct_wasm import build as direct_build
+    _, _, checker, diagnostics = compile_source(source)
+    if diagnostics:
+        raise AssertionError('\n'.join(d.message for d in diagnostics))
+    calls = json.dumps([(name, [js_number(a) for a in args]) for _, name, _, args in cases])
+    with tempfile.TemporaryDirectory() as temp:
+        direct, clang = Path(temp, 'direct'), Path(temp, 'clang')
+        direct_build(checker, direct)
+        clang_build(checker, clang, target='wasm')
+        runs = [subprocess.Popen(
+            [NODE, '--input-type=module', '-e', RUNNER,
+             (ROOT / 'wasm-runtime.mjs').as_uri(), str(directory)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            for directory in (direct, clang)]
+        outputs = [run.communicate(calls, timeout=120) for run in runs]
+    for run, (stdout, stderr) in zip(runs, outputs):
+        if run.returncode:
+            raise AssertionError(stderr)
+    direct_results, clang_results = (json.loads(stdout) for stdout, _ in outputs)
+    return lower(checker), direct_results, clang_results
+
+
+def interpret(typed, cases):
+    """Run cases in the interpreter, normalized like the Wasm runner."""
+    printed = []
+    vm = Interpreter(typed, output=printed.append, limit=10000)
+    outcomes = []
+    for _, name, _, args in cases:
+        fn = typed.functions[name]
+        bindings = {p.value: Cell(a) for p, a in zip(fn.attrs['params'], args, strict=True)}
+        vm.steps = 0
+        try:
+            value = vm.invoke(fn, bindings)
+            result = fn.attrs['return'].name
+            if result in FLOATS:
+                outcome = {'value': float_outcome(value, result)}
+            else:
+                outcome = {'value': str(int(value))}
+        except Fault as fault:
+            if not fault.diagnostic.code.startswith('R'):
+                raise
+            outcome = {'trap': True}
+        if vm.depth:
+            raise AssertionError(f'interpreter depth leaked after {name}')
+        tokens = ''.join(str(text) + '\n' for text in printed).split()
+        printed.clear()
+        if tokens:
+            outcome['output'] = tokens
+        outcomes.append(outcome)
+    return outcomes
+
+
+def assert_same(test, cases, expected, actual, label):
+    test.assertEqual(len(actual), len(cases))
+    mismatches = [(group, args, want, got)
+                  for (group, _, _, args), want, got in zip(cases, expected, actual)
+                  if want != got]
+    test.assertEqual(mismatches[:20], [], f'{len(mismatches)} {label} mismatches')
+
+
 @unittest.skipUnless(NODE and CLANG, 'Node and Clang are required for Wasm differential execution')
 class CheckedNumericDifferentialTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from backend import build as clang_build
-        from direct_wasm import build as direct_build
         source, cls.cases = enumerate_program()
-        _, _, checker, diagnostics = compile_source(source)
-        if diagnostics:
-            raise AssertionError('\n'.join(d.message for d in diagnostics))
-        cls.typed = lower(checker)
-        calls = json.dumps([(name, [js_number(a) for a in args])
-                            for _, name, _, args in cls.cases])
-        with tempfile.TemporaryDirectory() as temp:
-            direct, clang = Path(temp, 'direct'), Path(temp, 'clang')
-            direct_build(checker, direct)
-            clang_build(checker, clang, target='wasm')
-            runs = [subprocess.Popen(
-                [NODE, '--input-type=module', '-e', RUNNER,
-                 (ROOT / 'wasm-runtime.mjs').as_uri(), str(directory)],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                for directory in (direct, clang)]
-            outputs = [run.communicate(calls, timeout=120) for run in runs]
-        for run, (stdout, stderr) in zip(runs, outputs):
-            if run.returncode:
-                raise AssertionError(stderr)
-        cls.direct, cls.clang = (json.loads(stdout) for stdout, _ in outputs)
+        cls.typed, cls.direct, cls.clang = execute_differential(source, cls.cases)
 
     def interpret(self):
-        vm = Interpreter(self.typed, output=lambda text: None, limit=1000)
-        outcomes = []
-        for _, name, params, args in self.cases:
-            fn = self.typed.functions[name]
-            bindings = {p.value: Cell(a) for p, a in zip(fn.attrs['params'], args)}
-            vm.steps = 0
-            try:
-                value = vm.invoke(fn, bindings)
-            except Fault as fault:
-                self.assertTrue(fault.diagnostic.code.startswith('R'), fault.diagnostic.code)
-                outcomes.append({'trap': True})
-                continue
-            finally:
-                self.assertEqual(vm.depth, 0)
-            result = fn.attrs['return'].name
-            if result in FLOATS:
-                outcomes.append({'value': float_outcome(value, result)})
-            else:
-                outcomes.append({'value': str(int(value))})
-        return outcomes
+        return interpret(self.typed, self.cases)
 
     def assert_same(self, actual, label):
-        self.assertEqual(len(actual), len(self.cases))
-        mismatches = [(group, args, expected, got)
-                      for (group, _, _, args), expected, got in zip(self.cases, self.clang, actual)
-                      if expected != got]
-        self.assertEqual(mismatches[:20], [], f'{len(mismatches)} {label} mismatches')
+        assert_same(self, self.cases, self.clang, actual, label)
 
     def test_direct_wasm_matches_clang_wasm(self):
         self.assert_same(self.direct, 'direct-vs-clang')
