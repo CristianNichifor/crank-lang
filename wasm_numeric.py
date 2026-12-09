@@ -22,6 +22,10 @@ class Helper:
     result: str
     locals: tuple[str, ...]
     code: bytes
+    # When set, `code` is exactly local.get of each parameter in order followed
+    # by these instructions, which use no locals and no checks: a caller may
+    # apply them directly to operands already on its stack instead of calling.
+    stack_ops: bytes | None = None
 
 
 def _op(name):
@@ -51,6 +55,12 @@ def _trap(condition):
 
 def _binary(ty, op, a=0, b=1):
     return local_get(a) + local_get(b) + _op(f"{ty}.{op}")
+
+
+def _plain(params, result, ops):
+    """A helper whose whole body applies `ops` to its parameters in order."""
+    pushes = b"".join(local_get(i) for i in range(len(params)))
+    return Helper(params, result, (), pushes + ops, ops)
 
 
 def _compare_const(ty, op, index, value):
@@ -134,6 +144,8 @@ def arithmetic(op: str, type_name: str) -> Helper:
         if C.DIVISION_ZERO in checks:
             code += _trap(_compare_const(w, "eq", 1, 0.0))
         instruction = {"+": "add", "-": "sub", "*": "mul", "/": "div"}[op]
+        if not code:
+            return _plain((w, w), w, _op(f"{w}.{instruction}"))
         return Helper((w, w), w, (), code + _binary(w, instruction))
     if C.SHIFT_COUNT in checks:
         # Unsigned comparison rejects negative counts as well as width or above.
@@ -158,11 +170,13 @@ def arithmetic(op: str, type_name: str) -> Helper:
                                      2, bounds.upper - 1))
         return Helper((w, w), w, ("i64",), code + local_get(2) + _op("i32.wrap_i64"))
     if C.DIVISION_ZERO in checks:
-        # div_s traps on MIN/-1; rem_s returns zero there (no overflow trap).
+        # Wasm div/rem trap on a zero divisor exactly as the language check
+        # requires. div_s also traps on MIN/-1 (DIVISION_MIN_NEG_ONE); rem_s
+        # returns zero there, the plan's min_neg_one_result.
         instruction = ("div" if op == "/" else "rem") + "_" + suffix
     else:
         instruction = {"&": "and", "|": "or", "^": "xor"}[op]
-    return Helper((w, w), w, (), _binary(w, instruction))
+    return _plain((w, w), w, _op(f"{w}.{instruction}"))
 
 
 def cast(source: str, target: str) -> Helper:
@@ -192,17 +206,19 @@ def cast(source: str, target: str) -> Helper:
             raise ValueError(f"Unsupported cast check: {check.kind}")
     if plan.truncate_before_checks:
         code += local_get(1) + _op(f"{dw}.trunc_f64_{'s' if dst.signed else 'u'}")
-    else:
-        code += local_get(0)
-        if src.signed is None and dst.signed is None:
-            if sw != dw:
-                code += _op("f64.promote_f32" if dw == "f64" else "f32.demote_f64")
-        elif dst.signed is None:
-            code += _op(f"{dw}.convert_{sw}_{'s' if src.signed else 'u'}")
-        elif sw != dw:
-            code += (_op("i32.wrap_i64") if dw == "i32"
-                     else _op(f"i64.extend_i32_{'s' if src.signed else 'u'}"))
-    return Helper((sw,), dw, scratch, code)
+        return Helper((sw,), dw, scratch, code)
+    ops = b""
+    if src.signed is None and dst.signed is None:
+        if sw != dw:
+            ops = _op("f64.promote_f32" if dw == "f64" else "f32.demote_f64")
+    elif dst.signed is None:
+        ops = _op(f"{dw}.convert_{sw}_{'s' if src.signed else 'u'}")
+    elif sw != dw:
+        ops = (_op("i32.wrap_i64") if dw == "i32"
+               else _op(f"i64.extend_i32_{'s' if src.signed else 'u'}"))
+    if not code:
+        return _plain((sw,), dw, ops)
+    return Helper((sw,), dw, scratch, code + local_get(0) + ops)
 
 
 def comparison(op: str, type_name: str) -> Helper:
@@ -213,7 +229,7 @@ def comparison(op: str, type_name: str) -> Helper:
     name, w = names[op], _type(ty)
     if ty.signed is not None and op not in {"==", "!="}:
         name += "_s" if ty.signed else "_u"
-    return Helper((w, w), "i32", (), _binary(w, name))
+    return _plain((w, w), "i32", _op(f"{w}.{name}"))
 
 
 def sqrt(type_name: str) -> Helper:
@@ -230,4 +246,4 @@ def negate(type_name: str) -> Helper:
     if ty.signed is not None:
         raise ValueError("Integer negation requires checked subtraction from zero")
     w = _type(ty)
-    return Helper((w,), w, (), local_get(0) + _op(f"{w}.neg"))
+    return _plain((w,), w, _op(f"{w}.neg"))

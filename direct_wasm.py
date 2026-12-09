@@ -26,12 +26,18 @@ IO_INTRINSICS = {"print", "read_stdin", "write_stdout"}
 
 
 class DirectWasmBackend:
-    def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None, fuse_try_push=False):
+    def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None, fuse_try_push=False,
+                 inline_numeric=True):
         from frontend import reject_foreign_features
         reject_foreign_features(checker.program if not hasattr(checker, "exports") else checker, "Direct Wasm")
         if type(fuse_try_push) is not bool:
             raise ValueError("fuse_try_push must be a bool")
+        if type(inline_numeric) is not bool:
+            raise ValueError("inline_numeric must be a bool")
         self.fuse_try_push = fuse_try_push
+        # Internal switch (no CLI flag): False keeps every numeric operation as
+        # a call to its out-of-line helper so tests can compare both lowerings.
+        self.inline_numeric = inline_numeric
         self.ir = checker if hasattr(checker, "exports") else lower(checker)
         if hasattr(checker, "exports"):
             from ir_verify import verify_ir
@@ -47,6 +53,7 @@ class DirectWasmBackend:
         self.module = Module()
         self.functions = {}
         self.helpers = {}
+        self.numeric_forms = {}
         self.manifest = {}
         self.layouts = BackendLayouts(self.ir.records)
         self.io_calls = []
@@ -208,13 +215,22 @@ class DirectWasmBackend:
         if self.arena_enabled:
             self.intern_string("invalid arena size", next(iter(self.ir.functions.values())))
 
+    def numeric_form(self, category, *args, node):
+        """The checked numeric operation for (category, *args), memoized.
+
+        numeric_forms also records every request, inline or called."""
+        key = (category, *args)
+        if key not in self.numeric_forms:
+            try:
+                self.numeric_forms[key] = getattr(wasm_numeric, category)(*args)
+            except ValueError as error:
+                self.fail(node, str(error))
+        return self.numeric_forms[key]
+
     def helper(self, category, *args, node):
         key = (category, *args)
         if key not in self.helpers:
-            try:
-                helper = getattr(wasm_numeric, category)(*args)
-            except ValueError as error:
-                self.fail(node, str(error))
+            helper = self.numeric_form(category, *args, node=node)
             index = self.module.declare_function(helper.params, helper.result)
             self.module.define_function(index, helper.locals, helper.code)
             self.helpers[key] = index
@@ -331,6 +347,10 @@ class FunctionEmitter:
         return index
 
     def numeric(self, category, args, node):
+        """Code consuming the operands on the stack and leaving the checked result."""
+        form = self.backend.numeric_form(category, *args, node=node)
+        if self.backend.inline_numeric and form.stack_ops is not None:
+            return form.stack_ops
         return call(self.backend.helper(category, *args, node=node))
 
     def eager(self, operands):
