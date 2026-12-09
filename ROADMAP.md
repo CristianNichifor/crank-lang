@@ -5,22 +5,59 @@ cases, checked runtime failures, and ownership/lifetime sanitizer coverage.
 
 ## Next actions
 
-1. Extend compact replay to a narrow generic-call slice while keeping source
-   checking fresh. Validate current specialization recipes, substitutions,
-   target revisions and registration order before replacing accepted-hit thawing.
-   Generic source-check skips remain a separate step, not inherited authority.
-2. Gate that slice on exact fresh IR, diagnostics and complete C-bundle parity.
-   Cover generic body/signature edits, changed type arguments, constraints,
-   specialization ordering, import resolution and failed-request rollback.
-3. Validate coverage on a connected workload with records, enums, owners and
-   generics. Keep unsupported functions on the fresh path and report actual
-   checks, thaws and copies avoided, not just cache hits.
-4. After CI passes, measure a frozen revision against its baseline in one
-   bounded paired run (at most four minutes). Record cold, unchanged and
-   leaf-edit time plus worker peak RSS; skip optional work rather than extend
-   the deadline. Broader phase-owned analysis sidecars follow measured evidence.
+1. Review [#52](https://github.com/CristianNichifor/crank-lang/pull/52)
+   for privately owned functions with scalar inputs and a scalar error-union
+   result. On the 2,056-line connected workload it removed 80 whole-function
+   copies per request. All four scenarios matched fresh canonical IR and
+   complete C bundles. In three pairs, median artifact emission on `5ba8bfb`
+   versus `52dcacc` was 1.546 → 1.293 s cold, 1.555 → 1.343 s unchanged,
+   1.551 → 1.325 s after a leaf edit and 1.409 → 1.382 s after a signature
+   edit consumed by the caller.
+2. Investigate `GenericData.run` on that workload. All 80 scoring functions
+   across eight worker modules place records containing owned text into generic
+   lists, borrow views and call a generic scalar helper. After #52, the
+   unchanged-request profile still recorded 116 direct deep copies from
+   generic-data expansion (0.592 s cumulative under profiling), compared with
+   46 from specialization (0.078 s). Only two emitted C bodies were reused.
+   Test whether the private loader can transfer uniquely owned declarations
+   into expansion while preserving public input trees, alias relationships,
+   source checking and diagnostic locations. Use the same four edit scenarios.
 
-Completed: [#48](https://github.com/CristianNichifor/crank-lang/pull/48) merged
+3. Review [#53](https://github.com/CristianNichifor/crank-lang/pull/53)
+   for Direct Wasm slice returns. Both `Text.as_bytes` and
+   `owned_list.as_slice` drop a 16-byte descriptor copy and a 16-byte frame.
+   The 44,726-byte module retains two field loads and two stores per helper.
+   Across nine alternating pairs, the median candidate/baseline guest-time
+   ratio was 0.894 (range 0.788–1.012). The candidate was faster in eight
+   pairs. The fourth call covers construction, borrowed reads and cleanup.
+   Use emitted instructions and differential tests to select further work.
+
+4. Attribute library costs on representative configurations before changing
+   hashing, validation or collection layout. On the 23,339-byte medium
+   config-arena input, four rehash calls accounted for 85,632 of 847,960
+   explicit bytes copied in the fourth Direct Wasm invocation. UTF-8
+   validation ran 513 times. These counters establish work volume. Measure
+   inclusive time on large native and Wasm runs to choose a library change.
+
+### Recent compiler results
+
+[#51](https://github.com/CristianNichifor/crank-lang/pull/51) merged as
+`5ba8bfb`. Artifact-only C emission checks compiler identity at request entry
+and again before publication. Source and import validation still run during
+staging. Drift during C generation invalidates the session before either cache
+can publish. On the connected fixture, executable hashes fell from four to two
+in all four scenarios. Across three paired rounds comparing `a29b632` with
+`a5e85e2`, median unchanged emission fell from 562.9 to 220.0 ms.
+Individual times varied widely. Whole-worker peak RSS was about 34 MiB.
+
+[#50](https://github.com/CristianNichifor/crank-lang/pull/50) merged as
+`a29b632`. Straight-line `i32` callers of eligible generic helpers can reuse
+the current request's checked body. The connected record, enum, owner and
+generic fixture saved one thaw on its unchanged caller. Source checks and
+observed deep copies stayed at one each. Tests cover specialization reordering,
+import retargeting, constraint changes, rollback, and fresh IR and C parity.
+
+[#48](https://github.com/CristianNichifor/crank-lang/pull/48) merged
 into `dev` as `321fef0`, with all 22 CI checks green on x64 and ARM64. Artifact-only
 C emission now reuses straight-line `i32` callers of ordinary, independently
 certified call-free `i32` helpers. Helper source revisions and current resolution
@@ -79,12 +116,10 @@ view-summary fixed points, binding/liveness, arena provenance and final IR
 verification remain checked. This changes the production session path; the
 private immutable-analysis pilot below is a separate migration experiment.
 
-Generic replay recipes are preflighted before decoding the cached body. Changed
-target revisions or substitutions therefore fall back without allocating a
-mutable graph that would immediately be discarded. Accepted hits still thaw,
-copy request-owned specialization inputs, preserve specialization order and
-remap generated names before authorization. This reduces rejected-replay work;
-it does not remove accepted-hit thawing or change cold capture.
+Generic replay preflights target revisions, current call resolution and
+substitutions before using a cached body. Serialized hits thaw the body.
+The compact path in #50 uses the current request's freshly checked nodes.
+Both paths preserve specialization order and remap generated names.
 
 The production session also skips source body checking for unchanged,
 certified call-free scalar functions with nongeneric signatures. Admission
@@ -108,25 +143,21 @@ mutable bodies. Changing serialization alone cannot eliminate that cost.
 Broader incremental checking requires complete layout, generic-body, provenance and effect
 dependencies, with conservative fallback for analyses not yet decomposed.
 
-The first [immutable analysis pilot](docs/IMMUTABLE-ANALYSIS-PILOT.md) isolates
-straight-line scalar liveness behind a private test adapter. It shares immutable
-structure while keeping binding contexts and analysis results request-local,
-then projects facts into the existing checked pipeline. The default liveness
-path and snapshot capture/thaw remain unchanged. This establishes a migration
-boundary; it does not yet reduce production frontend work.
+The [immutable analysis pilot](docs/IMMUTABLE-ANALYSIS-PILOT.md) isolates
+straight-line scalar binding and liveness behind a private test adapter.
+One binder visits the normal function order and keeps binding IDs and
+liveness facts request-local. A compatibility adapter writes the results
+onto checked IR for existing consumers.
 
 The remaining migration proceeds in dependency order:
 
-1. Move scalar binding writes into request-local sidecars, using the existing
-   binder once for both adapted and legacy functions. Prove that the same
-   immutable shape can be shared before binding without sharing tokens or facts.
-2. Move the next required analysis consumers behind explicit interfaces. Preserve
+1. Move the next required analysis consumers behind explicit interfaces. Preserve
    origins, allocator provenance, cleanup and diagnostics before removing any
    compatibility projection or replay thaw.
-3. Use complete checked dependency edges to drive selective rechecking. A body
+2. Use complete checked dependency edges to drive selective rechecking. A body
    edit must skip unrelated work; an interface, layout, generic-body or inferred
    effect change must invalidate every affected consumer.
-4. Validate those boundaries on a connected application with records, enums,
+3. Validate those boundaries on a connected application with records, enums,
    owners and generics, then take bounded cold/unchanged/edit measurements on a
    frozen revision. Until then, production source-body reuse remains limited
    to the certified scalar case above.
