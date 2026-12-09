@@ -1,0 +1,10 @@
+import worker.{make, score}
+
+export fn scalar_adjust(value: i32) -> i32 {
+    return value + 1
+}
+
+export fn main() -> i32 {
+    let record = make(7)
+    return score(record) + scalar_adjust(record.id)
+}
