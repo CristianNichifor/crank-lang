@@ -134,14 +134,18 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
     base = {"format": FORMAT, "command": command, "tool": compiler_identity,
             "link": link_identity, "dependencies": dependencies}
     include = f'#include "{header.name}"\n'
+    # Keep only references to module bodies here. Concatenating every source
+    # up front retains a second full copy of the emitted C while objects are
+    # compiled one at a time.
     units = [("runtime", "#define UNI_NATIVE_RUNTIME\n" + include)]
-    units += [("module:" + name, include + body)
+    units += [("module:" + name, body)
               for name, body in sorted(emitter.native_modules.items())]
     if emitter.native_entry.strip():
-        units.append(("entry", include + emitter.native_entry))
+        units.append(("entry", emitter.native_entry))
     objects, reports = [], []
     from compiler_profile import active
-    for name, source in units:
+    for name, body in units:
+        source = body if name == "runtime" else include + body
         key = content_key({"base": base, "name": name, "source": source})
         canonical_object = canonical_cache / (key + ".o")
         reused = cached_object_valid(canonical_object, canonical_cache / (key + ".json"), key)
