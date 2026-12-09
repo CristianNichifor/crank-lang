@@ -48,6 +48,18 @@ every object. A body-only edit that leaves this common header unchanged rebuilds
 only its source module. Temporary names restart per function so earlier function
 body edits do not renumber temporaries in otherwise unchanged modules.
 
+Units missing from the cache compile concurrently, at most `UNI_NATIVE_JOBS`
+at a time. When the variable is unset the bound is the number of CPUs available
+to the process; when set it must be a positive decimal integer, and any other
+value is rejected before native work starts. `UNI_NATIVE_JOBS=1` compiles each
+unit before the next one's source is generated. Concurrency does not change
+object keys, object bytes, object order or `.native-cache/build.json`: every
+compile writes a private temporary, and publication waits for all scheduled
+compiles and then proceeds in unit order. When compiles fail, the build reports
+the failure of the earliest failing unit in unit order and leaves the cache
+exactly as a one-job build would: units before it are published, and later
+units leave no object, receipt or new source file, even if they compiled.
+
 Objects are published only after successful compilation and receive an atomic
 receipt containing their digest. Missing, malformed or mismatched receipts and
 corrupt objects trigger recompilation. Failed compiles cannot publish partial
@@ -68,5 +80,5 @@ may rebuild modules whose own source bodies did not change.
 Focused validation:
 
 ```sh
-PYTHONPATH=.:tests python -m unittest tests.test_native_incremental tests.test_native_artifacts
+PYTHONPATH=.:tests python -m unittest tests.test_native_incremental tests.test_native_artifacts tests.test_native_parallel
 ```

@@ -5,14 +5,18 @@ Only objects with a matching receipt and digest may be reused. Cache entries are
 published after successful compilation; linking remains the caller's job.
 """
 from compiler_profile import phase
+from concurrent.futures import Future, ThreadPoolExecutor, wait
+from contextlib import ExitStack
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 from subprocess import run
 from tempfile import NamedTemporaryFile
+import threading
 
 
 FORMAT = "unified.native-objects.v1"
@@ -82,6 +86,42 @@ def cached_object_valid(object_path, receipt_path, key):
         return False
 
 
+def native_jobs():
+    """Maximum concurrent object compilations: UNI_NATIVE_JOBS or the CPU count."""
+    value = os.environ.get("UNI_NATIVE_JOBS")
+    if value is None:
+        count = getattr(os, "process_cpu_count", os.cpu_count)
+        return max(1, count() or 1)
+    if not re.fullmatch(r"[0-9]+", value) or int(value) < 1:
+        raise ValueError(f"UNI_NATIVE_JOBS must be a positive integer, not {value!r}")
+    return int(value)
+
+
+def _compile_object(compile_command, source_path, cache):
+    """Compile one unit to a private temporary; the caller decides publication."""
+    with NamedTemporaryFile(dir=cache, suffix=".o", delete=False) as stream:
+        temporary = Path(stream.name)
+    try:
+        run([*compile_command, "-c", str(source_path), "-o", str(temporary)],
+            check=True, capture_output=True, text=True, timeout=60)
+        # Never publish an empty result from a failed/misbehaving tool.
+        if not temporary.stat().st_size:
+            raise ValueError("Native compiler produced an empty object")
+        return temporary, digest_file(temporary)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def _compile_now(*args):
+    future = Future()
+    try:
+        future.set_result(_compile_object(*args))
+    except Exception as error:
+        future.set_exception(error)
+    return future
+
+
 def lto_link_options(mode):
     if mode not in {"none", "thin", "full"}:
         raise ValueError("native_lto must be none, thin, or full")
@@ -103,6 +143,7 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
     retain local linkage. Generic specializations occur once in their defining
     module, as selected by the already-monomorphized IR.
     """
+    jobs = native_jobs()
     output = Path(output)
     canonical_cache = output / ".native-cache"
     cache = Path(cache_output) / ".native-cache" if cache_output is not None else canonical_cache
@@ -142,39 +183,92 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
               for name, body in sorted(emitter.native_modules.items())]
     if emitter.native_entry.strip():
         units.append(("entry", emitter.native_entry))
-    objects, reports = [], []
+    # Units are scheduled in order. With one job each compile runs inline before
+    # the next unit is materialized; otherwise compiles overlap on a bounded pool
+    # (subprocesses release the GIL). Publication waits for every scheduled
+    # compile and then follows unit order, so objects, reports, receipts and the
+    # reported failure match a sequential build.
     from compiler_profile import active
-    for name, body in units:
-        source = body if name == "runtime" else include + body
-        key = content_key({"base": base, "name": name, "source": source})
-        canonical_object = canonical_cache / (key + ".o")
-        reused = cached_object_valid(canonical_object, canonical_cache / (key + ".json"), key)
+    entries, objects, reports = [], [], []
+    pool, stop, compiling_started = None, threading.Event(), False
+
+    def publish(entry):
+        key, canonical_object = entry["key"], entry["canonical"]
         object_path, receipt_path = cache / (key + ".o"), cache / (key + ".json")
-        if reused:
+        if entry["reused"]:
             object_path = canonical_object
             if active(): active().add_counter("native_objects_reused")
-        if not reused:
-            source_path = cache / (key + ".c")
-            write_atomic(source_path, source)
-            with NamedTemporaryFile(dir=cache, suffix=".o", delete=False) as stream:
-                temporary = Path(stream.name)
-            try:
-                with phase("native compilation"):
-                    run([*compile_command, "-c", str(source_path), "-o", str(temporary)],
-                        check=True, capture_output=True, text=True, timeout=60)
-                # Never publish an empty result from a failed/misbehaving tool.
-                if not temporary.stat().st_size:
-                    raise ValueError("Native compiler produced an empty object")
-                object_digest = digest_file(temporary)
-                temporary.replace(object_path)
-                write_atomic(receipt_path, json.dumps({"format": FORMAT, "key": key,
-                                                       "object": object_digest}) + "\n")
-            finally:
-                temporary.unlink(missing_ok=True)
+        else:
+            temporary, object_digest = entry["future"].result()
+            temporary.replace(object_path)
+            write_atomic(receipt_path, json.dumps({"format": FORMAT, "key": key,
+                                                   "object": object_digest}) + "\n")
             if active(): active().add_counter("native_objects_compiled")
         objects.append(object_path)
-        reports.append({"module": name, "key": key, "reused": reused,
+        reports.append({"module": entry["name"], "key": key, "reused": entry["reused"],
                         "object": str(canonical_object)})
+
+    try:
+        with ExitStack() as compiling:
+            for name, body in units:
+                if stop.is_set():
+                    break  # a sequential build would not reach later units
+                source = body if name == "runtime" else include + body
+                key = content_key({"base": base, "name": name, "source": source})
+                canonical_object = canonical_cache / (key + ".o")
+                reused = cached_object_valid(canonical_object, canonical_cache / (key + ".json"), key)
+                entry = {"name": name, "key": key, "reused": reused,
+                         "canonical": canonical_object, "future": None}
+                entries.append(entry)
+                if reused:
+                    continue
+                source_path = cache / (key + ".c")
+                entry["source"], entry["source_existed"] = source_path, source_path.exists()
+                write_atomic(source_path, source)
+                del source
+                if not compiling_started:
+                    compiling_started = True
+                    # One wall-clock scope from the first compiler launch until
+                    # every launched compile has finished. Worker threads never
+                    # touch the thread-local recorder.
+                    compiling.enter_context(phase("native compilation"))
+                if jobs == 1:
+                    future = _compile_now(compile_command, source_path, cache)
+                else:
+                    if pool is None:
+                        pool = ThreadPoolExecutor(max_workers=jobs, thread_name_prefix="uni-native")
+                    future = pool.submit(_compile_object, compile_command, source_path, cache)
+                future.add_done_callback(
+                    lambda done: stop.set() if not done.cancelled() and done.exception() else None)
+                entry["future"] = future
+            futures = [entry["future"] for entry in entries if entry["future"] is not None]
+            if stop.is_set():
+                for future in futures:
+                    future.cancel()
+            wait(futures)
+            failure = next((index for index, entry in enumerate(entries)
+                            if entry["future"] is not None and not entry["future"].cancelled()
+                            and entry["future"].exception() is not None), None)
+            if failure is not None:
+                # Units a sequential build never reaches leave no new sources;
+                # earlier units are published exactly as it would publish them.
+                for entry in entries[failure + 1:]:
+                    if "source" in entry and not entry["source_existed"]:
+                        entry["source"].unlink(missing_ok=True)
+                for entry in entries[:failure]:
+                    publish(entry)
+                entries[failure]["future"].result()
+        for entry in entries:
+            publish(entry)
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True, cancel_futures=True)
+        # Successful but unpublished compiles leave no temporaries.
+        for entry in entries:
+            future = entry["future"]
+            if future is not None and future.done() and not future.cancelled() \
+                    and future.exception() is None:
+                future.result()[0].unlink(missing_ok=True)
     write_atomic(cache / "build.json", json.dumps({"format": FORMAT, "command": command,
                  "link": link_identity, "units": reports}, indent=2) + "\n")
     return objects

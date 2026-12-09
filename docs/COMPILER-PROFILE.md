@@ -37,7 +37,8 @@ empty: that remains the caller's check.
 | drop insertion / cleanup verification / IR verification | Existing cleanup scheduling and verification passes. |
 | emission / Direct Wasm emission | Generated C or Direct Wasm emission through the build APIs. |
 | native objects | Dependency/tool identity, cache validation, object compilation and receipt work. |
-| native dependencies / native tool identity / native compilation | Subsets of native object preparation; compilation covers actual compiler subprocesses. |
+| native dependencies / native tool identity | Subsets of native object preparation. |
+| native compilation | One wall-clock scope per native build, from the first compiler launch until every launched compile has finished; absent when every object is reused. Compiles may run concurrently (`UNI_NATIVE_JOBS`), so it is not a sum of per-object compiler time, and it includes cache validation of units scheduled while earlier compiles run. |
 | link | A native linker subprocess. |
 | Clang Wasm compile/link | The combined Clang Wasm command; not a separate linker-only measurement. |
 
