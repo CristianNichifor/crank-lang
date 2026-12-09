@@ -49,6 +49,22 @@ then projects facts into the existing checked pipeline. The default liveness
 path and snapshot capture/thaw remain unchanged. This establishes a migration
 boundary; it does not yet reduce production frontend work.
 
+The remaining migration proceeds in dependency order:
+
+1. Move scalar binding writes into request-local sidecars, using the existing
+   binder once for both adapted and legacy functions. Prove that the same
+   immutable shape can be shared before binding without sharing tokens or facts.
+2. Move the next required analysis consumers behind explicit interfaces. Preserve
+   origins, allocator provenance, cleanup and diagnostics before removing any
+   compatibility projection or replay thaw.
+3. Use complete checked dependency edges to drive selective rechecking. A body
+   edit must skip unrelated work; an interface, layout, generic-body or inferred
+   effect change must invalidate every affected consumer.
+4. Validate those boundaries on a connected application with records, enums,
+   owners and generics, then take bounded cold/unchanged/edit measurements on a
+   frozen revision. Until then, selective emission reuse remains the production
+   contract.
+
 Use short focused tests during implementation, hosted correctness gates, and
 bounded paired benchmarks on a frozen revision. Report compile/emission,
 native compilation/linking, guest execution, startup, and whole-process memory

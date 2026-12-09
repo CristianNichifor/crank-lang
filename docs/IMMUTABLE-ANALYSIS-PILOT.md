@@ -7,17 +7,21 @@ the pilot is private and opt-in for parity tests.
 
 ## Boundary
 
-The first supported subset is straight-line scalar code. Existing binding
-assignment runs first. The pilot then projects supported statements into an
-immutable representation and computes backward liveness into a separate result
-table. No mutable syntax nodes, tokens, attribute dictionaries or binding-info
-tables belong to the immutable structure.
+The supported subset is stamped, nongeneric straight-line `i32` functions. The
+pilot projects their immutable body shape before binding. One existing binder
+visits the normal function order, writing scalar binding IDs to request-local
+slots while binding unsupported functions as usual. The binder still constructs
+the complete binding table with tokens and types from the current request.
+Backward liveness reads the same shape and current slot IDs and writes its own
+result table. No mutable syntax nodes, tokens, attribute dictionaries or
+binding-info tables belong to the shared shape.
 
-The compatibility adapter writes fresh liveness facts onto the current
-request's owned nodes. Origins, arena provenance, drop insertion, cleanup
-verification and IR verification still run normally. Unsupported functions use
-the existing analysis. A test must prove that a supported function actually
-took the pilot path rather than silently falling back.
+The compatibility adapter writes bindings and fresh liveness lists onto the
+current request's owned nodes. Origins, arena provenance, drop insertion,
+cleanup verification and IR verification still run normally. Aliased executable
+structures are declined, including a projected function sharing mutable
+structure with a legacy one. A test proves that two fresh requests can use the
+same shape object before binding, with separate facts rather than a cache hit.
 
 ## Acceptance
 
@@ -34,11 +38,11 @@ took the pilot path rather than silently falling back.
 
 ## Next boundaries
 
-Expand the representation only after parity is established. Binding assignment,
-origins and drop insertion need explicit analysis interfaces before their mutable
-graphs can be removed. Cached structure also needs complete semantic dependency
-validation before it can replace rechecking. A liveness sidecar alone does not
-make replayed checked facts fresh.
+Expand the representation only after parity is established. Origins, arena
+provenance and drop insertion still need explicit analysis interfaces before
+their mutable graphs can be removed. Cached structure also needs complete
+semantic dependency validation before it can replace rechecking. Sidecars alone
+do not make replayed checked facts fresh.
 
 Direct Wasm address lowering is tested separately. Omitting multiplication for
 a physical one-byte stride is an instruction reduction, not evidence of faster
