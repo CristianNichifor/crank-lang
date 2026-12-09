@@ -42,11 +42,25 @@ header, compile options (including optimization and PIC), compiler executable
 content and identity, driver defaults/target, relevant tool environment and the
 resolved contents of included headers, including system headers. Include paths
 are resolved afresh each build so a newly shadowed header also invalidates reuse.
+The compiler identity probe and include scan still run in full on every build;
+they run concurrently because neither depends on the other.
 The emitted common header includes all concrete signatures, layouts, access
 helpers and checked-operation helpers. Changing it conservatively invalidates
 every object. A body-only edit that leaves this common header unchanged rebuilds
 only its source module. Temporary names restart per function so earlier function
 body edits do not renumber temporaries in otherwise unchanged modules.
+
+Units missing from the cache compile concurrently, at most `UNI_NATIVE_JOBS`
+at a time. When the variable is unset the bound is the number of CPUs available
+to the process; when set it must be a positive decimal integer, and any other
+value is rejected before native work starts. `UNI_NATIVE_JOBS=1` compiles each
+unit before the next one's source is generated. Concurrency does not change
+object keys, object bytes, object order or `.native-cache/build.json`: every
+compile writes a private temporary, and publication waits for all scheduled
+compiles and then proceeds in unit order. When compiles fail, the build reports
+the failure of the earliest failing unit in unit order and leaves the cache
+exactly as a one-job build would: units before it are published, and later
+units leave no object, receipt or new source file, even if they compiled.
 
 Objects are published only after successful compilation and receive an atomic
 receipt containing their digest. Missing, malformed or mismatched receipts and
@@ -61,12 +75,16 @@ after a later compile or link fails, for reuse on the next attempt.
 The cache is local to an output path and is not a remote or trusted artifact
 store. Old entries are retained; removing `.native-cache/` forces a clean native
 compile. Cache reports describe object compilation, not successful linking of all
-requested artifacts. Shared header invalidation is deliberately conservative;
-adding a helper, changing an aggregate layout or changing monomorphization order
-may rebuild modules whose own source bodies did not change.
+requested artifacts. Linked artifacts are not reused: the system linker also
+reads startup objects, libraries and linker scripts found by search, and resolves
+shared-library dependencies through paths it does not report, so an unchanged
+link cannot be proven without running it. Shared header invalidation is
+deliberately conservative; adding a helper, changing an aggregate layout or
+changing monomorphization order may rebuild modules whose own source bodies did
+not change.
 
 Focused validation:
 
 ```sh
-PYTHONPATH=.:tests python -m unittest tests.test_native_incremental tests.test_native_artifacts
+PYTHONPATH=.:tests python -m unittest tests.test_native_incremental tests.test_native_artifacts tests.test_native_parallel
 ```
