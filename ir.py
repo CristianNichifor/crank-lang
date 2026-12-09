@@ -269,6 +269,11 @@ class Lowerer:
                     and not fn.attrs["params"][index].attrs.get("readonly")
                     for index, param in enumerate(signature.params))
                 and (scalar(signature.return_type)
+                     or (type(signature.return_type) is Ty
+                         and signature.return_type.name == "error"
+                         and signature.return_type.size is None
+                         and not signature.return_type.args
+                         and scalar(signature.return_type.elem))
                      or signature.return_type == VOID))
 
     def _attach_function_instance_id(self, target, source, signature, mapping):
