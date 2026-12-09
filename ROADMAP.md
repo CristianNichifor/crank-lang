@@ -42,6 +42,13 @@ changing serialization alone cannot eliminate that cost. Broader incremental
 checking requires complete layout, generic-body, provenance and effect
 dependencies, with conservative fallback for analyses not yet decomposed.
 
+The first [immutable analysis pilot](docs/IMMUTABLE-ANALYSIS-PILOT.md) isolates
+straight-line scalar liveness behind a private test adapter. It shares immutable
+structure while keeping binding contexts and analysis results request-local,
+then projects facts into the existing checked pipeline. The default liveness
+path and snapshot capture/thaw remain unchanged. This establishes a migration
+boundary; it does not yet reduce production frontend work.
+
 Use short focused tests during implementation, hosted correctness gates, and
 bounded paired benchmarks on a frozen revision. Report compile/emission,
 native compilation/linking, guest execution, startup, and whole-process memory
