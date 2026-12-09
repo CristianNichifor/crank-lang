@@ -159,7 +159,13 @@ class SessionNativeBuildTests(unittest.TestCase):
             assert session._bodies is previous_bodies
 
             first = session.compile(source)
-            assert first.body_hits == first.compilation.lowered_body_hits == 1
+            # emit upgraded the replay image to an immutable scalar shape.
+            # Inspecting recompiles it fresh, then reuses the validated C body.
+            assert first.body_hits == 1
+            assert first.compilation.lowered_body_hits == 0
+            assert first.compilation.source_body_skips == 0
+            assert first.compilation.body_checks == 1
+            assert first.compilation.ownership_checks == 1
             assert first.compilation.snapshot_hits == 0
             assert first.compilation.snapshots_built == 1
             expected = freeze_function(first.ir, 'main')

@@ -172,9 +172,16 @@ class Lowerer:
         replayed = (self._function_reuse.take_source_body(original)
                     if self._function_reuse is not None and self._transfer_owned_functions
                     and not mapping else None)
-        if replayed is None:
-            fn = (original if self._can_transfer_owned_function(original, signature, mapping)
-                  else copy.deepcopy(original))
+        if replayed is None or replayed is original:
+            if replayed is original:
+                fn = original
+                if fn.token is self.checker.program.token:
+                    # Preserve the normal detached function token without
+                    # copying any part of the already validated body.
+                    fn.token = copy.copy(fn.token)
+            else:
+                fn = (original if self._can_transfer_owned_function(original, signature, mapping)
+                      else copy.deepcopy(original))
             self._attach_function_instance_id(fn, original, signature, mapping)
             fn.value = key
             fn.attrs["params"] = [p for p, param in zip(fn.attrs["params"], signature.params)

@@ -129,13 +129,15 @@ class CEmissionSession:
             self.close()
             raise
 
-    def _emit(self, entry, *, profile, snapshot_mode):
+    def _emit(self, entry, *, profile, snapshot_mode, _allow_parser_replay=False):
         from backend import CBackend
         with self._guard_runtime():
             functions = self._functions
             if type(functions) is not FunctionReuseSession:
                 raise TypeError("Session emission requires the compiler function reuse producer")
-            stage = FunctionReuseSession._stage(functions, entry, snapshot_mode=snapshot_mode)
+            stage = FunctionReuseSession._stage(
+                functions, entry, snapshot_mode=snapshot_mode,
+                _allow_parser_replay=_allow_parser_replay)
             generations = {entry.emission_identity.name: entry.emission_identity
                            for entry in stage.entries.values()}
             transaction = _EmissionTransaction(self._bodies, generations, self._environment)
@@ -160,9 +162,10 @@ class CEmissionSession:
         self._bodies = transaction.staged
         self._environment = transaction.environment
 
-    def _emit_bundle(self, entry, *, profile, snapshot_mode):
+    def _emit_bundle(self, entry, *, profile, snapshot_mode, _allow_parser_replay=False):
         stage, backend, source, manifest, transaction = self._emit(
-            entry, profile=profile, snapshot_mode=snapshot_mode)
+            entry, profile=profile, snapshot_mode=snapshot_mode,
+            _allow_parser_replay=_allow_parser_replay)
         outputs = (source, manifest, backend.native_header, dict(backend.native_modules),
                    backend.native_entry, transaction.body_hits, transaction.eligible_bodies_emitted)
         result = (CEmission(*outputs) if stage.compilation is None else
@@ -175,7 +178,8 @@ class CEmissionSession:
 
     def emit(self, entry, *, profile="hosted"):
         """Return the complete C bundle without exposing IR or capturing new final snapshots."""
-        return self._emit_bundle(entry, profile=profile, snapshot_mode=_SnapshotMode.OMIT)
+        return self._emit_bundle(entry, profile=profile, snapshot_mode=_SnapshotMode.OMIT,
+                                 _allow_parser_replay=True)
 
     def build(self, entry, output, *, native_artifact, optimize=False,
               native_lto="none"):

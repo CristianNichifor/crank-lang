@@ -1,14 +1,14 @@
-"""Private binding and liveness pilot over a shared immutable scalar shape.
+"""Immutable scalar shape shared by replay and the private liveness pilot.
 
-No normal lowering path imports this module. The pilot runs the real binding
-and liveness passes, then writes legacy analysis fields onto request-owned IR
-for downstream passes. It neither replaces nor participates in replay caches.
+Artifact replay validates the shape against an already owned parser tree.
+The pilot runs binding and liveness with slot tables, then projects those
+facts onto request-owned IR for later passes.
 """
 from dataclasses import dataclass
 from types import SimpleNamespace
 
 from checked_dependencies import _is_digest, _source_metadata
-from frontend import Node, Ty
+from frontend import INT, Node, Ty
 from liveness import Bindings, live_block
 
 
@@ -42,6 +42,7 @@ _SCHEMA = {
     'literal': (0, {'resolved'}),
     'binary': (2, {'resolved'}),
 }
+_SOURCE_KEYS = {kind: keys - {'resolved'} for kind, (_, keys) in _SCHEMA.items()}
 _EXPRESSIONS = frozenset({'name', 'literal', 'binary'})
 _BIND_INPUTS = frozenset({'type', 'resolved', 'mutable'})
 _LIVE_FIELDS = ('live_after', 'deferred_live', 'live_before')
@@ -66,6 +67,31 @@ def _i32(value):
             and value.size is None and type(value.args) is tuple and not value.args)
 
 
+def _shape_fields(node, kinds, *, checked):
+    kind, value, attrs = node.kind, node.value, node.attrs
+    _require(type(kind) is str and kind in kinds)
+    arity, keys = _SCHEMA[kind]
+    _require(len(node.children) == arity
+             and attrs.keys() == (keys if checked else _SOURCE_KEYS[kind]))
+    if kind in {'param', 'bind', 'name'}:
+        _require(type(value) is str and value != 'context')
+    if kind == 'param':
+        _require(_i32(attrs['type']) and attrs['comptime'] is False)
+    if kind in {'param', 'bind'}:
+        _require(attrs['mutable'] is False)
+    if kind == 'bind':
+        _require(attrs['type'] is None or _i32(attrs['type']))
+    if checked and 'resolved' in keys:
+        _require(_i32(attrs['resolved']))
+    if kind == 'literal':
+        _require(type(value) is int)
+    elif kind == 'binary':
+        _require(type(value) is str and value in {'+', '-', '*'})
+    elif kind == 'return':
+        _require(value is None)
+    return kind, value, keys
+
+
 def _project(function):
     """Project before binding, declining everything outside the pilot."""
     nodes, shapes = [], []
@@ -79,26 +105,7 @@ def _project(function):
         claim(node, Node)
         claim(node.attrs, dict)
         claim(node.children, list)
-        kind, value, attrs = node.kind, node.value, node.attrs
-        _require(type(kind) is str and kind in kinds)
-        arity, keys = _SCHEMA[kind]
-        _require(len(node.children) == arity and attrs.keys() == keys)
-        if kind in {'param', 'bind', 'name'}:
-            _require(type(value) is str and value != 'context')
-        if kind == 'param':
-            _require(_i32(attrs['type']) and attrs['comptime'] is False)
-        if kind in {'param', 'bind'}:
-            _require(attrs['mutable'] is False)
-        if kind == 'bind':
-            _require(attrs['type'] is None or _i32(attrs['type']))
-        if 'resolved' in keys:
-            _require(_i32(attrs['resolved']))
-        if kind == 'literal':
-            _require(type(value) is int)
-        elif kind == 'binary':
-            _require(type(value) is str and value in {'+', '-', '*'})
-        elif kind == 'return':
-            _require(value is None)
+        kind, value, _ = _shape_fields(node, kinds, checked=True)
 
         index = len(nodes)
         nodes.append(node)
@@ -135,6 +142,66 @@ def _project(function):
     except (_UnsupportedShape, RecursionError):
         return None
     return _Projection(_ScalarBody(tuple(shapes), param_slots, statements), tuple(nodes), frozenset(seen))
+
+
+def _restore_i32_body(function, shape):
+    """Match the current parser tree completely before restoring scalar types."""
+    seen, typed = set(), []
+    next_slot = 0
+
+    def claim(value, kind):
+        _require(type(value) is kind and id(value) not in seen)
+        seen.add(id(value))
+
+    def visit(node, slot, kinds):
+        nonlocal next_slot
+        claim(node, Node)
+        claim(node.attrs, dict)
+        claim(node.children, list)
+        _require(node.token is not function.token)
+        _require(type(slot) is int and slot == next_slot < len(shape.nodes))
+        next_slot += 1
+        form = shape.nodes[slot]
+        kind, value, keys = _shape_fields(node, kinds, checked=False)
+        _require(type(form) is _ScalarNode and kind == form.kind
+                 and type(value) is type(form.value) and value == form.value
+                 and type(form.children) is tuple
+                 and len(node.children) == len(form.children))
+        if 'resolved' in keys:
+            typed.append(node)
+        for child, child_slot in zip(node.children, form.children):
+            visit(child, child_slot, _EXPRESSIONS)
+
+    try:
+        _require(type(shape) is _ScalarBody and type(shape.nodes) is tuple
+                 and type(shape.params) is tuple and type(shape.statements) is tuple)
+        claim(function, Node)
+        claim(function.attrs, dict)
+        claim(function.children, list)
+        attrs = function.attrs
+        _require(function.kind == 'fn' and type(function.value) is str
+                 and attrs.keys() <= _FUNCTION_FIELDS - {'function_instance_id'}
+                 and _i32(attrs.get('return')) and attrs.get('using') is None)
+        constraints, params = attrs.get('constraints'), attrs.get('params')
+        claim(constraints, list)
+        claim(params, list)
+        _require(not constraints and len(params) == len(shape.params)
+                 and 0 < len(function.children) == len(shape.statements))
+        for param, slot in zip(params, shape.params):
+            visit(param, slot, ('param',))
+        last = len(function.children) - 1
+        for index, (node, slot) in enumerate(zip(function.children, shape.statements)):
+            visit(node, slot, ('return',) if index == last else ('bind',))
+        _require(next_slot == len(shape.nodes))
+    except (_UnsupportedShape, RecursionError):
+        return False
+
+    # These are the only body annotations the source checker writes for this
+    # grammar. All consumer-visible types are i32 and there are no aliases
+    # among the mutable syntax containers that normal lowering would rebuild.
+    for node in typed:
+        node.attrs['resolved'] = INT
+    return True
 
 
 def _shared_executable(functions, projections):

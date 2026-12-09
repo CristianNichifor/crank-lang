@@ -60,10 +60,18 @@ remain fresh. An admitted body still thaws once, and lowering consumes that
 same root before it would copy the source function. This removes a body-check
 visit on eligible hits. Its impact on compile time has not been measured.
 
+Artifact-only C emission can also avoid that thaw and body copy for certified
+straight-line `i32` functions. It stores an immutable shape instead of the
+lowered image, validates the newly parsed body against that shape, and restores
+scalar type annotations onto the current request's own nodes. Later passes
+still run on a complete mutable IR and verify it before emission. Inspectable
+compilation and native builds use the ordinary fallback. This does not remove
+parsing or establish a wall-clock speedup.
+
 The next architectural boundary is immutable function structure with phase-owned
-analysis state. Current hits reconstruct mutable bodies and rerun global passes;
-changing serialization alone cannot eliminate that cost. Broader incremental
-checking requires complete layout, generic-body, provenance and effect
+analysis state. Reuse still reruns global passes, and other hits reconstruct
+mutable bodies. Changing serialization alone cannot eliminate that cost.
+Broader incremental checking requires complete layout, generic-body, provenance and effect
 dependencies, with conservative fallback for analyses not yet decomposed.
 
 The first [immutable analysis pilot](docs/IMMUTABLE-ANALYSIS-PILOT.md) isolates
