@@ -252,7 +252,20 @@ def _layout_id(node, name):
     return name, instance
 
 
-def _layout_dependencies(ir, function, layout_map, fallback):
+def _record_layout_edges(ir, name):
+    targets, reasons = [], set()
+    for field in ir.records[name].children:
+        for ty in _iter_types(field.attrs.get('type')):
+            if ty.name in ir.records:
+                targets.append(ty.name)
+            elif ty.name in ir.contexts:
+                reasons.add('context layout dependency')
+            elif ty.name not in _BUILTIN_TYPES:
+                reasons.add('unresolved descendant layout')
+    return tuple(targets), frozenset(reasons)
+
+
+def _layout_dependencies(ir, function, layout_map, fallback, record_edges):
     pending = set()
     for ty in _iter_types(function):
         if ty.name in ir.records:
@@ -273,16 +286,16 @@ def _layout_dependencies(ir, function, layout_map, fallback):
             fallback.add('missing stable record layout identity')
             continue
         result[layout.instance_id] = layout
-        declaration = ir.records[name]
-        # Layout dependencies are transitive through every field/variant payload.
-        for field in declaration.children:
-            for ty in _iter_types(field.attrs.get('type')):
-                if ty.name in ir.records:
-                    pending.add(ty.name)
-                elif ty.name in ir.contexts:
-                    fallback.add('context layout dependency')
-                elif ty.name not in _BUILTIN_TYPES:
-                    fallback.add('unresolved descendant layout')
+        # Cache only each declaration's immediate edges, within this request.
+        # Reachability, insertion order and layout-identity collision handling
+        # remain per function; incomplete layouts still stop before field scans.
+        edges = record_edges.get(name)
+        if edges is None:
+            edges = record_edges[name] = _record_layout_edges(ir, name)
+        targets, reasons = edges
+        for target in targets:
+            pending.add(target)
+        fallback.update(reasons)
     return tuple(result[key] for key in sorted(result, key=repr))
 
 
@@ -421,6 +434,7 @@ def checked_function_dependencies(ir):
         program_fallback.add('native provider state')
 
     layouts = _record_layouts(ir)
+    record_edges = {}
     binding_ids, binding_info_by_instance = _binding_index(ir)
     metadata = {}
     calls = {}
@@ -440,7 +454,7 @@ def checked_function_dependencies(ir):
         if function.attrs.get('using') is not None:
             fallback.add('ambient context dependency')
         calls[name] = _function_calls(function, ir, fallback)
-        layouts_by_function[name] = _layout_dependencies(ir, function, layouts, fallback)
+        layouts_by_function[name] = _layout_dependencies(ir, function, layouts, fallback, record_edges)
         instance = info[1] if info is not None else None
         local_binding_info = binding_info_by_instance.get(instance, ())
         facts_by_function[name] = _checked_facts(
