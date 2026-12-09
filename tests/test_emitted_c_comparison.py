@@ -16,11 +16,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def emitted_receipt(config, *, measured=False, hits=(0, 2, 1)):
     samples = []
+    scenarios = tuple(config.get('scenarios', bench.QUICK_SCENARIOS))
     for index, scenario in enumerate(bench.QUICK_SCENARIOS):
         sample = {
             'scenario': scenario,
             'duration_ns': index + 10 if measured else None,
-            'sources': {'bench/main.uni': str(index if index != 1 else 0)},
+            'sources': {'worker0.uni': str(index if index != 1 else 0)},
             'emission_counters': {
                 'bodies_emitted': 404 - (hits[index] if config['arm'] == 'emitted-c' else 0),
                 'bodies_reused': hits[index] if config['arm'] == 'emitted-c' else 0,
@@ -37,18 +38,26 @@ def emitted_receipt(config, *, measured=False, hits=(0, 2, 1)):
         samples.append(sample)
     workload = config.get('workload') or bench.emitted_c_workload('standard-50k')
     actual = bench.expected_workload_lines(workload['requested_lines'], workload['modules'])
-    return {
+    receipt = {
         'phase': 'measured' if measured else 'verified',
         'benchmark_kind': 'emitted-c', 'arm': config['arm'],
         'work_dir': config['work_dir'],
         'workload': {**workload, 'actual_lines': actual},
         'compiler': {'revision': 'pinned'},
-        'scenario_order': list(bench.QUICK_SCENARIOS),
-        'samples': samples,
+        'scenario_order': list(scenarios),
+        'samples': [sample for sample in samples if sample['scenario'] in scenarios],
         'verification_scope': config.get('verification_scope', 'full'),
         'peak_rss': {'value': config.get('fake_peak_rss', 100), 'unit': 'KiB',
                      'scope': bench.EMITTED_C_RSS_SCOPE},
     }
+    if len(scenarios) == 1:
+        receipt['setup'] = []
+        if config['arm'] == 'emitted-c' and scenarios != ('cold',):
+            seed = {**samples[0], 'duration_ns': None}
+            seed.pop('ir_sha256', None)
+            seed.pop('emitted_bundle_sha256', None)
+            receipt['setup'].append(seed)
+    return receipt
 
 
 class EmittedCComparisonTests(unittest.TestCase):
@@ -89,6 +98,48 @@ class EmittedCComparisonTests(unittest.TestCase):
                 capture_output=True, text=True, timeout=90)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_exact_split_worker_cache_seeding_and_mock_clock_boundaries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / 'client.py'
+            script.write_text(textwrap.dedent('''
+                import json
+                import sys
+                from pathlib import Path
+                from unittest.mock import patch
+                from benchmark_semantic_session import run_worker
+                scenario, phase = sys.argv[1:]
+                root = Path(__file__).parent
+                receipt = root / 'receipt.json'
+                base = dict(mode='verify', benchmark_kind='emitted-c',
+                    work_dir=str(root / 'work'), scenarios=[scenario],
+                    workload=dict(name='small', requested_lines=120, modules=2))
+                if phase == 'verify':
+                    expected = run_worker(dict(base, arm='fresh-stable'))
+                    actual = run_worker(dict(base, arm='emitted-c', reference=expected))
+                    assert expected['setup'] == []
+                    assert [row['scenario'] for row in actual['samples']] == [scenario]
+                    assert [row['scenario'] for row in actual['setup']] == ([] if scenario == 'cold' else ['cold'])
+                    receipt.write_text(json.dumps((expected, actual['setup'])))
+                else:
+                    expected, setup = json.loads(receipt.read_text())
+                    measured_config = dict(base, arm='emitted-c', reference=expected, mode='measure',
+                                           fingerprint_ir=False, verification_scope='preflight-only',
+                                           reference_setup=setup)
+                    with patch('benchmark_semantic_session.time.perf_counter_ns', side_effect=[100, 200]) as clock:
+                        timed = run_worker(measured_config)
+                    assert clock.call_count == 2
+                    assert timed['samples'][0]['duration_ns'] == 100
+                    assert 'ir_sha256' not in timed['samples'][0]
+                    assert timed['setup'] == setup
+            '''))
+            for scenario in bench.QUICK_SCENARIOS:
+                for phase in ('verify', 'measure'):
+                    with self.subTest(scenario=scenario, phase=phase):
+                        result = subprocess.run(
+                            [sys.executable, '-I', '-S', str(ROOT / 'semantic_session.py'),
+                             str(script), scenario, phase], capture_output=True, text=True, timeout=90)
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_driver_success_renders_rss_and_rejects_timed_preflight_substitution(self):
         import copy
         pins = {'sources': {'compiler.py': 'pinned'}}
@@ -128,26 +179,35 @@ class EmittedCComparisonTests(unittest.TestCase):
                 sample.pop('emitted_bundle_sha256', None)
             self.assertFalse(bench._emitted_c_preflight_valid(substituted, Path(temp), pins))
 
-    def test_hosted_10k_profile_is_pinned_across_all_workers_and_preflight_reuse(self):
+    def test_hosted_profiles_are_pinned_across_all_workers_and_preflight_reuse(self):
         pins = {'sources': {'compiler.py': 'pinned'}}
-        with tempfile.TemporaryDirectory() as temp:
-            calls = []
-            def fake_launch(dest, config, label, *, deadline=None, clock=bench.time.monotonic):
-                calls.append((label, config))
-                return emitted_receipt(config, measured=config['mode'] == 'measure')
+        for profile, lines, modules in (('hosted-10k', 10_000, 40),
+                                         ('hosted-100k', 100_000, 400)):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as temp:
+                calls = []
+                def fake_launch(dest, config, label, *, deadline=None, clock=bench.time.monotonic):
+                    calls.append((label, config))
+                    return emitted_receipt(config, measured=config['mode'] == 'measure')
 
-            with patch.object(bench, 'pins', return_value=pins), \
-                 patch.object(bench, '_require_clean_checkout'), \
-                 patch.object(bench, '_launch', side_effect=fake_launch):
-                report = bench.quick_emitted_c(temp, workload_profile='hosted-10k')
-            self.assertEqual(len(calls), 8)
-            self.assertEqual(report['workload_profile'], 'hosted-10k')
-            self.assertEqual(len(report['rounds']), 3)
-            for label, config in calls:
-                self.assertEqual(config['workload'], {
-                    'name': 'hosted-10k', 'requested_lines': 10_000, 'modules': 40})
-                self.assertEqual(config['work_dir'], str(Path(temp) / 'hosted-10k' / 'work'))
-            reused_preflight = report['verification']
+                with patch.object(bench, 'pins', return_value=pins), \
+                     patch.object(bench, '_require_clean_checkout'), \
+                     patch.object(bench, '_launch', side_effect=fake_launch):
+                    report = bench.quick_emitted_c(temp, workload_profile=profile)
+                rounds = 1 if profile == 'hosted-100k' else 3
+                self.assertEqual(len(calls), 2 + 2 * rounds)
+                self.assertEqual(report['workload_profile'], profile)
+                self.assertEqual(len(report['rounds']), rounds)
+                self.assertEqual(report['deadline_seconds'], 300)
+                if rounds == 1:
+                    self.assertTrue(all(row['pairs'] == 1 for row in report['summaries']['paired']))
+                    self.assertIn('One exploratory paired round only', bench._render_emitted_c(report))
+                    with self.assertRaisesRegex(ValueError, '1 complete paired rounds'):
+                        bench._emitted_c_summary({**report, 'rounds': report['rounds'] * 2})
+                for label, config in calls:
+                    self.assertEqual(config['workload'], {
+                        'name': profile, 'requested_lines': lines, 'modules': modules})
+                    self.assertEqual(config['work_dir'], str(Path(temp) / profile / 'work'))
+                reused_preflight = report['verification']
 
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'emitted-c-verification.json'
@@ -159,6 +219,56 @@ class EmittedCComparisonTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'different workload profile'):
                     bench.quick_emitted_c(temp, workload_profile='standard-50k')
             self.assertEqual(calls, [])
+
+    def test_split_scenario_preflight_pair_and_failure_guards(self):
+        pins = {'sources': {'compiler.py': 'pinned'}}
+        for scenario in bench.QUICK_SCENARIOS:
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as temp:
+                calls = []
+                def fake_launch(dest, config, label, *, deadline=None, clock=bench.time.monotonic):
+                    calls.append((config, deadline))
+                    return emitted_receipt(config, measured=config['mode'] == 'measure')
+                with patch.object(bench, 'pins', return_value=pins), \
+                     patch.object(bench, '_require_clean_checkout'), \
+                     patch.object(bench, '_launch', side_effect=fake_launch):
+                    report = bench.quick_emitted_c(temp, workload_profile='hosted-100k', scenario=scenario,
+                                                   clock=lambda: 1.0)
+                self.assertEqual(report['scenario_order'], [scenario])
+                self.assertEqual(report['scenario'], scenario)
+                self.assertEqual([deadline for _, deadline in calls], [301.0] * 4)
+                self.assertEqual([config['mode'] for config, _ in calls], ['verify'] * 2 + ['measure'] * 2)
+                self.assertEqual([config['scenarios'] for config, _ in calls], [[scenario]] * 4)
+                self.assertEqual([row['pairs'] for row in report['summaries']['paired']], [1])
+                preflight = report['verification']
+                self.assertFalse(bench._emitted_c_preflight_valid(preflight, Path(temp), pins))
+                self.assertTrue(bench._emitted_c_preflight_valid(preflight, Path(temp), pins, scenario=scenario))
+                cache = report['rounds'][0]['workloads']['medium']['emitted-c']
+                cache['samples'][0]['emission_counters']['bodies_emitted'] += 1
+                with self.assertRaisesRegex(ValueError, 'body counts disagree|number of bodies'):
+                    bench._emitted_c_summary(report)
+                cache['samples'][0]['emission_counters']['bodies_emitted'] -= 2
+                cache['samples'][0]['emission_counters']['bodies_reused'] += 1
+                cache['samples'][0]['reuse_counters']['eligible_bodies_emitted'] += 1
+                cache['samples'][0]['reuse_counters']['reused_bodies'] += 1
+                if scenario != 'cold':
+                    cache['setup'][0]['reuse_counters']['eligible_bodies_emitted'] += 2
+                with self.assertRaisesRegex(ValueError, 'differ from exact preflight'):
+                    bench._emitted_c_summary(report)
+                if scenario != 'cold':
+                    seed = preflight['emitted_c_checks']['medium']['setup'][0]
+                    seed['reuse_counters']['eligible_bodies_emitted'] += 1
+                    self.assertFalse(bench._emitted_c_preflight_valid(preflight, Path(temp), pins, scenario=scenario))
+                    seed['reuse_counters']['eligible_bodies_emitted'] -= 1
+                    seed['duration_ns'] = 100
+                    self.assertFalse(bench._emitted_c_preflight_valid(preflight, Path(temp), pins, scenario=scenario))
+
+    def test_split_cli_restricts_scenarios_to_100k(self):
+        with patch.object(bench, 'quick_emitted_c') as run:
+            bench.main(['quick-emitted-c', '--output-dir', '/tmp/unused',
+                        '--workload-profile', 'hosted-100k', '--scenario', 'leaf-body'])
+            run.assert_called_once_with(Path('/tmp/unused'), workload_profile='hosted-100k', scenario='leaf-body')
+        with self.assertRaisesRegex(ValueError, 'require the hosted-100k'):
+            bench.quick_emitted_c('/tmp/unused', workload_profile='hosted-10k', scenario='cold')
 
     def test_mocked_driver_requires_useful_hits_and_preserves_partial_deadline_receipt(self):
         self.assertTrue(hasattr(bench, 'quick_emitted_c'))

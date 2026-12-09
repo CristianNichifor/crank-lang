@@ -28,6 +28,7 @@ EMITTED_C_ARMS = ('emitted-c', 'fresh-stable')
 EMITTED_C_WORKLOAD_PROFILES = {
     'standard-50k': {'name': 'medium', 'requested_lines': 50_000},
     'hosted-10k': {'name': 'hosted-10k', 'requested_lines': 10_000},
+    'hosted-100k': {'name': 'hosted-100k', 'requested_lines': 100_000},
 }
 SCENARIOS = scaling.EDIT_SCENARIOS
 FORMAT = 'unified.semantic-session-benchmark.v1'
@@ -57,6 +58,24 @@ def emitted_c_workload(profile):
     spec['modules'] = max(2, spec['requested_lines'] // 250)
     spec['actual_lines'] = expected_workload_lines(spec['requested_lines'], spec['modules'])
     return spec
+
+
+def emitted_c_rounds(profile):
+    emitted_c_workload(profile)  # Reject unknown profiles before choosing a protocol.
+    return 1 if profile == 'hosted-100k' else 3
+
+
+def _emitted_c_scenarios(scenario, profile):
+    if scenario == 'all':
+        return QUICK_SCENARIOS
+    if profile != 'hosted-100k' or scenario not in QUICK_SCENARIOS:
+        raise ValueError('Single emitted-C scenarios require the hosted-100k workload profile')
+    return (scenario,)
+
+
+def _emitted_c_setup(scenarios, arm):
+    """Split cache probes seed one real cold compile before warm/edit work."""
+    return ('cold',) if len(scenarios) == 1 and scenarios != ('cold',) and arm == 'emitted-c' else ()
 
 
 def stats(values):
@@ -294,8 +313,9 @@ def run_emitted_c_worker(config):
     if config.get('arm') not in EMITTED_C_ARMS:
         raise ValueError('Unsupported emitted-C arm')
     scenarios = tuple(config.get('scenarios', QUICK_SCENARIOS))
-    if scenarios != QUICK_SCENARIOS:
-        raise ValueError('Emitted-C quick worker requires cold/unchanged/leaf-body scenarios')
+    if scenarios != QUICK_SCENARIOS and (len(scenarios) != 1 or scenarios[0] not in QUICK_SCENARIOS):
+        raise ValueError('Unsupported emitted-C worker scenario order')
+    setup = _emitted_c_setup(scenarios, config['arm'])
     runtime = semantic_session._RUNTIME
     runtime.validate()
     compiler = json.loads(json.dumps(asdict(runtime.identity)))
@@ -314,16 +334,19 @@ def run_emitted_c_worker(config):
                            'actual_lines': workload.lines, 'modules': workload.modules},
               'compiler': compiler, 'samples': [], 'scenario_order': list(scenarios),
               'verification_scope': config.get('verification_scope', 'full')}
-    for scenario in scenarios:
+    if len(scenarios) == 1:
+        result['setup'] = []
+    for index, scenario in enumerate(setup + scenarios):
+        is_setup = index < len(setup)
         scaling.mutate(work, scenario)
         sources = scaling.inventory(work / 'bench')
         expected = None
-        if config.get('reference'):
+        if not is_setup and config.get('reference'):
             expected = config['reference']['samples'][len(result['samples'])]
             if expected['scenario'] != scenario or expected['sources'] != sources:
                 raise ValueError('Generated source/reference drift before emitted-C compilation')
         runtime.validate()
-        started = time.perf_counter_ns() if config['mode'] == 'measure' else None
+        started = time.perf_counter_ns() if config['mode'] == 'measure' and not is_setup else None
         emission = backend = None
         if emission_session is not None:
             emission = emission_session.compile(workload.source, profile=config.get('profile', 'hosted'))
@@ -346,7 +369,7 @@ def run_emitted_c_worker(config):
         if scaling.inventory(work / 'bench') != sources:
             raise ValueError('Source changed during emitted-C compilation')
         ir_fingerprint = bundle_fingerprint = None
-        if config.get('fingerprint_ir', True):
+        if not is_setup and config.get('fingerprint_ir', True):
             ir_fingerprint = canonical_ir_sha256(ir)
             bundle_fingerprint = _emitted_bundle_sha256(
                 source, manifest, native_header, native_modules, native_entry)
@@ -362,7 +385,12 @@ def run_emitted_c_worker(config):
         if ir_fingerprint is not None:
             sample['ir_sha256'] = ir_fingerprint
             sample['emitted_bundle_sha256'] = bundle_fingerprint
-        result['samples'].append(sample)
+        if is_setup:
+            if 'reference_setup' in config and config['reference_setup'] != [sample]:
+                raise ValueError('Cold setup differs from verified emitted-C setup')
+            result['setup'].append(sample)
+        else:
+            result['samples'].append(sample)
         # Do not keep prior returned IR or emitted bundles alive across scenarios.
         del ir, source, manifest, native_header, native_modules, native_entry
         del emission, backend
@@ -381,11 +409,13 @@ def run_emitted_c_worker(config):
 
 
 def validate_emitted_worker(record, reference=None):
+    scenarios = tuple(record.get('scenario_order', ()))
+    split = len(scenarios) == 1 and scenarios[0] in QUICK_SCENARIOS
     if (record.get('phase') not in ('verified', 'measured')
             or record.get('benchmark_kind') != 'emitted-c'
             or record.get('arm') not in EMITTED_C_ARMS
-            or record.get('scenario_order') != list(QUICK_SCENARIOS)
-            or [sample.get('scenario') for sample in record.get('samples', ())] != list(QUICK_SCENARIOS)):
+            or (not split and scenarios != QUICK_SCENARIOS)
+            or [sample.get('scenario') for sample in record.get('samples', ())] != list(scenarios)):
         raise ValueError('Incomplete/unsupported emitted-C worker receipt')
     rss = record.get('peak_rss', {})
     if (rss.get('unit') != 'KiB' or type(rss.get('value')) is not int
@@ -421,20 +451,56 @@ def validate_emitted_worker(record, reference=None):
                 for field in ('bodies_emitted', 'bodies_reused'))
                 or (record['arm'] == 'fresh-stable' and emitted['bodies_reused'] != 0)):
             raise ValueError('Missing or inconsistent emitted-C emission counters')
-    if record['samples'][0]['sources'] != record['samples'][1]['sources']:
-        raise ValueError('Unchanged emitted-C scenario changed sources')
-    if record['samples'][1]['sources'] == record['samples'][2]['sources']:
-        raise ValueError('Emitted-C leaf edit did not change sources')
+        if split and record['arm'] == 'emitted-c' and (
+                emitted['bodies_reused'] != counters['reused_bodies']
+                or emitted['bodies_emitted'] < counters['eligible_bodies_emitted']):
+            raise ValueError('Split emitted-C reuse and emission counters disagree')
+    if split:
+        setup = record.get('setup')
+        if not isinstance(setup, list) or [row.get('scenario') for row in setup] != list(
+                _emitted_c_setup(scenarios, record['arm'])):
+            raise ValueError('Missing or unexpected emitted-C cold setup')
+        if setup:
+            seed = setup[0]
+            reuse = seed.get('reuse_counters', {})
+            emission = seed.get('emission_counters', {})
+            if (set(seed) != {'scenario', 'sources', 'duration_ns', 'reuse_counters', 'emission_counters'}
+                    or seed['duration_ns'] is not None
+                    or type(reuse.get('eligible_bodies_emitted')) is not int or reuse['eligible_bodies_emitted'] < 1
+                    or type(emission.get('bodies_emitted')) is not int
+                    or emission['bodies_emitted'] < reuse['eligible_bodies_emitted']
+                    or type(reuse.get('reused_bodies')) is not int or reuse['reused_bodies'] != 0
+                    or type(emission.get('bodies_reused')) is not int or emission['bodies_reused'] != 0):
+                raise ValueError('Invalid or timed emitted-C cold setup')
+            before, after = seed['sources'], record['samples'][0]['sources']
+            changed = {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
+            if changed != (set() if scenarios == ('unchanged',) else {'worker0.uni'}) or before.keys() != after.keys():
+                raise ValueError('Emitted-C target sources differ from the cold seed unexpectedly')
+            target = record['samples'][0]
+            counters = target['reuse_counters']
+            if (reuse['eligible_bodies_emitted'] != counters['eligible_bodies_emitted'] + counters['reused_bodies']
+                    or emission['bodies_emitted'] != target['emission_counters']['bodies_emitted']
+                    + target['emission_counters']['bodies_reused']):
+                raise ValueError('Split emitted-C cold seed and target body counts disagree')
+    else:
+        if record['samples'][0]['sources'] != record['samples'][1]['sources']:
+            raise ValueError('Unchanged emitted-C scenario changed sources')
+        if record['samples'][1]['sources'] == record['samples'][2]['sources']:
+            raise ValueError('Emitted-C leaf edit did not change sources')
     if reference:
         validate_emitted_worker(reference)
         if (reference['arm'] != 'fresh-stable'
                 or record['work_dir'] != reference['work_dir']
                 or record['workload'] != reference['workload']
+                or record['scenario_order'] != reference['scenario_order']
                 or record['compiler'] != reference['compiler']):
             raise ValueError('Emitted-C reference path/workload/compiler drift')
         for sample, expected in zip(record['samples'], reference['samples']):
             if sample['sources'] != expected['sources']:
                 raise ValueError('Emitted-C source drift from fresh-stable reference')
+            if split and sum(sample['emission_counters'][key] for key in ('bodies_emitted', 'bodies_reused')) != sum(
+                    expected['emission_counters'][key] for key in ('bodies_emitted', 'bodies_reused')):
+                raise ValueError('Split emitted-C arms disagree on the number of bodies')
             if record.get('verification_scope') != 'preflight-only':
                 if (sample['ir_sha256'] != expected['ir_sha256']
                         or sample['emitted_bundle_sha256'] != expected['emitted_bundle_sha256']):
@@ -1018,16 +1084,18 @@ def quick_function_reuse(dest, *, deadline_seconds=QUICK_DEADLINE_SECONDS, clock
         raise
 
 
-def _emitted_c_preflight_valid(verification, dest, current_pins):
+def _emitted_c_preflight_valid(verification, dest, current_pins, *, scenario='all'):
     workload_profile = verification.get('workload_profile')
     try:
         workload_spec = emitted_c_workload(workload_profile)
+        scenarios = list(_emitted_c_scenarios(scenario, workload_profile))
     except (ValueError, TypeError):
         return False
     if (verification.get('format') != FORMAT
             or verification.get('phase') != 'verify-emitted-c'
             or verification.get('pins') != current_pins
-            or verification.get('scenario_order') != list(QUICK_SCENARIOS)
+            or verification.get('scenario', 'all') != scenario
+            or verification.get('scenario_order') != scenarios
             or verification.get('benchmark_kind') != 'emitted-c'):
         return False
     references, checks = verification.get('workloads'), verification.get('emitted_c_checks')
@@ -1047,50 +1115,66 @@ def _emitted_c_preflight_valid(verification, dest, current_pins):
         return False
     workload = reference.get('workload', {})
     samples = check.get('samples', ())
-    hits = [row.get('reuse_counters', {}).get('reused_bodies') for row in samples]
-    useful = (len(samples) == 3 and hits == [0, hits[1], hits[2]]
-              and type(hits[1]) is int and hits[1] > 0
-              and type(hits[2]) is int and hits[2] > 0)
+    useful = True
+    for row in samples:
+        counters = row['reuse_counters']
+        target = row['scenario']
+        reused, emitted = counters['reused_bodies'], counters['eligible_bodies_emitted']
+        useful &= (reused == 0 if target == 'cold' else reused > 0)
+        if scenario != 'all':
+            useful &= (emitted == 0 if target == 'unchanged' else emitted > 0)
     return (reference.get('arm') == 'fresh-stable' and check.get('arm') == 'emitted-c'
             and reference.get('work_dir') == expected_work and check.get('work_dir') == expected_work
-            and reference.get('scenario_order') == list(QUICK_SCENARIOS)
-            and check.get('scenario_order') == list(QUICK_SCENARIOS)
+            and reference.get('scenario_order') == scenarios
+            and check.get('scenario_order') == scenarios
             and workload == workload_spec
             and useful)
 
 
 def _emitted_c_summary(report):
-    if report.get('phase') != 'quick-emitted-c' or len(report.get('rounds', ())) != 3:
-        raise ValueError('Emitted-C summary requires three complete paired rounds')
+    profile = report.get('workload_profile', 'standard-50k')
+    scenario = report.get('scenario', 'all')
+    scenarios = _emitted_c_scenarios(scenario, profile)
+    rounds = emitted_c_rounds(profile)
+    if report.get('phase') != 'quick-emitted-c' or len(report.get('rounds', ())) != rounds:
+        raise ValueError(f'Emitted-C summary requires {rounds} complete paired rounds for this profile')
     verification = report.get('verification', {})
-    if report.get('workload_profile') != verification.get('workload_profile'):
+    if (profile != verification.get('workload_profile') or scenario != verification.get('scenario', 'all')
+            or list(scenarios) != report.get('scenario_order') or list(scenarios) != verification.get('scenario_order')):
         raise ValueError('Emitted-C report profile differs from its verified workload')
-    observations = {arm: {scenario: [] for scenario in QUICK_SCENARIOS} for arm in EMITTED_C_ARMS}
-    counters = {arm: {scenario: [] for scenario in QUICK_SCENARIOS} for arm in EMITTED_C_ARMS}
+    observations = {arm: {target: [] for target in scenarios} for arm in EMITTED_C_ARMS}
+    counters = {arm: {target: [] for target in scenarios} for arm in EMITTED_C_ARMS}
     for row in report['rounds']:
         workloads = row.get('workloads', {}).get('medium', {})
         if set(workloads) != set(EMITTED_C_ARMS):
             raise ValueError('Incomplete emitted-C paired round')
         for arm in EMITTED_C_ARMS:
             record = workloads[arm]
-            validate_emitted_worker(record, report['verification']['workloads']['medium'])
+            reference = verification['workloads']['medium']
+            validate_emitted_worker(record, reference)
             if record.get('phase') != 'measured' or record.get('verification_scope') != 'preflight-only':
                 raise ValueError('Emitted-C summary requires timed preflight-only receipts')
-            for index, scenario in enumerate(QUICK_SCENARIOS):
-                observations[arm][scenario].append(record['samples'][index]['duration_ns'])
-                counters[arm][scenario].append(record['samples'][index]['emission_counters'])
+            if scenario != 'all':
+                verified = verification['emitted_c_checks']['medium'] if arm == 'emitted-c' else reference
+                if record['setup'] != verified['setup'] or any(
+                        record['samples'][0].get(field) != verified['samples'][0].get(field)
+                        for field in ('reuse_counters', 'emission_counters')):
+                    raise ValueError('Split timed counters or setup differ from exact preflight')
+            for index, target in enumerate(scenarios):
+                observations[arm][target].append(record['samples'][index]['duration_ns'])
+                counters[arm][target].append(record['samples'][index]['emission_counters'])
     compile_rows, paired, emission_rows, reuse_rows = [], [], [], []
-    for scenario in QUICK_SCENARIOS:
+    for scenario in scenarios:
         for arm in EMITTED_C_ARMS:
             compile_rows.append({'scenario': scenario, 'arm': arm, 'ns': stats(observations[arm][scenario])})
             if any(item != counters[arm][scenario][0] for item in counters[arm][scenario][1:]):
                 raise ValueError('Emitted-C body counters vary across rounds')
             emission_rows.append({'scenario': scenario, 'arm': arm, **counters[arm][scenario][0]})
-        paired.append({'scenario': scenario, 'pairs': 3,
+        paired.append({'scenario': scenario, 'pairs': rounds,
                        'emitted_c_over_fresh_stable': stats([
                            a / b for a, b in zip(observations['emitted-c'][scenario],
                                                  observations['fresh-stable'][scenario])])})
-        hit_rows = [row['samples'][QUICK_SCENARIOS.index(scenario)]['reuse_counters']
+        hit_rows = [row['samples'][scenarios.index(scenario)]['reuse_counters']
                     for row in [round_['workloads']['medium']['emitted-c'] for round_ in report['rounds']]]
         if any(item != hit_rows[0] for item in hit_rows[1:]):
             raise ValueError('Emitted-C reuse counters vary across rounds')
@@ -1106,11 +1190,21 @@ def _emitted_c_summary(report):
 def _render_emitted_c(report):
     summary = _emitted_c_summary(report)
     requested = report['verification']['workloads']['medium']['workload']['requested_lines']
+    sampling = ('One exploratory paired round only: no repeatability or reliable percentage-speedup claim.'
+                if emitted_c_rounds(report['workload_profile']) == 1 else
+                'Three paired rounds are descriptive, not confidence intervals.')
+    scenario = report.get('scenario', 'all')
+    sequence = 'cold, unchanged, then leaf-body edit' if scenario == 'all' else f'isolated `{scenario}` scenario'
     lines = [
         '# Emitted C comparison', '',
-        f"benchmark_scalability workload profile `{report['workload_profile']}` ({requested} requested lines); cold, unchanged, then leaf-body edit.",
+        f"benchmark_scalability workload profile `{report['workload_profile']}` ({requested} requested lines); {sequence}.",
         'The candidate uses CEmissionSession; fresh-stable lowers and emits C with CBackend for each state. Timings cover frontend compile plus C emission. They exclude native compilation, linking, and program execution.',
+        sampling,
         '', '| Scenario | Arm | Seconds median [min–max] |', '| --- | --- | ---: |']
+    if scenario in ('unchanged', 'leaf-body'):
+        lines.insert(4, 'Only the named call is timed. The candidate builds its cache with one untimed cold '
+                        'compile before the named call. The fresh arm runs only the named source state. '
+                        'Whole-worker RSS includes any setup.')
     for row in summary['compile_plus_emission']:
         s = row['ns']
         lines.append(f'| {row["scenario"]} | {row["arm"]} | {s["median"]/1e9:.3f} [{s["min"]/1e9:.3f}–{s["max"]/1e9:.3f}] |')
@@ -1129,17 +1223,18 @@ def _render_emitted_c(report):
     for row in summary['reuse_counters']:
         lines.append(f'| {row["scenario"]} | {row["eligible_bodies_emitted"]} | {row["reused_bodies"]} |')
     lines += ['', EMITTED_C_RSS_SCOPE,
-              'Complete canonical IR and ordered emitted-bundle fingerprints were compared to fresh-stable preflight. Timed workers omit both fingerprints. Three paired rounds are descriptive, not confidence intervals.', '']
+              'Complete canonical IR and ordered emitted-bundle fingerprints were compared to fresh-stable preflight. Timed workers omit both fingerprints. ' + sampling, '']
     return '\n'.join(lines)
 
 
-def quick_emitted_c(dest, *, workload_profile='standard-50k',
+def quick_emitted_c(dest, *, workload_profile='standard-50k', scenario='all',
                     deadline_seconds=QUICK_DEADLINE_SECONDS, clock=time.monotonic):
     """Bounded emitted-C comparison; standard-50k remains the default workload."""
     if (type(deadline_seconds) not in (int, float) or not math.isfinite(deadline_seconds)
             or deadline_seconds <= 0 or deadline_seconds > QUICK_DEADLINE_SECONDS):
         raise ValueError('Quick deadline must be finite, positive and at most 300 seconds')
     workload_spec = emitted_c_workload(workload_profile)
+    scenarios = list(_emitted_c_scenarios(scenario, workload_profile))
     dest = Path(dest).resolve()
     dest.mkdir(parents=True, exist_ok=True)
     verification_path = dest / 'emitted-c-verification.json'
@@ -1151,30 +1246,36 @@ def quick_emitted_c(dest, *, workload_profile='standard-50k',
     raw = {'format': FORMAT, 'phase': 'incomplete', 'mode': 'quick-emitted-c',
            'benchmark_kind': 'emitted-c', 'deadline_seconds': deadline_seconds,
            'workload_profile': workload_profile,
-           'verification_scope': 'preflight-only', 'scenario_order': list(QUICK_SCENARIOS),
+           'verification_scope': 'preflight-only', 'scenario_order': scenarios,
            'rss_scope': EMITTED_C_RSS_SCOPE, 'rounds': []}
+    if scenario != 'all':
+        raw['scenario'] = scenario
     scaling.write_json(raw_path, raw)
     verification_bytes = None
     try:
         _require_clean_checkout()
         if verification_path.exists():
+            if scenario != 'all':
+                raise ValueError('A split emitted-C scenario requires a fresh exact preflight')
             verification_bytes = verification_path.read_bytes()
             verification = json.loads(verification_bytes)
             if verification.get('workload_profile') != workload_profile:
                 raise ValueError('Existing emitted-C preflight uses a different workload profile')
-            if not _emitted_c_preflight_valid(verification, dest, before):
+            if not _emitted_c_preflight_valid(verification, dest, before, scenario=scenario):
                 raise ValueError('Existing emitted-C preflight does not match exact pins, workload, hits or paths')
         else:
             verification = {'format': FORMAT, 'phase': 'incomplete', 'benchmark_kind': 'emitted-c',
                             'workload_profile': workload_profile,
                             'pins': before, 'workloads': {}, 'emitted_c_checks': {},
-                            'scenario_order': list(QUICK_SCENARIOS)}
+                            'scenario_order': scenarios}
+            if scenario != 'all':
+                verification['scenario'] = scenario
             scaling.write_json(verification_path, verification)
             config = {'mode': 'verify', 'benchmark_kind': 'emitted-c',
                       'work_dir': str(dest / workload_profile / 'work'),
                       'workload': {key: workload_spec[key]
                                    for key in ('name', 'requested_lines', 'modules')},
-                      'scenarios': list(QUICK_SCENARIOS), 'fingerprint_ir': True}
+                      'scenarios': scenarios, 'fingerprint_ir': True}
             verification['workloads']['medium'] = _launch(
                 dest, {**config, 'arm': 'fresh-stable'}, 'emitted-c-verify-fresh', deadline=deadline, clock=clock)
             scaling.write_json(verification_path, verification)
@@ -1183,7 +1284,7 @@ def quick_emitted_c(dest, *, workload_profile='standard-50k',
                 'emitted-c-verify-cache', deadline=deadline, clock=clock)
             scaling.write_json(verification_path, verification)
             verification['phase'] = 'verify-emitted-c'
-            if not _emitted_c_preflight_valid(verification, dest, before):
+            if not _emitted_c_preflight_valid(verification, dest, before, scenario=scenario):
                 expected_workload = workload_spec
                 observed = verification.get('workloads', {}).get('medium', {}).get('workload')
                 candidate = verification.get('emitted_c_checks', {}).get('medium', {})
@@ -1202,7 +1303,7 @@ def quick_emitted_c(dest, *, workload_profile='standard-50k',
         raw['verification_sha256'] = scaling.sha256(verification_bytes)
         scaling.write_json(raw_path, raw)
         reference = verification['workloads']['medium']
-        for index in range(3):
+        for index in range(emitted_c_rounds(workload_profile)):
             row = {'round': index,
                    'arm_order': list(EMITTED_C_ARMS if index % 2 == 0 else reversed(EMITTED_C_ARMS)),
                    'workloads': {'medium': {}}}
@@ -1211,8 +1312,10 @@ def quick_emitted_c(dest, *, workload_profile='standard-50k',
                 config = {'mode': 'measure', 'benchmark_kind': 'emitted-c', 'arm': arm,
                           'work_dir': reference['work_dir'],
                           'workload': {k: reference['workload'][k] for k in ('name', 'requested_lines', 'modules')},
-                          'reference': reference, 'scenarios': list(QUICK_SCENARIOS),
+                          'reference': reference, 'scenarios': scenarios,
                           'fingerprint_ir': False, 'verification_scope': 'preflight-only'}
+                if scenario != 'all' and arm == 'emitted-c':
+                    config['reference_setup'] = verification['emitted_c_checks']['medium']['setup']
                 row['workloads']['medium'][arm] = _launch(
                     dest, config, f'emitted-c-{index}-medium-{arm}', deadline=deadline, clock=clock)
                 scaling.write_json(raw_path, raw)
@@ -1225,11 +1328,15 @@ def quick_emitted_c(dest, *, workload_profile='standard-50k',
             raise ValueError('Source/compiler/tool/preflight drift after emitted-C measurement')
         raw['phase'] = 'quick-emitted-c'
         raw['summaries'] = _emitted_c_summary(raw)
+        markdown = _render_emitted_c(raw)
+        if clock() >= deadline:
+            raise QuickDeadlineExceeded('Shared quick deadline expired while checking final emitted-C evidence')
         scaling.write_json(raw_path, raw)
-        report_path.write_text(_render_emitted_c(raw))
+        report_path.write_text(markdown)
         return raw
     except BaseException as error:
         raw['phase'] = 'incomplete'
+        raw.pop('summaries', None)
         raw['error'] = {'type': type(error).__name__, 'message': str(error)}
         scaling.write_json(raw_path, raw)
         raise
@@ -1255,13 +1362,16 @@ def main(argv=None):
     parser.add_argument('--rounds', type=int, default=3)
     parser.add_argument('--workload-profile', choices=tuple(EMITTED_C_WORKLOAD_PROFILES),
                         default='standard-50k')
+    parser.add_argument('--scenario', choices=('all', *QUICK_SCENARIOS), default='all')
     options = parser.parse_args(args)
+    if options.scenario != 'all' and (options.phase != 'quick-emitted-c' or options.workload_profile != 'hosted-100k'):
+        parser.error('Single scenarios require quick-emitted-c with the hosted-100k workload profile')
     if options.phase == 'quick':
         quick(options.output_dir)
     elif options.phase == 'quick-function-reuse':
         quick_function_reuse(options.output_dir)
     elif options.phase == 'quick-emitted-c':
-        quick_emitted_c(options.output_dir, workload_profile=options.workload_profile)
+        quick_emitted_c(options.output_dir, workload_profile=options.workload_profile, scenario=options.scenario)
     elif options.phase == 'verify':
         prepare(options.output_dir, options.sizes, options.lines, options.modules)
     else:

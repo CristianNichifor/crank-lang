@@ -392,7 +392,7 @@ _CONTAINERS = {kind.__name__: kind for kind in (list, tuple, set, frozenset)}
 
 
 class _CheckedGeneration:
-    """Identity for one dependency-validated generation, with isolated snapshot data."""
+    """Isolated snapshot data for one dependency-validated checked generation."""
     __slots__ = ('name', '_image', '_snapshot', '__weakref__')
 
     def __init__(self, ir, name):

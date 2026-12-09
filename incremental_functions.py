@@ -6,6 +6,7 @@ final snapshots are shared only after the remaining analyses succeed. No disk
 cache or installation of caller-supplied snapshots is supported.
 """
 from dataclasses import dataclass
+from enum import Enum, auto
 from pathlib import Path
 from threading import Lock
 import copy
@@ -109,12 +110,19 @@ def _capture_lowered_body(function):
     return _ImageBuilder.capture(function)
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class _EmissionIdentity:
+    # C fragments use object identity, independent of any snapshot payload.
+    name: str
+
+
 @dataclass(frozen=True, slots=True)
 class _Entry:
     key: tuple
     body: bytes
-    final: FunctionSnapshot | _CheckedGeneration
+    final: FunctionSnapshot | _CheckedGeneration | None
     dependencies: object
+    emission_identity: _EmissionIdentity | None
     recipes: tuple = ()
 
 
@@ -127,8 +135,6 @@ class _Transaction:
         self.recipes = {}
         self.eligible_functions = 0
         self.body_hits = 0
-        self.snapshot_hits = 0
-        self.snapshots_built = 0
         self.body_checks = 0
         self.body_skips = 0
         self.ownership_checks = 0
@@ -303,6 +309,19 @@ class FunctionCompilation:
         return next(snapshot for snapshot in self.snapshots if snapshot.name == name)
 
 
+class _SnapshotMode(Enum):
+    EAGER = auto()     # Public FunctionReuseSession.compile()
+    DEFERRED = auto()  # Public CEmissionSession.compile()
+    OMIT = auto()      # CEmissionSession.emit() and build() expose no IR
+
+
+@dataclass(frozen=True, slots=True)
+class _StagedFunctions:
+    ir: object
+    entries: dict
+    compilation: FunctionCompilation | None
+
+
 class FunctionReuseSession:
     """Experimental strict-bootstrap client, retaining one successful program.
 
@@ -333,11 +352,11 @@ class FunctionReuseSession:
             raise
 
     def compile(self, entry):
-        compilation, replacement = self._stage(entry, for_emission=False)
-        self._entries = replacement
-        return compilation
+        stage = self._stage(entry, snapshot_mode=_SnapshotMode.EAGER)
+        self._entries = stage.entries
+        return stage.compilation
 
-    def _stage(self, entry, *, for_emission):
+    def _stage(self, entry, *, snapshot_mode):
         from semantic_session import CompilerDrift
         from checked_dependencies import checked_function_dependencies
         self._validate()
@@ -366,33 +385,43 @@ class FunctionReuseSession:
                             and key[0] not in transaction.remapped
                             and previous.key == key
                             and previous.dependencies == dependencies[name]):
-                        reusable[name] = previous.final
-            missing = tuple(name for name in eligible if name not in reusable)
-            if for_emission:
-                fresh = {name: _CheckedGeneration(ir, name) for name in missing}
-            else:
-                fresh = {snapshot.name: snapshot for snapshot in
-                         _freeze_functions_verified(ir, missing)}
-            snapshots = tuple(reusable.get(name) or fresh[name] for name in eligible)
+                        reusable[name] = previous
+            finals = {name: previous.final for name, previous in reusable.items()
+                      if previous.final is not None}
+            snapshot_hits = len(finals)
+            for_emission = snapshot_mode is not _SnapshotMode.EAGER
+            if snapshot_mode is not _SnapshotMode.OMIT:
+                missing = tuple(name for name in eligible if name not in finals)
+                if for_emission:
+                    finals.update((name, _CheckedGeneration(ir, name)) for name in missing)
+                else:
+                    finals.update((snapshot.name, snapshot) for snapshot in
+                                  _freeze_functions_verified(ir, missing))
             replacement = {}
-            for name, snapshot in zip(eligible, snapshots):
-                key, (body_key, body), dependency = eligible[name]
-                replacement[key[0]] = _Entry(body_key, body, snapshot, dependency,
-                                              transaction.recipes.get(key[0], ()))
+            for name, (key, (body_key, body), dependency) in eligible.items():
+                previous = reusable.get(name)
+                # Artifact-only requests keep an already published snapshot
+                # payload but never capture one. A later inspecting request
+                # can stage a payload without changing the existing C key.
+                identity = (previous.emission_identity if previous is not None else
+                            _EmissionIdentity(name) if for_emission else None)
+                replacement[key[0]] = _Entry(body_key, body, finals.get(name), dependency,
+                                              identity, transaction.recipes.get(key[0], ()))
             after = dep._manifest_for_loader(loader, invocation, resolved,
                                              self._guard._runtime.identity)
             if after != before:
                 raise dep.DependencyChanged('Dependencies changed during function reuse')
             self._validate()
-            transaction.snapshot_hits = len(reusable)
-            transaction.snapshots_built = len(fresh)
-            result = FunctionCompilation(
-                ir, _DeferredSnapshots(snapshots) if for_emission else snapshots,
-                transaction.body_hits, len(reusable),
-                len(eligible), transaction.body_checks, transaction.body_skips,
-                transaction.ownership_checks, transaction.ownership_skips,
-                len(fresh))
-            return result, replacement
+            compilation = None
+            if snapshot_mode is not _SnapshotMode.OMIT:
+                snapshots = tuple(finals[name] for name in eligible)
+                compilation = FunctionCompilation(
+                    ir, _DeferredSnapshots(snapshots) if for_emission else snapshots,
+                    transaction.body_hits, snapshot_hits,
+                    len(eligible), transaction.body_checks, transaction.body_skips,
+                    transaction.ownership_checks, transaction.ownership_skips,
+                    len(missing))
+            return _StagedFunctions(ir, replacement, compilation)
         except CompilerDrift:
             self.close()
             raise

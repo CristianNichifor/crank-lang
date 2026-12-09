@@ -146,6 +146,68 @@ class EmittedCReuseTests(unittest.TestCase):
             else: raise AssertionError('closed emission session accepted work')
         ''')
 
+    def test_artifact_emission_elides_final_images_and_matches_fresh_ir_and_bundle(self):
+        self.client('''
+            from backend import CBackend
+            from benchmark_scalability import generate_workload, mutate
+            from benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
+            from emitted_c import CEmission, CEmissionSession
+            from immutable_ir import _ImageBuilder
+            from unittest.mock import patch
+
+            workload = generate_workload(root, lines=120, modules=2)
+            session = CEmissionSession()
+            original_generate = CBackend.generate
+            observed = []
+
+            def observe(backend):
+                observed.append(canonical_ir_sha256(backend.ir))
+                return original_generate(backend)
+
+            def emit(capture_shapes):
+                ir = compile_fresh_stable(workload.source)
+                expected_ir = canonical_ir_sha256(ir)
+                backend = CBackend(ir)
+                source, manifest = backend.generate()
+                with patch.object(CBackend, 'generate', observe), \\
+                     patch.object(_ImageBuilder, 'capture', wraps=_ImageBuilder.capture) as captures:
+                    result = session.emit(workload.source)
+                    assert [len(call.args) for call in captures.call_args_list] == capture_shapes
+                assert observed.pop() == expected_ir
+                assert type(result) is CEmission
+                assert not hasattr(result, 'ir') and not hasattr(result, 'compilation')
+                assert (result.source, result.manifest, result.native_header,
+                        tuple(result.native_modules.items()), result.native_entry) == (
+                    source, manifest, backend.native_header,
+                    tuple(backend.native_modules.items()), backend.native_entry)
+                return result
+
+            cold = emit([1, 1])
+            assert cold.body_hits == 0 and cold.eligible_bodies_emitted == 2
+            cold.manifest['__run']['params'].append('poison')
+            cold.native_modules.clear()
+            cold.native_modules['poison'] = 'poison'
+            warm = emit([])
+            assert warm.body_hits == 2 and warm.eligible_bodies_emitted == 0
+
+            previous_entries = session._functions._entries
+            previous_bodies = session._bodies
+            mutate(root, 'leaf-body')
+            with patch.object(CBackend, 'helper_source', side_effect=RuntimeError('emission failed')):
+                try:
+                    session.emit(workload.source)
+                except RuntimeError as error:
+                    assert str(error) == 'emission failed'
+                else:
+                    raise AssertionError('injected emission failure ignored')
+            assert session._functions._entries is previous_entries
+            assert session._bodies is previous_bodies
+            edited = emit([1])
+            assert edited.body_hits == edited.eligible_bodies_emitted == 1
+            assert edited.source != warm.source
+            session.close()
+        ''')
+
     def test_snapshot_inspection_after_ir_mutation_and_generation_release(self):
         self.client('''
             from unittest.mock import patch
@@ -250,6 +312,34 @@ class EmittedCReuseTests(unittest.TestCase):
                 assert not session._bodies and not session._functions._entries
                 assert CBackend(external.ir).generate() == (external.source, external.manifest)
             session.close()
+        ''')
+
+    def test_artifact_emission_failure_with_runtime_drift_closes_both_caches(self):
+        self.client('''
+            from backend import CBackend
+            from emitted_c import CEmissionSession
+            from semantic_session import CompilerDrift
+            from unittest.mock import patch
+
+            source = root / 'main.uni'
+            source.write_text('fn main()->i32 { return 1 }')
+            session = CEmissionSession()
+            session.emit(source)
+            assert session._functions._entries and session._bodies
+
+            def fail_after_drift(backend):
+                session._functions._guard.close()
+                raise RuntimeError('emission failed')
+
+            with patch.object(CBackend, 'generate', fail_after_drift):
+                try:
+                    session.emit(source)
+                except CompilerDrift:
+                    pass
+                else:
+                    raise AssertionError('compiler drift during emission failure ignored')
+            assert not session._functions._entries and not session._bodies
+            assert session._environment is None
         ''')
 
     def test_cached_body_keeps_its_complete_helper_requirements(self):

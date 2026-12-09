@@ -118,6 +118,27 @@ Missing RSS or malformed/partial calls reject the report. Observed ranges are
 not confidence intervals; no universal speedup, cross-engine host equivalence
 or compiler optimization benefit follows from adding extra copy work.
 
+## Hosted Direct Wasm compiler comparison
+
+Select `borrowing` in the manual **emitted C benchmark** workflow to compare
+`60b06b1fd613dee36a5eab7985d61bd339d19d01` (#35's parent) and
+`c30f465668142d3d39697b649cc43aad56ad02d0` (#35). The harness commit is recorded
+separately from these exact compiler commits. Both snapshots build on one x64
+runner with Python 3.14.0 and Node 24.11.1. The source workload, core library,
+oracle and Wasm runner must match. Both Direct artifacts pass the complete
+no-clock borrowing preflight, including the clone and control cases and both
+read-kernel allocation audits, before any measurement.
+
+The focused run times only `benchmark` and `control` at 10,000 iterations.
+Baseline and candidate run adjacently for each function and first/fourth call,
+in one seeded three-round schedule with the middle round reversing pair order.
+Guest, compile, instantiate and process times are reported separately.
+Construction control is never subtracted. This run does not measure RSS,
+native, or Clang Wasm and is not comparable as a pair with previous host runs.
+The workflow caps the timing step at five minutes and the job at ten minutes.
+The evidence artifact includes the two Direct Wasm builds, complete verification
+receipt, available raw samples and the paired report when the run completes.
+
 ## Measured checkpoint
 
 The user-cleared five-round run at `b2743e5` is archived in
