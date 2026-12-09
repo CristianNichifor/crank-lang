@@ -68,13 +68,14 @@ class _PinnedRuntime(importlib.abc.MetaPathFinder):
             return importlib.util.spec_from_file_location(fullname, self.sources[fullname][0], loader=loader)
         return None
 
-    def validate(self):
+    def validate(self, *, _check_compiler=True):
         from compiler_profile import phase
         with phase('semantic session runtime identity'):
             try:
                 valid = (sys.meta_path[0] is self
                          and sys.modules.get('semantic_session') is self.bootstrap
-                         and self.dependencies._compiler_identity() == self.identity
+                         and (not _check_compiler or
+                              self.dependencies._compiler_identity() == self.identity)
                          and all(sys.modules.get(name) is module and
                                  isinstance(module.__loader__, _PinnedLoader) and
                                  module.__loader__.runtime is self
@@ -125,13 +126,13 @@ class SemanticSession:
         self.clear()
         self._closed = True
 
-    def _validate(self):
+    def _validate(self, *, _check_compiler=True):
         if self._closed:
             raise CompilerDrift('Semantic session is closed or invalidated')
         if threading.get_ident() != self._thread:
             raise RuntimeError('Semantic session must remain on its creating thread')
         try:
-            self._runtime.validate()
+            self._runtime.validate(_check_compiler=_check_compiler)
         except CompilerDrift:
             self.close()
             raise

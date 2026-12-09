@@ -137,7 +137,8 @@ class CEmissionSession:
                 raise TypeError("Session emission requires the compiler function reuse producer")
             stage = FunctionReuseSession._stage(
                 functions, entry, snapshot_mode=snapshot_mode,
-                _allow_parser_replay=_allow_parser_replay)
+                _allow_parser_replay=_allow_parser_replay,
+                _defer_compiler_validation=_allow_parser_replay)
             generations = {entry.emission_identity.name: entry.emission_identity
                            for entry in stage.entries.values()}
             transaction = _EmissionTransaction(self._bodies, generations, self._environment)
@@ -170,6 +171,11 @@ class CEmissionSession:
                    backend.native_entry, transaction.body_hits, transaction.eligible_bodies_emitted)
         result = (CEmission(*outputs) if stage.compilation is None else
                   CEmissionCompilation(stage.compilation, *outputs))
+        if _allow_parser_replay:
+            # Artifact-only staging shares entry checks across source manifests;
+            # refresh compiler identity after emission before publishing caches.
+            with self._guard_runtime():
+                self._functions._validate()
         self._commit_emission(transaction, stage.entries)
         return result
 

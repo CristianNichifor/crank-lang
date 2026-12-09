@@ -205,8 +205,9 @@ def capture_manifest(entry, *, parse_cache=None):
     return _manifest_for_loader(loader, entry_path, resolved_entry, compiler)
 
 
-def _manifest_for_loader(loader, entry_path, resolved_entry, compiler):
-    """Validate the actual loader's observations, without a semantic verdict."""
+def _manifest_for_loader(loader, entry_path, resolved_entry, compiler, *,
+                         _check_compiler=True):
+    """Validate loader observations; an outer transaction may own compiler checks."""
     for probe in loader.resolution_probes:
         if Path(probe.path).is_file() != probe.is_file:
             raise DependencyChanged(f"Import search changed during checking: {probe.path}")
@@ -224,7 +225,7 @@ def _manifest_for_loader(loader, entry_path, resolved_entry, compiler):
     for edge in loader.import_edges:
         if str(Path(edge.requested_path).resolve()) != edge.resolved_path:
             raise DependencyChanged(f"Import path changed during checking: {edge.requested_path}")
-    if _compiler_identity() != compiler:
+    if _check_compiler and _compiler_identity() != compiler:
         raise DependencyChanged("Compiler implementation changed during checking")
     return DependencyManifest(entry_path, resolved_entry, tuple(identities),
                               tuple(loader.import_edges), tuple(loader.resolution_probes), compiler)
