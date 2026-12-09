@@ -115,6 +115,21 @@ measured compiler and runtime costs over language expansion:
    Use emitted instruction evidence and differential tests to select changes;
    timing differences alone do not identify their cause. Evaluation order,
    aliasing, checked arithmetic, bounds checks, and cleanup remain mandatory.
+   Immutable, non-address-taken slice parameters and `let` views are now read
+   in place instead of copied, so a read iteration (`verify(1000)` minus
+   `verify(0)`) makes 4 instead of 19 `memory.copy` operations. Five
+   paired runs on a busy machine put the fourth-call guest-time ratio at
+   0.884 (range 0.837–0.936). Clang Wasm runs about 1,269 instructions per
+   iteration against Direct's 9,212. Most of the remaining gap is about 413
+   out-of-line checked-arithmetic and comparison helper calls with their
+   frames, so inlining those helpers is the next candidate.
+   The module-compilation variance is a one-time V8 cost of about 3.4 ms. It
+   hits the first module in a fresh process that V8 compiles in parallel,
+   which happens only under forced eager compilation of modules with many
+   functions (Direct defines 21–38, Clang one or two). With Node's default
+   lazy compilation the expression module compiled in 0.30 ms (Direct) vs
+   0.24 ms (Clang), and guest time is unaffected. Report eager compile time
+   as two-mode; fewer small helpers would also avoid it.
 4. Optimize library hashing, validation, copying, and collection layout only
    when profiles show they dominate representative workloads.
 
