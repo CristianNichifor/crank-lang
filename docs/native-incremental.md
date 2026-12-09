@@ -75,9 +75,13 @@ after a later compile or link fails, for reuse on the next attempt.
 The cache is local to an output path and is not a remote or trusted artifact
 store. Old entries are retained; removing `.native-cache/` forces a clean native
 compile. Cache reports describe object compilation, not successful linking of all
-requested artifacts. Shared header invalidation is deliberately conservative;
-adding a helper, changing an aggregate layout or changing monomorphization order
-may rebuild modules whose own source bodies did not change.
+requested artifacts. Linked artifacts are not reused: the system linker also
+reads startup objects, libraries and linker scripts found by search, and resolves
+shared-library dependencies through paths it does not report, so an unchanged
+link cannot be proven without running it. Shared header invalidation is
+deliberately conservative; adding a helper, changing an aggregate layout or
+changing monomorphization order may rebuild modules whose own source bodies did
+not change.
 
 Focused validation:
 
