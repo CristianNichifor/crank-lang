@@ -148,6 +148,7 @@ class EmittedCReuseTests(unittest.TestCase):
 
     def test_artifact_emission_elides_final_images_and_matches_fresh_ir_and_bundle(self):
         self.client('''
+            import checked_dependencies
             from backend import CBackend
             from benchmark_scalability import generate_workload, mutate
             from benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
@@ -169,10 +170,17 @@ class EmittedCReuseTests(unittest.TestCase):
                 expected_ir = canonical_ir_sha256(ir)
                 backend = CBackend(ir)
                 source, manifest = backend.generate()
+                expected_summaries = [name for name in ir.functions
+                                      if name.endswith(('__score_0', '__score_1'))]
+                summary_type = checked_dependencies.FunctionDependencySummary
                 with patch.object(CBackend, 'generate', observe), \\
+                     patch.object(checked_dependencies, 'FunctionDependencySummary',
+                                  wraps=summary_type) as summaries, \\
                      patch.object(_ImageBuilder, 'capture', wraps=_ImageBuilder.capture) as captures:
                     result = session.emit(workload.source)
                     assert [len(call.args) for call in captures.call_args_list] == capture_shapes
+                    constructed = [call.args[0] for call in summaries.call_args_list]
+                    assert constructed == expected_summaries, (constructed, expected_summaries)
                 assert observed.pop() == expected_ir
                 assert type(result) is CEmission
                 assert not hasattr(result, 'ir') and not hasattr(result, 'compilation')
@@ -433,11 +441,11 @@ class EmittedCReuseTests(unittest.TestCase):
             else: raise AssertionError('invalid function accepted')
             assert session._functions._entries is previous and session._bodies is fragments
             path.write_text(original)
-            extract = checked_dependencies.checked_function_dependencies
-            def change_source(ir):
+            extract = checked_dependencies._checked_function_dependencies
+            def change_source(ir, *, select=None):
                 path.write_text(original.replace('x+1', 'x+2'))
-                return extract(ir)
-            with patch.object(checked_dependencies, 'checked_function_dependencies', change_source):
+                return extract(ir, select=select)
+            with patch.object(checked_dependencies, '_checked_function_dependencies', change_source):
                 try: session.compile(path)
                 except DependencyChanged: pass
                 else: raise AssertionError('source drift accepted')

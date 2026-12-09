@@ -17,20 +17,26 @@ ROOT = Path(__file__).resolve().parents[1]
 def emitted_receipt(config, *, measured=False, hits=(0, 2, 1)):
     samples = []
     scenarios = tuple(config.get('scenarios', bench.QUICK_SCENARIOS))
+    artifact_only = config.get('benchmark_kind') == bench.EMITTED_C_ARTIFACT_KIND
+    candidate_arm = (bench.EMITTED_C_ARTIFACT_ARM if artifact_only else 'emitted-c')
     for index, scenario in enumerate(bench.QUICK_SCENARIOS):
         sample = {
             'scenario': scenario,
             'duration_ns': index + 10 if measured else None,
             'sources': {'worker0.uni': str(index if index != 1 else 0)},
-            'emission_counters': {
-                'bodies_emitted': 404 - (hits[index] if config['arm'] == 'emitted-c' else 0),
-                'bodies_reused': hits[index] if config['arm'] == 'emitted-c' else 0,
-            },
         }
-        if config.get('verification_scope') != 'preflight-only':
+        if not (artifact_only and config['arm'] == candidate_arm):
+            sample['emission_counters'] = {
+                'bodies_emitted': 404 - (hits[index] if config['arm'] == candidate_arm else 0),
+                'bodies_reused': hits[index] if config['arm'] == candidate_arm else 0,
+            }
+        if artifact_only and config['arm'] == candidate_arm:
+            if config.get('verification_scope') != 'preflight-only':
+                sample['emitted_bundle_sha256'] = 'b' * 64
+        elif config.get('verification_scope') != 'preflight-only':
             sample['ir_sha256'] = 'a' * 64
             sample['emitted_bundle_sha256'] = 'b' * 64
-        if config['arm'] == 'emitted-c':
+        if config['arm'] == candidate_arm:
             sample['reuse_counters'] = {
                 'eligible_bodies_emitted': 2 - hits[index],
                 'reused_bodies': hits[index],
@@ -40,7 +46,8 @@ def emitted_receipt(config, *, measured=False, hits=(0, 2, 1)):
     actual = bench.expected_workload_lines(workload['requested_lines'], workload['modules'])
     receipt = {
         'phase': 'measured' if measured else 'verified',
-        'benchmark_kind': 'emitted-c', 'arm': config['arm'],
+        'benchmark_kind': (bench.EMITTED_C_ARTIFACT_KIND if artifact_only else 'emitted-c'),
+        'arm': config['arm'],
         'work_dir': config['work_dir'],
         'workload': {**workload, 'actual_lines': actual},
         'compiler': {'revision': 'pinned'},
@@ -48,14 +55,21 @@ def emitted_receipt(config, *, measured=False, hits=(0, 2, 1)):
         'samples': [sample for sample in samples if sample['scenario'] in scenarios],
         'verification_scope': config.get('verification_scope', 'full'),
         'peak_rss': {'value': config.get('fake_peak_rss', 100), 'unit': 'KiB',
-                     'scope': bench.EMITTED_C_RSS_SCOPE},
+                     'scope': (bench.EMITTED_C_ARTIFACT_RSS_SCOPE if artifact_only
+                               else bench.EMITTED_C_RSS_SCOPE)},
     }
+    if artifact_only:
+        receipt['format'] = bench.EMITTED_C_ARTIFACT_FORMAT
+        if config['arm'] == candidate_arm:
+            receipt['candidate_coverage'] = 'complete-emitted-bundle'
     if len(scenarios) == 1:
         receipt['setup'] = []
-        if config['arm'] == 'emitted-c' and scenarios != ('cold',):
+        if config['arm'] == candidate_arm and scenarios != ('cold',):
             seed = {**samples[0], 'duration_ns': None}
             seed.pop('ir_sha256', None)
             seed.pop('emitted_bundle_sha256', None)
+            if artifact_only:
+                seed.pop('emission_counters', None)
             receipt['setup'].append(seed)
     return receipt
 
@@ -92,6 +106,65 @@ class EmittedCComparisonTests(unittest.TestCase):
                 for actual, expected in zip(reused['samples'], fresh['samples']):
                     assert actual['ir_sha256'] == expected['ir_sha256']
                     assert actual['emitted_bundle_sha256'] == expected['emitted_bundle_sha256']
+            '''))
+            result = subprocess.run(
+                [sys.executable, '-I', '-S', str(ROOT / 'semantic_session.py'), str(script)],
+                capture_output=True, text=True, timeout=90)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_artifact_only_worker_matches_full_fresh_bundle_without_ir_claim(self):
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / 'client.py'
+            script.write_text(textwrap.dedent('''
+                from pathlib import Path
+                from unittest.mock import patch
+                from benchmark_semantic_session import run_worker, QUICK_SCENARIOS, EMITTED_C_ARTIFACT_KIND, EMITTED_C_ARTIFACT_ARM
+                from emitted_c import CEmissionSession
+                from immutable_ir import _CheckedGeneration
+                base = dict(mode='verify', benchmark_kind=EMITTED_C_ARTIFACT_KIND,
+                    work_dir=str(Path(__file__).parent / 'work'),
+                    workload=dict(name='small', requested_lines=120, modules=2),
+                    scenarios=list(QUICK_SCENARIOS), fingerprint_ir=True)
+                fresh = run_worker(dict(base, arm='fresh-stable'))
+                with patch.object(CEmissionSession, 'compile',
+                                  side_effect=AssertionError('artifact worker used compile()')), \\
+                     patch.object(_CheckedGeneration, '__init__',
+                                  side_effect=AssertionError('artifact worker captured a final snapshot')):
+                    emitted = run_worker(dict(base, arm=EMITTED_C_ARTIFACT_ARM, reference=fresh))
+                assert emitted['candidate_coverage'] == 'complete-emitted-bundle'
+                assert 'ir_sha256' not in emitted['samples'][0]
+                assert emitted['samples'][0]['emitted_bundle_sha256'] == fresh['samples'][0]['emitted_bundle_sha256']
+                counters = [sample['reuse_counters'] for sample in emitted['samples']]
+                assert counters[0]['reused_bodies'] == 0
+                assert counters[1]['reused_bodies'] > 0
+                assert counters[2]['reused_bodies'] > 0
+                assert counters[0]['eligible_bodies_emitted'] > 0
+                assert 'emission_counters' not in emitted['samples'][0]
+            '''))
+            result = subprocess.run(
+                [sys.executable, '-I', '-S', str(ROOT / 'semantic_session.py'), str(script)],
+                capture_output=True, text=True, timeout=90)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_emit_path_has_no_final_snapshot_capture_and_warms_c_fragments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / 'client.py'
+            script.write_text(textwrap.dedent('''
+                from pathlib import Path
+                from emitted_c import CEmissionSession
+                path = Path(__file__).with_name('main.uni')
+                path.write_text('fn leaf(x:i32)->i32 { return x+1 }\\n'
+                                'fn main()->i32 { return leaf(40) }\\n')
+                session = CEmissionSession()
+                cold = session.emit(path)
+                assert not hasattr(cold, 'ir')
+                assert session._functions._entries
+                assert all(entry.final is None for entry in session._functions._entries.values())
+                assert cold.body_hits == 0
+                warm = session.emit(path)
+                assert warm.body_hits > 0
+                assert all(entry.final is None for entry in session._functions._entries.values())
+                session.close()
             '''))
             result = subprocess.run(
                 [sys.executable, '-I', '-S', str(ROOT / 'semantic_session.py'), str(script)],
@@ -178,6 +251,68 @@ class EmittedCComparisonTests(unittest.TestCase):
                 sample.pop('ir_sha256', None)
                 sample.pop('emitted_bundle_sha256', None)
             self.assertFalse(bench._emitted_c_preflight_valid(substituted, Path(temp), pins))
+
+    def test_artifact_driver_has_distinct_receipts_exact_preflight_and_cap(self):
+        pins = {'sources': {'compiler.py': 'pinned'}}
+        with tempfile.TemporaryDirectory() as temp:
+            calls = []
+
+            def fake_launch(dest, config, label, *, deadline=None, clock=bench.time.monotonic):
+                calls.append((label, config, deadline))
+                return emitted_receipt(config, measured=config['mode'] == 'measure')
+
+            with patch.object(bench, 'pins', return_value=pins), \
+                 patch.object(bench, '_require_clean_checkout'), \
+                 patch.object(bench, '_launch', side_effect=fake_launch):
+                report = bench.quick_emitted_c_artifact(
+                    temp, workload_profile='hosted-100k', scenario='cold', clock=lambda: 1.0)
+            self.assertEqual(report['phase'], 'quick-emitted-c-artifact')
+            self.assertEqual(report['format'], bench.EMITTED_C_ARTIFACT_FORMAT)
+            self.assertEqual(report['deadline_seconds'], 300)
+            self.assertEqual([deadline for _, _, deadline in calls], [301.0] * 4)
+            self.assertEqual([config['mode'] for _, config, _ in calls],
+                             ['verify', 'verify', 'measure', 'measure'])
+            self.assertEqual([config['arm'] for _, config, _ in calls],
+                             ['fresh-stable', bench.EMITTED_C_ARTIFACT_ARM,
+                              bench.EMITTED_C_ARTIFACT_ARM, 'fresh-stable'])
+            self.assertTrue(all(config['benchmark_kind'] == bench.EMITTED_C_ARTIFACT_KIND
+                                for _, config, _ in calls))
+            candidate = report['verification']['emitted_c_checks']['medium']
+            self.assertEqual(candidate['candidate_coverage'], 'complete-emitted-bundle')
+            self.assertNotIn('ir_sha256', candidate['samples'][0])
+            self.assertIn('emitted_bundle_sha256', report['verification']['workloads']['medium']['samples'][0])
+            self.assertFalse((Path(temp) / 'emitted-c-verification.json').exists())
+            self.assertTrue((Path(temp) / 'emitted-c-artifact-verification.json').exists())
+            markdown = (Path(temp) / 'emitted-c-artifact-report.md').read_text()
+            self.assertIn('CEmissionSession.emit()', markdown)
+            self.assertIn('makes no IR fingerprint claim', markdown)
+            self.assertIn('One exploratory paired round only', markdown)
+
+            self.assertFalse(bench._emitted_c_preflight_valid(
+                report['verification'], Path(temp), pins, scenario='cold'))
+            self.assertFalse(bench._emitted_c_artifact_preflight_valid(
+                {'format': bench.FORMAT, 'phase': 'verify-emitted-c',
+                 'benchmark_kind': 'emitted-c'}, Path(temp), pins, scenario='cold'))
+
+            with patch.object(bench, 'pins', return_value=pins), \
+                 patch.object(bench, '_require_clean_checkout'), \
+                 patch.object(bench, '_launch', side_effect=fake_launch):
+                historical = bench.quick_emitted_c(temp)
+            self.assertFalse(bench._emitted_c_artifact_preflight_valid(
+                historical['verification'], Path(temp), pins))
+
+    def test_artifact_preflight_rejects_incomplete_candidate_bundle(self):
+        pins = {'sources': {'compiler.py': 'pinned'}}
+        with tempfile.TemporaryDirectory() as temp:
+            with patch.object(bench, 'pins', return_value=pins), \
+                 patch.object(bench, '_require_clean_checkout'), \
+                 patch.object(bench, '_launch', side_effect=lambda dest, config, label, **kwargs:
+                              emitted_receipt(config, measured=config['mode'] == 'measure')):
+                report = bench.quick_emitted_c_artifact(temp)
+            candidate = report['verification']['emitted_c_checks']['medium']
+            candidate['samples'][0]['emitted_bundle_sha256'] = 'c' * 64
+            self.assertFalse(bench._emitted_c_artifact_preflight_valid(
+                report['verification'], Path(temp), pins))
 
     def test_hosted_profiles_are_pinned_across_all_workers_and_preflight_reuse(self):
         pins = {'sources': {'compiler.py': 'pinned'}}
@@ -269,6 +404,16 @@ class EmittedCComparisonTests(unittest.TestCase):
             run.assert_called_once_with(Path('/tmp/unused'), workload_profile='hosted-100k', scenario='leaf-body')
         with self.assertRaisesRegex(ValueError, 'require the hosted-100k'):
             bench.quick_emitted_c('/tmp/unused', workload_profile='hosted-10k', scenario='cold')
+
+    def test_artifact_cli_is_separate_and_retains_split_profile_restrictions(self):
+        with patch.object(bench, 'quick_emitted_c_artifact') as run:
+            bench.main(['quick-emitted-c-artifact', '--output-dir', '/tmp/unused',
+                        '--workload-profile', 'hosted-100k', '--scenario', 'cold'])
+            run.assert_called_once_with(Path('/tmp/unused'), workload_profile='hosted-100k',
+                                        scenario='cold')
+        with self.assertRaisesRegex(ValueError, 'require the hosted-100k'):
+            bench.quick_emitted_c_artifact('/tmp/unused', workload_profile='hosted-10k',
+                                           scenario='cold')
 
     def test_mocked_driver_requires_useful_hits_and_preserves_partial_deadline_receipt(self):
         self.assertTrue(hasattr(bench, 'quick_emitted_c'))

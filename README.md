@@ -24,8 +24,10 @@ does not change those interfaces yet.
 - Native C imports for supported scalars and borrowed byte slices, lexical
   `unsafe` call sites, and content-pinned foreign objects/static archives.
 - Persistent compiler sessions with checked function reuse, immutable snapshots,
-  eligible emitted-C body reuse, and native object reuse. These paths retain
-  conservative invalidation; they do not yet provide sub-second large builds.
+  eligible emitted-C body reuse, and native object reuse. This is selective reuse,
+  not a fully incremental frontend: source checking and global analyses still
+  run. Inspectable compilation and artifact-only emission have distinct costs;
+  neither currently provides sub-second large builds.
 - Informational function-effect reports, a bounded multi-module dependency-graph
   application, and a bounded ASCII lexer/parser written in Crank as initial
   self-hosting steps.
@@ -35,7 +37,7 @@ does not change those interfaces yet.
 GitHub Actions runs correctness checks on Linux x64 and ARM64, including unit
 and conformance shards, native sanitizers, Direct/Clang Wasm differential checks,
 and standalone Wasmtime checks. Both architectures passed for the merged
-[compiler development tools change](https://github.com/CristianNichifor/crank-lang/pull/32).
+[session-lifetime and aggregate-parity change](https://github.com/CristianNichifor/crank-lang/pull/40).
 See [CI](docs/CI.md) for the matrix and recorded toolchain versions; a passing
 commit does not establish support for every platform or runtime.
 
