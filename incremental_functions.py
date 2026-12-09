@@ -572,10 +572,10 @@ class FunctionReuseSession:
         self.clear()
         self._guard.close()
 
-    def _validate(self):
+    def _validate(self, *, _check_compiler=True):
         from semantic_session import CompilerDrift
         try:
-            self._guard._validate()
+            self._guard._validate(_check_compiler=_check_compiler)
         except CompilerDrift:
             self.close()
             raise
@@ -585,7 +585,8 @@ class FunctionReuseSession:
         self._entries = stage.entries
         return stage.compilation
 
-    def _stage(self, entry, *, snapshot_mode, _allow_parser_replay=False):
+    def _stage(self, entry, *, snapshot_mode, _allow_parser_replay=False,
+               _defer_compiler_validation=False):
         from semantic_session import CompilerDrift
         from checked_dependencies import _checked_function_dependencies
         self._validate()
@@ -602,7 +603,8 @@ class FunctionReuseSession:
         try:
             program = loader.discover(invocation)
             before = dep._manifest_for_loader(loader, invocation, resolved,
-                                              self._guard._runtime.identity)
+                                              self._guard._runtime.identity,
+                                             _check_compiler=not _defer_compiler_validation)
             # Generic data checking can remove source declarations. Detect
             # native-only features before those templates can disappear.
             disabled = ('type_spellings' in program.attrs
@@ -659,10 +661,11 @@ class FunctionReuseSession:
                 replacement[key[0]] = _Entry(body_key, body, finals.get(name), dependency,
                                               identity, transaction.recipes.get(key[0], ()))
             after = dep._manifest_for_loader(loader, invocation, resolved,
-                                             self._guard._runtime.identity)
+                                             self._guard._runtime.identity,
+                                             _check_compiler=not _defer_compiler_validation)
             if after != before:
                 raise dep.DependencyChanged('Dependencies changed during function reuse')
-            self._validate()
+            self._validate(_check_compiler=not _defer_compiler_validation)
             compilation = None
             if snapshot_mode is not _SnapshotMode.OMIT:
                 snapshots = tuple(finals[name] for name in eligible)

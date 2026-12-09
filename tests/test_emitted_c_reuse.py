@@ -462,6 +462,90 @@ class EmittedCReuseTests(unittest.TestCase):
             assert not session._functions._entries and not session._bodies
         ''')
 
+    def test_unchanged_emit_hashes_executable_only_at_request_boundaries(self):
+        self.client('''
+            from emitted_c import CEmissionSession
+            from unittest.mock import patch
+            import semantic_dependencies
+
+            source = root / 'main.uni'
+            source.write_text('fn main()->i32 { return 1 }')
+            session = CEmissionSession()
+            cold = session.emit(source)
+            with patch.object(semantic_dependencies, 'file_digest',
+                              wraps=semantic_dependencies.file_digest) as digest:
+                warm = session.emit(source)
+            assert digest.call_count == 2, digest.call_count
+            assert warm.body_hits > 0 and warm.eligible_bodies_emitted == 0
+            assert (warm.source, warm.manifest) == (cold.source, cold.manifest)
+            session.close()
+        ''')
+
+    def test_drift_during_successful_emission_never_publishes_replacement(self):
+        for drift in ('compiler', 'runtime'):
+            with self.subTest(drift=drift):
+                self.client('drift = ' + repr(drift) + '\n' + textwrap.dedent('''
+                    from backend import CBackend
+                    from dataclasses import replace
+                    from emitted_c import CEmissionSession
+                    from semantic_session import CompilerDrift
+                    from unittest.mock import patch
+                    import semantic_dependencies
+                    import sys
+
+                    source = root / 'main.uni'
+                    source.write_text('fn main()->i32 { return 1 }')
+                    session = CEmissionSession()
+                    successful = session.emit(source)
+                    previous = session._functions._entries
+                    fragments = session._bodies
+                    source.write_text('fn main()->i32 { return 2 }')
+                    generate = CBackend.generate
+                    identity = semantic_dependencies._compiler_identity
+                    changed = False
+                    backend_module = sys.modules['backend']
+
+                    def observe_identity():
+                        observed = identity()
+                        return (replace(observed, executable_sha256='changed')
+                                if changed and drift == 'compiler' else observed)
+
+                    def generate_then_drift(backend):
+                        global changed
+                        result = generate(backend)
+                        changed = True
+                        if drift == 'runtime':
+                            sys.modules['backend'] = object()
+                        return result
+
+                    try:
+                        with patch.object(CBackend, 'generate', generate_then_drift), \\
+                             patch.object(semantic_dependencies, '_compiler_identity', observe_identity), \\
+                             patch.object(session, '_commit_emission',
+                                          wraps=session._commit_emission) as publish:
+                            try:
+                                session.emit(source)
+                            except CompilerDrift:
+                                pass
+                            else:
+                                raise AssertionError('mid-request drift accepted')
+                            publish.assert_not_called()
+                    finally:
+                        sys.modules['backend'] = backend_module
+                    # Invalidation clears the last successful generation in place;
+                    # no replacement generation may become observable.
+                    assert session._functions._entries is previous and not previous
+                    assert session._bodies is fragments and not fragments
+                    assert session._environment is None
+                    assert 'return 1' in successful.source
+                    try:
+                        session.emit(source)
+                    except CompilerDrift:
+                        pass
+                    else:
+                        raise AssertionError('invalidated session reopened')
+                '''))
+
     def test_foreign_and_provider_sources_disable_generations(self):
         self.client('''
             from emitted_c import CEmissionSession
