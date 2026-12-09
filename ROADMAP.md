@@ -45,6 +45,13 @@ view-summary fixed points, binding/liveness, arena provenance and final IR
 verification remain checked. This changes the production session path; the
 private immutable-analysis pilot below is a separate migration experiment.
 
+Generic replay recipes are preflighted before decoding the cached body. Changed
+target revisions or substitutions therefore fall back without allocating a
+mutable graph that would immediately be discarded. Accepted hits still thaw,
+copy request-owned specialization inputs, preserve specialization order and
+remap generated names before authorization. This reduces rejected-replay work;
+it does not remove accepted-hit thawing or change cold capture.
+
 The next architectural boundary is immutable function structure with phase-owned
 analysis state. Current hits reconstruct mutable bodies and rerun global passes;
 changing serialization alone cannot eliminate that cost. Broader incremental

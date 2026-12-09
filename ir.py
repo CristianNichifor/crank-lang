@@ -382,15 +382,11 @@ class Lowerer:
                 cacheable = (self._function_reuse is not None and not mapping
                              and fn.kind == "fn" and "test_name" not in fn.attrs
                              and "function_instance_id" in fn.attrs)
-                if cacheable:
-                    reused = self._function_reuse.lookup(fn)
-                    if (reused is not None
-                            and not self._active_recipe_invalid
-                            and self._function_reuse.prepare_replay(reused, self)):
+                if cacheable and not self._active_recipe_invalid:
+                    reused = self._function_reuse.replay(fn, self)
+                    if reused is not None:
                         self.ir.functions[fn.value] = reused
                         continue
-                    if reused is not None:
-                        self._function_reuse.discard_lookup(fn)
                 self.node(fn, mapping)
                 if cacheable:
                     self._function_reuse.capture(fn, tuple(self._active_recipe_list),
