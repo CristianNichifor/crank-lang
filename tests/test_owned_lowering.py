@@ -227,6 +227,85 @@ class OwnedLoweringTests(unittest.TestCase):
         self.assertEqual(checker.program.dump(), original)
         self.assertEqual(second.dump(), first_dump)
 
+    def test_owned_scalar_error_returns_avoid_copy_with_exact_output_parity(self):
+        from backend import CBackend
+        from benchmark_semantic_session import canonical_ir_sha256
+        from runtime import Interpreter
+
+        source = '''
+            fn main()->i32 { return checked(7) catch 99 }
+            fn checked(value:i32)->!i32 {
+                if value < 0 { return fail("negative") }
+                return try recursive(value,2)
+            }
+            fn recursive(value:i32, depth:usize)->!i32 {
+                if depth == 0 { return value }
+                return try recursive(value,depth-1)
+            }
+            fn rejected()->i32 { return checked(-1) catch 99 }
+        '''
+        bundles = []
+        for consume in (False, True):
+            checker = self.checked(source)
+            originals = dict(checker.functions)
+            ids = {id(fn) for fn in originals.values()}
+            copied = []
+            deepcopy = copy.deepcopy
+
+            def observe(value, *args, **kwargs):
+                if id(value) in ids:
+                    copied.append(id(value))
+                return deepcopy(value, *args, **kwargs)
+
+            with patch('copy.deepcopy', side_effect=observe):
+                result = _lower_owned_fresh(checker) if consume else lower(checker)
+            bundles.append((canonical_ir_sha256(result), CBackend(result).generate()))
+            self.assertEqual(Interpreter(result).run('main'), 7)
+            self.assertEqual(Interpreter(result).run('rejected'), 99)
+            for name in ('checked', 'recursive'):
+                self.assertEqual(id(originals[name]) in copied, not consume)
+                self.assertEqual(result.functions[name] is originals[name], consume)
+            if not consume:
+                before = result.dump()
+                originals['checked'].attrs['test_mutation'] = [1]
+                self.assertEqual(result.dump(), before)
+        self.assertEqual(*bundles)
+
+    def test_owned_scalar_error_result_gate_retains_fallbacks(self):
+        from dataclasses import replace
+        from frontend import Ty
+
+        checker = self.checked('''
+            fn main()->i32 { return checked(1) catch 0 }
+            fn checked(value:i32)->!i32 { return value }
+        ''')
+        lowerer = Lowerer(checker)
+        lowerer._transfer_owned_functions = True
+        fn = checker.functions['checked']
+        signature = lowerer.function_signatures['checked']
+        self.assertTrue(lowerer._can_transfer_owned_function(fn, signature, {}))
+        for payload in (Ty('void'), Ty('buffer', Ty('u8')),
+                        Ty('slice', Ty('u8')), Ty('ref', Ty('i32')),
+                        Ty('error', Ty('i32')), Ty('Pair')):
+            with self.subTest(payload=payload):
+                changed = replace(signature, return_type=Ty('error', payload))
+                self.assertFalse(lowerer._can_transfer_owned_function(fn, changed, {}))
+        self.assertFalse(lowerer._can_transfer_owned_function(fn, signature, {'T': Ty('i32')}))
+        self.assertFalse(Lowerer(checker)._can_transfer_owned_function(fn, signature, {}))
+        self.assertFalse(lowerer._can_transfer_owned_function(
+            fn, replace(signature, foreign=True), {}))
+        for attribute, value in (('constraints', [1]), ('using', [])):
+            with self.subTest(attribute=attribute):
+                fn.attrs[attribute] = value
+                self.assertFalse(lowerer._can_transfer_owned_function(fn, signature, {}))
+                fn.attrs.pop(attribute)
+        for attribute in ('mutable', 'readonly'):
+            fn.attrs['params'][0].attrs[attribute] = True
+            self.assertFalse(lowerer._can_transfer_owned_function(fn, signature, {}))
+            fn.attrs['params'][0].attrs.pop(attribute)
+        lowerer.ir.source_native_only_token = fn.token
+        self.assertFalse(lowerer._can_transfer_owned_function(fn, signature, {}))
+
     def test_owned_checker_is_one_shot_after_success_and_failure(self):
         source = 'fn main()->i32 { return scalar(7) } fn scalar(value:i32)->i32 { return value }'
         checker = self.checked(source)
