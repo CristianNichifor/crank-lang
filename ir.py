@@ -6,11 +6,34 @@ materializes expression temporaries to enforce left-to-right evaluation.
 """
 from dataclasses import dataclass, field
 import copy
+import math
 import affine
 from collections import deque
 from frontend import Node, Ty, VOID, Fault, Checker, NUMBERS, TYPE_OPERAND_POSITIONS, borrowed_type, native_only_feature_token
 
 _OWNED_LOWERING_CONSUMED = "_ir_owned_lowering_consumed"
+
+
+def _validate_literals(function):
+    def validate_literal(node,negative=False):
+        if node.kind=="prefix" and node.value=="-" and node.children[0].kind=="literal":
+            child=node.children[0]
+            signed=copy.copy(child); signed.value=-child.value; signed.attrs=dict(child.attrs); signed.attrs["resolved"]=node.attrs["resolved"]
+            validate_literal(signed)
+            return
+        if node.kind=="literal" and type(node.value) in {int,float}:
+            ty=node.attrs["resolved"]
+            if ty.name in NUMBERS and not ty.name.startswith("f"):
+                bits=64 if ty.name=="usize" else int(ty.name[1:])
+                low=-(1<<(bits-1)) if ty.name.startswith("i") else 0
+                high=(1<<(bits-(1 if ty.name.startswith("i") else 0)))-1
+                if not low<=node.value<=high: raise Fault("E103",f"Literal is outside {ty} range",node.token)
+            elif not math.isfinite(float(node.value)): raise Fault("E103","Non-finite numeric literals are not supported",node.token)
+        for c in node.children: validate_literal(c)
+        for key in ("body","else"):
+            for c in node.attrs.get(key,[]): validate_literal(c)
+        for c in node.attrs.get("fields",{}).values(): validate_literal(c)
+    validate_literal(function)
 
 
 @dataclass
@@ -395,32 +418,15 @@ class Lowerer:
                 raise Fault("E122", "Contexts cannot own heap buffers in v0.1; pass buffers explicitly",context.token)
         with phase("ownership"):
             check_ownership(self.ir, _analysis_reuse=self._function_reuse)
-        import math
-        def validate_literal(node,negative=False):
-            if node.kind=="prefix" and node.value=="-" and node.children[0].kind=="literal":
-                child=node.children[0]
-                signed=copy.copy(child); signed.value=-child.value; signed.attrs=dict(child.attrs); signed.attrs["resolved"]=node.attrs["resolved"]
-                validate_literal(signed)
-                return
-            if node.kind=="literal" and type(node.value) in {int,float}:
-                ty=node.attrs["resolved"]
-                if ty.name in NUMBERS and not ty.name.startswith("f"):
-                    bits=64 if ty.name=="usize" else int(ty.name[1:])
-                    low=-(1<<(bits-1)) if ty.name.startswith("i") else 0
-                    high=(1<<(bits-(1 if ty.name.startswith("i") else 0)))-1
-                    if not low<=node.value<=high: raise Fault("E103",f"Literal is outside {ty} range",node.token)
-                elif not math.isfinite(float(node.value)): raise Fault("E103","Non-finite numeric literals are not supported",node.token)
-            for c in node.children: validate_literal(c)
-            for key in ("body","else"):
-                for c in node.attrs.get(key,[]): validate_literal(c)
-            for c in node.attrs.get("fields",{}).values(): validate_literal(c)
-        for fn in self.ir.functions.values(): validate_literal(fn)
+        for fn in self.ir.functions.values():
+            if self._function_reuse is None or not self._function_reuse.skip_literal_validation(fn):
+                _validate_literals(fn)
         from liveness import analyze_liveness, insert_last_use_drops
         from origins import analyze_origins
         with phase("liveness"):
             analyze_liveness(self.ir, stable=self.stable_bindings)
         with phase("origins"):
-            analyze_origins(self.ir)
+            analyze_origins(self.ir, _analysis_reuse=self._function_reuse)
         from arena_provenance import analyze_arena_provenance, verify_arena_cleanup
         with phase("arena provenance"):
             analyze_arena_provenance(self.ir)

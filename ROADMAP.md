@@ -36,6 +36,15 @@ complete. Native-only reuse gating consumes the Lowerer's existing source
 evidence before replay; generic-data programs retain a conservative source
 precheck. These changes remove redundant work without broadening reuse.
 
+Authorized scalar replay hits also avoid repeated literal validation and, for
+calls to by-value scalar targets, repeated origin enforcement. Authorization
+comes from the previously successful producer-owned entry, unchanged source
+identity/revisions and current specialization-recipe validation. Mutable or
+read-only borrowing callees retain origin enforcement. Cold functions, misses,
+view-summary fixed points, binding/liveness, arena provenance and final IR
+verification remain checked. This changes the production session path; the
+private immutable-analysis pilot below is a separate migration experiment.
+
 The next architectural boundary is immutable function structure with phase-owned
 analysis state. Current hits reconstruct mutable bodies and rerun global passes;
 changing serialization alone cannot eliminate that cost. Broader incremental
