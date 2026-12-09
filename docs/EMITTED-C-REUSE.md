@@ -89,6 +89,10 @@ C backend construction, so it avoids repeating the same verification there.
 Passing IR to `CBackend()` directly still verifies it, including an IR returned
 by an earlier `compile()` request.
 
+After profile filtering, the private session backend skips separate allocator
+authority and fixed-region scans if the broad arena scan and native-provider
+check find neither feature. The public `CBackend()` still runs both scans.
+
 This API does not change default CLI/build behavior and makes no speedup claim.
 `compile()` and `emit()` check source and compiler freshness through checked
 staging. A successful request does not recheck after generating C. If C

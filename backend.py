@@ -41,7 +41,7 @@ class CBackend:
             ir = lower(checker)
         self._initialize(ir, profile=profile, _function_emission_reuse=_function_emission_reuse)
 
-    def _initialize(self, ir, *, profile, _function_emission_reuse):
+    def _initialize(self, ir, *, profile, _function_emission_reuse, _producer_owned=False):
         # Called after verification by the public constructor and by the
         # private session factory that still owns its freshly verified IR.
         self._function_emission_reuse = _function_emission_reuse
@@ -54,8 +54,13 @@ class CBackend:
         if profile == "freestanding":
             self.ir, self.reachability = prepare_freestanding(self.ir)
         self.arena_enabled = uses_arena(self.ir) or self.provider_enabled
-        self.authority_enabled = uses_allocator_authority(self.ir)
-        self.region_enabled = uses_fixed_regions(self.ir)
+        if _producer_owned and not self.arena_enabled:
+            # On compiler-owned IR, uses_arena covers every authority type and
+            # authority/fixed-region call the narrower walks would recognize.
+            self.authority_enabled = self.region_enabled = False
+        else:
+            self.authority_enabled = uses_allocator_authority(self.ir)
+            self.region_enabled = uses_fixed_regions(self.ir)
         self.region_only = profile == "freestanding" and self.region_enabled
         external = set(self.ir.exports.values()) | {fn.value for fn in self.ir.tests}
         self.external_functions = external
