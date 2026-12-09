@@ -352,13 +352,15 @@ class _ImageBuilder(_Builder):
         return (_GRAPH_TAGS[record_type], *fields)
 
 
-def _thaw_lowered_body(image):
+def _thaw_lowered_body(image, *, _validate_node=None):
     # The encoder rejects cycles and emits only exact supported types. Each call
     # reconstructs an independent mutable graph, including aliased state dicts.
     (root,), records = marshal.loads(image)
     memo = {}
+    valid = True
 
     def decode(edge):
+        nonlocal valid
         if type(edge) is not tuple:
             return edge
         index = edge[0]
@@ -369,6 +371,8 @@ def _thaw_lowered_body(image):
         if kind in _MUTABLE_CLASSES:
             value = object.__new__(_MUTABLE_CLASSES[kind])
             object.__setattr__(value, '__dict__', decode(record[1]))
+            if _validate_node is not None and valid and kind is FrozenNode:
+                valid = _validate_node(value)
         elif kind is FrozenOrderedMapping:
             value = {decode(k): decode(v) for k, v in record[1]}
         else:
@@ -378,7 +382,8 @@ def _thaw_lowered_body(image):
         return value
 
     try:
-        return decode(root)
+        body = decode(root)
+        return body if valid else None
     except RecursionError as error:
         raise SnapshotError('Function snapshot exceeds the traversal depth limit') from error
     finally:

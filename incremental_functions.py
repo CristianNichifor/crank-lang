@@ -1,9 +1,10 @@
 """Opt-in, producer-owned reuse of lowered scalar functions.
 
 This slice skips lowering plus concrete body checking and ownership for eligible
-cache hits. Source checking and whole-program analyses remain fresh. Immutable
-final snapshots are shared only after the remaining analyses succeed. No disk
-cache or installation of caller-supplied snapshots is supported.
+cache hits. A separately certified closed scalar leaf also skips source body
+checking. Whole-program analyses remain fresh. Immutable final snapshots are
+shared only after the remaining analyses succeed. No disk cache or installation
+of caller-supplied snapshots is supported.
 """
 from dataclasses import dataclass
 from enum import Enum, auto
@@ -20,11 +21,36 @@ _SCALARS = frozenset(NUMBERS | {'bool', 'void'})
 _LEAF_KINDS = frozenset({'fn', 'param', 'parameter', 'bind', 'name', 'literal', 'call',
                          'binary', 'prefix', 'cast', 'return', 'if', 'while',
                          'assign', 'break', 'continue', 'expr'})
+_SOURCE_KINDS = frozenset({'fn', 'param', 'bind', 'name', 'literal', 'binary',
+                           'prefix', 'cast', 'return', 'if', 'while', 'assign',
+                           'break', 'continue', 'expr'})
 
 
 def _scalar(ty):
     return (type(ty) is Ty and ty.name in _SCALARS and ty.elem is None
             and ty.size is None and not ty.args)
+
+
+def _closed_scalar_node(node):
+    """Shared grammar for loader certification and in-decoder shape validation."""
+    kind, attrs = node.kind, node.attrs
+    if (kind not in _SOURCE_KINDS or attrs.get('fields')
+            or attrs.get('borrow_alias') or attrs.get('alias_mutable')):
+        return False
+    for field in ('type', 'return', 'resolved'):
+        ty = attrs.get(field)
+        if ty is not None and not _scalar(ty):
+            return False
+    if kind == 'name':
+        # No module rewrite, intrinsic context operand, or type value.
+        return node.value == node.token.text and node.value != 'context'
+    if kind == 'literal':
+        return type(node.value) in (bool, int, float)
+    if kind == 'prefix':
+        return node.value in ('-', '!')
+    if kind == 'binary':
+        return node.value != 'catch'
+    return True
 
 
 def _replayable_substitution(value):
@@ -36,9 +62,15 @@ def _replayable_substitution(value):
     return _scalar(value)
 
 
-def _key(function):
+def _key(function, *, _source=False):
+    if type(function) is not Node or function.kind != 'fn':
+        return None
     attrs = function.attrs
-    identity = attrs.get('function_instance_id')
+    if _source:
+        source_id = attrs.get('source_declaration_id')
+        identity = (source_id, ()) if source_id is not None else None
+    else:
+        identity = attrs.get('function_instance_id')
     revisions = tuple(attrs.get(name) for name in (
         'source_signature_sha256', 'source_body_sha256', 'source_location_sha256'))
     if (type(identity) is not tuple or len(identity) != 2 or identity[1]
@@ -135,6 +167,11 @@ class _Transaction:
         self.recipes = {}
         self.eligible_functions = 0
         self.body_hits = 0
+        self.source_body_skips = 0
+        self._source_program = None
+        self._source_candidates = ()
+        self._source_handoffs = {}
+        self._source_decode_misses = set()
         self.body_checks = 0
         self.body_skips = 0
         self.ownership_checks = 0
@@ -143,6 +180,55 @@ class _Transaction:
         self._target_index_owner = None
         self._target_index = None
         self.remapped = set()
+
+    def admit_source_program(self, program, candidates, sources):
+        if not candidates or self.disabled:
+            return False
+        # These spellings cover raw native-only declarations, scopes and type
+        # operands, including the only intrinsic that produces NativeAllocator.
+        # Overreject even comments/strings to avoid a second AST or token walk.
+        if any(spelling in source for source in sources for spelling in (
+                'extern', 'unsafe', 'NativeAllocator', 'native_allocator')):
+            return False
+        self._source_program = program
+        self._source_candidates = candidates
+        return True
+
+    def skip_source_body_check(self, function, checker):
+        # GenericData replaces the root when it rewrites declarations. Do not
+        # apply certificates from pre-rewrite trees to those checker inputs.
+        # Lexical name lookup checks even unselected nominal declarations first.
+        if (self.disabled or checker.program is not self._source_program
+                or id(function) not in self._source_candidates
+                or checker.functions.get(function.value) is not function
+                or len(checker.records) != 1
+                or 'IO' not in checker.records
+                or not checker.records['IO'].attrs.get('intrinsic')):
+            return False
+        key = _key(function, _source=True)
+        if key is None:
+            return False
+        previous = self.previous.get(key[0])
+        if previous is None or previous.key != key or previous.recipes:
+            return False
+        replayed = _thaw_lowered_body(previous.body, _validate_node=_closed_scalar_node)
+        if _key(replayed) != key:
+            # Checking this declaration normally must not cause another thaw
+            # of the same rejected entry in Lowerer.
+            self._source_decode_misses.add(key)
+            return False
+        self._source_handoffs[id(function)] = (function, replayed, previous)
+        self.source_body_skips += 1
+        return True
+
+    def take_source_body(self, function):
+        reserved = self._source_handoffs.pop(id(function), None)
+        if reserved is None:
+            return None
+        original, replayed, previous = reserved
+        if original is not function or self.disabled:
+            raise RuntimeError('Source body replay has lost its checked declaration')
+        return self._record_replay(replayed, previous.key, previous.body, ())
 
     def capture(self, function, recipes=(), *, recipes_valid=True):
         key = None if self.disabled else _key(function)
@@ -190,7 +276,7 @@ class _Transaction:
 
     def replay(self, function, lowerer):
         key = None if self.disabled else _key(function)
-        if key is None:
+        if key is None or key in self._source_decode_misses:
             return None
         previous = self.previous.get(key[0])
         if previous is None or previous.key != key:
@@ -218,6 +304,9 @@ class _Transaction:
                 (source_id, revisions, mapping, canonical, site,
                  remaps.get(old_name, old_name))
                 for source_id, revisions, mapping, canonical, site, old_name in recipes)
+        return self._record_replay(replayed, key, body, recipes)
+
+    def _record_replay(self, replayed, key, body, recipes):
         self.bodies[key[0]] = (key, body)
         self.recipes[key[0]] = recipes
         self.reused.add(key[0])
@@ -318,6 +407,7 @@ class FunctionCompilation:
     ownership_checks: int = 0
     ownership_skips: int = 0
     snapshots_built: int = 0
+    source_body_skips: int = 0
 
     def __getattribute__(self, field):
         value = object.__getattribute__(self, field)
@@ -351,10 +441,10 @@ class _StagedFunctions:
 class FunctionReuseSession:
     """Experimental strict-bootstrap client, retaining one successful program.
 
-    Source checking and cross-function analyses run on every request. Eligible
-    hits skip body lowering, concrete body checking and ownership. Final
-    snapshot construction can also be reused after dependency validation. No
-    speedup is implied.
+    Source declaration checks and cross-function analyses run on every request.
+    Eligible hits skip lowering, concrete body checking and ownership. Closed
+    scalar hits can also skip their source body check. Final snapshots can be
+    reused after dependency validation. No speedup is implied.
     """
     def __init__(self):
         from semantic_session import SemanticSession
@@ -389,7 +479,10 @@ class FunctionReuseSession:
         dep = self._guard._runtime.dependencies
         invocation = str(Path(entry).absolute())
         resolved = str(Path(invocation).resolve())
-        loader = dep._RecordingLoader(stable_identities=True)
+        source_eligible = any(not entry.recipes for entry in self._entries.values())
+        loader = dep._RecordingLoader(
+            stable_identities=True,
+            _certify_source_node=_closed_scalar_node if source_eligible else None)
         try:
             program = loader.discover(invocation)
             before = dep._manifest_for_loader(loader, invocation, resolved,
@@ -459,7 +552,7 @@ class FunctionReuseSession:
                     transaction.body_hits, snapshot_hits,
                     len(eligible), transaction.body_checks, transaction.body_skips,
                     transaction.ownership_checks, transaction.ownership_skips,
-                    len(missing))
+                    len(missing), transaction.source_body_skips)
             return _StagedFunctions(ir, replacement, compilation)
         except CompilerDrift:
             self.close()

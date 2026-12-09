@@ -345,7 +345,9 @@ class EmittedCReuseTests(unittest.TestCase):
             import incremental_functions
 
             path = root / 'main.uni'
-            path.write_text('fn main()->i32 { return 1 }')
+            # The nominal namespace forces ordinary lowered replay, whose
+            # graph must still pass whole-program verification before emission.
+            path.write_text('type Record { value:i32 } fn main()->i32 { return 1 }')
             session = CEmissionSession()
             session.emit(path)
             previous_entries = session._functions._entries

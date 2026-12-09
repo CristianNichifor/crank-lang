@@ -51,9 +51,10 @@ class ReplayPreflightTests(unittest.TestCase):
                                           lowering.Lowerer.node)
             preflight = reuse._Transaction._preflight_recipes
             specialize = lowering.Lowerer.specialize
-            def observed_thaw(body):
-                counts['thaw'].append('thaw')
-                return thaw(body)
+            def observed_thaw(body, **kwargs):
+                function = thaw(body, **kwargs)
+                counts['thaw'].append(function.value)
+                return function
             def observed_capture(function):
                 counts['capture'].append(function.value)
                 return capture(function)
@@ -170,7 +171,9 @@ class ReplayPreflightTests(unittest.TestCase):
                 cached_error, failure_counts = run_counts(lambda: diagnostic(lambda: session.compile(entry)))
                 fresh_error = diagnostic(lambda: compile_fresh_stable(entry))
                 assert cached_error == fresh_error
-                assert not failure_counts['thaw']
+                # The unrelated source leaf can be thawed before the generic
+                # specialization is reached. The invalid wrapper remains unthawed.
+                assert failure_counts['thaw'] == ['leaf'], failure_counts['thaw']
                 assert session._entries is good_entries
                 generic.write_text(last_generic)
                 recovered, recovered_counts = run_counts(lambda: session.compile(entry))
@@ -203,9 +206,9 @@ class ReplayPreflightTests(unittest.TestCase):
             session = FunctionReuseSession()
             thawed = []
             original_thaw = reuse._thaw_lowered_body
-            def observe_thaw(body):
+            def observe_thaw(body, **kwargs):
                 thawed.append('thaw')
-                return original_thaw(body)
+                return original_thaw(body, **kwargs)
 
             def identity_call(ir_value):
                 fn = next(function for name, function in ir_value.functions.items()
