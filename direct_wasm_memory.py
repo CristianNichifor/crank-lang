@@ -89,6 +89,34 @@ def loop_slice_bindings(fn):
     return used
 
 
+def stable_view_bindings(fn, address_taken):
+    """Find immutable slice bindings whose descriptor storage never changes.
+
+    A slice descriptor is only rewritten by assignment to its own binding or
+    through its address. Local views are always let-bound and immutable
+    parameters cannot be reassigned, so without an address-taking use the
+    descriptor bytes stay fixed while the binding is in scope. A snapshot of
+    such a descriptor is indistinguishable from the original (backing data is
+    shared either way), so reads may use the binding storage directly.
+    """
+    stable = {}
+    for parameter in fn.attrs["params"]:
+        if (parameter.attrs["type"].name == "slice" and not parameter.attrs["mutable"]
+                and not parameter.attrs.get("readonly") and parameter.attrs["binding"] not in address_taken):
+            stable[parameter.attrs["binding"]] = parameter.attrs["type"]
+    pending = list(fn.children)
+    while pending:
+        node = pending.pop()
+        if (node.kind == "bind" and node.attrs.get("resolved", VOID).name == "slice"
+                and not node.attrs["mutable"] and not node.attrs.get("borrow_alias")
+                and "binding" in node.attrs and node.attrs["binding"] not in address_taken):
+            stable[node.attrs["binding"]] = node.attrs["resolved"]
+        pending.extend(expression_children(node))
+        pending.extend(node.attrs.get("body", ()))
+        pending.extend(node.attrs.get("else", ()))
+    return stable
+
+
 class MemoryEmitter(FunctionEmitter):
     def __init__(self, backend, fn):
         self.backend, self.fn = backend, fn
@@ -100,6 +128,8 @@ class MemoryEmitter(FunctionEmitter):
         self.address_taken = address_taken_bindings(fn, backend.ir)
         self.slice_fields = {}
         loop_slices = loop_slice_bindings(fn)
+        self.stable_views = {binding for binding, ty in stable_view_bindings(fn, self.address_taken).items()
+                             if not self.owns(ty)}
         self.frame_size = 0
         self.frame = self.local(Ty("u32"))
         self.setup = b""
@@ -118,17 +148,19 @@ class MemoryEmitter(FunctionEmitter):
             elif self.can_promote(p, ty):
                 self.env[p.value] = i
             elif (ty.name == "slice" and not p.attrs["mutable"] and not p.attrs.get("readonly")
-                    and not self.owns(ty) and p.attrs["binding"] in loop_slices
-                    and p.attrs["binding"] not in self.address_taken):
-                # Ordinary internal call lowering stages slice arguments into
-                # caller-frame descriptor snapshots before evaluating later
-                # operands. That snapshot stays live until return; reuse its
-                # address when this callee only needs cached loop fields.
+                    and not self.owns(ty) and p.attrs["binding"] not in self.address_taken
+                    and (p.attrs["binding"] in loop_slices or p.attrs["binding"] in self.stable_views)):
+                # Internal call lowering passes an immutable slice argument as
+                # the address of a caller-frame descriptor: either a snapshot
+                # staged before later operands are evaluated, or the storage of
+                # a stable view binding. Neither is rewritten while the caller is
+                # suspended in this call, so reuse it instead of copying.
                 self.env[p.value] = local_get(i)
-                data, length = self.local(Ty("u32")), self.local(Ty("usize"))
-                self.setup += local_get(i) + memory_op("i32.load", offset=self.layout(ty).offset("data")) + local_set(data)
-                self.setup += local_get(i) + load(Ty("usize"), self.layout(ty).offset("len")) + local_set(length)
-                self.slice_fields[p.attrs["binding"]] = (data, length)
+                if p.attrs["binding"] in loop_slices:
+                    data, length = self.local(Ty("u32")), self.local(Ty("usize"))
+                    self.setup += local_get(i) + memory_op("i32.load", offset=self.layout(ty).offset("data")) + local_set(data)
+                    self.setup += local_get(i) + load(Ty("usize"), self.layout(ty).offset("len")) + local_set(length)
+                    self.slice_fields[p.attrs["binding"]] = (data, length)
             else:
                 # Slice descriptors copy even for mutable parameters; their data
                 # pointer still refers to the caller's backing storage.
@@ -543,6 +575,10 @@ class MemoryEmitter(FunctionEmitter):
             storage = self.name_storage(n.value)
             if isinstance(storage, int):
                 return local_get(storage)
+            if n.attrs.get("binding") in self.stable_views:
+                # The descriptor is fixed for the binding's scope, so its storage
+                # already is a valid snapshot; consumers only read or copy it.
+                return storage
             return self.read(storage, ty)
         if k in {"array", "record", "variant"}:
             operands = list(n.attrs["fields"].values()) if k == "record" else n.children

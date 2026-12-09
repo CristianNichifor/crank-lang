@@ -209,7 +209,8 @@ class SliceFieldTests(unittest.TestCase):
             DirectWasmBackend(ir).generate()
         cached=dict(evidence['sum'])
         evidence.clear()
-        with patch('direct_wasm_memory.loop_slice_bindings',return_value=set()), patch.object(memory,'memory_op',count_memory_op), patch.object(memory,'memory_copy',count_memory_copy), patch.object(MemoryEmitter,'__init__',initialize), patch.object(MemoryEmitter,'generate',record):
+        # Disable both descriptor reuse paths to compare with the snapshot fallback.
+        with patch('direct_wasm_memory.loop_slice_bindings',return_value=set()), patch('direct_wasm_memory.stable_view_bindings',return_value={}), patch.object(memory,'memory_op',count_memory_op), patch.object(memory,'memory_copy',count_memory_copy), patch.object(MemoryEmitter,'__init__',initialize), patch.object(MemoryEmitter,'generate',record):
             DirectWasmBackend(ir).generate()
         uncached=dict(evidence['sum'])
         self.assertEqual({key:cached.get(key,0) for key in ('i32.load','i64.load','memory_copy')},{'i32.load':1,'i64.load':1,'memory_copy':0})
