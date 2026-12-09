@@ -129,6 +129,21 @@ measured compiler and runtime costs over language expansion:
 1. Reduce cold persistent-session overhead, starting with profiles of snapshot
    capture and repeated compiler walks. Preserve mutation isolation, complete
    dependency validation, and atomic publication of successful cache entries.
+   On the 2,056-line connected workload a cold `CEmissionSession.emit` cost
+   about 126 ms more than a fresh compile with C generation (medians of five
+   noisy pairs). Session-only costs:
+   - **Compiler identity check:** about 169 ms. Each check hashes the 30 MB
+     Python executable, about 80 ms, and the check runs twice per request.
+   - **Dependency summaries:** 95–150 ms.
+   - **Source-certification hooks:** 80–170 ms.
+   - **A repeated `native_only_feature_token` walk:** about 11 ms.
+
+   Snapshot capture costs nothing on this path. The checked dependency facts
+   and call edges now share one walk (95 → 60 ms in isolation). The identity
+   check is the largest remaining item. It could reuse the digest while the
+   file's metadata (including change time) is unchanged, or hash in the
+   background before publication. Tests currently pin a full rehash at
+   request boundaries, so that is a policy decision.
 2. Improve unchanged and single-function edit reuse. Measure cold, unchanged,
    leaf-body, and interface-edit requests separately; scalar reuse does not prove
    aggregate-heavy applications benefit.
