@@ -5,13 +5,29 @@ cases, checked runtime failures, and ownership/lifetime sanitizer coverage.
 
 ## Next actions
 
-1. Finish dependency-safe reuse for callers of ordinary scalar helpers. Verify
-   that changed targets and call resolution invalidate replay while unrelated
-   functions remain reusable.
-2. Extend generic-call reuse beyond the existing specialization recipes. Keep
-   conservative fallback for changes to target identity, types and effects.
-3. Validate on a connected workload with records, enums, owners and generics.
-   Once CI is green, take a bounded paired measurement of a frozen revision.
+1. Extend compact replay to a narrow generic-call slice while keeping source
+   checking fresh. Validate current specialization recipes, substitutions,
+   target revisions and registration order before replacing accepted-hit thawing.
+   Generic source-check skips remain a separate step, not inherited authority.
+2. Gate that slice on exact fresh IR, diagnostics and complete C-bundle parity.
+   Cover generic body/signature edits, changed type arguments, constraints,
+   specialization ordering, import resolution and failed-request rollback.
+3. Validate coverage on a connected workload with records, enums, owners and
+   generics. Keep unsupported functions on the fresh path and report actual
+   checks, thaws and copies avoided, not just cache hits.
+4. After CI passes, measure a frozen revision against its baseline in one
+   bounded paired run (at most four minutes). Record cold, unchanged and
+   leaf-edit time plus worker peak RSS; skip optional work rather than extend
+   the deadline. Broader phase-owned analysis sidecars follow measured evidence.
+
+Completed: [#48](https://github.com/CristianNichifor/crank-lang/pull/48) merged
+into `dev` as `321fef0`, with all 22 CI checks green on x64 and ARM64. Artifact-only
+C emission now reuses straight-line `i32` callers of ordinary, independently
+certified call-free `i32` helpers. Helper source revisions and current resolution
+are checked before replay. Concrete checking, ownership, origins and final
+verification remain fresh. The 11 focused tests include dependency edits,
+import retargeting, diagnostic parity and rollback. This slice has not yet been
+benchmarked; the measurements below cover #46 and #47 only.
 
 The targeted 10,000-line straight-line scalar artifact comparison of
 `705f6f3` and `90ce7a1` (three paired rounds across #46 and #47) measured
