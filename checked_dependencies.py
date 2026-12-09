@@ -74,6 +74,7 @@ _CHECKED_NODE_ATTRS = frozenset({
     'live_before', 'live_after', 'deferred_live', 'allocator_effects',
     'owner_effects', 'return_origins', 'arena_return_params',
 })
+_SORTED_CHECKED_NODE_ATTRS = tuple(sorted(_CHECKED_NODE_ATTRS))
 _BINDING_LIST_KEYS = frozenset({
     'binding', 'origins', 'arena_roots', 'arena_value_roots',
     'arena_backing_binding', 'live_before', 'live_after', 'deferred_live',
@@ -338,7 +339,7 @@ def _binding_index(ir):
     return result, {instance: tuple(entries) for instance, entries in by_instance.items()}
 
 
-def _checked_facts(function, binding_ids, local_binding_info, fallback):
+def _checked_facts(function, nodes, binding_ids, local_binding_info, fallback):
     facts = []
     for key in _CHECKED_FUNCTION_ATTRS:
         if key not in function.attrs:
@@ -348,12 +349,15 @@ def _checked_facts(function, binding_ids, local_binding_info, fallback):
             fallback.add('unsupported checked function attribute: ' + key)
         else:
             facts.append(('function', key, frozen))
-    for node in _walk_nodes(function):
+    for node in nodes:
+        attrs = node.attrs
+        if _CHECKED_NODE_ATTRS.isdisjoint(attrs):
+            continue
         selected = []
-        for key in sorted(_CHECKED_NODE_ATTRS):
-            if key not in node.attrs:
+        for key in _SORTED_CHECKED_NODE_ATTRS:
+            if key not in attrs:
                 continue
-            frozen = _freeze(node.attrs[key], binding_ids=binding_ids, key=key)
+            frozen = _freeze(attrs[key], binding_ids=binding_ids, key=key)
             if frozen is _UNSUPPORTED:
                 fallback.add('unsupported checked node attribute: ' + key)
             else:
@@ -383,9 +387,9 @@ def _checked_facts(function, binding_ids, local_binding_info, fallback):
     return tuple(facts)
 
 
-def _function_calls(function, ir, fallback):
+def _function_calls(nodes, ir, fallback):
     direct = []
-    for node in _walk_nodes(function):
+    for node in nodes:
         if node.kind != 'call':
             continue
         name = node.attrs.get('callee')
@@ -458,12 +462,14 @@ def _checked_function_dependencies(ir, *, select=None):
             ids_by_function[name] = info[1]
         if function.attrs.get('using') is not None:
             fallback.add('ambient context dependency')
-        calls[name] = _function_calls(function, ir, fallback)
+        # Call edges and checked facts read the same unmodified node walk.
+        nodes = tuple(_walk_nodes(function))
+        calls[name] = _function_calls(nodes, ir, fallback)
         layouts_by_function[name] = _layout_dependencies(ir, function, layouts, fallback, record_edges)
         instance = info[1] if info is not None else None
         local_binding_info = binding_info_by_instance.get(instance, ())
         facts_by_function[name] = _checked_facts(
-            function, binding_ids, local_binding_info, fallback)
+            function, nodes, binding_ids, local_binding_info, fallback)
         fallback_by_function[name] = fallback
 
     id_owners = {}
