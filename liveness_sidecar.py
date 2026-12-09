@@ -109,7 +109,7 @@ def _raw_ordinary_call(node):
     return head is not None and not node.attrs and head.token.text not in RESERVED_DECLARATIONS
 
 
-def _project(function, *, _ordinary_target=None):
+def _project(function, *, _ordinary_target=None, _call_parts=None):
     """Project before binding, declining everything outside the pilot."""
     nodes, shapes = [], []
     seen, targets = set(), {}
@@ -125,17 +125,21 @@ def _project(function, *, _ordinary_target=None):
         operands = node.children
         if node.kind == 'call' and kinds is _EXPRESSIONS and _ordinary_target is not None:
             head = _direct_call_head(node)
-            _require(head is not None and head.token is node.token
+            _require(head is not None and (_call_parts is not None or head.token is node.token)
                      and tuple(node.attrs) == ('callee', 'resolved')
                      and node.attrs['callee'] == head.value and _i32(node.attrs['resolved']))
             claim(head, Node)
             claim(head.attrs, dict)
             claim(head.children, list)
             kind, value = node.kind, head.value
+            operands = node.children[1:]
+            if _call_parts is not None:
+                parts = _call_parts(node)
+                _require(parts is not None)
+                value, operands = parts
             if value not in targets:
                 targets[value] = _ordinary_target(value)
             _require(targets[value] is not None)
-            operands = node.children[1:]
         else:
             kind, value, _ = _shape_fields(node, kinds, checked=True)
 

@@ -16,6 +16,10 @@ from frontend import INT, Node, Ty, NUMBERS, native_only_feature_token
 from immutable_ir import (FunctionSnapshot, _CheckedGeneration, _ImageBuilder,
                           _freeze_functions_verified, _thaw_lowered_body)
 from liveness_sidecar import _ScalarBody, _project, _raw_ordinary_call, _restore_i32_body
+from generic_compact_replay import (_GenericBody, _capture_generic_body,
+                                    _match_generic_body, _lower_generic_calls,
+                                    _checked_generic_call, _current_recipe_calls,
+                                    _lowered_recipe_calls)
 
 
 _SCALARS = frozenset(NUMBERS | {'bool', 'void'})
@@ -152,7 +156,7 @@ class _EmissionIdentity:
 @dataclass(frozen=True, slots=True)
 class _Entry:
     key: tuple
-    body: bytes | _ScalarBody
+    body: bytes | _ScalarBody | _GenericBody
     final: FunctionSnapshot | _CheckedGeneration | None
     dependencies: object
     emission_identity: _EmissionIdentity | None
@@ -166,6 +170,7 @@ class _Transaction:
         self._allow_parser_replay = _allow_parser_replay
         self._scalar_source_keys = set()
         self._scalar_call_keys = set()
+        self._generic_source_invalid = set()
         self.bodies = {}
         self.reused = set()
         self.fresh_shape_matches = set()
@@ -276,6 +281,13 @@ class _Transaction:
                 return projected.shape
         return None
 
+    def prepare_generic_call(self, function, call, lowerer):
+        # Called during ordinary lowering, before erasing compile-time operands.
+        # The lowered projection checks the rest of the grammar at capture.
+        key = _key(function) if self._allow_parser_replay and not self.disabled else None
+        if key is not None and _checked_generic_call(call, lowerer) is None:
+            self._generic_source_invalid.add(key)
+
     def capture(self, function, recipes=(), *, recipes_valid=True):
         key = None if self.disabled else _key(function)
         if key is None:
@@ -292,7 +304,11 @@ class _Transaction:
                     return
         if not recipes_valid:
             return
-        body = self._parser_payload(key, function) if not recipes else None
+        body = None
+        if not recipes:
+            body = self._parser_payload(key, function)
+        elif self._allow_parser_replay and key not in self._generic_source_invalid:
+            body = _capture_generic_body(function, recipes)
         previous = self.previous.get(key[0]) if not recipes else None
         if (previous is not None and not previous.recipes
                 and previous.key == key and type(previous.body) is _ScalarBody):
@@ -352,15 +368,29 @@ class _Transaction:
         if key is None or key in self._source_decode_misses:
             return None
         previous = self.previous.get(key[0])
-        if previous is None or previous.key != key or type(previous.body) is not bytes:
+        if (previous is None or previous.key != key
+                or type(previous.body) not in (bytes, _GenericBody)):
             return None
         body, recipes = previous.body, previous.recipes
         requests = self._preflight_recipes(recipes, lowerer)
         if requests is None:
             return None
-        replayed = _thaw_lowered_body(body)
-        if _key(replayed) != key:
-            return None
+        compact = type(body) is _GenericBody
+        if compact:
+            if not self._allow_parser_replay or not recipes:
+                return None
+            calls = _match_generic_body(function, body, recipes, lowerer)
+            if calls is None:
+                return None
+            replayed = function
+        else:
+            current_calls = _current_recipe_calls(function, recipes, lowerer) if recipes else ()
+            if current_calls is None:
+                return None
+            replayed = _thaw_lowered_body(body)
+            if (_key(replayed) != key
+                    or (recipes and _lowered_recipe_calls(replayed) != current_calls)):
+                return None
         # Complete validation, decoding and ownership copies before mutating
         # specialization order/name state.
         owned_requests = [(target, copy.deepcopy(dict(mapping)), copy.deepcopy(site), old_name)
@@ -369,14 +399,23 @@ class _Transaction:
         for target_name, mapping, site, old_name in owned_requests:
             new_name = lowerer.specialize(target_name, mapping, site)
             remaps[old_name] = new_name
+        if compact:
+            _lower_generic_calls(calls, remaps)
         if any(old_name != new_name for old_name, new_name in remaps.items()):
-            self._remap_calls(replayed, remaps)
+            if not compact:
+                self._remap_calls(replayed, remaps)
             self.remapped.add(key[0])
-            body = _capture_lowered_body(replayed)
             recipes = tuple(
-                (source_id, revisions, mapping, canonical, site,
-                 remaps.get(old_name, old_name))
-                for source_id, revisions, mapping, canonical, site, old_name in recipes)
+                (*recipe[:5], remaps.get(recipe[5], recipe[5])) for recipe in recipes)
+            body = (_capture_generic_body(replayed, recipes)
+                    if compact else _capture_lowered_body(replayed))
+        if not compact and recipes and self._allow_parser_replay:
+            # Image hits can prepare compact replay after matching the fresh
+            # checked source; unsupported operands retain the image fallback.
+            candidate = _capture_generic_body(replayed, recipes)
+            if (candidate is not None and _match_generic_body(
+                    function, candidate, recipes, lowerer) is not None):
+                body = candidate
         return self._record_replay(replayed, key, body, recipes)
 
     def _record_replay(self, replayed, key, body, recipes):

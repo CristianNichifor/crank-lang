@@ -1,0 +1,27 @@
+type Box(comptime T: Type) { value: T }
+enum Choice(comptime T: Type) { Empty, Value(T) }
+
+fn identity(comptime T: Type, value: T) -> T {
+    return value
+}
+
+fn score(x: i32) -> i32 {
+    let n = identity(i32, x)
+    return n+1
+}
+
+fn owner(seed: i32) -> !i32 {
+    let bytes = try buffer_fill(2, seed as u8)
+    let value = Choice(Box(Buffer(u8))).Value(
+        Box(Buffer(u8)) { value: move bytes })
+    match move value {
+        Choice(Box(Buffer(u8))).Empty { return 0 }
+        Choice(Box(Buffer(u8))).Value(boxed) {
+            return score(boxed.value.len as i32)
+        }
+    }
+}
+
+fn main() -> !i32 {
+    return try owner(7)
+}
