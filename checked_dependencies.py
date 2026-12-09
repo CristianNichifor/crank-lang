@@ -388,6 +388,24 @@ def _function_calls(function, ir, fallback):
     return tuple(dict.fromkeys(direct))
 
 
+def _propagate_incomplete_dependencies(direct_names, fallback_by_function):
+    pending = [name for name, reasons in fallback_by_function.items() if reasons]
+    if not pending:
+        return
+    callers = {}
+    for name, targets in direct_names.items():
+        for target in targets:
+            callers.setdefault(target, []).append(name)
+    while pending:
+        for caller in callers.get(pending.pop(), ()):
+            reasons = fallback_by_function[caller]
+            # Seeded functions are already scheduled. Every other function is
+            # scheduled only when its fallback set first becomes nonempty.
+            if not reasons:
+                pending.append(caller)
+            reasons.add('callee has incomplete checked dependencies')
+
+
 def checked_function_dependencies(ir):
     """Extract immutable per-function checked dependencies from a completed IR.
 
@@ -480,20 +498,10 @@ def checked_function_dependencies(ir):
                 continue
             refs.append(target_ref)
             resolved_names.append(target_name)
-            if fallback_by_function.get(target_name):
-                fallback_by_function[name].add('callee has incomplete checked dependencies')
         direct_refs[name] = tuple(refs)
         direct_names[name] = tuple(resolved_names)
 
-    # Propagate incompleteness independently of declaration/call ordering.
-    changed = True
-    while changed:
-        changed = False
-        for name, targets in direct_names.items():
-            if ('callee has incomplete checked dependencies' not in fallback_by_function[name]
-                    and any(fallback_by_function.get(target) for target in targets)):
-                fallback_by_function[name].add('callee has incomplete checked dependencies')
-                changed = True
+    _propagate_incomplete_dependencies(direct_names, fallback_by_function)
 
     summaries = {}
     for name, function in ir.functions.items():

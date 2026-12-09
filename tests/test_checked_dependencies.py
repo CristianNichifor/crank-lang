@@ -194,6 +194,79 @@ class CheckedDependencyTests(unittest.TestCase):
         for name in ('bottom', 'middle', 'top', 'main'):
             self.assertTrue(summaries[name].whole_program_fallback, name)
 
+    def test_fallback_worklist_visits_long_chains_without_repeated_scans(self):
+        count = 2048
+        reason = 'callee has incomplete checked dependencies'
+
+        class CountedFallback(dict):
+            reads = 0
+
+            def __getitem__(self, name):
+                self.reads += 1
+                return super().__getitem__(name)
+
+        for order in (range(count), reversed(range(count))):
+            edges = {name: (name + 1,) if name + 1 < count else () for name in order}
+            fallback = CountedFallback((name, set()) for name in edges)
+            fallback[count - 1] = {'leaf reason'}
+            fallback[count // 2] = {'additional seed'}
+            checked_dependencies._propagate_incomplete_dependencies(edges, fallback)
+            self.assertEqual(fallback.reads, count - 1)
+            for name in range(count - 1):
+                expected = {reason, 'additional seed'} if name == count // 2 else {reason}
+                self.assertEqual(fallback[name], expected)
+            self.assertEqual(fallback[count - 1], {'leaf reason'})
+
+    def test_fallback_diamonds_cycles_and_ambiguous_dependencies_keep_exact_summaries(self):
+        ir, _ = self.summaries('''
+            fn root()->i32 { return right() + left() + right() }
+            fn left()->i32 { return terminal() }
+            fn right()->i32 { return terminal() }
+            fn terminal()->i32 { return value() }
+            fn value()->i32 { return 1 }
+            fn loop_a()->i32 { return loop_b() }
+            fn loop_b()->i32 { return loop_a() + root() }
+            fn clean_a()->i32 { return clean_b() }
+            fn clean_b()->i32 { return clean_a() }
+            fn missing_caller()->i32 { return missing_id() }
+            fn missing_id()->i32 { return 1 }
+            fn duplicate_caller()->i32 { return duplicate_b() }
+            fn duplicate_a()->i32 { return 1 }
+            fn duplicate_b()->i32 { return 2 }
+        ''')
+        terminal_call = next(node for node in _walk(ir.functions['terminal']) if node.kind == 'call')
+        terminal_call.attrs['callee'] = 'unregistered'
+        ir.functions['missing_id'].attrs.pop('function_instance_id')
+        for attr in ('source_declaration_id', 'function_instance_id'):
+            ir.functions['duplicate_b'].attrs[attr] = ir.functions['duplicate_a'].attrs[attr]
+
+        summaries = checked_function_dependencies(ir)
+        incomplete = ('callee has incomplete checked dependencies',)
+        duplicate = ('duplicate function instance identity',)
+        expected_reasons = {
+            **dict.fromkeys(('root', 'left', 'right', 'loop_a', 'loop_b', 'duplicate_caller'), incomplete),
+            'terminal': ('unresolved call target: unregistered',),
+            'missing_caller': ('callee lacks stable function identity',),
+            'missing_id': ('function lacks stable source/instance metadata',),
+            'duplicate_a': duplicate,
+            'duplicate_b': duplicate,
+        }
+        for name, summary in summaries.items():
+            self.assertEqual(summary.fallback_reasons, expected_reasons.get(name, ()), name)
+            self.assertEqual(summary.whole_program_fallback, name in expected_reasons, name)
+
+        right_ref, left_ref = summaries['root'].direct_callees
+        terminal_ref, = summaries['right'].direct_callees
+        self.assertEqual((right_ref.function_instance_id, left_ref.function_instance_id),
+                         tuple(summaries[name].function_instance_id for name in ('right', 'left')))
+        self.assertEqual(summaries['root'].transitive_callees, (left_ref, right_ref, terminal_ref))
+        self.assertEqual(summaries['terminal'].direct_callees, ())
+        self.assertEqual(summaries['missing_caller'].transitive_callees, ())
+        self.assertEqual(summaries['clean_a'].transitive_callees, summaries['clean_a'].direct_callees)
+
+        ir.functions = dict(reversed(tuple(ir.functions.items())))
+        self.assertEqual(checked_function_dependencies(ir), summaries)
+
 
 def _walk(root):
     pending = [root]
