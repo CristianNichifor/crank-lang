@@ -611,6 +611,12 @@ class FunctionReuseSession:
                         and native_only_feature_token(program) is not None)
             transaction = _Transaction(self._entries, disabled,
                                        _allow_parser_replay=_allow_parser_replay)
+            # This exact no-cache loader's parser graph has stayed local to
+            # this producer. Declaration graphs are disjoint except immutable
+            # types/identity metadata and the combined root's first token.
+            # Exposed discovery and public checking retain ordinary copies.
+            loader._unexposed_generic_data = (type(loader) is dep._RecordingLoader
+                                              and loader.parse_cache is None)
             ir = loader._check_and_lower_owned_fresh(
                 stable_bindings=True, _function_reuse=transaction)
             candidates = {}

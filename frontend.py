@@ -541,7 +541,8 @@ class Binding:
     alias_mutable: bool = False
 
 class Checker:
-    def __init__(self, program, *, _analysis_reuse=None, _source_body_reuse=None):
+    def __init__(self, program, *, _analysis_reuse=None, _source_body_reuse=None,
+                 _owned_generic_data=False):
         if _analysis_reuse is not None or _source_body_reuse is not None:
             from incremental_functions import _Transaction
             if any(value is not None and type(value) is not _Transaction
@@ -551,6 +552,7 @@ class Checker:
         # Only the strict owned loader and lowerer may supply reuse hooks.
         self._analysis_reuse = _analysis_reuse
         self._source_body_reuse = _source_body_reuse
+        self._owned_generic_data = _owned_generic_data
         self.functions, self.records, self.contexts = {}, {}, {}
         self.native_providers = {}
         self.diagnostics = []
@@ -850,7 +852,7 @@ class Checker:
         from generic_data import GenericData
         try:
             self.data = GenericData(self.program)
-            self.program, data_arguments = self.data.run(RESERVED_DECLARATIONS)
+            self.program, data_arguments = self.data.run(RESERVED_DECLARATIONS, _owned=self._owned_generic_data)
         except Fault as error:
             self.diagnostics.append(error.diagnostic)
             return self.diagnostics

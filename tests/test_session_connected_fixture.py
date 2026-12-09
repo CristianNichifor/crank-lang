@@ -96,9 +96,8 @@ class SessionConnectedFixtureTests(unittest.TestCase):
                     for phase in ('source', 'concrete', 'lower'):
                         assert name in second[phase], (name, phase, second)
                     assert name not in second['thaw']
-                # Generic nominal expansion still copies source functions once.
-                # This workload therefore avoids no observed source-body copies.
-                assert second['copy'].count('score') == 1, second
+                # Owned nominal expansion transfers the source function directly.
+                assert second['copy'].count('score') == 0, second
                 assert first['copy'].count('score') == second['copy'].count('score')
                 assert warm.source == cold.source
 

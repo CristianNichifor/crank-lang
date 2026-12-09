@@ -5,41 +5,67 @@ cases, checked runtime failures, and ownership/lifetime sanitizer coverage.
 
 ## Next actions
 
-1. Review [#52](https://github.com/CristianNichifor/crank-lang/pull/52)
-   for privately owned functions with scalar inputs and a scalar error-union
-   result. On the 2,056-line connected workload it removed 80 whole-function
-   copies per request. All four scenarios matched fresh canonical IR and
-   complete C bundles. In three pairs, median artifact emission on `5ba8bfb`
-   versus `52dcacc` was 1.546 → 1.293 s cold, 1.555 → 1.343 s unchanged,
-   1.551 → 1.325 s after a leaf edit and 1.409 → 1.382 s after a signature
-   edit consumed by the caller.
-2. Investigate `GenericData.run` on that workload. All 80 scoring functions
-   across eight worker modules place records containing owned text into generic
-   lists, borrow views and call a generic scalar helper. After #52, the
-   unchanged-request profile still recorded 116 direct deep copies from
-   generic-data expansion (0.592 s cumulative under profiling), compared with
-   46 from specialization (0.078 s). Only two emitted C bodies were reused.
-   Test whether the private loader can transfer uniquely owned declarations
-   into expansion while preserving public input trees, alias relationships,
-   source checking and diagnostic locations. Use the same four edit scenarios.
+1. Review the generic-data expansion change in
+   [#55](https://github.com/CristianNichifor/crank-lang/pull/55). The
+   implementation and four-scenario benchmark are complete.
+2. Compare a pre-sized hash index with the current growth policy on the
+   2,048-entry config-arena workload. Interleave ordinary native and Direct
+   Wasm runs, verify output against the oracle, and check collision and
+   allocation-failure behavior. Measure peak memory alongside elapsed time
+   to capture the cost of reserving capacity up front.
 
-3. Review [#53](https://github.com/CristianNichifor/crank-lang/pull/53)
-   for Direct Wasm slice returns. Both `Text.as_bytes` and
-   `owned_list.as_slice` drop a 16-byte descriptor copy and a 16-byte frame.
-   The 44,726-byte module retains two field loads and two stores per helper.
-   Across nine alternating pairs, the median candidate/baseline guest-time
-   ratio was 0.894 (range 0.788–1.012). The candidate was faster in eight
-   pairs. The fourth call covers construction, borrowed reads and cleanup.
-   Use emitted instructions and differential tests to select further work.
+### Large config-arena library measurements
 
-4. Attribute library costs on representative configurations before changing
-   hashing, validation or collection layout. On the 23,339-byte medium
-   config-arena input, four rehash calls accounted for 85,632 of 847,960
-   explicit bytes copied in the fourth Direct Wasm invocation. UTF-8
-   validation ran 513 times. These counters establish work volume. Measure
-   inclusive time on large native and Wasm runs to choose a library change.
+The medium input (23,339 bytes) showed four rehash calls accounting for
+85,632 of 847,960 explicit bytes copied in a warmed Direct Wasm invocation.
+On the large input (194,973 bytes, 2,048 entries), instrumented inclusive
+median times were:
 
-### Recent compiler results
+| Operation | Native | Direct Wasm |
+|---|---:|---:|
+| UTF-8 validation | 0.598 ms | 0.867 ms |
+| Byte hashing | 0.960 ms | 2.121 ms |
+| Rehashing | 0.945 ms | 2.923 ms |
+
+Rehashing includes nested hashing, so the rows overlap. Instrumentation
+increased native process time by 19.8% and Wasm invocation time by 38.1%.
+The ordinary paired index experiment will measure the achievable speedup.
+
+### Recent compiler and Direct Wasm results
+
+The private, uncached loader can transfer eligible ordinary function trees
+into generic-data expansion in [#55](https://github.com/CristianNichifor/crank-lang/pull/55).
+Public checker inputs and exposed or cached parse trees retain their copying
+boundaries. On the 2,056-line connected workload, direct root copies in
+`GenericData.run` fell from 116 to 21 per request. All four scenarios
+matched fresh canonical IR and complete C bundles. In three alternating
+pairs per scenario, candidate `83f9db3` was faster than baseline `67a9378`
+in all 12 comparisons.
+
+| Median artifact emission | Baseline | Candidate |
+|---|---:|---:|
+| Cold | 1.177 s | 1.094 s |
+| Unchanged | 1.263 s | 1.073 s |
+| Leaf-body edit | 1.312 s | 1.139 s |
+| Signature and caller edit | 1.280 s | 1.009 s |
+
+Median whole-worker peak RSS fell from 72.8 to 67.3 MiB. A separate small
+config-hashed-report comparison was inconclusive (509 vs 515 ms).
+
+[#53](https://github.com/CristianNichifor/crank-lang/pull/53) merged as
+`67a9378`. Both `Text.as_bytes` and `owned_list.as_slice` dropped a
+16-byte descriptor copy and a 16-byte frame. Across nine alternating
+pairs, the median candidate/baseline guest-time ratio was 0.894 (range
+0.788–1.012). The candidate was faster in eight pairs. The measured fourth
+call included construction, borrowed reads and cleanup.
+
+[#52](https://github.com/CristianNichifor/crank-lang/pull/52) merged as
+`fb34666`. On the same connected compiler workload, transferring privately
+owned functions with scalar inputs and a scalar error-union result removed
+80 whole-function copies per request. Across three pairs, median emission
+on `5ba8bfb` versus `52dcacc` was 1.546 → 1.293 s cold, 1.555 → 1.343 s
+unchanged, 1.551 → 1.325 s after a leaf edit and 1.409 → 1.382 s after a
+signature and caller edit.
 
 [#51](https://github.com/CristianNichifor/crank-lang/pull/51) merged as
 `5ba8bfb`. Artifact-only C emission checks compiler identity at request entry
