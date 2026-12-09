@@ -284,7 +284,8 @@ class OrdinaryScalarCallReuseTests(unittest.TestCase):
             run()
             warm, _, seen = run()
             assert_hit(seen)
-            assert 'generic' in seen['source'] and 'generic' in seen['thaw']
+            assert 'generic' in seen['source']
+            assert 'generic' not in seen['thaw'] and 'generic' not in seen['lower']
             assert_miss(seen, 'owner_wrapper')
             assert_miss(seen, 'intrinsic')
             assert warm.body_hits > 0
