@@ -277,6 +277,8 @@ class ScalarImmutableReplayTests(unittest.TestCase):
                 inspecting = session.compile(path)
             assert seen['visits'] == seen['lower'] == ['alpha', 'beta', 'main']
             assert not inspecting.compilation.source_body_skips
+            assert inspecting.compilation.lowered_body_hits == 0
+            assert inspecting.body_hits == 2
             assert_fresh(inspecting, inspecting.ir)
             for name in leaves:
                 assert mutable_ids(inspecting.ir.functions[name]).isdisjoint(

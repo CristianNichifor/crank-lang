@@ -167,6 +167,7 @@ class _Transaction:
         self._scalar_source_keys = set()
         self.bodies = {}
         self.reused = set()
+        self.fresh_shape_matches = set()
         self.recipes = {}
         self.eligible_functions = 0
         self.body_hits = 0
@@ -257,6 +258,18 @@ class _Transaction:
         if key is None or not recipes_valid:
             return
         body = self._parser_payload(key, function) if not recipes else None
+        previous = self.previous.get(key[0]) if not recipes else None
+        if (previous is not None and not previous.recipes
+                and previous.key == key and type(previous.body) is _ScalarBody):
+            # Inspecting and build requests may have no image to replay. Match
+            # their fresh lowered shape for final reuse without authorizing any
+            # body-check skips or claiming a lowered-body hit.
+            current_shape = body
+            if current_shape is None:
+                projected = _project(function)
+                current_shape = projected.shape if projected is not None else None
+            if current_shape == previous.body:
+                self.fresh_shape_matches.add(key[0])
         if body is None:
             call_names = {recipe[5] for recipe in recipes}
             if not _capture_is_pure(function, call_names):
@@ -541,7 +554,9 @@ class FunctionReuseSession:
                 key, staged = candidates[name]
                 eligible[name] = (key, staged, dependency)
                 previous = self._entries.get(key[0])
-                if (previous is not None and key[0] in transaction.reused
+                if (previous is not None
+                        and (key[0] in transaction.reused
+                             or key[0] in transaction.fresh_shape_matches)
                         and key[0] not in transaction.remapped
                         and previous.key == key
                         and previous.dependencies == dependency):
