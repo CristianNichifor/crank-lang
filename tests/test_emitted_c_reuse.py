@@ -208,6 +208,100 @@ class EmittedCReuseTests(unittest.TestCase):
             session.close()
         ''')
 
+    def test_only_the_private_session_handoff_skips_a_second_ir_verification(self):
+        self.client('''
+            from backend import CBackend
+            from emitted_c import CEmissionSession
+            from frontend import Ty
+            from incremental_functions import FunctionReuseSession
+            from ir_verify import IRInvariantError, verify_ir
+            from unittest.mock import patch
+
+            path = root / 'main.uni'
+            path.write_text('fn main()->i32 { return 1 }')
+            session = CEmissionSession()
+            with patch('ir_verify.verify_ir', wraps=verify_ir) as checked:
+                compiled = session.compile(path)
+                checked.assert_called_once()
+                assert checked.call_args.args[0] is compiled.ir
+                checked.reset_mock()
+                emitted = session.emit(path, profile='freestanding')
+                checked.assert_called_once()
+                checked.reset_mock()
+                with patch('backend._build_emitted_native', return_value=((), 0)) as link:
+                    session.build(path, root / 'out', native_artifact='exe')
+                    backend = link.call_args.args[0]
+                    transaction = backend._function_emission_reuse
+                checked.assert_called_once()
+                assert checked.call_args.args[0] is backend.ir
+                checked.reset_mock()
+
+                public = CBackend(compiled.ir, profile='freestanding')
+                checked.assert_called_once()
+                assert public.generate() == (emitted.source, emitted.manifest)
+                compiled.ir.functions['main'].attrs['return'] = Ty('Type')
+                checked.reset_mock()
+                try:
+                    CBackend(compiled.ir, _function_emission_reuse=transaction)
+                except IRInvariantError:
+                    pass
+                else:
+                    raise AssertionError('a C reuse transaction bypassed verification')
+                checked.assert_called_once()
+
+            class OtherProducer(FunctionReuseSession):
+                def _stage(self, *args, **kwargs):
+                    raise AssertionError('subclass was permitted to stage IR')
+
+            with patch.object(session, '_functions', object.__new__(OtherProducer)):
+                try:
+                    session.emit(path)
+                except TypeError:
+                    pass
+                else:
+                    raise AssertionError('subclass was accepted as an owned producer')
+            session.close()
+        ''')
+
+    def test_malformed_replayed_ir_fails_lowerer_verification_before_emission(self):
+        self.client('''
+            from backend import CBackend
+            from emitted_c import CEmissionSession
+            from frontend import Ty
+            from ir_verify import IRInvariantError, verify_ir
+            from unittest.mock import patch
+            import incremental_functions
+
+            path = root / 'main.uni'
+            path.write_text('fn main()->i32 { return 1 }')
+            session = CEmissionSession()
+            session.emit(path)
+            previous_entries = session._functions._entries
+            previous_bodies = session._bodies
+            thaw = incremental_functions._thaw_lowered_body
+
+            def malformed(image):
+                function = thaw(image)
+                function.children[0].children[0].attrs['resolved'] = Ty('Type')
+                return function
+
+            with patch.object(incremental_functions, '_thaw_lowered_body', malformed), \\
+                 patch('ir_verify.verify_ir', wraps=verify_ir) as checked, \\
+                 patch.object(CBackend, 'generate') as generate:
+                try:
+                    session.emit(path)
+                except IRInvariantError as error:
+                    assert 'unlowered compile-time type' in error.diagnostic.message
+                else:
+                    raise AssertionError('malformed replay reached emission')
+                checked.assert_called_once()
+                generate.assert_not_called()
+            assert session._functions._entries is previous_entries
+            assert session._bodies is previous_bodies
+            assert session.emit(path).body_hits == 1
+            session.close()
+        ''')
+
     def test_snapshot_inspection_after_ir_mutation_and_generation_release(self):
         self.client('''
             from unittest.mock import patch

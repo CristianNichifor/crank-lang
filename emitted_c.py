@@ -6,7 +6,7 @@ complete function-name/mode environment used by emission.
 """
 from contextlib import contextmanager
 from dataclasses import dataclass
-from incremental_functions import _EmissionIdentity, _SnapshotMode, _scalar
+from incremental_functions import FunctionReuseSession, _EmissionIdentity, _SnapshotMode, _scalar
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,7 +107,6 @@ class CEmissionBuild:
 class CEmissionSession:
     """Compile and emit through checked generations before returning mutable IR."""
     def __init__(self):
-        from incremental_functions import FunctionReuseSession
         self._functions = FunctionReuseSession()
         self._bodies = {}
         self._environment = None
@@ -133,13 +132,20 @@ class CEmissionSession:
     def _emit(self, entry, *, profile, snapshot_mode):
         from backend import CBackend
         with self._guard_runtime():
-            stage = self._functions._stage(entry, snapshot_mode=snapshot_mode)
+            functions = self._functions
+            if type(functions) is not FunctionReuseSession:
+                raise TypeError("Session emission requires the compiler function reuse producer")
+            stage = FunctionReuseSession._stage(functions, entry, snapshot_mode=snapshot_mode)
             generations = {entry.emission_identity.name: entry.emission_identity
                            for entry in stage.entries.values()}
             transaction = _EmissionTransaction(self._bodies, generations, self._environment)
             try:
-                backend = CBackend(stage.ir, profile=profile,
-                                   _function_emission_reuse=transaction)
+                # The Lowerer verified this request's exact IR, including any
+                # replayed bodies. Staging reads it without publishing it, so
+                # this factory can initialize the emitter before it escapes.
+                backend = object.__new__(CBackend)
+                backend._initialize(stage.ir, profile=profile,
+                                    _function_emission_reuse=transaction)
                 source, manifest = backend.generate()
             except BaseException:
                 self._functions._validate()

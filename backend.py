@@ -33,11 +33,19 @@ class CBackend:
             from emitted_c import _EmissionTransaction
             if type(_function_emission_reuse) is not _EmissionTransaction:
                 raise TypeError("_function_emission_reuse must be a C emission transaction")
-        self._function_emission_reuse = _function_emission_reuse
-        self.ir = lower(checker) if not hasattr(checker, "exports") else checker
         if hasattr(checker, "exports"):
             from ir_verify import verify_ir
-            verify_ir(self.ir)
+            ir = checker
+            verify_ir(ir)
+        else:
+            ir = lower(checker)
+        self._initialize(ir, profile=profile, _function_emission_reuse=_function_emission_reuse)
+
+    def _initialize(self, ir, *, profile, _function_emission_reuse):
+        # Called after verification by the public constructor and by the
+        # private session factory that still owns its freshly verified IR.
+        self._function_emission_reuse = _function_emission_reuse
+        self.ir = ir
         self.foreign_functions = getattr(self.ir, "foreign_functions", {})
         self.native_providers = getattr(self.ir, "native_providers", {})
         self.provider_enabled = uses_native_providers(self.ir)
