@@ -1,0 +1,104 @@
+"""Keep target restrictions authoritative before function replay."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class SessionNativeEvidenceTests(unittest.TestCase):
+    def client(self, body):
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / 'client.py'
+            script.write_text('from pathlib import Path\nroot = Path(__file__).parent\n' + textwrap.dedent(body))
+            result = subprocess.run([sys.executable, '-I', '-S', str(ROOT / 'semantic_session.py'),
+                                     str(script)], capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_one_checked_scan_per_request_without_data_templates(self):
+        self.client('''
+            from unittest.mock import patch
+            from frontend import native_only_feature_token
+            from emitted_c import CEmissionSession
+            path = root / 'main.uni'
+            path.write_text('fn identity(comptime T:Type, x:T)->T { return x }\\n'
+                            'fn main()->i32 { return identity(i32, 7) }')
+            session = CEmissionSession()
+            with patch('incremental_functions.native_only_feature_token', wraps=native_only_feature_token) as raw:
+                with patch('ir.native_only_feature_token', wraps=native_only_feature_token) as checked:
+                    cold = session.compile(path)
+                    warm = session.compile(path)
+                    artifact = session.emit(path)
+                    assert warm.body_hits == artifact.body_hits == 1
+                    assert cold.source == warm.source == artifact.source
+                    assert checked.call_count == 3
+                    raw.assert_not_called()
+            # Generic data retains the conservative raw-source observation.
+            path.write_text('type Box(comptime T:Type) { value:T }\\nfn main()->i32 { return 7 }')
+            with patch('incremental_functions.native_only_feature_token', wraps=native_only_feature_token) as raw:
+                with patch('ir.native_only_feature_token', wraps=native_only_feature_token) as checked:
+                    session.compile(path)
+                    raw.assert_called_once()
+                    checked.assert_called_once()
+            session.close()
+        ''')
+
+    def test_new_native_evidence_disables_existing_replay_before_lookup(self):
+        self.client('''
+            from emitted_c import CEmissionSession
+            from benchmark_semantic_session import compile_fresh_stable, canonical_ir_sha256
+            from backend import CBackend
+            from frontend import Fault, reject_foreign_features
+            pure = 'fn main()->i32 { return 7 }\\n'
+            additions = (
+                'fn hidden(comptime T:Type,x:T)->T { unsafe { return x } }',
+                'extern "C" fn external(x:i32)->i32;',
+                'extern "C" allocator pool;',
+            )
+            path = root / 'main.uni'
+            session = CEmissionSession()
+            for addition in additions:
+                session.clear()
+                path.write_text(pure)
+                session.compile(path)
+                assert session.compile(path).body_hits == 1
+                path.write_text(pure + addition)
+                result = session.compile(path)
+                assert result.body_hits == result.compilation.lowered_body_hits == 0
+                assert not session._functions._entries
+                assert result.compilation.snapshots == ()
+                fresh = compile_fresh_stable(path)
+                assert canonical_ir_sha256(result.ir) == canonical_ir_sha256(fresh)
+                backend = CBackend(fresh)
+                assert backend.generate() == (result.source, result.manifest)
+                assert backend.native_header == result.native_header
+                assert tuple(backend.native_modules.items()) == tuple(result.native_modules.items())
+                assert backend.native_entry == result.native_entry
+                for ir in (result.ir, fresh):
+                    try:
+                        reject_foreign_features(ir, 'direct Wasm')
+                    except Fault as error:
+                        diagnostic = error.diagnostic
+                        assert diagnostic.code == 'E212'
+                        location = (diagnostic.token.file, diagnostic.token.start, diagnostic.token.end)
+                        if ir is result.ir: expected_location = location
+                        else: assert location == expected_location
+                    else:
+                        raise AssertionError('native-only generic or declaration was lost')
+            session.close()
+        ''')
+
+    def test_public_mutable_source_does_not_cache_negative_feature_result(self):
+        from frontend import Parser, native_only_feature_token
+        program = Parser('fn main()->i32 { return 7 }').program()
+        self.assertIsNone(native_only_feature_token(program))
+        unsafe_function = Parser('fn hidden()->i32 { unsafe { return 9 } }').program().children[0]
+        program.children.append(unsafe_function)
+        self.assertIsNotNone(native_only_feature_token(program))
+
+
+if __name__ == '__main__':
+    unittest.main()

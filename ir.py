@@ -91,6 +91,10 @@ class Lowerer:
         # Generic definitions may disappear during specialization. Preserve their
         # target restrictions before erasing source declarations and bodies.
         self.ir.source_native_only_token = native_only_feature_token(checker.program)
+        if self._function_reuse is not None:
+            # Reuse the producer's target-restriction evidence before any body
+            # lookup or capture. Do not memoize a negative fact on mutable IR.
+            self._function_reuse.disabled |= self.ir.source_native_only_token is not None
         if hasattr(checker, "source_inputs"):
             self.ir.source_inputs = dict(checker.source_inputs)
         self.pending = deque()

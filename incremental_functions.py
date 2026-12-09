@@ -368,8 +368,11 @@ class FunctionReuseSession:
             program = loader.discover(invocation)
             before = dep._manifest_for_loader(loader, invocation, resolved,
                                               self._guard._runtime.identity)
-            transaction = _Transaction(self._entries,
-                                       native_only_feature_token(program) is not None)
+            # Generic data checking can remove source declarations. Detect
+            # native-only features before those templates can disappear.
+            disabled = ('type_spellings' in program.attrs
+                        and native_only_feature_token(program) is not None)
+            transaction = _Transaction(self._entries, disabled)
             ir = loader._check_and_lower_owned_fresh(
                 stable_bindings=True, _function_reuse=transaction)
             candidates = {}
