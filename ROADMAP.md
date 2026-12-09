@@ -21,6 +21,14 @@ measured compiler and runtime costs over language expansion:
 4. Optimize library hashing, validation, copying, and collection layout only
    when profiles show they dominate representative workloads.
 
+Recent compiler work removes final snapshot capture from artifact-only emission
+and native session builds, and removes a duplicate verifier traversal from the
+private C-emission handoff. Inspectable `compile()` snapshots and public IR
+verification remain intact. Dependency fallback propagation now uses a reverse
+call-graph worklist; this bounds that propagation step, not total dependency
+summary construction, whose transitive closures remain explicit. These changes
+need frozen paired measurements before claiming a cold-build speedup.
+
 Use short focused tests during implementation, hosted correctness gates, and
 bounded paired benchmarks on a frozen revision. Report compile/emission,
 native compilation/linking, guest execution, startup, and whole-process memory
