@@ -123,6 +123,7 @@ class _RecordingLoader(ModuleLoader):
         self._owned_program = None
         self._owned_checked = False
         self._owned_attempted = False
+        self._unexposed_generic_data = False
 
     def discover(self, path):
         if self._owned_discovery_started or self._owned_attempted:
@@ -162,7 +163,8 @@ class _RecordingLoader(ModuleLoader):
                                 program, self._closed_source_bodies, self._scalar_call_bodies,
                                 self.sources.values()))
             checker, diagnostics = super().check(
-                program, _source_body_reuse=_function_reuse if reuse_source else None)
+                program, _source_body_reuse=_function_reuse if reuse_source else None,
+                _owned_generic_data=self._unexposed_generic_data)
             if diagnostics:
                 diagnostic = diagnostics[0]
                 raise Fault(diagnostic.code, diagnostic.message,

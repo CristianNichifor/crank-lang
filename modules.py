@@ -369,9 +369,10 @@ class ModuleLoader:
         if any(node.attrs.get("type_params") for node in self.units):
             program.attrs["type_spellings"] = self.type_spellings
         return program
-    def check(self, program, *, _source_body_reuse=None):
+    def check(self, program, *, _source_body_reuse=None, _owned_generic_data=False):
         from compiler_profile import phase
-        checker=Checker(program, _source_body_reuse=_source_body_reuse)
+        checker=Checker(program, _source_body_reuse=_source_body_reuse,
+                        _owned_generic_data=_owned_generic_data)
         checker.source_inputs = dict(self.sources)
         with phase("checking"):
             diagnostics=checker.check()

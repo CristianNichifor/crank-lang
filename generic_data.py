@@ -326,18 +326,29 @@ class GenericData:
         result.checked_arguments = self.checked_arguments.copy()
         return result
 
-    def run(self, reserved_names):
+    def run(self, reserved_names, *, _owned=False):
         if not self.templates:
             return self.program, ()
         self.check_templates(reserved_names)
         for _ in self.declaration_order(self.declarations, self.dependencies):
             pass
+        # Only the unexposed no-cache parser path may consume declaration
+        # graphs. Parser declarations have separate mutable graphs; the loader
+        # adds only immutable identity/type metadata. Preserve the root token
+        # boundary, and keep generic/foreign/capability functions on copying.
         program = copy.copy(self.program)
         program.children = []
         for node in self.program.children:
             if node.attrs.get("type_params"):
                 continue
-            concrete = copy.deepcopy(node)
+            transfer = (_owned and node.kind == "fn"
+                        and node.token is not self.program.token
+                        and not node.attrs.get("foreign")
+                        and not node.attrs.get("constraints")
+                        and node.attrs.get("using") is None
+                        and not any(param.attrs.get("comptime")
+                                    for param in node.attrs.get("params", ())))
+            concrete = node if transfer else copy.deepcopy(node)
             self.rewrite(concrete)
             program.children.append(concrete)
         program.children.extend(self.concrete.values())
