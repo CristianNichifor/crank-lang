@@ -15,6 +15,7 @@ import copy
 from frontend import Node, Ty, NUMBERS, native_only_feature_token
 from immutable_ir import (FunctionSnapshot, _CheckedGeneration, _ImageBuilder,
                           _freeze_functions_verified, _thaw_lowered_body)
+from liveness_sidecar import _ScalarBody, _project, _restore_i32_body
 
 
 _SCALARS = frozenset(NUMBERS | {'bool', 'void'})
@@ -151,7 +152,7 @@ class _EmissionIdentity:
 @dataclass(frozen=True, slots=True)
 class _Entry:
     key: tuple
-    body: bytes
+    body: bytes | _ScalarBody
     final: FunctionSnapshot | _CheckedGeneration | None
     dependencies: object
     emission_identity: _EmissionIdentity | None
@@ -159,9 +160,11 @@ class _Entry:
 
 
 class _Transaction:
-    def __init__(self, previous, disabled=False):
+    def __init__(self, previous, disabled=False, *, _allow_parser_replay=False):
         self.previous = previous
         self.disabled = disabled
+        self._allow_parser_replay = _allow_parser_replay
+        self._scalar_source_keys = set()
         self.bodies = {}
         self.reused = set()
         self.recipes = {}
@@ -208,11 +211,18 @@ class _Transaction:
         key = _key(function, _source=True)
         if key is None:
             return False
+        if self._allow_parser_replay:
+            self._scalar_source_keys.add(key)
         previous = self.previous.get(key[0])
         if previous is None or previous.key != key or previous.recipes:
             return False
-        replayed = _thaw_lowered_body(previous.body, _validate_node=_closed_scalar_node)
-        if _key(replayed) != key:
+        if type(previous.body) is _ScalarBody:
+            if not self._allow_parser_replay or not _restore_i32_body(function, previous.body):
+                return False
+            replayed = function
+        else:
+            replayed = _thaw_lowered_body(previous.body, _validate_node=_closed_scalar_node)
+        if replayed is not function and _key(replayed) != key:
             # Checking this declaration normally must not cause another thaw
             # of the same rejected entry in Lowerer.
             self._source_decode_misses.add(key)
@@ -228,18 +238,33 @@ class _Transaction:
         original, replayed, previous = reserved
         if original is not function or self.disabled:
             raise RuntimeError('Source body replay has lost its checked declaration')
-        return self._record_replay(replayed, previous.key, previous.body, ())
+        body = previous.body
+        # A session switching from an inspecting compile or build may start
+        # with an image. One ordinary hit can prepare the next parser replay.
+        if replayed is not original:
+            body = self._parser_payload(previous.key, replayed) or body
+        return self._record_replay(replayed, previous.key, body, ())
+
+    def _parser_payload(self, key, function):
+        if key in self._scalar_source_keys:
+            projected = _project(function)
+            if projected is not None:
+                return projected.shape
+        return None
 
     def capture(self, function, recipes=(), *, recipes_valid=True):
         key = None if self.disabled else _key(function)
-        call_names = {recipe[5] for recipe in recipes}
-        eligible = (key is not None and recipes_valid
-                    and _capture_is_pure(function, call_names))
-        if eligible:
-            self.eligible_functions += 1
-        if eligible:
-            self.bodies[key[0]] = (key, _capture_lowered_body(function))
-            self.recipes[key[0]] = tuple(recipes)
+        if key is None or not recipes_valid:
+            return
+        body = self._parser_payload(key, function) if not recipes else None
+        if body is None:
+            call_names = {recipe[5] for recipe in recipes}
+            if not _capture_is_pure(function, call_names):
+                return
+            body = _capture_lowered_body(function)
+        self.eligible_functions += 1
+        self.bodies[key[0]] = (key, body)
+        self.recipes[key[0]] = tuple(recipes)
 
     def _preflight_recipes(self, recipes, lowerer):
         """Resolve every recipe without thawing the body or specializing targets."""
@@ -279,7 +304,7 @@ class _Transaction:
         if key is None or key in self._source_decode_misses:
             return None
         previous = self.previous.get(key[0])
-        if previous is None or previous.key != key:
+        if previous is None or previous.key != key or type(previous.body) is not bytes:
             return None
         body, recipes = previous.body, previous.recipes
         requests = self._preflight_recipes(recipes, lowerer)
@@ -472,14 +497,16 @@ class FunctionReuseSession:
         self._entries = stage.entries
         return stage.compilation
 
-    def _stage(self, entry, *, snapshot_mode):
+    def _stage(self, entry, *, snapshot_mode, _allow_parser_replay=False):
         from semantic_session import CompilerDrift
         from checked_dependencies import _checked_function_dependencies
         self._validate()
         dep = self._guard._runtime.dependencies
         invocation = str(Path(entry).absolute())
         resolved = str(Path(invocation).resolve())
-        source_eligible = any(not entry.recipes for entry in self._entries.values())
+        source_eligible = (_allow_parser_replay
+                           or any(not entry.recipes and type(entry.body) is bytes
+                                  for entry in self._entries.values()))
         loader = dep._RecordingLoader(
             stable_identities=True,
             _certify_source_node=_closed_scalar_node if source_eligible else None)
@@ -491,7 +518,8 @@ class FunctionReuseSession:
             # native-only features before those templates can disappear.
             disabled = ('type_spellings' in program.attrs
                         and native_only_feature_token(program) is not None)
-            transaction = _Transaction(self._entries, disabled)
+            transaction = _Transaction(self._entries, disabled,
+                                       _allow_parser_replay=_allow_parser_replay)
             ir = loader._check_and_lower_owned_fresh(
                 stable_bindings=True, _function_reuse=transaction)
             candidates = {}
