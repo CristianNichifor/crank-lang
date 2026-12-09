@@ -25,6 +25,13 @@ def add_offset(address, offset):
     return address if not offset else address + const(offset, "i32") + OP["i32.add"]
 
 
+def indexed_offset(index64, physical_stride):
+    code = index64 + OP["i32.wrap_i64"]
+    if physical_stride != 1:
+        code += const(physical_stride, "i32") + OP["i32.mul"]
+    return code
+
+
 def load(ty, offset=0):
     op = "i32.load8_u" if ty.name in {"u8", "bool"} else value_type(ty) + ".load"
     return memory_op(op, offset=offset)
@@ -377,8 +384,8 @@ class MemoryEmitter(FunctionEmitter):
         return self.slice_fields.get(node.attrs.get("binding")) if node.kind == "name" else None
 
     def cached_element(self, fields, ty, index64):
-        return (local_get(fields[0]) + index64 + OP["i32.wrap_i64"]
-                + const(self.layout(ty.elem).size, "i32") + OP["i32.mul"] + OP["i32.add"])
+        return (local_get(fields[0]) + indexed_offset(index64, self.layout(ty.elem).size)
+                + OP["i32.add"])
 
     def readonly_address(self, node, target):
         source = node.attrs['resolved']
@@ -410,8 +417,8 @@ class MemoryEmitter(FunctionEmitter):
         return address + memory_op("i32.load", offset=self.layout(ty).offset("data"))
 
     def element(self, address, ty, index64):
-        return (self.data(address, ty) + index64 + OP["i32.wrap_i64"]
-                + const(self.layout(ty.elem).size, "i32") + OP["i32.mul"] + OP["i32.add"])
+        return (self.data(address, ty) + indexed_offset(index64, self.layout(ty.elem).size)
+                + OP["i32.add"])
 
     def borrow(self, n, target=None):
         source = n.attrs["resolved"]
