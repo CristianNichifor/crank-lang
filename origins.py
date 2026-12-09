@@ -15,7 +15,12 @@ EXPIRED = -3
 
 
 class Origins:
-    def __init__(self, ir):
+    def __init__(self, ir, *, _analysis_reuse=None):
+        if _analysis_reuse is not None:
+            from incremental_functions import _Transaction
+            if type(_analysis_reuse) is not _Transaction:
+                raise TypeError("Analysis reuse requires the compiler's private transaction")
+        self._analysis_reuse = _analysis_reuse
         self.ir = ir
         self.info = ir.binding_info
         self.summaries = {name: set() for name, fn in ir.functions.items()
@@ -484,6 +489,9 @@ class Origins:
                     pending.append(caller)
         self.enforce = True
         for name, function in self.ir.functions.items():
+            if (name not in self.summaries and self._analysis_reuse is not None
+                    and self._analysis_reuse.skip_origins(function, self.ir)):
+                continue
             self.analyze_function(function)
             if name in self.summaries:
                 function.attrs["return_origins"] = sorted(self.summaries[name])
@@ -491,5 +499,5 @@ class Origins:
         self.ir.analysis_stats["view_returning_functions"] = len(self.summaries)
 
 
-def analyze_origins(ir):
-    Origins(ir).run()
+def analyze_origins(ir, *, _analysis_reuse=None):
+    Origins(ir, _analysis_reuse=_analysis_reuse).run()

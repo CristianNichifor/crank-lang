@@ -261,6 +261,33 @@ class _Transaction:
             self.ownership_skips += 1
         return result
 
+    def skip_literal_validation(self, function):
+        # A published replay already passed this check. Concrete checking is
+        # skipped on the replay and call remapping changes no literal or type.
+        return self._authorized(function)
+
+    def skip_origins(self, function, ir):
+        if not self._authorized(function):
+            return False
+        identity = self._authorized_roots[id(function)][0]
+        recipes = self.recipes.get(identity)
+        if recipes is None:
+            return False
+        # Purity excludes local views, owners and aliases, but a scalar
+        # generic call can still hold loans between argument evaluations.
+        # Only by-value scalar targets are origin-free at the call site.
+        for recipe in recipes:
+            target = ir.functions.get(recipe[5])
+            if target is None:
+                return False
+            attrs = target.attrs
+            if (attrs.get('using') is not None or not _scalar(attrs.get('return'))
+                    or any(p.attrs.get('mutable') or p.attrs.get('readonly')
+                           or p.attrs.get('comptime') or not _scalar(p.attrs.get('type'))
+                           for p in attrs['params'])):
+                return False
+        return True
+
     def _authorized(self, function):
         key = _key(function)
         if key is None or key[0] not in self.reused:
