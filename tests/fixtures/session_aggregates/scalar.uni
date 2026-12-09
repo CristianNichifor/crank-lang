@@ -1,0 +1,4 @@
+export fn identity(comptime T: Type, value: T) -> T {
+    let copy = value
+    return copy
+}

@@ -1,0 +1,14 @@
+import model.{Record, State, inspect}
+import scalar.{identity}
+
+export fn make(seed: i32) -> Record {
+    return Record {
+        id: identity(i32, seed),
+        weight: identity(i32, seed + 2),
+        state: State.Ready(seed)
+    }
+}
+
+export fn score(record: Record) -> i32 {
+    return inspect(record) + record.weight
+}

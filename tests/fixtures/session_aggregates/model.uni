@@ -1,0 +1,13 @@
+export enum State { Idle, Ready(i32) }
+export type Record {
+    id: i32,
+    weight: i32,
+    state: State
+}
+
+export fn inspect(record: Record) -> i32 {
+    match record.state {
+        State.Idle { return record.id }
+        State.Ready(value) { return record.id + value }
+    }
+}
