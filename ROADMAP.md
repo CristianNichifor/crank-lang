@@ -29,6 +29,19 @@ call-graph worklist; this bounds that propagation step, not total dependency
 summary construction, whose transitive closures remain explicit. These changes
 need frozen paired measurements before claiming a cold-build speedup.
 
+Session requests now materialize final dependency summaries only for staged
+reuse candidates. All functions still contribute checked facts, direct edges,
+identity checks and fallback propagation. The public summary API remains
+complete. Native-only reuse gating consumes the Lowerer's existing source
+evidence before replay; generic-data programs retain a conservative source
+precheck. These changes remove redundant work without broadening reuse.
+
+The next architectural boundary is immutable function structure with phase-owned
+analysis state. Current hits reconstruct mutable bodies and rerun global passes;
+changing serialization alone cannot eliminate that cost. Broader incremental
+checking requires complete layout, generic-body, provenance and effect
+dependencies, with conservative fallback for analyses not yet decomposed.
+
 Use short focused tests during implementation, hosted correctness gates, and
 bounded paired benchmarks on a frozen revision. Report compile/emission,
 native compilation/linking, guest execution, startup, and whole-process memory
