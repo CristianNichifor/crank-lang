@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 
 from checked_dependencies import _is_digest, _source_metadata
-from frontend import INT, Node, Ty
+from frontend import INT, Node, RESERVED_DECLARATIONS, Ty
 from liveness import Bindings, live_block
 
 
@@ -24,6 +24,7 @@ class _ScalarBody:
     nodes: tuple[_ScalarNode, ...]
     params: tuple[int, ...]
     statements: tuple[int, ...]
+    ordinary_targets: tuple = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,10 +93,26 @@ def _shape_fields(node, kinds, *, checked):
     return kind, value, keys
 
 
-def _project(function):
+def _direct_call_head(node):
+    if node.value is not None or not node.children:
+        return None
+    head = node.children[0]
+    if (type(head) is not Node or head.kind != 'name'
+            or type(head.value) is not str or head.value in RESERVED_DECLARATIONS
+            or head.attrs or head.children):
+        return None
+    return head
+
+
+def _raw_ordinary_call(node):
+    head = _direct_call_head(node)
+    return head is not None and not node.attrs and head.token.text not in RESERVED_DECLARATIONS
+
+
+def _project(function, *, _ordinary_target=None):
     """Project before binding, declining everything outside the pilot."""
     nodes, shapes = [], []
-    seen = set()
+    seen, targets = set(), {}
 
     def claim(value, kind):
         _require(type(value) is kind and id(value) not in seen)
@@ -105,12 +122,27 @@ def _project(function):
         claim(node, Node)
         claim(node.attrs, dict)
         claim(node.children, list)
-        kind, value, _ = _shape_fields(node, kinds, checked=True)
+        operands = node.children
+        if node.kind == 'call' and kinds is _EXPRESSIONS and _ordinary_target is not None:
+            head = _direct_call_head(node)
+            _require(head is not None and head.token is node.token
+                     and tuple(node.attrs) == ('callee', 'resolved')
+                     and node.attrs['callee'] == head.value and _i32(node.attrs['resolved']))
+            claim(head, Node)
+            claim(head.attrs, dict)
+            claim(head.children, list)
+            kind, value = node.kind, head.value
+            if value not in targets:
+                targets[value] = _ordinary_target(value)
+            _require(targets[value] is not None)
+            operands = node.children[1:]
+        else:
+            kind, value, _ = _shape_fields(node, kinds, checked=True)
 
         index = len(nodes)
         nodes.append(node)
         shapes.append(None)
-        children = tuple(visit(child, _EXPRESSIONS) for child in node.children)
+        children = tuple(visit(child, _EXPRESSIONS) for child in operands)
         shapes[index] = _ScalarNode(kind, value, children)
         return index
 
@@ -141,12 +173,14 @@ def _project(function):
                            for index, node in enumerate(function.children))
     except (_UnsupportedShape, RecursionError):
         return None
-    return _Projection(_ScalarBody(tuple(shapes), param_slots, statements), tuple(nodes), frozenset(seen))
+    shape = _ScalarBody(tuple(shapes), param_slots, statements, tuple(targets.items()))
+    return _Projection(shape, tuple(nodes), frozenset(seen))
 
 
-def _restore_i32_body(function, shape):
+def _restore_i32_body(function, shape, *, _ordinary_target=None):
     """Match the current parser tree completely before restoring scalar types."""
-    seen, typed = set(), []
+    seen, typed, calls = set(), [], []
+    targets, visited_targets = {}, set()
     next_slot = 0
 
     def claim(value, kind):
@@ -162,19 +196,40 @@ def _restore_i32_body(function, shape):
         _require(type(slot) is int and slot == next_slot < len(shape.nodes))
         next_slot += 1
         form = shape.nodes[slot]
-        kind, value, keys = _shape_fields(node, kinds, checked=False)
-        _require(type(form) is _ScalarNode and kind == form.kind
-                 and type(value) is type(form.value) and value == form.value
-                 and type(form.children) is tuple
-                 and len(node.children) == len(form.children))
-        if 'resolved' in keys:
+        _require(type(form) is _ScalarNode and node.kind == form.kind
+                 and type(form.children) is tuple)
+        operands = node.children
+        if node.kind == 'call' and kinds is _EXPRESSIONS:
+            _require(_raw_ordinary_call(node))
+            head = node.children[0]
+            _require(head.token is not node.token and head.token is not function.token
+                     and head.value == form.value and head.value in targets)
+            claim(head, Node)
+            claim(head.attrs, dict)
+            claim(head.children, list)
+            calls.append((node, head))
+            visited_targets.add(head.value)
+            operands = node.children[1:]
             typed.append(node)
-        for child, child_slot in zip(node.children, form.children):
+        else:
+            _, value, keys = _shape_fields(node, kinds, checked=False)
+            _require(type(value) is type(form.value) and value == form.value)
+            if 'resolved' in keys:
+                typed.append(node)
+        _require(len(operands) == len(form.children))
+        for child, child_slot in zip(operands, form.children):
             visit(child, child_slot, _EXPRESSIONS)
 
     try:
         _require(type(shape) is _ScalarBody and type(shape.nodes) is tuple
-                 and type(shape.params) is tuple and type(shape.statements) is tuple)
+                 and type(shape.params) is tuple and type(shape.statements) is tuple
+                 and type(shape.ordinary_targets) is tuple)
+        for target in shape.ordinary_targets:
+            _require(type(target) is tuple and len(target) == 2 and _ordinary_target is not None)
+            name, key = target
+            _require(type(name) is str and type(key) is tuple and name not in targets
+                     and _ordinary_target(name) == key)
+            targets[name] = key
         claim(function, Node)
         claim(function.attrs, dict)
         claim(function.children, list)
@@ -192,11 +247,16 @@ def _restore_i32_body(function, shape):
         last = len(function.children) - 1
         for index, (node, slot) in enumerate(zip(function.children, shape.statements)):
             visit(node, slot, ('return',) if index == last else ('bind',))
-        _require(next_slot == len(shape.nodes))
+        _require(next_slot == len(shape.nodes) and visited_targets == targets.keys())
     except (_UnsupportedShape, RecursionError):
         return False
 
-    # These are the only body annotations the source checker writes for this
+    # Reproduce the ordinary Lowerer head/token relation on the owned parser
+    # head. All targets and operands were checked before the first write.
+    for node, head in calls:
+        node.attrs['callee'] = head.value
+        head.token = node.token
+    # These are the only other body annotations the source checker writes for this
     # grammar. All consumer-visible types are i32 and there are no aliases
     # among the mutable syntax containers that normal lowering would rebuild.
     for node in typed:

@@ -113,9 +113,10 @@ class DependencyChanged(ValueError):
 
 class _RecordingLoader(ModuleLoader):
     def __init__(self, parse_cache=None, *, stable_identities=False,
-                 _certify_source_node=None):
+                 _certify_source_node=None, _certify_source_call=None):
         super().__init__(parse_cache=parse_cache, stable_identities=stable_identities,
-                         _certify_source_node=_certify_source_node)
+                         _certify_source_node=_certify_source_node,
+                         _certify_source_call=_certify_source_call)
         self.import_edges = []
         self.resolution_probes = []
         self._owned_discovery_started = False
@@ -158,7 +159,8 @@ class _RecordingLoader(ModuleLoader):
             self._owned_checked = True
             reuse_source = (_function_reuse is not None
                             and _function_reuse.admit_source_program(
-                                program, self._closed_source_bodies, self.sources.values()))
+                                program, self._closed_source_bodies, self._scalar_call_bodies,
+                                self.sources.values()))
             checker, diagnostics = super().check(
                 program, _source_body_reuse=_function_reuse if reuse_source else None)
             if diagnostics:

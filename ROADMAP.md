@@ -3,6 +3,24 @@
 Each stage must preserve interpreter/native/Wasm agreement, diagnostic rejection
 cases, checked runtime failures, and ownership/lifetime sanitizer coverage.
 
+## Next actions
+
+1. Finish dependency-safe reuse for callers of ordinary scalar helpers. Verify
+   that changed targets and call resolution invalidate replay while unrelated
+   functions remain reusable.
+2. Extend generic-call reuse beyond the existing specialization recipes. Keep
+   conservative fallback for changes to target identity, types and effects.
+3. Validate on a connected workload with records, enums, owners and generics.
+   Once CI is green, take a bounded paired measurement of a frozen revision.
+
+The targeted 10,000-line straight-line scalar artifact comparison of
+`705f6f3` and `90ce7a1` (three paired rounds across #46 and #47) measured
+median cold requests at 4.275 → 2.966 s, unchanged at 3.207 → 2.478 s, and
+one-leaf edits at 2.831 → 2.210 s. Median whole-worker peak RSS was
+154.4 → 118.5 MiB. This isolates an eligible workload, not general incremental
+compiler performance or either change's individual effect. The raw receipt is
+local and unarchived at `/tmp/crank-scalar-replay-705f6f3-90ce7a1/summary.json`.
+
 ## Current execution priority: performance
 
 The sections below retain the implementation history. Current work prioritizes
@@ -58,15 +76,15 @@ requires the intrinsic-only nominal namespace, no generic-data rewrite, and no
 native-only source evidence. Source declaration, signature and global checks
 remain fresh. An admitted body still thaws once, and lowering consumes that
 same root before it would copy the source function. This removes a body-check
-visit on eligible hits. Its impact on compile time has not been measured.
+visit on eligible hits.
 
 Artifact-only C emission can also avoid that thaw and body copy for certified
 straight-line `i32` functions. It stores an immutable shape instead of the
 lowered image, validates the newly parsed body against that shape, and restores
 scalar type annotations onto the current request's own nodes. Later passes
 still run on a complete mutable IR and verify it before emission. Inspectable
-compilation and native builds use the ordinary fallback. This does not remove
-parsing or establish a wall-clock speedup.
+compilation and native builds use the ordinary fallback. Parsing still runs
+on every request.
 
 The next architectural boundary is immutable function structure with phase-owned
 analysis state. Reuse still reruns global passes, and other hits reconstruct
