@@ -47,6 +47,74 @@ class SliceFieldTests(unittest.TestCase):
     compare=helpers.ArenaDomainTests.compare
     execute=helpers.ArenaDomainTests.execute
 
+    def test_returned_buffer_views_keep_backing_empty_views_and_cleanup(self):
+        self.compare('''
+            fn note(trace:mut i32){trace+=1}
+            fn borrow_bytes(input:ref Buffer(u8),trace:mut i32)->[]u8 {
+                defer note(mut trace)
+                return input.view()
+            }
+            fn forward(input:ref Buffer(u8),trace:mut i32)->[]u8 {
+                return borrow_bytes(input,mut trace)
+            }
+            fn next(trace:mut i32)->usize {trace+=1 return 1}
+            fn selected(input:ref [2][2]u8,trace:mut i32)->[]u8 {
+                return input[next(mut trace)].view()
+            }
+            fn run()->!i32 {
+                mut bytes=try buffer(u8,3)
+                bytes[0]=7 as u8 bytes[1]=8 as u8 bytes[2]=9 as u8
+                let empty=try buffer(u8,0)
+                mut trace=0
+                let first=forward(bytes,mut trace)
+                let second=borrow_bytes(bytes,mut trace)
+                let none=borrow_bytes(empty,mut trace)
+                assert_eq(none.len,0)
+                assert_eq(first.len,3)
+                assert_eq(trace,3)
+                let arrays=[2][2]u8{[2]u8{1,2},[2]u8{4,5}}
+                let chosen=selected(arrays,mut trace)
+                assert_eq(chosen[0],4 as u8)
+                assert_eq(trace,4)
+                return first[0] as i32+second[2] as i32+trace
+            }
+            export fn probe()->i32 {return run() catch 0}
+        ''',20)
+
+    def test_returned_view_writes_descriptor_without_frame_or_copy(self):
+        from collections import Counter
+        from direct_wasm import DirectWasmBackend
+        import direct_wasm_memory as memory
+        ir=self.compile('''
+            fn borrow_bytes(input:ref Buffer(u8))->[]u8 {return input.view()}
+            fn run()->!i32 {
+                let bytes=try buffer(u8,0)
+                return borrow_bytes(bytes).len as i32
+            }
+            export fn probe()->i32 {return run() catch 0}
+        ''')
+        counts=Counter()
+        active=False
+        generate=MemoryEmitter.generate
+        memory_op=memory.memory_op
+        memory_copy=memory.memory_copy
+        def operation(name,*args,**kwargs):
+            if active:counts[name]+=1
+            return memory_op(name,*args,**kwargs)
+        def copy():
+            if active:counts['memory.copy']+=1
+            return memory_copy()
+        def record(emitter):
+            nonlocal active
+            active=emitter.fn.value=='borrow_bytes'
+            code=generate(emitter)
+            if active:counts['frame_bytes']=emitter.frame_size
+            active=False
+            return code
+        with patch.object(memory,'memory_op',operation), patch.object(memory,'memory_copy',copy), patch.object(MemoryEmitter,'generate',record):
+            DirectWasmBackend(ir).generate()
+        self.assertEqual(dict(counts),{'i32.load':1,'i64.load':1,'i32.store':1,'i64.store':1,'frame_bytes':0})
+
     def test_loops_short_circuit_evaluation_errors_and_deferred_capture(self):
         self.compare(LOOPS,42)
         ir=self.compile(LOOPS)

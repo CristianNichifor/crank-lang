@@ -457,6 +457,21 @@ class MemoryEmitter(FunctionEmitter):
 
     def return_aggregate(self, node, ty):
         destination = local_get(0)
+        if ty.name == "slice" and node.kind == "call" and node.attrs["resolved"] == ty:
+            name, args = self.backend.ir.call_parts(node)
+            if name == "view" and args[0].attrs["resolved"].name in {"array", "buffer"}:
+                source = args[0]
+                source_ty = source.attrs["resolved"]
+                # Evaluate the backing place once, then capture both fields
+                # before writing the caller's result (which may overlap it).
+                code, address = self.capture(self.base_place(source), source_ty)
+                part, data = self.capture(self.data(local_get(address), source_ty), Ty("u32"))
+                code += part
+                part, length = self.capture(self.length(local_get(address), source_ty), Ty("usize"))
+                code += part
+                layout = self.layout(ty)
+                code += destination + local_get(data) + store(Ty("u32"), layout.offset("data"))
+                return code + destination + local_get(length) + store(Ty("usize"), layout.offset("len"))
         if ty.name == "error" and not is_aggregate(ty.elem):
             if node.attrs["resolved"] == ty.elem:
                 return self.write_success(destination, ty, self.expr(node))
