@@ -129,6 +129,22 @@ fn third_after(source: []u8, at: usize) -> u8 {
     return 0
 }
 
+fn fixed_sum(values: [4]i32) -> i32 {
+    mut sum = 0
+    mut i: usize = 0
+    while i < 4 { sum += values[i]  i += 1 }
+    return sum + values[3]
+}
+
+fn fixed_beyond(values: [4]i32) -> i32 {
+    mut sum = 0
+    mut i: usize = 0
+    while i < 5 { if i < 3 { sum += values[i + 1] }  i += 1 }
+    return sum
+}
+
+fn fixed_unguarded(values: [4]i32, at: usize) -> i32 { return values[at] }
+
 fn unproven(source: []u8, at: usize) -> u8 {
     return source[at]
 }
@@ -141,6 +157,8 @@ fn main() -> !i32 {
     print(until_space(text), else_exit(text, 1), else_exit(text, 6), else_moves(text, 0))
     print(stepped_pair(text, 0), stepped_pair(text, 3), overstepped(text, 0))
     print(third_after(text, 3), third_after(text, 4))
+    let numbers = [4]i32 {1, 2, 3, 4}
+    print(fixed_sum(numbers), fixed_beyond(numbers), fixed_unguarded(numbers, 2))
     print(unproven(text, 7))
     return 0
 }
@@ -148,7 +166,7 @@ fn main() -> !i32 {
 
 PROVEN = ('count_spaces', 'skip_digits', 'byte_or_zero', 'pair_sum')
 CHECKED = ('stepped', 'checked_once')
-LATER = ('is_space', 'bump', 'copied_index', 'lent_index', 'until_space', 'else_exit', 'else_moves', 'stepped_pair', 'overstepped', 'third_after', 'unproven')
+LATER = ('is_space', 'bump', 'copied_index', 'lent_index', 'until_space', 'else_exit', 'else_moves', 'stepped_pair', 'overstepped', 'third_after', 'fixed_sum', 'fixed_beyond', 'fixed_unguarded', 'unproven')
 
 
 def function_bodies(emitted, names):
@@ -184,14 +202,18 @@ class NativeBoundsFactsTests(unittest.TestCase):
             self.assertNotIn('uni_index(', bodies['stepped_pair'])
             # `let rest = s.len - i` bounds `i + k` through `k < rest`.
             self.assertNotIn('uni_index(', bodies['third_after'])
-            for name in CHECKED + ('lent_index', 'else_moves', 'overstepped', 'unproven'):
+            # A fixed array needs a literal or a guard below its size; i < 3
+            # bounds i + 1 below 4, while i < 5 alone does not.
+            self.assertNotIn('uni_index(', bodies['fixed_sum'])
+            self.assertNotIn('uni_index(', bodies['fixed_beyond'])
+            for name in CHECKED + ('lent_index', 'else_moves', 'overstepped', 'fixed_unguarded', 'unproven'):
                 with self.subTest(name=name):
                     self.assertIn('uni_index(', bodies[name])
             # The first read is checked; the two later reads reuse its check.
             self.assertEqual(bodies['checked_once'].count('uni_index('), 1)
             self.assertEqual(bodies['checked_once'].count('.data[(uni_u64)'), 2)
             run = subprocess.run([str(out / 'program')], capture_output=True, timeout=60)
-            self.assertEqual(run.stdout, b'2 2 0 99 32\n49 50\n6 0\n99 50 0 50\n82 84 32\n52 0\n')
+            self.assertEqual(run.stdout, b'2 2 0 99 32\n49 50\n6 0\n99 50 0 50\n82 84 32\n52 0\n14 9 3\n')
             self.assertNotEqual(run.returncode, 0)
 
 
