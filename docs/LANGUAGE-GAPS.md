@@ -302,7 +302,7 @@ Uses E709 for a cyclic alias. No other code.
 Codes come from the capability range E140-E149 (E145-E149 are free), owned
 by `docs/design-stdlib`; this document takes none.
 
-### 4.6 Traps, stack depth and diagnostics at run time (E713-E714)
+### 4.6 Traps, stack depth and diagnostics at run time (E750-E751)
 
 1. A trap stays an abort. No unwinding, no recovery (SPEC.md:403);
    isolation is a fresh process or Wasm instance.
@@ -318,7 +318,7 @@ by `docs/design-stdlib`; this document takes none.
    uses the same unit parser.
 5. A freestanding build may name one `trap_handler` function in the entry
    module, `fn(code: u32) -> void`, called before the abort. It may not
-   allocate or use a capability (E713) and there is at most one (E714).
+   allocate or use a capability (E750) and there is at most one (E751).
 
 R011 extends the trap range in use (R001-R006, R010, R099); it is not in a
 free E range and needs a registry line.
@@ -517,21 +517,21 @@ the blocks for the designs in flight centrally:
 | E320-E329 | interop |
 | E330-E339 | cleanup / defer |
 | E340-E349 | text formatting |
-| E350-E359 | tooling |
+| E350-E359 | free |
 | E360-E369 | generics and function values |
 | E370-E379 | unsafe / memory model |
 | E380-E389 | numerics |
 | E390-E399 | iteration |
 
-Each block is read as ten codes from its stated start. Two of these differ
-from the registry on `docs/design-order`, which gives interop E210-E219
-(E213-E217 assigned) and tooling E800-E819 (E801-E805 assigned); the
-registry owner decides whether the new blocks extend or replace those.
+Each block is read as ten codes from its stated start. The registry on
+`docs/design-order` also gives interop E213-E219 and tooling E800-E819;
+E350-E359 is free.
 
 A gap in section 3 that an in-flight design covers takes its codes from
 that design's block above, not from this document. For the gaps no design
-covers (section 4) this document takes **E700-E719 and W700**, which lie
-outside every assigned block (E400-E799 and E820-E899 are unassigned):
+covers (section 4) this document takes **E700-E719 and W700**, except
+E713 and E714, which stored views use (`feat/stored-views`). The trap
+handler takes E750-E751 instead, outside every assigned block:
 
 
 | Code | Rule |
@@ -539,14 +539,13 @@ outside every assigned block (E400-E799 and E820-E899 are unassigned):
 | E700-E704 | patterns (4.1) |
 | E705-E709 | constants and aliases (4.2, 4.4) |
 | E710-E712 | destructuring (4.3) |
-| E713-E714 | trap handler (4.6) |
+| E750-E751 | trap handler (4.6) |
 | E715-E716 | target file variants (4.7) |
 | E717-E718 | tests (4.8) |
 | E719, W700 | deprecation (4.9) |
 | R011 | stack overflow trap (4.6); extends the trap list, not an E range |
 
-The registry is not edited here. Its owner needs to add the central blocks
-above and these rows.
+The registry on `docs/design-order` lists these rows.
 
 ## 11. Open questions for the owner
 
@@ -560,7 +559,7 @@ Each has a recommendation; the document above assumes it.
 | Q4 | SIMD: language vectors or rely on clang auto-vectorisation? | Rely on auto-vectorisation until a benchmark under the count gate loses to C because of it; Direct Wasm has no vectoriser, so adding vectors there is a backend project, not a language one. |
 | Q5 | A 32-bit native target (embedded) changes `usize` and every layout assertion. In scope before 1.0? | No. State it in VERSIONING.md as out of the 1.0 scope; wasm32 with 64-bit `usize` stays the only 32-bit address space. |
 | Q6 | 4.1 rule 4 refuses guards and rule 5 keeps `match` a statement. Both differ from Rust and Zig. | Accept for now; reopen only if G1-G2 show the self-hosted parser growing by more than 10% in lines against a guard-based rewrite (estimate threshold). |
-| Q7 | 4.6 rule 5: a trap handler in freestanding builds is the one place user code runs after a trap. | Accept with E713's restrictions; without it an embedded host cannot log the trap code. |
+| Q7 | 4.6 rule 5: a trap handler in freestanding builds is the one place user code runs after a trap. | Accept with E750's restrictions; without it an embedded host cannot log the trap code. |
 | Q8 | The sibling designs listed as in flight (iteration, cleanup / defer, text formatting, generics + function values, unsafe / memory model, numerics, packages / tooling) had no branch on `origin` at 19:53 CET. | When each lands, replace its *in flight* marks above with the branch and re-check sections 3.2, 3.5, 3.7, 3.8 for rows it leaves uncovered. |
 
 ## 12. Evidence
