@@ -62,6 +62,20 @@ def native_may_write(node, binding):
     return False
 
 
+def breaks_out(body):
+    """Whether a break in `body` can leave the loop that owns it."""
+    pending = list(body)
+    while pending:
+        item = pending.pop()
+        if item.kind == "break":
+            return True
+        if item.kind in {"while", "for"}:
+            continue
+        pending.extend(item.attrs.get("body", ()))
+        pending.extend(item.attrs.get("else", ()))
+    return False
+
+
 class NativeBoundsFacts:
     """Mixin for CBackend: tracks range facts during statement emission."""
 
@@ -176,6 +190,11 @@ class NativeBoundsFacts:
     def learn_after_statement(self, n, kept):
         """Facts that hold right after `n`, given `kept` held before it."""
         self.proven = kept
+        if n.kind == "while" and not breaks_out(n.attrs.get("body") or ()):
+            # Without a break the loop ends only when its condition fails, and
+            # nothing runs between that test and the next statement.
+            condition = n.children[0]
+            self.proven = kept | self.refuted_facts(condition, n) | self.guard_facts(condition, holds=False)
         body = n.attrs.get("body") or ()
         otherwise = n.attrs.get("else") or ()
         exits = {"return", "break", "continue"}
