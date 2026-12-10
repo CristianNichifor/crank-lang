@@ -213,12 +213,24 @@ def profile(args):
     else: print("\n\n".join(render(report) for report in reports))
     return 0
 
+def print_deprecations(sink, entry):
+    """Print the warnings the command's own compile collected; they never fail it."""
+    import modules
+    modules.DEPRECATION_SINK = None
+    source = None
+    for diagnostic in sink.warnings():
+        if source is None and not diagnostic.token.file:
+            source = Path(entry).read_text()
+        print("warning: " + diagnostic.render(source or "", entry), file=sys.stderr)
+
 def collection_arguments(parser):
     parser.add_argument("--collection", action="append", default=[], metavar="NAME=DIR",
                         help="Name a collection root for import \"NAME:path\"; overrides crank.toml")
     parser.add_argument("--deprecations", action="store_true",
-                        help="Warn about legacy selective core.* imports (E806), export and export(core) "
-                             "(E807) and value.method() calls (E808)")
+                        help="Also warn about export and export(core) (E807); legacy selective core.* "
+                             "imports (E806) and value.method() calls (E808) always warn")
+    parser.add_argument("--no-deprecations", action="store_true",
+                        help="Silence every deprecation warning (E806, E807, E808)")
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
@@ -303,6 +315,7 @@ def main():
     s.add_argument("--check", action="store_true", help="Change nothing; exit 1 when a file is not formatted")
     s.add_argument("--skip-invalid", action="store_true", help="Leave files with lexical or parse errors alone")
     args = p.parse_args()
+    sink = None
     try:
         if args.command == "fmt":
             from source_formatter import format_file
@@ -349,13 +362,9 @@ def main():
             from modules import set_cli_collections
             set_cli_collections(args.collection)
         source = Path(args.file).read_text()
-        if args.deprecations:
-            from modules import ModuleLoader
-            resolver = ModuleLoader()
-            resolver.record_method_calls = True
-            try: resolver.discover(args.file)
-            except Fault: pass  # The compile below reports it.
-            for d in resolver.deprecations(): print("warning: " + d.render(source, args.file), file=sys.stderr)
+        if not args.no_deprecations:
+            import modules
+            sink = modules.DEPRECATION_SINK = modules.DeprecationSink(exports=args.deprecations)
         if args.command == "tokens":
             _, parser, _, diagnostics = compile_source(source)
             print(json.dumps([vars(t) for t in parser.lossless], indent=2)); return 1 if diagnostics else 0
@@ -456,6 +465,9 @@ def main():
         print(f"error: {e}", file=sys.stderr); return 1
     except KeyboardInterrupt:
         print("\nStopped.", file=sys.stderr); return 130
+    finally:
+        if sink is not None:
+            print_deprecations(sink, args.file)
 
 if __name__ == "__main__":
     from compiler_profile import install_from_environment, phase
