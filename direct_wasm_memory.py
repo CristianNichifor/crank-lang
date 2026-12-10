@@ -159,7 +159,8 @@ def bound_facts(node, slice_fields, aliases=None, holds=True):
     (or a let bound to it, in `aliases`), count, with `i` a usize and `s` a
     cached stable view whose length cannot change in the function. Every
     operand is a checked usize, so a comparison that evaluated at all compares
-    the exact values.
+    the exact values. A fact is dropped when `node` uses its index as
+    anything but a plain read, since that use may run after the comparison.
     """
     aliases = aliases or {}
 
@@ -223,7 +224,8 @@ def bound_facts(node, slice_fields, aliases=None, holds=True):
             facts |= compare(left, right, False)
         elif relation == ">=":
             facts |= compare(right, left, False)
-    return facts
+    # A later operand of the same condition may still move the index.
+    return {fact for fact in facts if not may_write(node, fact[1])}
 
 
 def remaining_alias(node, slice_fields):
