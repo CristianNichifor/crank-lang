@@ -14,13 +14,36 @@ DEADLINE = "deadline exceeded"
 _FLAG = "__task_cancelled"
 _VALUE = "__task_value"
 _LOOPS = {"while", "for"}
-SMALL_TASK_NODES = 64  # a loop-free, non-recursive callee at most this large runs inline, not on the pool
+# Static cost model of the inline cutoff, in estimated cycles. A pooled spawn pays one lock, one
+# broadcast and one worker wake-up (a futex round trip, several microseconds) before useful work;
+# a callee whose whole static cost is below TASK_SUBMIT_COST runs at the spawn instead. The
+# weights are estimates, not yet measured: benchmarks/tasks-spawn-cost.uni calibrates
+# TASK_SUBMIT_COST by the callee size at which --threads 4 stops losing to --threads 1.
+TASK_SUBMIT_COST = 4000
+UNBOUNDED_COST = 1 << 62
+_DEFAULT_NODE_COST = 1
+_NODE_COST = {"call": 5, "index": 2, "slice": 2, "deref": 2, "record": 2, "array": 2, "match": 2}
+_OPERATOR_COST = {"/": 25, "%": 25, "*": 3}  # integer division: 20-40 cycles of latency on current x86-64 and AArch64
+_ALLOCATING_CALL_COST = 80  # one malloc fast path plus the counter update
+_SQRT_COST = 20
+_ALLOCATING_INTRINSICS = frozenset({"buffer", "buffer_push", "buffer_grow", "buffer_replace", "bytebuf_reserve",
+                                    "bytebuf_append_slice", "slab_reserve", "slab_push", "allocator_reserve",
+                                    "allocator_bytebuf_with_capacity"})
 _PROBED = frozenset(NUMBERS - {"f32", "f64"} | {"bool"})  # a failure is the only way two catch fallbacks differ
 
 
 def _owned(ty):
     """Whether a parameter of this type takes its argument by value that only moves: not a scalar, view or ref."""
     return ty.name not in _PROBED | {"f32", "f64", "str", "slice", "ref"}
+
+
+def _node_cost(node):
+    if node.kind == "binary": return _OPERATOR_COST.get(node.value, _DEFAULT_NODE_COST)
+    if node.kind == "call" and node.children[0].kind in {"name", "member"}:
+        name = node.children[0].value
+        if name in _ALLOCATING_INTRINSICS: return _ALLOCATING_CALL_COST
+        if name == "sqrt": return _SQRT_COST
+    return _NODE_COST.get(node.kind, _DEFAULT_NODE_COST)
 
 
 def _nested(statement):
@@ -363,17 +386,23 @@ class _Rewriter:
         return True
 
     def small(self, function):
-        """A static cost estimate: a callee with no loop and no recursion whose body, with every function
-        it calls, has at most SMALL_TASK_NODES nodes costs less than a pool submission, so it runs inline."""
-        count, seen, pending = 0, set(), [function]
+        """Whether the callee's static cost (static_cost) is below TASK_SUBMIT_COST, so running it at
+        the spawn is cheaper than a pool submission."""
+        return self.static_cost(function) < TASK_SUBMIT_COST
+
+    def static_cost(self, function):
+        """Estimated cycles of one call, with every function it calls, by _node_cost. A loop or
+        recursion is unbounded (its trip count is not static), so such a callee always goes to the pool."""
+        cost, seen, pending = 0, set(), [function]
         while pending:
             node = pending.pop()
             if not isinstance(node, Node): continue
             if node.kind == "fn":
-                if node.value in seen: return False  # recursion: the depth is not static
+                if node.value in seen: return UNBOUNDED_COST  # recursion: the depth is not static
                 seen.add(node.value)
-            count += 1
-            if count > SMALL_TASK_NODES or node.kind in _LOOPS: return False
+            if node.kind in _LOOPS: return UNBOUNDED_COST
+            cost += _node_cost(node)
+            if cost >= TASK_SUBMIT_COST: return cost
             if node.kind == "call" and node.children[0].kind == "name" and node.children[0].value in self.functions:
                 pending.append(self.functions[node.children[0].value])
             pending.extend(node.children)
@@ -381,7 +410,7 @@ class _Rewriter:
                 pending.extend(node.attrs.get(key) or [])
             for arm in node.attrs.get("arms") or []: pending.extend(arm.children)
             pending.extend((node.attrs.get("fields") or {}).values())
-        return True
+        return cost
 
     def wrapper(self, callee, mode, fallible):
         """The spawn of section 5.1: test the scope flag, call; tracked keeps a mut flag set after a failure."""
