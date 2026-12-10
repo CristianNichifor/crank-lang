@@ -68,37 +68,20 @@ export fn eq_slice(text: mut Text, other: []u8) -> bool {
     return text.bytes.view() == other
 }
 
+// One fold step. h stays below 1000000007, so h * 31 + 255 < 2^64 and the
+// checked arithmetic never traps.
+fn mix(h: u64, byte: u8) -> u64 {
+    return (h * 31 + byte as u64) % 1000000007
+}
+
 // Internal hashing for library tables. Unstable: no compatibility, distribution,
 // ordering or security guarantee, not an ABI, and callers must not persist it.
 // Both functions fold the same bytes through the same step, so a Text and an
 // equal byte slice always hash alike.
-//
-// The value is the per-byte fold h = (h * 31 + byte) % 1000000007 from h = 7.
-// Eight bytes are folded with one remainder instead of eight, because the
-// remainder dominates the loop on every backend. Overflow bounds (h < 2^30):
-// - g, the unreduced fold of k <= 8 bytes, is below 255 * 31^8 / 30 < 2^43;
-// - so h * 891031477 + g stays below 2^61, where 891031477 = 31^8 % 1000000007.
-// The checked arithmetic never traps.
 export fn hash_bytes_unstable(bytes: []u8) -> u64 {
     mut h: u64 = 7
-    let n = bytes.len
-    mut i: usize = 0
-    while n - i >= 8 {
-        let g = ((((((bytes[i] as u64 * 31 + bytes[i + 1] as u64) * 31 + bytes[i + 2] as u64) * 31
-                 + bytes[i + 3] as u64) * 31 + bytes[i + 4] as u64) * 31 + bytes[i + 5] as u64) * 31
-                 + bytes[i + 6] as u64) * 31 + bytes[i + 7] as u64
-        h = (h * 891031477 + g) % 1000000007
-        i += 8
-    }
-    if i == n { return h }
-    // At most seven bytes remain. Folding the first of seven reduced leaves at
-    // most six, and h * 31^6 + 255 * 31^6 / 30 < 2^60, so the rest folds unreduced.
-    if n - i == 7 {
-        h = (h * 31 + bytes[i] as u64) % 1000000007
-        i += 1
-    }
-    for byte in bytes[i..n] { h = h * 31 + byte as u64 }
-    return h % 1000000007
+    for byte in bytes { h = mix(h, byte) }
+    return h
 }
 
 export fn hash_unstable(text: mut Text) -> u64 {

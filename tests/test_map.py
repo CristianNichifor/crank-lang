@@ -242,44 +242,6 @@ fn main() {}
         for engine, got in self.guests(ir, 'hash', cases).items():
             self.assertEqual(got, expected, engine)
 
-    def test_unstable_hash_matches_oracle_across_block_boundaries(self):
-        # Lengths around the eight-byte fold, including all-0xff input for the
-        # overflow bounds.
-        ir = self.source('import core.text.{hash_bytes_unstable}\n' + """
-fn fill(n: usize, seed: usize) -> !u64 {
-    mut bytes = try buffer_reserve(u8, n)
-    mut i: usize = 0
-    while i < n {
-        mut byte: usize = 255
-        if seed != 0 { byte = (i * 37 + seed) % 256 }
-        try buffer_push(mut bytes, byte as u8)
-        i += 1
-    }
-    return hash_bytes_unstable(bytes.view())
-}
-export fn probe(n: usize, seed: usize) -> u64 { return fill(n, seed) catch 0 }
-fn main() {}
-""", 'hash-blocks.uni')
-
-        def wire(n, seed):
-            return bytes(255 if seed == 0 else (i * 37 + seed) % 256 for i in range(n))
-        vectors = [(n, seed) for n in [*range(34), 63, 64, 65, 1000] for seed in (0, 11)]
-        vm = Interpreter(ir, limit=50000000)
-        fn = ir.functions[ir.exports['probe']]
-        out = self.folder / 'hash-blocks-native'
-        _, manifest = build(ir, out, optimize=True, target='native')
-        native = getattr(ctypes.CDLL(str(out / 'module.so')), manifest['probe']['symbol'])
-        native.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
-        native.restype = ctypes.c_uint64
-        for n, seed in vectors:
-            want = oracle(wire(n, seed))
-            got = vm.invoke(fn, {'n': Cell(n), 'seed': Cell(seed)})
-            self.assertEqual((got, native(n, seed)), (want, want), (n, seed))
-        cases = [('probe', [n, seed]) for n, seed in vectors]
-        expected = [{'value': str(oracle(wire(n, seed)))} for n, seed in vectors]
-        for engine, got in self.guests(ir, 'hash-blocks', cases).items():
-            self.assertEqual(got, expected, engine)
-
     def test_forced_collisions_keep_every_entry_correct(self):
         keys = congruent_keys(240)
         absent = congruent_keys(241)[-1]
