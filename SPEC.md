@@ -214,7 +214,9 @@ a mutable alias, possibly through buffer elements (`h.bytes = move fresh`,
 is evaluated first, so a failing `try` leaves the record intact; then the old
 owner is destroyed exactly once and the new one is stored. The new owner must be
 fresh or moved. Replacing a whole owning binding, or a field through a read-only
-place or view, stays rejected (E160/E110).
+place or view, stays rejected (E160/E110). When the place may hold Arena-backed
+storage, the destruction is a use of every Arena the old owner may come from:
+each local one must still be live at the assignment (E172).
 
 No partial moves, implicit owner duplication, replacement of owning bindings,
 stored slices (record/array fields, enum payloads, or error payloads), or owning contexts.
