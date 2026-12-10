@@ -2527,6 +2527,7 @@ class Checker:
     def check_destructure(self, n):
         from ownership import owns
         ty = n.attrs["type"]
+        n.value = ty.name  # the resolved record, however the pattern spelled it
         self.valid_type(ty, n)
         if ty.args: ty = self.resolve_data_type(ty, n)
         declaration = self.nominal_declaration(ty, n)
