@@ -202,12 +202,13 @@ Mutable iteration, `(x + 7) % 97` over 64 `i32` skipping 32
 
 | engine      | hand loop | for mut |
 |-------------|-----------|---------|
-| Direct Wasm | 2166.175  | 2358.675 |
+| Direct Wasm | 2166.175  | 2230.675 |
 | Clang Wasm  | 1217.102  | 1217.102 |
 
-Against the hand loop written with `let x = mut r.data[i]` (2230.675), the
-whole Direct Wasm difference is 128 `local` ops per round: copying
-`x__next` into the cursor, two per item. Native, `verify(1000000)`, same
+This equals the hand loop written with `let x = mut r.data[i]` (2230.675):
+the cursor is advanced in place right after the alias is bound, and origins
+exempts that generated `advance` read, so no `x__next` copy remains (it cost
+128 `local` ops per round, 2358.675). Native, `verify(1000000)`, same
 native command: hand 402,276,178, for mut 402,276,199.
 
 ## Slices
