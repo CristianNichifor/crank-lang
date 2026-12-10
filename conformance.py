@@ -64,6 +64,7 @@ DIRECT_REQUIRED = {
     "examples/owning-buffer.uni",
     "examples/owning-buffer-growth.uni",
     "examples/owned-packet-report.uni", "tests/pass/owned-list.uni",
+    "tests/pass/owned-field-replace-arena.uni",
     "tests/pass/bytebuf.uni", "examples/bytebuf-join.uni",
     "tests/pass/utf8-validation.uni", "examples/utf8-echo.uni",
     "tests/pass/str-bytes-view.uni", "tests/trap/str-bytes-view-bounds.uni",
