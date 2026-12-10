@@ -696,6 +696,21 @@ class CBackend:
         if name == "float.sqrt":
             # The elementwise form has no errno, so glibc's sqrt is never called for a negative input.
             return self.temporary(ty, f"__builtin_elementwise_sqrt({values[0]})")
+        if name == "int.add_carry":
+            # Two overflow flags fold to one carry: an add and adc, no call.
+            element = CTYPES[self.ir.records[ty.name].children[0].attrs["type"].name]
+            result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+            self.line(f"{{ {element} sum; _Bool first = __builtin_add_overflow({values[0]}, {values[1]}, &sum); "
+                      f"{result}.f_carry = first | __builtin_add_overflow(sum, ({element})({values[2]}), &{result}.f_value); }}")
+            return result
+        if name == "int.mul_wide":
+            element = self.ir.records[ty.name].children[0].attrs["type"].name
+            wide, bits = ("unsigned __int128", 64) if element == "u64" else ("uni_u64", 32)
+            if element == "u64": self.helpers.add(WIDE_MULTIPLY)
+            result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+            self.line(f"{{ {wide} product = ({wide}){values[0]} * {values[1]}; {result}.f_low = ({CTYPES[element]})product; "
+                      f"{result}.f_high = ({CTYPES[element]})(product >> {bits}); }}")
+            return result
         if name.startswith("int.checked_"):
             # The overflow flag feeds the error result directly: one jo/jc branch, no call.
             operation = name.removeprefix("int.checked_")

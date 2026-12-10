@@ -681,6 +681,12 @@ class Interpreter:
         raw = values[0] & mask
         signed = type_name.startswith("i")
         low, high = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if signed else (0, mask)
+        if name == "int.add_carry":
+            total = values[0] + values[1] + int(values[2])
+            return {"value": total & mask, "carry": total > mask}
+        if name == "int.mul_wide":
+            product = values[0] * values[1]
+            return {"low": product & mask, "high": product >> bits}
         if name in {"int.checked_add", "int.checked_sub", "int.checked_mul"}:
             a, b = values
             exact = a + b if name == "int.checked_add" else a - b if name == "int.checked_sub" else a * b

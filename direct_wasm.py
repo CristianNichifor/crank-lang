@@ -8,7 +8,7 @@ import json
 import math
 import struct
 from tempfile import TemporaryDirectory
-from frontend import BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, INT_CHECKED_INTRINSICS
+from frontend import BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, INT_CHECKED_INTRINSICS, INT_WIDE_INTRINSICS
 from ir import lower, _lower_owned_fresh
 from backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
 from wasm_binary import memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call
@@ -579,12 +579,57 @@ class FunctionEmitter:
         general = local_get(r) + divisor + OP["i64.div_s"] + local_get(b) + OP["i64.ne"] + local_get(a) + OP["i64.eqz"] + OP["i32.eqz"] + OP["i32.and"]
         return code, r, local_get(b) + c(minimum) + OP["i64.eq"] + general + local_get(a) + c(-1) + OP["i64.eq"] + OP["select"]
 
+    def wide_arithmetic(self, name, args, ty):
+        """int.add_carry and int.mul_wide into a fresh record slot.
+
+        wasm32 has no 128-bit multiply, so a 64-bit product is four i64.mul on
+        32-bit halves; a 32-bit product is exact in one i64.mul."""
+        from direct_wasm_memory import add_offset
+        fields = self.backend.ir.records[ty.name].children
+        element = fields[0].attrs["type"]
+        carrier = "i64" if element.name == "u64" else "i32"
+        op = lambda suffix: OP[f"{carrier}.{suffix}"]
+        code, slots = self.eager_slots(args)
+        a, b = slots[0], slots[1]
+        first, second = self.numeric_local("wide", 0, carrier), self.numeric_local("wide", 1, carrier)
+        if name == "int.add_carry":
+            carry_in = local_get(slots[2]) + (OP["i64.extend_i32_u"] if carrier == "i64" else b"")
+            code += local_get(a) + local_get(b) + op("add") + local_tee(first) + carry_in + op("add") + local_set(second)
+            # carry = (a + b) <u a  |  (a + b + c) <u (a + b)
+            flag = local_get(first) + local_get(a) + op("lt_u") + local_get(second) + local_get(first) + op("lt_u") + OP["i32.or"]
+            values = [local_get(second), flag]
+        elif carrier == "i32":
+            product = self.numeric_local("wide", 2, "i64")
+            code += local_get(a) + OP["i64.extend_i32_u"] + local_get(b) + OP["i64.extend_i32_u"] + OP["i64.mul"] + local_set(product)
+            values = [local_get(product) + OP["i32.wrap_i64"],
+                      local_get(product) + const(32, "i64") + OP["i64.shr_u"] + OP["i32.wrap_i64"]]
+        else:
+            half = lambda slot, high: local_get(slot) + const(32, "i64") + OP["i64.shr_u"] if high else local_get(slot) + const(0xFFFFFFFF, "i64") + OP["i64.and"]
+            low_low, middle = self.numeric_local("wide", 2, "i64"), self.numeric_local("wide", 3, "i64")
+            code += half(a, False) + half(b, True) + OP["i64.mul"] + local_set(first)       # aL*bH
+            code += half(a, True) + half(b, False) + OP["i64.mul"] + local_set(second)      # aH*bL
+            code += half(a, False) + half(b, False) + OP["i64.mul"] + local_set(low_low)
+            # Each term is below 2**32, so the middle column cannot overflow 64 bits.
+            code += (local_get(low_low) + const(32, "i64") + OP["i64.shr_u"] + half(first, False) + OP["i64.add"]
+                     + half(second, False) + OP["i64.add"] + local_set(middle))
+            values = [half(low_low, False) + local_get(middle) + const(32, "i64") + OP["i64.shl"] + OP["i64.or"],
+                      half(a, True) + half(b, True) + OP["i64.mul"] + half(first, True) + OP["i64.add"]
+                      + half(second, True) + OP["i64.add"] + local_get(middle) + const(32, "i64") + OP["i64.shr_u"] + OP["i64.add"]]
+        destination = self.slot(ty)
+        layout = self.layout(ty)
+        if sum(self.layout(field.attrs["type"]).size for field in fields) != layout.size:
+            code += self.zero(destination, ty)
+        for field, value in zip(fields, values):
+            code += self.write(add_offset(destination, layout.offset("f_" + field.value)), value, field.attrs["type"])
+        return code + destination
+
     def numeric_intrinsic(self, name, args, ty):
         """base:int and base:float operations as single Wasm instructions.
 
         Wasm clz/ctz already give the width for zero, and a 32-bit add, sub or
         mul keeps the low 32 bits, so only rotates need code around the opcode."""
         if name == "float.sqrt": return self.eager(args) + OP[f"{ty.name}.sqrt"]
+        if name in INT_WIDE_INTRINSICS: return self.wide_arithmetic(name, args, ty)
         if name in INT_CHECKED_INTRINSICS:
             self.backend.fail(args[0], f"{name} must be the direct operand of try in an error-returning function")
         carrier = "i64" if ty.name in {"i64", "u64"} else "i32"

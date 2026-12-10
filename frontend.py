@@ -278,6 +278,10 @@ def constant_integer(n):
     return None
 # Return !T, failing with "integer overflow" where the exact result leaves the type.
 INT_CHECKED_INTRINSICS = frozenset({"int.checked_add", "int.checked_sub", "int.checked_mul"})
+# Return a checker-owned record per unsigned type: int.Carry(T) {value, carry}, int.Wide(T) {low, high}.
+INT_WIDE_INTRINSICS = frozenset({"int.add_carry", "int.mul_wide"})
+INT_WIDE_RECORDS = {"Carry": (("value", None), ("carry", "bool")), "Wide": (("low", None), ("high", None))}
+INT_WIDE_RECORD_NAME = re.compile(r"int\.(Carry|Wide)\((u32|u64)\)")
 INT_UNARY_INTRINSICS = frozenset({"int.count_ones", "int.leading_zeros", "int.trailing_zeros", "int.byte_swap"})
 # Take a type operand and fold to a constant in the checker, so no backend sees them.
 INT_TYPE_INTRINSICS = frozenset({"int.min_value", "int.max_value"})
@@ -286,7 +290,7 @@ INT_COUNT_INTRINSICS = frozenset({"int.rotate_left", "int.rotate_right", "int.wr
 INT_DIVISION_INTRINSICS = frozenset({"int.floor_div", "int.floor_rem"})
 TRAPPING_NUMERIC_INTRINSICS = INT_COUNT_INTRINSICS | INT_DIVISION_INTRINSICS
 FLOAT_INTRINSICS = frozenset({"float.sqrt"})
-NUMERIC_INTRINSICS = INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS | INT_TYPE_INTRINSICS | FLOAT_INTRINSICS
+NUMERIC_INTRINSICS = INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS | INT_TYPE_INTRINSICS | FLOAT_INTRINSICS | INT_WIDE_INTRINSICS
 NUMERIC_INTRINSIC_INTEGERS = frozenset({"i32", "i64", "u32", "u64"})
 RESERVED_DECLARATIONS = TYPES | {"key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "sqrt", "context",
                                  "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le",
@@ -529,6 +533,11 @@ class Parser:
             self.expect("]")
             return Ty("array", self.typ(), length if length.symbols else length.constant)
         name = self.ident().text
+        if name == "int" and self.t.text == ".":
+            # A checker-owned base:int record, spelled qualified: int.Carry(u64), int.Wide(u32).
+            self.take(); kind = self.ident().text
+            self.expect("("); element = self.typ(); self.expect(")")
+            return Ty(f"int.{kind}({element})")
         if name == "Buffer":
             self.expect("("); element = self.typ(); self.expect(")")
             return Ty("buffer", element)
@@ -962,7 +971,18 @@ class Checker:
                 if not size.terms: affine.concrete(size,node.token,affine.MAX_ARRAY)
             self.valid_type(ty.elem, node)
         elif ty.name not in TYPES and ty.name not in self.records and ty.name not in self.generics:
-            self.fail("E102", f"Unknown type {ty}", node)
+            match = INT_WIDE_RECORD_NAME.fullmatch(ty.name)
+            if match is None: self.fail("E102", f"Unknown type {ty}", node)
+            self.wide_record(match[1], Ty(match[2]))
+    def wide_record(self, kind, element):
+        """Inject int.Carry(T) or int.Wide(T) the first time it is used, so other programs are unchanged."""
+        name = f"int.{kind}({element})"
+        if name not in self.records:
+            token = self.program.token
+            fields = [Node("field", token, field, attrs={"type": Ty(ty) if ty else element, "mutable": False, "private": False})
+                      for field, ty in INT_WIDE_RECORDS[kind]]
+            self.records[name] = Node("type", token, name, fields, {"display_name": name, "module_id": 0})
+        return Ty(name)
 
     STORAGE_LEVELS = 64
 
@@ -1986,6 +2006,15 @@ class Checker:
                 n.kind, n.value, n.children = "literal", 0, []
             n.attrs["resolved"] = ty
             return ty
+        if name in INT_WIDE_INTRINSICS:
+            arity = 3 if name == "int.add_carry" else 2
+            if len(args) != arity: self.fail("E108", f"{name} expects {arity} operands", n)
+            ty = self.value_expr(args[0])
+            if ty.name not in {"u32", "u64"}:
+                self.fail("E380", f"{name} is not defined for {ty}", args[0], "It accepts u32, u64.")
+            self.expect_type(ty, self.value_expr(args[1]), args[1])
+            if name == "int.add_carry": self.expect_type(BOOL, self.value_expr(args[2]), args[2])
+            return self.wide_record("Carry" if name == "int.add_carry" else "Wide", ty)
         if name in NUMERIC_INTRINSICS:
             arity = 2 if name in INT_BINARY_INTRINSICS else 1
             if len(args) != arity: self.fail("E108", f"{name} expects {arity} operand{'s' if arity > 1 else ''}", n)
