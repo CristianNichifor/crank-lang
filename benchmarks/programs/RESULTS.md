@@ -89,3 +89,26 @@ The Slab + niche program is now the official `binary-trees/main.uni`
 (`benchmark_programs.py` has no variants); the Buffer program it replaced is
 recorded in the table above (1,606,846,543 instructions, 1.269x C) and stays in
 git history.
+
+## Sticky allocation: failed-state encoding (2026-12-10)
+
+Slice 2 of docs/STICKY-ALLOC-DESIGN.md keeps the failed state of a `Buffer` in
+the top bit of `capacity` instead of a header word: the header word of the
+prototype grew every buffer by 8 bytes, the tag bit changes no layout.
+Zero cost when unused, at 4cb18cc:
+
+- Without `UNI_STICKY_VERIFY`:
+  `python3 bench_changed.py --base origin/dev --candidate HEAD --samples 1 --exclude-suites config-arena --max-count-increase 1`
+  exits 0 (`outputs/bench-changed/last.json`). The rows that differ from
+  origin/dev are decreases that come with the merged slab-language branch
+  (binary-trees medium: Direct Wasm cost 447,514,483 to 422,922,059, Clang
+  Wasm 378,119,529 to 334,215,813); nbody and word-count are equal.
+- With `UNI_STICKY_VERIFY=1` on a program with no push (nbody):
+  `uni.py build benchmarks/programs/nbody/main.uni --release --target native --native-artifact exe`
+  and `--target wasm --wasm-backend direct` emit byte-identical `module.c`
+  and `module.wasm` with the flag at 0 and at 1 (sha256 compared by hand,
+  not kept in a file). Clang Wasm compiles the same C.
+
+Not measured: the executed cost of a program that uses the sticky forms.
+Under the flag a plain store into a Buffer carries its own bound check and a
+push compares signed; slice 3 measures both on binary-trees.
