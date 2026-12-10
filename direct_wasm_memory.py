@@ -1117,14 +1117,28 @@ class MemoryEmitter(FunctionEmitter):
             self.cleanup.current.add_owner(local_get(result), ty, temporary=True)
         return code
 
+    def moved_place(self, n):
+        """The place of `move name` for an owned aggregate, or None.
+
+        A consumer that copies the value out and then clears its source can
+        read the binding itself: nothing runs between the copy and the clear,
+        so the snapshot that move otherwise takes is redundant."""
+        if not (n.kind == "prefix" and n.value == "move" and n.children[0].kind == "name"):
+            return None
+        ty = n.attrs["resolved"]
+        if not (is_aggregate(ty) and self.owns(ty)):
+            return None
+        return self.place(n.children[0])
+
     def transfer(self, destination, n, target):
         source = n.attrs["resolved"]
         if not self.owns(target):
             return self.write(destination, self.expression_as(n, target), target)
+        moved = self.moved_place(n)
         if source == target:
-            code, original = self.tee(destination + self.expr(n), source)
+            code, original = self.tee(destination + (self.expr(n) if moved is None else moved), source)
             return code + self.store_value(target) + self.clear(local_get(original), source)
-        code, original = self.capture(self.expr(n), source)
+        code, original = self.capture(self.expr(n) if moved is None else moved, source)
         address = local_get(original)
         return code + self.write(destination, self.adapt(address, source, target), target) + self.clear(address, source)
 
@@ -1315,7 +1329,13 @@ class MemoryEmitter(FunctionEmitter):
                 return code + destination
             code, slots = b"", []
             for operand in operands:
-                part, slot = self.capture(self.expr(operand), operand.attrs["resolved"])
+                moved = self.moved_place(operand)
+                if moved is not None:
+                    # The moved binding holds the value until its field is
+                    # written below, which clears it: no snapshot between.
+                    part, slot = self.capture(moved, Ty("u32"))
+                else:
+                    part, slot = self.capture(self.expr(operand), operand.attrs["resolved"])
                 code += part
                 slots.append(slot)
             destination = self.slot(ty)
