@@ -835,6 +835,35 @@ not a sandbox or concurrency guarantee. See [the full contract and runnable
 example](docs/C-INTEROP.md). Pointer/callback transport and user-defined allocator
 implementations remain future work.
 
+### base:c types, pointers and callbacks
+
+`import "base:c"` binds `c` (docs/INTEROP-DESIGN.md section 1). Native only,
+like every C form; the types keep the bare spellings already in the tree.
+
+- `extern "C" type Name { field: T, ... }` is a record with C layout: fields in
+  declaration order, C padding, never reordered. Fields are C scalars (not
+  `usize`/`isize`), fixed arrays, other C-layout records, pointers and `CFn`.
+  `module.imports.h` carries the `struct` with `_Static_assert` on size,
+  alignment and every offset (field names are the backend's `f_<name>`; the
+  ABI fixes layout, not names). `extern "C" type Name;` is an opaque handle:
+  it has no size and appears only behind a pointer. Invalid layout is **E213**.
+- `Ptr(T)`/`MutPtr(T)` are non-null; `NullablePtr(T)`/`NullableMutPtr(T)`
+  may be null. All four are one C pointer. Non-null converts to nullable and
+  writable to read-only at a call; nothing converts back. A nullable pointer
+  where a non-null one is required is **E218**; `try c.non_null(p)` is the one
+  conversion, a compare and a branch at that line. `c.null(T)` is the null
+  constant.
+- `CFn(fn(A..) -> R)` is a C function pointer. `extern "C" fn name(..) -> R {
+  body }` defines a callback with that C symbol: no `using`, generics,
+  comptime, `mut`/`ref` parameters or `!T` result (**E215**). The symbol
+  traps unless entered from inside a foreign call. `c.function_of(name)`
+  names a callback; a mismatched `CFn` signature is E215.
+- Pointer and `CFn` values have no storage yet: `c.null`, `c.function_of`,
+  `c.non_null` and pointer-returning foreign calls are operands of a foreign
+  call (E130 otherwise). Callback parameters are the exception.
+- Casting between a pointer and a function or `CFn` is **E377**.
+- `core:` modules declare no `extern "C"` item (**E374**).
+
 ## Function values (slice 1: non-capturing)
 
 `fn(P1, ..., Pn) -> R` is the type of a non-capturing function value; `-> R`
