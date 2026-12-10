@@ -217,9 +217,7 @@ class SelfhostParserTests(unittest.TestCase):
     def test_unsupported_declarations_statements_and_owned_cleanup_are_explicit(self):
         cases = (
             ('type Pair {left:i32}', 'type'),
-            ('fn branch(x:bool)->i32 { if x {return 1} return 0 }', 'if'),
             ('fn owner(x:Buffer(u8))->void { return }', 'Buffer'),
-            ('fn mutable()->i32 { mut x:i32 = 1 return x }', 'mut'),
             ('fn needs()->void using IO { return }', 'using'),
             ('fn comptime_type(comptime T:Type)->void { return }', 'comptime'),
             ('fn array()->[4]i32 { return 0 }', '['),
