@@ -247,6 +247,30 @@ def remaining_alias(node, slice_fields):
     return None
 
 
+def sure_indexes(statement):
+    """Ids of `s[i]` reads the statement evaluates on every path before its body.
+
+    Only a usize name indexing a named view counts, reached through operators
+    that always evaluate their operands (the left side alone of and/or), and
+    only when no part of the evaluated expression may write the index."""
+    roots = statement.children[:1] if statement.kind in {"if", "while"} else (
+        statement.children if statement.kind in {"bind", "assign", "expr", "return"} else ())
+    found, pending = set(), list(roots)
+    while pending:
+        item = pending.pop()
+        if item.kind == "index":
+            source, index = item.children
+            if (source.kind == "name" and "binding" in source.attrs and index.kind == "name"
+                    and "binding" in index.attrs and index.attrs["resolved"].name == "usize"
+                    and not any(may_write(root, index.attrs["binding"]) for root in roots)):
+                found.add(id(item))
+        elif item.kind == "binary":
+            pending.extend(item.children[:1] if item.value in {"and", "or"} else item.children)
+        elif item.kind == "cast" or (item.kind == "prefix" and item.value in {"-", "!", "not"}):
+            pending.extend(item.children)
+    return found
+
+
 def may_write(node, binding):
     """Whether `binding` appears anywhere other than as a plain read.
 
@@ -810,6 +834,12 @@ class MemoryEmitter(FunctionEmitter):
             if fields is not None:
                 code, idx = self.tee(self.index_value(index), Ty("i64"))
                 code += trap_if(local_get(fields[1]) + OP["i64.ge_u"])
+                if id(n) in self.__dict__.get("sure_indexes", ()):
+                    # The check passed and the statement cannot write the
+                    # index, so later reads need no second check.
+                    fact = (source.attrs["binding"], index.attrs["binding"], 0)
+                    self.proven = self.proven | {fact}
+                    self.learned.add(fact)
                 return code + self.cached_element(fields, source_type, local_get(idx))
             proven = self.proven_array_index(index, source_type.size) if source_type.name == "array" else None
             if proven is not None:
@@ -1712,6 +1742,17 @@ class MemoryEmitter(FunctionEmitter):
         return self.expr(actual)
 
     def statement(self, n):
+        self.exact_step = None
+        if (n.kind == "assign" and n.value == "+=" and n.children[0].kind == "name"
+                and n.children[0].attrs["resolved"].name == "usize"
+                and n.children[1].kind == "literal" and type(n.children[1].value) is int
+                and any(fact[1] == n.children[0].attrs.get("binding") and 0 <= n.children[1].value <= fact[2] + 1
+                        for fact in self.proven)):
+            # `i + k < len` holds and a length fits its type, so the step
+            # cannot overflow.
+            self.exact_step = n
+        self.sure_indexes = sure_indexes(n)
+        self.learned = set()
         self.proven = {fact for fact in self.proven if not may_write(n, fact[1])}
         self.remaining = {key: span for key, span in self.remaining.items() if not may_write(n, span[1])}
         self.element_addresses = {key: local for key, local in self.element_addresses.items()
@@ -1722,7 +1763,11 @@ class MemoryEmitter(FunctionEmitter):
         if n.kind == "while":
             self.pending_loop_facts = (n.children[0], bound_facts(n.children[0], self.slice_fields, self.remaining))
         code += self.statement_body(n)
-        self.proven, self.pending_loop_facts, self.element_addresses = saved, None, saved_addresses
+        # An index that was checked on every path through the statement stays
+        # below the length until something may write it.
+        learned = {fact for fact in self.learned if not may_write(n, fact[1])}
+        self.learned = set()
+        self.proven, self.pending_loop_facts, self.element_addresses = saved | learned, None, saved_addresses
         body = n.attrs.get("body") or ()
         if n.kind == "if" and not n.attrs.get("else") and body and body[-1].kind == "return":
             # Past `if c { ...; return }` the condition was false.
@@ -1902,7 +1947,9 @@ class MemoryEmitter(FunctionEmitter):
             # Borrow arrays before capture so writes through the new view reach
             # the original RHS storage rather than an aggregate snapshot.
             value = self.expression_as(rhs, ty)
-            if n.value != "=":
+            if n.value != "=" and self.__dict__.get("exact_step") is n:
+                code += value + OP["i64.add"]
+            elif n.value != "=":
                 code += self.numeric_operands("arithmetic", (n.value[:-1], ty.name), n, [value], stacked=1)
             else:
                 code += value

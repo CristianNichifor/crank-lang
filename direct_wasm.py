@@ -704,6 +704,9 @@ class FunctionEmitter:
                 if step.kind == StepKind.MUTABLE_PLACE: destination = self.env[lhs.value]
                 elif step.kind == StepKind.SNAPSHOT: pending.append(local_get(destination))
                 elif step.kind == StepKind.EVALUATE: pending.append(self.expr(rhs))
+                elif step.kind == StepKind.COMBINE and self.__dict__.get("exact_step") is n:
+                    code += b"".join(pending) + OP["i64.add"]
+                    pending = []
                 elif step.kind == StepKind.COMBINE:
                     code += self.numeric_operands("arithmetic", (step.operator, step.target_type.name), n, pending)
                     pending = []
