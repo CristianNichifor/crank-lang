@@ -1,4 +1,4 @@
-"""Host capability tokens: minting, attenuation, rejection and the IO {} warning."""
+"""Host capability tokens: minting, attenuation, rejection and the IO {} literal."""
 import subprocess
 import sys
 import tempfile
@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 from conformance import checked
-from frontend import Fault, expression_children
+from frontend import Fault, compile_source, expression_children
 from modules import compile_path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,11 +23,12 @@ REJECTED = {
     'host-main-signature': 'E143',
     'host-export-parameter': 'E143',
     'host-export-result': 'E144',
-    'host-io-fields-forged': 'E103',
+    'host-io-fields-forged': 'E141',
     'host-stderr-direct': 'E204',
     'host-stream-handle-private': 'E204',
     'host-files-direct': 'E204',
     'host-files-forged': 'E141',
+    'host-io-literal-helper': 'E141',
 }
 STREAMS = ROOT / 'tests/fixtures/host-streams.uni'
 DENIED = ROOT / 'tests/exit/host-stream-denied.uni'
@@ -141,26 +142,22 @@ class HostCapabilityTests(unittest.TestCase):
                     checked(ROOT / 'tests/reject' / f'{name}.uni')
                 self.assertEqual(caught.exception.diagnostic.code, code)
 
-    def test_io_literal_warns_and_still_compiles(self):
-        _, checker, diagnostics, _ = compile_path(ROOT / 'tests/pass/io-order.uni')
+    def test_io_literal_in_main_warns(self):
+        _, _, checker, diagnostics = compile_source('fn main() { with IO = IO {} { print(1) } }')
         self.assertEqual(diagnostics, [])
         self.assertEqual({w.code for w in checker.warnings}, {'W140'})
+
+    def test_io_literal_remains_in_tests_and_root_exports(self):
+        # Tests and root-module exports are entered by the embedding, whose
+        # supplied imports are the authority; main takes Host instead.
+        _, checker, diagnostics, _ = compile_path(ROOT / 'tests/pass/io-order.uni')
+        self.assertEqual(diagnostics, [])
+        _, checker, diagnostics, _ = compile_path(ROOT / 'tests/pass/wasm-host-io.uni')
+        self.assertEqual(diagnostics, [])
         run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', ROOT / 'tests/pass/io-order.uni'],
                              capture_output=True, timeout=300)
         self.assertEqual(run.returncode, 0, run.stderr.decode())
         self.assertEqual(run.stdout, b'before\nraw\nafter\n')
-        self.assertIn(b'warning[W140]', run.stderr)
-
-    def test_build_reports_the_io_literal_warning(self):
-        for flags in (['--target', 'native'], ['--target', 'wasm', '--wasm-backend', 'direct']):
-            with self.subTest(flags=flags), tempfile.TemporaryDirectory() as folder:
-                run = subprocess.run([sys.executable, ROOT / 'uni.py', 'build', ROOT / 'tests/pass/io-order.uni',
-                                      '-o', folder, *flags], capture_output=True, timeout=300)
-                self.assertEqual(run.returncode, 0, run.stderr.decode())
-                self.assertEqual(run.stderr.count(b'warning[W140]'), 2, run.stderr.decode())
-        run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', '--backend', 'native',
-                              ROOT / 'tests/pass/io-order.uni'], capture_output=True, timeout=300)
-        self.assertIn(b'warning[W140]', run.stderr)
 
     def test_io_fields_are_private_to_core_host(self):
         # stdio fills IO's Stream fields; the checker erases them after checking.
