@@ -85,6 +85,12 @@ class DirectWasmBackend:
         self.destruction = DestructionPlans(self.ir.records)
         self.allocator = None
 
+    internal_results = internal_result_ids = frozenset()
+
+    def signature(self, fn):
+        params, result = signature(fn)
+        return (params[1:], "i32") if id(fn) in self.internal_result_ids else (params, result)
+
     def emit_identity_token(self):
         identity = self.identity_global
         assert identity is not None
@@ -281,6 +287,14 @@ class DirectWasmBackend:
             self.module.declare_memory(pages, max_pages=maximum, export="memory")
         if self.memory:
             self.stack_global = self.module.declare_global("i32", STACK_TOP)
+            from wasm_abi import internal_result
+            reserved = set(self.ir.exports.values()) | {fn.value for fn in self.ir.tests} | {"main"}
+            self.internal_results = frozenset(name for name, fn in self.ir.functions.items()
+                                              if name not in reserved and internal_result(fn.attrs["return"]))
+            self.internal_result_ids = frozenset(id(self.ir.functions[name]) for name in self.internal_results)
+            if self.internal_results:
+                self.result_globals = {ty: self.module.declare_global(ty, 0) for ty in ("i32", "i64")}
+                self.failure_globals = (self.module.declare_global("i32", 0), self.module.declare_global("i64", 0))
             for data, offset in self.strings.items():
                 if data:
                     self.module.add_data(offset, data)
@@ -290,7 +304,7 @@ class DirectWasmBackend:
             install_io_helpers(self)
         # Reserve language indices before emitting bodies, including recursive calls.
         for name, fn in self.ir.functions.items():
-            params, result = signature(fn)
+            params, result = self.signature(fn)
             self.functions[name] = self.module.declare_function(params, result)
         if self.memory and self.elide_frames:
             from direct_wasm_memory import call_cycle_functions
@@ -314,7 +328,7 @@ class DirectWasmBackend:
             # Checker proves returns syntactically; unreachable keeps Wasm stack
             # typing valid for branch-only returns without inventing a value.
             if not self.memory and fn.attrs["return"] != VOID: code += OP["unreachable"]
-            emitted[self.functions[name]] = wasm_inline.Function(*signature(fn), emitter.locals, code)
+            emitted[self.functions[name]] = wasm_inline.Function(*self.signature(fn), emitter.locals, code)
         unreferenced = set()
         if self.inline_calls:
             # Wrappers and the run entry call these; nothing else outside

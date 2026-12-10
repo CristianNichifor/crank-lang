@@ -365,7 +365,11 @@ class MemoryEmitter(FunctionEmitter):
         self.frameless = False
         self.frame_used = False
         self.params = fn.attrs["params"]
-        self.param_count = len(signature(fn)[0])
+        self.param_count = len(backend.signature(fn)[0])
+        # ires: this function returns its error result by the internal
+        # convention. raw_call: the call whose failed flag stays on the stack.
+        self.ires = id(fn) in backend.internal_result_ids
+        self.raw_call = None
         self.locals, self.labels, self.env = [], [], {}
         # env holds either a Wasm local index or bytecode for a memory address.
         # Both survive the shallow environment snapshot used by deferred calls.
@@ -394,7 +398,7 @@ class MemoryEmitter(FunctionEmitter):
         self.param_caches = {}
         if fn.attrs.get("using"):
             self.capabilities.append((fn.attrs["using"], local_get(self.param_count - 1)))
-        first = int(is_aggregate(fn.attrs["return"]))
+        first = int(is_aggregate(fn.attrs["return"]) and not self.ires)
         for i, p in enumerate(self.params, first):
             ty = p.attrs["type"]
             if (p.attrs["mutable"] and not p.attrs.get("readonly") and ty.name in SCALARS
@@ -548,6 +552,74 @@ class MemoryEmitter(FunctionEmitter):
         else:
             code += self.expr(right)
         return code + call(self.backend.equality(left_type, right_type, node))
+
+    def ires_finish(self, publish, failed):
+        # Cleanup runs before the globals are written: a deferred call may
+        # use them for its own results.
+        return self.emit_unwind(0) + self.epilogue() + publish + failed + OP["return"]
+
+    def ires_message(self, message):
+        string = self.layout(Ty("str"))
+        code, address = self.capture(message, Ty("u32"))
+        part, pointer = self.capture(local_get(address) + load(Ty("u32"), string.offset("data")), Ty("u32"))
+        code += part
+        part, length = self.capture(local_get(address) + load(Ty("usize"), string.offset("len")), Ty("usize"))
+        data, size = self.backend.failure_globals
+        return code + part, local_get(pointer) + global_set(data) + local_get(length) + global_set(size)
+
+    def ires_static(self, text, node):
+        pointer, length = self.backend.intern_string(text, node)
+        data, size = self.backend.failure_globals
+        return const(pointer, "i32") + global_set(data) + const(length, "i64") + global_set(size)
+
+    def ires_return(self, n):
+        ty = self.fn.attrs["return"]
+        if not n.children:
+            return self.ires_finish(b"", const(0, "i32"))
+        node = n.children[0]
+        if node.attrs["resolved"] == ty.elem:
+            code = self.expr(node)
+            if ty.elem == VOID:
+                return code + self.ires_finish(b"", const(0, "i32"))
+            code, value = self.capture(code, ty.elem)
+            publish = local_get(value) + global_set(self.backend.result_globals[value_type(ty.elem)])
+            return code + self.ires_finish(publish, const(0, "i32"))
+        if node.kind == "call":
+            name, args = self.backend.ir.call_parts(node)
+            if name == "fail":
+                if args[0].kind == "literal":
+                    return self.ires_finish(self.ires_static(args[0].value, args[0]), const(1, "i32"))
+                code, publish = self.ires_message(self.expr(args[0]))
+                return code + self.ires_finish(publish, const(1, "i32"))
+        layout = self.layout(ty)
+        code, result = self.capture(self.expression_as(node, ty), Ty("u32"))
+        part, failed = self.capture(local_get(result) + load(Ty("i32"), layout.offset("failed")), Ty("i32"))
+        code += part
+        publish = b""
+        if ty.elem != VOID:
+            part, value = self.capture(self.read(add_offset(local_get(result), layout.offset("value")), ty.elem), ty.elem)
+            code += part
+            publish = local_get(value) + global_set(self.backend.result_globals[value_type(ty.elem)])
+        part, message = self.ires_message(add_offset(local_get(result), layout.offset("error")))
+        return code + part + self.ires_finish(publish + message, local_get(failed))
+
+    def internal_result(self, n, code, ty):
+        """Finish a call to an internal-result function: code left the flag."""
+        if self.raw_call is n:
+            self.raw_call = None
+            return code
+        result, layout, string = self.slot(ty), self.layout(ty), self.layout(Ty("str"))
+        data, size = self.backend.failure_globals
+        error = add_offset(result, layout.offset("error"))
+        code, failed = self.capture(code, Ty("i32"))
+        code += self.zero(result, ty, stores=True) + local_get(failed) + OP["if"] + BLOCK_VOID
+        code += result + const(1, "i32") + store(Ty("i32"), layout.offset("failed"))
+        code += error + global_get(data) + store(Ty("u32"), string.offset("data"))
+        code += error + global_get(size) + store(Ty("usize"), string.offset("len"))
+        if ty.elem != VOID:
+            code += OP["else"] + self.write(add_offset(result, layout.offset("value")),
+                                            global_get(self.backend.result_globals[value_type(ty.elem)]), ty.elem)
+        return code + OP["end"] + result
 
     def epilogue(self):
         # Size is patched after all expression slots have been reserved.
@@ -885,13 +957,45 @@ class MemoryEmitter(FunctionEmitter):
                 name, args = self.backend.ir.call_parts(source)
                 if name == "buffer_push":
                     return self.push_buffer(source, args[0].children[0], args[1], propagate=True)
+            if source.kind == "call" and self.backend.ir.call_parts(source)[0] in self.backend.internal_results:
+                self.raw_call = source
+                code = self.invoke(source)
+                if self.raw_call is not None:
+                    self.backend.fail(source, "internal result call was not lowered")
+                data, size = self.backend.failure_globals
+                code += OP["if"] + BLOCK_VOID
+                if self.ires:
+                    unwind = self.emit_unwind(0)
+                    if unwind:
+                        pointer, length = self.local(Ty("u32")), self.local(Ty("usize"))
+                        code += global_get(data) + local_set(pointer) + global_get(size) + local_set(length)
+                        code += unwind + self.epilogue()
+                        code += local_get(pointer) + global_set(data) + local_get(length) + global_set(size)
+                    else:
+                        code += self.epilogue()
+                    code += const(1, "i32") + OP["return"]
+                else:
+                    target = self.fn.attrs["return"]
+                    string = self.layout(Ty("str"))
+                    message = self.slot(Ty("str"))
+                    code += self.zero(message, Ty("str"), stores=True)
+                    code += message + global_get(data) + store(Ty("u32"), string.offset("data"))
+                    code += message + global_get(size) + store(Ty("usize"), string.offset("len"))
+                    code += self.write(local_get(0), self.error_value(target, message), target)
+                    code += self.emit_unwind(0) + self.epilogue() + OP["return"]
+                code += OP["end"]
+                return code + (b"" if ty == VOID else global_get(self.backend.result_globals[value_type(ty)]))
             code, original = self.tee(self.expr(source), source_type)
             code += load(Ty("i32"), self.layout(source_type).offset("failed"))
             code += OP["if"] + BLOCK_VOID
             message = self.read(add_offset(local_get(original), self.layout(source_type).offset("error")), Ty("str"))
             target = self.fn.attrs["return"]
-            code += self.write(local_get(0), self.error_value(target, message), target)
-            code += self.emit_unwind(0) + self.epilogue() + OP["return"] + OP["end"]
+            if self.ires:
+                part, publish = self.ires_message(message)
+                code += part + self.ires_finish(publish, const(1, "i32")) + OP["end"]
+            else:
+                code += self.write(local_get(0), self.error_value(target, message), target)
+                code += self.emit_unwind(0) + self.epilogue() + OP["return"] + OP["end"]
             return (code + self.read(add_offset(local_get(original), self.layout(source_type).offset("value")), ty)
                     + self.clear(local_get(original), source_type))
         if k == "binary" and n.value == "catch":
@@ -1132,9 +1236,12 @@ class MemoryEmitter(FunctionEmitter):
             code += self.destroy(value, element) + self.clear(value, element)
         if propagate:
             target = self.fn.attrs["return"]
-            code += self.zero(local_get(0), target)
-            code += self.write_static_failure(local_get(0), target, "buffer full", n)
-            code += self.emit_unwind(0) + self.epilogue() + OP["return"]
+            if self.ires:
+                code += self.ires_finish(self.ires_static("buffer full", n), const(1, "i32"))
+            else:
+                code += self.zero(local_get(0), target)
+                code += self.write_static_failure(local_get(0), target, "buffer full", n)
+                code += self.emit_unwind(0) + self.epilogue() + OP["return"]
         else:
             code += self.write_static_failure(result, ty, "buffer full", n)
         code += OP["else"]
@@ -1508,12 +1615,14 @@ class MemoryEmitter(FunctionEmitter):
                     if not params[i].mutable:
                         parts[i] = self.adapt(parts[i], step.source_type, step.target_type)
                 elif step.kind == StepKind.INVOKE:
-                    result = self.slot(ty) if is_aggregate(ty) else b""
+                    internal = name in self.backend.internal_results
+                    result = self.slot(ty) if is_aggregate(ty) and not internal else b""
                     code = result + b"".join(parts)
                     required = fn.attrs.get("using")
                     if required:
                         code += next(address for cap, address in reversed(self.capabilities) if cap == required)
-                    return code + call(self.backend.functions[name]) + result
+                    code += call(self.backend.functions[name])
+                    return self.internal_result(n, code, ty) if internal else code + result
                 elif step.kind not in {StepKind.CAPTURE_ADDRESS, StepKind.CAPTURE_VALUE}:
                     self.backend.fail(n, f"unsupported call step {step.kind}")
         code, values, originals = b"", {}, {}
@@ -1556,7 +1665,8 @@ class MemoryEmitter(FunctionEmitter):
             elif step.kind in {StepKind.CAPTURE_ADDRESS, StepKind.CAPTURE_VALUE}:
                 pass
             elif step.kind == StepKind.INVOKE:
-                result = self.slot(ty) if is_aggregate(ty) else None
+                internal = name in self.backend.internal_results
+                result = self.slot(ty) if is_aggregate(ty) and not internal else None
                 if result is not None:
                     code += result
                 code += b"".join(local_get(values[j]) for j in range(len(args)))
@@ -1564,6 +1674,8 @@ class MemoryEmitter(FunctionEmitter):
                 if required:
                     code += next(address for cap, address in reversed(self.capabilities) if cap == required)
                 code += call(self.backend.functions[name])
+                if internal:
+                    code = self.internal_result(n, code, ty)
                 if result is not None:
                     code += result
             else:
@@ -1714,6 +1826,8 @@ class MemoryEmitter(FunctionEmitter):
             return code + self.store_value(ty)
         if k == "return":
             ty = self.fn.attrs["return"]
+            if self.ires:
+                return self.ires_return(n)
             code = b""
             if n.children:
                 # Slice results borrow the original backing before the descriptor
