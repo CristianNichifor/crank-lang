@@ -135,6 +135,7 @@ class StableViewTests(unittest.TestCase):
             build_direct(ir, temporary)
             self.assertEqual(self.execute(Path(temporary), [('bounds', []), ('probe', [])]), [{'trap': True}, {'value': '17'}])
 
+    @patch('direct_wasm_memory.INLINE_COPY_BYTES', 0)  # count descriptor copies as memory.copy
     def test_forwarded_and_compared_views_emit_no_descriptor_copies(self):
         ir = self.compile(LOOKUP)
         names = ('digest', 'bucket', 'lookup')

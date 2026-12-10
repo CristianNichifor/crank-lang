@@ -43,10 +43,11 @@ def store(ty, offset=0):
     return memory_op(op, offset=offset)
 
 
-# Largest error result, in bytes, cleared with stores. memory.fill is an
+# Largest value, in bytes, cleared with stores. memory.fill is an
 # out-of-line engine call at every tier, far costlier than a few stores.
-# Only result construction uses them: elsewhere the smaller fill wins.
 INLINE_ZERO_BYTES = 32
+# Largest aggregate, in bytes, copied with loads and stores for the same reason.
+INLINE_COPY_BYTES = 32
 
 
 def zero_stores(address, size):
@@ -372,11 +373,37 @@ class MemoryEmitter(FunctionEmitter):
             self.backend.fail(self.fn, "function frame exceeds wasm32 address space")
         return add_offset(local_get(self.frame), offset)
 
+    def scratch(self, slot):
+        """One of the i32 locals reused by straight-line inline copies and clears."""
+        scratch = self.__dict__.setdefault("_scratch", {})
+        if slot not in scratch:
+            scratch[slot] = self.local(Ty("u32"))
+        return scratch[slot]
+
     def store_value(self, ty):
         """Write the value on the stack to the address beneath it."""
         if is_aggregate(ty):
-            return const(self.layout(ty).size, "i32") + memory_copy()
+            size = self.layout(ty).size
+            if 0 < size <= INLINE_COPY_BYTES:
+                return self.inline_copy(size)
+            return const(size, "i32") + memory_copy()
         return store(ty)
+
+    def inline_copy(self, size):
+        """memory.copy of a small constant size as loads followed by stores.
+
+        Every load precedes every store, so overlapping operands behave as
+        memory.copy does."""
+        source, destination = self.scratch(0), self.scratch(1)
+        code, stores, done = local_set(source) + local_set(destination), [], 0
+        for width, kind in ((8, "i64"), (4, "i32"), (2, "i32"), (1, "i32")):
+            suffix = "" if width in (4, 8) else str(width * 8)
+            while size - done >= width:
+                code += (local_get(destination) + local_get(source)
+                         + memory_op(kind + ".load" + (suffix + "_u" if suffix else ""), offset=done))
+                stores.append(memory_op(kind + ".store" + suffix, offset=done))
+                done += width
+        return code + b"".join(reversed(stores))
 
     def write(self, destination, value, ty):
         return destination + value + self.store_value(ty)
@@ -393,6 +420,12 @@ class MemoryEmitter(FunctionEmitter):
         size = self.layout(ty).size
         code = zero_stores(address, size) if stores else None
         if code is not None:
+            return code
+        if 0 < size <= INLINE_ZERO_BYTES:
+            code = zero_stores(address, size)
+            if code is None:
+                pointer = self.scratch(0)
+                code = address + local_set(pointer) + zero_stores(local_get(pointer), size)
             return code
         return address + const(0, "i32") + const(size, "i32") + memory_fill()
 

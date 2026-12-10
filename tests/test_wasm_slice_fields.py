@@ -164,6 +164,7 @@ class SliceFieldTests(unittest.TestCase):
             build_direct(ir,temporary)
             self.assertEqual(self.execute(Path(temporary),[('bounds',[])]),[{'trap':True}])
 
+    @patch('direct_wasm_memory.INLINE_COPY_BYTES', 0)  # count descriptor copies as memory.copy
     def test_cached_slice_parameter_skips_shadow_descriptor_copy(self):
         source='''
             fn sum(input:[]u8)->i32 {

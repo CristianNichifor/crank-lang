@@ -8,6 +8,7 @@ Clang Wasm backend and by the Direct backend, which must all agree.
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from backend import build
 from direct_wasm import DirectWasmBackend
@@ -279,6 +280,7 @@ class StackOperandShapeTests(unittest.TestCase):
         self.assertEqual(locals_, ('i32',))
         self.assertEqual(self.writes(instructions), [2, 2, 2])
 
+    @patch('direct_wasm_memory.INLINE_COPY_BYTES', 0)  # inline copies stage operands in two locals
     def test_aggregate_calls_and_fields_use_no_temporaries(self):
         bodies = self.bodies(PRELUDE + '''
         fn pick(p: Pair, i: i32) -> i32 { return three(p.a, p.b, i) }
