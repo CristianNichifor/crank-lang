@@ -16,6 +16,12 @@ def sample_values():
     return values
 
 
+class Pow5TableTests(unittest.TestCase):
+    def test_generated_tables_are_current(self):
+        result = subprocess.run([sys.executable, str(ROOT / "tools" / "gen_pow5_tables.py"), "--check"], timeout=60)
+        self.assertEqual(result.returncode, 0, "run tools/gen_pow5_tables.py")
+
+
 class FormatFloatTests(unittest.TestCase):
     def test_direct_wasm_matches_python_repr(self):
         values = sample_values()
