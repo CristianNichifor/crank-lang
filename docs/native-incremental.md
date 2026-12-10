@@ -1,7 +1,7 @@
 # Incremental native object builds
 
-Native builds compile one C translation unit per source module to a real object
-with `clang -c`. They also compile a runtime-state unit and, when needed, an entry
+Debug and LTO native builds compile one C translation unit per source module to
+a real object with `clang -c`. They also compile a runtime-state unit and, when needed, an entry
 unit. The same PIC objects link into `program` and `module.so`. The public scalar
 ABI and artifact selection options are unchanged. `module.c` remains the complete,
 inspectable monolithic source used by the Clang Wasm backend and profiling tools.
@@ -11,8 +11,38 @@ build with the same output directory reuses matching objects. It still parses,
 checks, lowers and emits the complete source program, resolves system includes,
 validates cache contents and links requested binaries. This is native object
 reuse, not incremental frontend checking or incremental linking.
-Separate object builds default to no LTO, so runtime optimization opportunities
-can differ from historical monolithic native builds.
+
+## Unit rule
+
+One rule decides how native code is split, by build mode:
+
+| build                    | units                        | cross-module inlining |
+|--------------------------|------------------------------|-----------------------|
+| `--release`, no LTO      | one unit: the whole `module.c` | Clang, within the unit |
+| `--release --native-lto` | per-module objects           | the LTO link          |
+| debug (`-O0`)            | per-module objects           | none (`-O0` inlines nothing) |
+
+Clang inlines only within a unit, so per-module release objects left every call
+into another module (core.map increment, core.text hashing, code point cursor
+methods, digit kernels) a real call. A release build therefore compiles the
+complete program once; it gives up object reuse, which matters for edit-build
+loops that use debug builds. There is no header-inline rule: copying small
+cross-unit functions into the shared header as `static inline` helps only
+optimizing per-module builds, which no longer exist without LTO, and `-O0`
+does not inline them. Functions that grow a buffer (they call `buffer_grow`)
+are `noinline` so an inlined slow path does not push its caller's hit path
+over Clang's inline budget.
+
+Measured against both header-inline alternatives (user-space instructions,
+`uni.py build FILE --target native --release --native-artifact exe`, then
+`python3 native_instruction_profile.py --json PROGRAM`):
+
+| program                       | per-module | leaves <= 200 lines | closures <= 256 lines | one unit |
+|-------------------------------|-----------:|--------------------:|----------------------:|---------:|
+| code point for-in, 1e6 rounds | 2,900,242,646 | 1,254,242,571 | 1,196,242,595 | 1,162,241,458 |
+| code point hand loop          | 1,257,242,614 | 1,200,242,569 | 1,200,242,606 | 1,170,241,461 |
+| fmt-ints, 100000 rounds       | 45,050,993 | 43,365,037 | 41,161,092 | 41,061,090 |
+
 
 Use `--native-lto thin` with `--release` to request ThinLTO cross-module
 optimization, or `--native-lto full` for full LTO. Both require `ld.lld` on PATH.
