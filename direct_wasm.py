@@ -371,6 +371,9 @@ class DirectWasmBackend:
             self.manifest["__run"] = {"symbol": "uni_run", "params": [], "return": "i32"}
         if unreferenced:
             self.drop_functions(unreferenced)
+        # Every internal result returns an i32 status, nonzero on failure.
+        self.module.failure_status_functions = frozenset(
+            self.functions[name] for name in self.internal_results if name in self.functions)
         return self.module.encode(), self.manifest
 
     def drop_functions(self, indices):

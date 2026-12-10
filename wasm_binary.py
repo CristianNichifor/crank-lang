@@ -220,6 +220,9 @@ class Module:
         self._min_pages = None
         self._data = []
         self._globals = []
+        # Functions whose nonzero i32 result reports a failure: an if that
+        # tests a call to one of them right away is hinted as not taken.
+        self.failure_status_functions = frozenset()
 
     def _index(self, index):
         _u32(index)
@@ -387,6 +390,30 @@ class Module:
             self._exports[export] = (3, index)
         return index
 
+    def _branch_hints(self, first_defined):
+        """Hint every if fed straight by a failure-status call as unlikely.
+
+        Offsets count from the start of the function body, its local
+        declarations included; a hint is (offset, size 1, value 0)."""
+        if not self.failure_status_functions:
+            return []
+        from wasm_code import CALL, IF, decode
+        result = []
+        for index in range(first_defined, len(self._functions)):
+            body = self._bodies[index]
+            position = 0
+            for _ in range(_read_uleb(body, 0)[0] * 2 + 1):
+                position = _read_uleb(body, position)[1]
+            hints, previous = [], None
+            for op, immediate, raw in decode(body[position:-1]):
+                if op == IF and previous in self.failure_status_functions:
+                    hints.append(_u32(position) + _u32(1) + b'\x00')
+                previous = immediate if op == CALL else None
+                position += len(raw)
+            if hints:
+                result.append(_u32(index) + _vector(hints))
+        return result
+
     def encode(self) -> bytes:
         first_defined = len(self._imports)
         missing = [i for i in range(first_defined, len(self._functions)) if i not in self._bodies]
@@ -417,6 +444,11 @@ class Module:
                 raw = name.encode('utf-8')
                 exports.append(_u32(len(raw)) + raw + bytes([kind]) + _u32(index))
             data += _section(7, _vector(exports))
+        hints = self._branch_hints(first_defined)
+        if hints:
+            # Branch hints must precede the code section they describe.
+            name = b'metadata.code.branch_hint'
+            data += _section(0, _u32(len(name)) + name + _vector(hints))
         if len(self._functions) > first_defined:
             data += _section(10, _vector([_u32(len(self._bodies[i])) + self._bodies[i]
                                          for i in range(first_defined, len(self._functions))]))
