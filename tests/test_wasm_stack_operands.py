@@ -265,11 +265,12 @@ class StackOperandShapeTests(unittest.TestCase):
         fn step(a: i32, b: i32) -> i32 { mut x = a x += fold(1, 2) as i32 x = x * b return x }
         export fn run(a: i32, b: i32) -> i32 { return step(a, b) + step(b, a) }
         '''
-        # A check expanded in place reads its operands more than once, so it
-        # spills them; every check in a function shares one set of locals.
+        # A check expanded in place reads its operands more than once. Only a
+        # computed operand is spilled: constants and parameters are read again.
+        # Every check in a function shares one set of locals.
         locals_, instructions = self.bodies(source)['fold']
-        self.assertEqual(locals_, ('i64', 'i64', 'i64'))
-        self.assertLessEqual(set(self.writes(instructions)), {2, 3, 4})
+        self.assertEqual(locals_, ('i64', 'i64'))
+        self.assertLessEqual(set(self.writes(instructions)), {2, 3})
         # With the checks out of line the operands never leave the stack.
         bodies = self.bodies(source, inline_numeric=False)
         for name in ('fold', 'run'):

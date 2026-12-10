@@ -48,6 +48,9 @@ def _template(helper):
 def inline(helper, operands, scratch):
     """The helper body for a caller whose locals `operands` hold the arguments.
 
+    An operand may instead be the code of one constant or local.get, which
+    then replaces every read of that parameter.
+
     scratch(i, type) names the caller local standing in for helper local i.
     The operand locals are only read, so the caller may keep using them. The
     code leaves the result on the stack and traps exactly where the call would.
@@ -59,7 +62,8 @@ def inline(helper, operands, scratch):
     out = []
     for i in range(0, len(parts), 2):
         op, index = parts[i + 1]
-        out += [parts[i], op, uleb(mapping[index])]
+        source = mapping[index]
+        out += [parts[i], source] if isinstance(source, bytes) else [parts[i], op, uleb(source)]
     return b"".join(out) + tail
 
 

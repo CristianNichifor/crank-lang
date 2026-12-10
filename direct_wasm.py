@@ -426,6 +426,44 @@ class FunctionEmitter:
             spill = b"".join(local_set(i) for i in reversed(operands))
         return spill + wasm_numeric.inline(form, operands, lambda i, ty: self.numeric_local("scratch", i, ty))
 
+    @staticmethod
+    def rereadable(code):
+        """"const" or "local" when code is exactly one constant or local.get."""
+        if not code: return None
+        op, size = code[0], len(code)
+        if op == 0x43: return "const" if size == 5 else None
+        if op == 0x44: return "const" if size == 9 else None
+        if op not in (0x20, 0x41, 0x42) or size < 2 or code[-1] & 0x80: return None
+        if any(not byte & 0x80 for byte in code[1:-1]): return None
+        return "local" if op == 0x20 else "const"
+
+    def numeric_operands(self, category, args, node, codes, stacked=0):
+        """numeric() for operand codes not yet emitted, following the first
+        'stacked' operands, which are already on the stack.
+
+        A checked body reads its operands more than once, so numeric() spills
+        them to locals. A constant is repeated instead, and so is a local read
+        when only such operands follow it: nothing can write the local between
+        its evaluation point and the reads."""
+        form = self.backend.numeric_form(category, *args, node=node)
+        kinds = [None] * stacked + [self.rereadable(code) for code in codes]
+        direct = [kind == "const" or (kind == "local" and None not in kinds[i + 1:])
+                  for i, kind in enumerate(kinds)]
+        if (not self.backend.inline_numeric or form.stack_ops is not None
+                or len(kinds) != len(form.params) or True not in direct):
+            return b"".join(codes) + self.numeric(category, args, node)
+        code, sets, operands = b"", [], []
+        for i, ty in enumerate(form.params):
+            if direct[i]:
+                operands.append(codes[i - stacked])
+                continue
+            slot = self.numeric_local("operand", i, ty)
+            if i >= stacked: code += codes[i - stacked]
+            sets.append(slot)
+            operands.append(slot)
+        code += b"".join(local_set(slot) for slot in reversed(sets))
+        return code + wasm_numeric.inline(form, operands, lambda i, ty: self.numeric_local("scratch", i, ty))
+
     def eager(self, operands):
         """Evaluate operands once, left to right, leaving them on the stack.
 
@@ -484,11 +522,10 @@ class FunctionEmitter:
                                                    lambda: self.local(ty))
                 if shift is not None:
                     return self.expr(left) + shift
-            code = self.eager(n.children)
             operand_type = left.attrs["resolved"].name
             if n.value in {"==", "!=", "<", "<=", ">", ">="}:
-                return code + self.numeric("comparison", (n.value, "i32" if operand_type == "bool" else operand_type), n)
-            return code + self.numeric("arithmetic", (n.value, ty.name), n)
+                return self.eager(n.children) + self.numeric("comparison", (n.value, "i32" if operand_type == "bool" else operand_type), n)
+            return self.numeric_operands("arithmetic", (n.value, ty.name), n, [self.expr(left), self.expr(right)])
         if n.kind == "call":
             name, args = self.backend.ir.call_parts(n)
             code = self.eager(args)
@@ -523,14 +560,15 @@ class FunctionEmitter:
             # The snapshot and the evaluated value wait on the Wasm stack: the
             # destination is a local no expression can write, and the recipe
             # consumes them in the order it produced them.
-            code, destination = b"", None
+            code, destination, pending = b"", None, []
             for step in plan_assignment(rhs.attrs["resolved"], lhs.attrs["resolved"], n.value):
                 if step.kind == StepKind.MUTABLE_PLACE: destination = self.env[lhs.value]
-                elif step.kind == StepKind.SNAPSHOT: code += local_get(destination)
-                elif step.kind == StepKind.EVALUATE: code += self.expr(rhs)
+                elif step.kind == StepKind.SNAPSHOT: pending.append(local_get(destination))
+                elif step.kind == StepKind.EVALUATE: pending.append(self.expr(rhs))
                 elif step.kind == StepKind.COMBINE:
-                    code += self.numeric("arithmetic", (step.operator, step.target_type.name), n)
-                elif step.kind == StepKind.STORE: code += local_set(destination)
+                    code += self.numeric_operands("arithmetic", (step.operator, step.target_type.name), n, pending)
+                    pending = []
+                elif step.kind == StepKind.STORE: code += b"".join(pending) + local_set(destination)
                 elif step.kind not in {StepKind.CAPTURE_ADDRESS, StepKind.ADAPT}:
                     self.backend.fail(n, f"unsupported assignment step {step.kind}")
             return code

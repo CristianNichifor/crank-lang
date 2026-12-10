@@ -1588,9 +1588,11 @@ class MemoryEmitter(FunctionEmitter):
             # A slice assignment replaces the descriptor, not its backing data.
             # Borrow arrays before capture so writes through the new view reach
             # the original RHS storage rather than an aggregate snapshot.
-            code += self.expression_as(rhs, ty)
+            value = self.expression_as(rhs, ty)
             if n.value != "=":
-                code += self.numeric("arithmetic", (n.value[:-1], ty.name), n)
+                code += self.numeric_operands("arithmetic", (n.value[:-1], ty.name), n, [value], stacked=1)
+            else:
+                code += value
             return code + self.store_value(ty)
         if k == "return":
             ty = self.fn.attrs["return"]
