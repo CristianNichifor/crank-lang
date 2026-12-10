@@ -107,3 +107,25 @@ from these repeated-build samples. Go/Zig compiler caches also remain unmanaged.
 Historical reports retain their original format/method labels and are not
 rewritten. Source pins include `native_build.py`, all root runtime headers and
 the readonly/owning-key tests, documentation and example.
+
+## Paired index A/B and structural counts
+
+`benchmark_config_arena_ab.py` compares two Unified source trees (git refs or
+directories) on the native and Direct Wasm report builds:
+
+    python3 benchmark_config_arena_ab.py run --baseline origin/dev \
+        --candidate HEAD --output-dir OUT --samples 5
+
+Each tree is snapshotted and built with its own compiler. Before any clock is
+read, both artifacts must match the oracle on all 223 cases (fourth-call
+Direct Wasm checks use three warmups), and each tree's interpreter records
+structural counts on the large input. Timed cells then run baseline and
+candidate back to back, reversing the order on odd rounds. Linux wait4 peak RSS
+and V8 `--trace-wasm-inlining` decision counts come from separate untimed
+runs. `verify` stops after the clock-free checks.
+
+`counts SOURCE... [--input small|medium|large]` prints only the structural
+counts (index growths, key hashes inside and outside growth, UTF-8 validations
+per insert, key and value bytes copied). They come from the reference
+interpreter, so they are work counts, not timings. The large input takes about
+three minutes per tree.
