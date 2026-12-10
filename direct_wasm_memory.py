@@ -1294,7 +1294,9 @@ class MemoryEmitter(FunctionEmitter):
                 slots.append(slot)
             destination = self.slot(ty)
             # Zero padding/inactive payloads, but equality never reads them.
-            code += self.zero(destination, ty)
+            # Fields or elements that tile the slot leave nothing unwritten.
+            if not (k != "variant" and sum(self.layout(t).size for t in targets) == self.layout(ty).size):
+                code += self.zero(destination, ty)
             if k == "variant":
                 code += self.store_tag(destination, ty, n.attrs["tag"])
             for i, (operand, slot) in enumerate(zip(operands, slots)):
