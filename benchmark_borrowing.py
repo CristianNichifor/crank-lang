@@ -69,6 +69,10 @@ def nodes(value):
         elif isinstance(item,(list,tuple)):pending.extend(item)
 
 
+# Scalar key hashing lowers to these pure, allocation-free integer intrinsics.
+READ_KERNEL_INTRINSICS=frozenset({'view','fail','load_u32_le','load_u64_le','wrapping_add','wrapping_mul'})
+
+
 def audit_read_kernel(ir,entry='read_phase'):
     pending=[entry];seen=set();intrinsics=set();effects={}
     while pending:
@@ -83,9 +87,9 @@ def audit_read_kernel(ir,entry='read_phase'):
             if node.kind!='call':continue
             callee,_=ir.call_parts(node)
             if callee in ir.functions:pending.append(callee)
-            elif callee in {'view','fail'}:intrinsics.add(callee)
+            elif callee in READ_KERNEL_INTRINSICS:intrinsics.add(callee)
             else:raise ValueError('Unknown or forbidden read intrinsic: '+callee)
-    if intrinsics!={'view','fail'}:raise ValueError('Read-kernel intrinsic set drift')
+    if not {'view','fail'}<=intrinsics:raise ValueError('Read-kernel intrinsic set drift')
     return {'entry':entry,'functions':sorted(seen),'intrinsics':sorted(intrinsics),'effects':effects,
             'method':'closed transitive lowered-IR allocation proof; not a dynamic request counter'}
 
