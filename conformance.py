@@ -81,6 +81,7 @@ DIRECT_REQUIRED = {
     "tests/pass/record-destructure.uni", "tests/exit/record-destructure-order.uni",
     "tests/exit/record-destructure-once.uni",
     "tests/pass/text.uni", "examples/text-validate.uni",
+    "tests/pass/collection-imports.uni",
     "tests/pass/scoped-alias.uni", "examples/scoped-alias.uni",
     "tests/pass/map.uni", "examples/map-words.uni",
     "examples/config-hashed-report.uni",
