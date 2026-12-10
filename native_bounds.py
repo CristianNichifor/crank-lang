@@ -147,11 +147,23 @@ class NativeBoundsFacts:
         """Facts that hold right after `n`, given `kept` held before it."""
         self.proven = kept
         body = n.attrs.get("body") or ()
-        if (n.kind == "if" and not n.attrs.get("match_scope") and not n.attrs.get("else")
-                and body and body[-1].kind == "return"):
-            # Control reaches past `if c { ...; return }` only when c was false.
+        otherwise = n.attrs.get("else") or ()
+        exits = {"return", "break", "continue"}
+        if n.kind == "if" and not n.attrs.get("match_scope") and body and body[-1].kind in exits:
+            # Control reaches past `if c { ...; return }` only when c was
+            # false: through no else, or through an else that wrote nothing
+            # the facts name.
             condition = n.children[0]
-            self.proven = kept | self.refuted_facts(condition, n) | self.guard_facts(condition, holds=False)
+            learned = self.refuted_facts(condition, n) | self.guard_facts(condition, holds=False)
+            if otherwise:
+                learned = frozenset(fact for fact in learned if not self.may_write_index(n, fact[1]))
+            self.proven = kept | learned
+        elif (n.kind == "if" and not n.attrs.get("match_scope") and otherwise
+              and otherwise[-1].kind in exits):
+            # Past `if c { ... } else { ...; return }` c held, unless the
+            # then-branch wrote the index.
+            self.proven = kept | frozenset(fact for fact in self.guard_facts(n.children[0])
+                                           if not self.may_write_index(n, fact[1]))
         if self.stable_views:
             alias = _analysis().remaining_alias(n, self.stable_views)
             if alias is not None:
