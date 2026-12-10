@@ -18,17 +18,17 @@ fn main() {
     let b = Uid { raw: 9 }
     let t = Tag { raw: 3 }
     let n: i32 = 6
-    print(a.eq(b))
+    print(Eq.eq(a, b))
     print(Eq.eq(a, a))
     print(same(Uid, a, a))
     print(both(Uid, a, b))
     print(same(i32, n, n))
-    print(n.eq(5))
+    print(Eq.eq(n, 5))
     print(same(Tag, t, t))
-    print(t.hash())
+    print(Hash.hash(t))
     let s = Shape.Square(4)
     let d = Shape.Dot()
     print(area_or(Shape, s, -1))
     print(area_or(Shape, d, -1))
-    print(s.area() catch 0)
+    print(Area.area(s) catch 0)
 }

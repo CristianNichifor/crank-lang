@@ -1,0 +1,12 @@
+// expect: R002
+trait Next { fn next(self: ref Self) -> u8 }
+type Wrapper(comptime T: Type) { value: T }
+impl Next for u8 { fn next(self: ref u8) -> u8 { return self + 1 } }
+impl(comptime T: Type) Next for Wrapper(T) where T: Next {
+    fn next(self: ref Wrapper(T)) -> u8 { return Next.next(self.value) }
+}
+fn advance(comptime T: Type, value: ref T) -> u8 where T: Next { return Next.next(value) }
+fn main() {
+    let top = Wrapper(u8) { value: 255 }
+    print(advance(Wrapper(u8), top))
+}

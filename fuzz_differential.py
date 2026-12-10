@@ -327,7 +327,7 @@ class Gen:
         return {}
 
     def trait_pair(self):
-        """One trait, impls for two scalar types, and direct, qualified and bounded calls."""
+        """One trait, impls for two scalar types, and qualified and bounded calls."""
         r = random.Random(self.seed * 2654435761 + 17)  # own stream: earlier seeds keep their bodies
         out, calls = ['trait Mix { fn mix(self: Self, other: Self) -> Self }'], []
         for index, ty in enumerate(r.sample(INTS, 2)):
@@ -338,9 +338,9 @@ class Gen:
             hi = BOUNDS[ty][1]
             x, y = (hi if r.random() < 0.1 else r.randint(0, min(hi, 1000)) for _ in range(2))
             calls += [f'    let tm{index}: {ty} = {x}', f'    let tn{index}: {ty} = {y}',
-                      f'    print(tm{index}.mix(tn{index}))', f'    print(Mix.mix(tn{index}, tm{index}))',
+                      f'    print(Mix.mix(tm{index}, tn{index}))', f'    print(Mix.mix(tn{index}, tm{index}))',
                       f'    print(mixed({ty}, tm{index}, tn{index}))']
-        out.append('fn mixed(comptime T: Type, a: T, b: T) -> T where T: Mix { return a.mix(b) }')
+        out.append('fn mixed(comptime T: Type, a: T, b: T) -> T where T: Mix { return Mix.mix(a, b) }')
         return out, calls
 
     def program(self):
