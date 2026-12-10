@@ -158,7 +158,7 @@ class RefPlainAggregateTests(unittest.TestCase):
         self.compare(OWNING + OWNING_FIELD, 503 * 10 + 7 + 2 * 100000)
 
     def test_owning_element_projections_stay_read_only(self):
-        self.reject(OWNING + 'fn f(rows: mut Buffer(Row)) { rows[0].inner=Inner{x:1,y:1} }', ('E110',))
+        self.reject(OWNING + 'fn f(rows: ref Buffer(Row)) { rows[0].inner=Inner{x:1,y:1} }', ('E110',))
         self.reject(OWNING + 'fn f(rows: ref Buffer(Row)) { for r in rows { r.inner.x=1 } }', ('E110',))
 
 
