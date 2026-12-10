@@ -24,6 +24,7 @@ IMPORTS = {
 }
 OS_QUERIES = {"os.args": "args", "os.env": "env"}
 OS_MESSAGES = ("environment variable not set", "host query failed", "allocation failed")
+OS_QUERY_ATTEMPTS = 3
 
 
 def install_io_imports(backend):
@@ -246,22 +247,26 @@ def install_os_helpers(backend):
     if getattr(backend, "wasi", False) and backend.wasi_os_needed:
         from wasi_os import install_wasi_os
         backend.io_imports.update(install_wasi_os(backend, backend.wasi_os_needed))
+    kinds = backend.io_imports
     ty = Ty("error", Ty("buffer", Ty("u8")))
     layout = backend.layouts.layout(Ty("buffer", Ty("u8")), "wasm32")
     payload = backend.layouts.layout(ty, "wasm32").offset("value")
     alloc = backend.allocator
     backend.os_collect = {}
+    out, name, count, token, total, data, attempt = range(7)
     for kind in ("args", "env"):
-        if kind not in backend.io_imports:
+        if kind not in kinds:
             continue
-        out, name, count, token, total, data = range(6)
-        prefix = local_get(name) + local_get(count) if kind == "env" else b""
-        query = call(backend.io_imports[kind])
-
         def fail(message):
             return set_error(backend, local_get(out), ty, message) + OP["return"]
 
-        code = prefix + const(0, "i32") + const(0, "i32") + query + local_tee(total)
+        prefix = local_get(name) + local_get(count) if kind == "env" else b""
+        query = call(backend.io_imports[kind])
+        # A host whose answer changes between the sizing and the filling call is
+        # asked again: the block is released (an arena block too, so the arena
+        # can still reset) and the payload re-sized, at most OS_QUERY_ATTEMPTS times.
+        code = OP["loop"] + BLOCK_VOID
+        code += prefix + const(0, "i32") + const(0, "i32") + query + local_tee(total)
         code += const(-1, "i32") + OP["i32.eq"] + OP["if"] + BLOCK_VOID + fail(OS_MESSAGES[0]) + OP["end"]
         code += local_get(total) + const(0, "i32") + OP["i32.lt_s"] + OP["if"] + BLOCK_VOID + fail(OS_MESSAGES[1]) + OP["end"]
         code += local_get(total) + OP["i32.eqz"] + OP["if"] + BLOCK_VOID + OP["return"] + OP["end"]
@@ -269,14 +274,16 @@ def install_os_helpers(backend):
         code += local_get(token) + local_get(total) + OP["i64.extend_i32_u"] + call(alloc.allocate_from) + local_tee(data)
         code += OP["i32.eqz"] + OP["if"] + BLOCK_VOID + fail(OS_MESSAGES[2]) + OP["end"]
         code += prefix + local_get(data) + local_get(total) + query + local_get(total) + OP["i32.ne"]
-        # An arena block stays until the arena resets; a system block is released.
-        code += OP["if"] + BLOCK_VOID + local_get(token) + OP["i64.eqz"] + OP["if"] + BLOCK_VOID + local_get(data) + call(alloc.release) + OP["end"]
+        code += OP["if"] + BLOCK_VOID + local_get(data) + call(alloc.release)
+        code += local_get(attempt) + const(1, "i32") + OP["i32.add"] + local_tee(attempt)
+        code += const(OS_QUERY_ATTEMPTS, "i32") + OP["i32.lt_u"] + OP["br_if"] + b"\x01"
         code += fail(OS_MESSAGES[1]) + OP["end"]
+        code += OP["end"]
         code += local_get(out) + local_get(data) + memory_op("i32.store", offset=payload + layout.offset("data"))
         code += local_get(out) + local_get(total) + OP["i64.extend_i32_u"] + memory_op("i64.store", offset=payload + layout.offset("len"))
         code += local_get(out) + local_get(total) + OP["i64.extend_i32_u"] + memory_op("i64.store", offset=payload + layout.offset("capacity"))
         index = backend.module.declare_function(("i32", "i32", "i32", "i64"), None)
-        backend.module.define_function(index, ("i32", "i32"), code)
+        backend.module.define_function(index, ("i32", "i32", "i32"), code)
         backend.os_collect[kind] = index
 
 
