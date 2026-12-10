@@ -35,9 +35,9 @@ heap fallback is used by this parser. Map bucket growth retains its original
 slab domain, while new bucket/key/scratch allocations explicitly receive the
 same supplied arena.
 
-The composite slab moves into the map as its stored key, so composite bytes are
-written once; a duplicate or failed insert releases it, but its bump charge is
-retained. Every successful carve, including a
+The map copies the composite slab's bytes into its arena key buffer and
+releases the slab; a duplicate or failed insert releases it too. Each release
+keeps its bump charge. Every successful carve, including a
 zero-capacity descriptor, charges a 16-byte header plus payload rounded to 16
 bytes. Growth stages a new slab and releases the previous one without restoring
 bump space. A failed individual carve does not advance the bump. A failed map

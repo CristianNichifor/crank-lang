@@ -293,8 +293,9 @@ Stored references, mutable wrappers, owner extraction, whole-wrapper pointer
 printing/equality and public borrowed exports are rejected. No public ABI,
 allocator policy or collection layout changed.
 
-Map/KeyMap `get_ref` borrows values; `get_key_ref` borrows stored keys. Set/KeySet
-`get_ref` borrows stored keys. Lookups allocate nothing, retain the containing
+Map/KeyMap `get_ref` borrows values; KeyMap `get_key_ref` and Map `find_key` with
+`key_bytes` borrow stored keys. KeySet `get_ref` and Set `find_member` with
+`member_bytes` borrow stored keys. Lookups allocate nothing, retain the containing
 collection/domain roots and release query-key dependencies after the call.
 Existing copy/consume APIs remain unchanged. See [BORROWED-LOOKUP.md](BORROWED-LOOKUP.md).
 
