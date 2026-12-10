@@ -15,49 +15,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from frontend import Parser  # noqa: E402
-from fix_imports import rewrite_source, Refusal, _significant, _receiver_start  # noqa: E402
+from fix_imports import rewrite_source, Refusal, _significant, receiver_start  # noqa: E402
 from modules import _COLLECTION_IMPORT  # noqa: E402
 
 SKIP = {"test_fix_imports.py", "test_collection_deprecations.py"}
 LEGACY = re.compile(r"import core\.[A-Za-z_.]+\.\{")
 SOURCE_HINT = re.compile(r"\bfn\s+\w+\s*\(|\bimport\b")
 PLACEHOLDER = str(ROOT / "tests" / "_inline_source.uni")
-
-
-_CLOSERS = {")": "(", "]": "[", "}": "{"}
-
-
-def receiver_start(tokens, index):
-    """First token of the postfix expression ending at tokens[index], literals included."""
-    token = tokens[index]
-    if token.text != "}":
-        return _receiver_start(tokens, index)
-    depth = 0
-    while index >= 0:
-        if tokens[index].text == "}": depth += 1
-        elif tokens[index].text == "{":
-            depth -= 1
-            if depth == 0: break
-        index -= 1
-    index -= 1  # the literal's type: Name, Name(args), pkg.Name or [N]T
-    if index < 0: return None
-    if tokens[index].text == ")":
-        start = _receiver_start(tokens, index)
-        return start
-    if tokens[index].kind != "id": return None
-    while index >= 2 and tokens[index - 1].text == "." and tokens[index - 2].kind == "id":
-        index -= 2
-    while index >= 1 and tokens[index - 1].text == "]":
-        depth = 0
-        while index >= 1:
-            index -= 1
-            if tokens[index].text == "]": depth += 1
-            elif tokens[index].text == "[":
-                depth -= 1
-                if depth == 0: break
-    if tokens[index - 1].text in {")", "]", "}"} or tokens[index - 1].kind == "id":
-        return None  # a statement boundary we cannot see lexically
-    return index
 
 
 EXTRA_NAMESPACES = set()
