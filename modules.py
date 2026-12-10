@@ -141,14 +141,14 @@ def parse_import(node):
         raise Fault("E203", "Use selective imports: import math.{sum,average}", node.token)
     match = _COLLECTION_IMPORT.fullmatch(node.value)
     if not match:
-        raise Fault("E208", "Malformed collection import", node.token,
+        raise Fault("E290", "Malformed collection import", node.token,
                     'Write import "core:text" or import "core:text" as t; collection imports are qualified only')
     collection, module_path, alias = match.groups()
     if collection not in COLLECTION_ROOTS:
-        raise Fault("E209", f"Unknown collection {collection}", node.token,
+        raise Fault("E291", f"Unknown collection {collection}", node.token,
                     "Known collections: " + ", ".join(sorted(COLLECTION_ROOTS)))
     if collection == "base" and module_path not in BASE_MODULES:
-        raise Fault("E210", f"Module {module_path} is not part of base:", node.token,
+        raise Fault("E292", f"Module {module_path} is not part of base:", node.token,
                     f'base: holds only freestanding modules; import "core:{module_path}"')
     module_name = f"{collection}:{module_path}"
     return module_name, (), alias or module_path.rsplit('/', 1)[-1]
@@ -290,7 +290,7 @@ class ModuleLoader:
             symbols = self.visit(target, import_token=n.token)
             if namespace is not None:
                 if namespace in namespaces or namespace in imported or namespace in renamed:
-                    self.error("E211", f"Namespace {namespace} conflicts with another module symbol", n.token,
+                    self.error("E293", f"Namespace {namespace} conflicts with another module symbol", n.token,
                                f'Rename it: import "{module_name}" as other_name')
                 namespaces[namespace] = (
                     module_name, symbols,
@@ -301,12 +301,12 @@ class ModuleLoader:
                     self.error("E204", f"{name} is exported by {module_name} only to core.* modules", n.token)
                 if name in imported or name in renamed: self.error("E104", f"Import conflicts with declaration {name}", n.token)
                 if name in namespaces:
-                    self.error("E211", f"Namespace {name} conflicts with another module symbol", n.token)
+                    self.error("E293", f"Namespace {name} conflicts with another module symbol", n.token)
                 imported[name] = symbols[name]
         mapping = {**imported, **renamed}
         def qualified(namespace, member, token):
             if namespace not in namespaces:
-                self.error("E212", f"Unknown namespace {namespace}", token,
+                self.error("E294", f"Unknown namespace {namespace}", token,
                            f'Bind it with a collection import such as import "core:{namespace}"')
             module_name, symbols, core_only = namespaces[namespace]
             if member not in symbols:
@@ -361,7 +361,7 @@ class ModuleLoader:
             if n.kind in {"fn","foreign_allocator","type","context","enum","record"}: n.value=mapping.get(n.value,n.value)
             if n.kind == "name":
                 if n.value in namespaces:
-                    self.error("E212", f"Namespace {n.value} is not a value", n.token,
+                    self.error("E294", f"Namespace {n.value} is not a value", n.token,
                                f"Call one of its exported functions: {n.value}.name(...)")
                 n.value=mapping.get(n.value,n.value)
             if strict and not entry and n.kind == "arm" and n.attrs["enum"] not in mapping and n.attrs["enum"] not in parameters:
@@ -432,7 +432,7 @@ class ModuleLoader:
                 if node.kind in {"bind","param","for"} and node.value in mapping:
                     self.error("E205", f"Local name {node.value} shadows a module symbol", node.token)
                 if node.kind in {"bind","param","for"} and node.value in namespaces:
-                    self.error("E211", f"Local name {node.value} shadows an imported namespace", node.token)
+                    self.error("E293", f"Local name {node.value} shadows an imported namespace", node.token)
                 if node.kind == "destructure":
                     for binding in node.attrs["pattern"].values():
                         if binding.value in mapping: self.error("E205", f"Local name {binding.value} shadows a module symbol", binding.token)

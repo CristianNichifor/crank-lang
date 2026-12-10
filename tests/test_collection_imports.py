@@ -15,10 +15,10 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / 'tests/pass/collection-imports.uni'
 EXPECTED = ['2', '105', 'true', '63', '42', '1', '1', '0']
 REJECTED = {
-    'collection-malformed': 'E208', 'collection-selective': 'E208',
-    'collection-unknown': 'E209', 'collection-base-membership': 'E210',
-    'collection-namespace-conflict': 'E211', 'collection-namespace-shadow': 'E211',
-    'collection-namespace-value': 'E212', 'collection-unknown-namespace': 'E212',
+    'collection-malformed': 'E290', 'collection-selective': 'E290',
+    'collection-unknown': 'E291', 'collection-base-membership': 'E292',
+    'collection-namespace-conflict': 'E293', 'collection-namespace-shadow': 'E293',
+    'collection-namespace-value': 'E294', 'collection-unknown-namespace': 'E294',
     'collection-unknown-member': 'E204', 'collection-core-only-member': 'E204',
     'collection-missing-module': 'E202',
 }

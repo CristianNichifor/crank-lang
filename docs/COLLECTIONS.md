@@ -30,12 +30,12 @@ import "core:bytebuf" as bytes  // binds namespace bytes
 
 - The string is `collection:path`; `path` is `/`-separated identifiers.
 - Imports are **qualified only**. A collection import has no selective form
-  (`import "core:text".{Text}` is E208).
+  (`import "core:text".{Text}` is E290).
 - Functions are called as `text.from_bytes(b)`; types are written `text.Text`
   and `lists.List(i32)` in type positions.
-- A namespace is not a value: it cannot be passed, stored or printed (E212).
+- A namespace is not a value: it cannot be passed, stored or printed (E294).
 - A namespace name must be unique among the module's declarations, selected
-  names and other namespaces, and a local binding may not shadow it (E211).
+  names and other namespaces, and a local binding may not shadow it (E293).
   Use `as` to resolve a clash.
 - Importing the same file twice under two namespaces is legal and loads it once.
 
@@ -46,7 +46,7 @@ The owner of a call `a.f(x)` is always a namespace: a module namespace
 (`Verify.verify(x)`, `Shape.Circle(r)`). `value.method()` is not call syntax.
 Today the checker still accepts `value.f(x)` as `f(value, x)` (uniform call).
 That form is deprecated by this document: slice 2 warns, a later slice
-rejects it with E213. New library code must not use it.
+rejects it with E295. New library code must not use it.
 
 ## Visibility
 
@@ -76,8 +76,8 @@ Migration of the keyword (design only in slice 1, no source edits):
 
 A collection import resolves in exactly one place:
 
-1. Split `collection:path`. Unknown collection: E209.
-2. `base:` admits only the modules listed in the mapping below: E210 otherwise.
+1. Split `collection:path`. Unknown collection: E291.
+2. `base:` admits only the modules listed in the mapping below: E292 otherwise.
 3. The target is `<root>/<path>.uni`. Nothing beside the importer is searched,
    so a local `core/text.uni` cannot shadow `core:text`.
 4. A missing file is E202, a cycle E201, as for any import.
@@ -173,7 +173,7 @@ move that spelling warns for one release and is then an unknown module.
 ## `vendor:`
 
 Defined now; **no binding ships until a real program needs one**, and
-`import "vendor:..."` is E209 until then. Each binding is one directory:
+`import "vendor:..."` is E291 until then. Each binding is one directory:
 
 ```
 vendor/simdjson/
@@ -240,12 +240,14 @@ build for freestanding Wasm. The compiler driver stays outside `core:`.
 | --- | --- |
 | E202 | collection module file not found |
 | E204 | `ns.name` is not exported, or is exported only to its package |
-| E208 | malformed collection import, including a selective form |
-| E209 | unknown collection |
-| E210 | module is not part of `base:` |
-| E211 | namespace conflicts with a declaration, a selected name or another namespace, or a local shadows it |
-| E212 | namespace used as a value, or `ns.Type` names an unbound namespace |
-| E213 | reserved: `value.method()` call syntax |
+| E290 | malformed collection import, including a selective form |
+| E291 | unknown collection |
+| E292 | module is not part of `base:` |
+| E293 | namespace conflicts with a declaration, a selected name or another namespace, or a local shadows it |
+| E294 | namespace used as a value, or `ns.Type` names an unbound namespace |
+| E295 | reserved: `value.method()` call syntax |
+
+E2xx blocks by feature: E201-E207 modules, E210-E219 C interop, E220-E239 traits, E240-E249 handles, E250-E269 concurrency, E270-E279 context sets, E280-E289 sticky allocation, E290-E299 collection imports; E300-E309 is the `task_scope` concurrency proposal.
 
 ## Slices
 
@@ -253,7 +255,7 @@ build for freestanding Wasm. The compiler driver stays outside `core:`.
 - `import "core:<name>"`, `import "base:<name>"` and `as`, served from `core/`.
 - Qualified calls, including generic functions with type operands, and
   qualified types in type positions.
-- E208 to E212, and E204/E202 for qualified names.
+- E290 to E294, and E204/E202 for qualified names.
 - Fixtures `tests/pass/collection-imports.uni`, `tests/reject/collection-*.uni`;
   tests in `tests/test_collection_imports.py` (four backends, identical emitted
   C and Direct Wasm for the two spellings, zero probes, session reuse).
