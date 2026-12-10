@@ -261,11 +261,11 @@ build for freestanding Wasm. The compiler driver stays outside `core:`.
 | E294 | namespace used as a value, or `ns.Type` names an unbound namespace |
 | E295 | reserved: `value.method()` call syntax |
 | E296 | invalid collection table: a built-in name rebound, a root that is not a directory, two names for one directory, or a malformed `crank.toml` |
-| E297 | warning: legacy selective import of a bundled `core.*` module (`--deprecations`) |
-| E298 | warning: `export` or `export(core)`; write `pub` or `pub(package)` (`--deprecations`) |
-| E299 | warning: a `value.method()` call; call the function by its qualified name (`--deprecations`) |
+| E806 | warning: legacy selective import of a bundled `core.*` module (`--deprecations`) |
+| E807 | warning: `export` or `export(core)`; write `pub` or `pub(package)` (`--deprecations`) |
+| E808 | warning: a `value.method()` call; call the function by its qualified name (`--deprecations`) |
 
-E2xx blocks by feature: E201-E207 modules, E210-E219 C interop, E220-E239 traits, E240-E249 handles, E250-E269 concurrency, E270-E279 context sets, E280-E289 sticky allocation, E290-E299 collection imports; E300-E309 is the `task_scope` concurrency proposal.
+E2xx blocks by feature: E201-E207 modules, E210-E219 C interop, E220-E239 traits, E240-E249 handles, E250-E269 concurrency, E270-E279 context sets, E280-E289 sticky allocation, E290-E808 collection imports; E300-E309 is the `task_scope` concurrency proposal.
 
 ## Slices
 
@@ -298,7 +298,7 @@ Not in slice 1:
 - `pub` and `pub(package)` are accepted next to `export` and `export(core)`.
   `pub(package)` applies to every exportable declaration and is importable
   from the declaring file's directory and its subdirectories.
-- E297 for a legacy selective import of `core.*` from a module outside
+- E806 for a legacy selective import of `core.*` from a module outside
   `core/`. The warning is opt-in (`--deprecations`) until the sources are
   rewritten, because every current program would report it.
 - Tests in `tests/test_collection_roots.py`.

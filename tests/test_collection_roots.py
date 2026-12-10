@@ -1,5 +1,5 @@
 """Collection imports, slice 2 (docs/COLLECTIONS.md): named roots, qualified
-enums, records and type operands, pub and pub(package), E297."""
+enums, records and type operands, pub and pub(package), E806."""
 import subprocess
 import sys
 import tempfile
@@ -151,13 +151,13 @@ class CollectionRootTests(unittest.TestCase):
         loader = modules.ModuleLoader()
         loader.discover(entry)
         warning, = loader.deprecations()
-        self.assertEqual((warning.code, warning.token.line), ('E297', 1))
+        self.assertEqual((warning.code, warning.token.line), ('E806', 1))
         self.assertIn('import "core:utf8"', warning.hint)
         self.assertIn('utf8.validate', warning.hint)
         quiet = self.run_cli('check', entry=entry)
-        self.assertEqual((quiet.returncode, 'E297' in quiet.stderr), (0, False), quiet.stderr)
+        self.assertEqual((quiet.returncode, 'E806' in quiet.stderr), (0, False), quiet.stderr)
         loud = self.run_cli('check', '--deprecations', entry=entry)
-        self.assertEqual((loud.returncode, loud.stderr.count('E297')), (0, 1), loud.stderr)
+        self.assertEqual((loud.returncode, loud.stderr.count('E806')), (0, 1), loud.stderr)
 
     def test_semantic_session_hits_after_a_named_root_moves(self):
         self.write('app/crank.toml', '[collections]\ngeo = "../packages"\n')
