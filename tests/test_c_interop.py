@@ -115,6 +115,46 @@ class NativeCallbackTest(unittest.TestCase):
         result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
         self.assertNotEqual(result.returncode, 0)
 
+    def test_callback_from_another_thread_traps(self):
+        # The foreign call raises the depth on the calling thread only.
+        out = self.build(CALLBACK_FROM_OTHER_THREAD)
+        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, '')
+
+    def test_retained_callback_runs_inside_a_later_foreign_call(self):
+        # INTEROP-DESIGN 1.5 item 4: the later call is inside another foreign call.
+        out = self.build(CALLBACK_RETAINED)
+        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.split()[:2], ['40', '2'])
+
+
+CALLBACK_FROM_OTHER_THREAD = r'''
+#include <pthread.h>
+#include <stdint.h>
+static int32_t (*callback)(int32_t);
+static int32_t seen;
+static void *other(void *unused) { (void)unused; seen = callback(1); return 0; }
+int32_t call_twice(int32_t (*f)(int32_t), int32_t x) {
+    pthread_t thread;
+    callback = f;
+    pthread_create(&thread, 0, other, 0);
+    pthread_join(thread, 0);
+    return seen + x;
+}
+double point_norm2(void) { return 0; }
+int32_t is_null(const void *p) { return p == 0; }
+'''
+
+CALLBACK_RETAINED = r'''
+#include <stdint.h>
+static int32_t (*kept)(int32_t);
+int32_t call_twice(int32_t (*f)(int32_t), int32_t x) { kept = f; return x; }
+double point_norm2(void) { return kept(1); }
+int32_t is_null(const void *p) { return p == 0; }
+'''
+
 
 NON_NULL_C = r'''
 #include <stdint.h>
