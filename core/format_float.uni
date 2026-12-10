@@ -131,6 +131,27 @@ fn push_integer(out: mut Buffer(u8), value: u64) -> !void {
     return
 }
 
+// Append the shortest round-trip decimal text of the f32 with these IEEE bits.
+export fn append_f32_bits(out: mut Buffer(u8), bits: u32) -> !void {
+    let negative = (bits >> 31) != 0
+    let biased = ((bits >> 23) & 255) as i32
+    let mantissa = (bits & 8388607) as u64
+    if biased == 255 {
+        if mantissa != 0 { try push_bytes(mut out, 110, 97, 110); return }
+        if negative { try buffer_push(mut out, 45 as u8) }
+        try push_bytes(mut out, 105, 110, 102)
+        return
+    }
+    if negative { try buffer_push(mut out, 45 as u8) }
+    if biased == 0 and mantissa == 0 { try push_bytes(mut out, 48, 46, 48); return }
+    if biased == 0 {
+        try append_finite(mut out, mantissa, 0 - 149, false)
+        return
+    }
+    try append_finite(mut out, mantissa + 8388608, biased - 150, mantissa == 0 and biased > 1)
+    return
+}
+
 // Append the shortest round-trip decimal text of the f64 with these IEEE bits.
 export fn append_f64_bits(out: mut Buffer(u8), bits: u64) -> !void {
     let negative = (bits >> 63) != 0
@@ -144,12 +165,17 @@ export fn append_f64_bits(out: mut Buffer(u8), bits: u64) -> !void {
     }
     if negative { try buffer_push(mut out, 45 as u8) }
     if biased == 0 and mantissa == 0 { try push_bytes(mut out, 48, 46, 48); return }
-    mut f = mantissa
-    mut e: i32 = 0 - 1074
-    if biased != 0 {
-        f = mantissa + 4503599627370496
-        e = biased - 1075
+    if biased == 0 {
+        try append_finite(mut out, mantissa, 0 - 1074, false)
+        return
     }
+    try append_finite(mut out, mantissa + 4503599627370496, biased - 1075, mantissa == 0 and biased > 1)
+    return
+}
+
+// Append the shortest decimal that rounds back to f * 2^e, where unequal
+// marks a power of two whose lower neighbour is half as far as the upper.
+fn append_finite(out: mut Buffer(u8), f: u64, e: i32, unequal: bool) -> !void {
     // Integers below 2^53 print exactly as their digits: every neighbour is
     // at most 1 away, so no shorter digit string round-trips.
     if e <= 0 and e >= 0 - 52 {
@@ -166,7 +192,6 @@ export fn append_f64_bits(out: mut Buffer(u8), bits: u64) -> !void {
     if e < 0 { magnitude_e = 0 - e }
     let width = ((magnitude_e + 96) / 32 + 1) as usize
     let even = (f & 1) == 0
-    let unequal = mantissa == 0 and biased > 1
     mut r = try buffer_fill(width, 0 as u64)
     mut s = try buffer_fill(width, 0 as u64)
     mut mp = try buffer_fill(width, 0 as u64)

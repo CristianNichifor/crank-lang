@@ -25,5 +25,34 @@ class FormatFloatTests(unittest.TestCase):
         self.assertEqual(result.stdout.decode().splitlines(), [repr(v) for v in values])
 
 
+def shortest_f32(bits):
+    value = struct.unpack("<f", struct.pack("<I", bits))[0]
+    if math.isnan(value): return "nan"
+    if math.isinf(value) or value == 0: return repr(value)
+    for digits in range(1, 10):
+        text = "%.*e" % (digits - 1, value)
+        try: packed = struct.pack("<f", float(text))
+        except OverflowError: continue
+        # A string of at most nine digits is also the shortest f64 text of
+        # its own value, so repr lays it out the way the formatter does.
+        if packed == struct.pack("<I", bits): return repr(float(text))
+    raise AssertionError(bits)
+
+
+class FormatFloat32Tests(unittest.TestCase):
+    def test_native_and_direct_wasm_print_shortest_f32(self):
+        rng = random.Random(11)
+        words = [struct.unpack("<I", struct.pack("<f", v))[0] for v in (0.1, 1.5, 16777216.0, 1e-45, 3.4028234663852886e38)]
+        words += [0x80000000, 0x7f800000, 0xff800000, 0x7fc00000, 0x00800000, 0x7f7fffff]
+        words += [rng.getrandbits(32) for _ in range(300)] + [rng.getrandbits(23) for _ in range(50)]
+        data = b"".join(struct.pack("<I", w) for w in words)
+        for backend in ("native", "direct-wasm"):
+            with self.subTest(backend=backend):
+                result = subprocess.run([sys.executable, str(ROOT / "uni.py"), "run", "--backend", backend,
+                                         str(ROOT / "examples" / "format-float32.uni")],
+                                        input=data, capture_output=True, check=True, timeout=300)
+                self.assertEqual(result.stdout.decode().splitlines(), [shortest_f32(w) for w in words])
+
+
 if __name__ == "__main__":
     unittest.main()
