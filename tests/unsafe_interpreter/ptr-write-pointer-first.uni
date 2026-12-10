@@ -1,0 +1,19 @@
+// expect: 1 2 R030
+import "base:ptr"
+
+fn target() -> MutPtr(i32) {
+    print(1)
+    return ptr.null(i32)
+}
+
+fn noisy() -> i32 {
+    print(2)
+    return 3
+}
+
+fn main() -> i32 {
+    unsafe {
+        ptr.write(target(), noisy())
+    }
+    return 0
+}

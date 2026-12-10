@@ -673,12 +673,13 @@ class Interpreter:
         if value is None: self.raw_trap("R034", n)
         return value
     def raw_write(self, n):
-        # assert((value or true) and (1 / address == 0)), value first
+        # assert((value or true) and (1 / address == 0)): strict left to
+        # right, so the pointer, then the value, then the access check.
         evaluated, checked = n.children[1].children
         value_node = evaluated.children[0]
         if "raw_value" in value_node.attrs: value_node = value_node.children[0]
-        value = self.expr(value_node)
         address = self.expr(checked.children[0].children[1])
+        value = self.expr(value_node)
         self.raw_place(address, n).set(value)
         return None
     def raw_offset(self, n):

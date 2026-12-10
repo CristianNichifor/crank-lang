@@ -308,8 +308,10 @@ class CBackend:
             evaluated, checked = n.children[1].children
             value_node = evaluated.children[0]
             if "raw_value" in value_node.attrs: value_node = value_node.children[0]
+            # Strict left to right: the pointer, then the value, then the check.
+            address_node = checked.children[0].children[1]
+            address = self.temporary(self.ty(address_node), self.expr(address_node), track=False)
             value = self.temporary(self.ty(value_node), self.expr(value_node), track=False)
-            address = self.expr(checked.children[0].children[1])
             self.line(f"if (!{address}) uni_trap();")
             self.line(f"__builtin_memcpy((void *)({word}){address}, &{value}, sizeof {value});")
             return "0"
