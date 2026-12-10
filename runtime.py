@@ -679,8 +679,21 @@ class Interpreter:
         bits = int(type_name[1:])
         mask = (1 << bits) - 1
         raw = values[0] & mask
-        if name in {"int.count_ones", "int.leading_zeros", "int.trailing_zeros"}:
-            if name == "int.count_ones": result = raw.bit_count()
+        signed = type_name.startswith("i")
+        low, high = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if signed else (0, mask)
+        if name in {"int.saturating_add", "int.saturating_sub", "int.saturating_mul"}:
+            a, b = values
+            exact = a + b if name == "int.saturating_add" else a - b if name == "int.saturating_sub" else a * b
+            return min(max(exact, low), high)
+        if name in {"int.floor_div", "int.floor_rem"}:
+            a, b = values
+            if b == 0: raise Fault("R005", "Division by zero", n.token)
+            if name == "int.floor_rem": return a % b
+            if not low <= a // b <= high: raise Fault("R002", f"Integer overflow for {type_name}: {a // b}", n.token)
+            return a // b
+        if name in {"int.count_ones", "int.leading_zeros", "int.trailing_zeros", "int.byte_swap"}:
+            if name == "int.byte_swap": result = int.from_bytes(raw.to_bytes(bits // 8, "little"), "big")
+            elif name == "int.count_ones": result = raw.bit_count()
             elif name == "int.leading_zeros": result = bits - raw.bit_length()
             else: result = bits if raw == 0 else (raw & -raw).bit_length() - 1
         else:
@@ -689,6 +702,9 @@ class Interpreter:
                 if not 0 <= b < bits: raise Fault("R005", f"Rotate count {b} is outside 0..{bits - 1}", n.token)
                 count = b if name == "int.rotate_left" else (bits - b) % bits
                 result = ((raw << count) | (raw >> (bits - count))) & mask
+            elif name == "int.wrapping_shift_left":
+                if not 0 <= b < bits: raise Fault("R005", f"Shift amount must be in 0..{bits - 1}", n.token)
+                result = (raw << b) & mask
             else:
                 a = values[0]
                 result = (a + b if name == "int.wrapping_add" else a - b if name == "int.wrapping_sub" else a * b) & mask

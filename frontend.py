@@ -262,10 +262,18 @@ BYTEBUF_INTRINSICS = BYTEBUF_MUTATION_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS
     "bytebuf_with_capacity", "bytebuf_with_capacity_in", "bytebuf_into_bytes",
 }
 # base:int and base:float operations, spelled qualified at the call site.
-INT_BINARY_INTRINSICS = frozenset({"int.wrapping_add", "int.wrapping_sub", "int.wrapping_mul", "int.rotate_left", "int.rotate_right"})
-INT_UNARY_INTRINSICS = frozenset({"int.count_ones", "int.leading_zeros", "int.trailing_zeros"})
+INT_BINARY_INTRINSICS = frozenset({"int.wrapping_add", "int.wrapping_sub", "int.wrapping_mul", "int.rotate_left", "int.rotate_right",
+                                   "int.wrapping_shift_left", "int.saturating_add", "int.saturating_sub", "int.saturating_mul",
+                                   "int.floor_div", "int.floor_rem"})
+INT_UNARY_INTRINSICS = frozenset({"int.count_ones", "int.leading_zeros", "int.trailing_zeros", "int.byte_swap"})
+# Take a type operand and fold to a constant in the checker, so no backend sees them.
+INT_TYPE_INTRINSICS = frozenset({"int.min_value", "int.max_value"})
+# The second operand is a count that must be in 0..width-1, or a divisor that must be nonzero.
+INT_COUNT_INTRINSICS = frozenset({"int.rotate_left", "int.rotate_right", "int.wrapping_shift_left"})
+INT_DIVISION_INTRINSICS = frozenset({"int.floor_div", "int.floor_rem"})
+TRAPPING_NUMERIC_INTRINSICS = INT_COUNT_INTRINSICS | INT_DIVISION_INTRINSICS
 FLOAT_INTRINSICS = frozenset({"float.sqrt"})
-NUMERIC_INTRINSICS = INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS | FLOAT_INTRINSICS
+NUMERIC_INTRINSICS = INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS | INT_TYPE_INTRINSICS | FLOAT_INTRINSICS
 NUMERIC_INTRINSIC_INTEGERS = frozenset({"i32", "i64", "u32", "u64"})
 RESERVED_DECLARATIONS = TYPES | {"key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "sqrt", "context",
                                  "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le",
@@ -1914,6 +1922,23 @@ class Checker:
         if name == "live_allocations":
             if args: self.fail("E108", "live_allocations takes no arguments", n)
             return Ty("usize")
+        if name in INT_TYPE_INTRINSICS:
+            operand = args[0] if len(args) == 1 else None
+            if operand is None or operand.kind != "name" or operand.value not in NUMERIC_INTRINSIC_INTEGERS:
+                self.fail("E380", f"{name} expects one integer type", operand or n,
+                          f"It accepts {', '.join(sorted(NUMERIC_INTRINSIC_INTEGERS))}.")
+            ty = Ty(operand.value)
+            bits = int(ty.name[1:])
+            signed = ty.name.startswith("i")
+            if name == "int.max_value":
+                n.kind, n.value, n.children = "literal", (1 << (bits - (1 if signed else 0))) - 1, []
+            elif signed:
+                literal = Node("literal", n.token, 1 << (bits - 1)); literal.attrs["resolved"] = ty
+                n.kind, n.value, n.children = "prefix", "-", [literal]
+            else:
+                n.kind, n.value, n.children = "literal", 0, []
+            n.attrs["resolved"] = ty
+            return ty
         if name in NUMERIC_INTRINSICS:
             arity = 2 if name in INT_BINARY_INTRINSICS else 1
             if len(args) != arity: self.fail("E108", f"{name} expects {arity} operand{'s' if arity > 1 else ''}", n)
@@ -1923,6 +1948,16 @@ class Checker:
                 self.fail("E380", f"{name} is not defined for {ty}", args[0],
                           f"It accepts {', '.join(sorted(domain))}.")
             for arg in args[1:]: self.expect_type(ty, self.value_expr(arg), arg)
+            if name in TRAPPING_NUMERIC_INTRINSICS:
+                operand = args[1]
+                constant = operand.value if operand.kind == "literal" and type(operand.value) is int else (
+                    -operand.children[0].value if operand.kind == "prefix" and operand.value == "-"
+                    and operand.children[0].kind == "literal" and type(operand.children[0].value) is int else None)
+                bits = int(ty.name[1:])
+                if constant is not None and name in INT_COUNT_INTRINSICS and not 0 <= constant < bits:
+                    self.fail("E382", f"{name} with count {constant} always traps", operand, f"The count must be in 0..{bits - 1}.")
+                if constant == 0 and name in INT_DIVISION_INTRINSICS:
+                    self.fail("E382", f"{name} by zero always traps", operand)
             return ty
         if name in {"wrapping_add", "wrapping_mul"}:
             # Modular u64 arithmetic for hashing; every other integer operator traps on overflow.

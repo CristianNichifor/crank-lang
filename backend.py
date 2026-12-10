@@ -702,7 +702,37 @@ class CBackend:
             builtin = "__builtin_clz" if name == "int.leading_zeros" else "__builtin_ctz"
             word = self.temporary(Ty(f"u{bits}"), a)
             return self.temporary(ty, f"({ctype})({word} ? {builtin}{suffix}({word}) : {bits})")
+        if name == "int.byte_swap": return self.temporary(ty, f"({ctype})__builtin_bswap{bits}({a})")
+        maximum = f"({ctype})(({unsigned})~({unsigned})0{' >> 1' if ty.name.startswith('i') else ''})"
+        if name.startswith("int.saturating_"):
+            x, y = self.temporary(ty, values[0]), self.temporary(ty, values[1])
+            operation = name.removeprefix("int.saturating_")
+            if ty.name.startswith("u"): clamp = "0" if operation == "sub" else maximum
+            else:
+                negative = f"({x} < 0) != ({y} < 0)" if operation == "mul" else f"{x} < 0"
+                clamp = f"({negative}) ? ({ctype})(-{maximum} - 1) : {maximum}"
+            if operation == "mul" and bits == 64: self.wide_multiply = True
+            result = self.temporary(ty, "0")
+            self.line(f"if (__builtin_{operation}_overflow({x}, {y}, &{result})) {result} = {clamp};")
+            return result
+        if name in {"int.floor_div", "int.floor_rem"}:
+            x, y = self.temporary(ty, values[0]), self.temporary(ty, values[1])
+            self.line(f"if ({y} == 0) uni_trap();")
+            if ty.name.startswith("u"): return self.temporary(ty, f"{x} {'/' if name == 'int.floor_div' else '%'} {y}")
+            if name == "int.floor_div":
+                self.line(f"if ({x} == ({ctype})(-{maximum} - 1) && {y} == -1) uni_trap();")
+                quotient = self.temporary(ty, f"{x} / {y}")
+                self.line(f"if ({x} % {y} != 0 && (({x} ^ {y}) < 0)) {quotient} -= 1;")
+                return quotient
+            # MIN % -1 is 0 here as with %, and must not reach the hardware remainder.
+            remainder = self.temporary(ty, f"{y} == -1 ? 0 : {x} % {y}")
+            self.line(f"if ({remainder} != 0 && (({remainder} ^ {y}) < 0)) {remainder} += {y};")
+            return remainder
         b = f"({unsigned})({values[1]})"
+        if name == "int.wrapping_shift_left":
+            count = self.temporary(Ty(f"u{bits}"), b)
+            self.line(f"if ({count} >= {bits}) uni_trap();")
+            return self.temporary(ty, f"({ctype})(({unsigned}){a} << {count})")
         if name in {"int.rotate_left", "int.rotate_right"}:
             count = self.temporary(Ty(f"u{bits}"), b)
             self.line(f"if ({count} >= {bits}) uni_trap();")
@@ -1341,7 +1371,7 @@ class CBackend:
         return "\n".join(lines)
     def helper_source(self):
         lines = []
-        if any(operator == "*" and plan_arithmetic(operator, ty).result.bits == 64 for ty, operator in self.helpers):
+        if getattr(self, "wide_multiply", False) or any(operator == "*" and plan_arithmetic(operator, ty).result.bits == 64 for ty, operator in self.helpers):
             lines.append(WASM_MULTI3)
         for ty, operator in sorted(self.helpers):
             plan = plan_arithmetic(operator, ty)
