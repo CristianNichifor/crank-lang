@@ -1193,7 +1193,15 @@ class MemoryEmitter(FunctionEmitter):
                 # This try reads the status, and the error only after a
                 # failure, so the push may leave the rest of a success unset.
                 self.status_only_push = source
+            scope = self.cleanup.current
+            mark = scope.mark()
             code, original = self.tee(self.expr(source), source_type)
+            # A call's result slot is this expression's own temporary: its
+            # payload can be the value itself, with no snapshot to copy and no
+            # result to zero, once its owner moves from the result to the
+            # payload (expr registers the payload when the try returns it).
+            adopted = (source.kind == "call" and is_aggregate(ty) and len(scope.owners) == mark + 1
+                       and scope.owners[mark].temporary and scope.owners[mark].ty == source_type)
             code += load(Ty("i32"), self.layout(source_type).offset("failed"))
             code += OP["if"] + BLOCK_VOID
             message = self.read(add_offset(local_get(original), self.layout(source_type).offset("error")), Ty("str"))
@@ -1204,8 +1212,11 @@ class MemoryEmitter(FunctionEmitter):
             else:
                 code += self.write(local_get(0), self.error_value(target, message), target)
                 code += self.emit_unwind(0) + self.epilogue() + OP["return"] + OP["end"]
-            return (code + self.read(add_offset(local_get(original), self.layout(source_type).offset("value")), ty)
-                    + self.clear(local_get(original), source_type))
+            payload = add_offset(local_get(original), self.layout(source_type).offset("value"))
+            if adopted and scope is self.cleanup.current and len(scope.owners) == mark + 1:
+                del scope.owners[mark]
+                return code + payload
+            return code + self.read(payload, ty) + self.clear(local_get(original), source_type)
         if k == "binary" and n.value == "catch":
             left, right = n.children
             source_type = left.attrs["resolved"]
