@@ -248,6 +248,21 @@ class CBackend:
         pointer = self.fresh(prefix)
         self.line(f"{'const ' if readonly else ''}{self.ctype(ty)} *{pointer} = &({value});")
         return f"(*{pointer})"
+    def index_value(self, index):
+        """Emit an index; `x - c` with a literal c folds into the bounds check.
+
+        Proof rule: for usize x and a literal 0 <= c < 2**63, x - c either is
+        exact or, when x < c, wraps to at least 2**64 - c >= 2**63. Every
+        length stays below 2**63 (backend_access), so the wrapped index fails
+        uni_index exactly where the checked subtraction would have trapped,
+        with nothing observable between the two.
+        """
+        if (index.kind == "binary" and index.value == "-" and self.ty(index) == Ty("usize")
+                and index.children[1].kind == "literal" and type(index.children[1].value) is int
+                and 0 <= index.children[1].value < 1 << 63 and id(index) not in self.call_count_sums):
+            left = self.expr(index.children[0])
+            return self.temporary(Ty("usize"), f"((uni_u64){left} - {index.children[1].value}ULL)")
+        return self.expr(index)
     def place(self, n):
         if n.kind == "deref":
             return f"(*{self.expr(n.children[0])})"
@@ -266,11 +281,11 @@ class CBackend:
             base, index = n.children
             raw = self.byte_storage(base)
             if raw is not None:
-                idx = self.expr(index)
+                idx = self.index_value(index)
                 checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(raw, self.ty(base))})")
                 return f"{raw}[{checked}]"
             value = self.base_place(base)
-            idx = self.expr(index)
+            idx = self.index_value(index) if id(n) not in self.repeated_indexes else self.expr(index)
             if n.attrs.get("proof") == "slab-brand":
                 # The brand proof gives id < len (SPEC "Proven check elision").
                 return f"({value}).data[(uni_u64){idx}]"
