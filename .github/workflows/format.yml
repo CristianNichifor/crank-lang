@@ -22,5 +22,7 @@ jobs:
         with:
           python-version: '3.14.0'
       - name: Check tracked .uni files are formatted
-        # Syntax-rejection fixtures do not parse and are left as written.
-        run: git ls-files -z '*.uni' | xargs -0 python3 uni.py fmt --check --skip-invalid
+        # Syntax-rejection fixtures do not parse and are left as written. The
+        # config-arena workload is pinned byte-for-byte by the A/B benchmark
+        # (benchmark_config_arena_ab.py SHARED), so it is formatted on its own.
+        run: git ls-files -z '*.uni' ':!examples/config-arena-report.uni' | xargs -0 python3 uni.py fmt --check --skip-invalid
