@@ -15,6 +15,64 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'selfhost' / 'emit-driver.uni'
 
 PROGRAMS = {
+    'while_compound_assignment': """
+fn total(limit: i32) -> i64 {
+    mut count: i32 = 0
+    mut sum: i64 = 1
+    while count < 10 {
+        count += 1
+        sum *= 3
+        sum -= 1
+    }
+    return sum
+}
+
+fn main() -> i32 {
+    let t = total(4)
+    return 0
+}
+""",
+    'if_else_branch_range': """
+fn scale(x: i32, y: u8) -> i32 {
+    mut total: i32 = 0
+    let small: i32 = x % 100
+    if small < 50 {
+        total = small * 1000
+    } else if small > 90 {
+        total = 2
+    } else {
+        total = 7
+    }
+    if y >= 3 {
+        total += 1
+    }
+    return total
+}
+
+fn main() -> i32 {
+    let r = scale(3, 4)
+    return r
+}
+""",
+    'break_continue_true_loop': """
+fn spin(n: u32) -> u32 {
+    mut i: u32 = 0
+    mut odd: u32 = 0
+    while true {
+        i += 1
+        if i > 20 { break }
+        if i % 2 == 0 { continue }
+        odd += 1
+    }
+    return odd
+}
+
+fn main() {
+    mut flag: bool = false
+    flag = spin(3) == 10
+    return
+}
+""",
     'inline_single_site': """
 fn add(a: i32, b: i32) -> i32 {
     return a + b
