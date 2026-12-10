@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO, TextIOWrapper
 from pathlib import Path
+from compiler_profile import phase
 from incremental_functions import FunctionReuseSession, _EmissionIdentity, _SnapshotMode, _scalar
 
 
@@ -220,9 +221,12 @@ class CEmissionSession:
                 # replayed bodies. Staging reads it without publishing it, so
                 # this factory can initialize the emitter before it escapes.
                 backend = object.__new__(CBackend)
-                backend._initialize(stage.ir, profile=profile,
-                                    _function_emission_reuse=transaction, _producer_owned=True)
-                source, manifest = backend.generate()
+                with phase("C backend setup"):
+                    backend._initialize(stage.ir, profile=profile,
+                                        _function_emission_reuse=transaction,
+                                        _producer_owned=True)
+                with phase("C emission"):
+                    source, manifest = backend.generate()
             except BaseException:
                 self._functions._validate()
                 raise
