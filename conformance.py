@@ -30,7 +30,7 @@ DIRECT_REQUIRED = {
     "examples/closures-escaping.uni", "examples/closures-escaping-move.uni",
     "examples/closures-escaping-fields.uni", "examples/closures-escaping-nested.uni",
     "examples/closures-escaping-views.uni", "examples/closures-escaping-exhausted.uni",
-    "examples/closures-escaping-callbacks.uni",
+    "examples/closures-escaping-callbacks.uni", "examples/closures-escaping-owned-callbacks.uni",
     "examples/freestanding-kernel.uni", "examples/bounded-memory.uni",
     "examples/expression-evaluator.uni", "examples/packet-report.uni",
     "tests/pass/private-runtime-names.uni",

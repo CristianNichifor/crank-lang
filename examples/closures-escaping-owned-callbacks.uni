@@ -1,0 +1,26 @@
+// A buffer element owning a closure that owns a buffer: drop runs through both.
+type Handler {
+    run: own fn(i32) -> i32
+}
+
+fn exercise() -> !i32 {
+    mut space = try arena(256)
+    mut handlers = try buffer_reserve(Handler, 2)
+    mut table = try buffer_reserve(i32, 1)
+    try buffer_push(mut table, 40)
+    let f = try closure_in(mut space, fn [move table](x: i32) -> i32 { return x + table[0] })
+    try buffer_push(mut handlers, Handler{run: move f})
+    mut total = 0
+    for h in handlers {
+        let run = ref h.run
+        total += run(2)
+    }
+    print("live", live_allocations())
+    return total
+}
+
+fn main() -> !void {
+    print("total", try exercise())
+    print("after", live_allocations())
+    return
+}
