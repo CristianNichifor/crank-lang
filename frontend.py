@@ -330,7 +330,12 @@ _PLAIN_SCALARS = frozenset(("i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"
 # base:ptr operations (UNSAFE-MODEL-DESIGN section 5.2). The import binds the
 # ptr namespace to these intrinsic symbols; "@" keeps them out of source.
 PTR_INTRINSIC_PREFIX = "@ptr."
-PTR_OPERATIONS = ("null", "is_null", "address", "equal", "size_of", "align_of")
+PTR_OPERATIONS = ("null", "is_null", "address", "equal", "size_of", "align_of", "read", "write", "offset",
+                  "of", "of_mut")
+# Operations that access memory through a pointer and need lexical unsafe.
+PTR_UNSAFE_OPERATIONS = frozenset(("read", "write", "offset", "of", "of_mut"))
+# Pointer sources over existing storage: ptr.of(ref place), ptr.of_mut(mut place).
+PTR_SOURCE_OPERATIONS = {"of": ("ref", "Ptr"), "of_mut": ("mut", "MutPtr")}
 # Target layout of plain scalars; identical on native64 and wasm32 because the
 # language fixes usize and isize at 64 bits.
 _SCALAR_LAYOUT = {"i8": 1, "u8": 1, "bool": 1, "i16": 2, "u16": 2, "i32": 4, "u32": 4,
@@ -344,6 +349,18 @@ def plain_layout(ty):
         return element and (element[0] * ty.size, element[1])
     size = _SCALAR_LAYOUT.get(ty.name) if not ty.args and ty.elem is None else None
     return size and (size, size)
+
+
+def pointer_words(ty):
+    """(words, alignment in words) of data made only of raw pointers, or None.
+
+    A pointer is one target word: 4 bytes on wasm32, 8 on native. Its size is
+    therefore a count of words that each backend scales by its own word.
+    """
+    if ty.name == "array" and isinstance(ty.size, int):
+        element = pointer_words(ty.elem)
+        return element and (element[0] * ty.size, element[1])
+    return (1, 1) if ty.name in RAW_POINTER_TYPES else None
 
 
 def plain_pointee(ty):
@@ -1046,10 +1063,6 @@ class Checker:
         elif pointee is None or not plain_pointee(pointee):
             self.fail("E370", f"{ty.name} cannot address {pointee if pointee is not None else 'this type'}", node,
                       "A raw pointer addresses Opaque or plain data: integers, floats, bool, fixed arrays of plain data, or another pointer.")
-        # Callback parameters are C values: the pointer arrives from C and is
-        # passed on, so the C boundary is the one place pointer storage exists.
-        if self.c_boundary: return
-        self.fail("E130", f"{ty.name}({pointee}) has no lowering until base:ptr operations land", node)
     def valid_type(self, ty, node, allow_slice=False):
         if mentions_ref(ty):
             if not allow_slice or not borrowed_type(ty):
@@ -1083,6 +1096,7 @@ class Checker:
         if ty.args:
             if ty.name in RAW_POINTER_TYPES:
                 self.admitted_pointee(ty, node)
+                return
             self.resolve_data_type(ty, node)
             return
         if ty.name in {"buffer", "slice", "array", "error"} and ty.elem is None:
@@ -1860,6 +1874,9 @@ class Checker:
             self.valid_type(target, n)
             if is_id(target) or (is_id(source) and not n.attrs.get("id_index")):
                 self.fail("E249", "An Id is not a number: use id_index to read it; only slab_push creates one", n)
+            if n.attrs.get("raw_address"):
+                # Internal base:ptr lowering: a raw pointer is an address word.
+                return target
             if source.name not in NUMBERS or target.name not in NUMBERS: self.fail("E103", "Only numeric casts are supported", n)
             return target
         if k == "prefix":
@@ -1921,13 +1938,17 @@ class Checker:
             return at
         self.fail("E199", f"Unsupported expression {k}", n)
     def check_ptr_operation(self, n, operation, args):
-        """Check a base:ptr call and fold it to a constant.
+        """Check a base:ptr call and lower it over the pointer's address word.
 
-        Pointer-typed storage stays rejected (E130) until pointers have a
-        lowering, so the only pointer a program can form is ptr.null used
-        directly as an operand; every operation over it is a constant.
+        Specialization erases Ptr and MutPtr to a usize address (ir.subst),
+        so the "raw_address" casts below are the only pointer conversions.
         """
-        arity = 2 if operation == "equal" else 1
+        arity = 2 if operation in ("equal", "write") else 1
+        if operation in PTR_UNSAFE_OPERATIONS and not self.unsafe_depth:
+            self.fail("E375", f"ptr.{operation} requires lexical unsafe", n)
+        if operation == "offset": return self.check_ptr_offset(n, args)
+        if operation in PTR_SOURCE_OPERATIONS: return self.check_ptr_source(n, operation, args)
+        if operation in PTR_UNSAFE_OPERATIONS: return self.check_ptr_access(n, operation, args)
         if len(args) != arity:
             self.fail("E108", f"ptr.{operation} expects {arity} argument{'s' if arity > 1 else ''}", n)
         if operation in ("null", "size_of", "align_of"):
@@ -1936,10 +1957,18 @@ class Checker:
                 self.fail("E370", f"ptr.{operation} cannot address {ty}", args[0],
                           "A raw pointer addresses Opaque or plain data: integers, floats, bool, fixed arrays of plain data, or another pointer.")
             if operation == "null":
-                if not self.pointer_operand:
-                    self.fail("E130", f"MutPtr({ty}) has no lowering until pointer storage lands; pass ptr.null directly to a ptr operation", n)
-                return Ty("MutPtr", args=(ty,))
+                result = Ty("MutPtr", args=(ty,))
+                zero = Node("cast", n.token, None, [Node("literal", n.token, 0)], {"type": Ty("usize")})
+                n.kind, n.value, n.children, n.attrs = "cast", None, [zero], {"type": result, "raw_address": True}
+                return self.expr(n)
             layout = plain_layout(ty)
+            words = pointer_words(ty) if layout is None else None
+            if words is not None:
+                # Target-sized: each backend scales the word count by its word.
+                count = words[0 if operation == "size_of" else 1]
+                n.kind, n.value, n.children = "cast", None, [Node("literal", n.token, 8 * count)]
+                n.attrs = {"type": Ty("usize"), "target_pointer_words": count}
+                return self.expr(n)
             if layout is None:
                 self.fail("E130", f"ptr.{operation}({ty}) depends on the target layout", args[0])
             value, result = layout[0 if operation == "size_of" else 1], Ty("usize")
@@ -1952,8 +1981,15 @@ class Checker:
                     self.fail("E103", f"ptr.{operation} expects a Ptr or MutPtr, found {ty}", arg)
             if operation == "equal" and operands[0].args != operands[1].args:
                 self.fail("E103", f"ptr.equal compares {operands[0]} with {operands[1]}", n)
-            # Every operand is ptr.null (address zero), so each operation is constant.
-            value, result = {"is_null": (True, BOOL), "address": (0, Ty("usize")), "equal": (True, BOOL)}[operation]
+            def address(arg):
+                return Node("cast", arg.token, None, [arg], {"type": Ty("usize"), "raw_address": True})
+            if operation == "address":
+                n.kind, n.value, n.children, n.attrs = "cast", None, [args[0]], {"type": Ty("usize"), "raw_address": True}
+            else:
+                right = (address(args[1]) if operation == "equal" else
+                         Node("cast", n.token, None, [Node("literal", n.token, 0)], {"type": Ty("usize")}))
+                n.kind, n.value, n.children, n.attrs = "binary", "==", [address(args[0]), right], {}
+            return self.expr(n)
         if result == BOOL:
             n.kind, n.value, n.children, n.attrs = "literal", value, [], {}
         else:
@@ -1979,6 +2015,111 @@ class Checker:
             self.expect_type(want, self.expr(arg), arg)
         n.attrs["indirect"] = True
         return ty.elem
+    def check_ptr_offset(self, n, args):
+        """Lower ptr.offset(p, count) over the address word.
+
+        No pointer has an allocation yet, so only a zero count stays in bounds;
+        any other count is outside the (empty) allocation and traps (R031).
+        The count is checked by 1 >> count, which is zero or traps for every
+        nonzero count, and a division by that result.
+        """
+        if len(args) != 2:
+            self.fail("E108", "ptr.offset expects 2 arguments", n)
+        pointer = self.expr(args[0])
+        if pointer.name not in RAW_POINTER_TYPES:
+            self.fail("E103", f"ptr.offset expects a Ptr or MutPtr, found {pointer}", args[0])
+        count = self.expr(args[1])
+        if count.name not in NUMBERS or count.name.startswith("f"):
+            self.fail("E103", f"ptr.offset counts elements with an integer, found {count}", args[1])
+        token, trap = n.token, {"raw_access_trap": "R031"}
+        def word(child, **attrs):
+            return Node("cast", token, None, [child], {"type": Ty("usize"), **attrs})
+        in_bounds = Node("binary", token, ">>", [word(Node("literal", token, 1)), word(args[1], **trap)], dict(trap))
+        moved = Node("binary", token, "/", [word(Node("literal", token, 0)), in_bounds], dict(trap))
+        address = word(args[0], raw_address=True)
+        layout = plain_layout(pointer.args[0]) if pointer.args else None
+        # The interpreter allocation model moves by whole elements (raw_offset).
+        n.kind, n.value, n.attrs = "cast", None, {"type": pointer, "raw_address": True,
+                                                   "raw_offset": layout[0] if layout else 0}
+        n.children = [Node("binary", token, "+", [address, moved], {})]
+        return self.expr(n)
+    def check_ptr_source(self, n, operation, args):
+        """Lower ptr.of(ref place) and ptr.of_mut(mut place) to an address word.
+
+        The place is a scalar local, field or element, or an array or slice
+        whose elements the pointer then addresses (UNSAFE-MODEL-DESIGN 5.2).
+        Only the interpreter allocation model gives the address meaning yet;
+        the compiled backends reject the "raw_source" cast with E130.
+        """
+        if len(args) != 1:
+            self.fail("E108", f"ptr.{operation} expects 1 argument", n)
+        borrow, kind = PTR_SOURCE_OPERATIONS[operation]
+        arg = args[0]
+        if arg.kind != "prefix" or arg.value != borrow:
+            self.fail("E103", f"ptr.{operation} takes a place written as {borrow} place", arg,
+                      f"Write ptr.{operation}({borrow} x) for a local, field, element, array or slice x.")
+        place = arg.children[0]
+        if place.kind not in {"name", "member", "index"} or self.root(place) in (None, "context"):
+            self.fail("E122", f"ptr.{operation} requires a stable local, parameter, field or element", place)
+        ty = self.expr(place)
+        if borrow == "mut": self.mutable(place)
+        aggregate = ty.name in {"array", "slice"} and ty.elem is not None
+        pointee = ty.elem if aggregate else ty
+        layout = plain_layout(pointee) if plain_pointee(pointee) else None
+        if layout is None:
+            self.fail("E370", f"ptr.{operation} cannot address {pointee}", place,
+                      "ptr.of addresses plain scalars, fixed arrays of plain data, or the elements of an array or slice of them.")
+        n.kind, n.value, n.children = "cast", None, [place]
+        n.attrs = {"type": Ty(kind, args=(pointee,)), "raw_address": True, "raw_source": operation,
+                   "raw_element_size": layout[0], "raw_aggregate": aggregate}
+        return self.expr(n)
+    def check_ptr_access(self, n, operation, args):
+        """Lower ptr.read/ptr.write to the access trap of the allocation model.
+
+        ptr.null is the only pointer source and ptr.address of it is zero, so
+        no pointer has an allocation yet and every access traps (R030). The
+        division by the address keeps that trap on every backend; the
+        interpreter reports it as R030.
+        """
+        arity = 1 if operation == "read" else 2
+        if len(args) != arity:
+            self.fail("E108", f"ptr.{operation} expects {arity} argument{'s' if arity > 1 else ''}", n)
+        pointer = self.expr(args[0])
+        if pointer.name not in RAW_POINTER_TYPES:
+            self.fail("E103", f"ptr.{operation} expects a Ptr or MutPtr, found {pointer}", args[0])
+        if operation == "write" and pointer.name != "MutPtr":
+            self.fail("E103", f"ptr.write expects a MutPtr, found {pointer}", args[0])
+        pointee = pointer.args[0]
+        if pointee.name not in _PLAIN_SCALARS:
+            self.fail("E370", f"ptr.{operation} cannot access {pointee}", n,
+                      "Reads and writes access plain scalars; Opaque has no size.")
+        if operation == "write":
+            self.expect_type(pointee, self.expr(args[1]), args[1])
+        token = n.token
+        address = Node("cast", token, None, [args[0]], {"type": Ty("usize"), "raw_address": True})
+        one = Node("cast", token, None, [Node("literal", token, 1)], {"type": Ty("usize")})
+        zero = Node("cast", token, None, [Node("literal", token, 0)], {"type": Ty("usize")})
+        access = Node("binary", token, "/", [one, address], {"raw_access_trap": "R030"})
+        if operation == "write":
+            # The value is evaluated first, then the pointer, then the access
+            # check: "and" sequences its operands on every backend, and the
+            # "or true" keeps the value's evaluation from deciding anything.
+            value = Node("cast", token, None, [args[1]], {"type": pointee})
+            if pointee == BOOL:
+                value = args[1]
+            else:
+                kept = Node("cast", token, None, [Node("literal", token, 0)], {"type": pointee})
+                value = Node("binary", token, "==", [value, kept], {"raw_value": True})
+            evaluated = Node("binary", token, "or", [value, Node("literal", token, True)], {})
+            checked = Node("binary", token, "and", [evaluated, Node("binary", token, "==", [access, zero], {})], {})
+            n.kind, n.value = "call", None
+            n.children = [Node("name", token, "assert"), checked]
+            n.attrs = {"raw_write": True}
+        elif pointee == BOOL:
+            n.kind, n.value, n.children, n.attrs = "binary", "!=", [access, zero], {"raw_read": True}
+        else:
+            n.kind, n.value, n.children, n.attrs = "cast", None, [access], {"type": pointee, "raw_read": True}
+        return self.expr(n)
     def call_parts(self, n):
         callee, *args = n.children
         if callee.kind == "name": return callee.value, args

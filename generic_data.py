@@ -238,6 +238,8 @@ class GenericData:
                     {"module_id": declaration.attrs.get("module_id", 0)})
 
     def resolve(self, ty, node, mapping, symbolic):
+        if ty.name in ("Ptr", "MutPtr") and ty.name not in self.templates:
+            return Ty(ty.name, args=tuple(self.resolve(arg, node, mapping, symbolic) for arg in ty.args))
         if ty.name in _MACHINE_WORD_TYPES:
             return ty  # a raw or C function pointer names no generic declaration
         if ty.name == "fn" and ty.size is None:

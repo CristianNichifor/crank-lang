@@ -530,6 +530,8 @@ class FunctionEmitter:
         elif n.kind == "name":
             slot = self.env.get(n.value)
             if type(slot) is int: found = self.__dict__.get("slot_ranges", {}).get(slot)
+        elif n.kind == "cast" and "target_pointer_words" in n.attrs:
+            found = (4 * n.attrs["target_pointer_words"],) * 2
         elif n.kind == "cast":
             found = self.value_range(n.children[0])
         elif n.kind == "binary" and n.value in self.EXACT_OPS:
@@ -593,6 +595,11 @@ class FunctionEmitter:
             callee, *args = n.children
             return self.eager(args) + self.expr(callee) + self.backend.indirect_call(callee.attrs["resolved"])
         if n.kind == "cast":
+            if "raw_source" in n.attrs:
+                raise Fault("E130", f"ptr.{n.attrs['raw_source']} has no lowering on Direct Wasm yet; run it with the interpreter", n.token)
+            if "target_pointer_words" in n.attrs:
+                # wasm32: a pointer is one 4-byte word.
+                return self.literal(4 * n.attrs["target_pointer_words"], ty, n)
             source = n.children[0]
             fits = self.value_range(source) if ty.name in self.INTEGERS else None
             if fits is not None:

@@ -1,0 +1,21 @@
+import "base:ptr"
+
+type Cell {
+    tag: i32,
+    at: MutPtr(u8),
+}
+
+fn keep(p: MutPtr(u8)) -> MutPtr(u8) {
+    return p
+}
+
+fn main() -> i32 {
+    let p: MutPtr(u8) = ptr.null(u8)
+    let q = keep(p)
+    let c = Cell { tag: 7, at: q }
+    print(ptr.is_null(c.at))
+    print(ptr.address(q))
+    print(ptr.equal(p, c.at))
+    print(c.tag)
+    return 0
+}

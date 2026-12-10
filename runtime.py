@@ -18,6 +18,27 @@ class FunctionValue:
     name: str
 
 
+# Raw pointer traps of the interpreter allocation model (UNSAFE-MODEL-DESIGN section 6).
+RAW_ACCESS_TRAPS = {"R030": "Access through a pointer with no allocation",
+                    "R031": "Pointer offset is outside its allocation",
+                    "R032": "Access after the allocation ended"}
+# Interpreter addresses start above zero and leave a gap after each
+# allocation, so one past its end never lands inside the next one.
+RAW_FIRST_ADDRESS = 0x10000
+RAW_ALLOCATION_GAP = 16
+
+
+@dataclass
+class RawAllocation:
+    """Storage a ptr.of or ptr.of_mut pointer was derived from (provenance)."""
+    base: int
+    size: int
+    places: list
+    root: object
+    live: bool = True
+    @property
+    def end(self): return self.base + self.size * len(self.places)
+
 @dataclass
 class Cell:
     value: object
@@ -251,7 +272,10 @@ class Interpreter:
             bits = 64 if ty.name == "usize" else int(ty.name[1:])
             low = 0 if ty.name.startswith("u") else -(1 << (bits - 1))
             high = (1 << bits) - 1 if low == 0 else (1 << (bits - 1)) - 1
-            if not low <= value <= high: raise Fault("R002", f"Integer overflow for {ty}: {value}", n.token)
+            if not low <= value <= high:
+                if "raw_access_trap" in n.attrs:
+                    raise Fault(n.attrs["raw_access_trap"], RAW_ACCESS_TRAPS[n.attrs["raw_access_trap"]], n.token)
+                raise Fault("R002", f"Integer overflow for {ty}: {value}", n.token)
             return value
         if ty.name == "slice": return view_of(value)
         if ty.name == "array": return [self.coerce(v, ty.elem, n) for v in value]
@@ -346,7 +370,8 @@ class Interpreter:
                         if value.owner is resources: self.release(value)
             finally:
                 self.resource_scopes.pop()
-                self.scopes.pop()
+                ended = self.scopes.pop()
+                if self.raw_allocations: self.end_raw_allocations(ended)
     def mark_bound(self, value, bound):
         if isinstance(value, (Buffer, Arena)):
             value.bound = bound
@@ -537,7 +562,13 @@ class Interpreter:
             if not 0 <= start <= end <= len(source): raise Fault("R004", "Range is outside its backing storage", n.token)
             return view_of(source, start, end)
         if k == "index": return self.ref(n).get()
-        if k == "cast": return self.coerce(self.expr(n.children[0]), n.attrs["type"], n)
+        if k == "cast":
+            attrs = n.attrs
+            if "raw_address" in attrs or "raw_read" in attrs:
+                if "raw_source" in attrs: return self.raw_source(n)
+                if "raw_offset" in attrs: return self.raw_offset(n)
+                if "raw_read" in attrs: return self.raw_read(n)
+            return self.coerce(self.expr(n.children[0]), attrs["type"], n)
         if k == "prefix":
             if n.value == "move":
                 cell=self.ref(n.children[0]); value=cell.get()
@@ -555,6 +586,7 @@ class Interpreter:
             if n.value == "-": return -v
             if n.value == "!": return not v
         if k == "binary":
+            if n.value == "!=" and "raw_read" in n.attrs: return bool(self.raw_read(n))
             a = self.expr(n.children[0])
             if n.value == "catch":
                 right = n.children[1]
@@ -572,10 +604,97 @@ class Interpreter:
                 # Wraps like the compiled backends; unreachable below 2^63 calls.
                 return wrap(a + b, self.resolve(n.attrs["resolved"]).name)
             return self.binary(n.value, a, b, n)
-        if k == "call": return self.call(n)
+        if k == "call":
+            if "raw_write" in n.attrs: return self.raw_write(n)
+            return self.call(n)
         raise Fault("R099", f"Unsupported runtime expression {k}", n.token)
+    # Raw pointer allocation model (UNSAFE-MODEL-DESIGN sections 5.3 and 7).
+    # The checker lowers every base:ptr operation to address-word arithmetic
+    # that the compiled backends run; the attributes it leaves let the
+    # interpreter give each address its allocation and trap R030-R032.
+    @property
+    def raw_allocations(self):
+        return self.__dict__.setdefault("_raw_allocations", [])
+    def raw_trap(self, code, n):
+        raise Fault(code, RAW_ACCESS_TRAPS[code], n.token)
+    def raw_root(self, place):
+        while place.kind in {"member", "index"}: place = place.children[0]
+        if place.kind != "name": return None
+        cell = self.cell(place.value, place)
+        # Only owned storage ends with its scope; a by-reference parameter
+        # aliases its caller's storage, which outlives the callee.
+        return cell if type(cell) is Cell else None
+    def raw_source(self, n):
+        place_node = n.children[0]
+        place = self.ref(place_node)
+        size = n.attrs["raw_element_size"]
+        if n.attrs["raw_aggregate"]:
+            storage = place.get()
+            places, key = [Ref(storage, i) for i in range(len(storage))], ("elements", id(storage))
+        else:
+            storage = place
+            places = [place]
+            key = ("place", id(place.container), place.key) if type(place) is Ref else ("place", id(place))
+        memo = self.__dict__.setdefault("_raw_by_storage", {})
+        found = memo.get(key)
+        if found is not None and found[0].live: return found[0].base
+        allocations = self.raw_allocations
+        base = allocations[-1].end + RAW_ALLOCATION_GAP if allocations else RAW_FIRST_ADDRESS
+        base += -base % 16
+        allocation = RawAllocation(base, size, places, self.raw_root(place_node))
+        allocations.append(allocation)
+        memo[key] = (allocation, storage)  # storage keeps the id stable
+        return base
+    def end_raw_allocations(self, ended):
+        cells = {id(cell) for cell in ended.values()}
+        for allocation in self.raw_allocations:
+            if allocation.live and id(allocation.root) in cells: allocation.live = False
+    def raw_find(self, address, one_past=False):
+        for allocation in self.raw_allocations:
+            if allocation.base <= address < allocation.end or (one_past and address == allocation.end):
+                return allocation
+        return None
+    def raw_place(self, address, n):
+        if address == 0: self.raw_trap("R030", n)
+        allocation = self.raw_find(address)
+        if allocation is None:
+            self.raw_trap("R031" if self.raw_find(address, one_past=True) else "R030", n)
+        if not allocation.live: self.raw_trap("R032", n)
+        index, misaligned = divmod(address - allocation.base, allocation.size)
+        if misaligned: self.raw_trap("R031", n)
+        return allocation.places[index]
+    def raw_read(self, n):
+        # cast(T)[1 / address] or (1 / address) != 0 for bool
+        address = self.expr(n.children[0].children[1])
+        return self.raw_place(address, n).get()
+    def raw_write(self, n):
+        # assert((value or true) and (1 / address == 0)), value first
+        evaluated, checked = n.children[1].children
+        value_node = evaluated.children[0]
+        if "raw_value" in value_node.attrs: value_node = value_node.children[0]
+        value = self.expr(value_node)
+        address = self.expr(checked.children[0].children[1])
+        self.raw_place(address, n).set(value)
+        return None
+    def raw_offset(self, n):
+        # cast(P)[address + 0 / (1 >> count)]
+        address_node, moved = n.children[0].children
+        count = self.expr(moved.children[1].children[1].children[0])
+        address = self.expr(address_node)
+        size = n.attrs["raw_offset"]
+        if address == 0 or not size:
+            if count: self.raw_trap("R031", n)
+            return address
+        allocation = self.raw_find(address, one_past=True)
+        if allocation is None: self.raw_trap("R030", n)
+        if not allocation.live: self.raw_trap("R032", n)
+        moved_to = address + count * size
+        if not allocation.base <= moved_to <= allocation.end: self.raw_trap("R031", n)
+        return moved_to
     def binary(self, op, a, b, n):
         if op in {"/", "%"} and b == 0:
+            if "raw_access_trap" in n.attrs:
+                raise Fault(n.attrs["raw_access_trap"], RAW_ACCESS_TRAPS[n.attrs["raw_access_trap"]], n.token)
             if type(a) is float or type(b) is float:
                 # IEEE 754: Python raises instead of giving an infinity or NaN.
                 if a != a or a == 0: return math.nan
@@ -585,6 +704,8 @@ class Interpreter:
             ty = self.resolve(n.children[0].attrs["resolved"])
             bits = 64 if ty.name == "usize" else int(ty.name[1:])
             if not 0 <= b < bits:
+                if "raw_access_trap" in n.attrs:
+                    raise Fault(n.attrs["raw_access_trap"], RAW_ACCESS_TRAPS[n.attrs["raw_access_trap"]], n.token)
                 raise Fault("R005", f"Shift amount must be in 0..{bits - 1}", n.token)
         if op == "+": return a + b
         if op == "-": return a - b

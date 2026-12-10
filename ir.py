@@ -9,7 +9,12 @@ import copy
 import math
 import affine
 from collections import deque
-from frontend import Node, Ty, VOID, Fault, Checker, clone_ast, NUMBERS, TYPE_OPERAND_POSITIONS, borrowed_type, native_only_feature_token
+from frontend import Node, Ty, VOID, Fault, Checker, clone_ast, NUMBERS, TYPE_OPERAND_POSITIONS, borrowed_type, native_only_feature_token, RAW_POINTER_TYPES
+ADDRESS_WORD = Ty("usize")
+
+
+def _mentions_raw_pointer(ty):
+    return ty is not None and (ty.name in RAW_POINTER_TYPES or _mentions_raw_pointer(ty.elem))
 
 _OWNED_LOWERING_CONSUMED = "_ir_owned_lowering_consumed"
 
@@ -139,6 +144,9 @@ class Lowerer:
     def subst(self, value, mapping):
         if isinstance(value, Ty):
             if value.name in mapping: return mapping[value.name]
+            if value.name in RAW_POINTER_TYPES:
+                # Lowered storage: a raw pointer is a 64-bit address word.
+                return ADDRESS_WORD
             # Concrete atomic types are immutable and have no children, affine
             # length or application to substitute/resolve. Reuse them rather
             # than allocating another identical Ty for every IR annotation.
@@ -422,6 +430,10 @@ class Lowerer:
         # Recheck the concrete specializations, including operators whose legality
         # depends on T (e.g. modulo is invalid for a floating-point instantiation).
         self.ir.records.update(self.data.concrete)
+        for record in self.ir.records.values():
+            for member in record.children:
+                if isinstance(member.attrs.get("type"), Ty) and _mentions_raw_pointer(member.attrs["type"]):
+                    member.attrs["type"] = self.subst(member.attrs["type"], {})
         program = Node("program", self.checker.program.token,
                        children=[*self.ir.records.values(), *self.ir.native_providers.values(), *(fn for fn in self.ir.foreign_functions.values() if not fn.attrs.get('callback')), *self.ir.functions.values()])
         if self.data.concrete:
