@@ -3,7 +3,7 @@ module selfhost.emit_module
 import lexer.{Token}
 import parser.{Node,ParseResult}
 import emit.{EmittedFunction,emit_function}
-import wasm_inline.{Entry,Functions,new_functions,add_function,inline_calls}
+import wasm_inline.{Entry,Functions,new_functions,add_function,inline_calls,loop_leaf_called}
 import wasm_passes.{Instruction,decode,flatten_or,mask_tests,tee_pairs}
 import wasm_binary.{Module,new_module,append,uleb,call,i32_const,declare_function,declare_signature,define_function,export_function,encode}
 import core.owned_list.{List,with_capacity,push,len,as_slice}
@@ -80,6 +80,8 @@ export fn emit_module(source: []u8, tokens: []Token, parsed: ref ParseResult, no
         try push(bool, mut keep, named_main)
         i += 1
     }
+    let hot_loop_leaf = try loop_leaf_called(ref table, as_slice(bool, keep).len)
+    if hot_loop_leaf { return try unsupported() }
     let alive = try inline_calls(mut table, as_slice(bool, keep))
     let alive_view = as_slice(bool, alive)
     // Signatures in declaration order of every function, then uni_run's; only

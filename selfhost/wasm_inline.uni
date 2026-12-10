@@ -320,6 +320,29 @@ type Part {
 
 // inline_calls: expand calls in place; returns the functions 'keep' still
 // reaches, which the caller keeps in the module.
+// True when a call-free function holding a loop, small enough for Python's
+// hot loop leaf rule (MAX_HOT_LOOP_BYTES, 192), has any caller. That rule
+// expands it where the call sits inside a loop or the caller calls itself,
+// which this port does not model, so the caller falls back.
+export fn loop_leaf_called(table: ref Functions, count: usize) -> !bool {
+    mut i: usize = 0
+    while i < count {
+        let decoded = try body(table, i)
+        if decoded.ok and decoded.loops and as_slice(u64, decoded.calls).len == 0 and entry(table, i).code_count <= 192 {
+            mut j: usize = 0
+            while j < count {
+                if j != i {
+                    let caller = try body(table, j)
+                    if contains(as_slice(u64, caller.calls), i as u64) { return true }
+                }
+                j += 1
+            }
+        }
+        i += 1
+    }
+    return false
+}
+
 export fn inline_calls(table: mut Functions, keep: []bool) -> !List(bool) {
     let count = keep.len
     mut pool = try with_capacity(PoolSlot, 8)
