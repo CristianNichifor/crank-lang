@@ -2156,6 +2156,56 @@ class MemoryEmitter(FunctionEmitter):
         code += OP["else"] + self.write_static_failure(result, ty, "allocation failed", n)
         return code + OP["end"] + OP["end"] + result
 
+    def append_buffer(self, n, destination, operand):
+        ty, buffer_ty = n.attrs["resolved"], destination.attrs["resolved"]
+        code, address = self.reuse(self.place(destination), Ty("u32"))
+        buffer = local_get(address)
+        slice_ty = Ty("slice", buffer_ty.elem)
+        part, source = self.capture(self.borrow(operand, slice_ty), slice_ty)
+        code += part
+        part, count = self.capture(self.length(local_get(source), slice_ty), Ty("usize"))
+        code += part
+        part, length = self.capture(self.length(buffer, buffer_ty), Ty("usize"))
+        code += part
+        layout = self.layout(buffer_ty)
+        width = self.layout(buffer_ty.elem).size
+        limit = CAP // width
+        result = self.slot(ty)
+        code += self.zero(result, ty)
+        code += local_get(count) + const(limit, "i64") + local_get(length) + OP["i64.sub"]
+        code += OP["i64.gt_u"] + OP["if"] + BLOCK_VOID
+        code += self.write_static_failure(result, ty, "allocation failed", n) + OP["else"]
+        code += local_get(count) + OP["i64.eqz"] + OP["i32.eqz"] + OP["if"] + BLOCK_VOID
+        part, needed = self.capture(local_get(length) + local_get(count) + OP["i64.add"], Ty("usize"))
+        code += part
+        part, capacity = self.capture(buffer + load(Ty("usize"), layout.offset("capacity")), Ty("usize"))
+        code += part
+        def scaled(value):
+            return local_get(value) + const(width, "i64") + OP["i64.mul"] + OP["i32.wrap_i64"]
+        tail = self.data(buffer, buffer_ty) + scaled(length) + OP["i32.add"]
+        tail += self.data(local_get(source), slice_ty) + scaled(count) + memory_copy()
+        tail += buffer + local_get(needed) + store(Ty("usize"), layout.offset("len"))
+        code += local_get(needed) + local_get(capacity) + OP["i64.gt_u"] + OP["if"] + BLOCK_VOID
+        # One geometric step amortizes repeated appends; past the limit it falls back to the exact need.
+        code += local_get(capacity) + const(limit // 2, "i64") + OP["i64.le_u"]
+        code += local_get(capacity) + const(2, "i64") + OP["i64.mul"] + local_get(needed) + OP["i64.gt_u"] + OP["i32.and"]
+        code += OP["if"] + BLOCK_VOID + local_get(capacity) + const(2, "i64") + OP["i64.mul"] + local_set(capacity)
+        code += OP["else"] + local_get(needed) + local_set(capacity) + OP["end"]
+        original = self.data(buffer, buffer_ty) if self.backend.arena_enabled else None
+        part, fresh = self.tee(self.checked_buffer_allocation(local_get(capacity), width, original), Ty("u32"))
+        code += part + OP["if"] + BLOCK_VOID
+        part, old = self.capture(self.data(buffer, buffer_ty), Ty("u32"))
+        code += part
+        code += local_get(length) + OP["i64.eqz"] + OP["i32.eqz"] + OP["if"] + BLOCK_VOID
+        code += local_get(fresh) + local_get(old) + scaled(length) + memory_copy() + OP["end"]
+        code += buffer + local_get(fresh) + store(Ty("u32"), layout.offset("data"))
+        code += buffer + local_get(capacity) + store(Ty("usize"), layout.offset("capacity"))
+        code += local_get(old) + call(self.backend.allocator.release)
+        code += tail
+        code += OP["else"] + self.write_static_failure(result, ty, "allocation failed", n) + OP["end"]
+        code += OP["else"] + tail + OP["end"]
+        return code + OP["end"] + OP["end"] + result
+
     def make_bytebuf(self, n, count):
         ty = n.attrs["resolved"]
         layout = self.layout(ty.elem)
@@ -2412,6 +2462,8 @@ class MemoryEmitter(FunctionEmitter):
             return self.take_buffer_slot(n, args[0].children[0], args[1])
         if name == "buffer_grow":
             return self.grow_buffer(n, args[0].children[0], args[1])
+        if name == "buffer_append":
+            return self.append_buffer(n, args[0].children[0], args[1])
         if name not in self.backend.functions:
             if name == "assert_eq" and is_aggregate(args[0].attrs["resolved"]):
                 code = self.equal_values(*args, n)
