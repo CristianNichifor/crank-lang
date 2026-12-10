@@ -190,12 +190,14 @@ __attribute__((unused)) static int uni_format_float(char *out, double value, int
 #ifndef UNI_FREESTANDING
 __attribute__((import_module("env"), import_name("write")))
 extern void uni_host_write(const char *, uni_u32);
-__attribute__((import_module("env"), import_name("number")))
-extern void uni_host_number(double, int);
 __attribute__((import_module("env"), import_name("integer")))
 extern void uni_host_integer(uni_i64, int);
 static void uni_write(uni_str s) { uni_host_write(s.data, (uni_u32)s.len); }
-static void uni_float(double x, int precision) { uni_host_number(x, precision); }
+/* Floats format in the module, as natively, so no host formatter decides their text. */
+static void uni_float(double x, int precision) {
+    char text[48];
+    uni_host_write(text, (uni_u32)uni_format_float(text, x, precision));
+}
 static void uni_integer(uni_i64 x, int is_unsigned) { uni_host_integer(x, is_unsigned); }
 #endif
 void *memcpy(void *dst, const void *src, __SIZE_TYPE__ n) {

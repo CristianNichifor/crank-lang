@@ -111,11 +111,6 @@ C_WASI_INTEGER = """static void uni_host_integer(uni_i64 value, int is_unsigned)
     uni_host_write(digits + at, (uni_u32)(24 - at));
 }
 """
-C_WASI_NUMBER = """static void uni_host_number(double value, int precision) {
-    char text[48];
-    uni_host_write(text, (uni_u32)uni_format_float(text, value, precision));
-}
-"""
 C_WASI_IO = """static int uni_host_read(uni_u8 *data, uni_u32 capacity) {
     uni_wasi_iovec io = { data, capacity }; uni_u32 done = 0;
     if (uni_wasi_fd_read(0, &io, 1, &done)) return -1;
@@ -133,8 +128,6 @@ __attribute__((export_name("_start"))) void uni_wasi_start(void) { uni_wasi_proc
 _C_REPLACEMENTS = (
     ('__attribute__((import_module("env"), import_name("write")))\nextern void uni_host_write(const char *, uni_u32);\n',
      C_WASI_WRITE),
-    ('__attribute__((import_module("env"), import_name("number")))\nextern void uni_host_number(double, int);\n',
-     C_WASI_NUMBER),
     ('__attribute__((import_module("env"), import_name("integer")))\nextern void uni_host_integer(uni_i64, int);\n',
      C_WASI_INTEGER),
     ('__attribute__((import_module("env"), import_name("read")))\nextern int uni_host_read(uni_u8 *, uni_u32);\n'
