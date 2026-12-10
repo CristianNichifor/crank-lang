@@ -250,3 +250,66 @@ class NativeLTOTests(unittest.TestCase):
                                      "UBSAN_OPTIONS": "halt_on_error=1"})
         self.assertEqual(result.returncode, 7, result.stderr.decode())
         self.assertEqual(result.stderr, b"")
+
+
+
+@unittest.skipUnless(shutil.which("clang"), "Clang required")
+class DefaultReleaseLTOTests(unittest.TestCase):
+    """`auto` (the CLI default) picks ThinLTO for release when LLD exists."""
+    setUp = support.NativeIncrementalTests.setUp
+    checker = support.NativeIncrementalTests.checker
+    compile = support.NativeIncrementalTests.compile
+    execute = support.NativeIncrementalTests.execute
+
+    def tearDown(self):
+        native_build.release_thinlto_linker.cache_clear()
+
+    def test_resolution_rule(self):
+        with patch("native_build.release_thinlto_linker", return_value="/usr/bin/ld.lld"):
+            resolve = native_build.resolve_native_lto
+            self.assertEqual(resolve("auto", optimize=True, target="native"), "thin")
+            self.assertEqual(resolve("auto", optimize=True, target="both"), "thin")
+            self.assertEqual(resolve("auto", optimize=True, target="wasm"), "none")
+            self.assertEqual(resolve("auto", optimize=False, target="native"), "none")
+            self.assertEqual(resolve("full", optimize=True, target="native"), "full")
+        with patch("native_build.release_thinlto_linker", return_value=None):
+            self.assertEqual(native_build.resolve_native_lto("auto", optimize=True, target="native"), "none")
+        with self.assertRaises(ValueError):
+            native_build.resolve_native_lto("bad", optimize=True, target="native")
+
+    def test_detection_runs_once(self):
+        native_build.release_thinlto_linker.cache_clear()
+        with patch("native_build.shutil.which", return_value="/usr/bin/ld.lld") as which:
+            for _ in range(3):
+                native_build.resolve_native_lto("auto", optimize=True, target="native")
+        self.assertEqual(which.call_count, 1)
+
+    @unittest.skipUnless(shutil.which("ld.lld"), "LLD required")
+    def test_auto_release_links_thin_with_the_persistent_cache(self):
+        self.assertEqual(len(self.compile(optimize=True, native_lto="auto")), 4)
+        self.assertIn("-flto=thin", self.report["command"])
+        self.assertTrue(native_build.thinlto_cache_directory(self.output).is_dir())
+        self.execute(22)
+        self.assertEqual(self.compile(optimize=True, native_lto="auto"), [])
+
+    def test_auto_release_without_lld_compiles_one_unit(self):
+        with patch("native_build.release_thinlto_linker", return_value=None):
+            self.assertEqual(len(self.compile(optimize=True, native_lto="auto")), 1)
+        self.assertFalse(any(arg.startswith("-flto") for arg in self.report["command"]))
+        self.assertFalse(native_build.thinlto_cache_directory(self.output).exists())
+        self.execute(22)
+
+    def test_auto_debug_and_wasm_builds_do_not_use_lto(self):
+        self.assertEqual(len(self.compile(native_lto="auto")), 4)
+        self.assertIn("-O0", self.report["command"])
+        self.assertFalse(any(arg.startswith("-flto") for arg in self.report["command"]))
+        build(self.checker(), self.root / "wasm", target="wasm", optimize=True, native_lto="auto")
+
+    def test_cli_release_defaults_to_auto(self):
+        root = Path(__file__).resolve().parents[1]
+        subprocess.run([sys.executable, root / "uni.py", "build", self.main, "--target", "native",
+                        "--release", "-o", self.output], check=True, capture_output=True, timeout=60)
+        report = json.loads((self.output / ".native-cache/build.json").read_text())
+        thin = shutil.which("ld.lld") is not None
+        self.assertEqual("-flto=thin" in report["command"], thin)
+        self.execute(22)
