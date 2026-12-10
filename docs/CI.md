@@ -183,6 +183,18 @@ harness mode), ReleaseFast and Debug with the self-hosted backend
 source edit. Debug rows are build times only and must not be compared with
 release runtimes.
 
+### Cachegrind instruction gate
+
+`benchmark-cachegrind.yml` builds the five benchmark programs at base and
+candidate and runs both under Cachegrind (see
+[BENCH-MEASUREMENT.md](BENCH-MEASUREMENT.md)). The job fails when any Crank
+release build executes more than 0.1% more instructions (`Ir`) than base; the
+failure message and the summary list every offending program. C ports are
+controls and are never gated; simulated D1/LL misses, branch mispredicts and
+the paired timing are report only. It runs on same-repository pull requests to
+`dev` (never forks), on pushes to `dev` and `bench/**`, and by hand. It is
+not a required check unless the owner makes it one in repository settings.
+
 ### Reference compiler archive cache
 
 Correctness shards cache the pinned Zig, Go, rustc and rust-std download archives,

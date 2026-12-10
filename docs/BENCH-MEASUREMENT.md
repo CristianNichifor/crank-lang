@@ -56,7 +56,17 @@ In CI, `benchmark cachegrind` runs on pull requests to `dev` whose head
 branch is in this repository (never from forks), on pushes to `dev` and
 `bench/**`, and by hand. Its artifact holds `cachegrind.md`,
 `cachegrind.json`, `timing.md`, `timing.json`, the raw Cachegrind
-outputs and the `cg_annotate` files. It reports; it does not gate.
+outputs and the `cg_annotate` files.
+
+It gates on one number: the job fails when any Crank release build
+(`unified-release`) executes more than 0.1% more instructions (`Ir`) than
+base (`candidate > base × 1.001`, compared exactly; exactly +0.1% passes).
+The error and the `cachegrind.md` summary list each offending program with
+its base and candidate counts. The C ports are controls and are never gated.
+D1 and LL misses and branch mispredicts are report only: they come from the
+simulated model, so small moves in them say little about the code. Timing is
+never gated. Override the threshold locally with
+`--max-instruction-increase` (a fraction).
 
 Locally (needs clang and Valgrind):
 
