@@ -31,6 +31,18 @@ _SOURCE_KINDS = frozenset({'fn', 'param', 'bind', 'name', 'literal', 'binary',
                            'break', 'continue', 'expr'})
 
 
+# Raw parsed evidence comes only from these spellings: an extern declaration
+# sets "foreign", an unsafe scope is its own node, and module rewriting never
+# maps another name to NativeAllocator. Absence from every source proves that
+# native_only_feature_token(raw program) is None without walking the AST.
+_RAW_NATIVE_ONLY_SPELLINGS = ('extern', 'unsafe', 'NativeAllocator')
+
+
+def _may_have_raw_native_only(sources):
+    return any(spelling in source for source in sources
+               for spelling in _RAW_NATIVE_ONLY_SPELLINGS)
+
+
 def _scalar(ty):
     return (type(ty) is Ty and ty.name in _SCALARS and ty.elem is None
             and ty.size is None and not ty.args)
@@ -97,46 +109,54 @@ def _capture_is_pure(function, call_names):
     """Check call coverage and leaf purity during one graph traversal."""
     pending = [function]
     seen = set()
+    leaf_kinds = _LEAF_KINDS
+    sequences = (list, tuple)
     while pending:
         value = pending.pop()
         kind = type(value)
         if kind is Node:
-            node = value
-            if id(node) in seen:
+            identity = id(value)
+            if identity in seen:
                 continue
-            seen.add(id(node))
-            if (node.kind not in _LEAF_KINDS or node.attrs.get('borrow_alias')
-                    or node.attrs.get('alias_mutable')):
+            seen.add(identity)
+            attrs = value.attrs
+            node_kind = value.kind
+            if (node_kind not in leaf_kinds or attrs.get('borrow_alias')
+                    or attrs.get('alias_mutable')):
                 return False
-            if node.kind == 'call' and node.attrs.get('callee') not in call_names:
+            if node_kind == 'call' and attrs.get('callee') not in call_names:
                 return False
             for field in ('resolved', 'type'):
-                if node.attrs.get(field) is not None and not _scalar(node.attrs[field]):
+                ty = attrs.get(field)
+                if ty is not None and not _scalar(ty):
                     return False
-            if node.attrs.get('fields'):
+            if attrs.get('fields'):
                 return False
             # Child and executable-body collections must contain nodes. The
             # checked IR guarantees this; keep a corrupted value fail-closed.
-            collections = [node.children]
-            collections.extend(node.attrs.get(field, ())
-                               for field in ('body', 'else', 'params'))
-            if any(type(items) not in (list, tuple)
-                   or any(type(item) is not Node for item in items)
-                   for items in collections):
-                return False
-            pending.extend(node.children)
-            pending.extend(node.attrs.values())
+            children = value.children
+            for items in (children, attrs.get('body', ()), attrs.get('else', ()),
+                          attrs.get('params', ())):
+                if type(items) not in sequences:
+                    return False
+                for item in items:
+                    if type(item) is not Node:
+                        return False
+            pending.extend(children)
+            pending.extend(attrs.values())
         elif kind is dict:
-            if id(value) in seen:
+            identity = id(value)
+            if identity in seen:
                 continue
-            seen.add(id(value))
+            seen.add(identity)
             for key, item in value.items():
                 pending.append(key)
                 pending.append(item)
-        elif kind in (list, tuple):
-            if id(value) in seen:
+        elif kind is list or kind is tuple:
+            identity = id(value)
+            if identity in seen:
                 continue
-            seen.add(id(value))
+            seen.add(identity)
             pending.extend(value)
     return True
 
@@ -200,7 +220,7 @@ class _Transaction:
         # operands, including the only intrinsic that produces NativeAllocator.
         # Overreject even comments/strings to avoid a second AST or token walk.
         if any(spelling in source for source in sources for spelling in (
-                'extern', 'unsafe', 'NativeAllocator', 'native_allocator')):
+                *_RAW_NATIVE_ONLY_SPELLINGS, 'native_allocator')):
             return False
         self._source_program = program
         self._source_candidates = candidates
@@ -559,9 +579,9 @@ class FunctionReuseSession:
     scalar hits can also skip their source body check. Final snapshots can be
     reused after dependency validation. No speedup is implied.
     """
-    def __init__(self):
+    def __init__(self, *, verify_executable_hash=False):
         from semantic_session import SemanticSession
-        self._guard = SemanticSession(max_entries=1)
+        self._guard = SemanticSession(max_entries=1, verify_executable_hash=verify_executable_hash)
         self._entries = {}
 
     def clear(self):
@@ -604,10 +624,12 @@ class FunctionReuseSession:
             program = loader.discover(invocation)
             before = dep._manifest_for_loader(loader, invocation, resolved,
                                               self._guard._runtime.identity,
-                                             _check_compiler=not _defer_compiler_validation)
+                                             _check_compiler=not _defer_compiler_validation,
+                                             _verify_executable_hash=self._guard._verify_executable_hash)
             # Generic data checking can remove source declarations. Detect
             # native-only features before those templates can disappear.
             disabled = ('type_spellings' in program.attrs
+                        and _may_have_raw_native_only(loader.sources.values())
                         and native_only_feature_token(program) is not None)
             transaction = _Transaction(self._entries, disabled,
                                        _allow_parser_replay=_allow_parser_replay)
@@ -666,9 +688,11 @@ class FunctionReuseSession:
                             _EmissionIdentity(name) if for_emission else None)
                 replacement[key[0]] = _Entry(body_key, body, finals.get(name), dependency,
                                               identity, transaction.recipes.get(key[0], ()))
+            # The runtime validation right after this owns the compiler check;
+            # nothing between the two can change the interpreter or sources.
             after = dep._manifest_for_loader(loader, invocation, resolved,
                                              self._guard._runtime.identity,
-                                             _check_compiler=not _defer_compiler_validation)
+                                             _check_compiler=False)
             if after != before:
                 raise dep.DependencyChanged('Dependencies changed during function reuse')
             self._validate(_check_compiler=not _defer_compiler_validation)

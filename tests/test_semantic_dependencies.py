@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -265,8 +266,10 @@ class DependencyManifestTests(unittest.TestCase):
 
     def test_compiler_executable_digest_matches_full_content_hash(self):
         executable = Path(sys.executable).resolve(strict=True)
-        with patch('semantic_dependencies.sys.executable', str(executable)):
-            identity = dependencies._compiler_identity()
+        for strict in (True, False):
+            with self.subTest(strict=strict), \
+                 patch('semantic_dependencies.sys.executable', str(executable)):
+                identity = dependencies._compiler_identity(verify_executable_hash=strict)
         self.assertEqual(identity.executable, str(executable))
         self.assertEqual(identity.executable_sha256,
                          sha256(executable.read_bytes()).hexdigest())
@@ -276,18 +279,120 @@ class DependencyManifestTests(unittest.TestCase):
         executable.write_bytes(b'a' * 600_000)
         original_stat = executable.stat()
         with patch('semantic_dependencies.sys.executable', str(executable)):
-            before = dependencies._compiler_identity()
+            before = dependencies._compiler_identity(verify_executable_hash=True)
             with executable.open('r+b') as stream:
                 stream.seek(262_144 + 37)
                 stream.write(b'b')
             os.utime(executable, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
-            after = dependencies._compiler_identity()
+            after = dependencies._compiler_identity(verify_executable_hash=True)
         self.assertEqual(before.executable, after.executable)
         self.assertEqual(executable.stat().st_size, original_stat.st_size)
         self.assertEqual(executable.stat().st_mtime_ns, original_stat.st_mtime_ns)
         self.assertNotEqual(before.executable_sha256, after.executable_sha256)
         self.assertEqual(after.executable_sha256,
                          sha256(executable.read_bytes()).hexdigest())
+
+    def executable_image(self):
+        environment = patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop(dependencies.STRICT_REHASH_ENV, None)
+        executable = self.root / 'python-image'
+        executable.write_bytes(b'interpreter image')
+        previous = dependencies._EXECUTABLE_DIGEST
+        dependencies._EXECUTABLE_DIGEST = None
+        self.addCleanup(setattr, dependencies, '_EXECUTABLE_DIGEST', previous)
+        return executable
+
+    def hashes(self, executable, *, now=None, strict=False):
+        """Return (executable digests, full hashes) for one identity check."""
+        if now is None:
+            status = Path(executable).resolve().lstat()
+            now = max(status.st_mtime_ns, status.st_ctime_ns) + dependencies._SETTLED_NS + 1_000
+        with patch('semantic_dependencies.sys.executable', str(executable)), \
+             patch('semantic_dependencies.time_ns', lambda: now), \
+             patch('semantic_dependencies.file_digest', wraps=dependencies.file_digest) as digest:
+            identity = dependencies._compiler_identity(verify_executable_hash=strict)
+        self.assertEqual(identity.executable_sha256, sha256(executable.read_bytes()).hexdigest())
+        return identity.executable_sha256, digest.call_count
+
+    def test_executable_digest_is_reused_while_metadata_is_unchanged(self):
+        executable = self.executable_image()
+        first, hashed = self.hashes(executable)
+        self.assertEqual(hashed, 1)
+        self.assertEqual(self.hashes(executable), (first, 0))
+        self.assertEqual(self.hashes(executable), (first, 0))
+
+    def test_strict_mode_always_rehashes_and_leaves_reuse_untouched(self):
+        executable = self.executable_image()
+        self.assertEqual(self.hashes(executable)[1], 1)
+        cached = dependencies._EXECUTABLE_DIGEST
+        self.assertEqual(self.hashes(executable, strict=True)[1], 1)
+        self.assertEqual(self.hashes(executable, strict=True)[1], 1)
+        with patch.dict(os.environ, {dependencies.STRICT_REHASH_ENV: '1'}):
+            self.assertEqual(self.hashes(executable)[1], 1)
+            self.assertEqual(self.hashes(executable)[1], 1)
+        for value in ('0', ''):
+            with patch.dict(os.environ, {dependencies.STRICT_REHASH_ENV: value}):
+                self.assertEqual(self.hashes(executable)[1], 0)
+        self.assertIs(dependencies._EXECUTABLE_DIGEST, cached)
+
+    def test_executable_digest_rehashes_on_each_metadata_field_change(self):
+        executable = self.executable_image()
+        real_stat, real_fstat = os.stat, os.fstat
+        for field in ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns'):
+            with self.subTest(field=field):
+                self.assertEqual(self.hashes(executable)[1], 0 if field != 'st_dev' else 1)
+                def changed(status):
+                    fields = {name: getattr(status, name) for name in
+                              ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns')}
+                    fields[field] += 1
+                    return SimpleNamespace(**fields)
+                with patch.object(dependencies.os, 'stat', lambda *a, **k: changed(real_stat(*a, **k))), \
+                     patch.object(dependencies.os, 'fstat', lambda *a: changed(real_fstat(*a))):
+                    self.assertEqual(self.hashes(executable)[1], 1)
+                    # The changed key is cached in turn and reused while it holds.
+                    self.assertEqual(self.hashes(executable)[1], 0)
+                # Reverting to the original metadata is another change.
+                self.assertEqual(self.hashes(executable)[1], 1)
+
+    def test_executable_digest_rehashes_on_resolved_path_change(self):
+        executable = self.executable_image()
+        link = self.root / 'python-link'
+        os.link(executable, link)
+        self.assertEqual(self.hashes(executable)[1], 1)
+        self.assertEqual(self.hashes(link)[1], 1)
+        self.assertEqual(self.hashes(executable)[1], 1)
+
+    def test_executable_digest_rehashes_after_stat_failure(self):
+        executable = self.executable_image()
+        self.assertEqual(self.hashes(executable)[1], 1)
+        def unavailable(*args, **kwargs):
+            raise PermissionError('stat denied')
+        with patch.object(dependencies.os, 'stat', unavailable):
+            self.assertEqual(self.hashes(executable)[1], 1)
+            self.assertEqual(self.hashes(executable)[1], 1)
+        # A failed stat discards the earlier digest; it is not trusted again.
+        self.assertEqual(self.hashes(executable)[1], 1)
+        self.assertEqual(self.hashes(executable)[1], 0)
+
+    def test_executable_digest_is_not_reused_for_recent_or_unstable_metadata(self):
+        executable = self.executable_image()
+        recent = max(executable.stat().st_mtime_ns, executable.stat().st_ctime_ns)
+        self.assertEqual(self.hashes(executable, now=recent)[1], 1)
+        self.assertEqual(self.hashes(executable, now=recent)[1], 1)
+        real_fstat = os.fstat
+        calls = []
+        def moving(*args):
+            status = real_fstat(*args)
+            calls.append(None)
+            return SimpleNamespace(st_dev=status.st_dev, st_ino=status.st_ino, st_size=status.st_size,
+                                   st_mtime_ns=status.st_mtime_ns + len(calls),
+                                   st_ctime_ns=status.st_ctime_ns)
+        with patch.object(dependencies.os, 'fstat', moving):
+            self.assertEqual(self.hashes(executable)[1], 1)
+        self.assertEqual(self.hashes(executable)[1], 1)
+        self.assertEqual(self.hashes(executable)[1], 0)
 
     def test_compiler_identity_preserves_missing_executable_error(self):
         executable = self.root / 'missing-python'

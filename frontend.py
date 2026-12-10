@@ -1771,19 +1771,30 @@ def native_only_feature_token(program):
     if declarations: return next(iter(declarations.values())).token
     roots = program.functions.values() if hasattr(program, "functions") else [program]
     pending = list(roots)
+    pop, extend = pending.pop, pending.extend
     while pending:
-        node = pending.pop()
-        types = [node.attrs.get(key) for key in ("type", "resolved", "return")]
-        while types:
-            ty = types.pop()
-            if not isinstance(ty, Ty): continue
-            if ty.name == "NativeAllocator": return node.token
-            types.append(ty.elem)
-            types.extend(ty.args)
-        if node.kind == "unsafe" or node.attrs.get("foreign"): return node.token
-        pending.extend(node.children)
-        for key in ("body", "else", "arms", "params"): pending.extend(node.attrs.get(key, ()))
+        node = pop()
+        attrs = node.attrs
+        for key in ("type", "resolved", "return"):
+            ty = attrs.get(key)
+            if isinstance(ty, Ty) and (ty.name == "NativeAllocator" or (
+                    (ty.elem is not None or ty.args) and _mentions_native_allocator(ty))):
+                return node.token
+        if node.kind == "unsafe" or attrs.get("foreign"): return node.token
+        extend(node.children)
+        for key in ("body", "else", "arms", "params"): extend(attrs.get(key, ()))
     return None
+
+
+def _mentions_native_allocator(ty):
+    types = [ty]
+    while types:
+        ty = types.pop()
+        if not isinstance(ty, Ty): continue
+        if ty.name == "NativeAllocator": return True
+        types.append(ty.elem)
+        types.extend(ty.args)
+    return False
 
 
 def reject_foreign_features(program, target):

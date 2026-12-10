@@ -5,6 +5,7 @@ identity is producer-stamped; missing or ambiguous identity data fails closed.
 """
 from dataclasses import dataclass
 
+from affine import Affine
 from frontend import Node, NUMBERS, RESERVED_DECLARATIONS, TYPES, Ty, VOID
 
 
@@ -111,22 +112,78 @@ def _instance_id(value, source_id):
     return True
 
 
-def _walk_nodes(value):
-    pending = [value]
+_WALKED_CONTAINERS = frozenset({Node, tuple, list, dict, set, frozenset})
+
+
+def _walk_function(function):
+    """Return a function's node walk and the names of every type it reaches.
+
+    Nodes are visited depth first, each once, attributes before children,
+    through list, tuple and dict values. Type names cover exactly what
+    ``_iter_types(function)`` yields; containers the node walk skips (dict
+    keys, sets, type operands) are scanned for types only.
+    """
+    nodes = []
+    names = set()
     seen = set()
+    pending = [function]
+    types = []
     while pending:
         item = pending.pop()
-        if type(item) is Node:
+        kind = type(item)
+        if kind is Node:
             if id(item) in seen:
                 continue
             seen.add(id(item))
-            yield item
+            nodes.append(item)
             pending.extend(reversed(item.children))
-            pending.extend(reversed(tuple(item.attrs.values())))
-        elif type(item) in (tuple, list):
+            # Push only values that can hold nodes or types; skipping
+            # scalars leaves the node order unchanged.
+            for value in reversed(item.attrs.values()):
+                kind = type(value)
+                if kind is Ty:
+                    if id(value) not in seen:
+                        seen.add(id(value))
+                        names.add(value.name)
+                        if value.elem is not None:
+                            types.append(value.elem)
+                        types.extend(value.args)
+                elif kind in _WALKED_CONTAINERS:
+                    pending.append(value)
+        elif kind is Ty:
+            types.append(item)
+        elif kind is tuple or kind is list:
             pending.extend(reversed(item))
-        elif type(item) is dict:
+        elif kind is dict:
             pending.extend(reversed(tuple(item.values())))
+            types.extend(item)
+        elif kind is set or kind is frozenset:
+            types.append(item)
+    # Every node already walked has had its type-bearing values queued, so
+    # sharing ``seen`` only skips work already done.
+    while types:
+        item = types.pop()
+        kind = type(item)
+        if kind is Ty:
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
+            names.add(item.name)
+            if item.elem is not None:
+                types.append(item.elem)
+            types.extend(item.args)
+        elif kind is Node:
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
+            types.extend(item.children)
+            types.extend(item.attrs.values())
+        elif kind in (tuple, list, set, frozenset):
+            types.extend(item)
+        elif kind is dict:
+            types.extend(item)
+            types.extend(item.values())
+    return tuple(nodes), names
 
 
 def _iter_types(value, seen=None):
@@ -168,23 +225,7 @@ def _freeze(value, *, binding_ids=None, key=None):
         if key in _BINDING_LIST_KEYS and type(value) is int and value >= 0:
             return binding_ids.get(value, _UNSUPPORTED) if binding_ids is not None else _UNSUPPORTED
         return value
-    if type(value) is float:
-        return ('float', value.hex())
-    if type(value) is Ty:
-        size = _freeze(value.size, binding_ids=binding_ids, key='type_size')
-        if value.size is not None and size is _UNSUPPORTED:
-            return _UNSUPPORTED
-        elem = _freeze(value.elem, binding_ids=binding_ids, key='type_elem')
-        if value.elem is not None and elem is _UNSUPPORTED:
-            return _UNSUPPORTED
-        args = tuple(_freeze(item, binding_ids=binding_ids, key='type_arg')
-                     for item in value.args)
-        if any(item is _UNSUPPORTED for item in args):
-            return _UNSUPPORTED
-        return ('type', value.name, elem, size, args)
-    from affine import Affine
-    if type(value) is Affine:
-        return ('affine', value.constant, tuple(value.terms))
+    # Exact type checks are disjoint, so the common list shape goes first.
     if type(value) in (list, tuple):
         if key in _BINDING_LIST_KEYS and binding_ids is not None:
             converted = []
@@ -199,6 +240,22 @@ def _freeze(value, *, binding_ids=None, key=None):
             return tuple(converted)
         items = tuple(_freeze(item, binding_ids=binding_ids) for item in value)
         return _UNSUPPORTED if any(item is _UNSUPPORTED for item in items) else (('list' if type(value) is list else 'tuple'), items)
+    if type(value) is float:
+        return ('float', value.hex())
+    if type(value) is Ty:
+        size = _freeze(value.size, binding_ids=binding_ids, key='type_size')
+        if value.size is not None and size is _UNSUPPORTED:
+            return _UNSUPPORTED
+        elem = _freeze(value.elem, binding_ids=binding_ids, key='type_elem')
+        if value.elem is not None and elem is _UNSUPPORTED:
+            return _UNSUPPORTED
+        args = tuple(_freeze(item, binding_ids=binding_ids, key='type_arg')
+                     for item in value.args)
+        if any(item is _UNSUPPORTED for item in args):
+            return _UNSUPPORTED
+        return ('type', value.name, elem, size, args)
+    if type(value) is Affine:
+        return ('affine', value.constant, tuple(value.terms))
     if type(value) in (set, frozenset):
         items = []
         for item in value:
@@ -266,14 +323,14 @@ def _record_layout_edges(ir, name):
     return tuple(targets), frozenset(reasons)
 
 
-def _layout_dependencies(ir, function, layout_map, fallback, record_edges):
+def _layout_dependencies(ir, type_names, layout_map, fallback, record_edges):
     pending = set()
-    for ty in _iter_types(function):
-        if ty.name in ir.records:
-            pending.add(ty.name)
-        elif ty.name in ir.contexts:
+    for name in type_names:
+        if name in ir.records:
+            pending.add(name)
+        elif name in ir.contexts:
             fallback.add('context layout dependency')
-        elif ty.name not in _BUILTIN_TYPES:
+        elif name not in _BUILTIN_TYPES:
             fallback.add('unresolved type layout')
     result = {}
     visited = set()
@@ -328,12 +385,18 @@ def _record_layouts(ir):
 
 def _binding_index(ir):
     result, by_instance = {}, {}
+    # Bindings of one function share its instance tuple; validate each
+    # object once. The IR keeps every keyed object alive, so ids are stable.
+    valid_instances = {}
     for identity, info in ir.binding_info.items():
         instance = info.get('function_instance_id') if type(info) is dict else None
         ordinal = info.get('local_ordinal') if type(info) is dict else None
-        if (type(instance) is tuple and len(instance) == 2
-                and _source_id(instance[0]) and _primitive_tree(instance)
-                and type(ordinal) is int and ordinal >= 0):
+        valid = valid_instances.get(id(instance))
+        if valid is None:
+            valid = valid_instances[id(instance)] = bool(
+                type(instance) is tuple and len(instance) == 2
+                and _source_id(instance[0]) and _primitive_tree(instance))
+        if valid and type(ordinal) is int and ordinal >= 0:
             result[identity] = StableBindingRef(instance, ordinal)
             by_instance.setdefault(instance, []).append((identity, info))
     return result, {instance: tuple(entries) for instance, entries in by_instance.items()}
@@ -351,12 +414,11 @@ def _checked_facts(function, nodes, binding_ids, local_binding_info, fallback):
             facts.append(('function', key, frozen))
     for node in nodes:
         attrs = node.attrs
-        if _CHECKED_NODE_ATTRS.isdisjoint(attrs):
+        present = _CHECKED_NODE_ATTRS.intersection(attrs)
+        if not present:
             continue
         selected = []
-        for key in _SORTED_CHECKED_NODE_ATTRS:
-            if key not in attrs:
-                continue
+        for key in sorted(present) if len(present) > 1 else present:
             frozen = _freeze(attrs[key], binding_ids=binding_ids, key=key)
             if frozen is _UNSUPPORTED:
                 fallback.add('unsupported checked node attribute: ' + key)
@@ -423,6 +485,85 @@ def _propagate_incomplete_dependencies(direct_names, fallback_by_function):
             reasons.add('callee has incomplete checked dependencies')
 
 
+def _transitive_closures(direct_names, wanted):
+    """Map each wanted name to the names it reaches, sorted, excluding itself.
+
+    Strongly connected components are condensed with an iterative Tarjan
+    walk (long call chains need no Python recursion). Each component's
+    reachable set is one integer bitset over the sorted names, built once
+    from its successors and shared by every member, so set bits read out in
+    name order without a per-caller sort.
+    """
+    order = sorted(direct_names)
+    bit = {name: 1 << position for position, name in enumerate(order)}
+    index, low, on_stack, component = {}, {}, set(), {}
+    stack, reach, full = [], [], []
+    counter = 0
+    for root in wanted:
+        if root in index:
+            continue
+        index[root] = low[root] = counter
+        counter += 1
+        stack.append(root)
+        on_stack.add(root)
+        work = [(root, iter(direct_names[root]))]
+        while work:
+            node, edges = work[-1]
+            for target in edges:
+                if target not in index:
+                    index[target] = low[target] = counter
+                    counter += 1
+                    stack.append(target)
+                    on_stack.add(target)
+                    work.append((target, iter(direct_names[target])))
+                    break
+                if target in on_stack and index[target] < low[node]:
+                    low[node] = index[target]
+            else:
+                work.pop()
+                if work:
+                    parent = work[-1][0]
+                    if low[node] < low[parent]:
+                        low[parent] = low[node]
+                if low[node] != index[node]:
+                    continue
+                members = []
+                while True:
+                    member = stack.pop()
+                    on_stack.discard(member)
+                    members.append(member)
+                    if member == node:
+                        break
+                identity = len(reach)
+                for member in members:
+                    component[member] = identity
+                # Every successor is in this component or a finished one.
+                member_bits = reached = 0
+                cyclic = len(members) > 1
+                for member in members:
+                    member_bits |= bit[member]
+                    for target in direct_names[member]:
+                        target_component = component[target]
+                        if target_component == identity:
+                            cyclic = True
+                        else:
+                            reached |= full[target_component]
+                if cyclic:
+                    reached |= member_bits
+                reach.append(reached)
+                full.append(reached | member_bits)
+    result = {}
+    for name in wanted:
+        digits = bin(reach[component[name]] & ~bit[name])[:1:-1]
+        names = []
+        position = digits.find('1')
+        while position >= 0:
+            names.append(order[position])
+            position = digits.find('1', position + 1)
+        result[name] = names
+    return result
+
+
 def checked_function_dependencies(ir):
     """Extract immutable per-function checked dependencies from a completed IR.
 
@@ -462,10 +603,10 @@ def _checked_function_dependencies(ir, *, select=None):
             ids_by_function[name] = info[1]
         if function.attrs.get('using') is not None:
             fallback.add('ambient context dependency')
-        # Call edges and checked facts read the same unmodified node walk.
-        nodes = tuple(_walk_nodes(function))
+        # Call edges, checked facts and layout types share one walk.
+        nodes, type_names = _walk_function(function)
         calls[name] = _function_calls(nodes, ir, fallback)
-        layouts_by_function[name] = _layout_dependencies(ir, function, layouts, fallback, record_edges)
+        layouts_by_function[name] = _layout_dependencies(ir, type_names, layouts, fallback, record_edges)
         instance = info[1] if info is not None else None
         local_binding_info = binding_info_by_instance.get(instance, ())
         facts_by_function[name] = _checked_facts(
@@ -528,25 +669,16 @@ def _checked_function_dependencies(ir, *, select=None):
 
     _propagate_incomplete_dependencies(direct_names, fallback_by_function)
 
+    # Unselected functions still supply facts, identities, edges and
+    # fallback evidence for the selected functions that reach them.
+    selected = [name for name, function in ir.functions.items()
+                if select is None or select(name, function)]
+    closures = _transitive_closures(direct_names, selected)
     summaries = {}
-    for name, function in ir.functions.items():
-        # Unselected functions still supply facts, identities, edges and
-        # fallback evidence for the selected functions that reach them.
-        if select is not None and not select(name, function):
-            continue
+    for name in selected:
         info = metadata.get(name)
-        transitive_names = set()
-        pending = list(direct_names[name])
-        visited = {name}
-        while pending:
-            target = pending.pop()
-            if target in visited:
-                continue
-            visited.add(target)
-            transitive_names.add(target)
-            pending.extend(direct_names.get(target, ()))
         transitive = tuple(
-            ref for target in sorted(transitive_names)
+            ref for target in closures[name]
             if (ref := function_ref(target)) is not None
         )
         if info is None:

@@ -127,6 +127,26 @@ class FunctionSnapshotContextTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             _ImageBuilder.capture(function)
 
+    def test_compact_image_encoder_matches_reference_builder(self):
+        import marshal
+        from immutable_ir import _ImageBuilder, _function_capture_inputs
+
+        def reference(*values):
+            builder = _ImageBuilder()
+            roots = tuple(builder.encode(value) for value in values)
+            return marshal.dumps((roots, builder.graph))
+
+        ir = self.compile()
+        compared = 0
+        for name, function in ir.functions.items():
+            function.attrs['token_state'] = vars(function.token)
+            function.attrs['container_kinds'] = ([1], (2,), {3}, frozenset({4}), {'k': [function.token]})
+            inputs = _function_capture_inputs(ir, name)
+            for values in ((function,), inputs):
+                self.assertEqual(_ImageBuilder.capture(*values), reference(*values), name)
+                compared += 1
+        self.assertGreater(compared, 2)
+
     def test_snapshot_payload_is_deeply_immutable_including_context(self):
         snapshot, = freeze_functions(self.compile(), ('borrowed_view',))
         seen = set()

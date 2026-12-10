@@ -462,7 +462,7 @@ class EmittedCReuseTests(unittest.TestCase):
             assert not session._functions._entries and not session._bodies
         ''')
 
-    def test_unchanged_emit_hashes_executable_only_at_request_boundaries(self):
+    def test_strict_unchanged_emit_hashes_executable_only_at_request_boundaries(self):
         self.client('''
             from emitted_c import CEmissionSession
             from unittest.mock import patch
@@ -470,7 +470,7 @@ class EmittedCReuseTests(unittest.TestCase):
 
             source = root / 'main.uni'
             source.write_text('fn main()->i32 { return 1 }')
-            session = CEmissionSession()
+            session = CEmissionSession(verify_executable_hash=True)
             cold = session.emit(source)
             with patch.object(semantic_dependencies, 'file_digest',
                               wraps=semantic_dependencies.file_digest) as digest:
@@ -478,6 +478,52 @@ class EmittedCReuseTests(unittest.TestCase):
             assert digest.call_count == 2, digest.call_count
             assert warm.body_hits > 0 and warm.eligible_bodies_emitted == 0
             assert (warm.source, warm.manifest) == (cold.source, cold.manifest)
+            session.close()
+        ''')
+
+    def test_request_boundaries_check_identity_and_reuse_executable_digest(self):
+        self.client('''
+            from emitted_c import CEmissionSession
+            from unittest.mock import patch
+            import os
+            import semantic_dependencies
+
+            os.environ.pop(semantic_dependencies.STRICT_REHASH_ENV, None)
+            source = root / 'main.uni'
+            source.write_text('fn main()->i32 { return 1 }')
+            session = CEmissionSession()
+            cold = session.emit(source)
+
+            def request(call, stat=os.stat, fstat=os.fstat):
+                with patch.object(semantic_dependencies, 'file_digest',
+                                  wraps=semantic_dependencies.file_digest) as digest, \
+                     patch.object(semantic_dependencies, '_compiler_identity',
+                                  wraps=semantic_dependencies._compiler_identity) as identity, \
+                     patch.object(semantic_dependencies.os, 'stat', stat), \
+                     patch.object(semantic_dependencies.os, 'fstat', fstat):
+                    return call(source), identity.call_count, digest.call_count
+
+            # Entry and pre-publication checks still run; unchanged executable
+            # metadata reuses the digest instead of rehashing the interpreter.
+            warm, checks, hashes = request(session.emit)
+            assert (checks, hashes) == (2, 0), (checks, hashes)
+            assert warm.body_hits > 0 and warm.eligible_bodies_emitted == 0
+            assert (warm.source, warm.manifest) == (cold.source, cold.manifest)
+            # Inspecting compilation drops only the check adjacent to another.
+            assert request(session.compile)[1:] == (3, 0)
+
+            class retouched:
+                def __init__(self, status):
+                    self.status = status
+                    self.st_ctime_ns = status.st_ctime_ns + 1
+                def __getattr__(self, name):
+                    return getattr(self.status, name)
+            real_stat, real_fstat = os.stat, os.fstat
+            changed, checks, hashes = request(
+                session.emit, lambda *a, **k: retouched(real_stat(*a, **k)),
+                lambda *a: retouched(real_fstat(*a)))
+            assert (checks, hashes) == (2, 1), (checks, hashes)
+            assert changed.source == cold.source
             session.close()
         ''')
 
@@ -495,7 +541,7 @@ class EmittedCReuseTests(unittest.TestCase):
 
                     source = root / 'main.uni'
                     source.write_text('fn main()->i32 { return 1 }')
-                    session = CEmissionSession()
+                    session = CEmissionSession(verify_executable_hash=True)
                     successful = session.emit(source)
                     previous = session._functions._entries
                     fragments = session._bodies
@@ -505,8 +551,9 @@ class EmittedCReuseTests(unittest.TestCase):
                     changed = False
                     backend_module = sys.modules['backend']
 
-                    def observe_identity():
-                        observed = identity()
+                    def observe_identity(**options):
+                        assert options == {'verify_executable_hash': True}, options
+                        observed = identity(**options)
                         return (replace(observed, executable_sha256='changed')
                                 if changed and drift == 'compiler' else observed)
 
