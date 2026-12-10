@@ -1,0 +1,13 @@
+// expect: E715
+import core.text.{from_slice}
+import core.code_points.{of}
+fn run() -> !usize {
+    let raw = [2]u8 {97, 98}
+    let t = try from_slice(raw)
+    let cps = of(t)
+    let moved = move t
+    mut n: usize = 0
+    for c in cps { n += 1 }
+    return n
+}
+fn main() { print(run() catch 0) }

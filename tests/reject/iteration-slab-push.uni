@@ -1,0 +1,8 @@
+// expect: E112
+fn run() -> !usize {
+    mut s = try slab_reserve(u32, 4)
+    let a = try slab_push(mut s, 1 as u32)
+    for x in s { let b = try slab_push(mut s, x) }
+    return s.len
+}
+fn main() { print(run() catch 0) }

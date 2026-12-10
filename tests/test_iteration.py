@@ -24,6 +24,8 @@ REJECTS = {
     "iteration-cursor-type-differs.uni": "E221", "iteration-unknown-associated-type.uni": "E392",
     "iteration-pushes-collection.uni": "E112", "iteration-mutable-inner-loop.uni": "E112",
     "iteration-generic-unbounded.uni": "E392", "iteration-generic-not-implemented.uni": "E223",
+    "iteration-code-points-outlive.uni": "E715", "iteration-slab-push.uni": "E112",
+    "ref-mut-view-record.uni": "E172",
 }
 LIBRARY = """module walk
 export trait Iter {
@@ -132,6 +134,16 @@ class IterationTests(unittest.TestCase):
         self.assertFalse(fuzz.divergence(results), results)
         self.assertEqual(results["interpreter"]["status"], "exit:0")
         self.assertEqual(results["interpreter"]["output"].decode().split(), ["13", "15", "55", "true"])
+
+    @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
+    def test_slab_and_text_code_points_agree_on_four_backends(self):
+        import fuzz_differential as fuzz
+        with tempfile.TemporaryDirectory() as folder:
+            results = fuzz.execute((ROOT / "pass" / "iteration-slab-text.uni").read_text(), folder)
+        self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
+        self.assertFalse(fuzz.divergence(results), results)
+        self.assertEqual(results["interpreter"]["status"], "exit:0")
+        self.assertEqual(results["interpreter"]["output"].decode().split(), ["253", "50390374122", "7"])
 
 
 if __name__ == "__main__":
