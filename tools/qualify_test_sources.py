@@ -18,8 +18,10 @@ from frontend import Parser  # noqa: E402
 from fix_imports import rewrite_source, Refusal, _significant, receiver_start  # noqa: E402
 from modules import _COLLECTION_IMPORT  # noqa: E402
 
-SKIP = {"test_fix_imports.py", "test_collection_deprecations.py"}
-LEGACY = re.compile(r"import core\.[A-Za-z_.]+\.\{")
+SKIP = {"test_fix_imports.py", "test_collection_deprecations.py", "test_qualify_test_sources.py"}
+# A literal near these words pins a legacy form on purpose and is left alone.
+KEEP = re.compile(r"E80[678]|deprecat|legacy\.uni|shadow")
+LEGACY = re.compile(r"import core\.[A-Za-z0-9_.]+\.\{")
 SOURCE_HINT = re.compile(r"\bfn\s+\w+\s*\(|\bimport\b")
 PLACEHOLDER = str(ROOT / "tests" / "_inline_source.uni")
 
@@ -148,20 +150,20 @@ def offsets(source):
 def rewrite_python(path, report):
     source = path.read_text()
     EXTRA_NAMESPACES.clear()
-    for match in re.finditer(r'import \\?"[A-Za-z_]+:([A-Za-z_/]+)\\?"(?:\s+as\s+(\w+))?', source):
+    for match in re.finditer(r'import \\?"[A-Za-z_]+:([A-Za-z0-9_/]+)\\?"(?:\s+as\s+(\w+))?', source):
         EXTRA_NAMESPACES.add(match.group(2) or match.group(1).rsplit("/", 1)[-1])
     at = offsets(source)
     edits = []
     runs = list(groups(source))
-    prefix = ""
+    constants = []  # import-only literals other literals are concatenated after
     for run in runs:
         if all(literal_parts(tok.string)[0] in {"", "r"} for tok in run):
             value = "".join(ast.literal_eval(tok.string) for tok in run)
             if LEGACY.search(value) and "fn " not in value and value.strip().startswith("import"):
-                prefix += value if value.endswith("\n") else value + "\n"
+                constants.append(value if value.endswith("\n") else value + "\n")
     for run in runs:
         prefixes = [literal_parts(tok.string) for tok in run]
-        if any(prefix not in {"", "r"} for prefix, _ in prefixes):
+        if any(kind not in {"", "r"} for kind, _ in prefixes):
             if any("import core." in tok.string or re.search(r"\w\.\w+\(", tok.string) for tok in run) \
                     and any(LEGACY.search(tok.string) for tok in run):
                 report.append(f"skipped {path.name}:{run[0].start[0]}: f/b-string literal")
@@ -172,16 +174,23 @@ def rewrite_python(path, report):
         import_only = LEGACY.search(value) and "fn " not in value
         context = "".join(source.splitlines(keepends=True)[max(0, run[0].start[0] - 4):run[-1].end[0]])
         negative = bool(NEGATIVE.search(context))
+        if KEEP.search(context):
+            continue
         try:
             if import_only:
                 rewritten = rewrite_source(value, PLACEHOLDER)
             else:
-                use_prefix = prefix if not LEGACY.search(value) and prefix else ""
-                try:
-                    rewritten = rewrite_crank(value, use_prefix, methods=not negative)
-                except Refusal:
-                    if not use_prefix: raise
-                    rewritten = rewrite_crank(value, "", methods=not negative)
+                # Try each import constant as this literal's prefix, then none.
+                candidates = ([] if LEGACY.search(value) else constants) + [""]
+                rewritten, refusal = value, None
+                for candidate in candidates:
+                    try:
+                        rewritten = rewrite_crank(value, candidate, methods=not negative)
+                    except Refusal as error:
+                        refusal = refusal or error
+                        continue
+                    if rewritten != value: break
+                if rewritten == value and refusal and LEGACY.search(value): raise refusal
         except Refusal as refusal:
             if LEGACY.search(value):
                 report.append(f"refused {path.name}:{run[0].start[0]}: {refusal}")
@@ -192,12 +201,12 @@ def rewrite_python(path, report):
             continue
         if rewritten == value:
             continue
-        prefix, quote = prefixes[0]
+        string_prefix, quote = prefixes[0]
         triple = len(quote) == 3
         if len(run) == 1:
-            if prefix == "r" and "\\" in rewritten: prefix = ""
-            text = (prefix if prefix == "r" else "") + (quote * (3 if triple else 1) + rewritten + quote * (3 if triple else 1)
-                                                       if prefix == "r" else encode(rewritten, quote[0], triple))
+            if string_prefix == "r" and "\\" in rewritten: string_prefix = ""
+            text = ("r" + quote + rewritten + quote if string_prefix == "r"
+                    else encode(rewritten, quote[0], triple))
         else:
             column = run[0].start[1]
             lines = rewritten.splitlines(keepends=True)
