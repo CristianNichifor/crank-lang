@@ -478,6 +478,45 @@ meaning `i < L`.
 - Exact steps: `i += k` with a fact `i + k' < len`, `0 <= k <= k' + 1`,
   cannot overflow, because the result is at most a length.
 
+Slab brand proofs (all compiled backends; `origins.py` `Brands`, marked
+`proof="slab-brand"` on the IR index node, checked by `ir_verify.py`) record
+that the id indexing `s[id]` was minted by the slab place `s`.
+
+- Claim: at every accepted `s[id]`, `id_index(id) < s.len`.
+  1. Only `slab_push` creates an id (no literal, cast or arithmetic), and at
+     creation its index is `s.len - 1`.
+  2. `s.len` never decreases while an id branded `s` can be used: only
+     `slab_clear`, moving, reassigning and destroying the slab lower it, and
+     each ends the brand (invalidation below). A slab never reallocates.
+  3. An id reaches a use through locals, parameters and results, whose
+     brands are tracked, or out of an element of `s`, where the closure rule
+     admitted only ids branded `s`.
+  4. So the id was minted by this `s`, and by 1 and 2 it is below the length.
+- Brands: a brand is a slab named by a parameter or an owning local and its
+  fields; a slab reached any other way (alias, view, container element) has
+  no brand and its ids are rejected. A local's brand is the union over every
+  value it is ever given, so a branch merge of two slabs is rejected (E240).
+  An id parameter is bound to the one slab parameter it is used with, a
+  result to the slab parameters it comes from, and each call checks the
+  actual arguments against that summary; summaries reach a fixed point over
+  recursion. An id whose source the analysis does not model is rejected.
+- Closure: `slab_push(mut s, v)` and assignment through `s[id]` accept only
+  values whose ids are all branded `s` (E241). Ids are not stored through
+  `mut` parameters, aliases, contexts or `Buffer` elements, and do not cross
+  foreign calls or exports (E243, E244).
+- Invalidation: `slab_clear(mut s)`, `move s`, assignment to `s`, the end
+  of the scope that owns `s`, and a call whose callee does any of these to
+  the slab parameter bound to `s` withdraw the fact. Every binding whose
+  brand includes `s` is then dead: any later read is rejected (E242), as is
+  a value computed in the same statement before the clear, and a returned id
+  branded by a local slab. A loop body is analysed twice so a clear reaches
+  the uses of the next iteration; a clear inside `defer` is rejected. Ids
+  from before a clear are therefore rejected at compile time, never trapped.
+- Elision: native C and Clang Wasm emit `data[id]` without `uni_index`;
+  Direct Wasm emits `base + id * stride` without the compare. The
+  interpreter keeps the R004 check. It cannot fire in an accepted program,
+  by the claim, so all four backends return the same results and traps.
+
 Range proofs (Direct Wasm, `direct_wasm.py`) compute an inclusive
 `(low, high)` per integer expression from types alone.
 
@@ -790,19 +829,24 @@ the `Buffer(T)` layout and an id the `u32` layout on every backend.
   reject it (E247). It has no ranges and no `clone` (E243): a view or a
   copy would let ids reach elements outside the slab that minted them.
 
-Diagnostics use the handles range: E240 wrong index or slab type, E243 ids
-or slab storage leaving the slab, E246 non-copyable element, E247 slab or
-buffer operand mismatch, E248 `id_index` operand, E249 id used as a number.
-E241, E242 and E244 are reserved for the brand rules below.
+Diagnostics use the handles range E240 to E249 of the diagnostic registry
+(docs/DESIGN-ORDER.md section 3, branch `docs/design-order`): E240 wrong
+index or slab type, id of another slab, or ambiguous brand; E241 stored
+value links outside its own slab; E242 id used after its slab was cleared,
+moved or destroyed; E243 ids or slab storage leaving the slab; E244 exported
+function with an `Id` parameter or result (the `in name` declaration is not
+implemented, so such exports are rejected); E245 reserved for view-carrying
+records. Slice 2a assigned the rest of the range: E246 non-copyable slab
+element, E247 slab or buffer operand mismatch, E248 `id_index` operand,
+E249 id used as a number.
 
-**Bounds check.** `slab[id]` is bounds-checked on all four backends and
-traps R004 when `id_index(id) >= slab.len`. This is observable today only
-for an id that outlives `slab_clear` or that indexes a different slab of
-the same element type; both trap or read a live element of the indexed slab,
-never memory outside it. The brand rules H1 to H7 of
-docs/HANDLES-DESIGN.md (branch `docs/design-handles`) are not implemented: no
-proof is recorded, so "Proven check elision" lists no slab entry and no
-backend removes this check.
+**Bounds check.** Every `slab[id]` must be proven by the brand rules H1 to
+H7 of docs/HANDLES-DESIGN.md (branch `docs/design-handles`); a program with
+an unproven one is rejected. The compiled backends then omit the bounds
+check and the interpreter keeps it; "Proven check elision" gives the
+soundness argument and the invalidation rules. An id that outlives
+`slab_clear` or indexes another slab is a compile error (E242, E240), not
+a trap.
 
 ## Owned byte builder
 
