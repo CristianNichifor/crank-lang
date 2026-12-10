@@ -1333,7 +1333,7 @@ class Checker:
                     if cap:
                         if cap not in self.contexts: self.fail("E140", f"Unknown context {cap}", n)
                         self.caps.append(cap)
-                    reused = ((self._source_body_reuse is not None
+                    reused = not closures.must_check(self, n) and ((self._source_body_reuse is not None
                                and self._source_body_reuse.skip_source_body_check(n, self))
                               or (self._analysis_reuse is not None
                                   and self._analysis_reuse.skip_body_check(n, self)))

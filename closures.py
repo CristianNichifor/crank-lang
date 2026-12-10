@@ -25,6 +25,17 @@ def collect_templates(checker):
             checker.closure_templates[n.value] = clone_ast(n)
 
 
+def must_check(checker, fn):
+    """Bodies that create or call specialisations are never reused: checking
+    them is what emits the specialised functions."""
+    templates = getattr(checker, "closure_templates", None)
+    if not templates:
+        return False
+    return any(node.kind == "closure" or (node.kind == "call" and node.children[0].kind == "name"
+                                          and node.children[0].value in templates)
+               for node in _nodes(fn.children))
+
+
 def drop_templates(checker):
     """Templates are checked once and then only their specialisations remain."""
     templates = getattr(checker, "closure_templates", None)
