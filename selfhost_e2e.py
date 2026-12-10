@@ -32,10 +32,27 @@ def build_driver():
        '--target', 'native', '-o', str(S / 'emit-driver'))
 
 
-def generate():
-    # selfhost_s0.py runs on import, so its generator is reached as a command.
-    sh(sys.executable, 'selfhost_s0.py', str(S), 'generate')
-    SOURCE.write_text((S / 'gen.uni').read_text() + 'fn main() -> i32 {\n    return 0\n}\n')
+# selfhost_s0.py's scalar forms. Its generator needs the built parser driver
+# (it verifies the tree), so the forms are repeated here with a node estimate
+# kept well under the parser's 65536-node budget.
+FORMS = [
+    ('fn add_{i}(left:i32, right:i32)->i32 {{\n    let sum:i32 = left + right * {i}\n    return sum - 2\n}}\n', 13),
+    ('fn ratio_{i}(x:f64)->f64 {{\n    let r:f64 = x / 1.5 + 3e4\n    return -r\n}}\n', 11),
+    ('fn test_{i}(a:i32, b:i64)->bool {{\n    let ok = a < {i} and b != 0 or !true\n    return ok\n}}\n', 15),
+    ('fn call_{i}(v:u32)->u32 {{\n    return add_{j}(v, {i}) % 7\n}}\n', 9),
+]
+
+
+def generate(limit_nodes=50000):
+    parts, nodes, i = [], 1, 0
+    while True:
+        text, count = FORMS[i % 4]
+        if nodes + count > limit_nodes:
+            break
+        parts.append(text.format(i=i, j=i - i % 4))
+        nodes += count
+        i += 1
+    SOURCE.write_text(''.join(parts) + 'fn main() -> i32 {\n    return 0\n}\n')
 
 
 def python_module():
