@@ -280,17 +280,40 @@ def c_struct_definitions(c_records):
         if record.attrs.get("c_opaque"):
             lines.append(f"struct {name};")
             continue
-        layout = c_record_layout(record, c_records)
-        # Field names follow the backend record representation (f_<name>);
-        # the C ABI fixes layout, not names.
-        body = " ".join(c_declarator(f.attrs["type"], f"f_{f.value}", c_records) + ";" for f in record.children)
-        lines.append(f"struct {name} {{ {body} }};")
-        if layout is None: continue
-        size, alignment, offsets = layout
-        lines.append(f"_Static_assert(sizeof(struct {name}) == {size}, \"{name} size\");")
-        lines.append(f"_Static_assert(_Alignof(struct {name}) == {alignment}, \"{name} alignment\");")
-        for field, offset in zip(record.children, offsets):
-            lines.append(f"_Static_assert(offsetof(struct {name}, f_{field.value}) == {offset}, \"{name}.{field.value} offset\");")
+        lines.append(f"struct {name} {{ {c_struct_body(record, c_records)} }};")
+        lines.extend(c_layout_asserts(name, record, c_records))
+    return lines
+
+
+def c_struct_body(record, c_records):
+    """Fields under their declared names, so C code reads p.x as written.
+
+    Each field shares an anonymous union with its backend spelling f_<name>,
+    which generated code uses for every record; a union of one type has that
+    type's size and alignment, so the layout is the declared one.
+    """
+    fields = []
+    for field in record.children:
+        ty = field.attrs["type"]
+        declared = c_declarator(ty, field.value, c_records)
+        backend = c_declarator(ty, f"f_{field.value}", c_records)
+        fields.append(f"union {{ {declared}; {backend}; }};")
+    return " ".join(fields)
+
+
+def c_layout_asserts(name, record, c_records):
+    """sizeof/_Alignof/offsetof asserts by declared field name (A.1).
+
+    They hold against the generated struct and, in the --foreign-header
+    probe, against the C header's own definition of the same tag.
+    """
+    layout = c_record_layout(record, c_records)
+    if layout is None: return []
+    size, alignment, offsets = layout
+    lines = [f"_Static_assert(sizeof(struct {name}) == {size}, \"{name} size\");",
+             f"_Static_assert(_Alignof(struct {name}) == {alignment}, \"{name} alignment\");"]
+    for field, offset in zip(record.children, offsets):
+        lines.append(f"_Static_assert(offsetof(struct {name}, {field.value}) == {offset}, \"{name}.{field.value} offset\");")
     return lines
 
 
