@@ -373,7 +373,9 @@ records, arrays, buffers or arbitrary enum payloads or passed as generic storage
 type arguments. Nested reference wrappers and public reference exports are excluded. A
 mutable result is a place function, `fn f(c: mut C, i: usize) -> mut T { return mut PLACE }`,
 rooted at its one `mut` parameter and used only as `let x = mut f(mut c, i)`
-(E393-E397, docs/ITERATION.md). The sole borrowed error payload is one `!ref T` wrapper.
+(E393-E397, docs/ITERATION.md). It may take compile-time type parameters, as a
+generic impl's methods do; each call binds them from the borrowed argument's
+type, and an explicit type argument that differs is E103. The sole borrowed error payload is one `!ref T` wrapper.
 A bare reference extraction with no possible successful backing is conservatively
 E171, even if a failure-only helper would always propagate an error.
 
@@ -1068,7 +1070,10 @@ rewritten to a `while` loop of qualified trait calls before IR emission.
 `PLACE` is a name or field path (E390 for a temporary, E391 for `for mut`), and
 its root binding can be read but not changed or moved inside the body (E112).
 An item typed `ref T` is a scoped alias into the collection. A type without an
-impl is E223. The trait lives in `base.iter`; `core.map` implements it.
+impl is E223. `for mut item in PLACE` uses the trait named `IterMut`, whose `item`
+returns `mut Item`. Both traits live in `base.iter`, which also implements `Iter`
+for `Buffer(T)` so a buffer satisfies `T: Iter`; `core.map` implements both
+(`for mut` yields each value, never a key).
 
 A function bounded by `where T: Iter` may name the trait's associated types as
 `T.Item`; each instance binds them from the impl for its `T`. A name the bounds

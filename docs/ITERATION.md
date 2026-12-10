@@ -110,6 +110,12 @@ Rules (codes E393-E397):
 - Exactly one `mut` parameter backs the result; the returned place is rooted
   at it (E393). Locals, by-value parameters and `ref` parameters cannot back
   it, the same lifetime rule as `ref` returns and stored views.
+- Compile-time parameters are types only (E394), so a generic impl's
+  `item` is a place function. Each call binds them by unifying the borrowed
+  parameter's type with its argument's; an explicit type argument that
+  names another type is E103. Fields of the place are read with the
+  privacy of the function's own module, so `core.map` can expose
+  `Map(V)` values without exporting its buckets.
 - The body is one `return mut PLACE` (E394). The function is a place
   projection, not a computation, so a call costs exactly what the hand-written
   place costs: index bounds checks and nothing else.
@@ -220,10 +226,12 @@ native command: hand 402,276,178, for mut 402,276,199.
    construction, so the iterator is infallible; raw bytes fail once, with
    `try text.from_slice(bytes)` at that line. Moving the text while `cps` is
    live is E715.
-   Open: an `Iter` impl for the built-in `Buffer(T)`.
+   `base.iter` implements `Iter` for `Buffer(T)` with borrowed items, so a
+   buffer satisfies `T: Iter`; the built-in loop still walks a buffer
+   directly.
 3. Done: borrowed items for owning elements; mutable-alias returns
-   (E393-E397) and `for mut` over `IterMut` for concrete impls. Open: generic
-   `IterMut` impls (a place function takes no comptime parameters, E394) and
-   the two extra Direct Wasm local ops per item.
+   (E393-E397) and `for mut` over `IterMut`, generic impls included.
+   `IterMut` lives in `base.iter`; `core.map` implements it over values
+   (`for mut v in map`). Open: the two extra Direct Wasm local ops per item.
 4. Done: `T: Iter` in generic functions with `T.Item` (E392).
 5. Done: read-only use of the collection inside the body.
