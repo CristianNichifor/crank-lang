@@ -4,6 +4,10 @@ name: benchmark cachegrind
 # fixed simulated cache, base against candidate, plus a paired timing that is
 # direction only. See docs/BENCH-MEASUREMENT.md.
 #
+# Gate: the job fails when any Crank release build executes more than 0.1%
+# more instructions than base. C ports, cache misses, branch mispredicts and
+# timing are report only; the later steps still run and publish the report.
+#
 # Pull requests run only when their head branch is in this repository.
 on:
   push:
@@ -64,7 +68,7 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/base-tree" "$BASE_SHA"
           python3 scripts/bench_cachegrind.py build --tree "$RUNNER_TEMP/base-tree" --out "$RUNNER_TEMP/cg/base"
           python3 scripts/bench_cachegrind.py build --tree . --out "$RUNNER_TEMP/cg/candidate"
-      - name: Cachegrind base against candidate
+      - name: Cachegrind base against candidate (gates on instructions)
         run: >-
           python3 scripts/bench_cachegrind.py cachegrind --base "$RUNNER_TEMP/cg/base"
           --candidate "$RUNNER_TEMP/cg/candidate" --out "$RUNNER_TEMP/cg/report"

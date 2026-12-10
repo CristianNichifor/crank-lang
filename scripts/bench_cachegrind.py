@@ -20,6 +20,7 @@ docs/BENCH-MEASUREMENT.md.
 """
 
 import argparse
+from fractions import Fraction
 import json
 import random
 import shutil
@@ -31,6 +32,12 @@ from pathlib import Path
 
 WORKLOADS = ('expressions', 'packets', 'nbody', 'binary-trees', 'word-count')
 KEYS = ('unified-release', 'c')
+# Only our builds are gated; the C port is a control and is never gated.
+GATED_KEYS = ('unified-release',)
+# Owner decision: any gated program whose executed instruction count (Ir) rises
+# by more than 0.1% against base fails the job. Cache misses and branch
+# mispredicts are reported only: they follow the simulated model, not the code.
+MAX_INSTRUCTION_INCREASE = 0.001
 # Fixed simulated caches: results must not follow the host CPU.
 CACHES = ('--I1=32768,8,64', '--D1=32768,8,64', '--LL=8388608,16,64')
 SEED = 173205
@@ -87,6 +94,33 @@ def parse_cachegrind(path):
             'raw': raw}
 
 
+def gate(results, max_increase=MAX_INSTRUCTION_INCREASE, keys=GATED_KEYS):
+    """Rows whose candidate instruction count exceeds base by more than max_increase.
+
+    results maps workload -> key -> {'base': metrics, 'candidate': metrics}.
+    Exactly max_increase is allowed; a base of zero fails on any instruction.
+    """
+    offenders = []
+    for workload, builds in results.items():
+        for key in keys:
+            if key not in builds:
+                continue
+            base = builds[key]['base']['instructions']
+            candidate = builds[key]['candidate']['instructions']
+            if candidate > base * (1 + Fraction(str(max_increase))):  # exact at the edge
+                offenders.append((workload, key, base, candidate))
+    return offenders
+
+
+def gate_message(offenders, max_increase=MAX_INSTRUCTION_INCREASE):
+    lines = [f'Cachegrind gate: instruction count rose by more than {max_increase:.1%} against base '
+             f'in {len(offenders)} program(s):']
+    for workload, key, base, candidate in offenders:
+        lines.append(f'  {workload}/{key}: {base:,} -> {candidate:,} '
+                     f'({(ratio(base, candidate) - 1):+.3%})')
+    return '\n'.join(lines)
+
+
 def run_cachegrind(root, workload, key, expected, out):
     out.mkdir(parents=True, exist_ok=True)
     data = out / f'{workload}.{key}.cachegrind.out'
@@ -131,8 +165,16 @@ def cachegrind(args):
              '| Program | Build | Instructions | D1 misses | LL misses | Branch mispredicts |',
              '| --- | --- | ---: | ---: | ---: | ---: |']
     lines += ['| ' + ' | '.join(row) + ' |' for row in rows]
+    offenders = gate(report['results'], args.max_instruction_increase)
+    lines += ['', f"Gate: Crank release instructions may rise at most {args.max_instruction_increase:.1%}; "
+              'C ports are controls and misses/mispredicts are report only. '
+              + ('**FAILED**' if offenders else 'passed') + '.']
+    if offenders:
+        lines += ['', '```', gate_message(offenders, args.max_instruction_increase), '```']
     (args.out / 'cachegrind.md').write_text('\n'.join(lines) + '\n')
     print('\n'.join(lines))
+    if offenders:
+        raise SystemExit(gate_message(offenders, args.max_instruction_increase))
 
 
 def timed(program, data):
@@ -199,6 +241,10 @@ def main():
         p.add_argument('--out', type=Path, required=True)
         if name == 'timing':
             p.add_argument('--pairs', type=int, default=21)
+        else:
+            p.add_argument('--max-instruction-increase', type=float, default=MAX_INSTRUCTION_INCREASE,
+                           help='fail when a Crank build executes more than this fraction above base '
+                                '(default %(default)s, i.e. 0.1%%)')
     args = parser.parse_args()
     if args.command != 'build':
         args.out.mkdir(parents=True, exist_ok=True)
