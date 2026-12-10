@@ -61,6 +61,109 @@ def ascii_key():
 """
 
 
+# Malformed keys on every slice-key insert path. Both tables sit at their growth
+# threshold, so a key that got past validation would rehash before its copy.
+INVALID_KEYS = """import core.map.{Map,new,new_in,len,contains,add,set,add_in,set_in}
+import core.set.{create,create_in,insert,insert_in,size}
+import core.arena_text.{from_slice}
+import core.text.{Text,into_bytes}
+
+fn invalid() -> !void { return fail("invalid UTF-8") }
+fn invalid_b() -> !bool { return fail("invalid UTF-8") }
+fn dup() -> !void { return fail("duplicate key") }
+fn status(r: !Text) -> !void {
+    let t = try move r
+    return
+}
+// Malformed keys: bad continuation, stray byte, surrogate, truncated, overlong.
+fn bad(i: u32) -> [4]u8 {
+    if i == 0 { return [4]u8 {195, 40, 0, 0} }
+    if i == 1 { return [4]u8 {255, 0, 0, 0} }
+    if i == 2 { return [4]u8 {237, 160, 128, 0} }
+    if i == 3 { return [4]u8 {226, 130, 0, 0} }
+    return [4]u8 {97, 192, 175, 0}
+}
+fn bad_len(i: u32) -> usize {
+    if i == 1 { return 1 }
+    if i == 2 or i == 4 { return 3 }
+    return 2
+}
+fn heap() -> !i32 {
+    mut m = try new(i32, 1)
+    try add(i32, mut m, [1]u8 {97}.view(), 1)
+    try add(i32, mut m, [1]u8 {98}.view(), 2)
+    mut s = try create(1)
+    if !(try insert(mut s, [1]u8 {97}.view())) { return 1 }
+    if !(try insert(mut s, [1]u8 {98}.view())) { return 2 }
+    let base = live_allocations()
+    mut i: u32 = 0
+    while i < 5 {
+        let raw = bad(i)
+        let k = raw[0..bad_len(i)]
+        if add(i32, mut m, k, 3) != invalid() { return 3 }
+        if set(i32, mut m, k, 3) != invalid() { return 4 }
+        if insert(mut s, k) != invalid_b() { return 5 }
+        if live_allocations() != base { return 6 }
+        if contains(i32, mut m, k) { return 7 }
+        i += 1
+    }
+    if len(i32, mut m) != 2 or size(mut s) != 2 { return 8 }
+    if add(i32, mut m, [1]u8 {97}.view(), 9) != dup() { return 9 }
+    if live_allocations() != base { return 10 }
+    try add(i32, mut m, [2]u8 {195, 169}.view(), 3)
+    try set(i32, mut m, [3]u8 {226, 130, 172}.view(), 4)
+    if !(try insert(mut s, [2]u8 {195, 169}.view())) { return 11 }
+    if len(i32, mut m) != 4 or size(mut s) != 3 { return 12 }
+    if !contains(i32, mut m, [3]u8 {226, 130, 172}.view()) { return 13 }
+    return 0
+}
+fn in_arena() -> !i32 {
+    mut slabs = try arena(4096)
+    mut keys = try arena(1024)
+    mut m = try new_in(i32, mut slabs, 1)
+    try add_in(i32, mut keys, mut m, [1]u8 {97}.view(), 1)
+    try add_in(i32, mut keys, mut m, [1]u8 {98}.view(), 2)
+    mut s = try create_in(mut slabs, 1)
+    if !(try insert_in(mut keys, mut s, [1]u8 {97}.view())) { return 21 }
+    if !(try insert_in(mut keys, mut s, [1]u8 {98}.view())) { return 22 }
+    let slab_room = arena_remaining(mut slabs)
+    let key_room = arena_remaining(mut keys)
+    let base = live_allocations()
+    mut i: u32 = 0
+    while i < 5 {
+        let raw = bad(i)
+        let k = raw[0..bad_len(i)]
+        if add_in(i32, mut keys, mut m, k, 3) != invalid() { return 23 }
+        if set_in(i32, mut keys, mut m, k, 3) != invalid() { return 24 }
+        if insert_in(mut keys, mut s, k) != invalid_b() { return 25 }
+        if status(from_slice(mut keys, k)) != invalid() { return 26 }
+        if arena_remaining(mut keys) != key_room or arena_remaining(mut slabs) != slab_room { return 27 }
+        if live_allocations() != base { return 28 }
+        i += 1
+    }
+    if len(i32, mut m) != 2 or size(mut s) != 2 { return 29 }
+    if add_in(i32, mut keys, mut m, [1]u8 {97}.view(), 9) != dup() { return 30 }
+    if arena_remaining(mut keys) != key_room { return 31 }
+    try add_in(i32, mut keys, mut m, [2]u8 {195, 169}.view(), 3)
+    try set_in(i32, mut keys, mut m, [3]u8 {226, 130, 172}.view(), 4)
+    if !(try insert_in(mut keys, mut s, [2]u8 {195, 169}.view())) { return 32 }
+    let t = try from_slice(mut keys, [3]u8 {226, 130, 172}.view())
+    let bytes = into_bytes(move t)
+    if bytes.len != 3 or bytes[2] != 172 { return 33 }
+    if len(i32, mut m) != 4 or size(mut s) != 3 { return 34 }
+    return 0
+}
+export fn probe() -> i32 {
+    let a = heap() catch -1
+    if a != 0 { return a }
+    let b = in_arena() catch -2
+    if live_allocations() != 0 { return -3 }
+    return b
+}
+fn main() { print(probe()) }
+"""
+
+
 class MapTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -381,6 +484,53 @@ fn main() -> !void {
         for name in ('Entry', 'Bucket', 'rehash'):
             with self.subTest(name=name):
                 self.rejected(f'import core.map.{{{name}}}\nfn main() {{}}\n', ('E204',))
+
+    def test_invalid_slice_keys_fail_before_any_allocation(self):
+        # Every slice-key insert path, at a growth threshold, on all backends.
+        ir = self.source(INVALID_KEYS, 'invalid-keys.uni')
+        lines, live = self.run_main(INVALID_KEYS, 'invalid-keys-run.uni')
+        self.assertEqual((lines, live), (['0'], 0))
+        out = self.folder / 'invalid-keys-native'
+        _, manifest = build(ir, out, optimize=True, target='native')
+        native = getattr(ctypes.CDLL(str(out / 'module.so')), manifest['probe']['symbol'])
+        native.restype = ctypes.c_int32
+        self.assertEqual(native(), 0)
+        for engine, got in self.guests(ir, 'invalid-keys', [('probe', [])] * 2).items():
+            self.assertEqual(got, [{'value': '0'}] * 2, engine)
+
+    def test_slice_key_inserts_validate_once(self):
+        from config_arena_counters import counting_interpreter
+        cases = {
+            'add': ('core.map.{new,add}', 'mut m = try new(i32, 1)', 'try add(i32, mut m, k, 1)'),
+            'set': ('core.map.{new,set}', 'mut m = try new(i32, 1)', 'try set(i32, mut m, k, 1)'),
+            'add_in': ('core.map.{new_in,add_in}', 'mut a = try arena(8192)\n    mut m = try new_in(i32, mut a, 1)',
+                       'try add_in(i32, mut a, mut m, k.view(), 1)'),
+            'set_in': ('core.map.{new_in,set_in}', 'mut a = try arena(8192)\n    mut m = try new_in(i32, mut a, 1)',
+                       'try set_in(i32, mut a, mut m, k.view(), 1)'),
+            'insert': ('core.set.{create,insert}', 'mut s = try create(1)', 'let added = try insert(mut s, k)'),
+            'insert_in': ('core.set.{create_in,insert_in}', 'mut a = try arena(8192)\n    mut s = try create_in(mut a, 1)',
+                          'let added = try insert_in(mut a, mut s, k.view())'),
+            'from_slice': ('core.arena_text.{from_slice}', 'mut a = try arena(8192)',
+                           'let t = try from_slice(mut a, k.view())'),
+        }
+        for name, (imports, setup, insert) in cases.items():
+            with self.subTest(api=name):
+                ir = self.source(f'import {imports}\n' + ascii_key() + f"""
+fn main() -> !void {{
+    {setup}
+    mut i: u32 = 0
+    while i < 9 {{
+        let k = key(i)
+        {insert}
+        i += 1
+    }}
+    return
+}}
+""", f'once-{name}.uni')
+                vm = counting_interpreter(Interpreter, ROOT)(ir, lambda line: None)
+                vm.run('main')
+                self.assertEqual(vm.live, 0)
+                self.assertEqual(vm.calls['core.utf8.validate'], 9)
 
     def test_pass_fixture_exact_output(self):
         run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', ROOT / 'tests/pass/map.uni'],
