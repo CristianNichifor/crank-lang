@@ -5,6 +5,17 @@
 #ifndef UNI_RUNTIME_INIT
 #define UNI_RUNTIME_INIT(...) __VA_ARGS__
 #endif
+/* Marks a function shared between native units that has exactly one call site
+   in the program. One unit inlines such a function whatever its size, because
+   it is static with a single use; across units (ThinLTO) it is external, so
+   optimizing builds ask for the same inlining explicitly. -O0 keeps calls. */
+#ifndef UNI_SINGLE_CALL
+#ifdef __OPTIMIZE__
+#define UNI_SINGLE_CALL __attribute__((always_inline))
+#else
+#define UNI_SINGLE_CALL
+#endif
+#endif
 typedef signed char uni_i8;
 typedef unsigned char uni_u8;
 typedef int uni_i32;

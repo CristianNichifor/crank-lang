@@ -218,6 +218,28 @@ class CBackend:
         result = self.ctype(fn.attrs['return'])
         if fn.value in self.internal_results: result = f"UNI_IRES({result})"
         return f"{linkage}{result} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
+    def single_call_functions(self):
+        # Functions with exactly one call site in the IR, not calling
+        # themselves and not kept out of line as growth paths. One unit
+        # inlines them through Clang's single-use static bonus; split units
+        # mark them UNI_SINGLE_CALL to keep that inlining under ThinLTO.
+        if "_single_call" not in self.__dict__:
+            from arena_provenance import walk
+            counts, recursive = {}, set()
+            for caller in self.ir.functions.values():
+                for node in walk(caller):
+                    if node.kind != "call":
+                        continue
+                    callee = self.ir.call_parts(node)[0]
+                    if callee not in self.ir.functions:
+                        continue
+                    counts[callee] = counts.get(callee, 0) + 1
+                    if callee == caller.value:
+                        recursive.add(callee)
+            self._single_call = {name for name, count in counts.items()
+                                 if count == 1 and name not in recursive
+                                 and not self.grows_storage(self.ir.functions[name])}
+        return self._single_call
     def grows_storage(self, fn):
         # A function that calls buffer_grow is a growth slow path (map insert,
         # rehash). Inlined, it swells every caller past Clang's inline budget,
@@ -1567,7 +1589,8 @@ class CBackend:
             if fn.value in self.external_functions:
                 return text
             if fn.value in shared:
-                return '__attribute__((visibility("hidden"))) ' + text
+                single = "UNI_SINGLE_CALL " if fn.value in self.single_call_functions() else ""
+                return single + '__attribute__((visibility("hidden"))) ' + text
             return "static " + text
         native_signatures = [native_linkage(fn, signature)
                              for fn, signature in zip(self.ir.functions.values(), signatures)
