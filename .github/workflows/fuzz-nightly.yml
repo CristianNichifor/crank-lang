@@ -12,6 +12,10 @@ on:
         description: Release seed range START:STOP
         required: false
         default: '0:100'
+      elision-seeds:
+        description: Elision-profile seed range START:STOP
+        required: false
+        default: '0:2000'
 permissions: { contents: read }
 concurrency:
   group: fuzz-${{ github.workflow }}-${{ github.ref }}
@@ -58,6 +62,51 @@ jobs:
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: fuzz-${{ matrix.mode }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: outputs/fuzz/
+          if-no-files-found: error
+          retention-days: 14
+  elision:
+    # A longer campaign at the check-elision boundaries; scheduled only, never a PR gate.
+    name: elision fuzz (${{ matrix.mode }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [debug, release]
+    env:
+      PYTHONUNBUFFERED: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      # Scheduled runs have no inputs; these defaults apply there.
+      SEEDS: ${{ inputs['elision-seeds'] || '0:2000' }}
+      MODE_FLAG: ${{ matrix.mode == 'release' && '--release' || '' }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14.0'
+      - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+        with:
+          node-version: '24.11.1'
+          package-manager-cache: false
+      - name: Restore pinned reference compiler archive cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/unified-reference-archives
+          key: compiler-archives-v1-${{ runner.os }}-x64-${{ hashFiles('scripts/ci_bootstrap.sh') }}
+      - name: Install LLVM and pinned reference compilers
+        run: bash scripts/ci_bootstrap.sh
+      - name: Run elision fuzz campaign
+        run: >-
+          python fuzz_differential.py --profile elision --seeds "$SEEDS" --jobs 4 $MODE_FLAG
+          --report outputs/fuzz/elision-${{ matrix.mode }}.json
+      - name: Preserve elision fuzz report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: fuzz-elision-${{ matrix.mode }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: outputs/fuzz/
           if-no-files-found: error
           retention-days: 14
