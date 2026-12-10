@@ -245,6 +245,12 @@ class MemoryEmitter(FunctionEmitter):
         loop_slices = loop_slice_bindings(fn)
         self.stable_views = {binding for binding, ty in stable_view_bindings(fn, self.address_taken).items()
                              if not self.owns(ty)}
+        # Immutable slice parameters: the caller's shared borrow lasts for the
+        # whole call and the checker rejects any aliasing mutable access
+        # (E-copy at the call site), so their elements never change here.
+        self.shared_params = {p.attrs["binding"] for p in self.params
+                              if p.attrs["type"].name == "slice" and not p.attrs["mutable"]
+                              and not p.attrs.get("readonly") and p.attrs["binding"] not in self.address_taken}
         self.frame_size = 0
         self.frame = self.local(Ty("u32"))
         self.setup = b""
@@ -285,6 +291,16 @@ class MemoryEmitter(FunctionEmitter):
                 if self.owns(ty):
                     self.cleanup.current.add_owner(address, ty)
                     self.bindings[p.attrs["binding"]] = address
+
+    def element_alias(self, binding, ty):
+        """An immutable aggregate bound straight from an element of a shared slice parameter."""
+        init = binding.children[0]
+        if (binding.attrs.get("mutable") or not is_aggregate(ty) or self.owns(ty)
+                or binding.attrs.get("arena_backing_storage") or binding.attrs["binding"] in self.address_taken
+                or init.kind != "index" or init.attrs["resolved"] != ty):
+            return False
+        source = init.children[0]
+        return source.kind == "name" and source.attrs.get("binding") in self.shared_params
 
     def can_promote(self, binding, ty):
         return not binding.attrs.get("readonly") and ty.name in SCALARS and binding.attrs["binding"] not in self.address_taken
@@ -1394,6 +1410,12 @@ class MemoryEmitter(FunctionEmitter):
                 return code
             if self.can_promote(n, ty):
                 return super().statement(n)
+            if self.element_alias(n, ty):
+                # The element cannot change while the binding is in scope, so
+                # bind its address instead of copying it into the frame.
+                code, pointer = self.capture(self.place(n.children[0]), Ty("u32"))
+                self.env[n.value] = local_get(pointer)
+                return code
             address = self.slot(ty, alignment=16 if n.attrs.get("arena_backing_storage") else None)
             code = self.transfer(address, n.children[0], ty)
             # Generate initializer before shadowing its name.
