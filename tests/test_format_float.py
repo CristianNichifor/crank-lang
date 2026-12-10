@@ -45,6 +45,24 @@ def shortest_f32(bits):
     raise AssertionError(bits)
 
 
+class FloatTextMirrorTests(unittest.TestCase):
+    """float_text mirrors core/format_float for the interpreter (and its tables' generator)."""
+
+    def test_f64_mirror_matches_python_repr(self):
+        sys.path.insert(0, str(ROOT))
+        from float_text import float_text
+        for value in sample_values():
+            self.assertEqual(float_text(value, 64), repr(value))
+
+    def test_f32_mirror_matches_shortest_f32(self):
+        sys.path.insert(0, str(ROOT))
+        from float_text import float_text
+        rng = random.Random(13)
+        for bits in [rng.getrandbits(32) for _ in range(500)] + [0x7f7fffff, 0x00000001, 0x80000000]:
+            value = struct.unpack("<f", struct.pack("<I", bits))[0]
+            self.assertEqual(float_text(value, 32), shortest_f32(bits))
+
+
 class FormatFloat32Tests(unittest.TestCase):
     def test_native_and_direct_wasm_print_shortest_f32(self):
         rng = random.Random(11)
