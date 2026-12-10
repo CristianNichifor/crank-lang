@@ -9,6 +9,8 @@ Python bootstrap implementation; it is not self-hosted.
 Development snapshots are identified by their Git commit; specification milestone
 labels are not product versions. See the [versioning policy](docs/VERSIONING.md).
 
+The values that guide design decisions are in [Crank principles](docs/PRINCIPLES.md).
+
 The implementation and historical documentation currently use the name
 **Unified**, the `uni.py` command, and `.uni` source files. The Crank project name
 does not change those interfaces yet.
