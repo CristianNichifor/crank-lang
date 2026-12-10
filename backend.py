@@ -1307,7 +1307,7 @@ class CBackend:
                 body = f"{c} out; if (__builtin_{op}_overflow(a,b,&out)) uni_trap(); return out;"
             elif CheckKind.SHIFT_COUNT in checks:
                 bounds = checks[CheckKind.SHIFT_COUNT].bounds
-                body = f"if (b < {bounds.lower} || b >= {bounds.upper}) uni_trap(); "
+                body = f"if (b < {bounds.lower} || b >= {bounds.upper}) {{ uni_trap(); }} "
                 if CheckKind.OVERFLOW in checks:
                     high = self.numeric_literal((plan.result.bounds.upper - 1) // 2, Ty(ty))
                     bad = f"a > {high}"
@@ -1326,7 +1326,7 @@ class CBackend:
                         body += ("\n#ifdef __wasm__\n"
                                  f"for ({c} i=0; i<b; ++i) {{ if ({bad}) uni_trap(); a *= 2; }} return a;"
                                  "\n#else\n"
-                                 f"if ({overflows}) uni_trap(); return ({c})((unsigned long long)a << b);"
+                                 f"if ({overflows}) {{ uni_trap(); }} return ({c})((unsigned long long)a << b);"
                                  "\n#endif\n")
                     else:
                         body += f"for ({c} i=0; i<b; ++i) {{ if ({bad}) uni_trap(); a *= 2; }} return a;"
