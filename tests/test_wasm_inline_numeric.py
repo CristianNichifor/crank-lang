@@ -10,6 +10,7 @@ from backend_ops import numeric_type
 from direct_wasm import DirectWasmBackend
 import test_direct_wasm as scalar
 from wasm_binary import OP, local_get
+from wasm_code import decode
 import wasm_numeric as numeric
 
 
@@ -17,9 +18,9 @@ TYPES = ("i32", "u32", "u8", "i64", "u64", "usize", "f32", "f64")
 INTEGERS = TYPES[:-2]
 ARITHMETIC = ("+", "-", "*", "/", "%", "<<", ">>", "&", "|", "^")
 COMPARISONS = ("==", "!=", "<", "<=", ">", ">=")
-# SHA-256 of every helper request below as generated before inline lowering:
-# the out-of-line helpers must stay byte-identical (one source of semantics).
-HELPER_DIGEST = "acebd86d53a255eff0199b94ab5c9b6c91a889fa614f9536a8f3ff2770d8480c"
+# SHA-256 of every helper request below. A helper body is the one source of
+# its check, inline or called, so it changes only on purpose.
+HELPER_DIGEST = "4cef8c8fab2bbb07936edcb94a1f9cde78a8754d78ee354b846b3e7cf023fbfc"
 
 
 def helper_requests():
@@ -84,6 +85,15 @@ class InlineNumericTests(unittest.TestCase):
                 count += 1
             digest.update(line.encode() + b"\n")
         self.assertEqual((count, digest.hexdigest()), (184, HELPER_DIGEST))
+
+    def test_narrow_overflow_checks_do_not_widen(self):
+        requests = [(op, "u8") for op in "+-*"] + [(op, ty) for op in "+-" for ty in ("i32", "u32")]
+        for op, ty in requests:
+            with self.subTest(op=op, ty=ty):
+                helper = numeric.arithmetic(op, ty)
+                self.assertIn(helper.locals, ((), ("i32",)))
+                self.assertFalse(any(instruction[0] in (0xa7, 0xac, 0xad)
+                                     for instruction in decode(helper.code)))
 
     def test_stack_ops_are_the_whole_helper_body(self):
         for key in helper_requests():
@@ -183,9 +193,49 @@ class InlineNumericTests(unittest.TestCase):
             op = (ops + COMPARISONS)[j]
             category = "comparison" if op in COMPARISONS else "arithmetic"
             form = inline.numeric_forms[(category, op, ty)]
-            # Operands come from eager copies, then the bare operator: no call.
-            tail = local_get(2) + local_get(3) + form.stack_ops + OP["return"] + OP["unreachable"] + OP["end"]
+            # Operands stay on the stack, then the bare operator: no call.
+            tail = local_get(0) + local_get(1) + form.stack_ops + OP["return"] + OP["unreachable"] + OP["end"]
             self.assertTrue(inline.module._bodies[index].endswith(tail), name)
+
+    def test_checked_operators_run_in_place(self):
+        functions, _ = self.program()
+        memory = 'export fn memory(x: i32, y: i32) -> i32 {\nmut a = [1]i32 {x}\na[0] += y\nreturn a[0]\n}'
+        for label, source in (("scalar", functions), ("memory", functions + [memory])):
+            with self.subTest(emitter=label):
+                inline = DirectWasmBackend(self.checked("\n".join(source)))
+                inline.generate()
+                # No helper is declared, so no body can call one.
+                self.assertEqual(inline.helpers, {})
+                self.assertTrue(any(form.stack_ops is None for form in inline.numeric_forms.values()))
+                if label == "scalar":
+                    self.assertEqual(len(inline.module._functions), len(source))
+
+    def test_nested_checked_operations_match_out_of_line(self):
+        # Every inlined check of a function shares one set of scratch locals.
+        source = [
+            "export fn nest32(a: i32, b: i32, c: i32) -> i32 { return (a + b) * (b - c) + (a * c - (b + a)) }",
+            "export fn nest64(a: i64, b: i64, c: i64) -> i64 { return -((a + b) * (b - c)) + (a * c - (b + a)) }",
+            "export fn nest8(a: u8, b: u8, c: u8) -> u8 { return (a + b) * (b - c) + (((a as i32) + 1) as u8) }",
+            "export fn step(a: i64, b: i64, c: i64) -> i64 {\nmut z = a * b\nz += (z - c) * (b + c)\n"
+            "z -= ((a as i32) + 1) as i64\nreturn z\n}",
+        ]
+        memory = 'export fn memory(x: i32, y: i32) -> i32 {\nmut a = [1]i32 {x}\na[0] += y\nreturn a[0]\n}'
+        grids = {"i32": (-(1 << 31), -1, 0, 1, 46341, (1 << 31) - 1), "u8": (0, 1, 15, 16, 255),
+                 "i64": (-(1 << 63), -1, 0, 1, 3037000500, (1 << 63) - 1)}
+        cases = [(name, [str(a), str(b), str(c)])
+                 for name, ty in (("nest32", "i32"), ("nest64", "i64"), ("nest8", "u8"), ("step", "i64"))
+                 for a in grids[ty] for b in grids[ty] for c in grids[ty]]
+        for label, functions in (("scalar", source), ("memory", source + [memory])):
+            with self.subTest(emitter=label):
+                checker = self.checked("\n".join(functions))
+                _, inline = self.run_backend(checker, True, cases)
+                _, outline = self.run_backend(checker, False, cases)
+                traps = sum("trap" in r for r in outline)
+                self.assertGreater(traps, 0)
+                self.assertGreater(len(cases) - traps, 0)
+                for case, a, b in zip(cases, inline, outline, strict=True):
+                    if a != b:
+                        self.assertEqual(a, b, case)
 
     def test_invalid_backend_option(self):
         with self.assertRaises(ValueError):

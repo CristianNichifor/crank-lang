@@ -1,0 +1,13 @@
+module workload.syntax.run
+import parser.{Node,parse}
+import core.owned_list.{len}
+
+// b'fn main() -> i32 { return 1 + 2 }\n'
+export fn syntax_digest() -> !u64 {
+    mut result = try parse([34]u8 {102,110,32,109,97,105,110,40,41,32,45,62,32,105,51,50,32,123,32,114,101,116,117,114,110,32,49,32,43,32,50,32,125,10})
+    let nodes = len(Node, mut result.nodes)
+    let edges = len(usize, mut result.edges)
+    mut digest: u64 = nodes as u64 * 1000 + edges as u64
+    if result.ok { digest += 500000 }
+    return digest
+}

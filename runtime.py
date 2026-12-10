@@ -194,9 +194,11 @@ class Break(Exception): pass
 class Continue(Exception): pass
 
 class Interpreter:
-    def __init__(self, checker, output=print, limit=200_000, input_reader=None, byte_writer=None):
+    def __init__(self, checker, output=print, limit=200_000, input_reader=None, byte_writer=None,
+                 native_evidence=None):
         from frontend import reject_foreign_features
-        reject_foreign_features(checker.program if hasattr(checker, "program") and not hasattr(checker, "exports") else checker, "interpreter")
+        reject_foreign_features(checker.program if hasattr(checker, "program") and not hasattr(checker, "exports") else checker,
+                                "interpreter", native_evidence)
         self.checker = checker
         self.layouts = BackendLayouts(checker.records)
         self.output = output

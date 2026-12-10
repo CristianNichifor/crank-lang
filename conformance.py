@@ -283,7 +283,20 @@ def _partition_corpus_inventory(inventory, shard_index, shard_count):
     return {"tasks": tasks, "operations": operations}
 
 
-def verify(phase="all", shard_index=None, shard_count=None):
+def default_output_dir(phase="all", shard_index=None, shard_count=None):
+    """Return a phase/shard-private evidence directory.
+
+    The complete serial gate keeps the historical outputs/conformance path.
+    Partial phases and shards get their own subdirectory so they can run
+    concurrently in one checkout without overwriting each other's receipts.
+    """
+    base = ROOT/"outputs"/"conformance"
+    if phase == "all" and shard_index is None:
+        return base
+    return base/(phase if shard_index is None else f"{phase}-shard-{shard_index}-of-{shard_count}")
+
+
+def verify(phase="all", shard_index=None, shard_count=None, output_dir=None):
     if (shard_index is None) != (shard_count is None):
         raise ValueError("shard index and count must be supplied together")
     if shard_index is not None:
@@ -300,7 +313,8 @@ def verify(phase="all", shard_index=None, shard_count=None):
         shard_plan = None
     start=time.monotonic(); results=[]
     direct_coverage = {"supported": [], "unsupported": [], "comparisons": 0}
-    output=ROOT/"outputs"/"conformance"; output.mkdir(parents=True,exist_ok=True)
+    output=Path(output_dir) if output_dir is not None else default_output_dir(phase, shard_index, shard_count)
+    output.mkdir(parents=True,exist_ok=True)
     planned_tasks=[]; attempted_tasks=[]; completed_tasks=[]
     planned_operations=[]; attempted_operations=[]; completed_operations=[]
     if shard_plan is not None and phase == "corpus":

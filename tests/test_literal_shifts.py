@@ -133,7 +133,7 @@ class LiteralShiftTests(unittest.TestCase):
             candidate.generate()
             with self.subTest(ty=ty):
                 for _, op in OPS:
-                    self.assertNotIn(('arithmetic', op, ty), candidate.helpers)
+                    self.assertNotIn(('arithmetic', op, ty), candidate.numeric_forms)
             for rhs in (str(bits), f'(1 as {ty})', 'n', *(['-1'] if ty.startswith('i') else [])):
                 with self.subTest(ty=ty, rhs=rhs):
                     src = '\n'.join(f'export fn {label}(x:{ty}, n:{ty})->{ty} {{ return x {op} {rhs} }}'
@@ -141,7 +141,7 @@ class LiteralShiftTests(unittest.TestCase):
                     fallback = DirectWasmBackend(self.checked(src))
                     fallback.generate()
                     for _, op in OPS:
-                        self.assertIn(('arithmetic', op, ty), fallback.helpers)
+                        self.assertIn(('arithmetic', op, ty), fallback.numeric_forms)
 
     def test_freestanding_budget_evidence_for_checked_shift(self):
         checker = self.checked("""

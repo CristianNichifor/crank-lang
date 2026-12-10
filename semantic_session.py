@@ -9,7 +9,9 @@ import copy
 import hashlib
 import importlib.abc
 import importlib.util
+import io
 from pathlib import Path
+import pickle
 import runpy
 import sys
 import threading
@@ -87,6 +89,46 @@ class _PinnedRuntime(importlib.abc.MetaPathFinder):
                 raise CompilerDrift('Compiler runtime identity changed')
 
 
+class _Snapshot:
+    """Private cached IR: immutable bytes, or a private tree as a fallback.
+
+    Pickling keeps the graph's sharing and cycles like deepcopy does. Ty and
+    Affine records stay shared by identity, exactly as their deepcopy hooks do.
+    """
+    __slots__ = ('data', 'shared', 'tree')
+
+    def __init__(self, result, shared_types):
+        self.data = self.shared = self.tree = None
+        shared, index = [], {}
+
+        def persistent_id(value):
+            if type(value) not in shared_types:
+                return None
+            position = index.get(id(value))
+            if position is None:
+                position = index[id(value)] = len(shared)
+                shared.append(value)
+            return position
+        try:
+            stream = io.BytesIO()
+            pickler = pickle.Pickler(stream, protocol=pickle.HIGHEST_PROTOCOL)
+            pickler.persistent_id = persistent_id
+            pickler.dump(result)
+            self.data, self.shared = stream.getvalue(), tuple(shared)
+            self.thaw()  # Publish bytes only when they are known to load.
+        except (RecursionError, pickle.PickleError, TypeError, AttributeError,
+                ValueError, ImportError):
+            self.data = self.shared = None
+            self.tree = copy.deepcopy(result)
+
+    def thaw(self):
+        if self.data is None:
+            return copy.deepcopy(self.tree)
+        unpickler = pickle.Unpickler(io.BytesIO(self.data))
+        unpickler.persistent_load = self.shared.__getitem__
+        return unpickler.load()
+
+
 class SemanticSession:
     """One single-threaded, bounded session per strict bootstrap interpreter.
 
@@ -162,7 +204,7 @@ class SemanticSession:
                 key = before.key
             if key in self._entries:
                 with phase('semantic session hit return copy'):
-                    result = copy.deepcopy(self._entries[key])
+                    result = self._entries[key].thaw()
                 self._validate()
                 with phase('semantic session dependency manifest'):
                     after = dep._manifest_for_loader(loader, invocation, resolved, self._runtime.identity,
@@ -176,10 +218,12 @@ class SemanticSession:
                 return result
             with phase('semantic session miss checking/lowering'):
                 result = loader._check_and_lower_owned_fresh()
-            # Keep one private clone; the original fresh IR belongs to this
+            # Keep one private snapshot; the original fresh IR belongs to this
             # caller. Only immutable Ty/Affine compiler records share identity.
             with phase('semantic session snapshot copy'):
-                snapshot = copy.deepcopy(result)
+                from affine import Affine
+                from frontend import Ty
+                snapshot = _Snapshot(result, (Ty, Affine))
             self._validate()
             with phase('semantic session dependency manifest'):
                 after = dep._manifest_for_loader(loader, invocation, resolved, self._runtime.identity,

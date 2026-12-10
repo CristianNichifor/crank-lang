@@ -9,7 +9,7 @@ import sys
 import time
 from frontend import compile_source, Fault
 from runtime import Interpreter, Result
-from ir import lower
+from ir import lower_with_native_evidence
 from modules import compile_path
 
 ROOT = Path(__file__).resolve().parent
@@ -30,9 +30,9 @@ def evaluate(source, action="run", name="playground.uni", steps=200_000, compile
     else:
         ast, checker, diagnostics = compiled
         parser = None
-    typed = None
+    typed = native_evidence = None
     if not diagnostics:
-        try: typed = lower(checker)
+        try: typed, native_evidence = lower_with_native_evidence(checker)
         except Fault as e: diagnostics = [e.diagnostic]
     output = []
     chunks = []
@@ -66,7 +66,7 @@ def evaluate(source, action="run", name="playground.uni", steps=200_000, compile
                 }
                 output.append(json.dumps(report, indent=2, sort_keys=True))
             else:
-                vm = Interpreter(typed, emit, steps, input_reader, emit_bytes)
+                vm = Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence)
             if action == "run":
                 value = vm.run()
                 if isinstance(value, Result):
@@ -81,7 +81,7 @@ def evaluate(source, action="run", name="playground.uni", steps=200_000, compile
                 for node in typed.tests:
                     total += 1
                     # Independent runtime state and budget for each test.
-                    vm = Interpreter(typed, emit, steps, input_reader, emit_bytes)
+                    vm = Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence)
                     try:
                         vm.test(node); passed += 1; output.append(f"PASS {node.attrs['test_name']}")
                     except Fault as e:
@@ -203,6 +203,11 @@ def main():
                    help="Run the complete serial gate (default), only unit tests, or only the fixture corpus")
     s.add_argument("--shard-index", type=int)
     s.add_argument("--shard-count", type=int)
+    s.add_argument("--output-dir", help="Evidence directory (default: outputs/conformance for the full gate, "
+                   "otherwise a per-phase/shard subdirectory)")
+    s.add_argument("--parallel", action="store_true",
+                   help="Run every units and corpus shard concurrently and validate their union")
+    s.add_argument("--jobs", type=int, help="Concurrent shard processes for --parallel (default: all)")
     sub.add_parser("demo", help="Run all examples, rejection cases, and cross-backend smoke checks")
     sub.add_parser("play", help="Interactive terminal explorer")
     s = sub.add_parser("playground", help="Serve an editor on localhost")
@@ -210,8 +215,15 @@ def main():
     args = p.parse_args()
     try:
         if args.command == "verify":
+            if args.parallel:
+                if args.shard_index is not None or args.shard_count is not None or args.output_dir:
+                    raise ValueError("--parallel chooses its own shards and output directories")
+                from scripts.verify_parallel import run_parallel
+                return run_parallel(args.phase, jobs=args.jobs)
+            if args.jobs is not None:
+                raise ValueError("--jobs requires --parallel")
             from conformance import verify
-            return verify(args.phase, args.shard_index, args.shard_count)
+            return verify(args.phase, args.shard_index, args.shard_count, args.output_dir)
         if args.command == "demo": return demo()
         if args.command == "play": return play()
         if args.command == "playground":
@@ -233,7 +245,9 @@ def main():
             _, parser, _, diagnostics = compile_source(source)
             print(json.dumps([vars(t) for t in parser.lossless], indent=2)); return 1 if diagnostics else 0
         if args.command == "build":
-            ast, checker, diagnostics, source_inputs = compile_path(args.file)
+            # The build never reads the AST and lowers the checker once.
+            from modules import _compile_path_owned
+            checker, diagnostics, source_inputs = _compile_path_owned(args.file)
             if diagnostics:
                 for d in diagnostics: print(d.render(source, args.file), file=sys.stderr)
                 return 1
@@ -249,13 +263,15 @@ def main():
                 from direct_wasm import build
                 artifacts, _ = build(checker, args.output, profile=args.profile,
                                      wasm_memory_pages=args.wasm_memory_pages,
-                                     fuse_try_push=args.wasm_fuse_try_push)
+                                     fuse_try_push=args.wasm_fuse_try_push,
+                                     _owned_lowering=True)
             else:
                 from backend import build
                 artifacts, _ = build(checker, args.output, args.target, args.release,
                                      native_artifact=args.native_artifact, profile=args.profile,
                                      wasm_memory_pages=args.wasm_memory_pages, native_lto=args.native_lto,
-                                     foreign_objects=args.foreign_object, source_inputs=source_inputs)
+                                     foreign_objects=args.foreign_object, source_inputs=source_inputs,
+                                     _owned_lowering=True)
             for path in artifacts: print(path)
             return 0
         ast, checker, diagnostics, _ = compile_path(args.file)

@@ -28,19 +28,34 @@ def addressable(node):
     return False
 
 
+def operands(node):
+    """expression_children as a sequence, without a generator for plain nodes."""
+    if node.kind == 'call':
+        return list(expression_children(node))
+    fields = node.attrs.get('fields')
+    return [*node.children, *fields.values()] if fields else node.children
+
+
 def verify_ir(ir):
     def fail(message, node):
         raise IRInvariantError(message, node)
 
     concrete_types = set()
+    concrete_objects = {}
     def concrete(ty, node):
+        # A verified type passed every check below; identity avoids rehashing.
+        if type(ty) is Ty:
+            if concrete_objects.get(id(ty)) is ty:
+                return
+            if ty in concrete_types:
+                concrete_objects[id(ty)] = ty
+                return
         if not isinstance(ty, Ty):
             fail('missing concrete runtime type', node)
         if mentions_ref(ty):
             target = ty.elem if ty.name == 'ref' else ty.elem.elem if borrowed_type(ty) else None
             if target is None or mentions_ref(target) or target.name in {'slice', 'error'}:
                 fail('nested or stored borrowed-result type', node)
-        if ty in concrete_types: return
         if ty.args or ty.name == 'Type':
             fail('unlowered compile-time type ' + str(ty), node)
         if ty.name in {'array', 'slice', 'buffer', 'error', 'ref'}:
@@ -50,6 +65,7 @@ def verify_ir(ir):
         elif ty.name not in TYPES and ty.name not in ir.records and ty.name not in ir.contexts:
             fail('unknown concrete type ' + str(ty), node)
         concrete_types.add(ty)
+        concrete_objects[id(ty)] = ty
 
     for record in ir.records.values():
         for field in record.children:
@@ -88,7 +104,7 @@ def verify_ir(ir):
         for param in fn.attrs['params']:
             if contains_native(param.attrs['type']) and (param.attrs['type'] != Ty('NativeAllocator') or not param.attrs.get('mutable') or fn.attrs.get('export')):
                 fail('native authority requires a private direct mutable parameter', param)
-        def native_scan(node, deferred=False):
+        def native_check(node, deferred):
             if node.kind == 'bind' and contains_native(node.attrs.get('resolved')):
                 init = node.children[0]
                 valid = (node.attrs['resolved'] == Ty('NativeAllocator') and node.attrs.get('mutable') and not node.attrs.get('borrow_alias')
@@ -108,13 +124,6 @@ def verify_ir(ir):
                             valid = param.attrs.get('mutable') and param.attrs['type'] in {Ty('NativeAllocator'), Ty('Allocator')}
                         if not valid or arg.children[0].kind != 'name': fail('invalid native authority operand', arg)
                         native_arguments.add(id(arg.children[0]))
-            for child in expression_children(node): native_scan(child, deferred or node.kind == 'defer')
-            for key in ('body', 'else'):
-                for child in node.attrs.get(key, ()): native_scan(child, deferred or node.kind == 'defer')
-        for node in fn.children: native_scan(node)
-        concrete(fn.attrs.get('return'), fn)
-        if fn.attrs.get('export') and (borrowed_type(fn.attrs['return']) or any(borrowed_type(p.attrs['type']) for p in fn.attrs['params'])):
-            fail('borrowed result in public ABI', fn)
         declared = set()
         borrowed = set()
         def declaration(node, ty):
@@ -126,16 +135,6 @@ def verify_ir(ir):
                 fail('declaration disagrees with binding metadata', node)
             concrete(ty, node)
             declared.add(identity)
-        for p in fn.attrs['params']:
-            if p.attrs.get('comptime'):
-                fail('compile-time parameter survived lowering', p)
-            if p.attrs['type'].name == 'slice' and owns(p.attrs['type'].elem, ir.records) and p.attrs.get('mutable'): fail('mutable view of owning elements', p)
-            if borrowed_type(p.attrs['type']) and p.attrs.get('mutable'): fail('mutable borrowed descriptor', p)
-            if p.attrs.get('mutable') and p.attrs.get('readonly'):
-                fail('parameter has conflicting borrow modes', p)
-            declaration(p, p.attrs.get('type'))
-            if p.attrs.get('mutable') or p.attrs.get('readonly'):
-                borrowed.add(p.attrs['binding'])
         def collect(body):
             for node in body:
                 if node.kind == 'bind':
@@ -151,7 +150,21 @@ def verify_ir(ir):
                     if node.attrs.get('borrow_alias') or node.attrs.get('mutable'):
                         borrowed.add(node.attrs['binding'])
                 for key in ('body', 'else'): collect(node.attrs.get(key, ()))
-        collect(fn.children)
+        def signature_and_declarations():
+            concrete(fn.attrs.get('return'), fn)
+            if fn.attrs.get('export') and (borrowed_type(fn.attrs['return']) or any(borrowed_type(p.attrs['type']) for p in fn.attrs['params'])):
+                fail('borrowed result in public ABI', fn)
+            for p in fn.attrs['params']:
+                if p.attrs.get('comptime'):
+                    fail('compile-time parameter survived lowering', p)
+                if p.attrs['type'].name == 'slice' and owns(p.attrs['type'].elem, ir.records) and p.attrs.get('mutable'): fail('mutable view of owning elements', p)
+                if borrowed_type(p.attrs['type']) and p.attrs.get('mutable'): fail('mutable borrowed descriptor', p)
+                if p.attrs.get('mutable') and p.attrs.get('readonly'):
+                    fail('parameter has conflicting borrow modes', p)
+                declaration(p, p.attrs.get('type'))
+                if p.attrs.get('mutable') or p.attrs.get('readonly'):
+                    borrowed.add(p.attrs['binding'])
+            collect(fn.children)
 
         def readonly_owner_projection(node):
             if node.kind == 'index':
@@ -160,7 +173,8 @@ def verify_ir(ir):
                     return True
             return node.kind in {'member', 'index', 'deref', 'enum_borrow'} and readonly_owner_projection(node.children[0])
 
-        def visit(node, capability=None, unsafe_depth=0):
+        def visit(node, capability, unsafe_depth):
+            """Check one node; the walk below supplies its lexical context."""
             if node.kind == 'name' and node.attrs.get('resolved') == Ty('NativeAllocator') and id(node) not in native_arguments:
                 fail('native authority escaped a direct mutable argument', node)
             if node.kind == 'assign' and readonly_owner_projection(node.children[0]):
@@ -230,10 +244,37 @@ def verify_ir(ir):
                             injection = node.attrs.get('allocator_injections', {}).get(index)
                             if not (mut and want == Ty('Allocator') and got in {Ty('Arena'), Ty('NativeAllocator'), Ty('Allocator'), Ty('SystemAllocator')} and injection == got):
                                 fail('borrowed operand storage type disagrees with parameter', arg)
-            for child in expression_children(node): visit(child, capability, unsafe_depth)
-            for key in ('body', 'else'):
-                for child in node.attrs.get(key, ()): visit(child, node.value if node.kind == 'with' and key == 'body' else capability, unsafe_depth + (node.kind == 'unsafe' and key == 'body'))
-        for node in fn.children: visit(node, fn.attrs.get('using'))
+
+        # Native-authority failures precede every other failure of this function,
+        # so the remaining checks run first with their first failure deferred.
+        # One preorder walk then performs native and node checks together.
+        try:
+            signature_and_declarations()
+        except Exception as error:
+            pending_error = error
+        else:
+            pending_error = None
+        visiting = pending_error is None
+        stack = [(node, False, fn.attrs.get('using'), 0) for node in reversed(fn.children)]
+        while stack:
+            node, deferred, capability, unsafe_depth = stack.pop()
+            native_check(node, deferred)
+            if visiting:
+                try:
+                    visit(node, capability, unsafe_depth)
+                except Exception as error:
+                    pending_error, visiting = error, False
+            inner = deferred or node.kind == 'defer'
+            attrs = node.attrs
+            if 'else' in attrs:
+                stack.extend((child, inner, capability, unsafe_depth) for child in reversed(attrs['else']))
+            if 'body' in attrs:
+                body_capability = node.value if node.kind == 'with' else capability
+                body_depth = unsafe_depth + (node.kind == 'unsafe')
+                stack.extend((child, inner, body_capability, body_depth) for child in reversed(attrs['body']))
+            stack.extend((child, inner, capability, unsafe_depth) for child in reversed(operands(node)))
+        if pending_error is not None:
+            raise pending_error
     if ir.native_providers:
         from native_callback_effects import verify_native_callback_effects
         try: verify_native_callback_effects(ir)

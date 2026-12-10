@@ -93,9 +93,21 @@ python3 uni.py verify --phase corpus --shard-index 0 --shard-count 4
 
 The default commands above still run the complete unsharded local phase.
 
-A successful partial phase is not a full-gate pass. Do not run unit and corpus
-commands concurrently in the same checkout: their local output paths are shared.
-The GitHub jobs have separate checkouts. Run sanitizer checks outside ptrace.
+Each partial phase or shard writes its evidence to its own directory, such as
+`outputs/conformance/units-shard-0-of-5/`, so phases and shards can run
+concurrently in one checkout. The complete serial gate keeps
+`outputs/conformance/`, and CI passes `--output-dir outputs/conformance` so its
+uploaded artifact paths are unchanged. To run all five unit and four corpus
+shards at once and validate their union with the aggregate's inventory checks:
+
+```sh
+python3 uni.py verify --parallel [--phase units|corpus] [--jobs N]
+```
+
+The summary is written to `outputs/conformance/parallel-<phase>.json`; each
+shard's log is `verify.log` in its directory. A successful partial phase is not
+a full-gate pass, and the Wasmtime phase still runs separately. Run sanitizer
+checks outside ptrace.
 
 ## Logs and reruns
 

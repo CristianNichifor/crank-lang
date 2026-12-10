@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from frontend import Fault, compile_source
+import ir as ir_module
 from ir import Lowerer, _lower_owned_fresh, lower
 
 
@@ -198,7 +199,8 @@ class OwnedLoweringTests(unittest.TestCase):
                         copied_roots.append(id(value))
                     return original_deepcopy(value, *args, **kwargs)
 
-                with patch('copy.deepcopy', side_effect=observe):
+                with patch('copy.deepcopy', side_effect=observe), \
+                        patch.object(ir_module, 'clone_ast', side_effect=observe):
                     result = _lower_owned_fresh(checker) if owned else lower(checker)
                 return result, copied_roots, checker
 
@@ -257,7 +259,8 @@ class OwnedLoweringTests(unittest.TestCase):
                     copied.append(id(value))
                 return deepcopy(value, *args, **kwargs)
 
-            with patch('copy.deepcopy', side_effect=observe):
+            with patch('copy.deepcopy', side_effect=observe), \
+                    patch.object(ir_module, 'clone_ast', side_effect=observe):
                 result = _lower_owned_fresh(checker) if consume else lower(checker)
             bundles.append((canonical_ir_sha256(result), CBackend(result).generate()))
             self.assertEqual(Interpreter(result).run('main'), 7)
@@ -271,7 +274,7 @@ class OwnedLoweringTests(unittest.TestCase):
                 self.assertEqual(result.dump(), before)
         self.assertEqual(*bundles)
 
-    def test_owned_scalar_error_result_gate_retains_fallbacks(self):
+    def test_owned_transfer_gate_ignores_signature_types_and_retains_fallbacks(self):
         from dataclasses import replace
         from frontend import Ty
 
@@ -284,12 +287,14 @@ class OwnedLoweringTests(unittest.TestCase):
         fn = checker.functions['checked']
         signature = lowerer.function_signatures['checked']
         self.assertTrue(lowerer._can_transfer_owned_function(fn, signature, {}))
+        # Ownership of the declaration graph does not depend on its types.
         for payload in (Ty('void'), Ty('buffer', Ty('u8')),
                         Ty('slice', Ty('u8')), Ty('ref', Ty('i32')),
                         Ty('error', Ty('i32')), Ty('Pair')):
-            with self.subTest(payload=payload):
-                changed = replace(signature, return_type=Ty('error', payload))
-                self.assertFalse(lowerer._can_transfer_owned_function(fn, changed, {}))
+            for result in (payload, Ty('error', payload)):
+                with self.subTest(result=result):
+                    changed = replace(signature, return_type=result)
+                    self.assertTrue(lowerer._can_transfer_owned_function(fn, changed, {}))
         self.assertFalse(lowerer._can_transfer_owned_function(fn, signature, {'T': Ty('i32')}))
         self.assertFalse(Lowerer(checker)._can_transfer_owned_function(fn, signature, {}))
         self.assertFalse(lowerer._can_transfer_owned_function(
@@ -301,8 +306,15 @@ class OwnedLoweringTests(unittest.TestCase):
                 fn.attrs.pop(attribute)
         for attribute in ('mutable', 'readonly'):
             fn.attrs['params'][0].attrs[attribute] = True
-            self.assertFalse(lowerer._can_transfer_owned_function(fn, signature, {}))
+            self.assertTrue(lowerer._can_transfer_owned_function(fn, signature, {}))
             fn.attrs['params'][0].attrs.pop(attribute)
+        comptime = replace(signature, params=(
+            replace(signature.params[0], comptime=True),))
+        self.assertFalse(lowerer._can_transfer_owned_function(fn, comptime, {}))
+        root = checker.functions['main']
+        self.assertIs(root.token, checker.program.token)
+        self.assertFalse(lowerer._can_transfer_owned_function(
+            root, lowerer.function_signatures['main'], {}))
         lowerer.ir.source_native_only_token = fn.token
         self.assertFalse(lowerer._can_transfer_owned_function(fn, signature, {}))
 

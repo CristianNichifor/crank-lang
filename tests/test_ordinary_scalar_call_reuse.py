@@ -21,7 +21,7 @@ from ir import Lowerer
 
 
 path = root / 'main.uni'
-session = CEmissionSession()
+session = CEmissionSession(reuse_unchanged_bundle=False)
 
 
 def diagnostic(operation):
@@ -153,7 +153,8 @@ class OrdinaryScalarCallReuseTests(unittest.TestCase):
             unchanged, ir, seen = run()
             assert_hit(seen)
             assert_hit(seen, 'main')
-            assert {'caller', 'main'} <= set(seen['concrete'])
+            # Their concrete rechecks are carried under the unchanged interface.
+            assert not {'caller', 'main'} & set(seen['concrete'])
             assert unchanged.body_hits == 5 and not seen['thaw'], (unchanged.body_hits, seen['thaw'])
             assert call_target(ir) == call_target(ir, 'main') == 'm1__leaf'
             assert bundle(unchanged) == bundle(cold)

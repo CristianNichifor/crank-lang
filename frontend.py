@@ -29,8 +29,93 @@ def _copy_ast_record(value, memo):
     """
     result = object.__new__(type(value))
     memo[id(value)] = result
-    result.__dict__ = deepcopy(vars(value), memo)
+    state = vars(value)
+    # Inlined copying assumes atomics bypass the memo, as deepcopy does here.
+    result.__dict__ = (_copy_value(state, memo) if _COPY_ATOMICS_IGNORE_MEMO
+                       else deepcopy(state, memo))
     return result
+
+
+_MISSING = object()
+_AFFINE = affine.Affine
+
+
+def _copy_value(value, memo):
+    """deepcopy(value, memo) with the AST's container and record types inlined.
+
+    The memo is shared with copy.deepcopy, which still handles every other
+    type, so aliasing across the whole graph is unchanged: node and token
+    identities, state dict aliases and cycles are memoized exactly as deepcopy
+    does. Originals stay reachable from the root being copied, so their ids
+    cannot be reused and they need no keep-alive entries. Atomic types are
+    recognised by identity, never by hashing a value's type. A node costs two
+    frames per nesting level, itself and its child list.
+    """
+    cls = type(value)
+    if (cls is str or cls is int or cls is bool or cls is _NONE_TYPE
+            or cls is float or cls is bytes):
+        return value
+    key = id(value)
+    result = memo.get(key, _MISSING)
+    if result is not _MISSING:
+        return result
+    if cls is Node:
+        result = memo[key] = object.__new__(Node)
+        state = value.__dict__
+        copied = memo.get(id(state), _MISSING)
+        if copied is _MISSING:
+            copied = memo[id(state)] = {}
+            for k, v in state.items():
+                if type(k) is not str: k = _copy_value(k, memo)
+                kind = type(v)
+                copied[k] = (v if kind is str or kind is int or kind is bool or kind is _NONE_TYPE
+                             else _copy_value(v, memo))
+        result.__dict__ = copied
+        return result
+    if cls is list:
+        result = memo[key] = []
+        append = result.append
+        for item in value:
+            kind = type(item)
+            append(item if kind is str or kind is int or kind is bool or kind is _NONE_TYPE
+                   else _copy_value(item, memo))
+        return result
+    if cls is dict:
+        result = memo[key] = {}
+        for k, v in value.items():
+            if type(k) is not str: k = _copy_value(k, memo)
+            kind = type(v)
+            result[k] = (v if kind is str or kind is int or kind is bool or kind is _NONE_TYPE
+                         else _copy_value(v, memo))
+        return result
+    if cls is Token:
+        state = value.__dict__
+        if id(state) not in memo:
+            for k, v in state.items():
+                kind = type(v)
+                if type(k) is not str or not (
+                        kind is str or kind is int or kind is bool or kind is _NONE_TYPE
+                        or kind is float or kind is bytes):
+                    break
+            else:
+                result = memo[key] = object.__new__(Token)
+                result.__dict__ = memo[id(state)] = state.copy()
+                return result
+        return _copy_ast_record(value, memo)
+    if cls is Ty or cls is _AFFINE:
+        return value  # Types and their affine lengths are immutable.
+    return deepcopy(value, memo)
+
+
+def clone_ast(value):
+    """Return copy.deepcopy(value) for compiler AST graphs without its dispatch.
+
+    This is the entry for call sites that own a fresh memo; copy.deepcopy
+    reaches the same copier through the Node and Token hooks.
+    """
+    if not _COPY_ATOMICS_IGNORE_MEMO:
+        return deepcopy(value)
+    return _copy_value(value, {})
 
 @dataclass
 class Token:
@@ -48,20 +133,22 @@ class Token:
         if id(self) in memo:
             return memo[id(self)]
         state = vars(self)
-        if (type(state) is dict and id(state) not in memo
-                and all(type(k) is str
-                        and ((kind := type(v)) is str or kind is int or kind is bool
-                             or kind is float or kind is bytes or kind is _NONE_TYPE)
-                        and (_COPY_ATOMICS_IGNORE_MEMO
-                             or (id(k) not in memo and id(v) not in memo))
-                        for k, v in state.items())):
-            result = object.__new__(Token)
-            memo[id(self)] = result
-            result.__dict__ = state.copy()
-            memo[id(state)] = result.__dict__
-            _keep_alive(state, memo)
-            return result
-        return _copy_ast_record(self, memo)
+        if type(state) is not dict or id(state) in memo:
+            return _copy_ast_record(self, memo)
+        for k, v in state.items():
+            kind = type(v)
+            if (type(k) is not str
+                    or not (kind is str or kind is int or kind is bool or kind is float
+                            or kind is bytes or kind is _NONE_TYPE)
+                    or not (_COPY_ATOMICS_IGNORE_MEMO
+                            or (id(k) not in memo and id(v) not in memo))):
+                return _copy_ast_record(self, memo)
+        result = object.__new__(Token)
+        memo[id(self)] = result
+        result.__dict__ = state.copy()
+        memo[id(state)] = result.__dict__
+        _keep_alive(state, memo)
+        return result
 
 @dataclass
 class Diagnostic:
@@ -122,15 +209,33 @@ class Ty:
         if self.args: return f"{self.name}({', '.join(map(str, self.args))})"
         return self.name
 
+
 VOID = Ty("void")
 BOOL = Ty("bool")
 INT = Ty("i32")
 FLOAT = Ty("f64")
 STRING = Ty("str")
 BYTEBUF = Ty("ByteBuf")
+_USIZE = Ty("usize")
+_TYPE_TYPE = Ty("Type")
 NUMBERS = {"i32", "i64", "u8", "u32", "u64", "usize", "f32", "f64"}
 TYPES = NUMBERS | {"bool", "str", "void", "Type", "ByteBuf", "Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
 BUFFER_TYPE_OPERANDS = {"buffer", "buffer_reserve"}
+# Checker membership tests on hot paths; spelled once instead of per call.
+_SCALAR_NAMES = frozenset(NUMBERS | {"bool"})
+_PRINTABLE_SCALARS = frozenset(NUMBERS | {"bool", "str"})
+_INTEGER_NAMES = frozenset(NUMBERS - {"f32", "f64"})
+_NUMERIC_LITERAL_TYPES = frozenset({int, float})
+
+
+def _integer_range(name):
+    bits = 64 if name == "usize" else int(name[1:])
+    low = -(1 << (bits - 1)) if name.startswith("i") else 0
+    high = (1 << (bits - (1 if name.startswith("i") else 0))) - 1
+    return low, high
+
+
+_INTEGER_RANGES = {name: _integer_range(name) for name in NUMBERS if not name.startswith("f")}
 TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "arena_reserve": 1, "allocator_reserve": 1}
 ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
 ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity"}
@@ -163,6 +268,8 @@ def type_operand(node):
 
 
 def mentions_arena(ty):
+    if ty.elem is None and not ty.args:
+        return ty.name in ALLOCATOR_TYPES
     pending = [ty]
     while pending:
         item = pending.pop()
@@ -179,6 +286,8 @@ def borrowed_type(ty):
 
 
 def mentions_ref(ty):
+    if type(ty) is Ty and ty.elem is None and not ty.args:
+        return ty.name == "ref"
     pending = [ty]
     while pending:
         item = pending.pop()
@@ -477,19 +586,24 @@ class Parser:
         self.accept(";")
         return n
     def stmt(self):
+        # Keyword dispatch reads the current spelling once; matching a keyword
+        # and taking its token is what accept() did for each candidate.
         t = self.t
-        if t.text in {"let", "mut"} and self.tokens[self.pos + 1].kind == "id" and self.tokens[self.pos + 2].text in {"{", "("}:
-            if t.text == "mut": raise Fault("E002", "Destructuring patterns use let; bindings are immutable", t)
+        text = t.text
+        if (text == "let" or text == "mut") and self.tokens[self.pos + 1].kind == "id" and self.tokens[self.pos + 2].text in {"{", "("}:
+            if text == "mut": raise Fault("E002", "Destructuring patterns use let; bindings are immutable", t)
             self.take(); return self.destructure(t)
-        if t.text in {"let", "mut"}:
+        if text == "let" or text == "mut":
             self.take(); name = self.ident()
             ty = self.typ() if self.accept(":") else None
             self.expect("=")
-            n = Node("bind", name, name.text, [self.expr()], {"mutable": t.text == "mut", "type": ty})
-        elif self.accept("return"):
+            n = Node("bind", name, name.text, [self.expr()], {"mutable": text == "mut", "type": ty})
+        elif text == "return":
+            self.take()
             items = [] if self.t.text == "}" or self.t.text == ";" or self.t.line > t.line else [self.expr()]
             n = Node("return", t, children=items)
-        elif self.accept("match"):
+        elif text == "match":
+            self.take()
             borrowed = self.t.text == "borrow" and self.tokens[self.pos + 1].kind == "id"
             if borrowed: self.take()
             value = self.expr(record=False); self.expect("{"); arms = []
@@ -508,29 +622,34 @@ class Parser:
             self.expect("}")
             n = Node("match",t,children=[value],attrs={"arms":arms})
             if borrowed: n.attrs["borrowed"] = True
-        elif self.accept("if"):
+        elif text == "if":
+            self.take()
             cond = self.expr(record=False); body = self.block()
             other = []
             if self.accept("else"):
                 other = [self.stmt()] if self.t.text == "if" else self.block()
             n = Node("if", t, children=[cond], attrs={"body": body, "else": other})
-        elif self.accept("while"):
+        elif text == "while":
+            self.take()
             cond = self.expr(record=False)
             n = Node("while", t, children=[cond], attrs={"body": self.block()})
-        elif self.accept("for"):
+        elif text == "for":
+            self.take()
             mutable = bool(self.accept("mut")); var = self.ident(); self.expect("in")
             seq = self.expr(record=False)
             n = Node("for", t, var.text, [seq], {"mutable": mutable, "body": self.block()})
-        elif t.text == "unsafe" and self.tokens[self.pos + 1].text == "{":
+        elif text == "unsafe" and self.tokens[self.pos + 1].text == "{":
             self.take()
             n = Node("unsafe", t, attrs={"body": self.block()})
-        elif self.accept("with"):
+        elif text == "with":
+            self.take()
             cap = self.ident(); self.expect("="); value = self.expr(applied_record=False)
             n = Node("with", t, cap.text, [value], {"body": self.block()})
-        elif self.accept("defer"):
+        elif text == "defer":
+            self.take()
             n = Node("defer", t, children=[self.expr()])
-        elif t.text in {"break", "continue"}:
-            self.take(); n = Node(t.text, t)
+        elif text == "break" or text == "continue":
+            self.take(); n = Node(text, t)
         else:
             lhs = self.expr()
             if self.t.text in {"=", "+=", "-=", "*=", "/="}:
@@ -553,21 +672,23 @@ class Parser:
             attrs["instance_type"] = instance
         return Node("record", token, token.text, attrs=attrs)
     def expr(self, minimum=0, record=True, applied_record=True):
-        import json
+        tokens = self.tokens
         t = self.take()
-        if t.kind == "number":
-            n = Node("literal", t, float(t.text) if any(c in t.text for c in ".eE") else int(t.text))
-        elif t.kind == "string":
+        kind, text = t.kind, t.text
+        if kind == "number":
+            n = Node("literal", t, float(text) if "." in text or "e" in text or "E" in text else int(text))
+        elif kind == "string":
+            import json
             try: value = json.loads(t.text)
             except ValueError: raise Fault("E001", "Invalid string escape", t)
             if any(0xd800 <= ord(c) <= 0xdfff for c in value): raise Fault("E001","Strings must contain valid Unicode scalar values",t)
             n = Node("literal", t, value)
-        elif t.text in {"true", "false"}: n = Node("literal", t, t.text == "true")
-        elif t.text in {"-", "!", "try", "mut", "move"} or (t.text == "ref" and self.t.kind == "id" and self.t.text not in {"and", "or", "catch", "as"}):
-            n = Node("prefix", t, t.text, [self.expr(13, record)])
-        elif t.text == "(":
+        elif text == "true" or text == "false": n = Node("literal", t, text == "true")
+        elif text in {"-", "!", "try", "mut", "move"} or (text == "ref" and self.t.kind == "id" and self.t.text not in {"and", "or", "catch", "as"}):
+            n = Node("prefix", t, text, [self.expr(13, record)])
+        elif text == "(":
             n = self.expr(); self.expect(")")
-        elif t.text == "[":
+        elif text == "[":
             self.pos -= 1
             ty = self.typ(); self.expect("{")
             elems = []
@@ -576,28 +697,29 @@ class Parser:
                 if not self.accept(","): break
             self.expect("}")
             n = Node("array", t, children=elems, attrs={"type": ty})
-        elif t.kind == "id":
-            n = Node("name", t, t.text)
-            if record and self.t.text == "{" and t.text[:1].isupper():
+        elif kind == "id":
+            n = Node("name", t, text)
+            if record and tokens[self.pos].text == "{" and text[:1].isupper():
                 n = self.record_literal(t)
         else: raise Fault("E002", f"Expected an expression, found {t.text!r}", t)
         while True:
-            t = self.t
-            if t.text == "(" and 14 >= minimum:
+            t = tokens[self.pos]
+            text = t.text
+            if text == "(" and 14 >= minimum:
                 self.take(); args = []
                 while self.t.text != ")":
                     args.append(self.expr())
                     if not self.accept(","): break
                 self.expect(")")
                 n = Node("call", t, children=[n, *args]); continue
-            if (t.text == "{" and record and applied_record and n.kind == "call" and len(n.children) > 1
+            if (text == "{" and record and applied_record and n.kind == "call" and len(n.children) > 1
                     and n.children[0].kind == "name"):
                 n = self.record_literal(n.children[0].token, type_operand(n))
                 continue
-            if t.text == "." and 14 >= minimum:
+            if text == "." and 14 >= minimum:
                 self.take(); name = self.ident()
                 n = Node("member", name, name.text, [n]); continue
-            if t.text == "[" and 14 >= minimum:
+            if text == "[" and 14 >= minimum:
                 self.take(); idx = self.expr()
                 if self.accept(".."):
                     end = self.expr(); self.expect("]")
@@ -606,12 +728,12 @@ class Parser:
                     self.expect("]")
                     n = Node("index", t, children=[n, idx])
                 continue
-            if t.text == "as" and 12 >= minimum:
+            if text == "as" and 12 >= minimum:
                 self.take(); n = Node("cast", t, children=[n], attrs={"type": self.typ()}); continue
-            p = self.PRECEDENCE.get(t.text, -1)
+            p = self.PRECEDENCE.get(text, -1)
             if p < minimum: break
             self.take()
-            n = Node("binary", t, t.text, [n, self.expr(p + 1, record)])
+            n = Node("binary", t, text, [n, self.expr(p + 1, record)])
         return n
 
 @dataclass
@@ -729,7 +851,7 @@ class Checker:
                 if not size.symbols <= self.integer_params: self.fail("E180", "Array lengths may only reference integer comptime parameters", node)
                 if not size.terms: affine.concrete(size,node.token,affine.MAX_ARRAY)
             self.valid_type(ty.elem, node)
-        elif ty.name not in TYPES | set(self.records) | self.generics:
+        elif ty.name not in TYPES and ty.name not in self.records and ty.name not in self.generics:
             self.fail("E102", f"Unknown type {ty}", node)
 
     STORAGE_LEVELS = 64
@@ -893,7 +1015,7 @@ class Checker:
         return False
     def printable(self, ty, visiting=frozenset()):
         """All possible payloads must have a printer, not just the current variant."""
-        if ty.name in NUMBERS | self.generics | {"bool", "str"}: return True
+        if ty.name in _PRINTABLE_SCALARS or ty.name in self.generics: return True
         if ty.name in {"array", "slice", "buffer"}:
             return (ty.name not in {"buffer", "slice"} or not self.contains_owning_buffer(ty)) and self.printable(ty.elem, visiting)
         declaration = self.nominal_declaration(ty)
@@ -903,25 +1025,23 @@ class Checker:
                    or self.printable(field.attrs["type"], visiting)
                    for field in declaration.children)
     def expect_type(self, want, got, node):
-        if got.name == 'ref' and want.name in NUMBERS | {'bool'}:
+        if got.name == 'ref' and want.name in _SCALAR_NAMES:
             got = self.read_through(node, got)
         # Unsuffixed numeric literals are context-typed; other conversions are explicit.
         if want.name == "slice":
             self.require_viewable(got, node)
         if want.name == "error" and got.name != "error":
             return self.expect_type(want.elem, got, node)
-        if node.kind == "prefix" and node.value == "-" and node.children[0].kind == "literal" and type(node.children[0].value) in {int, float} and want.name in NUMBERS:
+        if node.kind == "prefix" and node.value == "-" and node.children[0].kind == "literal" and type(node.children[0].value) in _NUMERIC_LITERAL_TYPES and want.name in NUMBERS:
             literal = Node("literal", node.token, -node.children[0].value)
             self.expect_type(want, got, literal)
             node.attrs["resolved"] = want
             node.children[0].attrs["resolved"] = want
             return
-        if node.kind == "literal" and type(node.value) in {int, float} and want.name in NUMBERS:
+        if node.kind == "literal" and type(node.value) in _NUMERIC_LITERAL_TYPES and want.name in NUMBERS:
             if want.name.startswith("f") or type(node.value) is int:
                 if not want.name.startswith("f"):
-                    bits = 64 if want.name == "usize" else int(want.name[1:])
-                    low = -(1 << (bits - 1)) if want.name.startswith("i") else 0
-                    high = (1 << (bits - (1 if want.name.startswith("i") else 0))) - 1
+                    low, high = _INTEGER_RANGES[want.name]
                     if not low <= node.value <= high:
                         self.fail("E103", f"Literal {node.value} is outside the range of {want}", node)
                 node.attrs["resolved"] = want
@@ -1028,8 +1148,8 @@ class Checker:
                 self.current = n
                 self.ret = n.attrs.get("return", VOID)
                 params = n.attrs.get("params", [])
-                self.generics = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == Ty("Type")}
-                self.integer_params = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == Ty("usize")}
+                self.generics = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _TYPE_TYPE}
+                self.integer_params = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _USIZE}
                 self.assumptions = []
                 try:
                     if n.attrs.get("foreign"):
@@ -1136,7 +1256,7 @@ class Checker:
         place = init.children[0] if init.kind == "prefix" and init.value == "mut" else init
         base = place
         while base.kind in {"member", "index"}: base = base.children[0]
-        if base.kind != "name" or base.value == "context" or base.value in TYPES | self.generics | set(self.records):
+        if base.kind != "name" or base.value == "context" or base.value in TYPES or base.value in self.generics or base.value in self.records:
             self.fail("E122", "A mutable alias requires a stable local, parameter, or alias place", place)
         ty = self.expr(place, projection_base=True)
         self.check_projection(place, ty, owning_ok=True)
@@ -1171,7 +1291,7 @@ class Checker:
         bindings = []
         for field in declaration.children:  # declaration order, whatever the pattern order
             binding = pattern[field.value]
-            if binding.value in self.integer_params | self.generics:
+            if binding.value in self.integer_params or binding.value in self.generics:
                 self.fail("E180", "Cannot shadow a compile-time parameter", binding)
             if root.kind == "name" and root.value == binding.value:
                 self.fail("E104", f"Binding {binding.value} reuses the destructured source", binding)
@@ -1187,7 +1307,7 @@ class Checker:
         n.attrs.update({"bindings": bindings, "resolved": ty, "type": ty, "owning": owns(ty, self.records)})
     def stmt(self, n):
         if n.kind == "bind":
-            if n.value in self.integer_params | self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
+            if n.value in self.integer_params or n.value in self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
             declared = n.attrs["type"]
             init = n.children[0]
             if (init.kind == "prefix" and init.value == "mut") or n.attrs.get("alias_mutable"):
@@ -1209,7 +1329,7 @@ class Checker:
             left, right = n.children
             ty = self.expr(left); self.mutable(left)
             self.expect_type(ty, self.expr(right), right)
-            if n.value != "=" and ty.name not in NUMBERS | self.generics: self.fail("E103", "Compound assignment requires numeric operands", n)
+            if n.value != "=" and ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Compound assignment requires numeric operands", n)
         elif n.kind == "return":
             got = self.expr(n.children[0], readonly_slice=self.ret.name == "slice") if n.children else VOID
             if n.children: self.expect_type(self.ret, got, n.children[0])
@@ -1238,7 +1358,7 @@ class Checker:
                 seen.add(arm.value)
                 tag,payload = variants[arm.value]; binding = arm.attrs["payload_name"]
                 if (payload == VOID) != (binding is None): self.fail("E190", "Payload variants require a binding (or _); unit variants have no binding",arm)
-                if binding in self.integer_params | self.generics: self.fail("E180", "Cannot shadow a compile-time parameter",arm)
+                if binding in self.integer_params or binding in self.generics: self.fail("E180", "Cannot shadow a compile-time parameter",arm)
                 arm.attrs.update({"tag":tag,"type":payload})
                 scope = {} if binding in {None,"_"} else {binding:Binding(payload,False,borrowed)}
                 self.scopes.append(scope); self.block(arm.children); self.scopes.pop()
@@ -1251,7 +1371,7 @@ class Checker:
             if n.kind == "while": self.loop -= 1
             else: self.block(n.attrs["else"])
         elif n.kind == "for":
-            if n.value in self.integer_params | self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
+            if n.value in self.integer_params or n.value in self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
             source = n.children[0]
             ty = self.expr(source, projection_base=True)
             if ty.name not in {"array", "slice", "buffer"}: self.fail("E103", "for requires an array or slice", n)
@@ -1297,7 +1417,7 @@ class Checker:
         if ty.name in {'slice', 'ref'}: return False
         return owns(ty, self.records) or self.contains_owning_buffer(ty)
     def check_projection(self, n, ty, readonly_slice=False, owning_ok=False):
-        if ty.name in NUMBERS | {"bool"} | self.generics:
+        if ty.name in _SCALAR_NAMES or ty.name in self.generics:
             return
         if n.attrs.get("owning_element_projection") and not owning_ok and not (readonly_slice and ty.name in {'array', 'buffer', 'slice'}):
             self.fail("E122", "Owning buffer elements expose only read-only scalar projections", n)
@@ -1323,6 +1443,7 @@ class Checker:
         return ty
     def _expr(self, n):
         k = n.kind
+        if k == "call": return self.call(n)
         if k == "deref":
             source = self.expr(n.children[0])
             if source.name != 'ref': self.fail('E172', 'Internal borrowed projection requires a reference', n)
@@ -1336,7 +1457,7 @@ class Checker:
             if n.value == "context":
                 if not self.caps: self.fail("E140", "context requires a using declaration or with block", n)
                 return Ty(self.caps[-1])
-            if n.value in TYPES | self.generics | set(self.records):
+            if n.value in TYPES or n.value in self.generics or n.value in self.records:
                 self.fail("E130", "Type values are only supported as comptime call arguments", n)
             binding = self.lookup(n.value, n)
             if binding.borrowed_alias:
@@ -1390,13 +1511,13 @@ class Checker:
             if base.name not in {"array", "slice", "buffer"}: self.fail("E103", "A range requires an array, buffer, or view", n)
             self.require_viewable(base, n)
             for bound in n.children[1:]:
-                if self.expr(bound).name not in NUMBERS - {"f32", "f64"}: self.fail("E103", "Range bounds must be integers", bound)
+                if self.expr(bound).name not in _INTEGER_NAMES: self.fail("E103", "Range bounds must be integers", bound)
             return Ty("slice", base.elem)
         if k == "index":
             source = n.children[0]
             base = self.read_through(source, self.expr(source, projection_base=True), owning=True); idx = self.expr(n.children[1])
             if base.name not in {"array", "slice", "buffer"}: self.fail("E103", "Indexing requires an array or slice", n)
-            if idx.name not in NUMBERS - {"f32", "f64"}: self.fail("E103", "Index must be an integer", n)
+            if idx.name not in _INTEGER_NAMES: self.fail("E103", "Index must be an integer", n)
             if source.attrs.get("owning_element_projection") or self.owning_element(base.elem):
                 n.attrs["owning_element_projection"] = True
             if source.attrs.get('readonly_slice_projection') or (base.name == 'slice' and self.owning_element(base.elem)):
@@ -1431,7 +1552,7 @@ class Checker:
                 return ty.elem
             ty = self.read_through(source, ty)
             if n.value == "!": self.expect_type(BOOL, ty, n); return BOOL
-            if ty.name not in NUMBERS | self.generics: self.fail("E103", "Negation requires a number", n)
+            if ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Negation requires a number", n)
             return ty
         if k == "binary":
             a, b = n.children
@@ -1457,13 +1578,12 @@ class Checker:
             if n.value in {"and", "or"}: self.expect_type(BOOL, at, a); return BOOL
             if n.value in {"==", "!="}: return BOOL
             if n.value in {"<", "<=", ">", ">="}:
-                if at.name not in NUMBERS | self.generics: self.fail("E103", "Ordering requires numbers", n)
+                if at.name not in NUMBERS and at.name not in self.generics: self.fail("E103", "Ordering requires numbers", n)
                 return BOOL
-            if at.name not in NUMBERS | self.generics: self.fail("E103", "Arithmetic requires numeric operands", n)
+            if at.name not in NUMBERS and at.name not in self.generics: self.fail("E103", "Arithmetic requires numeric operands", n)
             if n.value in {"&", "|", "^", "<<", ">>", "%"} and at.name.startswith("f"):
                 self.fail("E103", "Operator requires integer operands", n)
             return at
-        if k == "call": return self.call(n)
         self.fail("E199", f"Unsupported expression {k}", n)
     def call_parts(self, n):
         callee, *args = n.children
@@ -1577,7 +1697,7 @@ class Checker:
             self.require_viewable(ty, n)
             return Ty("slice", ty.elem)
         if name == "buffer":
-            if len(args) != 2 or args[0].kind != "name" or args[0].value not in NUMBERS | self.generics:
+            if len(args) != 2 or args[0].kind != "name" or (args[0].value not in NUMBERS and args[0].value not in self.generics):
                 self.fail("E108", "buffer expects a numeric type and a length", n)
             self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
             return Ty("error", Ty("buffer", Ty(args[0].value)))
@@ -1687,7 +1807,7 @@ class Checker:
         mapping, accesses = {}, []
         for p, arg in zip(params, args):
             if p.attrs["comptime"]:
-                if p.attrs["type"] == Ty("usize"):
+                if p.attrs["type"] == _USIZE:
                     value = affine.expression(arg,self.integer_params)
                     if not value.terms: affine.concrete(value,arg.token)
                     elif not (affine.proves(value,self.assumptions,self.integer_params) and affine.proves(affine.Affine(affine.MAX_VALUE).combine(value,-1,arg.token),self.assumptions,self.integer_params)):
@@ -1738,8 +1858,9 @@ class Checker:
                 if any(old == r and (explicit or was_mut) for old, was_mut in accesses):
                     self.fail("E112", f"Overlapping access to {r!r} in call to {name}", arg, "Make an explicit value copy before the call.")
             accesses.extend((r, explicit) for r in roots)
-        integer_names = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == Ty("usize")}
-        for condition in affine.constraints(fn.attrs.get("constraints", []),integer_names):
+        constraints = fn.attrs.get("constraints", [])
+        integer_names = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _USIZE} if constraints else ()
+        for condition in affine.constraints(constraints, integer_names):
             required = condition.substitute(mapping,n.token)
             if not affine.proves(required,self.assumptions,self.integer_params):
                 arguments = ", ".join(f"{key} = {value}" for key,value in mapping.items())
@@ -1844,27 +1965,47 @@ def validate_native_provider_declaration(node):
         raise Fault("E210", "Invalid native allocator descriptor declaration", node.token)
 
 
-def native_only_feature_token(program):
-    """Find native-only source evidence, including unspecialized generic bodies."""
+def _declared_native_only_token(program):
     evidence = getattr(program, "source_native_only_token", None)
     if evidence is not None: return evidence
     declarations = getattr(program, "foreign_functions", {}) or getattr(program, "native_providers", {})
     if declarations: return next(iter(declarations.values())).token
+    return None
+
+
+def native_only_feature_token(program):
+    """Find native-only source evidence, including unspecialized generic bodies."""
+    evidence = _declared_native_only_token(program)
+    if evidence is not None: return evidence
     roots = program.functions.values() if hasattr(program, "functions") else [program]
     pending = list(roots)
     pop, extend = pending.pop, pending.extend
+    # Every hit reports node.token, so attribute order within a node is free;
+    # the push order below fixes which node is found first. Most nodes carry
+    # only "resolved", so one pass over attrs replaces seven lookups.
+    type_keys, nested_keys = _NATIVE_TYPE_KEYS, _NATIVE_NESTED_KEYS
     while pending:
         node = pop()
+        if node.kind == "unsafe": return node.token
         attrs = node.attrs
-        for key in ("type", "resolved", "return"):
-            ty = attrs.get(key)
-            if isinstance(ty, Ty) and (ty.name == "NativeAllocator" or (
-                    (ty.elem is not None or ty.args) and _mentions_native_allocator(ty))):
-                return node.token
-        if node.kind == "unsafe" or attrs.get("foreign"): return node.token
+        nested = False
+        for key, value in attrs.items():
+            if key in type_keys:
+                if isinstance(value, Ty) and (value.name == "NativeAllocator" or (
+                        (value.elem is not None or value.args) and _mentions_native_allocator(value))):
+                    return node.token
+            elif key == "foreign":
+                if value: return node.token
+            elif key in nested_keys:
+                nested = True
         extend(node.children)
-        for key in ("body", "else", "arms", "params"): extend(attrs.get(key, ()))
+        if nested:
+            for key in ("body", "else", "arms", "params"): extend(attrs.get(key, ()))
     return None
+
+
+_NATIVE_TYPE_KEYS = frozenset(("type", "resolved", "return"))
+_NATIVE_NESTED_KEYS = frozenset(("body", "else", "arms", "params"))
 
 
 def _mentions_native_allocator(ty):
@@ -1878,8 +2019,21 @@ def _mentions_native_allocator(ty):
     return False
 
 
-def reject_foreign_features(program, target):
-    """Fail before unsupported engines can emit or silently skip a scope."""
-    token = native_only_feature_token(program)
+def reject_foreign_features(program, target, evidence=None):
+    """Fail before unsupported engines can emit or silently skip a scope.
+
+    evidence is an optional explicit LoweredNativeEvidence from the producer
+    of program. It replaces only the body walk, and only for that program.
+    """
+    from compiler_profile import phase
+    with phase("native evidence"):
+        if evidence is None:
+            token = native_only_feature_token(program)
+        else:
+            from ir import LoweredNativeEvidence
+            if type(evidence) is not LoweredNativeEvidence:
+                raise TypeError("evidence must come from lower_with_native_evidence")
+            token = (_declared_native_only_token(program) if evidence.certifies(program)
+                     else native_only_feature_token(program))
     if token is not None:
         raise Fault("E212", f"C interop and unsafe scopes require the native target; {target} is unsupported", token)

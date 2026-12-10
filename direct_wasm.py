@@ -9,7 +9,7 @@ import math
 import struct
 from tempfile import TemporaryDirectory
 from frontend import BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL
-from ir import lower
+from ir import lower, _lower_owned_fresh
 from backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
 from wasm_binary import Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, global_get, global_set, const, call
 from backend_arena import uses_arena, uses_fixed_regions
@@ -27,7 +27,7 @@ IO_INTRINSICS = {"print", "read_stdin", "write_stdout"}
 
 class DirectWasmBackend:
     def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None, fuse_try_push=False,
-                 inline_numeric=True, elide_frames=True):
+                 inline_numeric=True, elide_frames=True, _owned_lowering=False):
         from frontend import reject_foreign_features
         reject_foreign_features(checker.program if not hasattr(checker, "exports") else checker, "Direct Wasm")
         if type(fuse_try_push) is not bool:
@@ -44,7 +44,11 @@ class DirectWasmBackend:
         # tests can compare both lowerings.
         self.elide_frames = elide_frames
         self.frameless = set()
-        self.ir = checker if hasattr(checker, "exports") else lower(checker)
+        if hasattr(checker, "exports"):
+            self.ir = checker
+        else:
+            # Owned lowering consumes the checker's function ASTs.
+            self.ir = _lower_owned_fresh(checker) if _owned_lowering else lower(checker)
         if hasattr(checker, "exports"):
             from ir_verify import verify_ir
             verify_ir(self.ir)
@@ -362,19 +366,49 @@ class FunctionEmitter:
         self.locals.append(self.backend.type(ty, self.fn))
         return index
 
-    def numeric(self, category, args, node):
-        """Code consuming the operands on the stack and leaving the checked result."""
+    def numeric_local(self, role, index, valtype):
+        """A local reused by every inlined numeric check of this function.
+
+        It is written and read only inside one inlined body, after that
+        operation's operands were evaluated, so nested operations can share it."""
+        pool = self.__dict__.setdefault("numeric_locals", {})
+        key = (role, index, valtype)
+        if key not in pool:
+            pool[key] = self.local(Ty(valtype))
+        return pool[key]
+
+    def numeric(self, category, args, node, operands=None):
+        """Code leaving the checked result on the stack.
+
+        The operands are on the stack, or in the locals `operands` when given."""
         form = self.backend.numeric_form(category, *args, node=node)
-        if self.backend.inline_numeric and form.stack_ops is not None:
-            return form.stack_ops
-        return call(self.backend.helper(category, *args, node=node))
+        pushes = b"".join(local_get(i) for i in operands or ())
+        if not self.backend.inline_numeric:
+            return pushes + call(self.backend.helper(category, *args, node=node))
+        if form.stack_ops is not None:
+            return pushes + form.stack_ops
+        # A checked body runs in place: V8's baseline tier inlines no call.
+        spill = b""
+        if operands is None:
+            operands = [self.numeric_local("operand", i, ty) for i, ty in enumerate(form.params)]
+            spill = b"".join(local_set(i) for i in reversed(operands))
+        return spill + wasm_numeric.inline(form, operands, lambda i, ty: self.numeric_local("scratch", i, ty))
 
     def eager(self, operands):
+        """Evaluate operands once, left to right, leaving them on the stack.
+
+        The recipe order is the operand order, so the Wasm stack already holds
+        each value in the position its consumer expects; a void operand
+        contributes its effects and no value."""
+        return b"".join([self.expr(operands[step.index])
+                         for step in plan_eager(n.attrs["resolved"] for n in operands)])
+
+    def eager_slots(self, operands):
+        """Evaluate as eager() does, but into locals, for a consumer that
+        interleaves other code between its uses of the values."""
         code, slots = b"", []
-        # Materialize operands once in the shared recipe order.
         for step in plan_eager(n.attrs["resolved"] for n in operands):
-            n = operands[step.index]
-            code += self.expr(n)
+            code += self.expr(operands[step.index])
             if step.source_type != VOID:
                 slot = self.local(step.source_type)
                 code += local_set(slot)
@@ -418,16 +452,14 @@ class FunctionEmitter:
                                                    lambda: self.local(ty))
                 if shift is not None:
                     return self.expr(left) + shift
-            code, slots = self.eager(n.children)
-            code += b"".join(local_get(i) for i in slots)
+            code = self.eager(n.children)
             operand_type = left.attrs["resolved"].name
             if n.value in {"==", "!=", "<", "<=", ">", ">="}:
                 return code + self.numeric("comparison", (n.value, "i32" if operand_type == "bool" else operand_type), n)
             return code + self.numeric("arithmetic", (n.value, ty.name), n)
         if n.kind == "call":
             name, args = self.backend.ir.call_parts(n)
-            code, slots = self.eager(args)
-            code += b"".join(local_get(i) for i in slots)
+            code = self.eager(args)
             if name in self.backend.functions: return code + call(self.backend.functions[name])
             if name == "identity_token": return self.backend.emit_identity_token()
             if name == "sqrt": return code + self.numeric("sqrt", (ty.name,), n)
@@ -456,19 +488,17 @@ class FunctionEmitter:
             return code + local_set(slot)
         if k == "assign":
             lhs, rhs = n.children
-            code, destination, before, value = b"", None, None, None
+            # The snapshot and the evaluated value wait on the Wasm stack: the
+            # destination is a local no expression can write, and the recipe
+            # consumes them in the order it produced them.
+            code, destination = b"", None
             for step in plan_assignment(rhs.attrs["resolved"], lhs.attrs["resolved"], n.value):
                 if step.kind == StepKind.MUTABLE_PLACE: destination = self.env[lhs.value]
-                elif step.kind == StepKind.SNAPSHOT:
-                    before = self.local(step.target_type)
-                    code += local_get(destination) + local_set(before)
-                elif step.kind == StepKind.EVALUATE:
-                    code += self.expr(rhs)
-                    value = self.local(rhs.attrs["resolved"])
-                    code += local_set(value)
+                elif step.kind == StepKind.SNAPSHOT: code += local_get(destination)
+                elif step.kind == StepKind.EVALUATE: code += self.expr(rhs)
                 elif step.kind == StepKind.COMBINE:
-                    code += local_get(before) + local_get(value) + self.numeric("arithmetic", (step.operator, step.target_type.name), n) + local_set(value)
-                elif step.kind == StepKind.STORE: code += local_get(value) + local_set(destination)
+                    code += self.numeric("arithmetic", (step.operator, step.target_type.name), n)
+                elif step.kind == StepKind.STORE: code += local_set(destination)
                 elif step.kind not in {StepKind.CAPTURE_ADDRESS, StepKind.ADAPT}:
                     self.backend.fail(n, f"unsupported assignment step {step.kind}")
             return code
@@ -507,11 +537,12 @@ class FunctionEmitter:
         self.backend.fail(n, f"unsupported statement {k}")
 
 
-def build(checker, output, *, profile="hosted", wasm_memory_pages=None, fuse_try_push=False):
+def build(checker, output, *, profile="hosted", wasm_memory_pages=None, fuse_try_push=False,
+          _owned_lowering=False):
     validate_profile(profile, "wasm")
     validate_wasm_memory_pages(wasm_memory_pages, "wasm")
     emitter = DirectWasmBackend(checker, profile=profile, wasm_memory_pages=wasm_memory_pages,
-                                fuse_try_push=fuse_try_push)
+                                fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering)
     from compiler_profile import phase
     with phase("Direct Wasm emission"):
         binary, manifest = emitter.generate()

@@ -38,7 +38,7 @@ class IncrementalPassSkipTests(unittest.TestCase):
             else: raise AssertionError('Ownership accepted a caller supplied skip hook')
         ''')
 
-    def test_only_unchanged_leaf_bodies_skip_and_global_analyses_stay_fresh(self):
+    def test_only_unchanged_bodies_skip_and_global_analyses_stay_fresh(self):
         self.client('''
             from incremental_functions import FunctionReuseSession
             from modules import ModuleLoader
@@ -123,12 +123,11 @@ class IncrementalPassSkipTests(unittest.TestCase):
 
             second_fresh = fresh()
             assert output(second.ir) == output(second_fresh)
-            assert second.body_skips == second.ownership_skips == 1, (second.body_skips, second.ownership_skips)
-            assert second.body_checks >= 3 and second.ownership_checks >= 3
-            assert 'keep' in body_skips and 'keep' in ownership_skips
-            assert 'called' not in body_skips and 'edit' not in body_skips
-            assert 'called' not in ownership_skips and 'edit' not in ownership_skips
-            assert concrete_stmt_calls, 'changed and ineligible bodies must still be checked'
+            # The replayed leaf and both unchanged callers skip; the edit does not.
+            assert sorted(body_skips) == sorted(ownership_skips) == ['called', 'keep', 'main']
+            assert second.body_skips == second.ownership_skips == 3
+            assert second.body_checks == second.ownership_checks == 1
+            assert concrete_stmt_calls, 'changed bodies must still be checked'
             assert all(global_calls[name] for name in global_calls), global_calls
         ''')
 

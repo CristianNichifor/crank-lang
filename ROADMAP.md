@@ -3,28 +3,110 @@
 Each stage must preserve interpreter/native/Wasm agreement, diagnostic rejection
 cases, checked runtime failures, and ownership/lifetime sanitizer coverage.
 
+## Status for new sessions (2026-12-10)
+
+Merged into `dev` on 2026-12-10, each measured with alternating paired runs:
+
+- #59: plain numeric operators emitted inline. Inlining the checked
+  helpers too was rejected (V8 default tiering already inlined them;
+  `clone_benchmark` 1.14x slower).
+- #60: config-arena index pre-sized, composite key moved into the index
+  (key hashes 8,160 -> 4,096, key bytes copied 126,016 -> 83,328).
+- #61: cold session overhead. The interpreter digest is reused while its
+  metadata is unchanged (`UNI_STRICT_REHASH=1` / `verify_executable_hash=True`
+  forces a full rehash), and capture and dependency summaries are faster.
+  Session requests on the edit-reuse workload: about 770 -> 610 ms;
+  session/fresh 1.13 -> 0.87.
+- #62: slice keys validated once per insert. The non-validating copies are
+  visible only to bundled `core` modules (`export(core) fn`; E204 otherwise).
+- #63: data layout step 1 (`compiler_data.py`: id types, `IndexVec`,
+  `HashIndex`, `Interner`, `BitSet`). The frontend interns identifiers and
+  operators, with artifacts unchanged.
+- #64: Direct Wasm frame elision for slot-free functions, plus
+  `wasm_instruction_profile.py` (executed counts per opcode class, `--v8`
+  inlining summary). `benchmark` -10%, `clone_benchmark` -5%.
+
+The `perf/phase2-integration` PR combines:
+
+- **Compile speed:**
+  - `clone_ast` replaces `copy.deepcopy` in specialization and generic data.
+  - `uni.py build` copies each function once.
+  - Checker and parser hot paths are faster.
+  - Analysis passes are faster: arena provenance gate and fixed-point
+    pass skipping, fused IR verification walk, liveness, literal validation.
+  - The native-only scan runs once per check, run or test.
+  - Measured under load: compiler-workload phases -26%, scalability medium
+    -33%. Ownership and drop insertion rose and have not been investigated.
+- **Sessions:**
+  - `CEmissionSession` returns the retained bundle when every source,
+    import probe, runtime header and compiler identity is unchanged
+    (unchanged request about 2 s -> 25 ms; opt out with
+    `reuse_unchanged_bundle=False`).
+  - Concrete functions carry their recheck across body edits elsewhere
+    (rechecks 116 -> 37 on a leaf edit).
+  - Owned lowering transfers every concrete function.
+  - `SemanticSession` caches IR as immutable pickled bytes (hit copy about
+    3.6x faster).
+- **Direct Wasm:**
+  - Operands stay on the Wasm stack.
+  - Checked numeric operations are expanded in place.
+  - Narrow overflow checks avoid widening.
+  - Index checks are single-sided (lengths stay below 2^63).
+  - Literal failures are written into the result, and small error results
+    are cleared with stores.
+  - Borrowing instructions per round: 7,428 -> 4,995. Packets medium now
+    matches Clang Wasm, and expressions medium is 26% faster.
+- **Tooling:**
+  - `python3 uni.py verify --parallel` runs every shard in its own output
+    folder.
+  - `bench_changed.py --base origin/dev` benchmarks only the suites the
+    changed files cover.
+
+Tried and kept off `dev`:
+
+| Branch | Change | Why |
+| --- | --- | --- |
+| `perf/wasm-traffic-profile` | local-copy post-pass | no runtime gain; Direct emission +28% |
+| `perf/c-reuse-arena` | C body reuse for arena programs | sound but no gain; only scalar bodies are eligible |
+| `perf/wasm-leaf-inline` | Direct leaf inliner | calls -67% on expressions, but modules +5% and emission slower; the borrowing result needs a quiet A/B |
+| `perf/hash-utf8-once` | `Text`-based insert | superseded by `add_bytes_in` |
+
+Workflow:
+
+- Keep one ready PR at a time and the rest as drafts; batch a phase into one PR.
+- Run focused tests locally; hosted CI runs the full gate.
+- Judge Direct Wasm runtime under V8 default tiering, with
+  `--trace-wasm-inlining` counts.
+
 ## Next actions
 
-1. Review parallel native object compilation and the overlapped tool
-   identity probe (cold native build pipeline). Outputs are byte-identical
-   with `UNI_NATIVE_JOBS=1`; see "Recent compiler and Direct Wasm results".
-2. The config-arena index is now sized from a count of candidate lines
-   before parsing (falling back to 8 buckets if that reservation fails), and
-   the composite key moves into the index through `map.add_bytes_in`. On the
-   2,048-entry input the work counts (`benchmark_config_arena_ab.py counts`)
-   fell from 7 growths, 8,160 key hashes, 2 UTF-8 validations per insert and
-   126,016 key bytes copied to 0, 4,096, 1 and 83,328. Two paired runs (7
-   and 21 rounds, busy machine) put Direct Wasm fourth-call guest time at
-   0.927 and 0.935 (ranges 0.738–1.572), native process time at 0.989 and
-   0.975, and the first call unchanged; peak RSS fell about 2% (native) and
-   1% (Direct Wasm). The C, Rust, Go and Zig ports use the same sizing and
-   validate each key once, but still copy the composite into a separate
-   stored key. Outside config-arena, slice-key `add_in`, `set_in`, `add`,
-   `set` and `arena_text.from_slice` still validate each key twice.
-3. Move toward the [compiler data layout](docs/COMPILER-DATA-LAYOUT.md):
-   interned symbols, hash-consed types, spans, an immutable flat AST with
-   side tables and a separate flat IR, so the immutable-analysis migration
-   and the later self-hosted compiler share one representation.
+1. **Session discovery.** A `SemanticSession` hit still re-parses and
+   resolves every module. The stored `DependencyManifest` records every
+   discovery input, so a verified hit could skip discovery. This changes the
+   "fresh discovery on every request" contract, so decide it first.
+2. **Edit reuse.**
+   - Function reuse is still limited to scalar signatures (13 of 129 on
+     the edit-reuse workload).
+   - Image capture and thaw cost more than the checks they skip, so wider
+     reuse needs a cheaper replay format.
+   - Arena provenance and source checking are now the largest per-request
+     phases.
+3. **Arena provenance.** Fold the enforcement run into the last fixed-point
+   run, about 40% of the remaining runs. The worklist iterates a set of
+   strings, so the order of function runs depends on `PYTHONHASHSEED`.
+   `owner_summary_updates` has been stable so far, but nothing guarantees it.
+4. **Direct Wasm.**
+   - Expressions medium is still about 3x slower than Clang Wasm. Most of the
+     gap is calls V8 never inlines because inputs finish in Liftoff.
+   - Remaining calls include `skip_space` (25K on medium); a leaf inliner
+     with loops slowed first calls.
+   - Measure `perf/wasm-leaf-inline` on a quiet machine with `bench_changed.py`.
+5. **Ownership and drop insertion.** Investigate why these phases rose on
+   the integration branch.
+6. **Data layout step 2.** Hash-consed `TypeId` table, then a flat AST with
+   side tables ([compiler data layout](docs/COMPILER-DATA-LAYOUT.md)).
+7. **Library.** The config-arena reference ports still copy the composite
+   key into a separate stored key.
 
 ### Large config-arena library measurements
 

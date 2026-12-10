@@ -26,12 +26,14 @@ class SessionConnectedFixtureTests(unittest.TestCase):
                 from emitted_c import CEmissionSession
                 from frontend import Checker, Node
                 from ir import Lowerer
+                import generic_data
                 import incremental_functions as reuse
+                import ir as ir_module
 
                 path = root / 'main.uni'
                 source = fixture.read_text()
                 path.write_text(source)
-                session = CEmissionSession()
+                session = CEmissionSession(reuse_unchanged_bundle=False)
 
                 def artifacts(backend):
                     c, manifest = backend.generate()
@@ -72,6 +74,8 @@ class SessionConnectedFixtureTests(unittest.TestCase):
                             (Checker, 'block', observed_block), (Lowerer, 'node', observed_lower),
                             (reuse, '_thaw_lowered_body', observed_thaw),
                             (copy, 'deepcopy', observed_copy), (CBackend, 'generate', observed_generate),
+                            (ir_module, 'clone_ast', observed_copy),
+                            (generic_data, 'clone_ast', observed_copy),
                         ): stack.enter_context(patch.object(obj, name, hook))
                         result = session.emit(path)
                     ir, = seen.pop('ir')
@@ -92,10 +96,13 @@ class SessionConnectedFixtureTests(unittest.TestCase):
                 assert 'score' in second['source']
                 for phase in ('concrete', 'lower', 'thaw'):
                     assert 'score' not in second[phase], (phase, second)
+                # Unchanged owners are source-checked and lowered afresh; only
+                # their concrete recheck is carried from the previous request.
                 for name in ('owner', 'main'):
-                    for phase in ('source', 'concrete', 'lower'):
+                    for phase in ('source', 'lower'):
                         assert name in second[phase], (name, phase, second)
-                    assert name not in second['thaw']
+                    assert name not in second['concrete'] and name not in second['thaw']
+                assert any(name.startswith('identity__ct_') for name in second['concrete']), second
                 # Owned nominal expansion transfers the source function directly.
                 assert second['copy'].count('score') == 0, second
                 assert first['copy'].count('score') == second['copy'].count('score')

@@ -1,0 +1,36 @@
+module workload.pipeline.evaluator
+import parser.{Node}
+import core.text.{as_bytes}
+import core.map.{Map,new,add,get_ref,contains}
+
+export fn evaluate(nodes: []Node) -> !u64 {
+    mut symbols = try new(u32,8)
+    mut values = try buffer_reserve(u32,nodes.len)
+    mut digest: u64 = 17
+    for node in nodes {
+        mut value = node.value as u32
+        if node.kind == 2 {
+            let found = try get_ref(u32,symbols,as_bytes(node.name))
+            value = found
+        } else if node.kind == 3 {
+            let a = values[node.left]
+            let b = values[node.right]
+            if a > 2147483647 - b { return fail("addition overflow") }
+            value = a + b
+        } else if node.kind == 4 {
+            let a = values[node.left]
+            let b = values[node.right]
+            if b != 0 and a > 2147483647 / b { return fail("multiplication overflow") }
+            value = a * b
+        } else if node.kind == 5 {
+            let name = as_bytes(node.name)
+            if contains(u32,mut symbols,name) { return fail("duplicate symbol") }
+            value = values[node.left]
+            try add(u32,mut symbols,name,value)
+            digest = (digest * 131 + value as u64) % 2147483647
+            for byte in name { digest = (digest * 131 + byte as u64) % 2147483647 }
+        }
+        try buffer_push(mut values,value)
+    }
+    return digest
+}

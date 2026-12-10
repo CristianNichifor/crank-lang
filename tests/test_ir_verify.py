@@ -29,6 +29,27 @@ class IRVerifyTests(unittest.TestCase):
         del ir.functions['main'].children[0].children[0].attrs['resolved']
         self.malformed(ir)
 
+    def test_failure_precedence_within_one_function(self):
+        # Native-authority checks report before signature, declaration and node
+        # checks, even when their offending node follows the other failures.
+        source = 'fn main()->i32 {\n let a: i32 = 1\n let b: i32 = a\n return b\n}'
+        cases = (
+            ({'visit', 'native'}, 'native authority must be directly constructed', 3),
+            ({'declaration', 'native'}, 'native authority must be directly constructed', 3),
+            ({'visit', 'declaration'}, 'declaration disagrees with binding metadata', 3),
+            ({'visit'}, 'value has no resolved type', 2),
+        )
+        for mutations, message, line in cases:
+            with self.subTest(mutations=sorted(mutations)):
+                ir = self.compile(source)
+                body = ir.functions['main'].children
+                if 'visit' in mutations: del body[0].children[0].attrs['resolved']
+                if 'declaration' in mutations: body[1].attrs['resolved'] = Ty('u64')
+                if 'native' in mutations: body[1].attrs['resolved'] = Ty('NativeAllocator')
+                with self.assertRaises(IRInvariantError) as caught: verify_ir(ir)
+                self.assertIn(message, caught.exception.diagnostic.message)
+                self.assertEqual(caught.exception.diagnostic.token.line, line)
+
     def test_dangling_cross_function_and_mismatched_binding_references(self):
         for mutation in ('dangling', 'foreign', 'type'):
             ir = self.compile('fn a(x:i32)->i32{return x} fn b(y:i32)->i32{return y}')

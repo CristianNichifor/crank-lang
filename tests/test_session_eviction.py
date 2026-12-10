@@ -100,14 +100,13 @@ class SemanticSessionEvictionTests(unittest.TestCase):
             assert (session.hits, session.misses, session.size) == before
 
             path.write_text('fn main()->i32{return 9}')
-            original_deepcopy = copy.deepcopy
+            from semantic_session import _Snapshot
             class SnapshotFailure(Exception):
                 pass
-            def fail_program_snapshot(value, *args, **kwargs):
-                if type(value) is ProgramIR:
-                    raise SnapshotFailure('snapshot failed')
-                return original_deepcopy(value, *args, **kwargs)
-            with patch('copy.deepcopy', side_effect=fail_program_snapshot):
+            def fail_program_snapshot(self, value, shared):
+                assert type(value) is ProgramIR
+                raise SnapshotFailure('snapshot failed')
+            with patch.object(_Snapshot, '__init__', fail_program_snapshot):
                 try:
                     session.compile(path)
                 except SnapshotFailure:

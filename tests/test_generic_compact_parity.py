@@ -18,7 +18,7 @@ from ir import Lowerer
 import incremental_functions as reuse
 
 path = root / 'main.uni'
-session = CEmissionSession()
+session = CEmissionSession(reuse_unchanged_bundle=False)
 
 @contextmanager
 def observe():

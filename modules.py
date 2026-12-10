@@ -402,3 +402,16 @@ class ModuleLoader:
 
 def compile_path(path, *, parse_cache=None):
     return ModuleLoader(parse_cache=parse_cache).load(path)
+
+
+def _compile_path_owned(path):
+    """Check a fresh no-cache parse whose AST the caller never sees.
+
+    Generic data expansion may consume the parser's declaration graphs, as
+    on the unexposed session path. The caller must lower the checker once
+    with owned lowering and then discard it.
+    """
+    loader = ModuleLoader()
+    program = loader.discover(path)
+    checker, diagnostics = loader.check(program, _owned_generic_data=True)
+    return checker, diagnostics, loader.sources

@@ -9,18 +9,13 @@ import copy
 import math
 import affine
 from collections import deque
-from frontend import Node, Ty, VOID, Fault, Checker, NUMBERS, TYPE_OPERAND_POSITIONS, borrowed_type, native_only_feature_token
+from frontend import Node, Ty, VOID, Fault, Checker, clone_ast, NUMBERS, TYPE_OPERAND_POSITIONS, borrowed_type, native_only_feature_token
 
 _OWNED_LOWERING_CONSUMED = "_ir_owned_lowering_consumed"
 
 
 def _validate_literals(function):
-    def validate_literal(node,negative=False):
-        if node.kind=="prefix" and node.value=="-" and node.children[0].kind=="literal":
-            child=node.children[0]
-            signed=copy.copy(child); signed.value=-child.value; signed.attrs=dict(child.attrs); signed.attrs["resolved"]=node.attrs["resolved"]
-            validate_literal(signed)
-            return
+    def validate_literal(node):
         if node.kind=="literal" and type(node.value) in {int,float}:
             ty=node.attrs["resolved"]
             if ty.name in NUMBERS and not ty.name.startswith("f"):
@@ -29,11 +24,23 @@ def _validate_literals(function):
                 high=(1<<(bits-(1 if ty.name.startswith("i") else 0)))-1
                 if not low<=node.value<=high: raise Fault("E103",f"Literal is outside {ty} range",node.token)
             elif not math.isfinite(float(node.value)): raise Fault("E103","Non-finite numeric literals are not supported",node.token)
-        for c in node.children: validate_literal(c)
-        for key in ("body","else"):
-            for c in node.attrs.get(key,[]): validate_literal(c)
-        for c in node.attrs.get("fields",{}).values(): validate_literal(c)
-    validate_literal(function)
+    # Preorder over children, body, else and fields, as the first failure reports.
+    pending=[function]
+    while pending:
+        node=pending.pop()
+        kind=node.kind
+        if kind=="prefix" and node.value=="-" and node.children[0].kind=="literal":
+            child=node.children[0]
+            signed=copy.copy(child); signed.value=-child.value; signed.attrs=dict(child.attrs); signed.attrs["resolved"]=node.attrs["resolved"]
+            validate_literal(signed)
+            continue
+        if kind=="literal":
+            validate_literal(node)
+        attrs=node.attrs
+        if "fields" in attrs: pending.extend(reversed(attrs["fields"].values()))
+        if "else" in attrs: pending.extend(reversed(attrs["else"]))
+        if "body" in attrs: pending.extend(reversed(attrs["body"]))
+        pending.extend(reversed(node.children))
 
 
 @dataclass
@@ -113,7 +120,9 @@ class Lowerer:
         self.ir = ProgramIR(native_providers=copy.deepcopy(checker.native_providers), records=copy.deepcopy(checker.records), contexts=copy.deepcopy(checker.contexts))
         # Generic definitions may disappear during specialization. Preserve their
         # target restrictions before erasing source declarations and bodies.
-        self.ir.source_native_only_token = native_only_feature_token(checker.program)
+        from compiler_profile import phase
+        with phase("native evidence"):
+            self.ir.source_native_only_token = native_only_feature_token(checker.program)
         if self._function_reuse is not None:
             # Reuse the producer's target-restriction evidence before any body
             # lookup or capture. Do not memoize a negative fact on mutable IR.
@@ -181,7 +190,7 @@ class Lowerer:
                     fn.token = copy.copy(fn.token)
             else:
                 fn = (original if self._can_transfer_owned_function(original, signature, mapping)
-                      else copy.deepcopy(original))
+                      else clone_ast(original))
             self._attach_function_instance_id(fn, original, signature, mapping)
             fn.value = key
             fn.attrs["params"] = [p for p, param in zip(fn.attrs["params"], signature.params)
@@ -251,30 +260,17 @@ class Lowerer:
                     pending.extend(item for item in value.values() if type(item) is Node)
 
     def _can_transfer_owned_function(self, fn, signature, mapping):
-        if (not self._transfer_owned_functions or mapping
-                or self.ir.source_native_only_token is not None
-                or type(fn) is not Node or fn.kind != "fn"
-                or fn.token is self.checker.program.token
-                or signature.foreign or any(param.comptime for param in signature.params)
-                or fn.attrs.get("constraints") or fn.attrs.get("using") is not None):
-            return False
-        scalar_names = NUMBERS | {"bool"}
-
-        def scalar(ty):
-            return (type(ty) is Ty and ty.name in scalar_names
-                    and ty.elem is None and ty.size is None and not ty.args)
-
-        return (all(scalar(param.type)
-                    and not fn.attrs["params"][index].attrs.get("mutable")
-                    and not fn.attrs["params"][index].attrs.get("readonly")
-                    for index, param in enumerate(signature.params))
-                and (scalar(signature.return_type)
-                     or (type(signature.return_type) is Ty
-                         and signature.return_type.name == "error"
-                         and signature.return_type.size is None
-                         and not signature.return_type.args
-                         and scalar(signature.return_type.elem))
-                     or signature.return_type == VOID))
+        # The same boundary GenericData applies when it hands the declaration
+        # over: a concrete, non-foreign function without a capability whose
+        # token is not the program root's. Parser declarations share no other
+        # mutable state, so the signature's types do not affect ownership.
+        return (self._transfer_owned_functions and not mapping
+                and self.ir.source_native_only_token is None
+                and type(fn) is Node and fn.kind == "fn"
+                and fn.token is not self.checker.program.token
+                and not signature.foreign
+                and not any(param.comptime for param in signature.params)
+                and not fn.attrs.get("constraints") and fn.attrs.get("using") is None)
 
     def _attach_function_instance_id(self, target, source, signature, mapping):
         source_id = source.attrs.get("source_declaration_id")
@@ -438,9 +434,10 @@ class Lowerer:
                 raise Fault("E122", "Contexts cannot own heap buffers in v0.1; pass buffers explicitly",context.token)
         with phase("ownership"):
             check_ownership(self.ir, _analysis_reuse=self._function_reuse)
-        for fn in self.ir.functions.values():
-            if self._function_reuse is None or not self._function_reuse.skip_literal_validation(fn):
-                _validate_literals(fn)
+        with phase("literal validation"):
+            for fn in self.ir.functions.values():
+                if self._function_reuse is None or not self._function_reuse.skip_literal_validation(fn):
+                    _validate_literals(fn)
         from liveness import analyze_liveness, insert_last_use_drops
         from origins import analyze_origins
         with phase("liveness"):
@@ -489,3 +486,46 @@ def lower(checker, *, stable_bindings=False, _function_reuse=None):
     with phase("lower"):
         return Lowerer(checker, stable_bindings=stable_bindings,
                        _function_reuse=_function_reuse).lower()
+
+
+class LoweredNativeEvidence:
+    """The lowering scan's negative native-only fact, passed explicitly.
+
+    Lowering copies or specializes checked source nodes. Unsafe scopes and
+    foreign declarations are copied, and the checker rejects allocator
+    authorities as compile-time type arguments (E172), so NativeAllocator can
+    reach the IR only through a spelled source type or a provider declaration.
+    The source scan sees all of these, so its negative answer also holds for
+    the IR it produced. This is not stored on the mutable IR: it certifies only
+    the exact ProgramIR and function nodes it was created with, and a caller
+    must not mutate function bodies before handing both to a consumer.
+    """
+    __slots__ = ("_ir", "_functions")
+
+    def __init__(self, ir, *, _token):
+        if _token is not _LOWERED_EVIDENCE_TOKEN:
+            raise TypeError("LoweredNativeEvidence comes from lower_with_native_evidence")
+        self._ir = ir
+        self._functions = tuple(ir.functions.values())
+
+    def certifies(self, program):
+        if program is not self._ir:
+            return False
+        functions = program.functions
+        return (len(functions) == len(self._functions)
+                and all(a is b for a, b in zip(functions.values(), self._functions)))
+
+
+_LOWERED_EVIDENCE_TOKEN = object()
+
+
+def lower_with_native_evidence(checker):
+    """Lower once and return the source scan's negative evidence, if any.
+
+    The evidence is None when the source has native-only features; the IR then
+    carries the positive token, which every consumer reports unchanged.
+    """
+    ir = lower(checker)
+    if ir.source_native_only_token is not None:
+        return ir, None
+    return ir, LoweredNativeEvidence(ir, _token=_LOWERED_EVIDENCE_TOKEN)

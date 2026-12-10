@@ -9,6 +9,7 @@ of caller-supplied snapshots is supported.
 from dataclasses import dataclass
 from enum import Enum, auto
 from pathlib import Path
+from hashlib import sha256
 from threading import Lock
 import copy
 
@@ -105,6 +106,85 @@ def _key(function, *, _source=False):
     return (identity, function.value, attrs.get('module_id'), *revisions)
 
 
+def _recheck_key(function):
+    """Key a concrete function whose post-lowering checks can be carried over.
+
+    Generic specializations are excluded: their concrete check is their only
+    type check and writes annotations that later passes read.
+    """
+    if type(function) is not Node or function.kind != 'fn':
+        return None
+    attrs = function.attrs
+    identity = attrs.get('function_instance_id')
+    revisions = tuple(attrs.get(name) for name in (
+        'source_signature_sha256', 'source_body_sha256', 'source_location_sha256'))
+    if (type(identity) is not tuple or len(identity) != 2 or identity[1]
+            or any(type(value) is not str or len(value) != 64 for value in revisions)
+            or attrs.get('foreign') or attrs.get('constraints') or 'test_name' in attrs
+            or any(parameter.attrs.get('comptime') for parameter in attrs.get('params', ()))):
+        return None
+    return (identity, function.value, attrs.get('module_id'), *revisions)
+
+
+def _interface_revision(loader, program):
+    """Digest every module's source except the bodies of concrete functions.
+
+    Two requests with equal revisions load the same modules in the same order
+    with identical imports, types, enums, contexts, generic declarations and
+    function signatures. Only bodies of non-generic functions may differ, and
+    no declaration check reads another function's body. Trivia outside those
+    functions is hashed too, which only causes conservative misses.
+    """
+    concrete = set()
+    for node in program.children:
+        if (node.kind == 'fn' and not node.attrs.get('foreign')
+                and not node.attrs.get('type_params')
+                and not any(parameter.attrs.get('comptime')
+                            for parameter in node.attrs.get('params', ()))):
+            source_id = node.attrs.get('source_declaration_id')
+            if source_id is not None:
+                concrete.add(source_id)
+    modules = []
+    for path in loader.modules:
+        name = str(path)
+        source = loader.sources.get(name)
+        identity = loader.module_identities.get(name)
+        if type(source) is not str or identity is None or identity.module_path != name:
+            return None
+        digest = sha256()
+        cursor = 0
+        for declaration in identity.declarations:
+            source_id = declaration.declaration_id
+            if (declaration.ambiguous or source_id.kind != 'fn' or (
+                    source_id.module_path, source_id.namespace, source_id.kind,
+                    source_id.name) not in concrete):
+                continue
+            if not cursor <= declaration.start <= declaration.end <= len(source):
+                return None
+            digest.update(source[cursor:declaration.start].encode('utf-8'))
+            digest.update(b'\0' + declaration.signature_sha256.encode('ascii') + b'\0')
+            cursor = declaration.end
+        digest.update(source[cursor:].encode('utf-8'))
+        modules.append((name, digest.hexdigest()))
+    return tuple(modules)
+
+
+class _Entries(dict):
+    """Retained function entries plus the request facts published with them."""
+    __slots__ = ('rechecked', 'work')
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # (interface revision, keys that passed concrete checking and ownership)
+        self.rechecked = None
+        # (body checks, body skips, ownership checks, ownership skips)
+        self.work = None
+
+    def clear(self):
+        super().clear()
+        self.rechecked = self.work = None
+
+
 def _capture_is_pure(function, call_names):
     """Check call coverage and leaf purity during one graph traversal."""
     pending = [function]
@@ -184,10 +264,14 @@ class _Entry:
 
 
 class _Transaction:
-    def __init__(self, previous, disabled=False, *, _allow_parser_replay=False):
+    def __init__(self, previous, disabled=False, *, _allow_parser_replay=False,
+                 _rechecked=frozenset()):
         self.previous = previous
         self.disabled = disabled
         self._allow_parser_replay = _allow_parser_replay
+        # Concrete functions that passed their post-lowering checks in the
+        # previous request, supplied only under an equal interface revision.
+        self._rechecked = _rechecked
         self._scalar_source_keys = set()
         self._scalar_call_keys = set()
         self._generic_source_invalid = set()
@@ -471,16 +555,26 @@ class _Transaction:
                     pending.extend(item for item in value.values() if type(item) is Node)
 
     def skip_body_check(self, function, checker):
-        result = self._authorized(function)
+        result = self._authorized(function) or self._carried(function)
         if result:
             self.body_skips += 1
         return result
 
     def skip_ownership(self, function, ir):
-        result = self._authorized(function)
+        result = self._authorized(function) or self._carried(function)
         if result:
             self.ownership_skips += 1
         return result
+
+    def _carried(self, function):
+        # The source check, lowering and every cross-function analysis still
+        # run. Only the two per-function verdicts are carried over: both read
+        # this lowered body, declarations and callee signatures, and all three
+        # are fixed by the key and the interface revision.
+        if self.disabled or not self._rechecked:
+            return False
+        key = _recheck_key(function)
+        return key is not None and key in self._rechecked
 
     def skip_literal_validation(self, function):
         # A published replay already passed this check. Concrete checking is
@@ -569,6 +663,7 @@ class _StagedFunctions:
     ir: object
     entries: dict
     compilation: FunctionCompilation | None
+    manifest: object = None
 
 
 class FunctionReuseSession:
@@ -576,13 +671,15 @@ class FunctionReuseSession:
 
     Source declaration checks and cross-function analyses run on every request.
     Eligible hits skip lowering, concrete body checking and ownership. Closed
-    scalar hits can also skip their source body check. Final snapshots can be
+    scalar hits can also skip their source body check. Other concrete functions
+    carry only their concrete recheck and ownership check, and only while the
+    program's interface revision is unchanged. Final snapshots can be
     reused after dependency validation. No speedup is implied.
     """
     def __init__(self, *, verify_executable_hash=False):
         from semantic_session import SemanticSession
         self._guard = SemanticSession(max_entries=1, verify_executable_hash=verify_executable_hash)
-        self._entries = {}
+        self._entries = _Entries()
 
     def clear(self):
         self._entries.clear()
@@ -631,8 +728,12 @@ class FunctionReuseSession:
             disabled = ('type_spellings' in program.attrs
                         and _may_have_raw_native_only(loader.sources.values())
                         and native_only_feature_token(program) is not None)
-            transaction = _Transaction(self._entries, disabled,
-                                       _allow_parser_replay=_allow_parser_replay)
+            interface = _interface_revision(loader, program)
+            carried = getattr(self._entries, 'rechecked', None)
+            transaction = _Transaction(
+                self._entries, disabled, _allow_parser_replay=_allow_parser_replay,
+                _rechecked=(carried[1] if carried is not None and interface is not None
+                            and carried[0] == interface else frozenset()))
             # This exact no-cache loader's parser graph has stayed local to
             # this producer. Declaration graphs are disjoint except immutable
             # types/identity metadata and the combined root's first token.
@@ -678,7 +779,15 @@ class FunctionReuseSession:
                 else:
                     finals.update((snapshot.name, snapshot) for snapshot in
                                   _freeze_functions_verified(ir, missing))
-            replacement = {}
+            replacement = _Entries()
+            if interface is not None and not transaction.disabled:
+                # Every function here was checked in this request or carried
+                # from one that checked it under this same interface.
+                replacement.rechecked = (interface, frozenset(
+                    key for function in ir.functions.values()
+                    if (key := _recheck_key(function)) is not None))
+            replacement.work = (transaction.body_checks, transaction.body_skips,
+                                transaction.ownership_checks, transaction.ownership_skips)
             for name, (key, (body_key, body), dependency) in eligible.items():
                 previous = reusable.get(name)
                 # Artifact-only requests keep an already published snapshot
@@ -705,7 +814,7 @@ class FunctionReuseSession:
                     len(eligible), transaction.body_checks, transaction.body_skips,
                     transaction.ownership_checks, transaction.ownership_skips,
                     len(missing), transaction.source_body_skips)
-            return _StagedFunctions(ir, replacement, compilation)
+            return _StagedFunctions(ir, replacement, compilation, after)
         except CompilerDrift:
             self.close()
             raise

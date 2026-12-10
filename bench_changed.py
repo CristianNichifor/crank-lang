@@ -1,0 +1,414 @@
+#!/usr/bin/env python3
+"""Run only the benchmarks that cover files changed between two trees.
+
+    python3 bench_changed.py --base origin/dev                 # working tree
+    python3 bench_changed.py --base origin/dev --candidate HEAD
+    python3 bench_changed.py --base origin/dev --candidate-dir ../other --samples 5
+    python3 bench_changed.py --base origin/dev --list           # selection only
+
+Changed paths select suites (see SUITES). Every suite first runs one untimed
+probe in each tree: it records deterministic evidence (artifact hashes,
+executed Wasm instruction counts, IR fingerprints) and warms caches. Timed
+probes then alternate base/candidate (ABBA) for --samples pairs. The table
+reports medians and the median of per-pair candidate/base ratios.
+
+Base trees are exported once per commit and base deterministic results are
+cached per commit under outputs/bench-changed/. --cached-base reuses the last
+timed base samples instead of re-running base (faster, but unpaired). This is a
+local triage tool: confirm a result with the suite's own benchmark protocol.
+"""
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+import fnmatch
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parent
+CACHE = ROOT / 'outputs' / 'bench-changed'
+FORMAT = 'unified.bench-changed.v1'
+
+# Compiler stages shared by every backend. A change here can move any compile
+# phase, so it selects the compile suite and the IR-identity checks.
+FRONTEND = ('frontend.py', 'modules.py', 'ir.py', 'ir_verify.py', 'ownership.py', 'liveness*.py',
+            'origins.py', 'affine.py', 'arena_provenance.py', 'enum_lowering.py', 'generic_*.py',
+            'function_effects.py', 'allocator_effects.py', 'native_callback_effects.py',
+            'key_policies.py', 'checked_dependencies.py', 'compiler_data.py', 'immutable_ir.py',
+            'compiler_profile.py', 'uni.py')
+SESSION = ('semantic_*.py', 'incremental_functions.py', 'resolver_freshness.py',
+           'generic_compact_replay.py', 'liveness_sidecar.py', 'benchmark_semantic_session.py',
+           'benchmark_scalability.py')
+C_BACKEND = ('backend*.py', 'emitted_c.py', 'native_build.py', 'c_*.h', 'uni_allocator_provider.h')
+DIRECT = ('direct_wasm*.py', 'wasm_*.py', 'wasm-*.mjs', 'wasm_instruction_profile.mjs')
+CORE = ('core/*.uni',)
+CONFIG = ('benchmark_config_arena*.py', 'config_arena_counters.py', 'benchmarks/config-arena/*',
+          'examples/config-arena*')
+
+
+def _git(*args, cwd=ROOT):
+    return subprocess.run(['git', *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+
+def _run(command, cwd, env=None, timeout=900):
+    result = subprocess.run([str(part) for part in command], cwd=cwd, capture_output=True, text=True,
+                            env={**os.environ, **(env or {})}, timeout=timeout)
+    if result.returncode:
+        raise RuntimeError(f'{command[1] if len(command) > 1 else command[0]} failed '
+                           f'({result.returncode}) in {cwd}:\n{result.stderr[-2000:]}')
+    return result
+
+
+def _sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()[:16]
+
+
+# ---------------------------------------------------------------- probes
+
+def _profile_build(tree, work, source, flags, label):
+    out = work / label
+    shutil.rmtree(out, ignore_errors=True)
+    profile = work / f'{label}.profile.json'
+    profile.unlink(missing_ok=True)
+    started = time.perf_counter_ns()
+    _run([sys.executable, 'uni.py', 'build', source, *flags, '-o', out], tree,
+         env={'UNI_COMPILER_PROFILE': str(profile)})
+    wall = (time.perf_counter_ns() - started) / 1e6
+    record = json.loads(profile.read_text())
+    if record.get('status') != 'complete':
+        raise RuntimeError(f'incomplete compiler profile for {label}')
+    phases = {}
+    for event in record['events']:
+        phases[event['phase']] = phases.get(event['phase'], 0) + event['exclusive_ns'] / 1e6
+    return out, wall, phases
+
+
+COMPILE_PHASES = ('resolution', 'parse', 'checking', 'lower', 'specialization', 'ownership',
+                  'liveness', 'origins', 'drop insertion', 'IR verification', 'emission',
+                  'Direct Wasm emission')
+COMPILE_WORKLOAD = 'examples/compiler-workload/main.uni'
+
+
+def probe_compile(tree, work):
+    timed, static = {}, {}
+    for label, flags, files in (
+            ('direct', ('--target', 'wasm', '--wasm-backend', 'direct'), ('module.wasm',)),
+            ('native', ('--target', 'native', '--native-artifact', 'exe'), ('module.c', 'module.h'))):
+        out, wall, phases = _profile_build(tree, work, COMPILE_WORKLOAD, flags, label)
+        timed[f'{label} build wall ms'] = wall
+        for phase in COMPILE_PHASES:
+            if phase in phases:
+                timed[f'{label} {phase} ms'] = phases[phase]
+        for name in files:
+            static[f'{label} {name}'] = _sha(out / name)
+    return timed, static
+
+
+EDIT_LINES, EDIT_MODULES = 10_000, 40
+EDIT_SCENARIOS = ('cold', 'unchanged', 'leaf-body')
+
+
+def probe_edit_reuse(tree, work):
+    """One persistent-session worker from the tree's own semantic benchmark."""
+    for stale in ('edit.request.json', 'edit.response.json'):
+        (work / stale).unlink(missing_ok=True)
+    request, response = work / 'edit.request.json', work / 'edit.response.json'
+    request.write_text(json.dumps({
+        'mode': 'measure', 'arm': 'session', 'work_dir': str(work / 'edit'),
+        'workload': {'name': 'small', 'requested_lines': EDIT_LINES, 'modules': EDIT_MODULES},
+        'scenarios': list(EDIT_SCENARIOS), 'fingerprint_ir': True}))
+    _run([sys.executable, '-I', '-S', tree / 'semantic_session.py', tree / 'benchmark_semantic_session.py',
+          '_worker', request, response], tree)
+    record = json.loads(response.read_text())
+    timed, static = {}, {}
+    for sample in record['samples']:
+        timed[f"session {sample['scenario']} ms"] = sample['duration_ns'] / 1e6
+        static[f"{sample['scenario']} IR"] = sample['ir_sha256'][:16]
+        cache = sample.get('cache_after') or {}
+        static[f"{sample['scenario']} cache hits/misses"] = f"{cache.get('hits')}/{cache.get('misses')}"
+    return timed, static
+
+
+BORROWING = 'benchmarks/borrowing/main.uni'
+INSN_KEYS = ('total', 'call', 'frame_setup', 'load', 'store', 'local', 'trap_guard', 'copy_bytes')
+NODE_RUNNER = r"""
+import {readFileSync} from 'node:fs';
+import {pathToFileURL} from 'node:url';
+const [runtime, file, name, arg, warmupText, callText] = process.argv.slice(2);
+const {instantiate} = await import(pathToFileURL(runtime).href);
+const guest = await instantiate(new WebAssembly.Module(readFileSync(file)), () => {}, {
+  read() { throw new Error('unexpected read'); }, write() { throw new Error('unexpected write'); }});
+const call = guest.exports[name];
+let value, times = [];
+for (let i = 0; i < Number(warmupText) + Number(callText); i++) {
+  const start = performance.now();
+  const result = String(BigInt.asUintN(64, BigInt(call(BigInt(arg)))));
+  const elapsed = performance.now() - start;
+  if (value !== undefined && result !== value) throw new Error('unstable result');
+  value = result;
+  if (i >= Number(warmupText)) times.push(elapsed);
+}
+times.sort((a, b) => a - b);
+console.log(JSON.stringify({value, guest_ms: times[times.length >> 1]}));
+"""
+
+
+def _instructions(tree, engine):
+    result = _run([sys.executable, 'wasm_instruction_profile.py', BORROWING, '--engine', engine, '--json'], tree)
+    totals = json.loads(result.stdout)[engine]['totals']
+    return {f'{engine} executed {key}': round(totals[key], 3) for key in INSN_KEYS}
+
+
+def _guest_time(tree, work, engine, flags, export='uni_benchmark', arg=10_000):
+    out = work / f'borrowing-{engine}'
+    if not (out / 'module.wasm').exists():
+        _run([sys.executable, 'uni.py', 'build', BORROWING, '--target', 'wasm', *flags, '-o', out], tree)
+    # Clang embeds the build directory in the module, so compare its emitted C.
+    identity = out / ('module.c' if engine == 'clang' else 'module.wasm')
+    runner = work / 'guest-runner.mjs'
+    runner.write_text(NODE_RUNNER)
+    # The candidate's checked runtime glue runs both trees' modules, so only
+    # the module bytes differ between the two arms.
+    result = _run(['node', runner, ROOT / 'wasm-runtime.mjs', out / 'module.wasm', export, arg, 3, 7], tree)
+    record = json.loads(result.stdout)
+    return record['guest_ms'], record['value'], _sha(identity)
+
+
+def probe_direct_wasm(tree, work):
+    timed, static = {}, {}
+    guest, value, digest = _guest_time(tree, work, 'direct', ('--wasm-backend', 'direct'))
+    timed['direct borrowing guest ms'] = guest
+    static.update({'direct module.wasm': digest, 'direct borrowing result': value})
+    static.update(_instructions(tree, 'direct'))
+    return timed, static
+
+
+def probe_clang_wasm(tree, work):
+    timed, static = {}, {}
+    guest, value, digest = _guest_time(tree, work, 'clang', ())
+    timed['clang borrowing guest ms'] = guest
+    static.update({'clang module.c': digest, 'clang borrowing result': value})
+    static.update(_instructions(tree, 'clang'))
+    return timed, static
+
+
+@dataclass(frozen=True)
+class Suite:
+    paths: tuple
+    probe: object = None
+    about: str = ''
+
+
+SUITES = {
+    'compile': Suite(FRONTEND + SESSION + C_BACKEND + DIRECT + CORE, probe_compile,
+                     'compiler phase profile, direct and native builds of the compiler workload'),
+    'edit-reuse': Suite(FRONTEND + SESSION, probe_edit_reuse,
+                        f'persistent session cold/unchanged/leaf-body, {EDIT_LINES} lines'),
+    'direct-wasm': Suite(FRONTEND + DIRECT + CORE, probe_direct_wasm,
+                         'borrowing workload: Direct Wasm guest time and executed instructions'),
+    'clang-wasm': Suite(FRONTEND + C_BACKEND + CORE, probe_clang_wasm,
+                        'borrowing workload: Clang Wasm guest time and executed instructions'),
+    'config-arena': Suite(CORE + CONFIG + DIRECT + C_BACKEND, None,
+                          'benchmark_config_arena_ab.py run (its own oracle preflight and ABBA pairs)'),
+}
+
+
+def select(changed, wanted=None):
+    names = [name for name, suite in SUITES.items()
+             if any(fnmatch.fnmatchcase(path, pattern) for path in changed for pattern in suite.paths)]
+    if wanted:
+        unknown = set(wanted) - set(SUITES)
+        if unknown:
+            raise ValueError('unknown suite: ' + ', '.join(sorted(unknown)))
+        names = [name for name in SUITES if name in wanted]
+    return names
+
+
+# ---------------------------------------------------------------- trees
+
+def resolve(ref):
+    return _git('rev-parse', '--verify', ref + '^{commit}').strip()
+
+
+def export(commit):
+    tree = CACHE / 'trees' / commit
+    if not (tree / 'uni.py').exists():
+        staging = Path(tempfile.mkdtemp(prefix=commit[:12] + '.', dir=tree.parent if tree.parent.mkdir(
+            parents=True, exist_ok=True) is None else None))
+        archive = subprocess.run(['git', 'archive', commit], cwd=ROOT, check=True, capture_output=True).stdout
+        subprocess.run(['tar', '-x', '-C', staging], input=archive, check=True)
+        shutil.rmtree(tree, ignore_errors=True)
+        staging.rename(tree)
+    return tree
+
+
+def changed_files(base, candidate_commit=None, candidate_dir=None):
+    if candidate_commit:
+        return _git('diff', '--name-only', base, candidate_commit).split()
+    cwd = candidate_dir or ROOT
+    names = set(_git('diff', '--name-only', base, cwd=cwd).split())
+    names.update(_git('ls-files', '--others', '--exclude-standard', cwd=cwd).split())
+    return sorted(names)
+
+
+def tool_identity():
+    identity = {'python': sys.version.split()[0]}
+    for name, args in (('node', ['--version']), ('clang', ['--version'])):
+        try:
+            identity[name] = subprocess.run([name, *args], capture_output=True, text=True).stdout.splitlines()[0]
+        except (OSError, IndexError):
+            identity[name] = None
+    return identity
+
+
+# ---------------------------------------------------------------- running
+
+def _median(values):
+    return statistics.median(values) if values else None
+
+
+def run_suite(name, base_tree, cand_tree, base_commit, samples, cached_base, work, tools):
+    suite = SUITES[name]
+    cache_path = CACHE / 'results' / base_commit / f'{name}.json'
+    cached = json.loads(cache_path.read_text()) if cache_path.exists() else None
+    if cached and cached.get('tools') != tools:
+        cached = None
+    trees = {'base': base_tree, 'candidate': cand_tree}
+    dirs = {arm: work / name / arm for arm in trees}
+    for directory in dirs.values():
+        shutil.rmtree(directory, ignore_errors=True)
+        directory.mkdir(parents=True)
+    static, timed = {}, {'base': [], 'candidate': []}
+    reuse = cached_base and cached and cached.get('timed')
+    arms = ('candidate',) if reuse else ('base', 'candidate')
+    for arm in arms:   # untimed warm-up run; also yields deterministic evidence
+        _, static[arm] = suite.probe(trees[arm], dirs[arm])
+    if reuse:
+        static['base'] = cached['static']
+    for index in range(samples):
+        order = arms if index % 2 == 0 else tuple(reversed(arms))
+        for arm in order:
+            values, _ = suite.probe(trees[arm], dirs[arm])
+            timed[arm].append(values)
+    if reuse:
+        timed['base'] = cached['timed']
+    else:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(json.dumps({'format': FORMAT, 'suite': name, 'tools': tools,
+                                          'static': static['base'], 'timed': timed['base']}, indent=2) + '\n')
+    rows = []
+    for metric in timed['candidate'][0]:
+        base = [sample[metric] for sample in timed['base'] if metric in sample]
+        cand = [sample[metric] for sample in timed['candidate']]
+        paired = not reuse and len(base) == len(cand)
+        ratios = [c / b for b, c in zip(base, cand) if b] if paired else []
+        ratio = _median(ratios) if paired else (_median(cand) / _median(base) if base and _median(base) else None)
+        rows.append({'suite': name, 'metric': metric, 'base': _median(base), 'candidate': _median(cand),
+                     'ratio': ratio, 'pairs': len(ratios) if paired else 0})
+    evidence = [{'suite': name, 'key': key, 'base': static['base'].get(key), 'candidate': value,
+                 'same': static['base'].get(key) == value} for key, value in static['candidate'].items()]
+    return rows, evidence
+
+
+def run_config_arena(base_tree, cand_tree, samples, work):
+    dest = work / 'config-arena'
+    shutil.rmtree(dest, ignore_errors=True)
+    _run([sys.executable, 'benchmark_config_arena_ab.py', 'run', '--baseline', base_tree, '--candidate', cand_tree,
+          '--output-dir', dest, '--samples', samples, '--no-counts', '--rss-samples', 1, '--trace-samples', 1],
+         cand_tree, timeout=3600)
+    record = json.loads((dest / 'raw.json').read_text())
+    rows = []
+    for item in record['summaries']:
+        rows.append({'suite': 'config-arena', 'metric': f"{item['backend']} {item['mode']} {item['input']} {item['metric']}",
+                     'base': item['baseline']['median'], 'candidate': item['candidate']['median'],
+                     'ratio': (item.get('ratio') or {}).get('median'), 'pairs': item['pairs']})
+    return rows, [{'suite': 'config-arena', 'key': 'oracle preflight (verified calls)',
+                   'base': record.get('verified_calls'), 'candidate': record.get('verified_calls'), 'same': True}]
+
+
+def _cell(value):
+    if value is None:
+        return '-'
+    if isinstance(value, float):
+        return f'{value:.3f}' if abs(value) < 1000 else f'{value:.0f}'
+    return str(value)
+
+
+def render(rows, evidence):
+    lines = [f"{'suite':<13} {'metric':<40} {'base':>10} {'cand':>10} {'cand/base':>9} {'pairs':>5}"]
+    for row in rows:
+        ratio = f"{row['ratio']:.3f}" if row['ratio'] is not None else '-'
+        lines.append(f"{row['suite']:<13} {row['metric'][:40]:<40} {_cell(row['base']):>10} "
+                     f"{_cell(row['candidate']):>10} {ratio:>9} {row['pairs']:>5}")
+    if evidence:
+        lines += ['', f"{'suite':<13} {'deterministic evidence':<40} {'base':>18} {'cand':>18}  same"]
+        for item in evidence:
+            lines.append(f"{item['suite']:<13} {item['key'][:40]:<40} {_cell(item['base'])[:18]:>18} "
+                         f"{_cell(item['candidate'])[:18]:>18}  {'yes' if item['same'] else 'NO'}")
+    return '\n'.join(lines)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--base', default='origin/dev', help='base git ref (default: origin/dev)')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--candidate', help='candidate git ref (default: this working tree)')
+    group.add_argument('--candidate-dir', type=Path, help='candidate source directory')
+    parser.add_argument('--samples', type=int, default=3, help='timed pairs per suite (default: 3)')
+    parser.add_argument('--suites', help='comma-separated suites, overriding path selection')
+    parser.add_argument('--list', action='store_true', help='print the selection and exit')
+    parser.add_argument('--cached-base', action='store_true',
+                        help='reuse cached base timings for this base commit (unpaired)')
+    args = parser.parse_args(argv)
+    if args.samples < 1:
+        parser.error('--samples must be at least 1')
+    base_commit = resolve(args.base)
+    candidate_commit = resolve(args.candidate) if args.candidate else None
+    candidate_dir = args.candidate_dir.resolve() if args.candidate_dir else (None if candidate_commit else ROOT)
+    changed = changed_files(base_commit, candidate_commit, candidate_dir)
+    wanted = [name.strip() for name in args.suites.split(',')] if args.suites else None
+    names = select(changed, wanted)
+    print(f'base {args.base} ({base_commit[:12]}), candidate '
+          f'{args.candidate or candidate_dir}; {len(changed)} changed files; suites: {", ".join(names) or "none"}')
+    if args.list or not names:
+        for name in SUITES:
+            print(f"  {'*' if name in names else ' '} {name:<13} {SUITES[name].about}")
+        return 0
+    base_tree = export(base_commit)
+    cand_tree = export(candidate_commit) if candidate_commit else candidate_dir
+    tools = tool_identity()
+    work = CACHE / 'work'
+    load = os.getloadavg()
+    started = time.monotonic()
+    rows, evidence = [], []
+    for name in names:
+        print(f'running {name} ...', flush=True)
+        if SUITES[name].probe is None:
+            suite_rows, suite_evidence = run_config_arena(base_tree, cand_tree, max(args.samples, 1), work)
+        else:
+            suite_rows, suite_evidence = run_suite(name, base_tree, cand_tree, base_commit, args.samples,
+                                                   args.cached_base, work, tools)
+        rows += suite_rows
+        evidence += suite_evidence
+    report = {'format': FORMAT, 'base': base_commit, 'candidate': candidate_commit or str(candidate_dir),
+              'changed': changed, 'suites': names, 'samples': args.samples, 'cached_base': args.cached_base,
+              'loadavg_before': load, 'loadavg_after': os.getloadavg(), 'tools': tools,
+              'elapsed_seconds': round(time.monotonic() - started, 1), 'rows': rows, 'evidence': evidence}
+    (CACHE / 'last.json').write_text(json.dumps(report, indent=2) + '\n')
+    print()
+    print(render(rows, evidence))
+    print(f"\nload average {load[0]:.1f} -> {report['loadavg_after'][0]:.1f}; "
+          f"{report['elapsed_seconds']}s; {(CACHE / 'last.json').relative_to(ROOT)}")
+    return 1 if any(not item['same'] for item in evidence if 'result' in item['key']) else 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -157,7 +157,7 @@ class EmittedCReuseTests(unittest.TestCase):
             from unittest.mock import patch
 
             workload = generate_workload(root, lines=120, modules=2)
-            session = CEmissionSession()
+            session = CEmissionSession(reuse_unchanged_bundle=False)
             original_generate = CBackend.generate
             observed = []
 
@@ -279,7 +279,7 @@ class EmittedCReuseTests(unittest.TestCase):
             from unittest.mock import patch
 
             path = root / 'main.uni'
-            session = CEmissionSession()
+            session = CEmissionSession(reuse_unchanged_bundle=False)
             pure = 'fn main()->i32 { return 1 }'
             arena = 'fn main()->!void { mut a=try arena(64) return }'
             parameter = 'fn accepts(a:mut Allocator) {} ' + pure
@@ -348,7 +348,7 @@ class EmittedCReuseTests(unittest.TestCase):
             # The nominal namespace forces ordinary lowered replay, whose
             # graph must still pass whole-program verification before emission.
             path.write_text('type Record { value:i32 } fn main()->i32 { return 1 }')
-            session = CEmissionSession()
+            session = CEmissionSession(reuse_unchanged_bundle=False)
             session.emit(path)
             previous_entries = session._functions._entries
             previous_bodies = session._bodies
@@ -470,7 +470,7 @@ class EmittedCReuseTests(unittest.TestCase):
 
             source = root / 'main.uni'
             source.write_text('fn main()->i32 { return 1 }')
-            session = CEmissionSession(verify_executable_hash=True)
+            session = CEmissionSession(verify_executable_hash=True, reuse_unchanged_bundle=False)
             cold = session.emit(source)
             with patch.object(semantic_dependencies, 'file_digest',
                               wraps=semantic_dependencies.file_digest) as digest:
@@ -491,7 +491,7 @@ class EmittedCReuseTests(unittest.TestCase):
             os.environ.pop(semantic_dependencies.STRICT_REHASH_ENV, None)
             source = root / 'main.uni'
             source.write_text('fn main()->i32 { return 1 }')
-            session = CEmissionSession()
+            session = CEmissionSession(reuse_unchanged_bundle=False)
             cold = session.emit(source)
 
             def request(call, stat=os.stat, fstat=os.fstat):
@@ -622,7 +622,7 @@ class EmittedCReuseTests(unittest.TestCase):
 
             source = root / 'main.uni'
             source.write_text('fn main()->i32 { return 1 }')
-            session = CEmissionSession()
+            session = CEmissionSession(reuse_unchanged_bundle=False)
             session.emit(source)
             assert session._functions._entries and session._bodies
 

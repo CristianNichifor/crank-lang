@@ -12,10 +12,21 @@ from ownership import owns
 
 def uses(node):
     result = set()
-    if node.kind == "name" and "binding" in node.attrs:
-        result.add(node.attrs["binding"])
-    for child in expression_children(node):
-        result.update(uses(child))
+    pending = [node]
+    pop, extend = pending.pop, pending.extend
+    while pending:
+        item = pop()
+        kind = item.kind
+        attrs = item.attrs
+        if kind == "name":
+            if "binding" in attrs:
+                result.add(attrs["binding"])
+        if kind == "call":
+            extend(expression_children(item))
+        else:
+            extend(item.children)
+            if "fields" in attrs:
+                extend(attrs["fields"].values())
     return result
 
 

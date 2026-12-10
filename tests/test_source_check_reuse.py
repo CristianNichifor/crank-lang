@@ -17,7 +17,9 @@ from backend import CBackend
 from benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
 from frontend import Checker, Fault, Node, reject_foreign_features
 from incremental_functions import FunctionReuseSession
+import generic_data
 import incremental_functions as reuse
+import ir as ir_module
 from ir import Lowerer
 
 
@@ -67,6 +69,8 @@ def observe():
 
     with patch.object(Checker, 'check', observed_check), patch.object(Checker, 'block', observed_block), \\
          patch.object(Lowerer, 'node', observed_lower), patch.object(copy, 'deepcopy', observed_copy), \\
+         patch.object(ir_module, 'clone_ast', observed_copy), \\
+         patch.object(generic_data, 'clone_ast', observed_copy), \\
          patch.object(reuse, '_thaw_lowered_body', observed_thaw), \\
          patch.object(reuse, '_capture_lowered_body', observed_capture):
         yield seen

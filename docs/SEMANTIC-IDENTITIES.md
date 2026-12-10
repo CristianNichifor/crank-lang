@@ -103,6 +103,23 @@ Matching fresh checked dependencies allow the previous immutable final snapshot
 to be shared. A generated-name remap forces a fresh final snapshot for that
 request. The updated body and recipes then support reuse on later requests.
 
+Concrete functions outside that slice (aggregate, owning or borrowed
+signatures, ordinary calls) are still source-checked and lowered on every
+request, but their concrete recheck and ownership check are carried over from
+the previous successful request when two things hold: the function's stamped
+signature, body and location revisions are unchanged, and the program's
+interface revision is unchanged. The interface revision digests every loaded
+module's source, in load order, with only the bodies of non-generic functions
+cut out. Any edit to an import, type, enum, context, generic declaration,
+function signature or text outside such a body therefore carries nothing for
+the whole program. Both checks read only the function's own lowered body,
+declarations and callee signatures, so a callee body edit cannot change their
+verdict. Generic specializations are always rechecked, because their concrete
+check is their only type check. Liveness, origins, arena provenance, effects
+and IR verification stay fresh, so lifetime and effect changes in a callee
+body are still diagnosed in unchanged callers. `body_skips` and
+`ownership_skips` count carried checks together with replayed bodies.
+
 Only eligible functions are included in `result.snapshots`; requesting an
 ineligible name through `snapshot(name)` raises `StopIteration`. Use the separate
 public `freeze_functions` API if inspection requires all checked functions.

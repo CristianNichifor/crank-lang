@@ -197,7 +197,7 @@ def emit_io(emitter, node):
     backend = emitter.backend
     name, args = backend.ir.call_parts(node)
     if name == "print":
-        code, slots = emitter.eager(args)
+        code, slots = emitter.eager_slots(args)
         for i, (arg, slot) in enumerate(zip(args, slots, strict=True)):
             if i:
                 code += text_write(backend, " ", node)

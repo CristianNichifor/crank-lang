@@ -11,9 +11,11 @@ float conversions already have the desired minimum/-1 and truncation semantics.
 Reference: https://webassembly.github.io/spec/core/exec/numerics.html
 """
 from dataclasses import dataclass
+from functools import lru_cache
 
 from backend_ops import CheckKind as C, numeric_type, plan_arithmetic, plan_cast
-from wasm_binary import OP, const, local_get, local_set, local_tee
+from wasm_binary import OP, const, local_get, local_set, local_tee, uleb
+from wasm_code import LOCAL_GET, LOCAL_SET, LOCAL_TEE, decode
 
 
 @dataclass(frozen=True)
@@ -26,6 +28,39 @@ class Helper:
     # by these instructions, which use no locals and no checks: a caller may
     # apply them directly to operands already on its stack instead of calling.
     stack_ops: bytes | None = None
+
+
+@lru_cache(maxsize=None)
+def _template(helper):
+    """helper.code as literal byte runs alternating with (opcode, local) uses."""
+    parts, run = [], b""
+    for op, index, raw in decode(helper.code):
+        if op in (LOCAL_GET, LOCAL_SET, LOCAL_TEE):
+            if op != LOCAL_GET and index < len(helper.params):
+                raise ValueError("A numeric helper must not write its parameters")
+            parts += [run, (bytes([op]), index)]
+            run = b""
+        else:
+            run += raw
+    return tuple(parts), run
+
+
+def inline(helper, operands, scratch):
+    """The helper body for a caller whose locals `operands` hold the arguments.
+
+    scratch(i, type) names the caller local standing in for helper local i.
+    The operand locals are only read, so the caller may keep using them. The
+    code leaves the result on the stack and traps exactly where the call would.
+    """
+    parts, tail = _template(helper)
+    if len(operands) != len(helper.params):
+        raise ValueError("Operand count differs from the helper's parameters")
+    mapping = list(operands) + [scratch(i, ty) for i, ty in enumerate(helper.locals)]
+    out = []
+    for i in range(0, len(parts), 2):
+        op, index = parts[i + 1]
+        out += [parts[i], op, uleb(mapping[index])]
+    return b"".join(out) + tail
 
 
 def _op(name):
@@ -101,8 +136,10 @@ def literal_shift(op, type_name, count, new_local):
 
 
 def _wide_arithmetic(op, ty):
-    """64-bit overflow without a wider native integer or floating estimates."""
-    w = "i64"
+    """Overflow at the type's own width, without a wider integer or floating estimates.
+
+    Multiplication is 64-bit only; addition and subtraction also serve 32 bits."""
+    w = _type(ty)
     if op == "*":
         if ty.signed:
             code = b""
@@ -115,22 +152,29 @@ def _wide_arithmetic(op, ty):
             code += _if(negative, _c(ty.bounds.upper, w),
                         _c(ty.bounds.upper - 1, w), w) + local_set(4)
         else:
-            code = (local_get(0) + local_set(2) + local_get(1) + local_set(3)
-                    + _c(ty.bounds.upper - 1, w) + local_set(4))
+            # Unsigned operands are their own magnitudes and the limit is a
+            # constant, so the check reads the parameters directly.
+            too_large = (local_get(0) + _c(ty.bounds.upper - 1, w) + local_get(1)
+                         + _op("i64.div_u") + _op("i64.gt_u"))
+            code = _if(_compare_const(w, "ne", 1, 0), _trap(too_large))
+            return Helper((w, w), w, (), code + _binary(w, "mul"))
         # If |b| != 0, reject |a| > limit / |b|, using unsigned division.
         too_large = (local_get(2) + local_get(4) + local_get(3)
                      + _op("i64.div_u") + _op("i64.gt_u"))
         code += _if(_compare_const(w, "ne", 3, 0), _trap(too_large))
         return Helper((w, w), w, (w, w, w), code + _binary(w, "mul"))
     instruction = "add" if op == "+" else "sub"
+    if not ty.signed:
+        if op == "-":
+            # Underflow is decided by the operands alone.
+            return Helper((w, w), w, (), _trap(_binary(w, "lt_u")) + _binary(w, "sub"))
+        code = _binary(w, "add") + local_tee(2) + local_get(0) + _op(f"{w}.lt_u")
+        return Helper((w, w), w, (w,), _trap(code) + local_get(2))
     code = _binary(w, instruction) + local_set(2)
-    if ty.signed:
-        # add: (a^r)&(b^r); sub: (a^b)&(a^r). Negative means overflow.
-        first = _binary(w, "xor", 0, 2 if op == "+" else 1)
-        second = _binary(w, "xor", 1 if op == "+" else 0, 2)
-        bad = first + second + _op("i64.and") + _c(0, w) + _op("i64.lt_s")
-    else:
-        bad = _binary(w, "lt_u", 2, 0) if op == "+" else _binary(w, "lt_u")
+    # add: (a^r)&(b^r); sub: (a^b)&(a^r). Negative means overflow.
+    first = _binary(w, "xor", 0, 2 if op == "+" else 1)
+    second = _binary(w, "xor", 1 if op == "+" else 0, 2)
+    bad = first + second + _op(f"{w}.and") + _c(0, w) + _op(f"{w}.lt_s")
     return Helper((w, w), w, (w,), code + _trap(bad) + local_get(2))
 
 
@@ -155,19 +199,25 @@ def arithmetic(op: str, type_name: str) -> Helper:
         code += local_get(0) + _checked_left_shift(ty, local_get(1), 0, 2)
         return Helper((w, w), w, (w,), code)
     if C.OVERFLOW in checks:
-        if ty.bits == 64:
-            return _wide_arithmetic(op, ty)
-        extend = _op(f"i64.extend_i32_{suffix}")
         instruction = {"+": "add", "-": "sub", "*": "mul"}[op]
-        code = (local_get(0) + extend + local_get(1) + extend
-                + _op(f"i64.{instruction}") + local_set(2))
         bounds = checks[C.OVERFLOW].bounds
+        if ty.bits == 64 or (ty.bits == 32 and op != "*"):
+            return _wide_arithmetic(op, ty)
+        if ty.bits == 8 and not ty.signed:
+            # Operands are at most 255, so i32 holds the exact result and a
+            # negative difference wraps far above the bound.
+            bad = (_binary(w, instruction) + local_tee(2)
+                   + _c(bounds.upper - 1, w) + _op("i32.gt_u"))
+            return Helper((w, w), w, (w,), _trap(bad) + local_get(2))
+        extend = _op(f"i64.extend_i32_{suffix}")
+        code = (local_get(0) + extend + local_get(1) + extend
+                + _op(f"i64.{instruction}") + local_tee(2))
         if ty.signed:
-            code += _trap(_compare_const("i64", "lt_s", 2, bounds.lower))
+            code = _trap(code + _c(bounds.lower, "i64") + _op("i64.lt_s")) + local_get(2)
         # Unsigned comparison also catches unsigned subtraction underflow and
         # u32 multiplication results that occupy the high half of i64.
-        code += _trap(_compare_const("i64", "gt_s" if ty.signed else "gt_u",
-                                     2, bounds.upper - 1))
+        code = _trap(code + _c(bounds.upper - 1, "i64")
+                     + _op("i64.gt_s" if ty.signed else "i64.gt_u"))
         return Helper((w, w), w, ("i64",), code + local_get(2) + _op("i32.wrap_i64"))
     if C.DIVISION_ZERO in checks:
         # Wasm div/rem trap on a zero divisor exactly as the language check

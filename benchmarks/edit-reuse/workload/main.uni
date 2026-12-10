@@ -1,0 +1,19 @@
+module workload.main
+import graph.run.{graph_digest}
+import syntax.run.{syntax_digest}
+import pipeline.driver.{fixture,verify}
+import report.{classify,summarize,weigh}
+
+fn combined() -> !u64 {
+    let graph = try graph_digest()
+    let syntax = try syntax_digest()
+    let summary = try summarize(64)
+    let first = try classify(9)
+    return (graph + syntax + summary + weigh(move first) + fixture(0) + verify(16)) % 2147483647
+}
+
+fn main() -> void {
+    let digest = combined() catch 0
+    assert_eq(live_allocations(), 0)
+    print("edit-reuse workload", digest)
+}
