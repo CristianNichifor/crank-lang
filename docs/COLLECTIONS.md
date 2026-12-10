@@ -303,10 +303,13 @@ Not in slice 1:
   rewritten, because every current program would report it.
 - Tests in `tests/test_collection_roots.py`.
 
-Left for a later slice: `uni.py fix-imports`, the `export` and
-`value.method()` warnings, the implicit `project:` root, and module identity
-by `(collection, path)` (identity is still the resolved path, so moving a
-root is a miss).
+Later on slice 2: `uni.py fix-imports`, the `export` and `value.method()`
+warnings, the implicit `project:` root and module identity by
+`(collection, path)` landed. The deprecation warnings are numbered E806-E808
+in the shared warning registry. `core/` and `examples/` use qualified
+collection imports; emitted C and Direct Wasm are unchanged for every program
+under `examples/` and `tests/pass/`. Selective imports stay accepted with the
+opt-in E806 warning until `tests/` is rewritten.
 
 **Slice 3.** Move files to the target layout, enforce the `base:` dependency
 rule, rewrite sources, remove the legacy forms.
