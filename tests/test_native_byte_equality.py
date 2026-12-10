@@ -21,7 +21,7 @@ class NativeByteEqualityTests(unittest.TestCase):
     def function_body(self, source, name):
         symbol = self.emitter.function_symbols[name]
         # Generated private functions have a prototype followed by a definition.
-        match = re.search(rf'^static \w+ {symbol}\([^;\n]*\)\s*\{{(.*?)^\}}',
+        match = re.search(rf'^static (?:inline )?\w+ {symbol}\([^;\n]*\)\s*\{{(.*?)^\}}',
                           source, flags=re.MULTILINE | re.DOTALL)
         self.assertIsNotNone(match, name)
         return match[1]
