@@ -397,3 +397,29 @@ export fn set_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key: []u8,
     }
     return append_in(V, mut a, mut map, h, key, value)
 }
+
+// Iteration: every entry once, in unspecified bucket order. The cursor is a
+// bucket and a position in its chain; it never rests on an empty bucket.
+import base.iter.{Iter}
+
+export type Position { bucket: usize, index: usize }
+
+fn occupied_from(comptime V: Type, map: ref Map(V), from: usize) -> Position {
+    mut bucket = from
+    while bucket < map.active and map.buckets[bucket].items.len == 0 { bucket += 1 }
+    return Position { bucket: bucket, index: 0 }
+}
+
+impl(comptime V: Type) Iter for Map(V) {
+    fn start(self: ref Map(V)) -> Position { return occupied_from(V, self, 0) }
+    fn has_item(self: ref Map(V), cursor: Position) -> bool { return cursor.bucket < self.active }
+    fn item(self: ref Map(V), cursor: Position) -> ref Entry(V) {
+        return ref self.buckets[cursor.bucket].items[cursor.index]
+    }
+    fn advance(self: ref Map(V), cursor: Position) -> Position {
+        if cursor.index + 1 < self.buckets[cursor.bucket].items.len {
+            return Position { bucket: cursor.bucket, index: cursor.index + 1 }
+        }
+        return occupied_from(V, self, cursor.bucket + 1)
+    }
+}

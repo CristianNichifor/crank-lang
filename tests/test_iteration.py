@@ -111,6 +111,16 @@ class IterationTests(unittest.TestCase):
         self.assertEqual(results["interpreter"]["status"], "exit:0")
         self.assertEqual(results["interpreter"]["output"].decode().split(), BASE_EXPECTED)
 
+    @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
+    def test_borrowed_items_and_map_entries_agree_on_four_backends(self):
+        import fuzz_differential as fuzz
+        with tempfile.TemporaryDirectory() as folder:
+            results = fuzz.execute((ROOT / "pass" / "iteration-collections.uni").read_text(), folder)
+        self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
+        self.assertFalse(fuzz.divergence(results), results)
+        self.assertEqual(results["interpreter"]["status"], "exit:0")
+        self.assertEqual(results["interpreter"]["output"].decode().split(), ["13", "15", "55", "true"])
+
 
 if __name__ == "__main__":
     unittest.main()
