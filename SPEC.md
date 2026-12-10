@@ -142,7 +142,8 @@ origin checker.
 
 Mutable parameter exclusivity: for the duration of a call, the storage of a
 `mut` argument is reachable only through that parameter. No other argument of
-the call shares its root (E112, `Checker.call` in `frontend.py`, including roots
+the call shares its root, except at a field path that diverges from the `mut`
+argument's (disjoint field borrows above) (E112, `Checker.call` in `frontend.py`, including roots
 nested in argument expressions and the `using` context), no read-only view of the
 root is live (E172), views cannot be stored in mutable bindings (E170) or
 in records except as view fields borrowed from named slice or array bindings,
