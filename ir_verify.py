@@ -200,6 +200,15 @@ def verify_ir(ir):
                         fail('reference disagrees with binding metadata', node)
                     if node.kind == 'drop' and (identity in borrowed or not owns(ty, ir.records)):
                         fail('cleanup targets borrowed or nonowning storage', node)
+            if node.kind == 'index' and 'proof' in node.attrs:
+                # An unchecked index names its proof; slab-brand is the only one
+                # carried in IR (range and fixed-array proofs stay in the backend).
+                base, index = node.children
+                source = base.attrs.get('resolved')
+                if (node.attrs['proof'] != 'slab-brand' or source is None or source.name != 'buffer' or source.size != 'slab'
+                        or index.kind != 'cast' or not index.attrs.get('id_index')
+                        or index.children[0].attrs.get('resolved') != Ty('u32', source.elem, 'id')):
+                    fail('unchecked index without a recognised proof', node)
             if node.kind == 'deref':
                 source = node.children[0].attrs.get('resolved')
                 if source is None or source.name != 'ref' or source.elem != node.attrs.get('resolved') or not node.attrs.get('borrowed_projection'):

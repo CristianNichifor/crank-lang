@@ -6,7 +6,7 @@
 
 ## What a visitor can observe
 
-A visitor can read numeric or boolean values by copy, inspect lengths, index data, enter another borrowed match or traversal, and borrow a read-only slice of inner copyable array or buffer storage. It can pass the slice to an existing read-only slice parameter. Whole aggregate aliases cannot be extracted, assigned, passed by value, moved, or returned. Mutable access through a read-only alias and slices of owning elements are rejected. Separately, explicit `for mut` iteration and scoped mutable aliases use exclusive loans; they do not upgrade a read-only alias.
+A visitor can read numeric or boolean values by copy, inspect lengths, index data, enter another borrowed match or traversal, and borrow a read-only slice of inner copyable array or buffer storage. It can pass the slice to an existing read-only slice parameter. Whole aggregate aliases cannot be extracted, assigned, passed by value, moved, or returned; a plain (copy-kind, non-owning) aggregate projected from one is copied like a scalar (SPEC.md, borrowed references). Mutable access through a read-only alias and slices of owning elements are rejected. Separately, explicit `for mut` iteration and scoped mutable aliases use exclusive loans; they do not upgrade a read-only alias.
 
 The loan covers the complete original binding, including its containing record or array. A nested alias keeps the original roots. While the loan is active, mutation, moving the owner, pushing into a borrowed buffer, and overlapping mutable calls are rejected. This applies even when a pattern ignores the payload. An index used to select the place can subsequently change without redirecting the alias.
 
