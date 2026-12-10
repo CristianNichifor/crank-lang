@@ -1,0 +1,3 @@
+// expect: E704
+fn f(x: f64) { match x { 1 { } _ { } } }
+fn main() {}

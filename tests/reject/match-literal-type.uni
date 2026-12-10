@@ -1,0 +1,3 @@
+// expect: E701
+fn f(x: i32) { match x { true { } _ { } } }
+fn main() {}

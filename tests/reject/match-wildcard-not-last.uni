@@ -1,0 +1,4 @@
+// expect: E700
+enum E { A, B }
+fn f(e: E) { match e { _ { } E.A { } } }
+fn main() {}

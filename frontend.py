@@ -687,8 +687,18 @@ class Parser:
             borrowed = self.t.text == "borrow" and self.tokens[self.pos + 1].kind == "id"
             if borrowed: self.take()
             value = self.expr(record=False); self.expect("{"); arms = []
+            wildcard = None
+            if self.t.kind == "number" or self.t.text in {"-", "true", "false"} or (self.t.text == "_" and self.tokens[self.pos + 1].text == "{"):
+                if borrowed: raise Fault("E704", "match borrow requires an enum value", t)
+                return self.literal_match(t, value)
             while self.t.text != "}" and self.t.kind != "eof":
                 owner = self.t
+                if owner.text == "_" and self.tokens[self.pos + 1].text == "{":
+                    self.take(); wildcard = self.block(); self.accept(",")
+                    if self.t.text != "}": raise Fault("E700", "The wildcard arm _ must be the single last arm", owner)
+                    break
+                if owner.kind == "number" or owner.text in {"-", "true", "false"}:
+                    raise Fault("E701", "Literal arms cannot be mixed with variant arms", owner)
                 enum_type = self.typ()
                 self.expect("."); variant = self.ident()
                 binding = None
@@ -701,6 +711,7 @@ class Parser:
                 self.accept(",")
             self.expect("}")
             n = Node("match",t,children=[value],attrs={"arms":arms})
+            if wildcard is not None: n.attrs.update({"wildcard": True, "else": wildcard})
             if borrowed: n.attrs["borrowed"] = True
         elif text == "if":
             self.take()
@@ -751,6 +762,52 @@ class Parser:
         if instance is not None:
             attrs["instance_type"] = instance
         return Node("record", token, token.text, attrs=attrs)
+    def literal_match(self, t, value):
+        """Parse literal and range arms into one scrutinee binding and an if chain.
+
+        The checker validates the recorded arm ranges against the scrutinee type.
+        """
+        def bound():
+            token = self.take(); negative = token.text == "-"
+            number = self.take() if negative else token
+            if number.kind != "number" or not number.text.isdigit():
+                raise Fault("E701", "Match arms take integer or bool literals", number)
+            literal = Node("literal", number, int(number.text))
+            return (-literal.value, Node("prefix", token, "-", [literal])) if negative else (literal.value, literal)
+        name = f"@match_literal_{t.start}"
+        def scrutinee(token): return Node("name", token, name)
+        arms = []; ranges = []; wildcard = None
+        while self.t.text != "}" and self.t.kind != "eof":
+            token = self.t
+            if token.text == "_" and self.tokens[self.pos + 1].text == "{":
+                self.take(); wildcard = self.block(); self.accept(",")
+                if self.t.text != "}": raise Fault("E700", "The wildcard arm _ must be the single last arm", token)
+                break
+            if token.text in {"true", "false"}:
+                self.take(); low = high = int(token.text == "true"); kind = "bool"
+                condition = Node("binary", token, "==", [scrutinee(token), Node("literal", token, token.text == "true")])
+            elif token.kind == "number" or token.text == "-":
+                kind = "int"; low, low_node = bound(); high = low
+                if self.t.text == "..":
+                    self.take(); self.expect("=")
+                    high, high_node = bound()
+                    condition = Node("binary", token, "and", [Node("binary", token, ">=", [scrutinee(token), low_node]),
+                                                              Node("binary", token, "<=", [scrutinee(token), high_node])])
+                else:
+                    condition = Node("binary", token, "==", [scrutinee(token), low_node])
+            else:
+                raise Fault("E701", "Literal arms cannot be mixed with variant arms", token)
+            ranges.append([low, high, kind]); arms.append((token, condition, self.block()))
+            self.accept(",")
+        self.expect("}")
+        chain = wildcard or []
+        for token, condition, body in reversed(arms):
+            chain = [Node("if", token, children=[condition], attrs={"body": body, "else": chain})]
+        binding = Node("bind", t, name, [value], {"mutable": False, "type": None})
+        return Node("if", t, children=[Node("literal", t, True)],
+                    attrs={"body": [binding, *chain], "else": [], "match_scope": True,
+                           "literal_match": {"arms": ranges, "wildcard": wildcard is not None}})
+
     def expr(self, minimum=0, record=True, applied_record=True):
         tokens = self.tokens
         t = self.take()
@@ -1282,12 +1339,52 @@ class Checker:
                             self.fail("E105", f"Function {n.value} may finish without returning {self.ret}", n)
                 except Fault as e: self.diagnostics.append(e.diagnostic)
         return self.diagnostics
+    def check_literal_match(self, n):
+        info = n.attrs["literal_match"]; body = n.attrs["body"]; arms = info["arms"]
+        self.expect_type(BOOL, self.expr(n.children[0]), n.children[0])
+        self.scopes.append({})
+        try:
+            self.stmt(body[0])
+            ty = self.lookup(body[0].value, n).ty
+            if ty == STRING or (arms and ty != BOOL and ty.name not in _INTEGER_NAMES):
+                self.fail("E704", f"match cannot take a scrutinee of type {ty}", n, "Literal arms match integers, bytes and bool.")
+            if arms:
+                want = "bool" if ty == BOOL else "int"
+                low_bound, high_bound = (0, 1) if ty == BOOL else _INTEGER_RANGES[ty.name]
+                covered = []
+                for low, high, kind in arms:
+                    if kind != want: self.fail("E701", f"Match arm literal does not have type {ty}", n)
+                    if low > high or low < low_bound or high > high_bound:
+                        self.fail("E701", f"Match arm {low}..={high} is empty or outside {ty}", n)
+                    if any(low <= other_high and other_low <= high for other_low, other_high in covered):
+                        self.fail("E701", f"Match arm {low}..={high} overlaps an earlier arm", n)
+                    covered.append((low, high))
+                expected = low_bound
+                for low, high in sorted(covered):
+                    if low != expected: break
+                    expected = high + 1
+                exhaustive = expected == high_bound + 1
+                if not exhaustive and not info["wildcard"]:
+                    self.fail("E702", f"Non-exhaustive match on {ty}; add a wildcard arm _", n)
+                if exhaustive and not info["wildcard"] and not info.get("final_arm_untested"):
+                    # The last arm of a covering match needs no test, like the last variant arm.
+                    info["final_arm_untested"] = True
+                    parent = None; last = body[1]
+                    while last.attrs["else"]: parent, last = last, last.attrs["else"][0]
+                    if parent is None: body[1:] = [Node("if", last.token, children=[Node("literal", last.token, True)], attrs={"body": last.attrs["body"], "else": []})]
+                    else: parent.attrs["else"] = last.attrs["body"]
+            for statement in body[1:]:
+                try: self.stmt(statement)
+                except Fault as e: self.diagnostics.append(e.diagnostic)
+        finally: self.scopes.pop()
     def returns(self, body):
         for n in body:
             if n.kind == "return": return True
             if n.kind == "if" and self.returns(n.attrs["body"]) and self.returns(n.attrs["else"]): return True
             if n.kind in {"with", "unsafe"} and self.returns(n.attrs["body"]): return True
-            if n.kind == "match" and n.attrs["arms"] and all(self.returns(a.children) for a in n.attrs["arms"]): return True
+            if n.kind == "if" and n.attrs.get("literal_match") and self.returns(n.attrs["body"]): return True
+            if n.kind == "match" and (n.attrs["arms"] or n.attrs.get("wildcard")) and all(self.returns(a.children) for a in n.attrs["arms"]) \
+                    and (not n.attrs.get("wildcard") or self.returns(n.attrs["else"])): return True
         return False
     def block(self, body):
         self.scopes.append({})
@@ -1444,8 +1541,11 @@ class Checker:
                 arm.attrs.update({"tag":tag,"type":payload})
                 scope = {} if binding in {None,"_"} else {binding:Binding(payload,False,borrowed)}
                 self.scopes.append(scope); self.block(arm.children); self.scopes.pop()
-            missing = set(variants)-seen
+            if n.attrs.get("wildcard"): self.block(n.attrs["else"])
+            missing = set() if n.attrs.get("wildcard") else set(variants)-seen
             if missing: self.fail("E192", "Non-exhaustive match; missing " + ", ".join(sorted(missing)),n)
+        elif n.kind == "if" and n.attrs.get("literal_match"):
+            self.check_literal_match(n)
         elif n.kind in {"if", "while"}:
             self.expect_type(BOOL, self.expr(n.children[0]), n.children[0])
             if n.kind == "while": self.loop += 1
