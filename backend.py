@@ -698,9 +698,38 @@ class CBackend:
             self.line(f"{result}.value.capacity={result}.value.len;")
             self.line(f"{result}.failed={result}.error.len != 0;")
             return result
-        if name == "write_stdout":
+        if name == "allocator_read_stdin":
+            authority = self.place(args[0].children[0])
+            result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
+            self.line(f"{result}.error=uni_read_all_from({authority},&{result}.value.data,&{result}.value.len);")
+            self.line(f"{result}.value.capacity={result}.value.len;")
+            self.line(f"{result}.failed={result}.error.len != 0;")
+            return result
+        if name == "allocator_read_host_file":
+            self.uses_files = True
+            authority = self.place(args[0].children[0])
+            path=self.expr(args[1]); result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
+            self.line(f"{result}.error=uni_read_file_from({authority},{path}.data,{self.length(path,self.ty(args[1]))},&{result}.value.data,&{result}.value.len);")
+            self.line(f"{result}.value.capacity={result}.value.len;")
+            self.line(f"{result}.failed={result}.error.len != 0;")
+            return result
+        if name == "read_host_file":
+            self.uses_files = True
+            path=self.expr(args[0]); result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
+            self.line(f"{result}.error=uni_read_file({path}.data,{self.length(path,self.ty(args[0]))},&{result}.value.data,&{result}.value.len);")
+            self.line(f"{result}.value.capacity={result}.value.len;")
+            self.line(f"{result}.failed={result}.error.len != 0;")
+            return result
+        if name == "write_host_file":
+            self.uses_files = True
+            path=self.expr(args[0]); data=self.expr(args[1]); result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
+            self.line(f"{result}.error=uni_write_file({path}.data,{self.length(path,self.ty(args[0]))},{data}.data,{self.length(data,self.ty(args[1]))});")
+            self.line(f"{result}.failed={result}.error.len != 0;")
+            return result
+        if name in {"write_stdout", "write_stderr"}:
+            writer = "uni_output" if name == "write_stdout" else "uni_error_output"
             value=self.expr(args[0]); result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
-            self.line(f"if (uni_output({value}.data,(uni_u32){self.length(value,self.ty(args[0]))})) {{ {result}.failed=1; {result}.error={self.text('output write failed')}; }}")
+            self.line(f"if ({writer}({value}.data,(uni_u32){self.length(value,self.ty(args[0]))})) {{ {result}.failed=1; {result}.error={self.text('output write failed')}; }}")
             return result
         if name == "native_allocator":
             symbol = n.attrs["native_provider_symbol"]
@@ -1514,6 +1543,10 @@ class CBackend:
                 header = header[:start] + arena_runtime + "\n" + header[end:]
         if self.profile == "freestanding" and not self.region_only:
             header = "#define UNI_FREESTANDING 1\n" + header
+        if self.arena_enabled and not self.region_only:
+            header += "\n" + (Path(__file__).parent / "c_arena_read_runtime.h").read_text()
+        if getattr(self, "uses_files", False):
+            header += "\n" + (Path(__file__).parent / "c_files_runtime.h").read_text()
         if self.foreign_functions:
             if not self.provider_enabled:
                 header += "\n#include <stdint.h>\nUNI_RUNTIME_STORAGE int uni_foreign_active UNI_RUNTIME_INIT(= 0);\n"
@@ -1543,7 +1576,17 @@ class CBackend:
         identifier = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
         def referenced(text):
             return {symbol_names[word] for word in identifier.findall(text) if word in symbol_names}
+        # Host capability functions (core.host) are a few field copies and
+        # masks called once per process from main; separate units would keep
+        # Clang from inlining them, so every unit gets them as static inline.
+        header_inline = [(fn, body, signature) for parts in native_modules.values()
+                         for fn, body, signature in parts
+                         if fn.attrs.get("capability_module") and fn.value not in self.external_functions]
+        inlined = {fn.value for fn, _, _ in header_inline}
+        native_modules = {name: kept for name, parts in native_modules.items()
+                          if (kept := [part for part in parts if part[0].value not in inlined])}
         shared = set(self.external_functions) | self.native_shared_functions | referenced(prelude) | referenced(native_entry)
+        shared -= inlined
         for name, parts in native_modules.items():
             owned = {fn.value for fn, _, _ in parts}
             for other, other_parts in native_modules.items():
@@ -1560,6 +1603,8 @@ class CBackend:
         native_signatures = [native_linkage(fn, signature)
                              for fn, signature in zip(self.ir.functions.values(), signatures)
                              if fn.value in shared]
+        native_signatures += [signature + ";" for _, _, signature in header_inline]
+        native_signatures += [body for _, body, _ in header_inline]
         self.native_header = prelude + "\n".join(native_signatures) + "\n"
         self.native_modules = {}
         for name, parts in native_modules.items():

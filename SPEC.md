@@ -579,6 +579,51 @@ one declared context; different contexts may be nested. User contexts cannot own
 buffers yet. Mutable fields require `mut`. `IO` is a built-in empty context.
 
 `read_stdin() -> !Buffer(u8)` and `write_stdout([]u8) -> !void` require `IO`.
+`core.io.read_stream(ref Stream, space: mut Allocator) -> !Buffer(u8)` and
+`core.io.write_stream(ref Stream, []u8) -> !void` need no context: the Stream
+token is the authority. Each checks its right first (`stream is not readable`,
+`stream is not writable`) and then the handle: stdin reads, stdout and stderr
+write. Results that allocate take the allocator explicitly: `read_stream` and
+`read_file` place the returned buffer in `space` (an Arena, a SystemAllocator
+or a forwarded Allocator); there is no implicit allocator. The `write_stderr` intrinsic behind the stderr handle and
+`core.host.stream_handle` are reserved to `core.*` modules (E204).
+`Host.files` is a `Files` token (private rights: 1 read, 2 write; rights only
+shrink through `core.host.files_read_only` / `files_write_only`).
+`core.fs.read_file(ref Files, space: mut Allocator, path: []u8) -> !Buffer(u8)` and
+`core.fs.write_file(ref Files, path: []u8, bytes: []u8) -> !void` check the
+right first (`files are not readable`, `files are not writable`), then fail
+with `file open failed` (missing file, denied by the OS, or a NUL byte in the
+path), `input read failed` (the file opened but a read failed, for example a
+directory) or `file write failed`; the text is the same on all four backends.
+A Wasm host without file access fails with `files are not available`.
+`write_file` creates or truncates. Reads share
+the stdin read-all loop and its 64 MiB ceiling. The `read_host_file`,
+`write_host_file` and `allocator_read_host_file` intrinsics are reserved to
+`core.*` modules (E204).
+
+Reading into an allocator. `read_stream` and `read_file` are
+`allocator_read_stdin(mut space)` and `allocator_read_host_file(mut space,
+path)`: the host writes straight into storage owned by `space`, with no
+temporary buffer and no second copy. Growth follows the allocator:
+
+- Arena: an arena is a fixed bump region and nothing else allocates during
+  the read, so the input is read into the arena's free tail and only the
+  bytes read are committed. A read of `n` bytes charges `16 + n` rounded up
+  to 16, the same as `allocator_reserve(mut space, u8, n)`; an empty input
+  charges the 16-byte header. Nothing is copied and no block is abandoned:
+  the waste is at most 15 padding bytes. If the tail fills before the input
+  ends the read fails with `allocation failed`, the arena's remaining bytes
+  and live count are unchanged, and the bytes written are zeroed.
+- SystemAllocator: the block doubles from 4096 bytes on Wasm and from 1 MiB
+  (lazily mapped) natively; each outgrown block is released before the next
+  read. The result reports `capacity == len`; the block behind it is smaller
+  than `max(first block, 2 * len)`, and growth copies fewer than `2 * len`
+  bytes in total (none natively below 1 MiB).
+- A native provider exposes no free tail: the input is read as for
+  SystemAllocator, copied once into an exact provider block, and the
+  temporary block is released.
+On Wasm, `core.fs` imports `env.file_open`, `file_read`, `file_write` and
+`file_close` (HOST-ABI.md) only when a program calls it.
 `buffer(T, usize)`, `buffer_fill(usize, value)`, `buffer_reserve(Item, usize)`
 and `clone` explicitly allocate; their allocator has
 process/Wasm-instance lifetime. A per-allocation 64 MiB ceiling provides predictable

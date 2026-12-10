@@ -4,9 +4,11 @@ from frontend import Node, Ty, TYPE_OPERAND_POSITIONS
 _ARENA_TYPES = frozenset({'Arena', 'Allocator', 'SystemAllocator', 'NativeAllocator'})
 _ARENA_CALLS = frozenset({
     'arena', 'arena_from_slice', 'arena_reserve', 'arena_remaining', 'arena_reset',
-    'system_allocator', 'allocator_reserve', 'allocator_bytebuf_with_capacity'})
+    'system_allocator', 'allocator_reserve', 'allocator_bytebuf_with_capacity',
+    'allocator_read_stdin', 'allocator_read_host_file'})
 _AUTHORITY_CALLS = frozenset({'system_allocator', 'allocator_reserve',
-                              'allocator_bytebuf_with_capacity'})
+                              'allocator_bytebuf_with_capacity',
+                              'allocator_read_stdin', 'allocator_read_host_file'})
 _AUTHORITY_TYPES = frozenset({'Allocator', 'SystemAllocator', 'NativeAllocator'})
 # Walk categories by exact class, resolved once per class with isinstance.
 _SKIP, _TYPE, _NODE, _DICT, _SEQUENCE = range(5)

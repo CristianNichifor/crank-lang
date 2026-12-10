@@ -669,6 +669,16 @@ class Interpreter:
         self.transfer(owner, self.resource_scopes[-1])
         return result
 
+    def read_into(self, target, raw):
+        """Host input placed in the caller's allocator as one exact block."""
+        authority = self.ref(target.children[0]).get()
+        if not isinstance(authority, (Arena, SystemAllocator)): raise ValueError("Invalid allocator authority")
+        result = self.allocate_from(authority, Ty("u8"), len(raw))
+        if result.error is None:
+            for index, byte in enumerate(raw): result.value.data[index] = byte
+            result.value.initialized = len(raw)
+        return result
+
     def call(self, n):
         name, args = self.checker.call_parts(n)
         if name == "system_allocator": return SystemAllocator()
@@ -680,12 +690,13 @@ class Interpreter:
             capacity = self.expr(args[1] if bytebuf else args[2])
             return self.allocate_from(authority, element, capacity, bytebuf=bytebuf)
         if name == "view": return view_of(self.expr(args[0]))
-        if name == "read_stdin":
+        if name in {"read_stdin", "allocator_read_stdin"}:
             import sys
             if self.input_reader is None: return Result(error="input read failed")
             try: raw=self.input_reader(64*1024*1024+1)
             except OSError: return Result(error="input read failed")
             if len(raw)>64*1024*1024: return Result(error="allocation failed")
+            if name == "allocator_read_stdin": return self.read_into(args[0], raw)
             result=Buffer(list(raw))
             if raw: self.live+=1
             self.transfer(result,self.resource_scopes[-1])
@@ -695,6 +706,39 @@ class Interpreter:
             data=self.expr(args[0])
             if self.byte_writer is None: return Result(error="output write failed")
             try: self.byte_writer(bytes(data))
+            except OSError: return Result(error="output write failed")
+            return Result()
+        if name in {"read_host_file", "allocator_read_host_file"}:
+            path = bytes(self.expr(args[-1]))
+            if 0 in path: return Result(error="file open failed")
+            import os
+            # os.open, like fopen and Node openSync, opens a directory; the read
+            # then fails, so every backend reports the same error text.
+            try: handle = os.open(path, os.O_RDONLY)
+            except OSError: return Result(error="file open failed")
+            try:
+                with open(handle, "rb", closefd=True) as source: raw = source.read(64*1024*1024+1)
+            except OSError: return Result(error="input read failed")
+            if len(raw)>64*1024*1024: return Result(error="allocation failed")
+            if name == "allocator_read_host_file": return self.read_into(args[0], raw)
+            result=Buffer(list(raw))
+            if raw: self.live+=1
+            self.transfer(result,self.resource_scopes[-1])
+            return Result(result)
+        if name == "write_host_file":
+            path = bytes(self.expr(args[0])); data = bytes(self.expr(args[1]))
+            if 0 in path: return Result(error="file open failed")
+            try: target = open(path, "wb")
+            except OSError: return Result(error="file open failed")
+            try:
+                with target: target.write(data)
+            except OSError: return Result(error="file write failed")
+            return Result()
+        if name == "write_stderr":
+            import sys
+            data=self.expr(args[0])
+            try:
+                sys.stderr.buffer.write(bytes(data)); sys.stderr.buffer.flush()
             except OSError: return Result(error="output write failed")
             return Result()
         if name in {"arena", "arena_from_slice"}:
