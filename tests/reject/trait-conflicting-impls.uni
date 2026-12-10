@@ -1,0 +1,6 @@
+// expect: E226
+trait Hash { fn hash(self: ref Self) -> u64 }
+type Uid { raw: u32 }
+impl Hash for Uid { fn hash(self: ref Uid) -> u64 { return 1 } }
+impl Hash for Uid { fn hash(self: ref Uid) -> u64 { return 2 } }
+fn main() {}

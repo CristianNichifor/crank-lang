@@ -1,0 +1,4 @@
+// expect: E227
+import shapes.{Eq}
+impl Eq for i32 { fn eq(self: ref i32, other: ref i32) -> bool { return self == other } }
+fn main() {}

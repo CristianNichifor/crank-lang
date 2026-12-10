@@ -1,4 +1,4 @@
-import core.fixed_buffers.{filled,get}
+import core.fixed_buffers.{filled, get}
 
 type Box(comptime T: Type) { value: T }
 enum Reply(comptime T: Type) { Empty, Value(T) }

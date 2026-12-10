@@ -1,0 +1,5 @@
+// expect: E229
+trait Eq { fn eq(self: ref Self, other: ref Self) -> bool }
+trait Ord: Eq { fn less(self: ref Self, other: ref Self) -> bool }
+impl Ord for i32 { fn less(self: ref i32, other: ref i32) -> bool { return self < other } }
+fn main() {}
