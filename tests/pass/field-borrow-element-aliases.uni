@@ -43,5 +43,9 @@ fn main() -> !void {
     print(h.items[0].count)
     print(h.items[0].left[0])
     print(h.items[1].left[1])
+    for mut pair in h.items {
+        add(mut pair.count, pair.left[0])
+    }
+    print(h.items[0].count)
     return
 }

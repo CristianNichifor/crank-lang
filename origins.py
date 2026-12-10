@@ -81,15 +81,26 @@ class Origins:
             place = self.access_path(node)
             access = place and place[1:]
         held = self.iteration_paths.get(identity)
-        if access is None: return False
-        # A path relative to an outer element alias lies inside that alias's own
-        # iterated path, so a place disjoint from the outer path is disjoint too.
-        seen = set()
-        while held is not None and access[0] != held[0] and held[0] not in seen:
-            seen.add(held[0])
-            held = self.iteration_paths.get(held[0])
-        if held is None or access[0] != held[0]: return False
-        return any(a != b for a, b in zip(access[1], held[1]))
+        return access is not None and held is not None and self.places_disjoint(access, held)
+
+    def place_chain(self, place):
+        # A path relative to an element alias lies inside the alias's own
+        # iterated path, so each place is also contained by the outer ones.
+        chain, seen = [place], set()
+        while chain[-1][0] in self.iteration_paths and chain[-1][0] not in seen:
+            seen.add(chain[-1][0])
+            chain.append(self.iteration_paths[chain[-1][0]])
+        return chain
+
+    def places_disjoint(self, left, right):
+        # Compare at the innermost anchor both places share; disjoint places
+        # differ at the first divergence of their field paths there.
+        outer = self.place_chain(right)
+        for a in self.place_chain(left):
+            for b in outer:
+                if a[0] == b[0]:
+                    return bool(a[1]) and bool(b[1]) and any(x != y for x, y in zip(a[1], b[1]))
+        return False
 
     def iteration_permissions(self, node):
         return self.iteration_places.get(self.place_identity(node), set())
@@ -167,8 +178,7 @@ class Origins:
         if node.kind == "name":
             return self.access_paths.get(id(node)) or self.iteration_paths.get(node.attrs.get("binding"))
         place = self.access_path(node)
-        if place is None: return None
-        return self.iteration_paths.get(place[1]) or place[1:]
+        return None if place is None else place[1:]
 
     def excused(self, roots, node, partial=None):
         # Roots a call argument holds only at field paths that diverge from the
@@ -176,9 +186,20 @@ class Origins:
         partial = self.partial if partial is None else partial
         if not roots or not partial: return set()
         place = self.node_path(node)
-        if place is None or not place[1]: return set()
-        return {root for root in roots if root == place[0] and root in partial and all(
-            any(a != b for a, b in zip(place[1], path)) for path in partial[root])}
+        if place is None: return set()
+        return {root for root in roots if root in partial and all(
+            self.places_disjoint(place, held) for held in partial[root])}
+
+    def field_argument(self, node):
+        # A field place of a view-free root (marked by the checker), or the
+        # element alias of an iteration that walks one field path.
+        return node.attrs.get("field_place") or (node.kind == "name" and node.attrs.get("binding") in self.iteration_paths)
+
+    def reached_roots(self, place):
+        # The storage root a place resolves to: itself, or through element
+        # aliases with field paths the root their outermost iteration walks.
+        anchor = self.place_chain(place)[-1][0]
+        return {anchor} if anchor not in self.views and anchor not in self.redirects else set()
 
     def check_read(self, roots, exclusive, node):
         self.check_iteration_access(roots, node)
@@ -321,10 +342,10 @@ class Origins:
                 self.require_writable_redirect(actual)
                 self.check_write(roots, seen_held, seen_writes, actual)
                 if span: span_writes.update(roots - writes)
-                place = self.node_path(actual) if actual.attrs.get("field_place") else None
+                place = self.node_path(actual) if self.field_argument(actual) else None
                 for root in roots:
-                    if place is not None and place[0] == root and place[1] and (root not in writes or root in self.partial):
-                        self.partial[root] = self.partial.get(root, ()) + (place[1],)
+                    if place is not None and place[1] and root in self.reached_roots(place) and (root not in writes or root in self.partial):
+                        self.partial[root] = self.partial.get(root, ()) + (place,)
                     else:
                         self.partial.pop(root, None)
                 writes.update(roots)
@@ -335,10 +356,10 @@ class Origins:
                 inspected = not function and name in {"view", "print", "assert_eq", "clone", "write_stdout", "write_stderr", "read_host_file", "write_host_file", "allocator_read_host_file"}
                 if is_view or inspected:
                     if span: span_held.update(roots - held)
-                    place = self.node_path(actual) if actual.attrs.get("field_place") else None
+                    place = self.node_path(actual) if self.field_argument(actual) else None
                     for root in roots:
-                        if place is not None and place[0] == root and place[1] and (root not in held or root in self.held_partial):
-                            self.held_partial[root] = self.held_partial.get(root, ()) + (place[1],)
+                        if place is not None and place[1] and root in self.reached_roots(place) and (root not in held or root in self.held_partial):
+                            self.held_partial[root] = self.held_partial.get(root, ()) + (place,)
                         else:
                             self.held_partial.pop(root, None)
                     held.update(roots)

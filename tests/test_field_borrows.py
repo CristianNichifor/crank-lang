@@ -42,6 +42,17 @@ class FieldBorrowTests(unittest.TestCase):
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
                 self.assertEqual(run.stdout.splitlines()[:4], expected)
 
+    def test_call_and_alias_fixtures_match_on_every_backend(self):
+        fixtures = {'field-borrow-call-arguments.uni': ['20', '4', '4', '3', '3', '21'],
+                    'field-borrow-element-aliases.uni': ['73', '3', '15', '38', '18']}
+        for name, expected in fixtures.items():
+            for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+                with self.subTest(fixture=name, backend=backend):
+                    run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', '--backend', backend, ROOT / 'tests' / 'pass' / name],
+                                         capture_output=True, text=True, cwd=ROOT)
+                    self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                    self.assertEqual(run.stdout.splitlines()[:len(expected)], expected)
+
     def test_disjoint_fields_are_admitted(self):
         start = 'fn main() -> !void { mut p = Pair { left: try buffer_fill(2, 1), right: try buffer_fill(2, 2), count: 0 } '
         for statement in ['item += p.right[0]', 'p.count += item', 'bump(mut p.count)',
@@ -64,10 +75,12 @@ class FieldBorrowTests(unittest.TestCase):
         for statement in ['bump(mut p.count)', 'try buffer_push(mut p.right, p.left[0])',
                           'for mut item in p.left { try buffer_push(mut p.right, item) }',
                           'for mut item in p.left { add(mut p.count, item) }',
-                          'sum_into(p.left, mut p.count)']:
+                          'sum_into(p.left, mut p.count)',
+                          'for mut item in p.left { swap(mut item, mut p.count) }']:
             with self.subTest(statement=statement):
                 self.compile('fn add(total: mut i32, by: i32) { total += by }\n'
-                             'fn sum_into(xs: []i32, total: mut i32) { for x in xs { total += x } }\n' + start + statement + ' return }\n')
+                             'fn sum_into(xs: []i32, total: mut i32) { for x in xs { total += x } }\n'
+                             'fn swap(a: mut i32, b: mut i32) { a += b }\n' + start + statement + ' return }\n')
 
     def test_call_arguments_with_overlapping_paths_are_rejected(self):
         start = 'fn main() -> !void { mut p = Pair { left: try buffer_fill(2, 1), right: try buffer_fill(2, 2), count: 0 } '
@@ -79,15 +92,18 @@ class FieldBorrowTests(unittest.TestCase):
                               ('E112', 'E172'))
 
     def test_iteration_through_element_aliases_blocks_only_the_walked_path(self):
-        types = 'type Holder { items: Buffer(Pair), tag: i32 }\nfn reset(h: mut Holder) { h.tag = 0 }\n'
+        types = ('type Holder { items: Buffer(Pair), tag: i32 }\nfn reset(h: mut Holder) { h.tag = 0 }\n'
+                 'fn reset_count(count: mut i32, to: i32) { count = to }\n')
         for body in ['for pair in h.items { h.tag += pair.count }',
                      'for mut pair in h.items { for mut x in pair.left { x += pair.count + h.tag } }',
-                     'for mut pair in h.items { for mut x in pair.left { pair.count += x } }']:
+                     'for mut pair in h.items { for mut x in pair.left { pair.count += x } }',
+                     'for mut pair in h.items { reset_count(mut pair.count, pair.left[0]) }']:
             with self.subTest(body=body):
                 self.compile(types + f'fn f(h: mut Holder) {{ {body} }}\nfn main() -> !void {{ return }}\n')
         for body in ['for pair in h.items { h.tag += pair.count\n reset(mut h) }',
                      'for mut pair in h.items { for mut x in pair.left { x += pair.left[0] } }',
-                     'for mut pair in h.items { for mut x in pair.left { x += h.items[0].count } }']:
+                     'for mut pair in h.items { for mut x in pair.left { x += h.items[0].count } }',
+                     'for mut pair in h.items { reset_count(mut pair.count, pair.count) }']:
             with self.subTest(body=body):
                 self.rejected(types + f'fn f(h: mut Holder) {{ {body} }}\nfn main() -> !void {{ return }}\n',
                               ('E112', 'E172'))

@@ -26,6 +26,9 @@ fn main() -> !void {
     add(mut p.count, p.right[0])
     try buffer_push(mut p.left, p.right[1])
     sum_into(p.left, mut p.count)
+    for mut item in p.left {
+        swap_add(mut item, mut p.count)
+    }
     mut t = Two { a: 1, b: 2 }
     swap_add(mut t.a, mut t.b)
     print(p.count)
@@ -33,5 +36,6 @@ fn main() -> !void {
     print(p.left.len)
     print(t.a)
     print(t.b)
+    print(p.left[3])
     return
 }
