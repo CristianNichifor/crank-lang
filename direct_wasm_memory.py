@@ -22,7 +22,7 @@ from wasm_binary import (OP, BLOCK_VOID, VALTYPE, uleb, const, call, local_get,
 from direct_wasm import FunctionEmitter, IO_INTRINSICS
 from backend_layouts import niche_tag
 from backend_cleanup import (CleanupScheduler, Deferred, ReleaseArena, ReleaseBuffer, OnSuccess,
-                             ForEach, ForEachBuffer, DestroyField, OnVariant, ClearTag)
+                             ForEach, ForEachBuffer, DestroyField, OnVariant, ClearTag, CallDrop)
 from wasm_allocator import CAP
 from wasm_code import Unsupported, decode, LOCAL_GET, LOCAL_TEE, GLOBAL_GET, GLOBAL_SET
 
@@ -1194,6 +1194,8 @@ class MemoryEmitter(FunctionEmitter):
                 code += self.destroy(add_offset(address, offset), action.payload.ty, dead, disarm) + OP["end"]
             elif isinstance(action, ClearTag):
                 code += address + const(0, "i32") + store(Ty("u32"))
+            elif isinstance(action, CallDrop):
+                code += address + call(self.backend.functions[action.function])
             elif isinstance(action, (ForEach, ForEachBuffer)):
                 index = self.local(Ty("usize"))
                 code += const(0, "i64") + local_set(index)

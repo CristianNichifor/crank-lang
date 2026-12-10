@@ -59,11 +59,17 @@ class OnVariant:
 
 
 @dataclass(frozen=True)
+class CallDrop:
+    """Call the type's Drop body with the value's address, before its fields are destroyed."""
+    function: str
+
+
+@dataclass(frozen=True)
 class ClearTag:
     """Set the enum tag to zero after destroying its active owning payload."""
 
 
-DestructionAction: TypeAlias = ReleaseNativeProvider | ReleaseArena | ReleaseBuffer | OnSuccess | ForEach | ForEachBuffer | DestroyField | OnVariant | ClearTag
+DestructionAction: TypeAlias = ReleaseNativeProvider | ReleaseArena | ReleaseBuffer | OnSuccess | ForEach | ForEachBuffer | DestroyField | OnVariant | ClearTag | CallDrop
 
 
 @dataclass(frozen=True)
@@ -137,6 +143,9 @@ class DestructionPlans:
             else:
                 actions = tuple(DestroyField(f.value, plan) for f, plan in reversed(children)
                                 if plan.owns)
+            drop = record.attrs.get('drop')
+            if isinstance(drop, str):
+                actions, owns = (CallDrop(drop), *actions), True
             return DestructionPlan(ty, owns, actions)
         if ty.name in {'void', 'bool', 'str', 'i32', 'u32', 'i64', 'u64', 'usize', 'u8', 'f32', 'f64', 'Allocator', 'SystemAllocator'}:
             return DestructionPlan(ty, False)
