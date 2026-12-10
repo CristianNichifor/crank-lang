@@ -323,6 +323,25 @@ _FIXED_SPELLINGS = (
     "return", "test", "true", "try", "type", "unsafe", "while",
     "allocator", "defer", "match", "using", "where", "with",
 )
+# The same alternatives without names: findall then returns plain spellings,
+# which are contiguous because "bad" takes any other character. The kind is
+# read from the first character, so no match object is built per token.
+_SPELLINGS = re.compile(re.sub(r"\(\?P<\w+>", "(?:", _PATTERN.pattern))
+_KIND_BY_FIRST = dict.fromkeys(" \t\r", "space")
+_KIND_BY_FIRST["\n"] = "nl"
+_KIND_BY_FIRST.update(dict.fromkeys("0123456789", "number"))
+_KIND_BY_FIRST.update(dict.fromkeys("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_", "id"))
+_KIND_BY_FIRST.update(dict.fromkeys("{}()[],:;.+=*%<>!&|^-", "op"))
+
+
+def _kind_of(text):
+    """Return the kind of a spelling whose first character is ambiguous."""
+    first = text[0]
+    if first == "/": return "comment" if text[:2] == "//" else "op"
+    if first == '"': return "string" if len(text) > 1 else "bad"
+    return _PATTERN.match(text).lastgroup
+
+
 NO_SYMBOL = NO_ID
 _BASE_SYMBOLS = Interner()
 _FIXED_SYMBOLS = {text: _BASE_SYMBOLS.intern(text) for text in _FIXED_SPELLINGS}
@@ -349,27 +368,29 @@ def lex(source, *, symbols=None, file="", _view=None):
     significant, significant_symbols = ([], array("I")) if _view is None else _view
     find, intern, texts = symbols.find, symbols.intern, symbols.texts
     add_token, add_significant, add_symbol = tokens.append, significant.append, significant_symbols.append
-    line, col = 1, 1
-    for m in _PATTERN.finditer(source):
-        kind = m.lastgroup
-        start, end = m.span()
+    kind_by_first = _KIND_BY_FIRST.get
+    line, col, start = 1, 1, 0
+    for text in _SPELLINGS.findall(source):
+        end = start + len(text)
+        kind = kind_by_first(text[0]) or _kind_of(text)
         if kind == "id" or kind == "op":
-            symbol = find(m.group())
-            if symbol is None: symbol = intern(m.group())
+            symbol = find(text)
+            if symbol is None: symbol = intern(text)
             t = Token(kind, texts[symbol], start, end, line, col, file)
             add_token(t); add_significant(t); add_symbol(symbol)
             col += end - start
         elif kind == "space" or kind == "comment":
-            add_token(Token(kind, m.group(), start, end, line, col, file))
+            add_token(Token(kind, text, start, end, line, col, file))
             col += end - start
         elif kind == "nl":
-            add_token(Token(kind, m.group(), start, end, line, col, file))
+            add_token(Token(kind, text, start, end, line, col, file))
             line, col = line + 1, 1
         else:
-            t = Token(kind, m.group(), start, end, line, col, file)
+            t = Token(kind, text, start, end, line, col, file)
             add_token(t); add_significant(t); add_symbol(NO_SYMBOL)
             if kind == "bad": diagnostics.append(Diagnostic("E001", f"Unexpected character {t.text!r}", t))
             col += end - start
+        start = end
     t = Token("eof", "<eof>", len(source), len(source), line, col, file)
     tokens.append(t)
     significant.append(t)
