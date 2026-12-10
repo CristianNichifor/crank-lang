@@ -855,22 +855,30 @@ Invalid registrations/type pairing report E184, forbidden transitive policy
 effects E185. Hash/equality laws remain a documented caller obligation.
 See docs/KEY-POLICIES.md. Owning-key readonly borrowing is not provided yet.
 
-## Static traits (slice 1)
+## Static traits
 
 `trait Name { fn m(self: ref Self, ...) -> R }` declares method signatures; the
 first parameter of every method is `Self` in one of the existing modes (`ref`,
 `mut`, by value). `impl Name for Type { ... }` provides exactly those methods
 for a named record, enum or built-in type, with `Self` or the type spelled out.
-`trait` and `impl` are keywords. A call `x.m(y)` resolves on the static type of
-`x`; `Name.m(x, y)` is the qualified form, required when two traits give the
-type the same method name. An ordinary function of the same name takes
-precedence over the unqualified form.
+`trait` and `impl` are keywords. A trait method is called through its trait:
+`Name.m(x, y)` resolves on the static type of `x`. There is no `x.m(y)` trait
+call form (E228, which names the qualified spelling); `x.f(y)` stays UFCS for an
+ordinary function `f`.
 
 A `where` entry `T: A + B` bounds a compile-time type parameter; other entries
 stay affine constraints. Inside the function a bounded `T` has only the methods
 of its bounds: arithmetic and ordering on it are rejected at the definition.
 A call must prove each bound, by an impl for a concrete argument or by the
 caller's own bound for a symbolic one.
+
+A generic impl declares its type parameters as a function does:
+`impl(comptime T: Type) Eq for Wrapper(T) where T: Eq { ... }`. Its head is one
+type constructor (a generic record or enum, or `Buffer`) applied to each impl
+parameter once, so two impls never overlap and lookup needs no solver. Each
+method is a generic function over the impl parameters, specialised per use like
+any other, and an unused impl or bounded function emits no code. A type
+implements the trait only when the impl's own bounds hold for its arguments.
 
 Dispatch is static. Each impl method is an ordinary function named
 `Trait__Type__method`, and every trait call is rewritten to a direct call to
@@ -895,8 +903,11 @@ remains as a backstop.
 
 Diagnostics: E220 malformed trait, impl or bound, or unknown trait; E221 impl
 method differs from the trait signature; E222 missing or extra impl method;
-E223 type does not implement the trait; E224 ambiguous method; E225 operation
-not provided by the bounds; E226 conflicting impls; E227 orphan impl.
+E223 type does not implement the trait; E225 operation not provided by the
+bounds; E226 conflicting impls; E227 orphan impl; E228 `value.method()` used
+for a trait method. E224 (ambiguous method) is retired: a qualified call names
+its trait. Messages spell traits and types as the source does, never by their
+module-qualified or instance names.
 
-Not provided yet: default methods, supertraits, generic impls, trait parameters, associated functions,
+Not provided yet: default methods, supertraits, trait parameters, associated functions,
 `= derive`, bounds on data declarations and `dyn`. See docs/TRAITS-DESIGN.md.

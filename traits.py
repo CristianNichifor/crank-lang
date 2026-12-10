@@ -286,7 +286,7 @@ def _type_node(ty, token, site):
 
 
 def resolve_call(checker, n):
-    """Rewrite x.method(args) or Trait.method(x, args) to a direct call."""
+    """Rewrite Trait.method(x, args) to a direct call; x.method(args) is rejected."""
     callee = n.children[0]
     method = callee.value
     dispatch = {trait: fn for (trait, name), fn in checker.trait_dispatch.items() if name == method}
@@ -301,7 +301,9 @@ def resolve_call(checker, n):
         operands = n.children[1:]
     else:
         if method in checker.functions: return
-        operands = [owner, *n.children[1:]]
+        named = " or ".join(sorted(f"{source_name(trait)}.{method}(value)" for trait in dispatch))
+        checker.fail("E228", f"A trait method is called through its trait: {named}", n,
+                     "value.method() is not a trait call form.")
     if not operands: checker.fail("E220", f"Trait method {method} needs a receiver", n)
     receiver = operands[0]
     value = receiver.children[0] if receiver.kind == "prefix" and receiver.value == "mut" else receiver
@@ -311,7 +313,6 @@ def resolve_call(checker, n):
         if bounds is None: return
         found = [trait for trait in bounds if trait in dispatch]
         if not found: checker.fail("E225", f"{method} is not provided by the bounds of {actual.name}", n)
-        if len(found) > 1: checker.fail("E224", f"Ambiguous method {method}: qualify with the trait name", n)
         n.children = [Node("name", callee.token, dispatch[found[0]].value),
                       Node("name", callee.token, actual.name), *operands]
         return
@@ -319,7 +320,6 @@ def resolve_call(checker, n):
                for found in [match_impl(checker, fn, actual)] if found is not None]
     if not matches:
         checker.fail("E223", f"{show(checker, actual)} does not implement {' or '.join(sorted(map(source_name, dispatch)))}", n)
-    if len(matches) > 1: checker.fail("E224", f"Ambiguous method {method}: qualify with the trait name", n)
     fn, found = matches[0]
     # A generic impl is an ordinary generic function: pass its type arguments explicitly.
     types = [_type_node(found[name], callee.token, n) for name in impl_parameters(fn)]

@@ -16,7 +16,7 @@ HEAD = """trait Eq { fn eq(self: ref Self, other: ref Self) -> bool }
 type Id { raw: u32 }
 impl Eq for Id { fn eq(self: ref Id, other: ref Id) -> bool { return self.raw == other.raw } }
 impl Eq for i32 { fn eq(self: ref i32, other: ref i32) -> bool { return self == other } }
-fn same(comptime T: Type, a: ref T, b: ref T) -> bool where T: Eq { return a.eq(b) }
+fn same(comptime T: Type, a: ref T, b: ref T) -> bool where T: Eq { return Eq.eq(a, b) }
 """
 
 
@@ -51,7 +51,7 @@ class StaticTraitTests(unittest.TestCase):
         ir = compile_source(HEAD + """fn main() {
     let a = Id { raw: 1 }
     let n: i32 = 4
-    print(a.eq(a))
+    print(Eq.eq(a, a))
     print(same(Id, a, a))
     print(same(i32, n, 5))
 }
@@ -69,10 +69,38 @@ class StaticTraitTests(unittest.TestCase):
     def test_impls_work_inside_an_imported_module(self):
         library = ("module ids\n" + HEAD + "export fn equal_ids(a: u32, b: u32) -> bool {\n"
                    "    let x = Id { raw: a }\n    let y = Id { raw: b }\n"
-                   "    return same(Id, x, y) == x.eq(y) and Eq.eq(x, y)\n}\n")
+                   "    return same(Id, x, y) == Eq.eq(x, y) and Eq.eq(x, y)\n}\n")
         ir = compile_source("module main\nimport ids.{equal_ids}\nfn main() { print(equal_ids(3, 3)) }\n",
                             {"ids.uni": library})
         self.assertEqual(run_main(ir), ["true"])
+
+    def test_generic_impl_is_specialised_per_use_and_free_when_unused(self):
+        generic = HEAD + """type Wrapper(comptime T: Type) { value: T }
+impl(comptime T: Type) Eq for Wrapper(T) where T: Eq {
+    fn eq(self: ref Wrapper(T), other: ref Wrapper(T)) -> bool { return Eq.eq(self.value, other.value) }
+}
+"""
+        unused = compile_source(generic + "fn main() { print(1) }\n")
+        self.assertFalse([name for name in unused.functions if "Wrapper" in name or name.startswith("same")])
+        used = compile_source(generic + """fn main() {
+    let a = Wrapper(i32) { value: 4 }
+    let b = Wrapper(Id) { value: Id { raw: 4 } }
+    print(Eq.eq(a, a))
+    print(same(Wrapper(Id), b, b))
+}
+""")
+        self.assertEqual(run_main(used), ["true", "true"])
+        self.assertEqual(len([name for name in used.functions if name.startswith("Eq__Wrapper__eq")]), 2)
+        with self.assertRaises(Fault) as raised:
+            compile_source(generic + "type Raw { n: u8 }\nfn main() { let r = Wrapper(Raw) { value: Raw { n: 1 } }\n print(Eq.eq(r, r)) }\n")
+        self.assertEqual(raised.exception.diagnostic.code, "E223")
+        self.assertIn("Raw does not implement Eq", raised.exception.diagnostic.message)
+
+    def test_value_method_syntax_is_rejected_with_the_qualified_form(self):
+        with self.assertRaises(Fault) as raised:
+            compile_source(HEAD + "fn main() { let n: i32 = 1\n print(n.eq(n)) }\n")
+        self.assertEqual(raised.exception.diagnostic.code, "E228")
+        self.assertIn("Eq.eq(value)", raised.exception.diagnostic.message)
 
     def test_diagnostics(self):
         cases = {
@@ -92,7 +120,7 @@ export trait Eq { fn eq(self: ref Self, other: ref Self) -> bool }
 export type Tag { raw: u8 }
 impl Eq for i32 { fn eq(self: ref i32, other: ref i32) -> bool { return self == other } }
 impl Eq for Tag { fn eq(self: ref Tag, other: ref Tag) -> bool { return self.raw == other.raw } }
-export fn same(comptime T: Type, a: ref T, b: ref T) -> bool where T: Eq { return a.eq(b) }
+export fn same(comptime T: Type, a: ref T, b: ref T) -> bool where T: Eq { return Eq.eq(a, b) }
 """
 MAIN = "module main\nimport shapes.{Eq,Tag,same}\ntype Id { raw: u32 }\n"
 ID_IMPL = "impl Eq for Id { fn eq(self: ref Id, other: ref Id) -> bool { return self.raw == other.raw } }\n"
@@ -109,11 +137,11 @@ class CrossModuleTraitTests(unittest.TestCase):
     let b = Id { raw: 2 }
     let n: i32 = 4
     let t = Tag { raw: 7 }
-    print(a.eq(b))
+    print(Eq.eq(a, b))
     print(Eq.eq(a, a))
     print(same(Id, a, a))
     print(same(i32, n, n))
-    print(t.eq(t))
+    print(Eq.eq(t, t))
 }
 """, {"shapes.uni": LIB})
         self.assertEqual(run_main(ir), ["false", "true", "true", "true", "true"])
@@ -125,15 +153,15 @@ class CrossModuleTraitTests(unittest.TestCase):
     def test_traits_resolve_by_declaration_not_spelling(self):
         other = ("module other\ntrait Eq { fn eq(self: ref Self) -> i32 }\n"
                  "impl Eq for i32 { fn eq(self: ref i32) -> i32 { return 9 } }\n"
-                 "export fn nine(n: i32) -> i32 { return n.eq() }\n")
+                 "export fn nine(n: i32) -> i32 { return Eq.eq(n) }\n")
         ir = compile_source("module main\nimport shapes.{Eq,same}\nimport other.{nine}\n"
-                            "fn main() { let n: i32 = 4\n print(same(i32, n, n))\n print(n.eq(n))\n print(nine(n)) }\n",
+                            "fn main() { let n: i32 = 4\n print(same(i32, n, n))\n print(Eq.eq(n, n))\n print(nine(n)) }\n",
                             {"shapes.uni": LIB, "other.uni": other})
         self.assertEqual(run_main(ir), ["true", "true", "9"])
 
     def test_method_needs_its_trait_in_scope(self):
         with self.assertRaises(Fault):
-            compile_source("module main\nimport shapes.{Tag}\nfn main() { let t = Tag { raw: 1 }\n print(t.eq(t)) }\n",
+            compile_source("module main\nimport shapes.{Tag}\nfn main() { let t = Tag { raw: 1 }\n print(Eq.eq(t, t)) }\n",
                            {"shapes.uni": LIB})
 
     def test_cross_module_diagnostics(self):
@@ -163,6 +191,22 @@ class CrossModuleTraitTests(unittest.TestCase):
         self.assertEqual(results["interpreter"]["status"], "exit:0")
         self.assertEqual(results["interpreter"]["output"].decode().split(),
                          ["false", "true", "true", "false", "true", "false", "true", "93", "16", "-1", "16"])
+
+    def test_diagnostics_show_source_names(self):
+        library = LIB + "export type Box(comptime T: Type) { value: T }\n"
+        cases = [
+            "module main\nimport shapes.{Eq,Tag,same}\ntype Id { raw: u32 }\nfn main() { let a = Id { raw: 1 }\n print(same(Id, a, a)) }\n",
+            "module main\nimport shapes.{Eq,Tag,same}\ntype Id { raw: u32 }\nfn main() { let a = Id { raw: 1 }\n print(Eq.eq(a, a)) }\n",
+            "module main\nimport shapes.{Eq,Box,same}\nfn main() { let a = Box(u8) { value: 1 }\n print(same(Box(u8), a, a)) }\n",
+            "module main\nimport shapes.{Eq,Tag}\nfn main() { let t = Tag { raw: 1 }\n print(t.eq(t)) }\n",
+        ]
+        wanted = ["Id does not implement Eq", "Id does not implement Eq", "Box(u8) does not implement Eq", "Eq.eq(value)"]
+        for source, text in zip(cases, wanted):
+            with self.subTest(source=source):
+                with self.assertRaises(Fault) as raised: compile_source(source, {"shapes.uni": library})
+                message = raised.exception.diagnostic.message
+                self.assertIn(text, message)
+                self.assertNotRegex(message, r"m\d+__|@data_")
 
     def test_orphan_impls_are_rejected(self):
         extra = {"shapes.uni": LIB}
