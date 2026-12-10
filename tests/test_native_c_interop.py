@@ -484,7 +484,11 @@ class NativeScalarCTests(ScalarCTestCase):
             self.native(DECL + 'fn main()->i32 {unsafe {return foreign_value(1)}}', [obj, other])
         self.assertEqual(len(seen), 2)
         receipt = json.loads((self.output / 'module.native.json').read_text())
-        self.assertEqual(receipt['commands'], seen)
+        # The shared and executable links run concurrently, so invocation
+        # order is not fixed; the receipt keeps the declared link order.
+        self.assertCountEqual(receipt['commands'], seen)
+        self.assertIn('-shared', receipt['commands'][0])
+        self.assertEqual(Path(receipt['commands'][1][-1]).name, 'program')
         self.assertEqual([item['resolved_path'] for item in receipt['foreign_objects']],
                          [str(obj.resolve()), str(other.resolve())])
         self.assertEqual([item['sha256'] for item in receipt['foreign_objects']],

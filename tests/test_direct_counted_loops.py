@@ -64,6 +64,24 @@ fn beyond(data: []u8, start: usize) -> u32 {
     while data.len - i > 1 { sum += data[i + 2] as u32  i += 2 }
     return sum
 }
+fn twice(data: []u8, start: usize) -> u8 {
+    mut i = start
+    while i < 8 {
+        if data[i] == 0 or data[i] == 1 { return data[i] }
+        i += 1
+    }
+    return 2
+}
+fn either(data: []u8, start: usize) -> u8 {
+    mut i = start
+    while i < 8 {
+        if i == 1 or data[i] == 1 { return data[i] }
+        i += 1
+    }
+    return 2
+}
+export fn twice_at(start: i32) -> i32 { let data = [3]u8 {5, 6, 1}  return twice(data, start as usize) as i32 }
+export fn either_at(start: i32) -> i32 { let data = [3]u8 {5, 6, 1}  return either(data, start as usize) as i32 }
 export fn header_at(start: i32) -> i32 { let data = [7]u8 {1, 2, 3, 4, 5, 6, 7}  return header(data, start as usize) as i32 }
 export fn ahead_at(start: i32) -> i32 { let data = [3]u8 {1, 2, 3}  return ahead(data, start as usize) as i32 }
 export fn beyond_at(start: i32) -> i32 { let data = [3]u8 {1, 2, 3}  return beyond(data, start as usize) as i32 }
@@ -88,17 +106,21 @@ class CountedLoopTests(unittest.TestCase):
         backend = DirectWasmBackend(self.ir, inline_calls=False)
         binary, _ = backend.generate()
         _, blocks, _ = profile.instrument(binary, backend.stack_global)
-        expected = {'skip': 1, 'total': 2, 'late': 2, 'reversed': 1, 'moved': 1, 'header': 4, 'ahead': 3, 'beyond': 5}
+        expected = {'skip': 0, 'total': 1, 'late': 1, 'reversed': 1, 'moved': 1, 'header': 2, 'ahead': 2, 'beyond': 4,
+                    'twice': 1, 'either': 2}
         found = {name: sum(block['classes']['trap_guard'] for block in blocks
                            if block['function'] == backend.functions[name]) for name in expected}
-        # skip keeps only its addition check, total only its two additions;
-        # late, reversed and moved keep their index check. header keeps its
-        # subtraction and three additions, ahead its three additions; beyond
-        # (one index past its proof) keeps the index addition and bound.
+        # A step no larger than the proven slack loses its addition check, so
+        # skip keeps none and total only its sum; late, reversed and moved
+        # keep their index check. header keeps its subtraction and one
+        # addition, ahead two additions; beyond (one index past its proof)
+        # keeps the index addition and bound. twice checks its index once:
+        # the check dominates the later reads. either reads first on the
+        # right of an or, which proves nothing for the body.
         self.assertEqual(found, expected)
 
     def test_traps_match_the_interpreter(self):
-        vectors = [(name, [start]) for name in ('skip_at', 'late_at', 'reversed_at', 'moved_at',
+        vectors = [(name, [start]) for name in ('twice_at', 'either_at', 'skip_at', 'late_at', 'reversed_at', 'moved_at',
                                                        'header_at', 'ahead_at', 'beyond_at') for start in STARTS]
         vectors.append(('total_at', []))
         vm, cases, wanted = Interpreter(self.ir, limit=100000), [], []

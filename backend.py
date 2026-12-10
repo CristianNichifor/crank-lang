@@ -26,6 +26,20 @@ from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES
                               write_profile_evidence)
 
 CTYPES = {name: scalar.ctype for name, scalar in SCALARS.items()} | {"str": "uni_str"}
+WASM_MULTI3 = r"""#ifdef __wasm__
+/* Clang folds the checked 64-bit product test into a 128-bit multiply that
+   wasm32 lowers to compiler-rt's __multi3, which this freestanding link lacks. */
+__int128 __multi3(__int128 a, __int128 b) {
+    unsigned long long al = (unsigned long long)a, bl = (unsigned long long)b;
+    unsigned long long a0 = al & 0xffffffffu, a1 = al >> 32, b0 = bl & 0xffffffffu, b1 = bl >> 32;
+    unsigned long long p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+    unsigned long long mid = (p00 >> 32) + (p01 & 0xffffffffu) + (p10 & 0xffffffffu);
+    unsigned long long lo = (p00 & 0xffffffffu) | (mid << 32);
+    unsigned long long hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32)
+        + (unsigned long long)(a >> 64) * bl + al * (unsigned long long)(b >> 64);
+    return (__int128)(((unsigned __int128)hi << 64) | lo);
+}
+#endif"""
 PYCTYPES = {"i32": ctypes.c_int32, "u32": ctypes.c_uint32, "i64": ctypes.c_int64, "u64": ctypes.c_uint64, "usize": ctypes.c_uint64, "u8": ctypes.c_uint8, "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
 
 class CBackend:
@@ -247,6 +261,8 @@ class CBackend:
                 return f"{raw}[{checked}]"
             value = self.base_place(base)
             idx = self.expr(index)
+            if id(n) in self.repeated_indexes:
+                return f"({value}).data[(uni_u64)(uni_i64){idx}]"
             checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(value, self.ty(base))})")
             return f"({value}).data[{checked}]"
         self.fail(n, "Expression does not denote mutable storage")
@@ -540,6 +556,7 @@ class CBackend:
             return out
         return f"({a} == {b})"
     unchecked_sums = frozenset()
+    repeated_indexes = frozenset()
     wrapping_add = 0
     SUM_BITS = {"u8": 8, "u16": 16, "u32": 32, "u64": 64, "usize": 64}
     def bounded_accumulators(self, loop, value):
@@ -1045,10 +1062,32 @@ class CBackend:
         if entering:
             for node, pointer in getattr(self, "raw_backings", ()):
                 self.line(f"unsigned char *{pointer} = __builtin_alloca_with_align(sizeof({self.ctype(node.attrs['resolved'])}), 128);")
-        for n in body: self.stmt(n)
+        previous = None
+        for n in body:
+            key = self.scalar_element_store(n)
+            self.repeated_indexes = frozenset({key[2]}) if key is not None and key[:2] == previous else frozenset()
+            previous = key and key[:2]
+            self.stmt(n)
+            self.repeated_indexes = frozenset()
         self.cleanup(len(self.scopes)-1)
         self.indent -= 1; self.line("}")
         self.scopes.pop(); self.env = old_env
+    def scalar_element_store(self, n):
+        """(buffer, index, index node id) of `buffer[index].field = scalar`.
+
+        Such a store checks the index and then writes one scalar into the
+        element storage, which holds neither the buffer header nor a plain
+        local index, so the next statement may reuse the proven bound.
+        """
+        if n.kind != "assign" or n.value != "=": return None
+        lhs, rhs = n.children
+        if rhs.kind not in {"name", "literal"} or self.ty(lhs).name not in NUMBERS: return None
+        while lhs.kind == "member": lhs = lhs.children[0]
+        if lhs.kind != "index": return None
+        base, index = lhs.children
+        if base.kind != "name" or index.kind != "name" or self.ty(base).name != "buffer": return None
+        if self.byte_storage(base) is not None or not str(self.env.get(index.value, "*")).isidentifier(): return None
+        return base.value, index.value, id(lhs)
     def release_temporaries(self, scope, start):
         for owner in scope.release_temporaries(start):
             self.destroy(owner.value, owner.ty)
@@ -1206,6 +1245,8 @@ class CBackend:
         return "\n".join(lines)
     def helper_source(self):
         lines = []
+        if any(operator == "*" and plan_arithmetic(operator, ty).result.bits == 64 for ty, operator in self.helpers):
+            lines.append(WASM_MULTI3)
         for ty, operator in sorted(self.helpers):
             plan = plan_arithmetic(operator, ty)
             op, c = plan.kind.value, CTYPES[ty]
@@ -1615,18 +1656,26 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         objects = [*objects, *foreign_objects]
         if native_artifact != "exe":
             dest=output/"module.so"
-            command = [*native_common,*link_options,*map(str,objects),"-shared","-fPIC",*(["-Wl,--no-undefined"] if foreign_inputs else []),"-lm","-o",str(dest)]
-            with phase("link"):
-                subprocess.run(command,check=True,capture_output=True,text=True,timeout=60)
-            links.append(command)
+            links.append([*native_common,*link_options,*map(str,objects),"-shared","-fPIC",*(["-Wl,--no-undefined"] if foreign_inputs else []),"-lm","-o",str(dest)])
             artifacts.append(dest)
         if native_artifact != "shared" and "__run" in manifest:
             dest=output/"program"
-            command = [*native_common,*link_options,*map(str,objects),"-lm","-o",str(dest)]
-            with phase("link"):
-                subprocess.run(command,check=True,capture_output=True,text=True,timeout=60)
-            links.append(command)
+            links.append([*native_common,*link_options,*map(str,objects),"-lm","-o",str(dest)])
             artifacts.append(dest)
+        # The shared and executable links read the same objects and write
+        # distinct files, so they run concurrently; errors surface in order.
+        with phase("link"):
+            def link(command):
+                return subprocess.run(command,check=True,capture_output=True,text=True,timeout=60)
+            if len(links) > 1:
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(max_workers=len(links)) as pool:
+                    pending = [pool.submit(link, command) for command in links]
+                for future in pending:
+                    future.result()
+            else:
+                for command in links:
+                    link(command)
         if foreign_inputs:
             from native_build import tool_identity, link_tool_identity, content_key, digest_file
             receipt = {"format": "unified.native-foreign.v1", "foreign_objects": list(foreign_inputs),

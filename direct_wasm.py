@@ -492,6 +492,52 @@ class FunctionEmitter:
         code += b"".join(local_set(slot) for slot in reversed(sets))
         return code + wasm_numeric.inline(form, operands, lambda i, ty: self.numeric_local("scratch", i, ty))
 
+    EXACT_OPS = {"+": "add", "-": "sub", "*": "mul"}
+    INTEGERS = frozenset({"i32", "i64", "u8", "u32", "u64", "usize"})
+
+    def value_range(self, n):
+        """Inclusive (low, high) of an integer expression, or None.
+
+        Built from types alone: a value lies inside its type, a checked cast or
+        operation that completes lies inside its result type, and an immutable
+        local keeps the range of its initializer."""
+        ty = n.attrs.get("resolved")
+        if ty is None or ty.name not in self.INTEGERS: return None
+        bounds = wasm_numeric.numeric_type(ty.name).bounds
+        low, high = bounds.lower, bounds.upper - 1
+        found = None
+        if n.kind == "literal" and type(n.value) is int:
+            found = (n.value, n.value)
+        elif n.kind == "prefix" and n.value == "-" and n.children[0].kind == "literal" and type(n.children[0].value) is int:
+            found = (-n.children[0].value, -n.children[0].value)
+        elif n.kind == "name":
+            slot = self.env.get(n.value)
+            if type(slot) is int: found = self.__dict__.get("slot_ranges", {}).get(slot)
+        elif n.kind == "cast":
+            found = self.value_range(n.children[0])
+        elif n.kind == "binary" and n.value in self.EXACT_OPS:
+            found = self.exact_range(n)
+        if found is None: return low, high
+        return max(low, found[0]), min(high, found[1])
+
+    def exact_range(self, n):
+        """Range of the mathematical result of an integer +, - or *, or None."""
+        a, b = (self.value_range(child) for child in n.children)
+        if a is None or b is None: return None
+        if n.value == "+": return a[0] + b[0], a[1] + b[1]
+        if n.value == "-": return a[0] - b[1], a[1] - b[0]
+        products = [x * y for x in a for y in b]
+        return min(products), max(products)
+
+    def exact(self, n):
+        """True when a checked +, - or * provably stays inside its result type."""
+        ty = n.attrs["resolved"]
+        if ty.name not in self.INTEGERS or ty.name == "u8": return False
+        result = self.exact_range(n)
+        if result is None: return False
+        bounds = wasm_numeric.numeric_type(ty.name).bounds
+        return bounds.lower <= result[0] and result[1] < bounds.upper
+
     def eager(self, operands):
         """Evaluate operands once, left to right, leaving them on the stack.
 
@@ -527,6 +573,15 @@ class FunctionEmitter:
         if n.kind == "name": return local_get(self.env[n.value])
         if n.kind == "cast":
             source = n.children[0]
+            fits = self.value_range(source) if ty.name in self.INTEGERS else None
+            if fits is not None:
+                bounds = wasm_numeric.numeric_type(ty.name).bounds
+                if bounds.lower <= fits[0] and fits[1] < bounds.upper:
+                    # The source range lies inside the target: no check can fail.
+                    origin = wasm_numeric.numeric_type(source.attrs["resolved"].name)
+                    widths = (origin.bits == 64, bounds.upper > 1 << 32 or bounds.lower < -(1 << 31))
+                    change = {(True, False): OP["i32.wrap_i64"], (False, True): OP[f"i64.extend_i32_{'s' if origin.signed else 'u'}"]}
+                    return self.expr(source) + change.get(widths, b"")
             return self.expr(source) + self.numeric("cast", (source.attrs["resolved"].name, ty.name), n)
         if n.kind == "prefix":
             child = n.children[0]
@@ -556,6 +611,11 @@ class FunctionEmitter:
             if n.value == "+" and id(n) in self.backend.call_count_sums():
                 # Counts completed calls (SPEC "Additions bounded by call count").
                 return self.expr(left) + self.expr(right) + OP["i64.add"]
+            if n.value in {"+", "-", "*"} and self.exact(n):
+                # The operand ranges keep the exact result inside the type,
+                # so the wrapping instruction cannot wrap.
+                width = self.backend.type(ty, n)
+                return self.expr(left) + self.expr(right) + OP[f"{width}.{self.EXACT_OPS[n.value]}"]
             return self.numeric_operands("arithmetic", (n.value, ty.name), n, [self.expr(left), self.expr(right)])
         if n.kind == "call":
             name, args = self.backend.ir.call_parts(n)
@@ -575,16 +635,64 @@ class FunctionEmitter:
 
     def block(self, body):
         previous = self.env.copy()
-        code = b"".join(self.statement(n) for n in body)
+        ranges = dict(self.__dict__.setdefault("slot_ranges", {}))
+        code = b""
+        for n in body:
+            code += self.statement(n)
+            self.learn_range(n)
         self.env = previous
+        self.slot_ranges = ranges
         return code
+
+    def learn_range(self, n):
+        """Narrow an immutable local after "if x < A or x > B { ... return }".
+
+        Control continues past the statement only when every comparison was
+        false, and nothing can write the local, so the rest of the block sees
+        A <= x <= B."""
+        if n.kind != "if" or n.attrs.get("else") or not n.attrs.get("body") or n.attrs["body"][-1].kind != "return":
+            return
+        terms, pending = [], [n.children[0]]
+        while pending:
+            term = pending.pop()
+            if term.kind == "binary" and term.value == "or": pending.extend(term.children)
+            else: terms.append(term)
+        slot = low = high = None
+        for term in terms:
+            if term.kind != "binary" or term.value not in {"<", ">"} or term.children[0].kind != "name": return
+            name, limit = term.children
+            if limit.kind == "literal" and type(limit.value) is int: value = limit.value
+            elif (limit.kind == "prefix" and limit.value == "-" and limit.children[0].kind == "literal"
+                  and type(limit.children[0].value) is int): value = -limit.children[0].value
+            else: return
+            found = self.env.get(name.value)
+            if type(found) is not int or slot not in (None, found): return
+            slot = found
+            if term.value == "<": low = value if low is None else max(low, value)
+            else: high = value if high is None else min(high, value)
+        if slot is None: return
+        known = self.slot_ranges.get(slot)
+        if known is None:
+            # Only an immutable scalar parameter is as stable as an immutable local.
+            if not any(p.value == name.value and not p.attrs["mutable"] and not p.attrs.get("readonly")
+                       and self.env.get(p.value) == slot and p.attrs["type"].name in self.INTEGERS
+                       for p in self.params):
+                return
+            bounds = wasm_numeric.numeric_type(name.attrs["resolved"].name).bounds
+            known = (bounds.lower, bounds.upper - 1)
+        self.slot_ranges[slot] = (known[0] if low is None else max(known[0], low),
+                                  known[1] if high is None else min(known[1], high))
 
     def statement(self, n):
         k = n.kind
         if k == "bind":
             code = self.expr(n.children[0])
+            found = None if n.attrs.get("mutable") else self.value_range(n.children[0])
             slot = self.local(n.attrs["resolved"])
             self.env[n.value] = slot
+            if found is not None:
+                # A fresh local written only here: its range is the initializer's.
+                self.__dict__.setdefault("slot_ranges", {})[slot] = found
             return code + local_set(slot)
         if k == "assign":
             lhs, rhs = n.children
@@ -596,6 +704,9 @@ class FunctionEmitter:
                 if step.kind == StepKind.MUTABLE_PLACE: destination = self.env[lhs.value]
                 elif step.kind == StepKind.SNAPSHOT: pending.append(local_get(destination))
                 elif step.kind == StepKind.EVALUATE: pending.append(self.expr(rhs))
+                elif step.kind == StepKind.COMBINE and self.__dict__.get("exact_step") is n:
+                    code += b"".join(pending) + OP["i64.add"]
+                    pending = []
                 elif step.kind == StepKind.COMBINE:
                     code += self.numeric_operands("arithmetic", (step.operator, step.target_type.name), n, pending)
                     pending = []
