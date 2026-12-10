@@ -91,6 +91,35 @@ name or a field path, read at every step, never copied; a temporary
   takes `self: mut Self` and returns a mutable alias. Rejected for now (E391).
   Built-in arrays, slices and buffers keep their existing mutable iteration.
 
+## Mutable-alias returns
+
+`IterMut.item` must hand the body a mutable alias into the collection. A
+function may return one:
+
+    fn at(store: mut Store, index: usize) -> mut i64 {
+        return mut store.items[index]
+    }
+
+Rules (codes E393-E396):
+
+- Exactly one `mut` parameter backs the result; the returned place is rooted
+  at it (E393). Locals, by-value parameters and `ref` parameters cannot back
+  it, the same lifetime rule as `ref` returns and stored views.
+- The body is one `return mut PLACE` (E394). The function is a place
+  projection, not a computation, so a call costs exactly what the hand-written
+  place costs: index bounds checks and nothing else.
+- A call is valid only as the initializer of a mutable alias,
+  `let x = mut at(mut s, i)` (E395). The alias follows the existing
+  `let x = mut PLACE` rules: the root `s` is exclusively borrowed until the
+  alias's scope ends, so the result never outlives its parameter.
+- Arguments other than the `mut` one are names or literals (E396), so
+  expanding the place evaluates each exactly once.
+
+The checker expands the call to the place with parameters substituted, so no
+backend sees a mutable-alias return and all four engines inherit the existing
+alias lowering. `for mut x in c` over `IterMut` lowers like `for x in c`
+with `let x = mut IterMut.item(mut c, cursor)`.
+
 ## Invalidation safety
 
 While `BODY` is checked, the root binding of `PLACE` is frozen

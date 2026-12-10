@@ -631,7 +631,9 @@ class Parser:
                 params.append(Node("param", p, p.text, attrs=attrs))
                 if not self.accept(","): break
             self.expect(")")
-            ret = self.typ() if self.accept("->") else VOID
+            arrow = bool(self.accept("->"))
+            mut_return = arrow and bool(self.accept("mut"))
+            ret = self.typ() if arrow else VOID
             using = self.ident().text if self.accept("using") else None
             constraints, bounds = [], {}
             if self.accept("where"):
@@ -644,6 +646,7 @@ class Parser:
                     if not self.accept(","): break
             attrs = {"params": params, "return": ret, "using": using, "constraints": constraints}
             if bounds: attrs["bounds"] = bounds
+            if mut_return: attrs["mut_return"] = True
             if foreign:
                 self.expect(";")
                 attrs.update(foreign=True, foreign_abi="C", c_symbol=name)
@@ -867,6 +870,7 @@ class Checker:
         self._source_body_reuse = _source_body_reuse
         self._owned_generic_data = _owned_generic_data
         self.functions, self.records, self.contexts = {}, {}, {}
+        self.place_functions = {}
         self.native_providers = {}
         self.diagnostics = []
         self.scopes = [{}]
@@ -1228,6 +1232,12 @@ class Checker:
                 else:
                     self.records[n.value] = n
                     if n.kind == "context": self.contexts[n.value] = n
+        from mut_returns import place_function
+        for fn in [fn for fn in self.functions.values() if fn.attrs.get("mut_return")]:
+            try: self.place_functions[fn.value] = place_function(self, fn)
+            except Fault as error: self.diagnostics.append(error.diagnostic)
+            del self.functions[fn.value]
+            self.program.children.remove(fn)
         from traits import index
         index(self)
         foreign_symbols = {}
@@ -1504,7 +1514,13 @@ class Checker:
             declared = n.attrs["type"]
             init = n.children[0]
             if (init.kind == "prefix" and init.value == "mut") or n.attrs.get("alias_mutable"):
+                returned = None
+                if (init.kind == "prefix" and init.children[0].kind == "call" and init.children[0].children[0].kind == "name"
+                        and init.children[0].children[0].value in self.place_functions):
+                    from mut_returns import expand
+                    returned = expand(self, n, init)
                 self.check_alias_bind(n, init)
+                if returned is not None: self.expect_type(returned, n.attrs["resolved"], init)
                 return
             ty = self.expr(n.children[0], readonly_slice=declared is not None and declared.name == "slice")
             want = declared or ty
@@ -1858,6 +1874,8 @@ class Checker:
             from traits import resolve_call
             resolve_call(self, n)
         name, args = self.call_parts(n)
+        if name in self.place_functions:
+            self.fail("E395", f"{name} returns a mutable alias; bind it with let x = mut {name}(...)", n)
         n.attrs["callee"] = name
         from key_policies import INTRINSICS, check_call
         if name in INTRINSICS: return check_call(self, n, name, args)
