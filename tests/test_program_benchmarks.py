@@ -3,7 +3,8 @@ import ast
 import operator
 import unittest
 
-from benchmark_programs import Case, check_outcome, expressions, packet_case, packets, summarize
+from benchmark_programs import (Case, binary_trees_output, check_outcome, expressions, nbody_energies,
+                                packet_case, packets, summarize, word_count_case)
 
 
 def expression_value(node):
@@ -36,6 +37,14 @@ class ProgramBenchmarkTests(unittest.TestCase):
         self.assertEqual(len({c.name for c in cases}), len(cases))
         self.assertEqual({c.stdout for c in cases if c.status},
                          {b'truncated frame\n', b'checksum mismatch\n', b'invalid tag\n'})
+
+    def test_standard_oracles_match_published_values(self):
+        # Benchmarks Game reference: -0.169075164 and, after 1000 steps, -0.169087605.
+        self.assertEqual(nbody_energies(1000), (-169075163, -169087605))
+        self.assertEqual(binary_trees_output(4), b'stretch tree of depth 5 check 63\n'
+                         b'16 trees of depth 4 check 496\nlong lived tree of depth 4 check 31\n')
+        self.assertEqual(word_count_case('t', b'a bb a\nccc bb a').stdout,
+                         b'words 6 distinct 3 max 3 squares 14\n')
 
     def test_exit_status_and_entire_stdout_are_mandatory(self):
         case = Case('invalid', b'?', b'error\n', 1)

@@ -30,6 +30,29 @@ In a project quiet window, run `python3 benchmark_scalar_locals.py measure`. The
 
 After guest measurements, the harness interleaves five samples of each compiler operation. Source to typed IR, direct emission from pre-lowered IR, and direct artifact writing from that IR have separate timers. Full compiler commands include Python startup, all requested outputs and any Clang invocations. The two candidate native commands differ only in artifact selection and output directory. Their ordinary outputs include C and metadata in both cases. Scheduling, filesystem caches and V8 tiering remain uncontrolled. [Paired measurement results](SCALAR-LOCALS.md)
 
+## Standard workloads
+
+`nbody`, `binary-trees` and `word-count` broaden the comparison beyond the two
+parsers. Each has a Uni program under `examples/` and C, Rust, Go and Zig ports
+here; select workloads with `--workloads` (validate and measure must match).
+
+- **nbody** (`examples/nbody.uni`): Benchmarks Game five-body simulation, f64 math and
+  `sqrt`. Stdin is the step count (1 to 9 digits, optional LF, at most 100,000,000).
+  Prints the energy before and after, times 1e9 truncated toward zero. Python
+  recomputes both with the same operation order; the C port disables FP contraction.
+- **binary-trees** (`examples/binary-trees.uni`): Benchmarks Game output over a
+  per-tree index arena (preorder nodes, child 0 means none), since the language has
+  no recursive owning types. Stdin is the maximum depth, 4 to 20. Checks are computed
+  analytically by the oracle.
+- **word-count** (`examples/word-count.uni`): counts whitespace-separated words
+  (bytes 33 to 126; space, tab, CR, LF separate; any other byte is an error) with
+  each language's standard hash map (`core.map`, a C open-addressing table). Prints
+  the word total, distinct words, highest count and sum of squared counts.
+
+Invalid input prints `error` and exits 1. The interpreter checks only the small
+and error cases. `tests/test_standard_programs.py` validates every engine and port
+on all cases except the medium and large sizes.
+
 ## Error-result construction
 
 The next experiment uses the scalar-local compiler as its baseline. See

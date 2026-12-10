@@ -1,0 +1,76 @@
+module examples.binary_trees
+
+// Benchmarks Game binary-trees over an index arena: each tree is one
+// buffer of nodes built in preorder; child index 0 means no child.
+type Node {
+    left: usize
+    right: usize
+}
+
+fn build(nodes: mut Buffer(Node), depth: i32) -> !usize {
+    let index = nodes.len
+    try buffer_push(mut nodes, Node {left: 0, right: 0})
+    if depth > 0 {
+        let left = try build(mut nodes, depth - 1)
+        let right = try build(mut nodes, depth - 1)
+        nodes[index].left = left
+        nodes[index].right = right
+    }
+    return index
+}
+
+fn check(nodes: []Node, index: usize) -> i64 {
+    let node = nodes[index]
+    if node.left == 0 { return 1 }
+    return 1 + check(nodes, node.left) + check(nodes, node.right)
+}
+
+fn tree_check(depth: i32) -> !i64 {
+    mut nodes = try buffer_reserve(Node, ((1 as usize) << ((depth + 1) as usize)) - 1)
+    let root = try build(mut nodes, depth)
+    return check(nodes, root)
+}
+
+// Decimal maximum depth from 4 through 20, optional trailing LF.
+fn max_depth(data: []u8) -> !i32 {
+    mut end = data.len
+    if end > 0 and data[end - 1] == 10 { end -= 1 }
+    if end == 0 or end > 2 { return fail("error") }
+    mut n: i32 = 0
+    for byte in data[0..end] {
+        if byte < 48 or byte > 57 { return fail("error") }
+        n = n * 10 + ((byte - 48) as i32)
+    }
+    if n < 4 or n > 20 { return fail("error") }
+    return n
+}
+
+fn run() -> !i32 using IO {
+    let input = try read_stdin()
+    let n = try max_depth(input)
+    print("stretch tree of depth", n + 1, "check", try tree_check(n + 1))
+    mut long_lived = try buffer_reserve(Node, ((1 as usize) << ((n + 1) as usize)) - 1)
+    let long_root = try build(mut long_lived, n)
+    mut depth: i32 = 4
+    while depth <= n {
+        let iterations = (1 as i32) << (n - depth + 4)
+        mut total: i64 = 0
+        mut i: i32 = 0
+        while i < iterations {
+            total += try tree_check(depth)
+            i += 1
+        }
+        print(iterations, "trees of depth", depth, "check", total)
+        depth += 2
+    }
+    print("long lived tree of depth", n, "check", check(long_lived, long_root))
+    return 0
+}
+
+fn main() -> !i32 {
+    with IO = IO {} {
+        let status = run() catch 1
+        if status != 0 { return fail("error") }
+    }
+    return 0
+}
