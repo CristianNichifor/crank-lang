@@ -34,6 +34,7 @@ DENIED = ROOT / 'tests/exit/host-stream-denied.uni'
 BACKENDS = ('interpreter', 'native', 'wasm', 'direct-wasm')
 FILES = ROOT / 'tests/fixtures/host-files.uni'
 FILES_DENIED = ROOT / 'tests/exit/host-files-denied.uni'
+FILE_READ = ROOT / 'tests/fixtures/host-file-read.uni'
 FILE_BACKENDS = BACKENDS
 
 
@@ -73,6 +74,36 @@ class HostCapabilityTests(unittest.TestCase):
                 self.assertEqual(run.returncode, 1, run.stderr.decode())
                 self.assertEqual(run.stdout, b'hello\nfile open failed\n')
                 self.assertEqual(target.read_bytes(), b'hello\n')
+
+    def test_file_read_error_matches_on_all_backends(self):
+        # A directory opens on every host but its read fails with EISDIR.
+        for backend in FILE_BACKENDS:
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
+                run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', '--backend', backend, FILE_READ],
+                                     input=folder.encode(), capture_output=True, timeout=300)
+                self.assertEqual(run.returncode, 1, run.stderr.decode())
+                self.assertEqual(run.stdout, b'input read failed\n')
+
+    def test_wasm_host_without_files_reports_unavailable(self):
+        # The browser worker passes no io.files; core.fs must say so plainly.
+        script = ("import {readFile} from 'node:fs/promises';"
+                  "const [runtime, wasm] = process.argv.slice(1);"
+                  "const {instantiate} = await import(runtime);"
+                  "const input = new TextEncoder().encode('/tmp'); let offset = 0;"
+                  "const out = v => { process.stdout.write(v); return 0; };"
+                  "const instance = await instantiate(await readFile(wasm), t => process.stdout.write(t), {"
+                  "read(t) { const n = Math.min(t.length, input.length - offset);"
+                  " t.set(input.subarray(offset, offset + n)); offset += n; return n; },"
+                  "write: out, error: out});"
+                  "process.exitCode = instance.exports.uni_run();")
+        for backend in ('clang', 'direct'):
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
+                subprocess.run([sys.executable, ROOT / 'uni.py', 'build', '--target', 'wasm', '--wasm-backend', backend,
+                                '-o', folder, FILE_READ], check=True, capture_output=True, timeout=300)
+                run = subprocess.run(['node', '--input-type=module', '-e', script, (ROOT / 'wasm-runtime.mjs').as_uri(),
+                                      str(Path(folder) / 'module.wasm')], capture_output=True, timeout=300)
+                self.assertEqual(run.returncode, 1, run.stderr.decode())
+                self.assertEqual(run.stdout, b'files are not available\n')
 
     def test_files_missing_write_right_fails(self):
         for backend in FILE_BACKENDS:

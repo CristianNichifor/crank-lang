@@ -700,9 +700,14 @@ class Interpreter:
         if name == "read_host_file":
             path = bytes(self.expr(args[0]))
             if 0 in path: return Result(error="file open failed")
-            try:
-                with open(path, "rb") as source: raw = source.read(64*1024*1024+1)
+            import os
+            # os.open, like fopen and Node openSync, opens a directory; the read
+            # then fails, so every backend reports the same error text.
+            try: handle = os.open(path, os.O_RDONLY)
             except OSError: return Result(error="file open failed")
+            try:
+                with open(handle, "rb", closefd=True) as source: raw = source.read(64*1024*1024+1)
+            except OSError: return Result(error="input read failed")
             if len(raw)>64*1024*1024: return Result(error="allocation failed")
             result=Buffer(list(raw))
             if raw: self.live+=1
