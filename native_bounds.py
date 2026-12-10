@@ -1,0 +1,123 @@
+"""Range facts that let the C emitter drop proven element checks.
+
+A fact (view, index, k) says `index + k < view.len` holds at the current
+point of emission. Facts come from dominating guards, the same ones the
+direct Wasm emitter uses (see bound_facts in direct_wasm_memory):
+
+- a while condition holds at the start of each body iteration;
+- an if condition holds in its then-branch and fails in its else-branch;
+- past `if c { ...; return }` the condition was false;
+- the right operand of `a and b` runs only when `a` held, and of
+  `a or b` only when `a` failed.
+
+Only stable views count: immutable slice bindings whose address is never
+taken, so their length cannot change while the function runs. A fact is
+dropped before any statement that may write its index, and facts learned
+inside a nested statement never outlive it.
+"""
+
+
+def _analysis():
+    # Imported on first use: the Wasm emitter is only needed for its
+    # target-neutral fact helpers.
+    import direct_wasm_memory as memory
+    return memory
+
+
+class NativeBoundsFacts:
+    """Mixin for CBackend: tracks range facts during statement emission."""
+
+    proven = frozenset()
+    stable_views = frozenset()
+    remaining_views = {}
+    operand_facts = {}
+
+    def reset_bounds_facts(self, fn):
+        memory = _analysis()
+        self.stable_views = memory.stable_view_bindings(fn, getattr(self, "address_taken", set()))
+        self.proven = frozenset()
+        self.remaining_views = {}
+        self.operand_facts = {}
+
+    def drop_written_facts(self, n):
+        """Forget facts whose index `n` may write; returns the facts kept."""
+        if self.proven:
+            may_write = _analysis().may_write
+            self.proven = frozenset(fact for fact in self.proven if not may_write(n, fact[1]))
+        if self.remaining_views:
+            may_write = _analysis().may_write
+            self.remaining_views = {key: span for key, span in self.remaining_views.items()
+                                    if not may_write(n, span[1])}
+        return self.proven
+
+    def guard_facts(self, condition, holds=True):
+        """Facts that hold while `condition` is true (or false, with holds off)."""
+        if not self.stable_views:
+            return frozenset()
+        memory = _analysis()
+        facts = memory.bound_facts(condition, self.stable_views, self.remaining_views, holds=holds)
+        return frozenset(facts)
+
+    def refuted_facts(self, condition, statement):
+        """Facts from index reads every disjunct of a false `condition` ran."""
+        if not self.stable_views:
+            return frozenset()
+        return frozenset(_analysis().refuted_indexes(condition, statement, self.stable_views))
+
+    def learn_after_statement(self, n, kept):
+        """Facts that hold right after `n`, given `kept` held before it."""
+        self.proven = kept
+        body = n.attrs.get("body") or ()
+        if (n.kind == "if" and not n.attrs.get("match_scope") and not n.attrs.get("else")
+                and body and body[-1].kind == "return"):
+            # Control reaches past `if c { ...; return }` only when c was false.
+            condition = n.children[0]
+            self.proven = kept | self.refuted_facts(condition, n) | self.guard_facts(condition, holds=False)
+        if self.stable_views:
+            alias = _analysis().remaining_alias(n, self.stable_views)
+            if alias is not None:
+                self.remaining_views = {**self.remaining_views, n.attrs["binding"]: alias}
+
+    def note_short_circuit(self, n):
+        """Record facts for the right operand of `a and b` / `a or b`."""
+        if n.value not in {"and", "or"} or not self.stable_views:
+            return
+        left, right = n.children
+        if n.value == "and":
+            may_write = _analysis().may_write
+            extra = frozenset(fact for fact in self.guard_facts(left) if not may_write(right, fact[1]))
+        else:
+            extra = self.refuted_facts(left, n)
+        if extra:
+            self.operand_facts = {**self.operand_facts, id(right): extra}
+
+    def operand_extra_facts(self, operand):
+        """Facts recorded for `operand` by note_short_circuit, consumed once."""
+        extra = self.operand_facts.get(id(operand))
+        if extra is not None:
+            self.operand_facts = {key: value for key, value in self.operand_facts.items() if key != id(operand)}
+        return extra
+
+    def proven_element_index(self, base, index):
+        """True when a fact puts `index` below the length of the view `base`.
+
+        The index is `i` or `i + k` with `i` a usize name and the fact
+        `i + j < base.len` with `j >= k >= 0`.
+        """
+        if not self.proven or base.kind != "name":
+            return False
+        view = base.attrs.get("binding")
+        if view not in self.stable_views:
+            return False
+        if index.kind == "name":
+            name, offset = index, 0
+        elif (index.kind == "binary" and index.value == "+" and index.children[0].kind == "name"
+              and index.children[1].kind == "literal" and isinstance(index.children[1].value, int)
+              and not isinstance(index.children[1].value, bool)):
+            name, offset = index.children[0], index.children[1].value
+        else:
+            return False
+        if name.attrs.get("resolved") is None or name.attrs["resolved"].name != "usize" or offset < 0:
+            return False
+        binding = name.attrs.get("binding")
+        return any(fact[0] == view and fact[1] == binding and fact[2] >= offset for fact in self.proven)

@@ -20,6 +20,7 @@ from backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constr
                               plan_call, plan_assignment, plan_return, plan_short_circuit,
                               plan_condition, plan_move)
 from backend_access import plan_index, plan_range
+from native_bounds import NativeBoundsFacts
 from backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast
 from compiler_profile import phase
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
@@ -44,7 +45,7 @@ __int128 __multi3(__int128 a, __int128 b) {
 #endif"""
 PYCTYPES = {"i32": ctypes.c_int32, "u32": ctypes.c_uint32, "i64": ctypes.c_int64, "u64": ctypes.c_uint64, "usize": ctypes.c_uint64, "u8": ctypes.c_uint8, "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
 
-class CBackend:
+class CBackend(NativeBoundsFacts):
     def __init__(self, checker, *, profile="hosted", _function_emission_reuse=None,
                  _owned_lowering=False):
         if _function_emission_reuse is not None:
@@ -285,6 +286,9 @@ class CBackend:
                 return f"({value}).data[(uni_u64){idx}]"
             if id(n) in self.repeated_indexes:
                 return f"({value}).data[(uni_u64)(uni_i64){idx}]"
+            if self.proven_element_index(base, index):
+                # A dominating guard gives index < len (see native_bounds).
+                return f"({value}).data[(uni_u64){idx}]"
             checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(value, self.ty(base))})")
             return f"({value}).data[{checked}]"
         self.fail(n, "Expression does not denote mutable storage")
@@ -363,7 +367,14 @@ class CBackend:
                 elif k == StepKind.RELEASE_TEMPORARIES:
                     self.release_temporaries(*checkpoint)
                 elif k == StepKind.EVALUATE:
-                    originals[i] = values[i] = self.expr(operands[i])
+                    extra = self.operand_extra_facts(operands[i])
+                    if extra:
+                        outer = self.proven
+                        self.proven = outer | extra
+                        try: originals[i] = values[i] = self.expr(operands[i])
+                        finally: self.proven = outer
+                    else:
+                        originals[i] = values[i] = self.expr(operands[i])
                 elif k == StepKind.READONLY_BORROW:
                     originals[i] = values[i] = self.readonly_address(operands[i], step.target_type)
                 elif k == StepKind.BORROW:
@@ -515,6 +526,7 @@ class CBackend:
             return self.temporary(ty, self.arithmetic("-", "0", v, ty))
         if k == "binary":
             if n.value in {"catch", "and", "or"}:
+                self.note_short_circuit(n)
                 steps = plan_short_circuit(n.value, self.ty(n.children[0]), ty)
                 return self.sequence(steps, n.children)[0]
             a, b = self.eager(n.children)
@@ -1113,15 +1125,18 @@ class CBackend:
     def cleanup(self, depth):
         for action in self.scopes.unwind(depth):
             if isinstance(action, Deferred):
-                old_env, old_caps = self.env, self.caps
+                old_env, old_caps, old_proven = self.env, self.caps, self.proven
                 self.env, self.caps = action.environment, action.capabilities
+                # A deferred expression runs at every exit; no guard fact is
+                # assumed for it.
+                self.proven = frozenset()
                 current_scope = self.scopes.current
                 start = current_scope.mark()
                 try:
                     self.expr(action.expression)
                     self.release_temporaries(current_scope, start)
                 finally:
-                    self.env, self.caps = old_env, old_caps
+                    self.env, self.caps, self.proven = old_env, old_caps, old_proven
             else:
                 self.destroy(action.value, action.ty)
     def block(self, body, initial=None):
@@ -1176,11 +1191,14 @@ class CBackend:
             self.destroy(owner.value, owner.ty)
 
     def stmt(self, n):
+        kept = self.drop_written_facts(n)
         scope = self.scopes.current
         start = scope.mark()
         self.emit_statement(n)
         if n.kind not in {"return", "break", "continue"}:
             self.release_temporaries(scope, start)
+        # Facts found inside a nested body never outlive it.
+        self.learn_after_statement(n, kept)
 
     def emit_statement(self, n):
         k = n.kind
@@ -1257,13 +1275,24 @@ class CBackend:
             self.block(n.attrs["body"])
         elif k == "if":
             condition = self.expr(n.children[0]); self.line(f"if ({condition})")
+            outer = self.proven
+            self.proven = outer | self.guard_facts(n.children[0])
             self.block(n.attrs["body"])
-            if n.attrs["else"]: self.line("else"); self.block(n.attrs["else"])
+            if n.attrs["else"]:
+                self.proven = (outer | self.guard_facts(n.children[0], holds=False)
+                               | self.refuted_facts(n.children[0], n))
+                self.line("else"); self.block(n.attrs["else"])
+            self.proven = outer
         elif k == "while":
             self.line("while (1) {"); self.indent += 1
             condition = self.sequence(plan_condition(self.ty(n.children[0])), n.children)[0]
             self.line(f"if (!{condition}) break;")
+            # The body starts right after the condition held; each body
+            # statement drops the facts it may invalidate.
+            outer = self.proven
+            self.proven = outer | self.guard_facts(n.children[0])
             self.loops.append(len(self.scopes)); self.block(n.attrs["body"]); self.loops.pop()
+            self.proven = outer
             self.indent -= 1; self.line("}")
         elif k == "for":
             source = n.children[0]; ty = self.ty(source)
@@ -1468,6 +1497,7 @@ class CBackend:
                 self.return_type=fn.attrs["return"]
                 from direct_wasm_memory import address_taken_bindings
                 self.address_taken = address_taken_bindings(fn, self.ir)
+                self.reset_bounds_facts(fn)
                 self.shared_slices = {p.attrs["binding"] for p in fn.attrs["params"]
                                       if p.attrs["type"].name == "slice" and not p.attrs["mutable"]
                                       and not p.attrs.get("readonly") and p.attrs["binding"] not in self.address_taken}
