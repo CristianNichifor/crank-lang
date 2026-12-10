@@ -548,19 +548,24 @@ class Parser:
         self.accept(";")
         return n
     def stmt(self):
+        # Keyword dispatch reads the current spelling once; matching a keyword
+        # and taking its token is what accept() did for each candidate.
         t = self.t
-        if t.text in {"let", "mut"} and self.tokens[self.pos + 1].kind == "id" and self.tokens[self.pos + 2].text in {"{", "("}:
-            if t.text == "mut": raise Fault("E002", "Destructuring patterns use let; bindings are immutable", t)
+        text = t.text
+        if (text == "let" or text == "mut") and self.tokens[self.pos + 1].kind == "id" and self.tokens[self.pos + 2].text in {"{", "("}:
+            if text == "mut": raise Fault("E002", "Destructuring patterns use let; bindings are immutable", t)
             self.take(); return self.destructure(t)
-        if t.text in {"let", "mut"}:
+        if text == "let" or text == "mut":
             self.take(); name = self.ident()
             ty = self.typ() if self.accept(":") else None
             self.expect("=")
-            n = Node("bind", name, name.text, [self.expr()], {"mutable": t.text == "mut", "type": ty})
-        elif self.accept("return"):
+            n = Node("bind", name, name.text, [self.expr()], {"mutable": text == "mut", "type": ty})
+        elif text == "return":
+            self.take()
             items = [] if self.t.text == "}" or self.t.text == ";" or self.t.line > t.line else [self.expr()]
             n = Node("return", t, children=items)
-        elif self.accept("match"):
+        elif text == "match":
+            self.take()
             borrowed = self.t.text == "borrow" and self.tokens[self.pos + 1].kind == "id"
             if borrowed: self.take()
             value = self.expr(record=False); self.expect("{"); arms = []
@@ -579,29 +584,34 @@ class Parser:
             self.expect("}")
             n = Node("match",t,children=[value],attrs={"arms":arms})
             if borrowed: n.attrs["borrowed"] = True
-        elif self.accept("if"):
+        elif text == "if":
+            self.take()
             cond = self.expr(record=False); body = self.block()
             other = []
             if self.accept("else"):
                 other = [self.stmt()] if self.t.text == "if" else self.block()
             n = Node("if", t, children=[cond], attrs={"body": body, "else": other})
-        elif self.accept("while"):
+        elif text == "while":
+            self.take()
             cond = self.expr(record=False)
             n = Node("while", t, children=[cond], attrs={"body": self.block()})
-        elif self.accept("for"):
+        elif text == "for":
+            self.take()
             mutable = bool(self.accept("mut")); var = self.ident(); self.expect("in")
             seq = self.expr(record=False)
             n = Node("for", t, var.text, [seq], {"mutable": mutable, "body": self.block()})
-        elif t.text == "unsafe" and self.tokens[self.pos + 1].text == "{":
+        elif text == "unsafe" and self.tokens[self.pos + 1].text == "{":
             self.take()
             n = Node("unsafe", t, attrs={"body": self.block()})
-        elif self.accept("with"):
+        elif text == "with":
+            self.take()
             cap = self.ident(); self.expect("="); value = self.expr(applied_record=False)
             n = Node("with", t, cap.text, [value], {"body": self.block()})
-        elif self.accept("defer"):
+        elif text == "defer":
+            self.take()
             n = Node("defer", t, children=[self.expr()])
-        elif t.text in {"break", "continue"}:
-            self.take(); n = Node(t.text, t)
+        elif text == "break" or text == "continue":
+            self.take(); n = Node(text, t)
         else:
             lhs = self.expr()
             if self.t.text in {"=", "+=", "-=", "*=", "/="}:
@@ -624,21 +634,23 @@ class Parser:
             attrs["instance_type"] = instance
         return Node("record", token, token.text, attrs=attrs)
     def expr(self, minimum=0, record=True, applied_record=True):
-        import json
+        tokens = self.tokens
         t = self.take()
-        if t.kind == "number":
-            n = Node("literal", t, float(t.text) if any(c in t.text for c in ".eE") else int(t.text))
-        elif t.kind == "string":
+        kind, text = t.kind, t.text
+        if kind == "number":
+            n = Node("literal", t, float(text) if "." in text or "e" in text or "E" in text else int(text))
+        elif kind == "string":
+            import json
             try: value = json.loads(t.text)
             except ValueError: raise Fault("E001", "Invalid string escape", t)
             if any(0xd800 <= ord(c) <= 0xdfff for c in value): raise Fault("E001","Strings must contain valid Unicode scalar values",t)
             n = Node("literal", t, value)
-        elif t.text in {"true", "false"}: n = Node("literal", t, t.text == "true")
-        elif t.text in {"-", "!", "try", "mut", "move"} or (t.text == "ref" and self.t.kind == "id" and self.t.text not in {"and", "or", "catch", "as"}):
-            n = Node("prefix", t, t.text, [self.expr(13, record)])
-        elif t.text == "(":
+        elif text == "true" or text == "false": n = Node("literal", t, text == "true")
+        elif text in {"-", "!", "try", "mut", "move"} or (text == "ref" and self.t.kind == "id" and self.t.text not in {"and", "or", "catch", "as"}):
+            n = Node("prefix", t, text, [self.expr(13, record)])
+        elif text == "(":
             n = self.expr(); self.expect(")")
-        elif t.text == "[":
+        elif text == "[":
             self.pos -= 1
             ty = self.typ(); self.expect("{")
             elems = []
@@ -647,28 +659,29 @@ class Parser:
                 if not self.accept(","): break
             self.expect("}")
             n = Node("array", t, children=elems, attrs={"type": ty})
-        elif t.kind == "id":
-            n = Node("name", t, t.text)
-            if record and self.t.text == "{" and t.text[:1].isupper():
+        elif kind == "id":
+            n = Node("name", t, text)
+            if record and tokens[self.pos].text == "{" and text[:1].isupper():
                 n = self.record_literal(t)
         else: raise Fault("E002", f"Expected an expression, found {t.text!r}", t)
         while True:
-            t = self.t
-            if t.text == "(" and 14 >= minimum:
+            t = tokens[self.pos]
+            text = t.text
+            if text == "(" and 14 >= minimum:
                 self.take(); args = []
                 while self.t.text != ")":
                     args.append(self.expr())
                     if not self.accept(","): break
                 self.expect(")")
                 n = Node("call", t, children=[n, *args]); continue
-            if (t.text == "{" and record and applied_record and n.kind == "call" and len(n.children) > 1
+            if (text == "{" and record and applied_record and n.kind == "call" and len(n.children) > 1
                     and n.children[0].kind == "name"):
                 n = self.record_literal(n.children[0].token, type_operand(n))
                 continue
-            if t.text == "." and 14 >= minimum:
+            if text == "." and 14 >= minimum:
                 self.take(); name = self.ident()
                 n = Node("member", name, name.text, [n]); continue
-            if t.text == "[" and 14 >= minimum:
+            if text == "[" and 14 >= minimum:
                 self.take(); idx = self.expr()
                 if self.accept(".."):
                     end = self.expr(); self.expect("]")
@@ -677,12 +690,12 @@ class Parser:
                     self.expect("]")
                     n = Node("index", t, children=[n, idx])
                 continue
-            if t.text == "as" and 12 >= minimum:
+            if text == "as" and 12 >= minimum:
                 self.take(); n = Node("cast", t, children=[n], attrs={"type": self.typ()}); continue
-            p = self.PRECEDENCE.get(t.text, -1)
+            p = self.PRECEDENCE.get(text, -1)
             if p < minimum: break
             self.take()
-            n = Node("binary", t, t.text, [n, self.expr(p + 1, record)])
+            n = Node("binary", t, text, [n, self.expr(p + 1, record)])
         return n
 
 @dataclass
