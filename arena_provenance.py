@@ -143,6 +143,23 @@ class ArenaProvenance:
                 self.nodes[param.attrs['binding']] = param
             self.index_scope(function.children, (function.value,))
 
+    def callees(self, function):
+        """Summarized functions called from the nodes walk() reaches."""
+        found, summaries, pending = set(), self.summaries, [function]
+        pop, extend = pending.pop, pending.extend
+        while pending:
+            node = pop()
+            attrs = node.attrs
+            if node.kind == 'call':
+                if node.children[0].value in summaries: found.add(node.children[0].value)
+                extend(expression_children(node))
+            else:
+                extend(node.children)
+                if 'fields' in attrs: extend(attrs['fields'].values())
+            if 'body' in attrs: extend(attrs['body'])
+            if 'else' in attrs: extend(attrs['else'])
+        return found
+
     def index_scope(self, body, scope):
         for index, node in enumerate(body):
             if node.kind == 'bind':
@@ -346,7 +363,7 @@ class ArenaProvenance:
         self.annotate(location.binding, self.nodes[location.binding])
 
     def expr(self, node, arena_operand=False, constructor=False):
-        value = self._expr(node, arena_operand=arena_operand, constructor=constructor)
+        value = self._expr(node, arena_operand, constructor)
         if self.enforce and owns(node.attrs.get('resolved', VOID), self.ir.records):
             roots = self.concrete_roots(all_atoms(value.pv))
             if roots and node.kind not in {'name', 'member', 'index', 'enum_borrow'}:
@@ -423,7 +440,9 @@ class ArenaProvenance:
                 value = self.adapt(self.expr(child), child.attrs["resolved"], ty.elem)
                 pv = joined(pv, prefix(value.pv, ELEMENT))
             return self.observe(Value(pv))
-        for child in expression_children(node): self.expr(child)
+        for child in node.children: self.expr(child)
+        if 'fields' in node.attrs:
+            for child in node.attrs['fields'].values(): self.expr(child)
         if self.enforce and (owns(ty, self.ir.records) or ty.name == "slice"):
             fail(node, f"Missing owner transfer rule for expression {kind}")
         return Value()
@@ -726,7 +745,7 @@ class ArenaProvenance:
             if contains_arena(fn.attrs['return'], self.ir.records): fail(fn, 'Arena cannot be returned')
             for p in fn.attrs['params']:
                 if contains_arena(p.attrs['type'], self.ir.records) and (p.attrs['type'].name not in AUTHORITY_TYPES or not p.attrs['mutable']): fail(p, 'Arena parameters must be direct mutable borrows')
-            graph[name] = {node.children[0].value for node in walk(fn) if node.kind == 'call' and node.children[0].value in self.summaries}
+            graph[name] = self.callees(fn)
             for callee in graph[name]: callers[callee].add(name)
         pending, queued, updates = deque(self.summaries), set(self.summaries), 0
         while pending:
