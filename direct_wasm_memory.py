@@ -987,8 +987,10 @@ class MemoryEmitter(FunctionEmitter):
         if (scope is self.cleanup.current and value is not None and scope.owners[mark].temporary
                 and scope.owners[mark].ty == ty and len(value) == 2 and value[0] == LOCAL_GET):
             del scope.owners[mark]
+            self.adopted_where_it_lies = True
             # expr tees the address; the binding keeps that local.
             return code + OP["drop"], value
+        self.adopted_where_it_lies = False
         # Not a lone temporary: copy it into a slot of its own, as transfer does.
         address = self.slot(ty)
         code, original = self.tee(address + code, ty)
@@ -2581,7 +2583,7 @@ class MemoryEmitter(FunctionEmitter):
                 # The reserve consumed the destination iff it built in the caller's slot.
                 built_in_place = self.reserve_destination is None
                 self.reserve_destination = None
-                if built_in_place and adopted is not None:
+                if built_in_place and adopted is not None and self.adopted_where_it_lies:
                     self.handed_over = (n.attrs["binding"], adopted[1])
             if adopted is not None:
                 code, address = adopted
