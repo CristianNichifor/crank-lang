@@ -491,7 +491,8 @@ class Parser:
                 if self.pos == start: self.take()
                 while self.t.kind != "eof" and self.t.text not in {"fn", "extern", "export", "type", "enum", "context", "test", "module", "import", "keypolicy", "trait", "impl"}: self.take()
         from traits import expand
-        return Node("program", self.tokens[0], children=expand(nodes, self.diagnostics))
+        attrs = {}
+        return Node("program", self.tokens[0], children=expand(nodes, self.diagnostics, attrs), attrs=attrs)
     def decl(self):
         t = self.take()
         if t.text == "keypolicy":

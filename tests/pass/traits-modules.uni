@@ -1,0 +1,34 @@
+import support.trait_shapes.{Eq,Area,Tag,same,area_or}
+type Id { raw: u32 }
+enum Shape { Dot, Square(i32) }
+trait Hash { fn hash(self: ref Self) -> u64 }
+impl Eq for Id { fn eq(self: ref Id, other: ref Id) -> bool { return self.raw == other.raw } }
+impl Hash for Tag { fn hash(self: ref Tag) -> u64 { return self.raw as u64 * 31 } }
+impl Area for Shape {
+    fn area(self: ref Shape) -> !i32 {
+        match self {
+            Shape.Dot { return fail("no area") }
+            Shape.Square(side) { return side * side }
+        }
+    }
+}
+fn both(comptime T: Type, a: ref T, b: ref T) -> bool where T: Eq { return same(T, a, b) and Eq.eq(b, a) }
+fn main() {
+    let a = Id { raw: 7 }
+    let b = Id { raw: 9 }
+    let t = Tag { raw: 3 }
+    let n: i32 = 6
+    print(a.eq(b))
+    print(Eq.eq(a, a))
+    print(same(Id, a, a))
+    print(both(Id, a, b))
+    print(same(i32, n, n))
+    print(n.eq(5))
+    print(same(Tag, t, t))
+    print(t.hash())
+    let s = Shape.Square(4)
+    let d = Shape.Dot()
+    print(area_or(Shape, s, -1))
+    print(area_or(Shape, d, -1))
+    print(s.area() catch 0)
+}

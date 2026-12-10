@@ -59,14 +59,18 @@ def _subst(ty, self_type):
     return Ty(ty.name, _subst(ty.elem, self_type), ty.size, tuple(_subst(a, self_type) for a in ty.args))
 
 
-def _shape(fn, self_type):
+def _shape(fn, self_type, skip=0):
     params = [(_subst(p.attrs["type"], self_type), p.attrs["mutable"], bool(p.attrs.get("readonly")),
-               p.attrs["comptime"]) for p in fn.attrs["params"]]
+               p.attrs["comptime"]) for p in fn.attrs["params"][skip:]]
     return params, _subst(fn.attrs["return"], self_type), fn.attrs["using"]
 
 
-def expand(nodes, diagnostics):
-    """Check one module's traits and impls and replace them with functions."""
+def expand(nodes, diagnostics, attrs):
+    """Check one module's traits and impls and replace them with functions.
+
+    An impl of a trait this module does not declare is left pending in
+    attrs: only module resolution knows which declaration the name imports.
+    """
     def report(code, message, token): diagnostics.append(Diagnostic(code, message, token, ""))
     traits, local_types = {}, set()
     for n in nodes:
@@ -94,19 +98,27 @@ def expand(nodes, diagnostics):
             for name, bound in n.attrs.get("bounds", {}).items():
                 if name not in generic:
                     report("E220", f"Bound on {name}, which is not a compile-time type parameter", n.token)
-                for trait in bound:
-                    if trait not in traits: report("E220", f"Unknown trait {trait}", n.token)
         if n.kind != "impl":
             out.append(n); continue
         trait, self_type = traits.get(n.value), n.attrs["self_type"]
-        if trait is None:
-            report("E220", f"Unknown trait {n.value}", n.token); continue
         if self_type != Ty(self_type.name) or self_type.name == "Self":
             report("E220", "An impl head is a named type", n.token); continue
         key = (n.value, self_type.name)
         if key in implemented:
             report("E226", f"Conflicting impls of {n.value} for {self_type.name}", n.token); continue
         implemented.add(key)
+        if trait is None:
+            pending, seen = [], set()
+            for m in n.children:
+                if m.value in seen: report("E222", f"Impl provides {m.value} twice", m.token); continue
+                seen.add(m.value)
+                for p in m.attrs["params"]: p.attrs["type"] = _subst(p.attrs["type"], self_type)
+                m.attrs["return"] = _subst(m.attrs["return"], self_type)
+                m.attrs["trait_pending"] = m.value
+                m.value = f"{n.value}__{self_type.name}__{m.value}"
+                pending.append(m); out.append(m)
+            attrs.setdefault("pending_impls", []).append((n.value, self_type, n.token, pending))
+            continue
         required = {m.value: m for m in trait.children}
         provided = {}
         for m in n.children:
@@ -126,15 +138,25 @@ def expand(nodes, diagnostics):
             m.attrs["trait_impl"] = (n.value, name)
             m.value = f"{n.value}__{self_type.name}__{name}"
             out.append(m)
+    if traits: attrs["traits"] = traits
     return out
 
 
 def index(checker):
     """Impl and dispatcher tables, built once module resolution is done."""
-    methods, dispatch = {}, {}
+    methods, dispatch, heads = {}, {}, {}
     for fn in checker.functions.values():
+        if "trait_pending" in fn.attrs:
+            checker.diagnostics.append(Diagnostic("E220", f"Unknown trait in impl method {fn.value}", fn.token, ""))
         tag = fn.attrs.get("trait_impl")
-        if tag: methods.setdefault(tag[1], []).append(fn)
+        if tag:
+            methods.setdefault(tag[1], []).append(fn)
+            # Coherence is per program and per resolved declaration: one impl
+            # of a trait for a type, whichever module wrote it.
+            head = (tag[0], fn.attrs["params"][0].attrs["type"], tag[1])
+            if head in heads:
+                checker.diagnostics.append(Diagnostic("E226", f"Conflicting impls of {tag[0]} for {head[1]}", fn.token, ""))
+            heads[head] = fn
         tag = fn.attrs.get("trait_dispatch")
         if tag: dispatch[tag] = fn
     return methods, dispatch
@@ -167,6 +189,9 @@ def resolve_call(checker, n):
     callee = n.children[0]
     method = callee.value
     dispatch = {trait: fn for (trait, name), fn in checker.trait_dispatch.items() if name == method}
+    # Only traits the calling module declares or imports provide methods.
+    scope = n.attrs.get("trait_scope")
+    if scope is not None: dispatch = {trait: fn for trait, fn in dispatch.items() if trait in scope}
     if not dispatch: return
     owner = callee.children[0]
     qualified = owner.kind == "name" and owner.value in dispatch and not any(owner.value in s for s in checker.scopes)

@@ -1,0 +1,5 @@
+// expect: E221
+import shapes.{Eq,Tag}
+type Id { raw: u32 }
+impl Eq for Id { fn eq(self: ref Id, other: ref Tag) -> bool { return true } }
+fn main() {}
