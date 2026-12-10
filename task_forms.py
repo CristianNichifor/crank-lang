@@ -15,13 +15,14 @@ DEADLINE = "deadline exceeded"
 _FLAG = "__task_cancelled"
 _VALUE = "__task_value"
 _LOOPS = {"while", "for"}
-# Static cost model of the inline cutoff, in estimated cycles. A pooled spawn pays one lock, one
-# broadcast and one worker wake-up before useful work; a callee whose whole static cost is below
-# TASK_SUBMIT_COST runs at the spawn instead. TASK_SUBMIT_COST is measured by
-# tools/task_submit_cost.c: a batch of two trivial tasks cost 1031 ns more pooled than inline
-# (one run, i9-9980HK, 4 threads; batches of 4 and 8 cost 406 and 257 ns per pooled task), about
-# 2500 cycles at the 2.4 GHz base clock. The per-node weights below are estimates, not measured.
-TASK_SUBMIT_COST = 2500
+# Static cost model of the inline cutoff, in estimated cycles. A pooled batch pays one lock, one
+# broadcast and worker wake-ups before useful work, so the cost per pooled task falls as the batch
+# grows; a callee whose whole static cost is below submit_cost(batch) runs at the spawn instead.
+# SUBMIT_COST_BY_BATCH is measured by tools/task_submit_cost.c (one run, i9-9980HK, 4 threads):
+# 1031, 406 and 257 ns more per pooled task than inline for batches of 2, 4 and 8, times the
+# 2.4 GHz base clock (the first rounded up to 2500). The per-node weights below are estimates.
+SUBMIT_COST_BY_BATCH = ((2, 2500), (4, 975), (8, 620))
+TASK_SUBMIT_COST = SUBMIT_COST_BY_BATCH[0][1]  # the cost a lone pooled task or a pair pays
 UNBOUNDED_COST = 1 << 62
 _DEFAULT_NODE_COST = 1
 _NODE_COST = {"call": 5, "index": 2, "slice": 2, "deref": 2, "record": 2, "array": 2, "match": 2}
@@ -72,6 +73,22 @@ def _conflict(first, second):
 
 def _moved_name(argument):
     return argument.kind == "prefix" and argument.value == "move" and argument.children[0].kind == "name"
+
+
+def submit_cost(batch):
+    """Estimated cycles one pooled task of a batch of this many pooled spawns pays over running
+    inline: the measured cost of the largest probed batch not above it, so a batch between two
+    probes is charged the smaller batch's (higher) cost."""
+    cost = TASK_SUBMIT_COST
+    for size, measured in SUBMIT_COST_BY_BATCH:
+        if batch >= size: cost = measured
+    return cost
+
+
+def _spawn_call(statement):
+    """The spawned call of a top-level let name = try spawn scope, f(...), else None."""
+    if statement.kind != "bind" or not _try_of(statement.children[0], "spawn"): return None
+    return statement.children[0].children[0].children[0]
 
 
 def _node_cost(node):
@@ -128,6 +145,7 @@ class _Scope:
         self.parallel = []  # handles a native threaded build may run on a pool worker, not yet waited for
         self.last_parallel = False
         self.parallel_names = {}  # pooled handle -> the locals its arguments name, views and captures included
+        self.batch_estimate = 1  # pooled spawns expected in the current run of consecutive spawns
 
     def updaters(self):
         """Indices of the spawns whose failure can cancel a later spawn or a token read: they set the scope flag."""
@@ -159,6 +177,8 @@ class _Rewriter:
         after = {}
         for index, statement in enumerate(body):
             spawn_bind = statement.kind == "bind" and _try_of(statement.children[0], "spawn")
+            if top and scope is not None and spawn_bind and (index == 0 or _spawn_call(body[index - 1]) is None):
+                scope.batch_estimate = self.batch_estimate(body, index)
             if top and scope is not None and scope.parallel and not spawn_bind:
                 statement.attrs["task_wait"] = scope.parallel  # every pending task ends before any later statement can exit
                 scope.parallel = []
@@ -388,7 +408,8 @@ class _Rewriter:
         elif probed: mode = "checked" if checked else "plain"
         else: mode = ("tracked_checked" if checked else "tracked") if updates else "checked" if checked else "plain"
         token = call.token
-        scope.last_parallel = mode == "plain" and not updates and self.parallel_safe(callee, call) and not self.small(callee, call)
+        scope.last_parallel = (mode == "plain" and not updates and self.parallel_safe(callee, call)
+                               and not self.small(callee, call, scope.batch_estimate))
         if mode == "plain" and fallible: target = call
         else:
             key = (callee.value, mode)
@@ -458,18 +479,44 @@ class _Rewriter:
             pending.extend((node.attrs.get("fields") or {}).values())
         return True
 
-    def small(self, function, call):
-        """Whether the spawn's static cost (static_cost) is below TASK_SUBMIT_COST, so running it at
-        the spawn is cheaper than a pool submission. A ref fn argument adds its body or its function:
-        the callee's own walk sees only a call to the parameter."""
+    def batch_estimate(self, body, start):
+        """How many spawns of the run of consecutive spawns starting at start are expected on the
+        pool. Any other top-level statement waits for the batch, so a run bounds it. Candidates are
+        the parallel-safe direct calls; the cutoff falls as the batch grows, so the count is taken
+        to its fixed point: start from every candidate and drop the ones below the cutoff of the
+        current count until none drops. A conflict split or a flag update can still make the real
+        batch smaller; the estimate does not see them."""
+        costs = []
+        for statement in body[start:]:
+            call = _spawn_call(statement)
+            if call is None: break
+            callee = self.functions.get(call.children[0].value) if call.kind == "call" and call.children[0].kind == "name" else None
+            if callee is None or len(call.children) - 1 != len(callee.attrs["params"]): continue
+            if any(p.attrs["comptime"] for p in callee.attrs["params"]) or not self.parallel_safe(callee, call): continue
+            costs.append(self.spawn_cost(callee, call))
+        count = len(costs)
+        while True:
+            pooled = sum(cost >= submit_cost(count) for cost in costs)
+            if pooled == count: return max(count, 1)
+            count = pooled
+
+    def spawn_cost(self, function, call, limit=TASK_SUBMIT_COST):
+        """static_cost of the spawned call. A ref fn argument adds its body or its function: the
+        callee's own walk sees only a call to the parameter."""
         extra = []
         for param, argument in zip(function.attrs["params"], call.children[1:]):
             if not is_ref_fn_param(param): continue
             if argument.kind == "closure": extra.extend(argument.children)
             elif argument.kind == "name" and argument.value in self.functions: extra.append(self.functions[argument.value])
-        return self.static_cost(function, extra) < TASK_SUBMIT_COST
+        return self.static_cost(function, extra, limit)
 
-    def static_cost(self, function, extra=()):
+    def small(self, function, call, batch=1):
+        """Whether the spawn's static cost is below submit_cost(batch), so running it at the spawn
+        is cheaper than its share of a pool submission."""
+        limit = submit_cost(batch)
+        return self.spawn_cost(function, call, limit) < limit
+
+    def static_cost(self, function, extra=(), limit=TASK_SUBMIT_COST):
         """Estimated cycles of one call, with every function it calls, by _node_cost. A loop or
         recursion is unbounded (its trip count is not static), so such a callee always goes to the pool."""
         cost, seen, pending = 0, set(), [function, *extra]
@@ -481,7 +528,7 @@ class _Rewriter:
                 seen.add(node.value)
             if node.kind in _LOOPS: return UNBOUNDED_COST
             cost += _node_cost(node)
-            if cost >= TASK_SUBMIT_COST: return cost
+            if cost >= limit: return cost
             if node.kind == "call" and node.children[0].kind == "name" and node.children[0].value in self.functions:
                 pending.append(self.functions[node.children[0].value])
             pending.extend(node.children)
