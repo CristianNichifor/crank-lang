@@ -1,18 +1,18 @@
-import core.map.{new_in,add_joined_in,remove,get,len}
+import core.map.{new_in, add_joined_in, remove, get, len}
 fn duplicate() -> !void { return fail("duplicate key") }
 fn main() -> !i32 {
     mut space = try arena(1048576)
     mut m = try new_in(u32, mut space, 4)
-    try add_joined_in(u32, mut space, mut m, [1]u8{107}, 0 as u8, [1]u8{108}, 9)
+    try add_joined_in(u32, mut space, mut m, [1]u8 {107}, 0 as u8, [1]u8 {108}, 9)
     mut i: u32 = 0
     while i < 60 {
-        let first = [2]u8{(97 + i % 26) as u8, (97 + i / 26) as u8}
-        try add_joined_in(u32, mut space, mut m, first, 0 as u8, [1]u8{122}, i)
-        assert(add_joined_in(u32, mut space, mut m, first, 0 as u8, [1]u8{122}, i) == duplicate())
-        assert(remove(u32, mut m, [4]u8{(97 + i % 26) as u8, (97 + i / 26) as u8, 0, 122}))
+        let first = [2]u8 {(97 + i % 26) as u8, (97 + i / 26) as u8}
+        try add_joined_in(u32, mut space, mut m, first, 0 as u8, [1]u8 {122}, i)
+        assert(add_joined_in(u32, mut space, mut m, first, 0 as u8, [1]u8 {122}, i) == duplicate())
+        assert(remove(u32, mut m, [4]u8 {(97 + i % 26) as u8, (97 + i / 26) as u8, 0, 122}))
         i += 1
     }
-    assert_eq(try get(u32, mut m, [3]u8{107, 0, 108}), 9)
+    assert_eq(try get(u32, mut m, [3]u8 {107, 0, 108}), 9)
     print("joined churn ok", len(u32, mut m))
     return 0
 }
