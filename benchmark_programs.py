@@ -286,7 +286,9 @@ def build_commands(workload, dest, tools):
     commands['go'] = [tools['go'], 'build', '-trimpath', '-o', str(dest / 'go/program'), str(port / 'main.go')]
     if tools['zig']:
         libc = ['-lc'] if workload == 'expressions' else []
-        commands['zig'] = [tools['zig'], 'build-exe', '-O', 'ReleaseSafe', *libc,
+        # Zig tunes for the build host by default; baseline keeps it on the
+        # portable x86-64 target the C, Rust, Go and Crank builds use.
+        commands['zig'] = [tools['zig'], 'build-exe', '-O', 'ReleaseSafe', '-mcpu', 'baseline', *libc,
                            str(port / 'main.zig'), '-femit-bin=' + str(dest / 'zig/program')]
     return commands
 
