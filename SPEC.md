@@ -768,6 +768,42 @@ copyable T copies without consuming its source, and an owning T requires explici
 
 A compilation admits 256 distinct instances, at most 64 concrete storage levels for a layout involving generic data, and 4096 characters per generic display name. Exceeding these bounds produces E183. Declaration cycles, including expanding dependencies in unused templates, are rejected. The [generic data contract](docs/GENERIC-DATA-CONTRACT.md) specifies identity, admission and storage behavior.
 
+## Slabs and ids
+
+`Slab(T)` is an owning, append-only sequence of copyable `T`; `Id(T)` is a
+copyable 32-bit index into a slab. Both are compiler-known types. A slab has
+the `Buffer(T)` layout and an id the `u32` layout on every backend.
+
+- `slab_reserve(T, capacity) -> !Slab(T)` allocates;
+  `slab_push(mut slab, value) -> !Id(T)` appends and fails with "slab full"
+  at capacity, leaving the length and every existing id unchanged.
+- `slab[id]` is a place (read, write, field access); `slab.len` is a
+  `usize`; `slab_clear(mut slab)` sets the length to zero.
+- Only `slab_push` creates an id. An id has no literal, no cast and no
+  arithmetic; `==` and `!=` compare ids, and `id_index(id) -> usize` reads
+  the index for printing and hashing. `print` rejects an id and any value
+  that contains one (E249, E193).
+- A slab is indexed only by an `Id` of its element type, and an id indexes
+  only a slab (E240). A type may mention itself through `Id`: the id is
+  fixed-size, so E121 does not apply.
+- A slab is not a buffer: buffer mutation intrinsics and `buffer_capacity`
+  reject it (E247). It has no ranges and no `clone` (E243): a view or a
+  copy would let ids reach elements outside the slab that minted them.
+
+Diagnostics use the handles range: E240 wrong index or slab type, E243 ids
+or slab storage leaving the slab, E246 non-copyable element, E247 slab or
+buffer operand mismatch, E248 `id_index` operand, E249 id used as a number.
+E241, E242 and E244 are reserved for the brand rules below.
+
+**Bounds check.** `slab[id]` is bounds-checked on all four backends and
+traps R004 when `id_index(id) >= slab.len`. This is observable today only
+for an id that outlives `slab_clear` or that indexes a different slab of
+the same element type; both trap or read a live element of the indexed slab,
+never memory outside it. The brand rules H1 to H7 of
+[docs/HANDLES-DESIGN.md](docs/HANDLES-DESIGN.md) are not implemented: no
+proof is recorded, so "Proven check elision" lists no slab entry and no
+backend removes this check.
+
 ## Owned byte builder
 
 `ByteBuf` is an opaque move-only owning type, with ordinary aggregate/error-result
