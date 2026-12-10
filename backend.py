@@ -1191,7 +1191,6 @@ class CBackend:
         self.line("#if UNI_THREADS")
         initial = "".join(f", .a{i}={value}" for i, value in enumerate(values))
         self.line(f"uni_task_frame_{key} {frame} = {{.task={{uni_task_run_{key}, 0}}{initial}}};")
-        self.line(f"uni_task_submit(&{frame}.task);")
         self.line("#else")
         self.line(f"{local} = {self.internal_call(name, f'{symbol}({chr(44).join(values)})')};")
         self.line("#endif")
@@ -1199,10 +1198,14 @@ class CBackend:
         self.__dict__.setdefault("task_frames", {})[n.value] = (frame, local)
 
     def task_wait(self, handles):
+        """Runs the consecutive spawns of one batch: a single submission, then their results."""
+        frames = [self.task_frames.pop(handle) for handle in handles]
+        group = self.fresh("task_group")
         self.line("#if UNI_THREADS")
-        for handle in handles:
-            frame, local = self.task_frames.pop(handle)
-            self.line(f"uni_task_wait(&{frame}.task); {local} = {frame}.result;")
+        self.line(f"uni_task *{group}[] = {{{', '.join(f'&{frame}.task' for frame, _ in frames)}}};")
+        self.line(f"uni_task_group({group}, {len(frames)});")
+        for frame, local in frames:
+            self.line(f"{local} = {frame}.result;")
         self.line("#endif")
 
     def stmt(self, n):

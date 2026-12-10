@@ -53,7 +53,7 @@ class TaskScopeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             for threads in ("1", "4"):
                 native = build(PARALLEL, Path(folder) / threads, "--target", "native", "--threads", threads)
-                self.assertIn("uni_task_submit", "".join(p.read_text() for p in (native / ".native-cache").glob("*.c")))
+                self.assertIn("uni_task_group(u_task_group", "".join(p.read_text() for p in (native / ".native-cache").glob("*.c")))
                 self.assertEqual(run(native / "program").stdout.splitlines(), interpreter, threads)
                 symbols = subprocess.run(["nm", native / "program"], capture_output=True, text=True, check=True).stdout
                 pools = [line.split()[1] for line in symbols.splitlines() if line.endswith(" uni_pool")]
@@ -64,6 +64,70 @@ class TaskScopeTest(unittest.TestCase):
                 expected = run(plain / "program", check=False)
                 done = run(threaded / "program", check=False)
                 self.assertEqual((done.returncode, done.stdout, done.stderr), (expected.returncode, expected.stdout, expected.stderr), fixture.name)
+
+    def test_small_callee_runs_inline_and_a_loop_goes_to_the_pool(self):
+        source = """fn sq(x: i64) -> i64 {
+    return x * x + 1
+}
+
+fn spin(x: i64) -> i64 {
+    mut acc: i64 = 0
+    mut i: i64 = 0
+    while i < x {
+        acc += i
+        i += 1
+    }
+    return acc
+}
+
+fn fan(base: i64) -> !i64 {
+    mut total: i64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, sq(base)
+        let b = try spawn tasks, sq(base + 1)
+        let c = try spawn tasks, spin(base)
+        let d = try spawn tasks, spin(base + 1)
+        total = try task.join(move a) + try task.join(move b) + try task.join(move c) + try task.join(move d)
+    }
+    return total
+}
+
+fn main() {
+    print("fan", fan(40) catch -1)
+}
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            fixture = Path(folder) / "small.uni"
+            fixture.write_text(source)
+            self.agree(fixture, ["fan 4883"])
+            native = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4")
+            text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
+            self.assertIn("uni_task_group(u_task_group", text)
+            self.assertEqual(text.count("typedef struct { uni_task task;"), 2, "only the loop callee gets a task frame")
+            self.assertEqual(run(native / "program").stdout, "fan 4883\n")
+
+    def test_spawn_in_an_imported_module(self):
+        library = """fn sq(x: i64) -> i64 {
+    return x * x
+}
+
+export fn fan(base: i64) -> !i64 {
+    mut total: i64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, sq(base + 1)
+        let b = try spawn tasks, sq(base + 2)
+        total = try task.join(move a) + try task.join(move b)
+    }
+    return total
+}
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "fanlib.uni").write_text(library)
+            fixture = Path(folder) / "main.uni"
+            fixture.write_text('import fanlib.{fan}\n\nfn main() {\n    print("fan", fan(3) catch -1)\n}\n')
+            self.agree(fixture, ["fan 41"])
+            native = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4")
+            self.assertEqual(run(native / "program").stdout, "fan 41\n")
 
     def test_spawn_argument_errors_point_at_the_spawn(self):
         for name, (code, place) in SPAWN_ERRORS.items():

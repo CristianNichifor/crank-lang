@@ -64,8 +64,15 @@ static void *uni_pool_worker(void *unused) {
     }
     return 0;
 }
-static void uni_task_submit(uni_task *task) {
-    if (UNI_THREADS < 2) { task->run(task); task->state = 2; return; }
+/* Runs a batch of consecutive spawns and returns when every one has ended:
+   one lock and one broadcast submit all but the first, the caller runs the
+   first, then takes back in one pass the tasks no worker has started. */
+static void uni_task_group(uni_task **tasks, unsigned n) {
+    if (UNI_THREADS < 2 || n < 2) {
+        for (unsigned i = 0; i < n; i++) tasks[i]->run(tasks[i]);
+        return;
+    }
+    unsigned queued = 0;
     pthread_mutex_lock(&uni_pool.lock);
     if (!uni_pool.started) {
         uni_pool.started = 1;
@@ -74,31 +81,34 @@ static void uni_task_submit(uni_task *task) {
             if (!pthread_create(&thread, 0, uni_pool_worker, 0)) pthread_detach(thread);
         }
     }
-    if (uni_pool.count == UNI_TASK_QUEUE) {
-        pthread_mutex_unlock(&uni_pool.lock);
-        task->run(task); task->state = 2;
-        return;
+    for (unsigned i = 1; i < n && uni_pool.count < UNI_TASK_QUEUE; i++, queued++) {
+        uni_pool.queue[(uni_pool.head + uni_pool.count) % UNI_TASK_QUEUE] = tasks[i];
+        uni_pool.count++;
     }
-    uni_pool.queue[(uni_pool.head + uni_pool.count) % UNI_TASK_QUEUE] = task;
-    uni_pool.count++;
-    pthread_cond_signal(&uni_pool.work);
+    if (queued == 1) pthread_cond_signal(&uni_pool.work);
+    else if (queued) pthread_cond_broadcast(&uni_pool.work);
     pthread_mutex_unlock(&uni_pool.lock);
-}
-static void uni_task_wait(uni_task *task) {
-    if (UNI_THREADS < 2) return;
+    tasks[0]->run(tasks[0]);
+    for (unsigned i = 1 + queued; i < n; i++) tasks[i]->run(tasks[i]);
+    if (!queued) return;
+    unsigned taken = 0;
+    uni_task *mine[UNI_TASK_QUEUE];
     pthread_mutex_lock(&uni_pool.lock);
-    if (task->state == 0) {
-        for (unsigned i = 0; i < uni_pool.count; i++) {
-            unsigned slot = (uni_pool.head + i) % UNI_TASK_QUEUE;
-            if (uni_pool.queue[slot] == task) { uni_pool.queue[slot] = 0; break; }
+    for (unsigned i = 1; i <= queued; i++) {
+        if (tasks[i]->state) continue;
+        for (unsigned j = 0; j < uni_pool.count; j++) {
+            unsigned slot = (uni_pool.head + j) % UNI_TASK_QUEUE;
+            if (uni_pool.queue[slot] == tasks[i]) { uni_pool.queue[slot] = 0; break; }
         }
-        task->state = 1;
-        pthread_mutex_unlock(&uni_pool.lock);
-        task->run(task);
-        task->state = 2;
-        return;
+        tasks[i]->state = 1;
+        mine[taken++] = tasks[i];
     }
-    while (task->state != 2) pthread_cond_wait(&uni_pool.done, &uni_pool.lock);
+    pthread_mutex_unlock(&uni_pool.lock);
+    for (unsigned i = 0; i < taken; i++) { mine[i]->run(mine[i]); mine[i]->state = 2; }
+    if (taken == queued) return;
+    pthread_mutex_lock(&uni_pool.lock);
+    for (unsigned i = 1; i <= queued; i++)
+        while (tasks[i]->state != 2) pthread_cond_wait(&uni_pool.done, &uni_pool.lock);
     pthread_mutex_unlock(&uni_pool.lock);
 }
 #endif
