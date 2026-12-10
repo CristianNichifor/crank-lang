@@ -135,8 +135,10 @@ class CBackend:
             if ty not in self.types:
                 name = f"uni_cfn_{len(self.types)}"
                 signature = ty.args[0]
-                params = ", ".join(self.ctype(p) for p in signature.args) or "void"
-                self.types[ty] = (name, f"typedef {self.ctype(signature.elem)} (*{name})({params});")
+                # C spellings (int64_t, not the guest's uni_i64) so the typedef is
+                # the exact type of the C prototype that receives it.
+                params = ", ".join(c_type_name(p, None) for p in signature.args) or "void"
+                self.types[ty] = (name, f"typedef {c_type_name(signature.elem, None)} (*{name})({params});")
             return self.types[ty][0]
         record = self.ir.records.get(ty.name) if not ty.args else None
         if record is not None and getattr(record, "attrs", {}).get("c_layout"): return f"struct {ty.name}"
