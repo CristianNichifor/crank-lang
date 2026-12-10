@@ -21,6 +21,19 @@ It builds on these existing contracts and does not change them:
   `core:` is the standard library on top of it, imports are qualified, and
   **allocators and capabilities are explicit arguments; there is no implicit
   allocator or capability context.**
+- One failure rule (owner decision): every fallible operation is written with
+  `try` (or `catch`) on the line where it can fail. No failure is stored and
+  reported later; sticky or deferred failure is not used (evidence:
+  `perf/slab-reserve-proof` d70cb4f).
+- One user-facing memory bound, `--memory-limit <bytes with units>`, on all
+  backends (`--wasm-memory-pages` stays as an alias). Calls are qualified
+  (`task.join(h)`, never `h.join()`).
+
+This document supersedes the earlier concurrency design on branch
+`docs/design-concurrency` (65a0f03, registry id D4 in
+[DESIGN-ORDER.md](DESIGN-ORDER.md)). Points kept from it are cited inline as
+"(from D4, ...)"; section 10 lists what was kept, changed and dropped, with
+the reason for each.
 
 ## 1. Goals and non-goals
 
@@ -61,7 +74,7 @@ when collection roots land.
 ### 2.2 Scopes, spawn and join
 
 Proposed grammar additions, both expressions (`task_scope` has type `!void`,
-`spawn` has type `Task(T)`):
+`spawn` has type `!Task(T)`):
 
 ```ebnf
 expression = ... | "task_scope" identifier "=" expression block
@@ -89,8 +102,8 @@ fn checksum_pair(executor: task.Executor, files: fs.Files,
     mut total: u64 = 0
     try task_scope tasks = task.scope(executor, task.Policy.fail_fast) {
         let cancel = task.cancel_token(tasks)
-        let a = spawn tasks, checksum(files, left, mut left_scratch, cancel)
-        let b = spawn tasks, checksum(files, right, mut right_scratch, cancel)
+        let a = try spawn tasks, checksum(files, left, mut left_scratch, cancel)
+        let b = try spawn tasks, checksum(files, right, mut right_scratch, cancel)
         total = try task.join(move a)
         total += try task.join(move b)
     }
@@ -106,7 +119,13 @@ Rules:
 - `spawn scope, f(args)` takes a direct call to a named function. Crank has no
   closures, so there is no capture list to reason about: the argument list is
   the complete set of things the task can touch.
-- `spawn` yields `Task(T)` where the function returns `T` or `!T`. A handle is
+- `spawn` yields `!Task(T)` where the function returns `T` or `!T`, and is
+  written `try spawn` (one failure rule): an executor that cannot enqueue the
+  task (a full pool arena) fails at the `spawn` line with `allocation failed`
+  and the task does not run. The sequential executor never fails here, and the
+  compiler drops the test when the executor is statically `task.sequential()`.
+  The task's own result is not a spawn failure; it is delivered by
+  `task.join` or at the closing brace. A handle is
   an owning value whose origin is the scope; it cannot leave the block (the
   existing origin analysis applies). It may be held in a local or in a
   `Buffer(Task(T))` declared inside the block, which is how a loop fans out.
@@ -117,7 +136,9 @@ Rules:
   and a propagated `try` failure. `return`, `break` and `continue` that would
   leave the block are rejected (E307), because they would have to discard the
   errors of unjoined tasks silently. Assign to an outer `mut` binding and
-  leave after the scope instead.
+  leave after the scope instead. (D4 allowed `return` out of a scope after an
+  implicit join; rejected here because the selected error would have nowhere
+  to go.)
 - The `task_scope` expression is error-valued (`!void`). The existing rule
   "ignoring an error-valued expression is rejected" applies, so it is written
   with `try` or `catch`; a scope cannot fail silently.
@@ -128,7 +149,7 @@ The policy is an explicit argument, not a default:
 
 | Policy | A task returns an error | Scope result |
 | --- | --- | --- |
-| `task.Policy.fail_fast` | cancellation is requested for the scope | the selected error, below |
+| `task.Policy.fail_fast` | cancellation is requested for every task of the scope with a **higher spawn index** (from D4, "Cancellation") | the selected error, below |
 | `task.Policy.join_all` | nothing; siblings continue | the selected error, below |
 
 Selecting the error, in order:
@@ -144,13 +165,19 @@ An error already delivered through an explicit `task.join` belongs to the
 caller (it may `catch` it) and is not reported a second time.
 
 Spawn order, not completion time, breaks ties, so the result is a function of
-which tasks failed, not of when.
+which tasks failed, not of when. Because `fail_fast` cancels only tasks after
+the failing one, the lowest-index task that fails on its own is never
+cancelled by a sibling, so under every schedule the same task fails and the
+scope result is the same (from D4, "Cancellation"). An error leaving the block
+body cancels all tasks; it wins by rule 1, so this stays deterministic.
 
 ### 2.4 What may cross a spawn (proposed E300-E307)
 
 These codes sit in E300-E309 because every E2xx block is owned: E210-E219 C
-interop, E220-E239 traits, E250-E269 the `scope`/`spawn` design on
-`docs/design-concurrency`, E290-E299 collection imports.
+interop, E220-E239 traits, E240-E249 handles, E270-E279 context sets,
+E290-E299 collection imports. E250-E269 and R020-R029 belonged to the
+superseded D4 design; they stay unassigned so that no old fixture or note
+changes meaning. E308 is reserved for the error-path rule of section 2.5.
 
 Every `spawn` argument is classified. This is the only new static analysis;
 it reuses binding origins and root exclusivity.
@@ -165,6 +192,17 @@ it reuses binding origins and root exclusivity.
 | Capability value not marked shareable | lent to exactly one task, like `mut` | locked |
 | `task.Cancel` | copied | none |
 | `task.Scope` (nested spawn into the same scope) | shared | none |
+| `Slab`, `Pool`, `Box` (default domain) | owners: `move` or `mut` lend | as the owner rows |
+| `Handle(T)` | copied; checked on every use | none |
+| `Id(T)` | only beside a lend of its slab in the same `spawn` | as the slab's lend |
+| Disjoint `mut` parts from `slices.chunks_mut(mut data, n)` iteration | each part lent to one task | the whole root is locked |
+
+The last four rows come from D4 and the registry's item 6 ("D4's type table
+has no rows for D2 and D3 types"). Disjoint mutation of one buffer is only by
+`chunks_mut` iteration in the first slices, where each iteration binding is a
+distinct root; proving two explicit ranges disjoint is a later slice (from
+D4, "Checking rules", item 2). A spawned generic function is checked after
+specialisation, like any call (from D4).
 
 Rejected, with proposed diagnostics:
 
@@ -178,14 +216,28 @@ Rejected, with proposed diagnostics:
 | E305 | a spawned function reaches an `extern "C"` function that is not declared safe for concurrent calls |
 | E306 | a `task_scope` expression whose result is ignored (existing ignored-error rule, restated for the new form) |
 | E307 | `return`, `break` or `continue` leaving a `task_scope` block |
+| E308 | reading a place lent `mut` to a task of a failed scope before reassigning it, on the `catch` path (section 2.5; reserved, specified in C2) |
 
 Parent bindings locked or frozen by a spawn stay so until the closing brace
-of the scope, not until the join. This is deliberately coarse: it needs no
-flow-sensitive "joined yet" analysis and keeps incremental summaries small.
+of the scope, not until the join. This is D4's "loans last to the end of the
+scope": `origins.py` records each spawn's roots on the scope instead of
+releasing them after the call, and every later statement, including other
+spawns, is checked with the existing `check_read`/`check_write`. This is deliberately coarse: it needs
+no flow-sensitive "joined yet" analysis and keeps incremental summaries small.
 
 A returned owner comes back through `task.join`. If it was allocated in a
 lent arena, the existing arena provenance rules tie it to that arena, which
-by construction outlives the scope.
+by construction outlives the scope. (D4 instead rejected any arena provenance
+crossing a task, its E260, because its arenas could not be lent at all.)
+
+### 2.5 Places lent `mut` to a failed scope (from D4, decision D4-4)
+
+When a scope fails, a task that was cancelled or failed may have stopped
+half-way through writing a place lent to it `mut`. Its contents are valid
+values but depend on the schedule. If the parent `catch`es the scope's error,
+reading such a place before reassigning it is rejected (proposed E308). On
+the success path every task ran to completion and nothing is restricted. The
+soundness argument goes into SPEC.md before slice C2 lands.
 
 ## 3. Capabilities and allocators
 
@@ -218,7 +270,19 @@ Consequences for tasks:
   an exclusive lend (section 2.4), so one arena is never bumped from two
   tasks. The bookkeeping of a parallel executor (task records, per-task
   stacks, result slots) comes from the arena given to `thread.pool`, and its
-  exhaustion is the ordinary `allocation failed` error from `spawn`.
+  exhaustion is the ordinary `allocation failed` error at `try spawn`.
+- **Interface lock 6 needs an amendment.** [DESIGN-ORDER.md](DESIGN-ORDER.md)
+  lock 6 says an `Arena` stays on the task that created it. Lending
+  `mut arena` to one task contradicts its wording, not its purpose: the arena
+  is never bumped from two tasks, never moves (D4-3 holds), and outlives the
+  task because the scope joins first. Recommendation: amend lock 6 to "an
+  arena never moves to another task; it may be lent `mut` to exactly one task
+  for the rest of the scope". Until the owner accepts that, slices C1 to C3
+  need not wait: under strategy A the lend is an ordinary call, and C4
+  (the first parallel slice) is the one that must not start without it.
+- **Memory bound.** Pool stacks, task records and (on Wasm) the shared
+  memory maximum all count against the one `--memory-limit`; there is no
+  per-thread or per-task limit flag.
 - **The process/instance default allocator** (`buffer`, `clone`, ...) stays
   usable from tasks. It only needs to be thread-safe in artifacts that link a
   parallel executor (section 5).
@@ -260,7 +324,7 @@ Consequences for tasks:
 | Task catches `task cancelled` and returns success | allowed; the value is delivered if joined, otherwise dropped |
 | Task returns its own error | per policy, section 2.3 |
 | Task traps (bounds, overflow, failed assertion) | the whole program or instance aborts, exactly as a trap does today. Traps are not converted into task errors and sibling cleanup does not run |
-| `spawn` cannot obtain executor storage | the task does not run and its handle joins as `allocation failed`; cannot happen with the sequential executor |
+| `spawn` cannot obtain executor storage | `try spawn` fails on that line with `allocation failed` and the task does not run; cannot happen with the sequential executor |
 | `task.join` on a handle from another scope | impossible by E303 |
 
 Because cancellation only surfaces at `try`, the "cancel-safety" hazard of
@@ -297,12 +361,21 @@ existing structured-exit cleanup plus the selection in section 2.3.
 
 | Backend | Work |
 | --- | --- |
-| Interpreter | a scope object and eager calls in `runtime.py`; it is the oracle |
+| Interpreter | a scope object and eager calls in `runtime.py`; tasks share the one `steps` budget (from D4); it is the oracle |
 | Native C | plain C locals and a direct call; no new runtime header |
 | Clang Wasm | same emitted C |
 | Direct Wasm | a frame slot and a direct `call`; no new imports, no new section |
 
 No stack switching, no threads, no allocation, and no host contract change.
+
+Compiler work shared by every strategy (from D4, "Lowering" and "Checking
+rules"): IR nodes `task_scope`, `spawn` and `join` in `ir.py`,
+`ir_verify.py` and `immutable_ir.py`; `liveness.py` treats the closing brace
+as a use of every lent root and every `Task`; `function_effects.py` adds the
+three nodes to `_KNOWN_NODES` (it fails closed on unknown nodes) and gains a
+`may_spawn` flag. Strategy B also needs, per spawned callee signature, a
+synthesised frame record and thunk `fn thunk(frame: mut Frame)`, generated
+the way `Lowerer.specialize` generates functions.
 
 ### 5.2 Strategy B
 
@@ -323,7 +396,12 @@ Workers, Node `worker_threads`, or wasi-threads). It needs
 `-pthread`/`--shared-memory`, a per-thread shadow stack and TLS area, a lock
 in the instance allocator, and, in browsers, cross-origin isolation for
 `SharedArrayBuffer`. The host contract gains a "start worker with this
-entry and argument" import; the no-reentry guard becomes per thread.
+entry and argument" import; the no-reentry guard becomes per thread. Each
+worker instantiates the same module on the shared memory, so Wasm globals
+(shadow stack pointer) are per thread without extra TLS work (from D4). The
+shared memory's maximum is derived from `--memory-limit`. Thread creation
+through a host import is a recorded departure, wasi-threads shape (decision
+D4-5).
 
 **Direct Wasm.** Needs atomic opcodes and the shared-memory flag in the
 encoder, a lock in `wasm_allocator.py`'s free list, and per-thread shadow
@@ -376,10 +454,15 @@ follow phase 5 planning.
 - Strategy B fixtures must be schedule-independent by construction (results
   joined in spawn order, no `print` from tasks) and are compared with their
   own strategy A result.
-- Under strategy B with `fail_fast`, which siblings were cancelled before
-  failing on their own is schedule-dependent. The guarantee is: the scope
-  result is the lowest-spawn-index error among tasks that actually failed
-  with their own error in that run.
+- Under strategy B with `fail_fast`, which higher-index siblings were
+  cancelled before failing on their own is schedule-dependent, but the scope
+  result is not: the lowest-index task that fails on its own is never
+  cancelled (section 2.3), so its error is selected under every schedule.
+  What may differ is side effects of the cancelled tasks, which section 2.5
+  makes unreadable on the error path.
+- Wasm atomics are sequentially consistent only; any weaker ordering the
+  runtime uses natively is a valid refinement, so the Wasm backends use
+  `seq_cst` throughout (from D4).
 
 ## 6. Zero cost when unused
 
@@ -441,7 +524,7 @@ section 6 checks. Numeric targets are targets, not measurements.
 | C1 | `base:task` with strategy A: `task_scope`, `spawn`, `join`, policies, scope result selection, E300-E303, E306 and E307 | nothing (no Host capability needed) | all task fixtures agree on four backends; every E30x in scope has a rejection fixture; artifacts of existing benchmark programs byte-identical; count gate passes with zero increase; a `tasks-fanout` benchmark is added and within the per-spawn target of section 6 |
 | C2 | Cancellation: `Cancel`, `check`, `request_cancel`, `scope_under`, cleanup under cancellation | C1 | fixtures cover each row of section 4.2 on four backends; `live_allocations()` is 0 after every cancelled fixture; sanitizer fixtures clean |
 | C3 | Spawn argument classification (E304), lend and freeze locking of parent roots, `Buffer(Task(T))` fan-out | C1 | one accept and one reject fixture per row of the section 2.4 table; no change to diagnostics of existing rejection fixtures |
-| C4 | Native strategy B: `core:thread` pool behind a Host thread capability, atomic counters, E305 | C2, C3, phase 2 capabilities | ThreadSanitizer clean on all task fixtures; strategy B result equals strategy A on every schedule-independent fixture over 200 runs; no `pthread_` symbol in artifacts that do not import `core:thread`; parallel benchmark at least 3x faster than strategy A on 4 workers (wall time, secondary evidence) |
+| C4 | Native strategy B: `core:thread` pool behind a Host thread capability, atomic counters, E305 | C2, C3, phase 2 capabilities, lock 6 amended (section 3) | ThreadSanitizer clean on all task fixtures; strategy B result equals strategy A on every schedule-independent fixture over 200 runs; no `pthread_` symbol in artifacts that do not import `core:thread`; `par-checksum` (from D4: checksum a generated buffer in chunks, fold in spawn order; ports in C pthreads, Rust `thread::scope`, Go, Zig) pool-of-4 summed per-thread instructions (`perf_event_open` with inherit) within +1% of strategy A plus a fixed per-task budget; wall time at least 3x faster on 4 workers (secondary evidence) |
 | C5 | Deadlines and cancellable blocking I/O on native | C4, phase 2 clock and file capabilities | a task blocked in a read observes cancellation within a stated bound in a fixture; no fixture leaks a file descriptor |
 | C6 | Clang Wasm strategy B under a threads-capable host; then Direct Wasm atomics, allocator lock, per-thread shadow stacks | C4 | same fixtures as C4 under Node workers on both Wasm backends; module without `core:thread` has unchanged import section and no shared-memory flag |
 | C7 | Strategy C: `suspends` effect, IR state machines, `resume` host export | C2, phase 5 planning | 10,000 concurrently suspended tasks complete in one thread on four backends; bytes per suspended task reported by the benchmark; functions without the effect emit byte-identical bodies |
@@ -454,10 +537,9 @@ unchanged semantics.
 
 ## 9. Open questions, with a recommendation each
 
-1. **Is `spawn` error-valued?** Recommended: it returns `Task(T)` directly,
-   and an executor that fails to enqueue stores `allocation failed` in the
-   handle. This keeps one failure path (the join) and one spelling for all
-   executors.
+1. **Is `spawn` error-valued?** Decided by the one failure rule: yes,
+   `!Task(T)`, written `try spawn` (section 2.2). Storing an enqueue failure
+   in the handle would be deferred failure.
 2. **Token through derived capabilities or an extra parameter on every
    blocking function?** Recommended: derived capabilities
    (`fs.cancellable(files, cancel)`), so library signatures do not double.
@@ -473,3 +555,24 @@ unchanged semantics.
    strategy B.
 7. **Where strategy C goes relative to phase 5.** Recommended: decide after
    C3, when WASI and Component Model async requirements are concrete.
+
+## 10. Relation to the superseded design (D4, `docs/design-concurrency`)
+
+The owner decisions of 2026-12-10 on D4 (DESIGN-ORDER.md section 5) are
+carried over where the newer model keeps their substance:
+
+| D4 point | Here | Reason |
+| --- | --- | --- |
+| D4-1 threads first, no `async` keyword | kept: strategy B before C; C uses an inferred `suspends` effect, not a keyword, and is after the phase 4 exit | same conclusion; revisit with WASI 0.3 evidence |
+| D4-2 tasks borrow from the enclosing scope, shared or `mut` to one task | kept (section 2.4) | lexical scope joins first, so origins prove it with no annotation |
+| D4-3 an arena never moves to another task | kept; lending `mut` to one task is new and needs lock 6 amended (section 3) | explicit allocators are passed as arguments, so a task must be able to receive one |
+| D4-4 `mut`-lent places unreadable on the error path | kept as section 2.5, E308 | schedule-dependent contents |
+| D4-5 Wasm thread creation by host import | kept (section 5.2) | thread creation is not standardised |
+| D4-6 `Spawn` minted from `Host` | kept in substance: `thread.pool(host_threads, ...)` is the only parallel executor; `task.sequential()` grants nothing | lock 2 |
+| D4-7 atomic arithmetic wraps | deferred with atomics | atomics are not in phase 4 here |
+| `fail_fast` cancels only higher spawn indexes | kept (section 2.3) | makes the scope result schedule-independent |
+| Scope-long loans in `origins.py`, `chunks_mut` disjoint parts, D2 type rows, IR frame/thunk synthesis, `_KNOWN_NODES`, seq_cst on Wasm, per-instance Wasm globals, `par-checksum` gates | kept, cited inline | sound and independent of the surface syntax |
+| `scope` requiring `using Spawn` (E251), hidden context copied into tasks | dropped | no implicit capability context (owner decision); the executor is an argument, so X1 is not a prerequisite |
+| `return` out of a scope after an implicit join | dropped; E307 | the selected error would have nowhere to go |
+| Arena provenance never crosses a task (E260) | dropped | a lent arena outlives the scope, so returned owners are sound |
+| SPSC channels, `Atomic(T)` with orderings (E256-E258), Wasm threads build profile (E259), deadlock trap (R020) | deferred to a later `core:sync` slice with its own evidence | phase 4 exit needs neither; `task.join` with helping cannot deadlock, and without channels no program needs a second runnable task. D4's Kahn-network argument (scopes, joins and SPSC channels are schedule-independent) is the starting point for that slice |
