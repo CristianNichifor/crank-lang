@@ -89,13 +89,11 @@ fn reject(state: mut State, code: u8, token_index: usize) -> !void {
     return fail("parse error")
 }
 
-fn expect(source: []u8, tokens: []Token, state: mut State, expected: u64) -> !usize {
+fn expect(source: []u8, tokens: []Token, state: mut State, expected: u64) -> !void {
     let index = current(tokens, mut state)
-    if !is_text(source, tokens, index, expected) {
-        try reject(mut state, 2, index)
-        return index
-    }
-    return take(tokens, mut state)
+    if !is_text(source, tokens, index, expected) { try reject(mut state, 2, index) }
+    take(tokens, mut state)
+    return
 }
 
 fn identifier(tokens: []Token, state: mut State) -> !usize {
