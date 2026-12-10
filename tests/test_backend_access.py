@@ -8,9 +8,9 @@ def accepts(plan, **values):
         left = values[check.left]
         right = values[check.right] if isinstance(check.right, str) else check.right
         if check.unsigned:
-            # Unsigned comparison is legal only after earlier guards ruled out
-            # negative inputs. This assertion tests guard ordering as well.
-            assert left >= 0 and right >= 0
+            # Model the C reinterpretation as u64; lengths stay below 2**63.
+            assert 0 <= values['length'] < (1 << 63)
+            left, right = left % (1 << 64), right % (1 << 64)
         invalid = {'<': left < right, '>': left > right, '>=': left >= right}[check.relation]
         if invalid:
             return False

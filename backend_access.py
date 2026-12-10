@@ -7,7 +7,10 @@ class BoundsCheck:
     left: str
     relation: str
     right: str | int
-    # Compare as nonnegative magnitudes only after preceding signed checks pass.
+    # Compare both operands reinterpreted as u64. Every length stays below
+    # 2**63, so a negative signed operand becomes at least 2**63 and fails
+    # any unsigned comparison against a length, or against a value already
+    # checked to lie within one.
     unsigned: bool = False
 
 
@@ -20,14 +23,12 @@ class AccessPlan:
 
 def plan_index():
     return AccessPlan((("index", True), ("length", False)), (
-        BoundsCheck("index", "<", 0),
         BoundsCheck("index", ">=", "length", unsigned=True),
     ), result="index")
 
 
 def plan_range():
     return AccessPlan((("start", True), ("end", True), ("length", False)), (
-        BoundsCheck("start", "<", 0),
-        BoundsCheck("end", "<", "start"),
         BoundsCheck("end", ">", "length", unsigned=True),
+        BoundsCheck("start", ">", "end", unsigned=True),
     ))
