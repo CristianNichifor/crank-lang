@@ -302,7 +302,7 @@ class ModuleLoader:
         trait_scope, trait_checks = self._resolve_traits(program, index, entry, decls, renamed, imported, mapping, public)
         trait_ids = tuple(sorted(trait_scope.values()))
         # for-in over a user type resolves the Iter trait this module can see.
-        iter_ids = tuple(trait for trait in trait_ids if trait.split("__", 1)[-1] == "Iter")
+        iter_ids = tuple(trait for trait in trait_ids if trait.split("__", 1)[-1] in {"Iter", "IterMut"})
         def ty(t, context, parameters, strict=False, argument=False):
             if not isinstance(t,Ty): return t
             name = t.name if t.name in parameters else mapping.get(t.name, t.name)

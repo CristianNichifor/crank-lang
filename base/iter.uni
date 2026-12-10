@@ -10,3 +10,15 @@ export trait Iter {
     fn item(self: ref Self, cursor: Cursor) -> Item
     fn advance(self: ref Self, cursor: Cursor) -> Cursor
 }
+
+// for mut x in PLACE lowers to the same loop with x a mutable alias of the
+// item (docs/ITERATION.md). item is a mutable-alias return: one return mut PLACE.
+export trait IterMut {
+    type Item
+    type Cursor
+    fn start(self: ref Self) -> Cursor
+    fn has_item(self: ref Self, cursor: Cursor) -> bool
+    fn item(self: mut Self, cursor: Cursor) -> mut Item
+    fn advance(self: ref Self, cursor: Cursor) -> Cursor
+}
+
