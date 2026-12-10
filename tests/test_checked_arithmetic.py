@@ -96,5 +96,49 @@ class ConstantOverflowTests(unittest.TestCase):
             self.assertEqual(compile_source(f'fn main() -> i32 {{ let x: i32 = {expression} return x }}')[-1], [], expression)
 
 
+CONSTANTS = [('i64', '9223372036854775806 + 1'), ('i64', '-9223372036854775807 - 1'), ('i64', '4294967296 * 2147483647'),
+             ('u64', '18446744073709551614 + 1'), ('u64', '4294967296 * 4294967295'), ('u32', '4294967294 + 1'),
+             ('i32', '-2147483647 - 1')]
+
+
+class ContextTypedConstantTests(unittest.TestCase):
+    execute = scalar.DirectWasmTests.execute
+    direct = scalar.DirectWasmTests.direct
+    generate = scalar.DirectWasmTests.generate
+    differential = scalar.DirectWasmTests.differential
+
+    def test_wide_constant_overflow_is_rejected(self):
+        from frontend import compile_source
+        for ty, expression in (('i64', '9223372036854775807 + 1'), ('i64', '-9223372036854775807 - 2'),
+                               ('i64', '4294967296 * 4294967296'), ('u64', '18446744073709551615 + 1'),
+                               ('u64', '0 - 1'), ('u32', '4294967295 + 1')):
+            for body in (f'let x: {ty} = {expression} return 0', ):
+                diagnostics = compile_source(f'fn main() -> i32 {{ {body} }}')[-1]
+                self.assertEqual([d.code for d in diagnostics][:1], ['E382'], (ty, expression))
+            diagnostics = compile_source(f'fn f() -> {ty} {{ return {expression} }}\nfn main() -> i32 {{ return 0 }}')[-1]
+            self.assertEqual([d.code for d in diagnostics][:1], ['E382'], (ty, expression))
+
+    def test_wide_constants_at_the_limits_agree_on_four_backends(self):
+        source = ''.join(f'export fn c{i}() -> {ty} {{ let x: {ty} = {e} return x }}\n'
+                         f'export fn r{i}() -> {ty} {{ return {e} }}\n' for i, (ty, e) in enumerate(CONSTANTS))
+        checker = scalar.DirectWasmTests.checked(self, source)
+        ir = lower(checker)
+        vm = Interpreter(ir, limit=1000)
+        names = [f'{p}{i}' for i in range(len(CONSTANTS)) for p in 'cr']
+        wanted = [vm.invoke(ir.functions[ir.exports[name]], {}) for name in names]
+        exact = [eval(e) for _, e in CONSTANTS]
+        self.assertEqual(wanted, [v for v in exact for _ in 'cr'])
+        got = self.differential(checker, [(name, []) for name in names])
+        self.assertEqual(got, [{'value': str(w)} for w in wanted])
+        with tempfile.TemporaryDirectory() as temp:
+            _, manifest = build(ir, Path(temp), target='native')
+            native = ctypes.CDLL(str(Path(temp) / 'module.so'))
+            for name, want in zip(names, wanted, strict=True):
+                f = getattr(native, manifest[name]['symbol'])
+                f.restype = CTYPE[CONSTANTS[int(name[1:])][0]]
+                f.argtypes = []
+                self.assertEqual(f(), want, name)
+
+
 if __name__ == '__main__':
     unittest.main()

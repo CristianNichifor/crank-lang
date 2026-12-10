@@ -1135,6 +1135,32 @@ class Checker:
         return all((declaration.kind == "enum" and field.attrs["type"] == VOID)
                    or self.printable(field.attrs["type"], visiting)
                    for field in declaration.children)
+    def typed_constant(self, n, want):
+        """Type a + - * expression over integer literals by its context, else None.
+
+        Without this the literals default to i32, so an i64 or u64 constant
+        expression fails as an i32 literal range error instead of E382."""
+        if (want is None or want.name not in _INTEGER_RANGES or is_id(want) or want.elem is not None
+                or n.kind != "binary" or n.value not in {"+", "-", "*"}):
+            return None
+        exact = constant_integer(n)
+        if exact is None: return None
+        low, high = _INTEGER_RANGES[want.name]
+        if not low <= exact <= high:
+            self.fail("E382", f"Constant {n.value} overflows {want} and always traps", n,
+                      f"The exact result {exact} is outside {low}..{high}; use int.wrapping_{ {'+': 'add', '-': 'sub', '*': 'mul'}[n.value]} for modular arithmetic.")
+        def resolve(node):
+            if node.kind == "prefix" and node.children[0].kind == "literal":
+                node.attrs["resolved"] = node.children[0].attrs["resolved"] = want
+                return
+            # Every intermediate is a sub-range of the checked operands only if it fits too.
+            value = constant_integer(node)
+            if not low <= value <= high:
+                self.fail("E382", f"Constant {node.value} overflows {want} and always traps", node)
+            node.attrs["resolved"] = want
+            for child in node.children: resolve(child)
+        resolve(n)
+        return want
     def expect_type(self, want, got, node):
         if got.name == 'ref' and want.name in _SCALAR_NAMES:
             got = self.read_through(node, got)
@@ -1425,7 +1451,7 @@ class Checker:
             if (init.kind == "prefix" and init.value == "mut") or n.attrs.get("alias_mutable"):
                 self.check_alias_bind(n, init)
                 return
-            ty = self.expr(n.children[0], readonly_slice=declared is not None and declared.name == "slice")
+            ty = self.typed_constant(n.children[0], declared) or self.expr(n.children[0], readonly_slice=declared is not None and declared.name == "slice")
             want = declared or ty
             self.valid_type(want, n, allow_slice=True)
             if (want.name == "slice" or borrowed_type(want)) and n.attrs["mutable"]:
@@ -1443,7 +1469,8 @@ class Checker:
             self.expect_type(ty, self.expr(right), right)
             if n.value != "=" and ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Compound assignment requires numeric operands", n)
         elif n.kind == "return":
-            got = self.expr(n.children[0], readonly_slice=self.ret.name == "slice") if n.children else VOID
+            got = (self.typed_constant(n.children[0], self.ret.elem if self.ret.name == "error" else self.ret)
+                   or self.expr(n.children[0], readonly_slice=self.ret.name == "slice")) if n.children else VOID
             if n.children: self.expect_type(self.ret, got, n.children[0])
             elif self.ret not in {VOID, Ty("error", VOID)}: self.fail("E103", f"Expected a return value of type {self.ret}", n)
         elif n.kind in {"expr", "defer"}:
