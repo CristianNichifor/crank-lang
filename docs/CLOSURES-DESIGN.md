@@ -162,8 +162,11 @@ belong to the D1 range E220-E239, where E229-E231 already name them.
 - Incremental reuse: each closure literal's identity is its enclosing
   function plus its index; it is part of the enclosing function's semantic
   identity.
-- Generic functions: a closure literal inside a generic body is specialised
-  with it.
+- Generic functions: a template with comptime `Type` parameters is
+  specialised per literal and per concrete type, so every copy is
+  monomorphic. A generic caller that passes its own type parameters along
+  with a closure, and templates with comptime `usize` parameters, are
+  rejected with E233 for now.
 
 ## 7. Benchmark and gate
 

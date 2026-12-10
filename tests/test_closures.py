@@ -98,6 +98,27 @@ class ClosureTests(unittest.TestCase):
                                     cwd=ROOT, capture_output=True, text=True, check=True)
         self.assertEqual([line for line in result.stdout.splitlines() if not line.startswith('[')], ['total 8'])
 
+    def test_generic_template_specialises_per_literal_and_type(self):
+        source = ('fn each(comptime T: Type, items: []T, f: ref fn(T)) { for x in items { f(x) } }\n'
+                  'fn walk(comptime T: Type, items: []T, f: ref fn(T)) { each(T, items, f) }\n'
+                  'fn main() {\n    let items = [3]i32{1, 2, 3}\n    let wide = [2]i64{10, 20}\n    let k: i32 = 2\n'
+                  '    each(i32, items[0..3], fn [copy k](x: i32) { print("g", x * k) })\n'
+                  '    each(i64, wide[0..2], fn [copy k](x: i64) { print("w", x * k as i64) })\n'
+                  '    walk(i32, items[0..2], fn [](x: i32) { print("p", x) })\n}\n')
+        _, _, checker, diagnostics = compile_source(source)
+        self.assertEqual(diagnostics, [])
+        specs = [n for n in checker.program.children if n.kind == 'fn' and '__closure' in n.value]
+        self.assertTrue(specs)
+        self.assertFalse(any(p.attrs['comptime'] for spec in specs for p in spec.attrs['params']))
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'main.uni'
+            path.write_text(source)
+            result = subprocess.run([sys.executable, 'uni.py', 'run', str(path)],
+                                    cwd=ROOT, capture_output=True, text=True, check=True)
+        self.assertEqual([line for line in result.stdout.splitlines() if not line.startswith('[')],
+                         ['g 2', 'g 4', 'g 6', 'w 20', 'w 40', 'p 1', 'p 2'])
+
     def test_ref_capture_keeps_overlap_rule(self):
         _, _, _, diagnostics = compile_source(
             'fn bump(n: mut i32, f: ref fn() -> i32) { n = f() }\n'

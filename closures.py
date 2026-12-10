@@ -7,7 +7,7 @@ those captures, and every `f(x)` in the clone becomes a direct call. The
 environment is therefore the call's own arguments: no allocation, no
 indirect call, and every backend sees only plain functions.
 """
-from frontend import FUNCTION_VALUE_SCALARS, VOID, Node, clone_ast, is_function_type
+from frontend import FUNCTION_VALUE_SCALARS, VOID, Node, Ty, clone_ast, is_function_type, type_operand
 
 CAPTURE_MODES = frozenset({"ref", "copy", "mut", "move"})
 
@@ -158,8 +158,11 @@ def _forwarding_literal(token, target, names, want):
 def _check_in_template(checker, template, n):
     """A call inside a template body: only checked, since the template itself
     is never emitted; its specialisations are checked again with real targets."""
+    mapping = _type_arguments(checker, template.attrs["params"], n.children[1:])
     for p, arg in zip(template.attrs["params"], n.children[1:]):
-        want = p.attrs["type"]
+        if p.attrs["comptime"]:
+            continue
+        want = checker.substitute(p.attrs["type"], mapping) if mapping else p.attrs["type"]
         if is_ref_fn_param(p):
             if arg.kind == "closure":
                 _lift(checker, arg, want, 0)
@@ -176,7 +179,56 @@ def _check_in_template(checker, template, n):
             continue
         actual = arg.children[0] if arg.kind == "prefix" and arg.value == "mut" else arg
         checker.expect_type(want, checker.expr(actual), actual)
-    return template.attrs["return"]
+    return checker.substitute(template.attrs["return"], mapping) if mapping else template.attrs["return"]
+
+
+_TYPE_KEYS = ("type", "resolved", "return", "enum_type", "instance_type", "key_policy_type")
+
+
+def _type_arguments(checker, params, args):
+    """The concrete types a call passes to the callee's comptime Type parameters."""
+    mapping = {}
+    for p, arg in zip(params, args):
+        if not p.attrs["comptime"]:
+            continue
+        if p.attrs["type"] != Ty("Type"):
+            checker.fail("E233", "A ref fn template cannot take comptime usize parameters yet", arg)
+        ty = checker.resolve_data_type(type_operand(arg), arg)
+        checker.valid_type(ty, arg)
+        mapping[p.value] = ty
+    return mapping
+
+
+def _mentions(ty, names):
+    if not isinstance(ty, Ty):
+        return False
+    return ty.name in names or _mentions(ty.elem, names) or any(_mentions(a, names) for a in ty.args)
+
+
+def _type_node(token, ty):
+    """The call-shaped type operand that reads back as `ty` (inverse of type_operand)."""
+    if ty.elem is None and ty.size is None and not ty.args:
+        return Node("name", token, ty.name)
+    if ty.size is None and ty.args and ty.elem is None:
+        return Node("call", token, children=[Node("name", token, ty.name), *(_type_node(token, a) for a in ty.args)])
+    if ty.name == "buffer" and ty.elem is not None and not ty.args:
+        return Node("call", token, children=[Node("name", token, "Buffer"), _type_node(token, ty.elem)])
+    return None
+
+
+def _instantiate(checker, spec, mapping):
+    """Replace comptime Type parameters by the call's concrete types, so the
+    copy is an ordinary monomorphic function (one copy per literal and type)."""
+    for node in list(_nodes([spec])):
+        for key in _TYPE_KEYS:
+            if isinstance(node.attrs.get(key), Ty):
+                node.attrs[key] = checker.substitute(node.attrs[key], mapping)
+        for index, child in enumerate(node.children):
+            if isinstance(child, Node) and child.kind == "name" and child.value in mapping:
+                replacement = _type_node(child.token, mapping[child.value])
+                if replacement is None:
+                    checker.fail("E233", f"Type {mapping[child.value]} cannot be passed on from a ref fn template yet", child)
+                node.children[index] = replacement
 
 
 def specialise_call(checker, n):
@@ -188,14 +240,21 @@ def specialise_call(checker, n):
         checker.fail("E108", f"{callee.value} expects {len(params)} arguments, found {len(args)}", n)
     if checker.current.kind == "fn" and checker.current.value in checker.closure_templates:
         return _check_in_template(checker, template, n)
+    mapping = _type_arguments(checker, params, args)
+    if any(_mentions(ty, checker.generics) for ty in mapping.values()):
+        checker.fail("E233", f"A generic function cannot pass its own type parameters to {callee.value} with a closure yet", n,
+                     "Call it with a concrete element type.")
     checker.closure_count += 1
     number = checker.closure_count
     targets, extra_params, extra_args, kept, key = {}, [], [], [], [callee.value]
+    if mapping: key.append(tuple((name, str(ty)) for name, ty in mapping.items()))
     for p, arg in zip(params, args):
+        if p.attrs["comptime"]:
+            continue
         if not is_ref_fn_param(p):
             kept.append(arg)
             continue
-        want = p.attrs["type"]
+        want = checker.substitute(p.attrs["type"], mapping) if mapping else p.attrs["type"]
         if arg.kind == "closure" and "forwarded" in arg.attrs:
             # The captures pass straight through to the original target, and the
             # shape (target, modes, types) names the specialisation, so a
@@ -248,7 +307,11 @@ def specialise_call(checker, n):
     spec.value = f"{callee.value}__closure{number}"
     if key is not None: specs[key] = spec.value
     spec.attrs.pop("export", None)
-    spec.attrs["params"] = [q for q in spec.attrs["params"] if q.value not in targets] + extra_params
+    spec.attrs["params"] = [q for q in spec.attrs["params"]
+                            if q.value not in targets and not q.attrs["comptime"]] + extra_params
+    if mapping:
+        _instantiate(checker, spec, mapping)
+        spec.attrs["return"] = checker.substitute(template.attrs["return"], mapping)
     callees = set()
     for node in list(_nodes(spec.children)):
         if node.kind != "call":
