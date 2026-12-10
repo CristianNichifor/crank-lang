@@ -535,9 +535,9 @@ fn main() -> !void {{
     def test_increment_counts_in_one_lookup(self):
         keys = congruent_keys(40)
         decls = ''.join(f'fn k{i}() -> [{len(k)}]u8 {{ return {array(k)} }}\n' for i, k in enumerate(keys))
-        first = ''.join(f'    let a{i} = k{i}()\n    if (try increment(mut m, a{i}, {i + 1})) != {i + 1} {{ return {100 + i} }}\n'
+        first = ''.join(f'    let a{i} = k{i}()\n    if (try increment(u32, mut m, a{i}, {i + 1})) != {i + 1} {{ return {100 + i} }}\n'
                         for i in range(len(keys)))
-        again = ''.join(f'    let b{i} = k{i}()\n    if (try increment(mut m, b{i}, 2)) != {i + 3} {{ return {200 + i} }}\n'
+        again = ''.join(f'    let b{i} = k{i}()\n    if (try increment(u32, mut m, b{i}, 2)) != {i + 3} {{ return {200 + i} }}\n'
                         for i in range(len(keys)))
         program = 'import core.map.{new,len,get,set,increment}\n' + ERRORS + decls + f"""
 fn bad() -> !u32 {{ return fail("invalid UTF-8") }}
@@ -550,9 +550,9 @@ fn run() -> !i32 {{
     let probe = k7()
     if (try get(u32, mut m, probe)) != 10 {{ return 4 }}
     try set(u32, mut m, probe, 40)
-    if (try increment(mut m, probe, 0)) != 40 {{ return 5 }}
+    if (try increment(u32, mut m, probe, 0)) != 40 {{ return 5 }}
     let broken = [2]u8 {{97, 255}}
-    if increment(mut m, broken, 1) != bad() {{ return 6 }}
+    if increment(u32, mut m, broken, 1) != bad() {{ return 6 }}
     if len(u32, mut m) != {len(keys)} {{ return 7 }}
     return 0
 }}
