@@ -135,7 +135,7 @@ def lto_link_options(mode):
     return ["-fuse-ld=" + str(Path(linker).absolute())]
 
 
-def build_objects(emitter, output, command, *, cache_output=None, link_options=()):
+def build_objects(emitter, output, command, *, cache_output=None, link_options=(), whole_program=None):
     """Compile each source module once, reusing valid content-addressed objects.
 
     All objects are PIC, so executable and shared links reuse exactly the same
@@ -189,6 +189,8 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
               for name, body in sorted(emitter.native_modules.items())]
     if emitter.native_entry.strip():
         units.append(("entry", emitter.native_entry))
+    if whole_program is not None:
+        units = [("program", whole_program)]
     # Units are scheduled in order. With one job each compile runs inline before
     # the next unit is materialized; otherwise compiles overlap on a bounded pool
     # (subprocesses release the GIL). Publication waits for every scheduled
@@ -219,7 +221,7 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
             for name, body in units:
                 if stop.is_set():
                     break  # a sequential build would not reach later units
-                source = body if name == "runtime" else include + body
+                source = body if name in {"runtime", "program"} else include + body
                 key = content_key({"base": base, "name": name, "source": source})
                 canonical_object = canonical_cache / (key + ".o")
                 reused = cached_object_valid(canonical_object, canonical_cache / (key + ".json"), key)
