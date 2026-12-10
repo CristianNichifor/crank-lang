@@ -537,3 +537,96 @@ def lower_for(checker, n, ty):
     checker.stmt(start)
     n.kind, n.value, n.children, n.attrs = "while", None, loop.children, {**loop.attrs, "cursor_bind": start}
     checker.stmt(n)
+
+
+def _walks_parameter_mutably(body, places):
+    """True when a for mut in body walks a parameter whose type is a type parameter."""
+    pending = list(body)
+    while pending:
+        node = pending.pop()
+        if node.kind == "for" and node.attrs.get("mutable"):
+            root = node.children[0]
+            while root.kind in {"member", "index"}: root = root.children[0]
+            if root.kind == "name" and root.value in places: return True
+        pending.extend(node.children)
+        for value in node.attrs.values():
+            if isinstance(value, list): pending.extend(v for v in value if isinstance(v, Node))
+    return False
+
+
+def mark_instance_checked(checker):
+    """Mark generic functions whose body has a for mut: each is checked per instance.
+
+    for mut x in c binds x to IterMut.item's place over c. That place is only
+    known once the impl for C is, so such a body is copied with its type
+    arguments substituted at every concrete call and checked as that copy.
+    """
+    for fn in checker.functions.values():
+        params = fn.attrs.get("params", [])
+        types = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == Ty("Type")}
+        places = {p.value for p in params if not p.attrs["comptime"] and p.attrs["type"].name in types}
+        if fn.children and places and _walks_parameter_mutably(fn.children, places):
+            fn.attrs["instance_checked"] = True
+
+
+def _mentions(ty, names):
+    if ty is None: return False
+    return (ty.name in names or ty.name.split(".", 1)[0] in names or _mentions(ty.elem, names)
+            or any(_mentions(arg, names) for arg in ty.args))
+
+
+def _substitute_types(checker, node, mapping, parameters):
+    pending = [node]
+    while pending:
+        n = pending.pop()
+        if n.kind == "name" and n.value in parameters:
+            spelled = _type_node(mapping[n.value], n.token, n)
+            n.kind, n.value, n.children = spelled.kind, spelled.value, spelled.children
+        for key, value in n.attrs.items():
+            if isinstance(value, Ty): n.attrs[key] = checker.substitute(value, mapping)
+            elif isinstance(value, list): pending.extend(v for v in value if isinstance(v, Node))
+            elif isinstance(value, dict): pending.extend(v for v in value.values() if isinstance(v, Node))
+        pending.extend(n.children)
+
+
+def instance_call(checker, n, fn, args):
+    """Route a call of an instance-checked generic to its concrete copy.
+
+    Returns the copy's name, declaration and runtime arguments; the copy is
+    appended to the program, so the check loop checks it after this caller.
+    """
+    from frontend import type_operand
+    params = fn.attrs["params"]
+    if len(params) != len(args): checker.fail("E108", f"{fn.value} expects {len(params)} arguments, found {len(args)}", n)
+    mapping = {}
+    for param, arg in zip(params, args):
+        if not param.attrs["comptime"]: continue
+        if param.attrs["type"] != Ty("Type"):
+            checker.fail("E391", f"{fn.value} has a for mut, so it takes only Type compile-time parameters yet", arg)
+        ty = checker.resolve_data_type(type_operand(arg), arg)
+        checker.valid_type(ty, arg)
+        if _mentions(ty, checker.generics):
+            checker.fail("E391", f"{fn.value} walks {param.value} with for mut, so it needs a concrete type, not {show(checker, ty)}", arg,
+                         "Call it from a function over the concrete collection type.")
+        mapping[param.value] = ty
+        check_bound(checker, fn, param, ty, arg)
+        bind_associated(checker, fn, param.value, ty, mapping, arg)
+    parameters = {p.value for p in params if p.attrs["comptime"]}
+    key = (fn.value, tuple((name, mapping[name]) for name in sorted(parameters)))
+    instances = checker.__dict__.setdefault("for_mut_instances", {})
+    if key not in instances:
+        instance = copy.deepcopy(fn)
+        name = f"{fn.value}__for_mut_{len(instances)}"
+        while name in checker.functions: name += "_"
+        instance.value = name
+        for attr in ("instance_checked", "bounds"): instance.attrs.pop(attr, None)
+        instance.attrs["params"] = [p for p in instance.attrs["params"] if not p.attrs["comptime"]]
+        _substitute_types(checker, instance, mapping, parameters)
+        checker.functions[name] = instance
+        checker.program.children.append(instance)
+        instances[key] = name
+    name = instances[key]
+    runtime = [arg for param, arg in zip(params, args) if not param.attrs["comptime"]]
+    n.children = [Node("name", n.children[0].token, name), *runtime]
+    n.attrs["callee"] = name
+    return name, checker.functions[name], runtime

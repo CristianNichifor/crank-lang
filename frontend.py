@@ -1314,6 +1314,10 @@ class Checker:
             except Fault as e: self.diagnostics.append(e.diagnostic); visiting.clear()
         from key_policies import validate_declarations
         validate_declarations(self)
+        if self.trait_dispatch:
+            from traits import mark_instance_checked
+            mark_instance_checked(self)
+        # A call to an instance-checked generic appends its copy, which this loop reaches.
         for n in self.program.children:
             if n.kind in {"fn", "test"}:
                 self.scopes = [{}]; self.caps = []; self.loop = 0; self.unsafe_depth = 0
@@ -1373,13 +1377,18 @@ class Checker:
                                and self._source_body_reuse.skip_source_body_check(n, self))
                               or (self._analysis_reuse is not None
                                   and self._analysis_reuse.skip_body_check(n, self)))
-                    if not reused:
+                    # A generic with a for mut is checked as each concrete copy instead.
+                    if not reused and not n.attrs.get("instance_checked"):
                         if self._analysis_reuse is not None:
                             self._analysis_reuse.body_checks += 1
                         self.block(n.children)
                         if self.ret != VOID and not self.returns(n.children):
                             self.fail("E105", f"Function {n.value} may finish without returning {self.ret}", n)
                 except Fault as e: self.diagnostics.append(e.diagnostic)
+        # Its calls now name the concrete copies, so the unchecked template goes.
+        for n in [n for n in self.program.children if n.attrs.get("instance_checked")]:
+            self.program.children.remove(n)
+            self.functions.pop(n.value, None)
         return self.diagnostics
     def returns(self, body):
         for n in body:
@@ -2117,6 +2126,9 @@ class Checker:
         if not fn:
             hint = difflib.get_close_matches(name, list(self.functions), n=1)
             self.fail("E101", f"Unknown function {name}", n, f"Did you mean {hint[0]}?" if hint else "")
+        if fn.attrs.get("instance_checked"):
+            from traits import instance_call
+            name, fn, args = instance_call(self, n, fn, args)
         if fn.attrs.get("foreign") and not self.unsafe_depth:
             self.fail("E211", f"Foreign call {name} requires a lexical unsafe block", n)
         cap = fn.attrs["using"]
