@@ -494,7 +494,7 @@ class CBackend:
                 return self.temporary(ty, self.numeric_literal(-n.children[0].value,ty))
             v = self.expr(n.children[0])
             if n.value == "try":
-                self.line(f"if ({v}.failed) {{"); self.indent += 1
+                self.line(f"if (UNI_UNLIKELY({v}.failed)) {{"); self.indent += 1
                 ret = self.temporary(self.return_type, f"({self.ctype(self.return_type)}){{.failed=1, .error={v}.error}}", track=False)
                 self.cleanup(0)
                 self.line(f"return {self.returned(ret)};"); self.indent -= 1; self.line("}")
