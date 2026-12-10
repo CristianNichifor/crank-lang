@@ -60,6 +60,7 @@ def _gap(prev, cur, had_space, binary=frozenset(), prefix=frozenset()):
     if prev.start in prefix and cur.kind != "op": return ""
     if a in SPACED or b in SPACED: return " "
     if a in {",", ":"}: return "" if b in CLOSERS else " "
+    if a == "." and b == "{": return ""
     if b == "{" and a not in OPENERS: return " "
     if b in {",", ":", ";"} or a in OPENERS or b in CLOSERS: return "" if not had_space else " "
     return " " if had_space else ""

@@ -46,6 +46,10 @@ class FormatterTests(unittest.TestCase):
         self.assertEqual(format_source(src), "fn f(a: i32, b: i32) -> i32 {\n    let c = a - -b * 2\n    let d = -c\n"
                          "    if !(d < 0) and a >= b { return -(a % b) }\n    return c << 1\n}\n")
 
+    def test_import_list_follows_the_dot(self):
+        self.assertEqual(format_source("import core.map. {Map,new}\nfn main() { return }\n"),
+                         "import core.map.{Map, new}\nfn main() { return }\n")
+
     def test_syntax_errors_are_left_alone(self):
         self.assertIsNone(format_source("fn main( {"))
         self.assertIsNone(format_source("fn main() { $ }"))
