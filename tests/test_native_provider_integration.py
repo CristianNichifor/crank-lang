@@ -158,9 +158,9 @@ class NativeProviderIntegrationTests(unittest.TestCase):
             assert_eq(bytes.len,5) assert_eq(bytes[0],104 as u8) assert_eq(bytes[4],111 as u8)
             return 42
         }}
-        export fn probe()->i32 {
+        export fn probe(host: Host)->i32 {
             mut n: i32 = -1
-            with IO = IO {} { n = work() catch -1 }
+            with IO = stdio(host) { n = work() catch -1 }
             assert_eq(live_allocations(),0) return n
         }
         ''' + ADAPTERS

@@ -140,8 +140,8 @@ class FreestandingProfileTests(unittest.TestCase):
             """,
             'constant branch': 'fn main() { if false { let b = buffer_fill(0, true) } }',
             'short circuit rhs': 'fn main() { assert(true or live_allocations() == 0) }',
-            'IO marker alone': 'fn main() { with IO = IO {} {} }',
-            'IO token hidden inside data': 'type R { io: IO } fn main() { let r = R {io: IO {}} }',
+            'IO marker alone': 'fn main(host: Host) { with IO = stdio(host) {} }',
+            'IO token hidden inside data': 'type R { io: IO } fn main(host: Host) { let r = R {io: stdio(host)} }',
             'nested ownership in inactive variant': """
                 type Row { b: Buffer(u8) }
                 enum Delivery { Empty, Value([2]Row) }
