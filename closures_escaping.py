@@ -300,8 +300,9 @@ def implicit_copies(probe):
     """E160: an own fn is an owner, so a plain use that would copy it is rejected.
 
     Allowed: calling it, `move f`, `ref f`, and passing it to a read-only
-    `ref` parameter. The rewrite turns an environment of only copy captures
-    into plain data, so this is where the owner rule is kept for those.
+    `ref` parameter. The rewritten value holds an arena buffer and so is an
+    owner for the final check too; reporting here keeps the diagnostic on
+    the source name rather than on the synthesised enum.
     """
     from frontend import Fault
     diagnostics = []
