@@ -42,6 +42,24 @@ class CheckedDependencyTests(unittest.TestCase):
                          summaries['leaf'].fallback_reasons)
         self.assertEqual(summaries['leaf'].direct_callees, ())
 
+    def test_embedder_region_is_a_checked_binding_fact(self):
+        # resource_profile accepts an arena_from_address region as fixed backing
+        # through this fact, so a reused summary must carry it.
+        _, summaries = self.summaries('''
+            fn remaining(base:usize)->!usize {
+                unsafe {
+                    mut region = try arena_from_address(base, 64)
+                    return arena_remaining(mut region)
+                }
+            }
+            fn main()->i32 { let left = remaining(4096) catch 0
+                return left as i32 }
+        ''')
+        summary = summaries['remaining']
+        self.assertFalse(summary.whole_program_fallback, summary.fallback_reasons)
+        bindings = dict(fact[0:2] for fact in summary.checked_facts if fact[0] == 'bindings')['bindings']
+        self.assertTrue(any(('arena_device_region', True) in entry for _, entry in bindings), bindings)
+
     def test_callee_layout_generic_constraint_and_effect_changes_invalidate_dependents(self):
         source = '''
             fn independent()->i32 { return 7 }
