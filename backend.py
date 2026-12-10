@@ -280,6 +280,10 @@ class CBackend(NativeBoundsFacts):
                 checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(raw, self.ty(base))})")
                 return f"{raw}[{checked}]"
             value = self.base_place(base)
+            if index.kind == "binary" and self.proven_element_index(base, index):
+                # `i + k < len` holds, so the addition cannot overflow either.
+                name, offset = index.children
+                return f"({value}).data[(uni_u64){self.expr(name)} + {offset.value}ULL]"
             idx = self.expr(index)
             if n.attrs.get("proof") == "slab-brand":
                 # The brand proof gives id < len (SPEC "Proven check elision").
