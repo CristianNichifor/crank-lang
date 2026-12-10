@@ -1,0 +1,268 @@
+module core.format_float
+
+// Shortest round-trip text for f64, matching Python repr.
+// Algorithm: Steele-White / Burger-Dybvig free-format digit generation on
+// exact big integers. Chosen over Ryu/Grisu/Dragonbox because it needs no
+// precomputed 128-bit power tables and no 64x64->128 multiply, and it is
+// exact by construction (no fallback path).
+
+fn big_set(a: mut Buffer(u64), value: u64) {
+    mut i: usize = 0
+    while i < a.len { a[i] = 0; i += 1 }
+    a[0] = value & 4294967295
+    a[1] = value >> 32
+}
+
+fn big_copy(dst: mut Buffer(u64), src: mut Buffer(u64)) {
+    mut i: usize = 0
+    while i < dst.len { dst[i] = src[i]; i += 1 }
+}
+
+// a <<= bits
+fn big_shl(a: mut Buffer(u64), bits: usize) {
+    let words = bits / 32
+    let shift = (bits % 32) as u64
+    mut i = a.len
+    while i > 0 {
+        i -= 1
+        mut value: u64 = 0
+        if i >= words {
+            value = (a[i - words] << shift) & 4294967295
+            if shift > 0 and i > words { value = value | (a[i - words - 1] >> (32 - shift)) }
+        }
+        a[i] = value
+    }
+}
+
+// a *= factor, factor < 2^32
+fn big_mul_small(a: mut Buffer(u64), factor: u64) {
+    mut carry: u64 = 0
+    mut i: usize = 0
+    while i < a.len {
+        let product = a[i] * factor + carry
+        a[i] = product & 4294967295
+        carry = product >> 32
+        i += 1
+    }
+}
+
+fn big_mul_pow10(a: mut Buffer(u64), power: i32) {
+    mut n = power
+    while n >= 9 { big_mul_small(mut a, 1000000000); n -= 9 }
+    mut factor: u64 = 1
+    while n > 0 { factor = factor * 10; n -= 1 }
+    if factor > 1 { big_mul_small(mut a, factor) }
+}
+
+// dst = x + y
+fn big_add(dst: mut Buffer(u64), x: mut Buffer(u64), y: mut Buffer(u64)) {
+    mut carry: u64 = 0
+    mut i: usize = 0
+    while i < dst.len {
+        let sum = x[i] + y[i] + carry
+        dst[i] = sum & 4294967295
+        carry = sum >> 32
+        i += 1
+    }
+}
+
+// a -= b, requires a >= b
+fn big_sub(a: mut Buffer(u64), b: mut Buffer(u64)) {
+    mut borrow: u64 = 0
+    mut i: usize = 0
+    while i < a.len {
+        let subtrahend = b[i] + borrow
+        if a[i] >= subtrahend {
+            a[i] = a[i] - subtrahend
+            borrow = 0
+        } else {
+            a[i] = a[i] + 4294967296 - subtrahend
+            borrow = 1
+        }
+        i += 1
+    }
+}
+
+fn big_cmp(a: mut Buffer(u64), b: mut Buffer(u64)) -> i32 {
+    mut i = a.len
+    while i > 0 {
+        i -= 1
+        if a[i] > b[i] { return 1 }
+        if a[i] < b[i] { return 0 - 1 }
+    }
+    return 0
+}
+
+fn push_bytes(out: mut Buffer(u8), first: u8, second: u8, third: u8) -> !void {
+    try buffer_push(mut out, first)
+    try buffer_push(mut out, second)
+    if third != 0 { try buffer_push(mut out, third) }
+    return
+}
+
+fn push_exponent(out: mut Buffer(u8), exponent: i32) -> !void {
+    try buffer_push(mut out, 101 as u8)
+    mut magnitude = exponent
+    if exponent < 0 {
+        try buffer_push(mut out, 45 as u8)
+        magnitude = 0 - exponent
+    } else {
+        try buffer_push(mut out, 43 as u8)
+    }
+    if magnitude >= 100 { try buffer_push(mut out, (48 + magnitude / 100) as u8) }
+    try buffer_push(mut out, (48 + (magnitude / 10) % 10) as u8)
+    try buffer_push(mut out, (48 + magnitude % 10) as u8)
+    return
+}
+
+fn push_zeros(out: mut Buffer(u8), count: i32) -> !void {
+    mut n = count
+    while n > 0 { try buffer_push(mut out, 48 as u8); n -= 1 }
+    return
+}
+
+// Append the shortest round-trip decimal text of the f64 with these IEEE bits.
+export fn append_f64_bits(out: mut Buffer(u8), bits: u64) -> !void {
+    let negative = (bits >> 63) != 0
+    let biased = ((bits >> 52) & 2047) as i32
+    let mantissa = bits & 4503599627370495
+    if biased == 2047 {
+        if mantissa != 0 { try push_bytes(mut out, 110, 97, 110); return }
+        if negative { try buffer_push(mut out, 45 as u8) }
+        try push_bytes(mut out, 105, 110, 102)
+        return
+    }
+    if negative { try buffer_push(mut out, 45 as u8) }
+    if biased == 0 and mantissa == 0 { try push_bytes(mut out, 48, 46, 48); return }
+    mut f = mantissa
+    mut e: i32 = 0 - 1074
+    if biased != 0 {
+        f = mantissa + 4503599627370496
+        e = biased - 1075
+    }
+    let even = (f & 1) == 0
+    let unequal = mantissa == 0 and biased > 1
+    mut r = try buffer_fill(40, 0 as u64)
+    mut s = try buffer_fill(40, 0 as u64)
+    mut mp = try buffer_fill(40, 0 as u64)
+    mut mm = try buffer_fill(40, 0 as u64)
+    mut t = try buffer_fill(40, 0 as u64)
+    big_set(mut r, f)
+    big_set(mut mp, 1)
+    big_set(mut mm, 1)
+    if e >= 0 {
+        if unequal {
+            big_shl(mut r, (e + 2) as usize)
+            big_set(mut s, 4)
+            big_shl(mut mp, (e + 1) as usize)
+            big_shl(mut mm, e as usize)
+        } else {
+            big_shl(mut r, (e + 1) as usize)
+            big_set(mut s, 2)
+            big_shl(mut mp, e as usize)
+            big_shl(mut mm, e as usize)
+        }
+    } else {
+        big_set(mut s, 1)
+        if unequal {
+            big_shl(mut r, 2)
+            big_shl(mut s, (2 - e) as usize)
+            big_set(mut mp, 2)
+        } else {
+            big_shl(mut r, 1)
+            big_shl(mut s, (1 - e) as usize)
+        }
+    }
+    // Estimate k = ceil(log10(v)); the loops below correct any error.
+    mut bit_length: i32 = 0
+    mut probe = f
+    while probe != 0 { bit_length += 1; probe = probe >> 1 }
+    let e2 = e + bit_length - 1
+    mut k: i32 = (e2 * 30103) / 100000
+    if k > 0 { big_mul_pow10(mut s, k) }
+    if k < 0 {
+        big_mul_pow10(mut r, 0 - k)
+        big_mul_pow10(mut mp, 0 - k)
+        big_mul_pow10(mut mm, 0 - k)
+    }
+    mut adjusting = true
+    while adjusting {
+        big_add(mut t, mut r, mut mp)
+        let c = big_cmp(mut t, mut s)
+        if c > 0 or (even and c == 0) {
+            big_mul_small(mut s, 10)
+            k += 1
+        } else {
+            adjusting = false
+        }
+    }
+    adjusting = true
+    while adjusting {
+        big_add(mut t, mut r, mut mp)
+        big_mul_small(mut t, 10)
+        let c = big_cmp(mut t, mut s)
+        if c > 0 or (even and c == 0) {
+            adjusting = false
+        } else {
+            big_mul_small(mut r, 10)
+            big_mul_small(mut mp, 10)
+            big_mul_small(mut mm, 10)
+            k -= 1
+        }
+    }
+    mut digits = try buffer_reserve(u8, 20)
+    mut generating = true
+    while generating {
+        big_mul_small(mut r, 10)
+        big_mul_small(mut mp, 10)
+        big_mul_small(mut mm, 10)
+        mut digit: u8 = 0
+        while big_cmp(mut r, mut s) >= 0 { big_sub(mut r, mut s); digit += 1 }
+        let low_cmp = big_cmp(mut r, mut mm)
+        let low = low_cmp < 0 or (even and low_cmp == 0)
+        big_add(mut t, mut r, mut mp)
+        let high_cmp = big_cmp(mut t, mut s)
+        let high = high_cmp > 0 or (even and high_cmp == 0)
+        if low and high {
+            big_copy(mut t, mut r)
+            big_shl(mut t, 1)
+            let half = big_cmp(mut t, mut s)
+            if half > 0 or (half == 0 and (digit & 1) == 1) { digit += 1 }
+            generating = false
+        } else if high {
+            digit += 1
+            generating = false
+        } else if low {
+            generating = false
+        }
+        try buffer_push(mut digits, digit)
+    }
+    let count = digits.len as i32
+    if k > 0 - 4 and k <= 16 {
+        if k <= 0 {
+            try push_bytes(mut out, 48, 46, 0)
+            try push_zeros(mut out, 0 - k)
+            for d in digits { try buffer_push(mut out, 48 + d) }
+        } else if k >= count {
+            for d in digits { try buffer_push(mut out, 48 + d) }
+            try push_zeros(mut out, k - count)
+            try push_bytes(mut out, 46, 48, 0)
+        } else {
+            mut i: i32 = 0
+            for d in digits {
+                if i == k { try buffer_push(mut out, 46 as u8) }
+                try buffer_push(mut out, 48 + d)
+                i += 1
+            }
+        }
+    } else {
+        mut i: i32 = 0
+        for d in digits {
+            if i == 1 { try buffer_push(mut out, 46 as u8) }
+            try buffer_push(mut out, 48 + d)
+            i += 1
+        }
+        try push_exponent(mut out, k - 1)
+    }
+    return
+}
