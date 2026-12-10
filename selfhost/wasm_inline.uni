@@ -8,9 +8,9 @@ import core.owned_list.{List,with_capacity,push,pop,replace,len,as_slice}
 // callee with a single call site that nothing outside the module refers to is
 // expanded with fresh locals; a call-free leaf of at most 256 code bytes is
 // expanded with locals pooled per caller and value type. Rounds repeat until
-// nothing changes (at most 64). Functions holding a loop are never chosen:
-// the Python "hot loop leaf" rule only expands inside loops, which this
-// subset has none of.
+// nothing changes (at most 64). Functions holding a loop are never chosen;
+// the Python "hot loop leaf" rule is not ported, and loop_leaf_called makes
+// the program fall back wherever that rule could apply.
 //
 // Code is never rewritten in place: a rewritten caller's code and locals are
 // appended to the shared buffers and its entry moves to them, so a callee
