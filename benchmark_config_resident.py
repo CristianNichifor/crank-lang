@@ -132,6 +132,9 @@ def build_variant(snapshot, wrapper, output, lto):
     _, checker, errors, _ = compile_path(wrapper)
     if errors: raise RuntimeError([error.message for error in errors])
     emitter = CBackend(checker)
+    # The adapter replaces the entry unit after generation, so the function it
+    # calls must stay visible outside its own unit.
+    emitter.native_shared_functions = {"resident_evaluate"}
     source, _ = emitter.generate()
     adapter, abi = adapter_source(emitter)
     emitter.native_entry = adapter
