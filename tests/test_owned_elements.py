@@ -44,6 +44,31 @@ fn run()->!usize {
 export fn probe()->usize {return run() catch 0}
 '''
 
+# Group-by over core.owned_list: one key lookup per row, then the group's
+# counter and member buffer are updated in place through the element.
+GROUP_BY = '''import core.owned_list.{List,with_capacity,push}
+type Group { key: u8, count: i32, members: Buffer(u8) }
+fn find(groups: ref List(Group), key: u8)->usize {
+    mut i:usize=0
+    while i<groups.storage.len { if groups.storage[i].key==key { return i } i+=1 }
+    return i
+}
+fn run()->!i32 {
+    mut groups=try with_capacity(Group,2)
+    mut row:u8=0
+    while row<20 {
+        let key=row%3
+        let at=find(groups,key)
+        if at==groups.storage.len { try push(Group,mut groups,Group{key:key,count:0,members:try buffer_reserve(u8,8)}) }
+        groups.storage[at].count+=1
+        try buffer_push(mut groups.storage[at].members,row)
+        row+=1
+    }
+    return groups.storage[0].count*10000+groups.storage[1].count*100+(groups.storage[2].members.len as i32)
+}
+export fn probe()->i32 {return run() catch 0}
+'''
+
 
 class OwnedElementTests(unittest.TestCase):
     compile = helpers.ArenaDomainTests.compile
@@ -62,6 +87,9 @@ class OwnedElementTests(unittest.TestCase):
         types = 'type Holder { id: i32, bytes: Buffer(u8) }\n'
         self.reject(types + 'fn f(h: mut Holder, b: Buffer(u8)) { h.bytes=b }', ('E160',))
         self.reject(types + 'fn f(h: ref Holder)->!void { h.bytes=try buffer_reserve(u8,1) }', ('E110', 'E160', 'E122'))
+
+    def test_owned_list_group_by_updates_elements_in_place(self):
+        self.compare(GROUP_BY, 7 * 10000 + 7 * 100 + 6)
 
     def test_owning_parts_of_elements_stay_read_only(self):
         types = 'type Row { id: i32, bytes: Buffer(u8) }\n'
