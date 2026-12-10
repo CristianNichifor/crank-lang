@@ -215,14 +215,18 @@ class CBackend:
         if cap: params.append(f"{self.ctype(Ty(cap))} *u_context")
         linkage = "" if fn.value in self.external_functions else "static inline "
         result = self.ctype(fn.attrs['return'])
-        if fn.value in self.internal_results: result = f"UNI_IRES({result})"
+        if fn.value in self.internal_results:
+            result = "uni_istatus" if fn.attrs['return'].elem == VOID else f"UNI_IRES({result})"
         return f"{linkage}{result} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
     def internal_call(self, name, call):
         if name not in self.internal_results: return call
         ty = self.ir.functions[name].attrs["return"]
+        if ty.elem == VOID: return f"UNI_ISUNPACK({self.ctype(ty)}, {call})"
         return f"UNI_IUNPACK({self.ctype(ty)}, {self.ctype(Ty('u8') if ty.elem == VOID else ty.elem)}, {call})"
     def returned(self, value):
-        return f"UNI_IPACK({self.ctype(self.return_type)}, {value})" if self.internal_result else value
+        if not self.internal_result: return value
+        macro = "UNI_ISPACK" if self.return_type.elem == VOID else "UNI_IPACK"
+        return f"{macro}({self.ctype(self.return_type)}, {value})"
     def length(self, value, ty): return str(ty.size) + "ULL" if ty.name == "array" else f"({value}).len"
     def byte_storage(self, node):
         """Raw byte arrays never undergo typed struct lvalue conversion."""
