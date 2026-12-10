@@ -103,7 +103,9 @@ staging cache with hard links to the persistent entries, let LLD write new
 entries in staging, and merge them into the persistent cache only when the
 whole build succeeds, so a failed build still leaves the output directory
 unchanged. LLD prunes the cache while linking: entries unused for 168 hours go
-and the directory stays under 1 GiB. A profile records the number of backend
+and the directory stays under 1 GiB. Backend jobs run at most
+`UNI_NATIVE_JOBS` at a time per link (`--thinlto-jobs`), the bound object
+compiles use. A profile records the number of backend
 jobs that were not reused as `native_thinlto_backends_compiled`.
 
 Smoke check, not a benchmark (`examples/map-words.uni`,
