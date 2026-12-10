@@ -695,6 +695,37 @@ class FunctionEmitter:
         self.slot_ranges[slot] = (known[0] if low is None else max(known[0], low),
                                   known[1] if high is None else min(known[1], high))
 
+    def branch_range(self, condition):
+        """(slot, range) an immutable local holds inside "if x < A { ... }", or None.
+
+        Covers one comparison of the local with a literal. Nothing can write
+        the local, so the range holds for the whole body."""
+        if (condition.kind != "binary" or condition.value not in {"<", "<=", ">", ">="}
+                or condition.children[0].kind != "name"):
+            return None
+        name, limit = condition.children
+        if limit.kind == "literal" and type(limit.value) is int: value = limit.value
+        elif (limit.kind == "prefix" and limit.value == "-" and limit.children[0].kind == "literal"
+              and type(limit.children[0].value) is int): value = -limit.children[0].value
+        else: return None
+        slot = self.env.get(name.value)
+        if type(slot) is not int: return None
+        known = self.slot_ranges.get(slot)
+        if known is None:
+            # Only an immutable scalar parameter is as stable as an immutable local.
+            if not any(p.value == name.value and not p.attrs["mutable"] and not p.attrs.get("readonly")
+                       and self.env.get(p.value) == slot and p.attrs["type"].name in self.INTEGERS
+                       for p in self.params):
+                return None
+            bounds = wasm_numeric.numeric_type(name.attrs["resolved"].name).bounds
+            known = (bounds.lower, bounds.upper - 1)
+        low, high = known
+        if condition.value == ">": low = max(low, value + 1)
+        elif condition.value == ">=": low = max(low, value)
+        elif condition.value == "<": high = min(high, value - 1)
+        else: high = min(high, value)
+        return None if low > high else (slot, (low, high))
+
     def statement(self, n):
         k = n.kind
         if k == "bind":
@@ -743,7 +774,12 @@ class FunctionEmitter:
         if k == "if":
             code = self.expr(n.children[0]) + OP["if"] + BLOCK_VOID
             self.labels.append(None)
+            outer = self.__dict__.setdefault("slot_ranges", {})
+            narrowed = self.branch_range(n.children[0])
+            if narrowed is not None:
+                self.slot_ranges = {**outer, narrowed[0]: narrowed[1]}
             code += self.block(n.attrs["body"])
+            self.slot_ranges = outer
             if n.attrs["else"]: code += OP["else"] + self.block(n.attrs["else"])
             self.labels.pop()
             return code + OP["end"]
