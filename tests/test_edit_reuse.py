@@ -70,8 +70,9 @@ class EditReuseWorkloadTests(unittest.TestCase):
             self.assertIn("resolution", row["phases"], scenario)
             self.assertIn("unattributed", row["phases"], scenario)
             self.assertEqual(sum(row["eligibility"].values()), row["functions"])
-        # Only the scalar leaf has a function entry to replace.
-        self.assertEqual(scenarios["scalar-leaf-body"]["c_bodies_emitted"], 1)
+        # The workload enables arena and authority emission, which keeps
+        # every C body out of fragment reuse.
+        self.assertEqual(scenarios["scalar-leaf-body"]["c_bodies_emitted"], 0)
         self.assertEqual(scenarios["leaf-body"]["c_bodies_emitted"], 0)
         self.assertEqual(scenarios["unchanged"]["c_bodies_reused"],
                          scenarios["cold"]["c_bodies_emitted"])
