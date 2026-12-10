@@ -40,8 +40,8 @@ pinned by `origins.py` (slice 2, below).
   overlapping `mut` argument.
 - Mutable subslices: `mut out[a..b]` and `mut out[a..]` are `mut []T`
   arguments when `out` is mutable. `x[a..]` means `x[a..x.len]` and needs
-  a side-effect-free base. Two subslices of one root in one call are E112:
-  disjointness is not proven.
+  a side-effect-free base. Two subslices of one root in one call are E112
+  unless proven disjoint (slice 3, below).
 
 ## Slice 2: local sources and returned records
 
@@ -60,6 +60,18 @@ pinned by `origins.py` (slice 2, below).
   returned, and a record type with a `mut []T` field is never a return type
   (E713): a caller-side writable alias would need exclusivity across the
   call boundary that is not modelled yet.
+
+## Slice 3: disjoint subslices
+
+`f(mut a[0..k], mut a[k..])` and `f(mut a[0..2], a[2..4])` pass two ranges of
+one named base together. The proof is syntactic: each bound is an integer
+literal, an immutable name, or `a.len`, so no argument evaluated between them
+can change it, and one range's end is the other's start (the same name, or
+literals in order). Slicing traps unless `start <= end <= len`, so the ranges
+are disjoint whenever both exist. The checker marks the later argument and
+`origins.py` excludes roots held only by proven subslices from its read and
+write checks for that argument. Mutable bounds, unrelated names and overlapping
+literals stay E112.
 
 ## Lowering and cost
 

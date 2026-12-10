@@ -13,7 +13,8 @@ FIXTURES = ('stored-view-return', 'stored-view-nested', 'stored-view-temporary-s
             'stored-view-local-write', 'stored-view-local-alias', 'stored-view-return-local',
             'stored-view-outlive', 'stored-view-returned-outlives', 'stored-view-array-value',
             'stored-view-readonly-into-mut', 'stored-view-field-assign',
-            'stored-view-readonly-write', 'stored-view-mut-alias', 'mutable-subslice-overlap')
+            'stored-view-readonly-write', 'stored-view-mut-alias', 'mutable-subslice-overlap',
+            'mutable-subslice-mutable-bound', 'mutable-subslice-unrelated-bounds')
 
 SUBSLICE = '''
 fn put_digits(out: mut []u8, value: u32) -> usize {
@@ -131,6 +132,35 @@ export fn probe() -> usize {
 }
 '''
 
+DISJOINT_SUBSLICES = '''
+fn swap_halves(left: mut []u8, right: mut []u8) {
+    mut i: usize = 0
+    while i < left.len {
+        let t = left[i]
+        left[i] = right[i]
+        right[i] = t
+        i += 1
+    }
+}
+
+fn copy_into(out: mut []u8, src: []u8) {
+    mut i: usize = 0
+    while i < src.len {
+        out[i] = src[i]
+        i += 1
+    }
+}
+
+export fn probe() -> usize {
+    mut buf = [6]u8 {1, 2, 3, 4, 5, 6}
+    let k: usize = 3
+    swap_halves(mut buf[0..k], mut buf[k..])
+    swap_halves(mut buf[5..], mut buf[2..3])
+    copy_into(mut buf[0..1], buf[5..])
+    return (buf[0] as usize) * 100000 + (buf[1] as usize) * 10000 + (buf[2] as usize) * 1000 + (buf[3] as usize) * 100 + (buf[4] as usize) * 10 + buf[5] as usize
+}
+'''
+
 
 class StoredViewTests(unittest.TestCase):
     compile = helpers.ArenaDomainTests.compile
@@ -145,6 +175,9 @@ class StoredViewTests(unittest.TestCase):
 
     def test_local_sources_and_returned_view_records(self):
         self.compare(LOCAL_AND_RETURNED, 3200450)
+
+    def test_disjoint_subslices_pass_together(self):
+        self.compare(DISJOINT_SUBSLICES, 653126)
 
     def test_unsound_stored_views_are_rejected(self):
         for name in FIXTURES:
