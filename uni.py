@@ -213,6 +213,22 @@ def profile(args):
     else: print("\n\n".join(render(report) for report in reports))
     return 0
 
+class DeferredColorHelpFormatter(argparse.HelpFormatter):
+    """Resolve the help colour theme only when help or an error is rendered.
+
+    argparse creates a formatter for every add_argument call; resolving the
+    theme there imports _colorize on every invocation, including builds.
+    """
+    def _set_color(self, color):
+        self._requested_color = color
+
+    def __getattr__(self, name):
+        if name in ("_theme", "_decolor") and "_requested_color" in self.__dict__:
+            super()._set_color(self.__dict__.pop("_requested_color"))
+            return getattr(self, name)
+        raise AttributeError(name)
+
+
 def collection_arguments(parser):
     parser.add_argument("--collection", action="append", default=[], metavar="NAME=DIR",
                         help="Name a collection root for import \"NAME:path\"; overrides crank.toml")
@@ -221,10 +237,11 @@ def collection_arguments(parser):
                              "(E807) and value.method() calls (E808)")
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    sub = p.add_subparsers(dest="command", required=True)
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=DeferredColorHelpFormatter)
+    # An explicit prog skips formatting the parent usage (it has no positionals).
+    sub = p.add_subparsers(dest="command", required=True, prog=p.prog)
     for command in ["run", "check", "test", "ast", "tokens", "ir", "effects"]:
-        s = sub.add_parser(command)
+        s = sub.add_parser(command, formatter_class=DeferredColorHelpFormatter)
         s.add_argument("file")
         s.add_argument("--json", action="store_true", help="Emit machine-readable diagnostics and results")
         s.add_argument("--steps", type=int, default=200_000)
@@ -233,7 +250,7 @@ def main():
             s.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES",
                            help="Bound live heap bytes, e.g. 64MiB; an allocation past it fails through its !T result")
             s.add_argument("--backend",choices=["interpreter","native","wasm","direct-wasm","all"] if command=="test" else ["interpreter","native","wasm","direct-wasm"],default="interpreter")
-    s = sub.add_parser("build", help="Compile a complete program and scalar exports through C/Clang")
+    s = sub.add_parser("build", help="Compile a complete program and scalar exports through C/Clang", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file"); s.add_argument("-o", "--output", default=str(ROOT / "outputs"))
     s.add_argument("--target", choices=["both", "native", "wasm"], default="both")
     collection_arguments(s)
@@ -269,9 +286,9 @@ def main():
                    help="Wasm: emit a WASI preview 1 command module (wasi_snapshot_preview1, _start)")
     s.add_argument("--wasm-backend", choices=["clang", "direct"], default="clang",
                    help="Experimental direct emitter requires --target wasm and no --release")
-    s = sub.add_parser("call", help="Call a compiled native export; run this in a separate process")
+    s = sub.add_parser("call", help="Call a compiled native export; run this in a separate process", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("directory"); s.add_argument("name"); s.add_argument("args", nargs="*")
-    s = sub.add_parser("verify", help="Run interpreter/native/Wasm conformance and rejection tests")
+    s = sub.add_parser("verify", help="Run interpreter/native/Wasm conformance and rejection tests", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("--phase", choices=["all", "units", "corpus"], default="all",
                    help="Run the complete serial gate (default), only unit tests, or only the fixture corpus")
     s.add_argument("--shard-index", type=int)
@@ -281,7 +298,7 @@ def main():
     s.add_argument("--parallel", action="store_true",
                    help="Run every units and corpus shard concurrently and validate their union")
     s.add_argument("--jobs", type=int, help="Concurrent shard processes for --parallel (default: all)")
-    s = sub.add_parser("profile", help="Measure a program's allocations or the compiler's phases")
+    s = sub.add_parser("profile", help="Measure a program's allocations or the compiler's phases", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file")
     s.add_argument("--alloc", action="store_true", help="Allocations per call site and domain")
     s.add_argument("--functions", action="store_true",
@@ -291,14 +308,14 @@ def main():
     s.add_argument("--backend", choices=["interpreter", "native", "both"], default="interpreter")
     s.add_argument("--json", action="store_true")
     s.add_argument("--steps", type=int, default=50_000_000)
-    s = sub.add_parser("fix-imports", help="Rewrite selective core.* imports into qualified collection imports")
+    s = sub.add_parser("fix-imports", help="Rewrite selective core.* imports into qualified collection imports", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("paths", nargs="*", help="Files or directories (default: the current directory)")
     s.add_argument("--check", action="store_true", help="Only report files that would change; exit 1 when any would")
-    sub.add_parser("demo", help="Run all examples, rejection cases, and cross-backend smoke checks")
-    sub.add_parser("play", help="Interactive terminal explorer")
-    s = sub.add_parser("playground", help="Serve an editor on localhost")
+    sub.add_parser("demo", help="Run all examples, rejection cases, and cross-backend smoke checks", formatter_class=DeferredColorHelpFormatter)
+    sub.add_parser("play", help="Interactive terminal explorer", formatter_class=DeferredColorHelpFormatter)
+    s = sub.add_parser("playground", help="Serve an editor on localhost", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("--port", type=int, default=8765)
-    s = sub.add_parser("fmt", help="Rewrite files in the canonical layout")
+    s = sub.add_parser("fmt", help="Rewrite files in the canonical layout", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("files", nargs="+")
     s.add_argument("--check", action="store_true", help="Change nothing; exit 1 when a file is not formatted")
     s.add_argument("--skip-invalid", action="store_true", help="Leave files with lexical or parse errors alone")
