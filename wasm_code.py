@@ -208,3 +208,81 @@ def fold_offsets(code):
     if not changed:
         return code
     return b''.join(raw for _, _, raw in kept)
+
+
+_FULL_STORES = {0x36: 0x28, 0x37: 0x29}
+_CALL_INDIRECT = 0x11
+
+
+def forward_loads(code):
+    """code with a full-width i32 or i64 load through a local replaced by a
+    read of the local known to hold that memory value.
+
+    `local.get p; local.get v; store` and `local.get p; load; local.set x`
+    each record what the cell at p plus the memarg offset holds. The record
+    dies at any other store, call or bulk memory instruction, since those may
+    write the cell, and at a write of either local. A loop starts with no
+    records. A block or if ends with the records it started with when none of
+    them died inside it, which covers every branch to its end, and with none
+    otherwise. The replaced load cannot trap: an access of the same address
+    and width already succeeded."""
+    try:
+        instructions = decode(code)
+    except Unsupported:
+        return code
+    facts, frames, out, changed = {}, [], bytearray(), False
+
+    def kill(dead):
+        for key in dead:
+            del facts[key]
+        if dead:
+            for frame in frames:
+                frame[1] = True
+
+    count, index = len(instructions), 0
+    while index < count:
+        op, immediate, raw = instructions[index]
+        following = instructions[index + 1] if index + 1 < count else None
+        if op == LOCAL_GET and following is not None and following[0] in (0x28, 0x29):
+            key = (immediate, following[0], following[2][1:])
+            source = facts.get(key)
+            if source is not None:
+                out += bytes([LOCAL_GET]) + _encode_u32(source)
+                changed = True
+            else:
+                out += raw + following[2]
+            index += 2
+            target = instructions[index] if index < count else None
+            if target is not None and target[0] in (LOCAL_SET, LOCAL_TEE):
+                out += target[2]
+                index += 1
+                kill([known for known, value in facts.items() if target[1] in (known[0], value)])
+                if target[1] != immediate and key not in facts:
+                    facts[key] = target[1]
+            continue
+        out += raw
+        index += 1
+        if op == BLOCK or op == IF:
+            frames.append([dict(facts), False])
+        elif op == LOOP:
+            kill(list(facts))
+            frames.append([{}, False])
+        elif op == ELSE:
+            if not frames:
+                return code
+            facts.clear()
+            facts.update(frames[-1][0])
+        elif op == END:
+            if frames:
+                entry, dirty = frames.pop()
+                facts.clear()
+                if not dirty:
+                    facts.update(entry)
+        elif 0x36 <= op <= 0x3e or op in (CALL, _CALL_INDIRECT) or op > 0xff:
+            kill(list(facts))
+            if (op in _FULL_STORES and index >= 3 and instructions[index - 2][0] == LOCAL_GET
+                    and instructions[index - 3][0] == LOCAL_GET):
+                facts[(instructions[index - 3][1], _FULL_STORES[op], raw[1:])] = instructions[index - 2][1]
+        elif op == LOCAL_SET or op == LOCAL_TEE:
+            kill([known for known, value in facts.items() if immediate in (known[0], value)])
+    return bytes(out) if changed else code
