@@ -1,8 +1,17 @@
 """Stored views slice 1 (docs/STORED-VIEWS.md): mutable subslices and
 view-carrying records, compared across the four backends."""
+import re
 import unittest
+from pathlib import Path
 
+from conformance import checked
+from frontend import Fault
 import test_arena_domains as helpers
+
+REJECTS = Path(__file__).parent / 'reject'
+FIXTURES = ('stored-view-return', 'stored-view-nested', 'stored-view-local-source',
+            'stored-view-readonly-into-mut', 'stored-view-field-assign',
+            'stored-view-readonly-write', 'stored-view-mut-alias', 'mutable-subslice-overlap')
 
 SUBSLICE = '''
 fn put_digits(out: mut []u8, value: u32) -> usize {
@@ -31,6 +40,58 @@ export fn probe() -> usize {
 }
 '''
 
+VIEW_RECORDS = '''
+type Writer {
+    out: mut []u8,
+    at: usize,
+}
+
+type CodePoints {
+    text: []u8,
+    at: usize,
+}
+
+fn put(w: mut Writer, b: u8) {
+    w.out[w.at] = b
+    w.at += 1
+}
+
+fn next(it: mut CodePoints) -> i32 {
+    if it.at >= it.text.len { return -1 }
+    let lead = it.text[it.at] as i32
+    if lead < 128 {
+        it.at += 1
+        return lead
+    }
+    if lead < 224 {
+        let cp = (lead - 192) * 64 + (it.text[it.at + 1] as i32 - 128)
+        it.at += 2
+        return cp
+    }
+    let cp = (lead - 224) * 4096 + (it.text[it.at + 1] as i32 - 128) * 64 + (it.text[it.at + 2] as i32 - 128)
+    it.at += 3
+    return cp
+}
+
+fn render(scratch: mut []u8, text: []u8) -> usize {
+    mut w = Writer {out: scratch, at: 0}
+    mut it = CodePoints {text: text, at: 0}
+    mut cp = next(mut it)
+    while cp >= 0 {
+        if cp < 128 { put(mut w, cp as u8) } else { put(mut w, 63) }
+        cp = next(mut it)
+    }
+    return w.at
+}
+
+export fn probe() -> usize {
+    mut buf = [8]u8 {0, 0, 0, 0, 0, 0, 0, 0}
+    let text = [6]u8 {65, 195, 169, 226, 130, 172}
+    let n = render(mut buf, text)
+    return n * 1000000 + (buf[0] as usize) * 10000 + (buf[1] as usize) * 100 + buf[2] as usize
+}
+'''
+
 
 class StoredViewTests(unittest.TestCase):
     compile = helpers.ArenaDomainTests.compile
@@ -39,6 +100,17 @@ class StoredViewTests(unittest.TestCase):
 
     def test_mutable_subslice_writes_through(self):
         self.compare(SUBSLICE, 4525055)
+
+    def test_writer_and_code_point_iterator_records(self):
+        self.compare(VIEW_RECORDS, 3656363)
+
+    def test_unsound_stored_views_are_rejected(self):
+        for name in FIXTURES:
+            path = REJECTS / f'{name}.uni'
+            want = re.search(r'expect: (E\d+)', path.read_text())[1]
+            with self.subTest(name=name), self.assertRaises(Fault) as caught:
+                checked(path)
+            self.assertEqual(caught.exception.diagnostic.code, want)
 
 
 if __name__ == '__main__': unittest.main()

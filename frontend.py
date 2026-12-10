@@ -835,6 +835,7 @@ class Binding:
     mutable: bool
     borrowed_alias: bool = False
     alias_mutable: bool = False
+    view_sources: frozenset = frozenset()
 
 class Checker:
     def __init__(self, program, *, _analysis_reuse=None, _source_body_reuse=None,
@@ -864,6 +865,25 @@ class Checker:
         self.instances = set()
         self.active_iteration = set()
     def fail(self, code, message, node, hint=""): raise Fault(code, message, node.token, hint)
+    def view_record(self, ty):
+        """A record with a []T field: it borrows from the parameters it was built from."""
+        if not isinstance(ty, Ty) or ty.args or ty.name not in self.records: return False
+        decl = self.records[ty.name]
+        return decl.kind == "type" and any(f.attrs["type"].name == "slice" for f in decl.children)
+    def view_source(self, n):
+        """The parameter a stored view borrows from: p, p[a..b] or p[a..]."""
+        if n.kind == "slice": return self.view_source(n.children[0])
+        if n.kind != "name" or n.value not in self.scopes[0]: return None
+        binding = self.lookup(n.value, n)
+        if binding is not self.scopes[0][n.value] or binding.ty.name != "slice": return None
+        return n.value
+    def view_sources(self, n):
+        """Parameters a view-carrying record value borrows from."""
+        if n.kind == "record": return frozenset(n.attrs.get("view_sources", ()))
+        if n.kind == "name":
+            binding = self.lookup(n.value, n)
+            return binding.view_sources if binding.view_sources else frozenset({n.value})
+        return frozenset()
     def lookup(self, name, node):
         for scope in reversed(self.scopes):
             if name in scope: return scope[name]
@@ -928,6 +948,8 @@ class Checker:
             return
         if ty.name in {"buffer", "slice", "array", "error"} and ty.elem is None:
             self.fail("E102", f"Unknown type {ty.name}", node)
+        if ty.name in {"buffer", "slice", "array", "error"} and self.view_record(ty.elem):
+            self.fail("E713", f"View-carrying record {ty.elem} cannot be stored or returned", node, "Keep it in a local or pass it as a parameter.")
         if ty.name == "buffer":
             if self.data.depends(ty.elem, self.generics):
                 self.valid_type(ty.elem, node)
@@ -1200,7 +1222,12 @@ class Checker:
                     if f.value in seen: self.fail("E104", f"Duplicate field {f.value}", f)
                     seen.add(f.value)
                     if n.kind == "enum" and f.attrs["type"] == VOID: continue
-                    self.valid_type(f.attrs["type"], f)
+                    # Stored views (docs/STORED-VIEWS.md): a record field may be a view.
+                    view_field = (n.kind == "type" and f.attrs["type"].name == "slice"
+                                  and not self.owns_value(f.attrs["type"].elem))
+                    self.valid_type(f.attrs["type"], f, allow_slice=view_field)
+                    if self.view_record(f.attrs["type"]):
+                        self.fail("E713", f"View-carrying record {f.attrs['type']} cannot be stored in another value type", f)
                     if f.attrs["type"].name in ALLOCATOR_TYPES:
                         self.fail("E172", "Arena cannot be stored in a record, enum or context", f)
                     if f.attrs["type"].name in {"void","Type"}: self.fail("E103", "Fields must have runtime value types", f)
@@ -1277,6 +1304,8 @@ class Checker:
                         self.scopes[0][p.value] = Binding(p.attrs["type"], p.attrs["mutable"],
                             bool(p.attrs.get("readonly") and self.owns_value(p.attrs["type"])))
                     self.valid_type(self.ret, n, allow_slice=True)
+                    if self.view_record(self.ret):
+                        self.fail("E713", f"View-carrying record {self.ret} cannot be returned", n, "Keep it in a local or pass it as a parameter.")
                     if self.ret.name in ALLOCATOR_TYPES:
                         self.fail("E172", "Arena cannot be returned", n)
                     cap = n.attrs.get("using")
@@ -1331,6 +1360,14 @@ class Checker:
             self.fail("E110", "Length is a read-only property", n)
         if n.attrs.get("borrowed_projection") and not n.attrs.get("alias_mut"):
             self.fail("E110", "Borrowed results are read-only", n)
+        place = n
+        while place.kind in {"index", "slice", "member"}:
+            base = place.children[0]
+            if (place.kind in {"index", "slice"} and base.kind == "member"
+                    and self.view_record(base.children[0].attrs.get("resolved"))):
+                field = next(f for f in self.records[base.children[0].attrs["resolved"].name].children if f.value == base.value)
+                if not field.attrs["mutable"]: self.fail("E245", f"View field {base.value} is read-only; declare it mut []T", n)
+            place = base
         root = self.root(n)
         if root == "context":
             if not self.caps: self.fail("E140", "No context is bound", n)
@@ -1416,13 +1453,20 @@ class Checker:
             if want.name in {"void", "Type"}: self.fail("E103", "A binding must have a runtime value type", n)
             self.expect_type(want, ty, n.children[0])
             if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
-            self.scopes[-1][n.value] = Binding(want, n.attrs["mutable"])
+            sources = self.view_sources(init) if self.view_record(want) else frozenset()
+            self.scopes[-1][n.value] = Binding(want, n.attrs["mutable"], view_sources=sources)
             n.attrs["resolved"] = want
         elif n.kind == "destructure":
             self.check_destructure(n)
         elif n.kind == "assign":
             left, right = n.children
             ty = self.expr(left); self.mutable(left)
+            if left.kind == "member" and ty.name == "slice" and self.view_record(left.children[0].attrs.get("resolved")):
+                self.fail("E245", f"View field {left.value} is fixed at construction", left)
+            if left.kind == "name" and self.view_record(ty):
+                binding = self.lookup(left.value, left)
+                if not self.view_sources(right) <= binding.view_sources:
+                    self.fail("E245", f"{left.value} cannot be rebound to borrow from other storage", right)
             self.expect_type(ty, self.expr(right), right)
             if n.value != "=" and ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Compound assignment requires numeric operands", n)
         elif n.kind == "return":
@@ -1586,6 +1630,17 @@ class Checker:
             expected = {f.value for f in decl.children}
             if set(fields) != expected: self.fail("E103", f"Expected fields {', '.join(sorted(expected))}", n)
             for f in decl.children: self.expect_type(f.attrs["type"], self.expr(fields[f.value]), fields[f.value])
+            sources = set()
+            for f in decl.children:
+                if decl.kind != "type" or f.attrs["type"].name != "slice": continue
+                value = fields[f.value]
+                source = self.view_source(value)
+                if source is None:
+                    self.fail("E714", f"View field {f.value} must borrow from a parameter view", value, "Pass the storage in as a []T or mut []T parameter.")
+                if f.attrs["mutable"] and not self.scopes[0][source].mutable:
+                    self.fail("E714", f"Mutable view field {f.value} requires a mut []T parameter", value)
+                sources.add(source)
+            if sources: n.attrs["view_sources"] = tuple(sorted(sources))
             return ty
         if k == "member":
             source = n.children[0]
@@ -2019,6 +2074,10 @@ class Checker:
             root = self.root(actual)
             # Include roots nested in expressions so f(mut x, x + 1) is conservative too.
             roots = self.read_roots(actual)
+            # A view-carrying record shares the roots of the parameters it borrows from.
+            for r in list(roots):
+                binding = next((s[r] for s in reversed(self.scopes) if r in s), None)
+                if binding is not None: roots |= binding.view_sources
             for r in roots:
                 if any(old == r and (explicit or was_mut) for old, was_mut in accesses):
                     self.fail("E112", f"Overlapping access to {r!r} in call to {name}", arg, "Make an explicit value copy before the call.")

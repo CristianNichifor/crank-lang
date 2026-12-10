@@ -1,0 +1,14 @@
+// expect: E714
+type Writer {
+    out: mut []u8,
+    at: usize,
+}
+type Cursor {
+    text: []u8,
+    at: usize,
+}
+fn main() -> i32 {
+    let bytes = [2]u8 {1, 2}
+    let c = Cursor {text: bytes, at: 0}
+    return c.at as i32
+}
