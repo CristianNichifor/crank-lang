@@ -616,8 +616,13 @@ class ArenaProvenance:
                     if node.attrs.get('borrow_alias'):
                         location = self.place(init)
                         roots = value.atoms() | set(self.address(init))
-                        self.found.restricted |= frozenset(roots)
-                        if self.enforce and any(a.kind in {'local', 'arena'} for a in roots): fail(node, 'Rooted alias bindings require a checked authority model')
+                        if location is None or node.attrs.get('mutable'):
+                            # A read-only alias of a known place (match borrow of
+                            # an enum payload) is normalised to its owner like a
+                            # read-only iteration binding; anything else stays
+                            # restricted.
+                            self.found.restricted |= frozenset(roots)
+                            if self.enforce and any(a.kind in {'local', 'arena'} for a in roots): fail(node, 'Rooted alias bindings require a checked authority model')
                         if location: self.alias(identity, location)
                         value = Value(value.pv, value.backing | self.address(init))
                 self.bind(identity, value, node)
