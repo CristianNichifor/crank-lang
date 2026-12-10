@@ -303,6 +303,8 @@ class ModuleLoader:
                     head = owner.children[0] if owner.kind == "call" else owner
                     if head.kind == "name" and mapping.get(head.value) in self.enums:
                         check_applied_operand(owner, parameters)
+                    elif head.kind == "name" and head.value == "task" and "task" not in mapping:
+                        pass  # task.scope, task.join and the other task forms are built in, not module functions
                     else:
                         check_function_operands(callee, [owner, *arguments], parameters, strict)
                         if strict:
