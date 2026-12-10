@@ -1,4 +1,4 @@
-# Stored views, slices 1 and 2
+# Stored views, slices 1 to 3
 
 Status: implemented on `feat/stored-views`. Extends D2 section 4
 (`docs/HANDLES-DESIGN.md` on `docs/design-handles`), which allowed only
@@ -22,7 +22,10 @@ pinned by `origins.py` (slice 2, below).
 
 - A record field may be a view: `text: []u8` (read-only) or
   `out: mut []u8` (elements writable). Such a record is *view-carrying*.
-  Views of owning elements, arrays of views and generic records keep E120.
+  Views of owning elements, arrays of views and enum payloads keep E120.
+  A generic record may hold `items: []T` (slice 3): each instance is an
+  ordinary record, so the field, origin and escape checks run per instance
+  and `[]T` over an owning `T` is E120 at the instance.
 - A view field is initialised from a slice binding `s`, `s[a..b]` or
   `s[a..]`, or from an array local through a slice, `a[0..]` (a bare array
   name is a value copy, so it is E714). A `mut []T` field needs mutable
@@ -93,7 +96,6 @@ pencilled E713-E714 for run-time traps; that design must renumber.
 
 ## Later slices
 
-Generic records with view fields (still E120: the origin and field checks
-key on non-generic record declarations; instances need the same checks per
-instance), returning records with `mut` view fields, disjoint-subslice
-proofs.
+Disjointness beyond equal or ordered bounds (affine facts such as
+`a[0..k]`, `a[k + 1..]`), returning mut view records from functions with
+several mutable parameters, and views of views.
