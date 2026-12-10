@@ -126,6 +126,13 @@ class OrderingCheckTest(unittest.TestCase):
         self.assertEqual(diagnostic_code(PRELUDE + "type Point { x: i32 }\nfn main() -> i32 {\n"
                                          "let c: Cell(Point) = cell(Point, Point { x: 1 })\nreturn 0\n}\n"), "E760")
 
+    def test_annotated_float_cell_reports_e760_once(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "main.uni"
+            path.write_text(PRELUDE + "fn main() -> i32 {\nlet c: Cell(f64) = cell(f64, 1.0)\nreturn 0\n}\n")
+            _, _, diagnostics, _ = compile_path(path)
+        self.assertEqual([d.code for d in diagnostics], ["E760"])
+
     def test_parameter_annotation_of_float_cell_is_e760(self):
         self.assertEqual(diagnostic_code(PRELUDE + "fn read(c: ref Cell(f64)) -> i32 { return 0 }\n"
                                          "fn main() -> i32 { return 0 }\n"), "E760")

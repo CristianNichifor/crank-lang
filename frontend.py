@@ -860,6 +860,8 @@ class Checker:
         self._owned_generic_data = _owned_generic_data
         self.functions, self.records, self.contexts = {}, {}, {}
         self.native_providers = {}
+        # Cell element types already reported as E760 where a type was written.
+        self.reported_cell_elements = set()
         self.diagnostics = []
         self.scopes = [{}]
         self.caps = []
@@ -908,13 +910,14 @@ class Checker:
                       "Move it with move, or borrow it as a call argument.")
     def atomic_cell_type_diagnostics(self):
         """Every concrete Cell(T), written as a field, local or parameter type, holds an allowed T (E760)."""
-        found = []
+        found, self.reported_cell_elements = [], set()
         for (template, arguments), instance in list(self.data.instances.items()):
             declaration = self.data.templates.get(template)
             if declaration is None or not declaration.attrs.get("base_atomic") or not _ATOMIC_CELL_TYPE.search(template):
                 continue
             if len(arguments) != 1 or arguments[0].name in ATOMIC_CELL_TYPES: continue
             site = self.data.sites[instance.name]
+            self.reported_cell_elements.add(arguments[0])
             found.append(Diagnostic("E760", f"atomic.Cell({self.data.display_type(arguments[0], site)}) is not allowed",
                                     site.token, "A cell holds bool or an integer of at most 64 bits."))
         return found
@@ -2057,7 +2060,8 @@ class Checker:
                 argument_type = self.resolve_data_type(argument_type, arg)
                 self.valid_type(argument_type, arg)
                 if fn.attrs.get("base_atomic") and not self.same_module(fn) \
-                        and argument_type.name not in ATOMIC_CELL_TYPES and argument_type.name not in self.generics:
+                        and argument_type.name not in ATOMIC_CELL_TYPES and argument_type.name not in self.generics \
+                        and argument_type not in self.reported_cell_elements:
                     self.fail("E760", f"atomic.Cell({argument_type}) is not allowed", arg,
                               "A cell holds bool or an integer of at most 64 bits.")
                 arg.attrs["comptime_type"] = argument_type
