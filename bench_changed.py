@@ -365,6 +365,10 @@ def main(argv=None):
     parser.add_argument('--samples', type=int, default=3, help='timed pairs per suite (default: 3)')
     parser.add_argument('--suites', help='comma-separated suites, overriding path selection')
     parser.add_argument('--list', action='store_true', help='print the selection and exit')
+    parser.add_argument('--exclude-suites', help='comma-separated suites to skip after selection')
+    parser.add_argument('--markdown', type=Path, help='also write the report as Markdown to this path')
+    parser.add_argument('--max-count-increase', type=float, metavar='PCT',
+                        help='fail when an executed-instruction count rises by more than PCT percent')
     parser.add_argument('--cached-base', action='store_true',
                         help='reuse cached base timings for this base commit (unpaired)')
     args = parser.parse_args(argv)
@@ -376,9 +380,14 @@ def main(argv=None):
     changed = changed_files(base_commit, candidate_commit, candidate_dir)
     wanted = [name.strip() for name in args.suites.split(',')] if args.suites else None
     names = select(changed, wanted)
+    if args.exclude_suites:
+        skipped = {name.strip() for name in args.exclude_suites.split(',')}
+        names = [name for name in names if name not in skipped]
     print(f'base {args.base} ({base_commit[:12]}), candidate '
           f'{args.candidate or candidate_dir}; {len(changed)} changed files; suites: {", ".join(names) or "none"}')
     if args.list or not names:
+        if args.markdown and not names:
+            args.markdown.write_text('No benchmark suite covers the changed files.\n')
         for name in SUITES:
             print(f"  {'*' if name in names else ' '} {name:<13} {SUITES[name].about}")
         return 0
@@ -407,7 +416,52 @@ def main(argv=None):
     print(render(rows, evidence))
     print(f"\nload average {load[0]:.1f} -> {report['loadavg_after'][0]:.1f}; "
           f"{report['elapsed_seconds']}s; {(CACHE / 'last.json').relative_to(ROOT)}")
-    return 1 if any(not item['same'] for item in evidence if 'result' in item['key']) else 0
+    regressions = count_regressions(evidence, args.max_count_increase)
+    if args.markdown:
+        args.markdown.write_text(render_markdown(report, regressions))
+    for item in regressions:
+        print(f"count regression: {item['suite']} {item['key']} {item['base']} -> {item['candidate']}")
+    wrong = any(not item['same'] for item in evidence if 'result' in item['key'])
+    return 1 if wrong or regressions else 0
+
+
+def count_regressions(evidence, limit):
+    """Executed totals do not depend on machine load, so they can gate a change.
+
+    Per-class counts (stores, locals, ...) are reported but not gated: a change
+    may trade one class for another while the total falls.
+    """
+    if limit is None:
+        return []
+    found = []
+    for item in evidence:
+        base, cand = item['base'], item['candidate']
+        if not item['key'].endswith(' executed total') or not isinstance(base, (int, float)) or not isinstance(cand, (int, float)):
+            continue
+        if cand > base * (1 + limit / 100) and cand - base > 0.5:
+            found.append(item)
+    return found
+
+
+def render_markdown(report, regressions):
+    lines = [f"Base `{report['base'][:12]}`, candidate `{str(report['candidate'])[:12]}`, "
+             f"suites: {', '.join(report['suites'])}, {report['samples']} alternating pairs, "
+             f"load {report['loadavg_before'][0]:.1f} -> {report['loadavg_after'][0]:.1f}.", '',
+             '### Deterministic evidence (gates the check)', '',
+             '| suite | metric | base | candidate | |', '| --- | --- | ---: | ---: | --- |']
+    flagged = {(item['suite'], item['key']) for item in regressions}
+    for item in report['evidence']:
+        mark = 'REGRESSED' if (item['suite'], item['key']) in flagged else ('same' if item['same'] else 'changed')
+        lines.append(f"| {item['suite']} | {item['key']} | {_cell(item['base'])[:18]} | "
+                     f"{_cell(item['candidate'])[:18]} | {mark} |")
+    lines += ['', '### Paired timing (informational: hosted runners are noisy, trust only ratios far from 1)', '',
+              '| suite | metric | base | candidate | cand/base | pairs |',
+              '| --- | --- | ---: | ---: | ---: | ---: |']
+    for row in report['rows']:
+        ratio = f"{row['ratio']:.3f}" if row['ratio'] is not None else '-'
+        lines.append(f"| {row['suite']} | {row['metric']} | {_cell(row['base'])} | {_cell(row['candidate'])} | "
+                     f"{ratio} | {row['pairs']} |")
+    return '\n'.join(lines) + '\n'
 
 
 if __name__ == '__main__':

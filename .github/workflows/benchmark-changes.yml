@@ -1,0 +1,64 @@
+name: benchmark changes
+on:
+  pull_request:
+    branches: [dev]
+permissions: { contents: read }
+concurrency:
+  group: benchmark-changes-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  bench:
+    name: benchmark changed paths (x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      PYTHONUNBUFFERED: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14.0'
+      - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+        with:
+          node-version: '24.11.1'
+          package-manager-cache: false
+      - name: Select suites
+        id: select
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python bench_changed.py --base "$BASE_SHA" --candidate HEAD --exclude-suites config-arena --list | tee select.txt
+          if grep -q 'suites: none' select.txt; then echo "run=false" >> "$GITHUB_OUTPUT"; else echo "run=true" >> "$GITHUB_OUTPUT"; fi
+      - name: Restore pinned reference compiler archive cache
+        if: steps.select.outputs.run == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/unified-reference-archives
+          key: compiler-archives-v1-${{ runner.os }}-x64-${{ hashFiles('scripts/ci_bootstrap.sh') }}
+      - name: Install LLVM and pinned reference compilers
+        if: steps.select.outputs.run == 'true'
+        run: bash scripts/ci_bootstrap.sh
+      # Executed counts gate the check; paired timings on a shared runner are only reported.
+      - name: Benchmark base against candidate
+        if: steps.select.outputs.run == 'true'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: >-
+          python bench_changed.py --base "$BASE_SHA" --candidate HEAD --samples 5
+          --exclude-suites config-arena --max-count-increase 1
+          --markdown "$RUNNER_TEMP/bench.md"
+      - name: Add report to workflow summary
+        if: ${{ !cancelled() && steps.select.outputs.run == 'true' }}
+        run: |
+          if [[ -f "$RUNNER_TEMP/bench.md" ]]; then cat "$RUNNER_TEMP/bench.md" >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Upload benchmark evidence
+        if: ${{ !cancelled() && steps.select.outputs.run == 'true' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: benchmark-changes-${{ github.run_id }}-${{ github.run_attempt }}
+          path: outputs/bench-changed/last.json
+          if-no-files-found: ignore
