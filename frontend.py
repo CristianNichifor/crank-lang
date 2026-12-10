@@ -219,6 +219,7 @@ class Ty:
         if self.size == "id": return f"Id({self.elem})"
         if self.name == "error": return f"!{self.elem}"
         if self.name == "ref": return f"ref {self.elem}"
+        if self.name == "fn" and self.size == "own": return f"own fn({', '.join(map(str, self.args))})" + ("" if self.elem == VOID else f" -> {self.elem}")
         if self.name == "fn": return f"fn({', '.join(map(str, self.args))})" + ("" if self.elem == VOID else f" -> {self.elem}")
         if self.args: return f"{self.name}({', '.join(map(str, self.args))})"
         return self.name
@@ -510,6 +511,10 @@ class Parser:
     def typ(self):
         if self.accept("!"): return Ty("error", self.typ())
         if self.accept("ref"): return Ty("ref", self.typ())
+        if self.t.text == "own" and self.tokens[self.pos + 1].text == "fn":
+            self.take()
+            thin = self.typ()
+            return Ty("fn", thin.elem, "own", thin.args)
         if self.accept("fn"):
             self.expect("(")
             params = []
@@ -774,6 +779,26 @@ class Parser:
         if instance is not None:
             attrs["instance_type"] = instance
         return Node("record", token, token.text, attrs=attrs)
+    def closure_literal(self, t):
+        """fn [mode name, ...](p: T, ...) -> R { body }"""
+        self.expect("[")
+        captures = []
+        while self.t.text != "]":
+            mode = self.take()
+            if mode.text not in {"ref", "copy", "mut", "move"} or self.t.kind != "id":
+                raise Fault("E235", "A capture is a mode (ref, copy, mut or move) and a local name", mode)
+            name = self.ident()
+            captures.append(Node("capture", name, name.text, attrs={"mode": mode.text}))
+            if not self.accept(","): break
+        self.expect("]"); self.expect("(")
+        params = []
+        while self.t.text != ")":
+            p = self.ident(); self.expect(":")
+            params.append(Node("param", p, p.text, attrs={"type": self.typ(), "mutable": False, "comptime": False}))
+            if not self.accept(","): break
+        self.expect(")")
+        ret = self.typ() if self.accept("->") else VOID
+        return Node("closure", t, None, self.block(), {"captures": captures, "params": params, "return": ret})
     def expr(self, minimum=0, record=True, applied_record=True):
         tokens = self.tokens
         t = self.take()
@@ -800,6 +825,8 @@ class Parser:
                 if not self.accept(","): break
             self.expect("}")
             n = Node("array", t, children=elems, attrs={"type": ty})
+        elif text == "fn" and self.t.text == "[":
+            n = self.closure_literal(t)
         elif kind == "id":
             n = Node("name", t, text)
             if record and tokens[self.pos].text == "{" and text[:1].isupper():
@@ -933,6 +960,10 @@ class Checker:
             return
         if ty.name not in ALLOCATOR_TYPES and mentions_arena(ty):
             self.fail("E172", "Arena cannot be embedded in another value type", node)
+        if ty.name == "fn" and ty.size == "own":
+            for part in (*ty.args, ty.elem):
+                if part != VOID: self.valid_type(part, node)
+            return
         if is_function_type(ty):
             if (any(p.name not in FUNCTION_VALUE_SCALARS or p.elem is not None for p in ty.args)
                     or not (ty.elem == VOID or (ty.elem.name in FUNCTION_VALUE_SCALARS and ty.elem.elem is None))):
@@ -1028,7 +1059,9 @@ class Checker:
             """Return ('done', info) or ('push', frame)."""
             if ty is None:
                 return "done", None
-            if is_function_type(ty):
+            if is_function_type(ty) or (ty.name == "fn" and ty.size == "own"):
+                # own fn exists only in the escaping-closure probe pass, which
+                # types the program; ownership is checked after its rewrite.
                 return "done", ("copy", 0)
             if ty.args and ty.name not in self.data.templates:
                 if node is not None:
@@ -1162,6 +1195,11 @@ class Checker:
             hint = "Use try or catch to handle this error union." if got.name == "error" else "Use an explicit 'as' conversion if appropriate."
             self.fail("E103", f"Expected {want}, found {got}", node, hint)
     def check(self):
+        if not getattr(self, "escaping_done", False) and not getattr(self, "escaping_probe", False):
+            import closures_escaping
+            if closures_escaping.uses_escaping(self.program):
+                self.escaping_done = True
+                return closures_escaping.check_two_pass(self)
         from generic_data import GenericData
         try:
             self.data = GenericData(self.program)
@@ -1573,6 +1611,9 @@ class Checker:
             return BOOL if type(n.value) is bool else INT if type(n.value) is int else FLOAT if type(n.value) is float else STRING
         if k == "function_ref":
             return self.function_value(n)
+        if k == "closure":
+            self.fail("E231", "A closure literal outside a call needs an explicit allocator", n,
+                      "Create an escaping closure with try closure_in(mut space, fn [...](...) { ... }).")
         if k == "name":
             if n.value in self.active_iteration:
                 self.fail("E112", f"Collection {n.value!r} is exclusively accessed by mutable iteration", n, "Access the current loop element instead.")
@@ -1770,8 +1811,17 @@ class Checker:
                 if args: self.expect_type(payload,self.expr(args[0]),args[0])
                 n.attrs.update({"enum_constructor":owner_type if owner_type.args else owner,"tag":tag})
                 return owner_type
+        if callee.kind == "name" and callee.value == "closure_in" and not any(callee.value in scope for scope in self.scopes):
+            import closures_escaping
+            if not getattr(self, "escaping_probe", False):
+                self.fail("E231", "closure_in is only available while checking escaping closures", n)
+            return closures_escaping.check_creation(self, n)
         if callee.kind == "name" and any(callee.value in scope for scope in self.scopes):
             binding = self.lookup(callee.value, callee)
+            if binding.ty.name == "fn" and binding.ty.size == "own":
+                import closures_escaping
+                callee.attrs["resolved"] = binding.ty
+                return closures_escaping.check_own_call(self, n, binding.ty)
             if is_function_type(binding.ty):
                 callee.attrs["resolved"] = binding.ty
                 return self.indirect_call(n, binding.ty)
