@@ -1263,6 +1263,17 @@ class MemoryEmitter(FunctionEmitter):
                 storage = self.name_storage(n.value)
                 if not isinstance(storage, int):
                     return self.write(destination, storage, ty)
+            if n.kind == "enum_take":
+                # The payload is copied from the scrutinee without a snapshot;
+                # an unowned payload leaves nothing in the source to clear.
+                source = n.children[0]
+                source_type = source.attrs["resolved"]
+                code, base = self.capture(self.base_place(source), source_type)
+                if not self.tag_known(n):
+                    test = local_get(base) + tag_is(self.backend.ir.records, source_type, n.attrs["tag"])
+                    code += trap_if(test + OP["i32.eqz"])
+                offset = self.layout(source_type).offset("payload", "v_" + str(n.attrs["tag"]))
+                return code + self.write(destination, add_offset(local_get(base), offset), ty) + self.clear(local_get(base), source_type)
         return self.write(destination, self.expr(n), ty)
 
     def return_aggregate(self, node, ty):
@@ -2367,7 +2378,12 @@ class MemoryEmitter(FunctionEmitter):
                 self.bindings[n.attrs["binding"]] = address
                 return code
             address = self.slot(ty, alignment=16 if n.attrs.get("arena_backing_storage") else None)
-            code = self.transfer(address, n.children[0], ty)
+            init = n.children[0]
+            if ty.name != "slice" and not self.owns(ty) and init.attrs.get("resolved") == ty:
+                # A binding's new slot is not reachable from its initializer.
+                code = self.write_into(address, init, ty)
+            else:
+                code = self.transfer(address, init, ty)
             # Generate initializer before shadowing its name.
             self.env[n.value] = address
             if self.owns(ty):
