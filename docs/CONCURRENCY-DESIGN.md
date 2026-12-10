@@ -35,6 +35,11 @@ This document supersedes the earlier concurrency design on branch
 "(from D4, ...)"; section 10 lists what was kept, changed and dropped, with
 the reason for each.
 
+The review in [CONCURRENCY-LESSONS.md](CONCURRENCY-LESSONS.md) (Erlang/OTP
+and Go) is applied here: its proposed edits P1 to P16 are all accepted and
+are marked "(P1)" to "(P16)" where they changed the text. Source tags such
+as [E2] and [G3] refer to section 6 of that document.
+
 ## 1. Goals and non-goals
 
 Goals:
@@ -55,6 +60,21 @@ Non-goals for phase 4: detached or daemon tasks, actors, channels as a
 language feature, preemption of pure computation, a work-stealing scheduler
 in the language runtime, async drop, task-local storage, and Component Model
 async interfaces (phase 5 consumes this design; it is not specified here).
+
+Also not goals, each for a stated reason:
+
+- **First-to-finish join and `select`** (P7): which task finishes first is
+  schedule-dependent by design, so a program using it has no single result
+  and the parity argument of section 5 would not hold.
+- **Supervision trees and automatic restart** (P4): a checked failure is
+  retried by an ordinary loop around `try task_scope` / `catch`; a trap is
+  recovered by the embedder (section 4.2). Note for phase 3: any `core:`
+  retry helper takes an explicit attempt bound and, if it waits, a clock
+  capability.
+- **Hot code loading** (P9): it needs late-bound calls and long-lived
+  processes; replacing a module is the embedder's operation on instances.
+- **An untrappable kill** (P6): cancellation stays a request; section 4.2
+  states the hang this leaves and how it is found.
 
 ## 2. Model
 
@@ -119,10 +139,17 @@ Rules:
 - `spawn scope, f(args)` takes a direct call to a named function. Crank has no
   closures, so there is no capture list to reason about: the argument list is
   the complete set of things the task can touch.
+  A call through a generic function parameter is a direct call to a named
+  function once specialisation has replaced the parameter with that
+  function; the rule is checked on the specialised body, so a library helper
+  such as a parallel map may spawn its function argument (P5). A callee
+  still unknown after specialisation is E301.
 - `spawn` yields `!Task(T)` where the function returns `T` or `!T`, and is
   written `try spawn` (one failure rule): an executor that cannot enqueue the
   task (a full pool arena) fails at the `spawn` line with `allocation failed`
-  and the task does not run. The sequential executor never fails here, and the
+  and the task does not run. A run queue at its `max_queued` limit is not a
+  failure: the task then runs on the caller at the `spawn` line, exactly as
+  under strategy A (P15; section 9, question 8). The sequential executor never fails here, and the
   compiler drops the test when the executor is statically `task.sequential()`.
   The task's own result is not a spawn failure; it is delivered by
   `task.join` or at the closing brace. A handle is
@@ -131,14 +158,17 @@ Rules:
   `Buffer(Task(T))` declared inside the block, which is how a loop fans out.
 - `task.join(move handle) -> !T` consumes the handle. It flattens: a function
   returning `!T` joins as `!T`, never `!!T`.
-- At the closing brace every task not yet joined is joined. The block ends
-  only when every task has ended. The block has two exits: falling through
-  and a propagated `try` failure. `return`, `break` and `continue` that would
-  leave the block are rejected (E307), because they would have to discard the
-  errors of unjoined tasks silently. Assign to an outer `mut` binding and
-  leave after the scope instead. (D4 allowed `return` out of a scope after an
-  implicit join; rejected here because the selected error would have nowhere
-  to go.)
+- At the closing brace every task not yet joined is joined, **in spawn
+  order** (P3): results are collected, and values of unjoined successful
+  tasks are dropped, lowest spawn index first, whatever order the tasks
+  ended in. The block ends only when every task has ended. The block has two
+  exits: falling through and a propagated `try` failure. `return`, `break`
+  and `continue` that would leave the block are rejected (E307), because the
+  scope result would have nowhere to go (P5): such an exit already carries
+  its own value or target, so the error selected in section 2.3 could not
+  also leave the block. Assign to an outer `mut` binding and leave after the
+  scope instead. (D4 allowed `return` out of a scope after an implicit join;
+  rejected here for the same reason.)
 - The `task_scope` expression is error-valued (`!void`). The existing rule
   "ignoring an error-valued expression is rejected" applies, so it is written
   with `try` or `catch`; a scope cannot fail silently.
@@ -157,12 +187,22 @@ Selecting the error, in order:
 1. An error leaving the block body itself (a `try` in the body) wins. It first
    requests cancellation, then the scope joins all tasks, then it propagates.
 2. Otherwise, among tasks that were **not joined explicitly** and ended with an
-   error other than `task cancelled`, the one with the lowest spawn index.
-3. Otherwise, if any such task ended with `task cancelled`, that error.
+   error other than a cancellation error (`task cancelled` or
+   `deadline exceeded`, section 4.1), the one with the lowest spawn index.
+3. Otherwise, if any such task ended with a cancellation error, the error of
+   the scope's own cancellation cause: `deadline exceeded` if the flag was
+   set by `time.cancel_after`, `task cancelled` in every other case (P13).
 4. Otherwise success.
 
 An error already delivered through an explicit `task.join` belongs to the
 caller (it may `catch` it) and is not reported a second time.
+
+**The scope reports one error and drops the rest** (P5). Under both
+policies, the error of every task that was not joined explicitly is dropped
+except the selected one. This is a stated loss, not a deferred failure: the
+scope's own failure is still a `try` at the `task_scope` line. A caller that
+needs every error joins every handle with `try` or `catch`; each `task.join`
+is then the line where that task's failure is seen.
 
 Spawn order, not completion time, breaks ties, so the result is a function of
 which tasks failed, not of when. Because `fail_fast` cancels only tasks after
@@ -170,6 +210,12 @@ the failing one, the lowest-index task that fails on its own is never
 cancelled by a sibling, so under every schedule the same task fails and the
 scope result is the same (from D4, "Cancellation"). An error leaving the block
 body cancels all tasks; it wins by rule 1, so this stays deterministic.
+
+Prior art (P3): when a child terminates, OTP's `rest_for_one` supervisor
+strategy terminates only the children after it in start order [E2] (and
+then restarts them, which this design does not). The same dependency
+reading applies here: spawn a task after the tasks it logically depends on,
+and a failure cancels only its dependants.
 
 ### 2.4 What may cross a spawn (proposed E300-E307)
 
@@ -209,14 +255,14 @@ Rejected, with proposed diagnostics:
 | Code | Case |
 | --- | --- |
 | E300 | `spawn` outside a `task_scope` block, or naming a scope that is not in lexical scope |
-| E301 | `spawn` of anything but a direct call to a named function |
+| E301 | `spawn` of anything but a direct call to a named function (a generic function parameter resolved by specialisation is such a call, section 2.2) |
 | E302 | the spawned function declares `using C`: a task does not inherit `with` bindings |
 | E303 | a `Task(T)` handle or a `task.Scope` escapes its block (returned, stored in an outer binding, captured by `defer`) |
 | E304 | an argument that is neither copyable, moved, a read-only view, an exclusive `mut` lend nor a capability |
 | E305 | a spawned function reaches an `extern "C"` function that is not declared safe for concurrent calls |
 | E306 | a `task_scope` expression whose result is ignored (existing ignored-error rule, restated for the new form) |
 | E307 | `return`, `break` or `continue` leaving a `task_scope` block |
-| E308 | reading a place lent `mut` to a task of a failed scope before reassigning it, on the `catch` path (section 2.5; reserved, specified in C2) |
+| E308 | reading a place lent `mut` to a task of a failed scope before restoring it, on the `catch` path (section 2.5; reserved, specified in C2) |
 
 Parent bindings locked or frozen by a spawn stay so until the closing brace
 of the scope, not until the join. This is D4's "loans last to the end of the
@@ -235,7 +281,19 @@ crossing a task, its E260, because its arenas could not be lent at all.)
 When a scope fails, a task that was cancelled or failed may have stopped
 half-way through writing a place lent to it `mut`. Its contents are valid
 values but depend on the schedule. If the parent `catch`es the scope's error,
-reading such a place before reassigning it is rejected (proposed E308). On
+reading such a place before restoring it is rejected (proposed E308).
+"Restoring" is defined per type (P2), because not every lent place can be
+assigned:
+
+| Lent place | Restored by |
+| --- | --- |
+| `mut Arena` | `arena_reset(mut arena)`, or the arena's destruction at the end of its block. An arena is opaque and cannot be assigned |
+| `mut Buffer(T)` and other default-domain owners | a clear, or an overwrite of the whole value |
+| scalar, record or enum place | an assignment |
+
+Values a failed task allocated in a lent arena are unreachable after the
+reset by the existing arena provenance rules, so no new rule is needed for
+them. On
 the success path every task ran to completion and nothing is restricted. The
 soundness argument goes into SPEC.md before slice C2 lands.
 
@@ -262,7 +320,7 @@ Consequences for tasks:
 - **The executor is a capability.** `base:task` provides
   `task.sequential()`, which needs no host right. `core:thread` builds a
   `task.Executor` from a Host thread capability:
-  `thread.pool(host_threads, worker_count, mut pool_arena) -> !thread.Pool`. A
+  `thread.pool(host_threads, worker_count, max_queued, mut pool_arena) -> !thread.Pool`. A
   library that takes `executor: task.Executor` cannot create threads unless
   its caller handed it one that can.
 - **Allocators.** There is no per-task default arena and no task-local
@@ -271,6 +329,9 @@ Consequences for tasks:
   tasks. The bookkeeping of a parallel executor (task records, per-task
   stacks, result slots) comes from the arena given to `thread.pool`, and its
   exhaustion is the ordinary `allocation failed` error at `try spawn`.
+  `max_queued` is an explicit argument with no default (P15): it bounds the
+  queue, and a `spawn` that finds the queue full runs the task on the caller
+  (section 2.2).
 - **Interface lock 6 needs an amendment.** [DESIGN-ORDER.md](DESIGN-ORDER.md)
   lock 6 says an `Arena` stays on the task that created it. Lending
   `mut arena` to one task contradicts its wording, not its purpose: the arena
@@ -286,6 +347,10 @@ Consequences for tasks:
 - **The process/instance default allocator** (`buffer`, `clone`, ...) stays
   usable from tasks. It only needs to be thread-safe in artifacts that link a
   parallel executor (section 5).
+  Under strategy B it is the only mutable memory that tasks share without a
+  lend (P1), so every default-domain allocation in a task takes the shared
+  allocator lock. A task that allocates heavily should be given one lent
+  arena of its own.
 - **`print`** keeps its capability-free diagnostic behavior. Under a parallel
   executor each call is delivered whole, in an unspecified order relative to
   other tasks.
@@ -294,26 +359,57 @@ Consequences for tasks:
 
 ### 4.1 Semantics
 
-- Each scope owns one cancellation flag. `task.cancel_token(scope)` returns a
+- Each scope owns one cancellation flag, which also records the cause
+  (not cancelled, explicit, deadline). `task.cancel_token(scope)` returns a
   copyable `task.Cancel` that reads it. The token is passed as an explicit
   argument; a function without a `task.Cancel` parameter cannot be cancelled
   from inside and cannot observe cancellation.
+- `task.never_cancelled() -> task.Cancel` returns a token that is never
+  cancelled (P12). It reads a constant, needs no scope and no capability,
+  and is the only way to obtain a token other than
+  `task.cancel_token(scope)`. It is how code with no scope, such as `main`,
+  calls a cancellable function:
+  `try checksum(files, path, mut scratch, task.never_cancelled())`. Code
+  that wants a token it can actually cancel from `main` opens a
+  `task_scope` there. The name is easy to search for in review.
 - `task.request_cancel(scope)` sets the flag. So does a `fail_fast` failure,
-  and an error leaving the block body. The flag never clears.
+  and an error leaving the block body. The first request records its cause
+  and later requests change nothing; the flag never clears.
 - A nested scope is created with the parent token when the caller wants
   cancellation to propagate inward: `task.scope_under(executor, policy, cancel)`.
   Propagation is downward only; a child scope cannot cancel its parent
   except by returning an error.
 - **Cancellation points are explicit calls.** `task.check(cancel) -> !void`
-  fails with the error `task cancelled`. Blocking or suspending library
+  fails with the scope's cancellation error: `task cancelled`, or
+  `deadline exceeded` when a deadline set the flag. Blocking or suspending library
   operations take the token through a derived capability,
   `fs.cancellable(files, cancel)`, and fail with the same error. There are
   no hidden cancellation points: every one is at a `try` in the source.
 - A task that has not started when the flag is set never runs; its handle
-  joins as `task cancelled` and its moved arguments are dropped normally.
+  joins as the scope's cancellation error. Moved arguments of never-started
+  tasks are dropped in spawn order (P3): under strategy A at the `spawn`
+  line, under B and C no later than the closing brace, lowest spawn index
+  first.
 - Deadlines are cancellation requests made by a clock capability:
   `time.cancel_after(scope, clock, nanoseconds)`. No deadline exists without
   a clock argument.
+- **A deadline is distinguished from an explicit cancel** (P13). Deadline
+  expiry has its own reserved error, `deadline exceeded`, tested with
+  `task.is_deadline(error)`. `task cancelled` is kept for
+  `task.request_cancel`, a `fail_fast` failure, an error leaving the block
+  body, and cancellation inherited through `task.scope_under`. Which of a
+  deadline and an explicit request comes first depends on time, so a
+  fixture that uses both is not schedule-independent (section 5.4).
+- **Cleanup is not cancellable** (P14). A `defer` or error path that must
+  complete (a flush, a close) uses the original capability, never the one
+  derived with `fs.cancellable`; otherwise the cleanup would fail with the
+  cancellation that triggered it. Fixture: a cancelled task flushes in a
+  `defer`.
+- **No preemption** (P8). A preemptive check costs something on every call
+  or loop back-edge of every program, and the asynchronous form is not
+  available on Wasm (Go 1.14's asynchronous preemption excludes `js/wasm`
+  [G4]), so it would break goals 5 and 6. Instead, `core:` loops
+  over unbounded input check the token once per chunk, not per element.
 
 ### 4.2 Checked failure
 
@@ -321,10 +417,14 @@ Consequences for tasks:
 | --- | --- |
 | Task observes cancellation | ordinary error `task cancelled`; defers and owner drops run on propagation as for any `try` |
 | Task ignores cancellation | it runs to completion; the scope waits. Cancellation is a request, never a kill |
+| Task never reaches a cancellation point, or blocks in a non-cancellable operation | its scope waits forever. This is the form a Go goroutine leak takes here (P6): a visible hang at one closing brace, not a silent leak. Found by a compile-time warning from the function-effects framework (a spawned function that takes a `task.Cancel` parameter and contains a loop with no cancellation point reachable in its body), and in the interpreter by the `steps` budget, which reports the spawn line of the task that exhausted it |
+| Deadline expires | as cancellation, with the error `deadline exceeded` (section 4.1) |
 | Task catches `task cancelled` and returns success | allowed; the value is delivered if joined, otherwise dropped |
 | Task returns its own error | per policy, section 2.3 |
-| Task traps (bounds, overflow, failed assertion) | the whole program or instance aborts, exactly as a trap does today. Traps are not converted into task errors and sibling cleanup does not run |
+| Task traps (bounds, overflow, failed assertion) | the whole program or instance aborts, exactly as a trap does today. Traps are not converted into task errors and sibling cleanup does not run. Recovery is the embedder's job (P4): discard the instance and instantiate again. There is no in-language supervisor or restart |
 | `spawn` cannot obtain executor storage | `try spawn` fails on that line with `allocation failed` and the task does not run; cannot happen with the sequential executor |
+| `spawn` finds the run queue at `max_queued` | not a failure: the task runs on the caller at the `spawn` line (P15) |
+| A call to a function with the `suspends` effect cannot obtain its frame | the call fails on its own line with `allocation failed`, at its `try` (P10, section 5.3) |
 | `task.join` on a handle from another scope | impossible by E303 |
 
 Because cancellation only surfaces at `try`, the "cancel-safety" hazard of
@@ -332,8 +432,9 @@ dropping a half-finished operation does not exist: a function is never
 abandoned between two statements.
 
 Error values are strings today. `task cancelled` is a reserved message, and
-`task.is_cancelled(error) -> bool` is the supported test. If typed errors land
-before phase 4, cancellation becomes a variant instead; nothing else changes.
+`task.is_cancelled(error) -> bool` is the supported test; `deadline exceeded`
+and `task.is_deadline(error)` are reserved the same way. If typed errors land
+before phase 4, these become two variants instead; nothing else changes.
 
 ## 5. Lowering
 
@@ -355,8 +456,11 @@ under all three, and the differential suite runs A on all four backends.
 `spawn scope, f(args)` lowers to: load the scope flag; if set, store
 `task cancelled` in the handle; otherwise call `f` directly and store its
 `!T` in the handle. `Task(T)` has the layout of `!T`. `task.join` is a move of
-that value. The scope record is one flag byte, one policy byte and the
-selected-error slot in the enclosing frame. The closing brace lowers to the
+that value. Under strategy A the scope record is one plain flag byte (holding
+the cause), one policy byte and the selected-error slot in the enclosing
+frame. That size holds for strategy A only (P14): under strategy B the flag
+is an atomic byte and the record also carries the count of unfinished tasks
+and the condition variable of section 5.2, and C5 adds a wake descriptor. The closing brace lowers to the
 existing structured-exit cleanup plus the selection in section 2.3.
 
 | Backend | Work |
@@ -390,6 +494,21 @@ scopes. Required runtime changes, compiled only into artifacts that reference
 table takes a lock on create and destroy (bumping stays lock-free because an
 arena is lent to one task). `malloc`/`free` are already thread-safe.
 
+The scope flag is an atomic byte under B, set by compare-and-exchange so
+that the first cause wins (P14). A pool worker blocked in a system call is
+not replaced (P11), so `worker_count` blocking tasks stop all compute
+tasks; sizing the pool is the caller's decision until C5/C7. The pool has
+one run queue. A per-worker queue or work-stealing executor is justified
+only by a measured queue-contention number (C4 exit), and would land as
+another `core:thread` constructor, not as a language change.
+
+For cancellable blocking I/O (C5) a flag cannot wake a thread blocked in the
+kernel, so each scope that uses it owns a wake descriptor polled together
+with the file descriptor (an eventfd or pipe, or an equivalent). The
+descriptor is acquired by `try fs.cancellable(files, cancel)`, which is
+therefore error-valued: failing to obtain it is a failure on that line, not
+at the later read.
+
 **Clang Wasm.** Wasm threads means a shared linear memory, atomic
 instructions and one engine thread per worker, started by the host (Web
 Workers, Node `worker_threads`, or wasi-threads). It needs
@@ -414,6 +533,8 @@ downgrade inside the runtime.
 
 **Interpreter.** Runs strategy B as strategy A, optionally with a seeded
 permutation of ready tasks at scope exit to flush out schedule dependence.
+Under strategy C the same seeded permutation chooses among ready tasks at
+every suspension point (P8).
 
 ### 5.3 Strategy C: suspension and stack switching
 
@@ -440,6 +561,23 @@ arena passed to the suspending executor. Wasm stack switching is then an
 optional lowering for Direct Wasm that must beat the state machine under the
 count gate to be adopted.
 
+Rules that follow from frames being records in an arena:
+
+- **Fairness** (P8): a task runs until it suspends. There is no time slice
+  and no preemption, so a task that computes without suspending delays every
+  other task of that executor. Compute-heavy work belongs on a strategy B
+  executor.
+- **Calls to suspending functions are fallible** (P10): acquiring the frame
+  can fail, so a function with the `suspends` effect must be error-valued
+  (`!T`), and the failure is `allocation failed` at the `try` of the call
+  (one failure rule). A function with the effect that returns plain `T` is
+  rejected with a diagnostic assigned in C7. Nothing is stored in the task
+  and reported at a later resume.
+- **Recursion** (P10): a recursive function with the `suspends` effect is
+  rejected with a diagnostic in C7, because its frame record would have no
+  static size. It may be lifted later with an explicit per-activation frame
+  from the executor arena.
+
 Host contract: suspension needs a new export, `resume(task, status)`, and a
 relaxation of the rule that public entry wrappers reset the guest shadow
 stack ([host ABI](../HOST-ABI.md)). Both are specified when that slice
@@ -463,6 +601,14 @@ follow phase 5 planning.
 - Wasm atomics are sequentially consistent only; any weaker ordering the
   runtime uses natively is a valid refinement, so the Wasm backends use
   `seq_cst` throughout (from D4).
+- The interpreter runs a dynamic lend check on every task fixture (P16):
+  each write records its task, and a write to a place neither owned by nor
+  lent `mut` to that task is an internal error. It is a test oracle for the
+  spawn classification of section 2.4, not a user-facing feature and not a
+  substitute for the static rules.
+- Join order at the closing brace and drop order of never-started tasks
+  (sections 2.2 and 4.1) are fixed in spawn order so that they are the same
+  on every backend and strategy; a fixture checks both on four backends.
 
 ## 6. Zero cost when unused
 
@@ -511,6 +657,13 @@ What is taken from each:
   rather than relying on this summary.)
 - **Odin:** the `base:`/`core:` split and the idea that threads are a library
   over the OS. Rejected: the implicit per-thread `context`.
+- **Erlang/OTP** (see [CONCURRENCY-LESSONS.md](CONCURRENCY-LESSONS.md)):
+  `rest_for_one` [E2] is prior art for cancelling only higher spawn indexes,
+  and behaviours show that patterns belong in the library. Rejected:
+  per-process heaps with copied messages (static lending replaces them),
+  mailboxes and selective receive, preemption by reduction count,
+  supervisor restart inside the language, untrappable kill, and hot code
+  loading.
 
 ## 8. Slice plan
 
@@ -521,13 +674,13 @@ section 6 checks. Numeric targets are targets, not measurements.
 | Slice | Scope | Depends on | Measurable exit |
 | --- | --- | --- | --- |
 | C0 | This document reviewed; open questions in section 9 decided | nothing | decisions recorded in ROADMAP.md "Decisions" |
-| C1 | `base:task` with strategy A: `task_scope`, `spawn`, `join`, policies, scope result selection, E300-E303, E306 and E307 | nothing (no Host capability needed) | all task fixtures agree on four backends; every E30x in scope has a rejection fixture; artifacts of existing benchmark programs byte-identical; count gate passes with zero increase; a `tasks-fanout` benchmark is added and within the per-spawn target of section 6 |
-| C2 | Cancellation: `Cancel`, `check`, `request_cancel`, `scope_under`, cleanup under cancellation | C1 | fixtures cover each row of section 4.2 on four backends; `live_allocations()` is 0 after every cancelled fixture; sanitizer fixtures clean |
-| C3 | Spawn argument classification (E304), lend and freeze locking of parent roots, `Buffer(Task(T))` fan-out | C1 | one accept and one reject fixture per row of the section 2.4 table; no change to diagnostics of existing rejection fixtures |
-| C4 | Native strategy B: `core:thread` pool behind a Host thread capability, atomic counters, E305 | C2, C3, phase 2 capabilities, lock 6 amended (section 3) | ThreadSanitizer clean on all task fixtures; strategy B result equals strategy A on every schedule-independent fixture over 200 runs; no `pthread_` symbol in artifacts that do not import `core:thread`; `par-checksum` (from D4: checksum a generated buffer in chunks, fold in spawn order; ports in C pthreads, Rust `thread::scope`, Go, Zig) pool-of-4 summed per-thread instructions (`perf_event_open` with inherit) within +1% of strategy A plus a fixed per-task budget; wall time at least 3x faster on 4 workers (secondary evidence) |
-| C5 | Deadlines and cancellable blocking I/O on native | C4, phase 2 clock and file capabilities | a task blocked in a read observes cancellation within a stated bound in a fixture; no fixture leaks a file descriptor |
-| C6 | Clang Wasm strategy B under a threads-capable host; then Direct Wasm atomics, allocator lock, per-thread shadow stacks | C4 | same fixtures as C4 under Node workers on both Wasm backends; module without `core:thread` has unchanged import section and no shared-memory flag |
-| C7 | Strategy C: `suspends` effect, IR state machines, `resume` host export | C2, phase 5 planning | 10,000 concurrently suspended tasks complete in one thread on four backends; bytes per suspended task reported by the benchmark; functions without the effect emit byte-identical bodies |
+| C1 | `base:task` with strategy A: `task_scope`, `spawn`, `join`, policies, scope result selection, E300-E303, E306 and E307 | nothing (no Host capability needed) | all task fixtures agree on four backends; every E30x in scope has a rejection fixture; artifacts of existing benchmark programs byte-identical; count gate passes with zero increase; a `tasks-fanout` benchmark is added and within the per-spawn target of section 6; a fixture fixes the spawn-order join at the closing brace on four backends (P3) |
+| C2 | Cancellation: `Cancel`, `check`, `request_cancel`, `scope_under`, cleanup under cancellation | C1 | fixtures cover each row of section 4.2 on four backends; `live_allocations()` is 0 after every cancelled fixture; sanitizer fixtures clean; the missing-cancellation-point warning has accept and reject fixtures and the interpreter's `steps` budget reports the spawn line of the task that exhausted it (P6); executed instructions between consecutive cancellation points are reported for `tasks-fanout`, so cancellation latency has a number (P8); a fixture fixes the drop order of never-started tasks (P3); `task.never_cancelled` and the cleanup-in-`defer` fixture pass on four backends (P12, P14) |
+| C3 | Spawn argument classification (E304), lend and freeze locking of parent roots, `Buffer(Task(T))` fan-out | C1 | one accept and one reject fixture per row of the section 2.4 table; no change to diagnostics of existing rejection fixtures; the interpreter's dynamic lend check is on for every task fixture (P16) |
+| C4 | Native strategy B: `core:thread` pool behind a Host thread capability, atomic counters, E305 | C2, C3, phase 2 capabilities, lock 6 amended (section 3) | ThreadSanitizer clean on all task fixtures; strategy B result equals strategy A on every schedule-independent fixture over 200 runs; no `pthread_` symbol in artifacts that do not import `core:thread`; `par-checksum` (from D4: checksum a generated buffer in chunks, fold in spawn order; ports in C pthreads, Rust `thread::scope`, Go, Zig) pool-of-4 summed per-thread instructions (`perf_event_open` with inherit) within +1% of strategy A plus a fixed per-task budget; wall time at least 3x faster on 4 workers (secondary evidence); `par-alloc` (each task allocates in the default domain) reported next to the same program with per-task arenas, so the cost of the shared allocator lock is a number (P1); `tasks-fanout` under the pool with small tasks reports summed instructions per spawn as the queue-contention number (P11); a million-task fan-out reports peak memory and instructions for caller-runs at `max_queued` against an unbounded queue that fails with `allocation failed` (P15) |
+| C5 | Deadlines and cancellable blocking I/O on native | C4, phase 2 clock and file capabilities | a task blocked in a read observes cancellation through the per-scope wake descriptor (P14) within 10 ms (target, not measured) in a fixture; `deadline exceeded` and `task cancelled` are distinguished in fixtures (P13); no fixture leaks a file descriptor, including the wake descriptor |
+| C6 | Clang Wasm strategy B under a threads-capable host; then Direct Wasm atomics, allocator lock, per-thread shadow stacks | C4 | same fixtures as C4 under Node workers on both Wasm backends; module without `core:thread` has unchanged import section and no shared-memory flag; ThreadSanitizer does not cover Direct Wasm, so its replacement is the C4 fixtures over 200 runs under a threads-capable engine plus a stress fixture for the allocator lock (P16) |
+| C7 | Strategy C: `suspends` effect, IR state machines, `resume` host export | C2, phase 5 planning | 10,000 concurrently suspended tasks complete in one thread on four backends; bytes per suspended task reported by the benchmark; functions without the effect emit byte-identical bodies; recursive and non-error-valued functions with the effect have rejection fixtures, and frame exhaustion fails at the `try` of the call in a fixture (P10); baselines for bytes per suspended task: Go's minimum goroutine stack of 2048 bytes [G3] and Erlang's 327 words for a spawned process [E4] |
 | C8 | Optional: Wasm stack-switching lowering in Direct Wasm | C7, engine support | adopted only if the count gate shows fewer weighted instructions than C7 on the suspension benchmark |
 
 Roadmap exit for phase 4 ("structured tasks with cancellation on all four
@@ -555,6 +708,25 @@ unchanged semantics.
    strategy B.
 7. **Where strategy C goes relative to phase 5.** Recommended: decide after
    C3, when WASI and Component Model async requirements are concrete.
+8. **What does `spawn` do when the executor's queue is full?** (P15)
+   Decided: **caller-runs**. `thread.pool` takes an explicit `max_queued`;
+   a `spawn` that finds the queue at that limit runs the task on the caller
+   at the `spawn` line, which is the strategy A schedule and so already
+   legal. It bounds memory, cannot deadlock and leaves the scope result
+   unchanged. It is not a deferred or hidden failure, because nothing
+   failed: the task runs. The one real failure, no storage for the task
+   record, stays `allocation failed` at `try spawn`. Rejected: failing
+   every over-limit `spawn` (turns back-pressure into an error each caller
+   must loop on). The C4 million-task measurement confirms or reopens this.
+9. **Channels under the sequential executor.** (P7) Decided for the later
+   `core:sync` slice: a send or receive that cannot complete under the
+   current executor is a **checked error at the `try` of that call**, on
+   every strategy, replacing D4's deadlock trap R020. The same source then
+   runs under strategy A, and no failure is deferred or turned into a trap.
+   Rejected: requiring a non-sequential executor for channels (breaks goal
+   5 on Wasm without threads).
+10. **Generic function parameters at `spawn`.** (P5) Decided: accepted when
+    specialisation resolves the parameter to a named function (section 2.2).
 
 ## 10. Relation to the superseded design (D4, `docs/design-concurrency`)
 
@@ -575,4 +747,4 @@ carried over where the newer model keeps their substance:
 | `scope` requiring `using Spawn` (E251), hidden context copied into tasks | dropped | no implicit capability context (owner decision); the executor is an argument, so X1 is not a prerequisite |
 | `return` out of a scope after an implicit join | dropped; E307 | the selected error would have nowhere to go |
 | Arena provenance never crosses a task (E260) | dropped | a lent arena outlives the scope, so returned owners are sound |
-| SPSC channels, `Atomic(T)` with orderings (E256-E258), Wasm threads build profile (E259), deadlock trap (R020) | deferred to a later `core:sync` slice with its own evidence | phase 4 exit needs neither; `task.join` with helping cannot deadlock, and without channels no program needs a second runnable task. D4's Kahn-network argument (scopes, joins and SPSC channels are schedule-independent) is the starting point for that slice |
+| SPSC channels, `Atomic(T)` with orderings (E256-E258), Wasm threads build profile (E259), deadlock trap (R020) | deferred to a later `core:sync` slice with its own evidence. Constraints recorded now (P7): channel ends are distinct owners (dropping the sender closes the channel; there is no send after close and no `nil` channel); capacity and arena are explicit arguments; there is no `select` and no random choice; a send or receive that cannot complete under the current executor is a checked error at its `try`, which replaces R020 (section 9, question 9) | phase 4 exit needs neither; `task.join` with helping cannot deadlock, and without channels no program needs a second runnable task. D4's Kahn-network argument (scopes, joins and SPSC channels are schedule-independent) is the starting point for that slice |
