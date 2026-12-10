@@ -37,16 +37,19 @@ def _copy_ast_record(value, memo):
 
 
 _MISSING = object()
+_AFFINE = affine.Affine
 
 
 def _copy_value(value, memo):
     """deepcopy(value, memo) with the AST's container and record types inlined.
 
     The memo is shared with copy.deepcopy, which still handles every other
-    type, so aliasing across the whole graph is unchanged. Originals stay
-    reachable from the root being copied, so their ids cannot be reused and
-    they need no keep-alive entries. Atomic types are recognised by identity,
-    never by hashing a value's type.
+    type, so aliasing across the whole graph is unchanged: node and token
+    identities, state dict aliases and cycles are memoized exactly as deepcopy
+    does. Originals stay reachable from the root being copied, so their ids
+    cannot be reused and they need no keep-alive entries. Atomic types are
+    recognised by identity, never by hashing a value's type. A node costs two
+    frames per nesting level, itself and its child list.
     """
     cls = type(value)
     if (cls is str or cls is int or cls is bool or cls is _NONE_TYPE
@@ -56,13 +59,18 @@ def _copy_value(value, memo):
     result = memo.get(key, _MISSING)
     if result is not _MISSING:
         return result
-    if cls is dict:
-        result = memo[key] = {}
-        for k, v in value.items():
-            if type(k) is not str: k = _copy_value(k, memo)
-            kind = type(v)
-            result[k] = (v if kind is str or kind is int or kind is bool or kind is _NONE_TYPE
-                         else _copy_value(v, memo))
+    if cls is Node:
+        result = memo[key] = object.__new__(Node)
+        state = value.__dict__
+        copied = memo.get(id(state), _MISSING)
+        if copied is _MISSING:
+            copied = memo[id(state)] = {}
+            for k, v in state.items():
+                if type(k) is not str: k = _copy_value(k, memo)
+                kind = type(v)
+                copied[k] = (v if kind is str or kind is int or kind is bool or kind is _NONE_TYPE
+                             else _copy_value(v, memo))
+        result.__dict__ = copied
         return result
     if cls is list:
         result = memo[key] = []
@@ -72,13 +80,42 @@ def _copy_value(value, memo):
             append(item if kind is str or kind is int or kind is bool or kind is _NONE_TYPE
                    else _copy_value(item, memo))
         return result
-    if cls is Ty:
-        return value
-    if cls is Node:
-        return _copy_ast_record(value, memo)
+    if cls is dict:
+        result = memo[key] = {}
+        for k, v in value.items():
+            if type(k) is not str: k = _copy_value(k, memo)
+            kind = type(v)
+            result[k] = (v if kind is str or kind is int or kind is bool or kind is _NONE_TYPE
+                         else _copy_value(v, memo))
+        return result
     if cls is Token:
-        return value.__deepcopy__(memo)
+        state = value.__dict__
+        if id(state) not in memo:
+            for k, v in state.items():
+                kind = type(v)
+                if type(k) is not str or not (
+                        kind is str or kind is int or kind is bool or kind is _NONE_TYPE
+                        or kind is float or kind is bytes):
+                    break
+            else:
+                result = memo[key] = object.__new__(Token)
+                result.__dict__ = memo[id(state)] = state.copy()
+                return result
+        return _copy_ast_record(value, memo)
+    if cls is Ty or cls is _AFFINE:
+        return value  # Types and their affine lengths are immutable.
     return deepcopy(value, memo)
+
+
+def clone_ast(value):
+    """Return copy.deepcopy(value) for compiler AST graphs without its dispatch.
+
+    This is the entry for call sites that own a fresh memo; copy.deepcopy
+    reaches the same copier through the Node and Token hooks.
+    """
+    if not _COPY_ATOMICS_IGNORE_MEMO:
+        return deepcopy(value)
+    return _copy_value(value, {})
 
 @dataclass
 class Token:
@@ -171,80 +208,6 @@ class Ty:
         if self.name == "ref": return f"ref {self.elem}"
         if self.args: return f"{self.name}({', '.join(map(str, self.args))})"
         return self.name
-
-
-# Values an AST clone shares with its source: scalars plus immutable types.
-_CLONE_SHARED = frozenset({str, int, bool, float, bytes, _NONE_TYPE, Ty, affine.Affine})
-
-
-def clone_ast(value):
-    """Return copy.deepcopy(value) for compiler AST graphs without its dispatch.
-
-    Nodes, tokens, lists and dicts are rebuilt directly; their identity, state
-    dict aliases and cycles are memoized exactly as deepcopy does. Immutable
-    leaves are shared. Any other value goes through deepcopy with the same memo,
-    so its hooks see the identities already cloned.
-    """
-    memo = {}
-    result = _clone_ast(value, memo)
-    # A deepcopy fallback may keep originals alive in memo; the source graph
-    # already does for the clone's duration.
-    memo.pop(id(memo), None)
-    return result
-
-
-def _clone_ast(value, memo):
-    kind = type(value)
-    shared = _CLONE_SHARED
-    if kind in shared:
-        return value
-    key = id(value)
-    found = memo.get(key, memo)
-    if found is not memo:
-        return found
-    if kind is Node:
-        result = object.__new__(Node)
-        memo[key] = result
-        state = value.__dict__
-        found = memo.get(id(state), memo)
-        if found is not memo:
-            result.__dict__ = found
-            return result
-        copied = {}
-        memo[id(state)] = copied
-        for name, item in state.items():
-            copied[name if type(name) is str else _clone_ast(name, memo)] = (
-                item if type(item) in shared else _clone_ast(item, memo))
-        result.__dict__ = copied
-        return result
-    if kind is list:
-        copied = []
-        memo[key] = copied
-        append = copied.append
-        for item in value:
-            append(item if type(item) in shared else _clone_ast(item, memo))
-        return copied
-    if kind is dict:
-        copied = {}
-        memo[key] = copied
-        for name, item in value.items():
-            copied[name if type(name) is str else _clone_ast(name, memo)] = (
-                item if type(item) in shared else _clone_ast(item, memo))
-        return copied
-    if kind is Token:
-        state = value.__dict__
-        if id(state) not in memo:
-            for item in state.values():
-                if type(item) not in shared:
-                    break
-            else:
-                result = object.__new__(Token)
-                memo[key] = result
-                copied = state.copy()
-                memo[id(state)] = copied
-                result.__dict__ = copied
-                return result
-    return deepcopy(value, memo)
 
 
 VOID = Ty("void")

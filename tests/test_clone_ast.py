@@ -1,6 +1,7 @@
 """clone_ast must reproduce copy.deepcopy for compiler AST graphs exactly."""
 import copy
 from pathlib import Path
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -14,6 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ('examples/generic-data.uni', 'selfhost/parser-driver.uni',
           'examples/compiler-workload/main.uni', 'core/map.uni', 'core/key_set.uni')
 
+# Values a copy shares with its source: scalars plus immutable types.
+SHARED = frozenset({str, int, bool, float, bytes, type(None), Ty, affine.Affine})
+
 
 def assert_same_graph(test, left, right, source):
     """Walk two graphs in step: equal shape, shared leaves, one-to-one identities."""
@@ -22,7 +26,7 @@ def assert_same_graph(test, left, right, source):
     while pending:
         a, b, s = pending.pop()
         test.assertIs(type(a), type(b))
-        if type(a) in frontend._CLONE_SHARED:
+        if type(a) in SHARED:
             test.assertIs(a, b)
             test.assertIs(a, s)
             continue
@@ -133,6 +137,71 @@ class CloneAstTests(unittest.TestCase):
         self.assertIs(cloned.attrs['pair'], node.attrs['pair'])
         self.assertIsNot(cloned.attrs['set'], node.attrs['set'])
         self.assertEqual(cloned.dump(), reference.dump())
+
+
+def _stack_depth():
+    depth, frame = 0, sys._getframe()
+    while frame is not None:
+        depth, frame = depth + 1, frame.f_back
+    return depth
+
+
+class CopyDepthTests(unittest.TestCase):
+    """Both copy entries share one copier, so they share one nesting limit."""
+    LEVELS = 300
+
+    def chain(self):
+        token = Token('id', 'value', 0, 5, 1, 1, 'source.uni')
+        node = Node('leaf', token)
+        for _ in range(self.LEVELS):
+            node = Node('binary', token, '+', [node, Node('leaf', token)])
+        return node
+
+    def with_budget(self, frames, action):
+        previous = sys.getrecursionlimit()
+        sys.setrecursionlimit(_stack_depth() + frames)
+        try:
+            return action()
+        finally:
+            sys.setrecursionlimit(previous)
+
+    def test_a_node_level_costs_at_most_two_frames_from_either_entry(self):
+        root = self.chain()
+        for entry in (clone_ast, copy.deepcopy):
+            with self.subTest(entry=entry.__name__):
+                cloned = self.with_budget(2 * self.LEVELS + 40, lambda: entry(root))
+                depth = 0
+                while cloned.children:
+                    self.assertIs(cloned.children[1].token, cloned.token)
+                    cloned, depth = cloned.children[0], depth + 1
+                self.assertEqual(depth, self.LEVELS)
+
+    def test_exceeding_the_limit_raises_and_leaves_the_source_usable(self):
+        root = self.chain()
+        for entry in (clone_ast, copy.deepcopy):
+            with self.subTest(entry=entry.__name__):
+                for _ in range(2):  # the failure is repeatable, not state dependent
+                    with self.assertRaises(RecursionError):
+                        self.with_budget(self.LEVELS, lambda: entry(root))
+                assert_same_graph(self, clone_ast(root), copy.deepcopy(root), root)
+
+    def test_deep_expressions_compile_until_the_checker_limit(self):
+        def outcome(levels):
+            source = ('type Box(comptime T: Type) { v: T }\n'
+                      'fn main() -> i32 { let b: Box(i32) = Box(i32) { v: 1 }\n'
+                      ' return b.v + ' + '1 + ' * levels + '1 }\n')
+            _, _, checker, diagnostics = frontend.compile_source(source)
+            if diagnostics:
+                return diagnostics[0].code
+            ir.lower(checker)
+            return 'ok'
+
+        # 200 levels overflowed copy.deepcopy's dispatch before the copier was
+        # inlined; the parser and checker recursion is the limit now.
+        self.assertEqual([outcome(200), outcome(200)], ['ok', 'ok'])
+        deep = [outcome(3000), outcome(3000)]
+        self.assertEqual(deep[0], deep[1])
+        self.assertIn(deep[0], ('E003', 'E183'))
 
 
 if __name__ == '__main__':
