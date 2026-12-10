@@ -231,8 +231,8 @@ def main():
                    help="Native release only: tune for a CPU (Clang -march/-mcpu, e.g. native, x86-64-v3); default portable")
     s.add_argument("--native-lto", choices=["none", "thin", "full"], default="none",
                    help="Optional native link-time optimization through LLD (default: none)")
-    s.add_argument("--wasm-fuse-try-push", action="store_true",
-                   help="Experimental immediate try-push fusion; direct Wasm only, default off")
+    s.add_argument("--wasm-fuse-try-push", action=argparse.BooleanOptionalAction, default=None,
+                   help="Immediate try-push fusion; direct Wasm only, default on")
     s.add_argument("--wasm-backend", choices=["clang", "direct"], default="clang",
                    help="Experimental direct emitter requires --target wasm and no --release")
     s = sub.add_parser("call", help="Call a compiled native export; run this in a separate process")
@@ -291,7 +291,7 @@ def main():
             from resource_profile import validate_profile, validate_wasm_memory_pages
             validate_profile(args.profile, args.target)
             validate_wasm_memory_pages(args.wasm_memory_pages, args.target)
-            if args.wasm_fuse_try_push and (args.target != "wasm" or args.wasm_backend != "direct"):
+            if args.wasm_fuse_try_push is not None and (args.target != "wasm" or args.wasm_backend != "direct"):
                 raise ValueError("--wasm-fuse-try-push requires --target wasm --wasm-backend direct")
         source = Path(args.file).read_text()
         if args.command == "tokens":
@@ -319,7 +319,7 @@ def main():
                 from direct_wasm import build
                 artifacts, _ = build(checker, args.output, profile=args.profile,
                                      wasm_memory_pages=args.wasm_memory_pages,
-                                     fuse_try_push=args.wasm_fuse_try_push,
+                                     fuse_try_push=args.wasm_fuse_try_push is not False,
                                      _owned_lowering=True)
             else:
                 from backend import build
