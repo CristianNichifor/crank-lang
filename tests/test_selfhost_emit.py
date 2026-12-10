@@ -71,6 +71,37 @@ fn main() -> i32 {
     return b
 }
 """,
+    'mask_test': """
+fn small(x: i32) -> bool {
+    return x == 1 or x == 3 or x == 5 or x == 9
+}
+
+fn main() -> i32 {
+    let a = small(3)
+    let b = small(4)
+    let k: u32 = 7
+    let w = k * 2 + 1
+    return 0
+}
+""",
+    'float_literals': """
+fn area(r: f64) -> f64 {
+    return r * r * 3.14159
+}
+
+fn small(x: f32) -> f32 {
+    return x + 0.1 - -2.5e-3
+}
+
+fn main() -> i32 {
+    let a = area(2.0)
+    let b = small(1.5)
+    let c = -a + 1e10
+    let d: f64 = 0.0
+    let e = -0.0
+    return 0
+}
+""",
     'no_main': """
 fn twice(x: i32) -> i32 {
     return x + x
