@@ -35,18 +35,32 @@ fn parse(data: []u8, values: mut Buffer(u32)) -> !void {
     return
 }
 
-// counts holds 256 entries and is reset here, so one allocation serves all passes.
-fn radix_pass(source: []u32, target: mut Buffer(u32), counts: mut Buffer(usize), shift: u32) {
-    mut digit: usize = 0
-    while digit < 256 {
-        counts[digit] = 0
-        digit += 1
+// counts is a fixed array, as in the C twin, so a bucket below 256 needs no
+// bounds check against a run-time length.
+fn radix_pass(source: []u32, target: mut Buffer(u32), shift: u32) {
+    mut counts = [256]usize {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
     }
     for value in source {
         counts[((value >> shift) & 255) as usize] += 1
     }
     mut total: usize = 0
-    digit = 0
+    mut digit: usize = 0
     while digit < 256 {
         let count = counts[digit]
         counts[digit] = total
@@ -87,11 +101,10 @@ fn run() -> !i32 using IO {
     mut values = try buffer(u32, count)
     try parse(input, mut values)
     mut scratch = try buffer(u32, count)
-    mut counts = try buffer(usize, 256)
-    radix_pass(values, mut scratch, mut counts, 0)
-    radix_pass(scratch, mut values, mut counts, 8)
-    radix_pass(values, mut scratch, mut counts, 16)
-    radix_pass(scratch, mut values, mut counts, 24)
+    radix_pass(values, mut scratch, 0)
+    radix_pass(scratch, mut values, 8)
+    radix_pass(values, mut scratch, 16)
+    radix_pass(scratch, mut values, 24)
     report(values)
     return 0
 }
