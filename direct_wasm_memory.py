@@ -1292,6 +1292,20 @@ class MemoryEmitter(FunctionEmitter):
                         return (self.zero(destination, ty, stores=True)
                                 + self.write_static_failure(destination, ty, args[0].value, args[0]))
                     return self.write_failure(destination, ty, self.expr(args[0]))
+        if ty.name == "error" and is_aggregate(ty.elem) and node.attrs["resolved"] == ty.elem:
+            # Success with an aggregate value: write the value field of the
+            # caller's slot directly instead of building a whole result to copy.
+            offset = self.layout(ty).offset("value")
+            value = add_offset(destination, offset)
+            clear = self.zero_around(destination, ty, offset, self.layout(ty.elem).size)
+            moved = self.moved_place(node)
+            if moved is not None:
+                # Nothing runs between reading the binding and clearing it.
+                code, original = self.capture(moved, Ty("u32"))
+                code += clear + self.write(value, local_get(original), ty.elem)
+                return code + self.zero(local_get(original), ty.elem, stores=True)
+            if not self.owns(ty.elem):
+                return clear + self.write_into(value, node, ty.elem)
         if ty.name != "slice" and node.attrs["resolved"] == ty and not self.owns(ty):
             # The caller's fresh result slot is not reachable from this frame.
             return self.write_into(destination, node, ty)
