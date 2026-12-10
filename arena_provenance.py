@@ -617,9 +617,14 @@ class ArenaProvenance:
                         location = self.place(init)
                         roots = value.atoms() | set(self.address(init))
                         if location is None or node.attrs.get('mutable'):
-                            # A read-only alias of a known place (match borrow of
-                            # an enum payload) is normalised to its owner like a
-                            # read-only iteration binding; anything else stays
+                            # Only enum_lowering emits borrow_alias binds (the
+                            # scrutinee and payload of a match borrow), and the
+                            # checker binds both immutable. A read-only alias of
+                            # a known place is recorded as that place, so every
+                            # read refreshes the owner's liveness and any store,
+                            # return or deferred use is charged to the owner, as
+                            # for a read-only iteration binding. An unplaced or
+                            # mutable alias cannot be attributed and stays
                             # restricted.
                             self.found.restricted |= frozenset(roots)
                             if self.enforce and any(a.kind in {'local', 'arena'} for a in roots): fail(node, 'Rooted alias bindings require a checked authority model')
