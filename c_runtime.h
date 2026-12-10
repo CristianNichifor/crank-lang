@@ -214,7 +214,7 @@ static __attribute__((unused)) int uni_output(const uni_u8 *data, uni_u32 count)
     if (fwrite(data,1,count,stdout)!=count || fflush(stdout)) return -1;
     return 0;
 }
-static int uni_error_output(const uni_u8 *data, uni_u32 count) {
+static __attribute__((unused)) int uni_error_output(const uni_u8 *data, uni_u32 count) {
     if (fwrite(data,1,count,stderr)!=count || fflush(stderr)) return -1;
     return 0;
 }
