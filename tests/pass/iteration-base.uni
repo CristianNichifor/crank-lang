@@ -1,6 +1,6 @@
 module main
 import base.iter.{Iter}
-import core.text.{Text,from_slice,as_bytes}
+import core.text.{Text, from_slice, as_bytes}
 type Ring { data: [8]i32, len: u64 }
 impl Iter for Ring {
     fn start(self: ref Ring) -> u64 { return 0 }

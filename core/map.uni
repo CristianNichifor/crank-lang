@@ -400,7 +400,7 @@ export fn set_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key: []u8,
 
 // Iteration: every entry once, in unspecified bucket order. The cursor is a
 // bucket and a position in its chain; it never rests on an empty bucket.
-import base.iter.{Iter,IterMut}
+import base.iter.{Iter, IterMut}
 
 export type Position { bucket: usize, index: usize }
 

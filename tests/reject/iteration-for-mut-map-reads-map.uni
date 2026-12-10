@@ -1,7 +1,7 @@
 // expect: E172
 module main
 import base.iter.{IterMut}
-import core.map.{Map,new,add,len}
+import core.map.{Map, new, add, len}
 fn main() -> !void {
     let word = [2]u8 {104, 105}
     mut map = try new(i32, 2)

@@ -1,6 +1,6 @@
 module main
 import base.iter.{IterMut}
-import core.map.{Map,new,add}
+import core.map.{Map, new, add}
 type Stack(comptime T: Type) { items: Buffer(T), len: usize }
 impl(comptime T: Type) IterMut for Stack(T) {
     fn start(self: ref Stack(T)) -> usize { return 0 }

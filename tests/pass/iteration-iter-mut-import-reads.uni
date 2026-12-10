@@ -1,6 +1,6 @@
 module main
 import base.iter.{IterMut}
-import core.map.{Map,new,add}
+import core.map.{Map, new, add}
 // Importing IterMut alone keeps read-only for over an Iter type working.
 fn main() -> !void {
     let word = [3]u8 {97, 98, 99}

@@ -1,5 +1,5 @@
 module main
-import core.text.{Text,from_slice,as_bytes}
+import core.text.{Text, from_slice, as_bytes}
 fn sum(text: ref Text) -> u64 {
     let bytes = as_bytes(text)
     mut total: u64 = 0
@@ -14,7 +14,7 @@ fn sum(text: ref Text) -> u64 {
             i += 3
         } else {
             c = ((lead & 7) << 18) | (((bytes[i + 1] as u32) & 63) << 12)
-                | (((bytes[i + 2] as u32) & 63) << 6) | ((bytes[i + 3] as u32) & 63)
+            | (((bytes[i + 2] as u32) & 63) << 6) | ((bytes[i + 3] as u32) & 63)
             i += 4
         }
         total = (total * 31 + (c as u64)) % 1000003

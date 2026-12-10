@@ -26,10 +26,10 @@ impl Iter for CodePoints {
         if lead < 224 { return ((lead & 31) << 6) | ((self.bytes[cursor + 1] as u32) & 63) }
         if lead < 240 {
             return ((lead & 15) << 12) | (((self.bytes[cursor + 1] as u32) & 63) << 6)
-                | ((self.bytes[cursor + 2] as u32) & 63)
+            | ((self.bytes[cursor + 2] as u32) & 63)
         }
         return ((lead & 7) << 18) | (((self.bytes[cursor + 1] as u32) & 63) << 12)
-            | (((self.bytes[cursor + 2] as u32) & 63) << 6) | ((self.bytes[cursor + 3] as u32) & 63)
+        | (((self.bytes[cursor + 2] as u32) & 63) << 6) | ((self.bytes[cursor + 3] as u32) & 63)
     }
     fn advance(self: ref CodePoints, cursor: usize) -> usize {
         let lead = self.bytes[cursor]
