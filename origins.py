@@ -191,6 +191,8 @@ class Origins:
         function = self.ir.functions.get(name) or self.ir.foreign_functions.get(name)
         held = set(borrowed)
         writes = set(exclusive)
+        # Roots held or written only by subslices the checker proved disjoint.
+        span_held, span_writes = set(), set()
         actual_origins = []
         for index, argument in enumerate(arguments):
             if index == TYPE_OPERAND_POSITIONS.get(name):
@@ -201,11 +203,17 @@ class Origins:
                 name in BUFFER_MUTATION_INTRINSICS | BYTEBUF_MUTATION_INTRINSICS | (ARENA_INTRINSICS - {"arena"}) | (ALLOCATOR_INTRINSICS - {"system_allocator"}) | {"bytebuf_with_capacity_in"} and index == 0
             )
             actual = argument.children[0] if mutable else argument
-            roots = self.expression(actual, held, writes)
+            span = argument.attrs.get("subslice_span")
+            if argument.attrs.get("disjoint_subslice"):
+                seen_held, seen_writes = (held - span_held) | borrowed, (writes - span_writes) | exclusive
+            else:
+                seen_held, seen_writes = held, writes
+            roots = self.expression(actual, seen_held, seen_writes)
             actual_origins.append(roots)
             if mutable:
                 self.require_writable_redirect(actual)
-                self.check_write(roots, held, writes, actual)
+                self.check_write(roots, seen_held, seen_writes, actual)
+                if span: span_writes.update(roots - writes)
                 writes.update(roots)
             else:
                 # Slice arguments and builtin inspection keep storage borrowed for
@@ -213,6 +221,7 @@ class Origins:
                 is_view = parameter is not None and (parameter.attrs["type"].name == "slice" or borrowed_type(parameter.attrs["type"]) or parameter.attrs.get("readonly"))
                 inspected = not function and name in {"view", "print", "assert_eq", "clone", "write_stdout"}
                 if is_view or inspected:
+                    if span: span_held.update(roots - held)
                     held.update(roots)
         if function and function.attrs.get("using"):
             self.check_write({CONTEXT}, held, writes, node)

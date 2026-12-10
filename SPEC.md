@@ -245,7 +245,11 @@ may reject valid programs whose safety requires path-sensitive reasoning.
 
 Call-scoped `mut items[index].field` captures the place and checks the index once
 against length. The whole transitive root stays exclusive through later argument
-evaluation and the call; disjoint indices are conservatively overlapping. A callee
+evaluation and the call; disjoint indices are conservatively overlapping. The one
+exception is subslices of a named base, `mut a[0..k]` with `mut a[k..]`: when each
+range's bounds are integer literals, immutable names or `a.len`, and one range's end
+is the other's start (equal names or ordered literals), the checked ranges cannot
+overlap and both may be passed. A callee
 cannot move or replace a borrowed owning field. For a deferred call, lexical binding
 identities are retained at registration, but place, index and bounds evaluate at
 cleanup against the current backing. Intervening growth is allowed; moving a root

@@ -341,6 +341,19 @@ def borrowed_type(ty):
         ty.name == "error" and isinstance(ty.elem, Ty) and ty.elem.name == "ref"))
 
 
+def bound_at_most(low, high):
+    """low <= high for stable subslice bounds: literals compare, equal names or lengths match."""
+    if low.kind == "literal" and high.kind == "literal": return low.value <= high.value
+    if low.kind == "name" and high.kind == "name": return low.value == high.value
+    if low.kind == "member" and high.kind == "member": return low.children[0].value == high.children[0].value
+    return False
+
+
+def disjoint_spans(a, b):
+    """Two checked ranges of one root, [start, end) each, that cannot overlap."""
+    return bound_at_most(a[2], b[1]) or bound_at_most(b[2], a[1])
+
+
 def open_slice_base(n):
     """A base read twice by x[a..]: names, fields and literal-indexed elements."""
     if n.kind == "name": return True
@@ -2090,10 +2103,18 @@ class Checker:
             for r in list(roots):
                 binding = next((s[r] for s in reversed(self.scopes) if r in s), None)
                 if binding is not None: roots |= binding.view_sources
+            bounds = self.subslice_bounds(actual)
             for r in roots:
-                if any(old == r and (explicit or was_mut) for old, was_mut in accesses):
+                here = bounds if bounds and r == bounds[0] else None
+                for old, was_mut, span in accesses:
+                    if old != r or not (explicit or was_mut): continue
+                    if here and span and disjoint_spans(here, span):
+                        # origins.py reads this to keep the storage check range-precise too.
+                        arg.attrs["disjoint_subslice"] = True
+                        continue
                     self.fail("E112", f"Overlapping access to {r!r} in call to {name}", arg, "Make an explicit value copy before the call.")
-            accesses.extend((r, explicit) for r in roots)
+            if bounds: arg.attrs["subslice_span"] = True
+            accesses.extend((r, explicit, bounds if bounds and r == bounds[0] else None) for r in roots)
         constraints = fn.attrs.get("constraints", [])
         integer_names = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _USIZE} if constraints else ()
         for condition in affine.constraints(constraints, integer_names):
@@ -2141,6 +2162,21 @@ class Checker:
         self.expect_type(BYTEBUF, self.expr(target, projection_base=readonly), target)
         return usize if readonly else Ty("buffer", Ty("u8"))
 
+    def subslice_bounds(self, n):
+        """(root, start, end) of name[a..b] whose bounds cannot change while the call's
+        arguments are evaluated: integer literals, immutable names, and the base length.
+        Slicing traps unless start <= end <= len, so equal or ordered bounds prove disjointness."""
+        if n.kind != "slice" or n.children[0].kind != "name": return None
+        base = n.children[0].value
+        def stable(e):
+            if e.kind == "literal": return type(e.value) is int
+            if e.kind == "member": return e.value == "len" and e.children[0].kind == "name" and e.children[0].value == base
+            if e.kind == "name":
+                binding = next((s[e.value] for s in reversed(self.scopes) if e.value in s), None)
+                return binding is not None and not binding.mutable
+            return False
+        start, end = n.children[1], n.children[2]
+        return (base, start, end) if stable(start) and stable(end) else None
     def read_roots(self, n):
         root = self.root(n)
         if root: return {root}
