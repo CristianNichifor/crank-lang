@@ -314,7 +314,9 @@ _PLAIN_SCALARS = frozenset(("i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"
 # base:ptr operations (UNSAFE-MODEL-DESIGN section 5.2). The import binds the
 # ptr namespace to these intrinsic symbols; "@" keeps them out of source.
 PTR_INTRINSIC_PREFIX = "@ptr."
-PTR_OPERATIONS = ("null", "is_null", "address", "equal", "size_of", "align_of")
+PTR_OPERATIONS = ("null", "is_null", "address", "equal", "size_of", "align_of", "read", "write")
+# Operations that access memory through a pointer and need lexical unsafe.
+PTR_UNSAFE_OPERATIONS = frozenset(("read", "write"))
 # Target layout of plain scalars; identical on native64 and wasm32 because the
 # language fixes usize and isize at 64 bits.
 _SCALAR_LAYOUT = {"i8": 1, "u8": 1, "bool": 1, "i16": 2, "u16": 2, "i32": 4, "u32": 4,
@@ -1816,7 +1818,10 @@ class Checker:
         Specialization erases Ptr and MutPtr to a usize address (ir.subst),
         so the "raw_address" casts below are the only pointer conversions.
         """
-        arity = 2 if operation == "equal" else 1
+        arity = 2 if operation in ("equal", "write") else 1
+        if operation in PTR_UNSAFE_OPERATIONS and not self.unsafe_depth:
+            self.fail("E375", f"ptr.{operation} requires lexical unsafe", n)
+        if operation in PTR_UNSAFE_OPERATIONS: return self.check_ptr_access(n, operation, args)
         if len(args) != arity:
             self.fail("E108", f"ptr.{operation} expects {arity} argument{'s' if arity > 1 else ''}", n)
         if operation in ("null", "size_of", "align_of"):
@@ -1856,6 +1861,42 @@ class Checker:
         else:
             n.kind, n.value, n.children = "cast", None, [Node("literal", n.token, value)]
             n.attrs = {"type": result}
+        return self.expr(n)
+    def check_ptr_access(self, n, operation, args):
+        """Lower ptr.read/ptr.write to the access trap of the allocation model.
+
+        ptr.null is the only pointer source and ptr.address of it is zero, so
+        no pointer has an allocation yet and every access traps (R030). The
+        division by the address keeps that trap on every backend; the
+        interpreter reports it as R030.
+        """
+        arity = 1 if operation == "read" else 2
+        if len(args) != arity:
+            self.fail("E108", f"ptr.{operation} expects {arity} argument{'s' if arity > 1 else ''}", n)
+        pointer = self.expr(args[0])
+        if pointer.name not in RAW_POINTER_TYPES:
+            self.fail("E103", f"ptr.{operation} expects a Ptr or MutPtr, found {pointer}", args[0])
+        if operation == "write" and pointer.name != "MutPtr":
+            self.fail("E103", f"ptr.write expects a MutPtr, found {pointer}", args[0])
+        pointee = pointer.args[0]
+        if pointee.name not in _PLAIN_SCALARS:
+            self.fail("E370", f"ptr.{operation} cannot access {pointee}", n,
+                      "Reads and writes access plain scalars; Opaque has no size.")
+        if operation == "write":
+            self.expect_type(pointee, self.expr(args[1]), args[1])
+        token = n.token
+        address = Node("cast", token, None, [args[0]], {"type": Ty("usize"), "raw_address": True})
+        one = Node("cast", token, None, [Node("literal", token, 1)], {"type": Ty("usize")})
+        zero = Node("cast", token, None, [Node("literal", token, 0)], {"type": Ty("usize")})
+        access = Node("binary", token, "/", [one, address], {"raw_access_trap": "R030"})
+        if operation == "write":
+            n.kind, n.value = "call", None
+            n.children = [Node("name", token, "assert"), Node("binary", token, "==", [access, zero])]
+            n.attrs = {}
+        elif pointee == BOOL:
+            n.kind, n.value, n.children, n.attrs = "binary", "!=", [access, zero], {}
+        else:
+            n.kind, n.value, n.children, n.attrs = "cast", None, [access], {"type": pointee}
         return self.expr(n)
     def call_parts(self, n):
         callee, *args = n.children

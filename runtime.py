@@ -569,6 +569,8 @@ class Interpreter:
         raise Fault("R099", f"Unsupported runtime expression {k}", n.token)
     def binary(self, op, a, b, n):
         if op in {"/", "%"} and b == 0:
+            if "raw_access_trap" in n.attrs:
+                raise Fault(n.attrs["raw_access_trap"], "Access through a pointer with no allocation", n.token)
             if type(a) is float or type(b) is float:
                 # IEEE 754: Python raises instead of giving an infinity or NaN.
                 if a != a or a == 0: return math.nan
