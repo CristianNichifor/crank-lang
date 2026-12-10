@@ -135,6 +135,70 @@ def lto_link_options(mode):
     return ["-fuse-ld=" + str(Path(linker).absolute())]
 
 
+THINLTO_CACHE = "thinlto"
+# LLD prunes the cache while linking: entries unused for a week are removed and
+# the directory is kept under 1 GiB, so an output directory does not grow
+# without bound across edits.
+THINLTO_CACHE_POLICY = "prune_after=168h:cache_size_bytes=1g"
+
+
+def thinlto_cache_directory(cache_root):
+    return Path(cache_root) / ".native-cache" / THINLTO_CACHE
+
+
+def thinlto_cache_options(mode, cache_root):
+    """Link options for LLD's persistent ThinLTO backend cache.
+
+    A ThinLTO link runs the thin link (summary merge and import decisions) in
+    full, then optimizes and code-generates each module in a backend job. LLD
+    keys each backend job on the module's bitcode hash, the hashes and
+    resolutions of every function it imports, the LTO configuration and the
+    LLVM version, and reuses the native object of a matching job. Unchanged
+    modules whose imports are unchanged therefore skip optimization and code
+    generation while keeping cross-module inlining. The options are kept out
+    of object cache keys: the cache path differs between staged and direct
+    builds and does not change any object.
+    """
+    if mode != "thin":
+        return []
+    directory = thinlto_cache_directory(cache_root)
+    directory.mkdir(parents=True, exist_ok=True)
+    return [f"-Wl,--thinlto-cache-dir={directory}",
+            f"-Wl,--thinlto-cache-policy={THINLTO_CACHE_POLICY}"]
+
+
+def thinlto_cache_entries(cache_root):
+    directory = thinlto_cache_directory(cache_root)
+    if not directory.is_dir():
+        return set()
+    return {path.name for path in directory.iterdir() if path.name.startswith("llvmcache-")}
+
+
+def seed_thinlto_cache(canonical_root, staging_root):
+    """Expose persistent ThinLTO entries to a staged link without writing them.
+
+    Staged builds must leave the destination untouched on failure, so LLD
+    writes to the staging cache. Entries are hard links where the filesystem
+    allows it (staging is created beside the destination), else copies; LLD
+    never rewrites an entry in place, so sharing the inode is safe.
+    """
+    source = thinlto_cache_directory(canonical_root)
+    if not source.is_dir():
+        return
+    destination = thinlto_cache_directory(staging_root)
+    destination.mkdir(parents=True, exist_ok=True)
+    for entry in source.iterdir():
+        if not entry.name.startswith("llvmcache-") or not entry.is_file():
+            continue
+        target = destination / entry.name
+        if target.exists():
+            continue
+        try:
+            os.link(entry, target)
+        except OSError:
+            shutil.copy2(entry, target)
+
+
 def build_objects(emitter, output, command, *, cache_output=None, link_options=(), whole_program=None):
     """Compile each source module once, reusing valid content-addressed objects.
 
@@ -291,6 +355,15 @@ def publish_cache(staging, output):
     destination.mkdir(parents=True, exist_ok=True)
     # Publish the summary last, after all newly referenced objects and receipts.
     for path in sorted(staged.iterdir(), key=lambda path: path.name == "build.json"):
+        if path.is_dir():
+            # The ThinLTO cache is a directory of independent entries: merge
+            # them, keeping entries the destination already holds.
+            merged = destination / path.name
+            merged.mkdir(exist_ok=True)
+            for entry in path.iterdir():
+                if not (merged / entry.name).exists():
+                    entry.replace(merged / entry.name)
+            continue
         path.replace(destination / path.name)
 
 

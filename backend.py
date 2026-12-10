@@ -1814,6 +1814,18 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
                                     link_options=link_options)
         links = []
         objects = [*objects, *foreign_objects]
+        # ThinLTO keeps per-module objects and still inlines across modules at
+        # link time; LLD's persistent backend cache then skips optimizing and
+        # code-generating modules whose bitcode and imports are unchanged.
+        # Staged builds link against a seeded copy and publish new entries
+        # with the object cache.
+        from native_build import thinlto_cache_options, thinlto_cache_entries, seed_thinlto_cache
+        from compiler_profile import active as active_profile
+        if native_lto == "thin" and debug_dir is not None:
+            seed_thinlto_cache(debug_dir, output)
+        cache_options = thinlto_cache_options(native_lto, output)
+        cached_before = thinlto_cache_entries(output) if cache_options else set()
+        link_options = [*link_options, *cache_options]
         if native_artifact != "exe":
             dest=output/"module.so"
             links.append([*native_common,*link_options,*map(str,objects),"-shared","-fPIC",*(["-Wl,--no-undefined"] if foreign_inputs else []),"-lm","-o",str(dest)])
@@ -1836,6 +1848,9 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
             else:
                 for command in links:
                     link(command)
+        if cache_options:
+            added = len(thinlto_cache_entries(output) - cached_before)
+            if active_profile(): active_profile().add_counter("native_thinlto_backends_compiled", added)
         if foreign_inputs:
             from native_build import tool_identity, link_tool_identity, content_key, digest_file
             receipt = {"format": "unified.native-foreign.v1", "foreign_objects": list(foreign_inputs),
