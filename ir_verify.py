@@ -3,6 +3,7 @@
 This pass validates representation contracts, not source ownership or lifetime
 soundness. Those remain the responsibility of ownership/origins/provenance.
 """
+from c_interop import pointer_converts
 from frontend import validate_native_provider_declaration, validate_foreign_declaration, Fault, Ty, TYPES, expression_children, mentions_ref, borrowed_type
 from ownership import owns
 
@@ -246,7 +247,7 @@ def verify_ir(ir):
                         byte_slice = Ty('slice', Ty('u8'))
                         byte_storage = (got is not None and got.name in {'array', 'buffer', 'slice'}
                                         and got.elem == Ty('u8'))
-                        if got != want and not (want == byte_slice and byte_storage):
+                        if got != want and not (want == byte_slice and byte_storage) and not pointer_converts(want, got):
                             fail('foreign call operand type mismatch', actual)
                 if target:
                     params = target.attrs['params']

@@ -1423,7 +1423,11 @@ class CBackend:
             declarations = ['#include "uni_allocator_provider.h"', *declarations,
                             *(f"extern const uni_allocator_provider_v1 {n.attrs['c_symbol']};"
                               for n in self.native_providers.values())]
-        standard_headers = "#include <stdint.h>\n" + ("#include <stddef.h>\n" if has_slices else "")
+        standard_headers = "#include <stdint.h>\n" + ("#include <stddef.h>\n" if has_slices or self.c_records else "")
+        if self.c_records:
+            # Trusted C sources include this header, so the asserts pin both views.
+            from c_interop import c_struct_definitions
+            declarations = [*c_struct_definitions(self.c_records), *declarations]
         return ("#pragma once\n" + standard_headers + "#ifdef __cplusplus\nextern \"C\" {\n#endif\n"
                 + "\n".join(dict.fromkeys(declarations)) + "\n#ifdef __cplusplus\n}\n#endif\n")
 
