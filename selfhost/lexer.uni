@@ -1,6 +1,6 @@
 module selfhost.lexer
 
-import core.owned_list.{List,with_capacity,push}
+import core.owned_list.{List, with_capacity, push}
 
 // Kinds match frontend.lex's lossless token categories. Spelling remains in the
 // caller's source; Token deliberately stores only scalar byte offsets/position.
@@ -94,11 +94,11 @@ export fn lex(source: []u8) -> !List(Token) {
         } else {
             // Longest two-character operators precede their one-byte forms.
             if has(source, pos, 45, 62) or has(source, pos, 61, 61) or
-               has(source, pos, 33, 61) or has(source, pos, 60, 61) or
-               has(source, pos, 62, 61) or has(source, pos, 43, 61) or
-               has(source, pos, 45, 61) or has(source, pos, 42, 61) or
-               has(source, pos, 47, 61) or has(source, pos, 60, 60) or
-               has(source, pos, 62, 62) or has(source, pos, 46, 46) {
+            has(source, pos, 33, 61) or has(source, pos, 60, 61) or
+            has(source, pos, 62, 61) or has(source, pos, 43, 61) or
+            has(source, pos, 45, 61) or has(source, pos, 42, 61) or
+            has(source, pos, 47, 61) or has(source, pos, 60, 60) or
+            has(source, pos, 62, 62) or has(source, pos, 46, 46) {
                 kind = 6
                 pos += 2
             } else {

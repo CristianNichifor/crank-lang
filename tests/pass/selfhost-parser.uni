@@ -1,58 +1,58 @@
-import selfhost.parser.{Node,parse}
-import selfhost.lexer.{Token,lex}
-import core.owned_list.{as_slice,len_readonly}
+import selfhost.parser.{Node, parse}
+import selfhost.lexer.{Token, lex}
+import core.owned_list.{as_slice, len_readonly}
 
-fn parse_valid()->!void {
-    let bytes = [28]u8{102,110,32,118,97,108,117,101,40,41,45,62,105,51,50,32,123,32,114,101,116,117,114,110,32,55,32,125}
+fn parse_valid() -> !void {
+    let bytes = [28]u8 {102, 110, 32, 118, 97, 108, 117, 101, 40, 41, 45, 62, 105, 51, 50, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 55, 32, 125}
     let source = bytes.view()
     let result = try parse(source)
     assert(result.ok)
-    assert_eq(len_readonly(Node, result.nodes),4)
+    assert_eq(len_readonly(Node, result.nodes), 4)
     let nodes = as_slice(Node, result.nodes)
     let edges = as_slice(usize, result.edges)
-    assert_eq(nodes[result.root].kind,1)
-    assert_eq(nodes[result.root].child_count,1)
+    assert_eq(nodes[result.root].kind, 1)
+    assert_eq(nodes[result.root].child_count, 1)
     let function_index = edges[nodes[result.root].first_child]
     let function = nodes[function_index]
-    assert_eq(function.kind,2)
-    assert_eq(function.value_code,0)
-    assert_eq(function.type_code,1)
-    assert_eq(function.child_count,1)
+    assert_eq(function.kind, 2)
+    assert_eq(function.value_code, 0)
+    assert_eq(function.type_code, 1)
+    assert_eq(function.child_count, 1)
     let return_index = edges[function.first_child]
     let returned = nodes[return_index]
-    assert_eq(returned.kind,5)
-    assert_eq(returned.child_count,1)
+    assert_eq(returned.kind, 5)
+    assert_eq(returned.child_count, 1)
     let literal_index = edges[returned.first_child]
     let literal = nodes[literal_index]
-    assert_eq(literal.kind,6)
-    assert_eq(literal.token_index,12)
+    assert_eq(literal.kind, 6)
+    assert_eq(literal.token_index, 12)
     return
 }
 
-fn parse_invalid()->!void {
-    let bytes = [31]u8{102,110,32,98,97,100,40,120,32,105,51,50,41,45,62,105,51,50,32,123,32,114,101,116,117,114,110,32,120,32,125}
+fn parse_invalid() -> !void {
+    let bytes = [31]u8 {102, 110, 32, 98, 97, 100, 40, 120, 32, 105, 51, 50, 41, 45, 62, 105, 51, 50, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 120, 32, 125}
     let source = bytes.view()
     let result = try parse(source)
     assert(!result.ok)
-    assert_eq(result.error_code,2)
+    assert_eq(result.error_code, 2)
     // Error is anchored to the unexpected type token after the parameter name.
     let tokens = try lex(source)
-    let token = as_slice(Token,tokens)[result.error_token]
-    assert_eq(token.start,9)
+    let token = as_slice(Token, tokens)[result.error_token]
+    assert_eq(token.start, 9)
     return
 }
 
-fn verify_parser()->!i32 {
+fn verify_parser() -> !i32 {
     try parse_valid()
-    assert_eq(live_allocations(),0)
+    assert_eq(live_allocations(), 0)
     try parse_invalid()
-    assert_eq(live_allocations(),0)
+    assert_eq(live_allocations(), 0)
     return 0
 }
 
-fn main()->i32 { return verify_parser() catch -1 }
+fn main() -> i32 { return verify_parser() catch -1 }
 
 test "flat parser owns and releases successful and error results" {
-    assert_eq(verify_parser() catch -1,0)
-    assert_eq(live_allocations(),0)
+    assert_eq(verify_parser() catch -1, 0)
+    assert_eq(live_allocations(), 0)
 }

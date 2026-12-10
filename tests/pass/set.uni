@@ -1,4 +1,4 @@
-import core.set.{Set,create,insert,has,size}
+import core.set.{Set, create, insert, has, size}
 
 fn invalid() -> !bool { return fail("invalid UTF-8") }
 

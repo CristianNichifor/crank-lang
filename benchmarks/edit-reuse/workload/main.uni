@@ -1,8 +1,8 @@
 module workload.main
 import graph.run.{graph_digest}
 import syntax.run.{syntax_digest}
-import pipeline.driver.{fixture,verify}
-import report.{classify,summarize,weigh}
+import pipeline.driver.{fixture, verify}
+import report.{classify, summarize, weigh}
 
 fn combined() -> !u64 {
     let graph = try graph_digest()
