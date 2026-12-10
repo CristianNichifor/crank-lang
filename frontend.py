@@ -878,6 +878,13 @@ class Checker:
     def private_code(declaration):
         """A base:atomic cell's value is reachable only through its operations (E764)."""
         return "E764" if declaration.attrs.get("base_atomic") else "E206"
+    def reject_cell_copy(self, source, ty):
+        """A copy of a cell would be a non-atomic read of it (E761); move or construct one instead."""
+        if source.kind not in {"name", "field", "index"} or not self.exposes_private(ty): return
+        hidden = self.exposes_private(ty)
+        if hidden.attrs.get("base_atomic"):
+            self.fail("E761", f"{self.display(hidden)} cannot be copied", source,
+                      "Move it with move, or borrow it as a call argument.")
     def exposes_private(self, ty):
         """The declaration whose private fields comparing or printing ty would reveal, else None."""
         seen, pending = set(), [ty]
@@ -1407,6 +1414,7 @@ class Checker:
                 self.fail("E170", "Local views are read-only; bind them with let", n)
             if want.name in {"void", "Type"}: self.fail("E103", "A binding must have a runtime value type", n)
             self.expect_type(want, ty, n.children[0])
+            self.reject_cell_copy(init, ty)
             if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
             self.scopes[-1][n.value] = Binding(want, n.attrs["mutable"])
             n.attrs["resolved"] = want
@@ -1416,6 +1424,7 @@ class Checker:
             left, right = n.children
             ty = self.expr(left); self.mutable(left)
             self.expect_type(ty, self.expr(right), right)
+            self.reject_cell_copy(right, ty)
             if n.value != "=" and ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Compound assignment requires numeric operands", n)
         elif n.kind == "return":
             got = self.expr(n.children[0], readonly_slice=self.ret.name == "slice") if n.children else VOID
