@@ -1,7 +1,8 @@
-/* fmt-ints twin of main.uni. Argument: "hand" (two digits per step, the
+/* fmt-ints twin of main.uni; the round count arrives on stdin. Argument: "hand" (two digits per step, the
    same kernel as core/format_digits.uni) or "snprintf" (snprintf "%llu"). */
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static uint64_t fold(const uint8_t *s, size_t used, uint64_t sum) {
@@ -25,12 +26,29 @@ static size_t hand(uint8_t *out, uint64_t v) {
     return count;
 }
 
+/* Decimal digits with optional trailing LF; at most 100,000,000 rounds. */
+static long long read_rounds(void) {
+    char data[16];
+    size_t size = fread(data, 1, sizeof data, stdin);
+    if (ferror(stdin)) return -1;
+    if (size > 0 && data[size - 1] == '\n') size -= 1;
+    if (size == 0 || size > 9) return -1;
+    long long n = 0;
+    for (size_t i = 0; i < size; ++i) {
+        if (data[i] < '0' || data[i] > '9') return -1;
+        n = n * 10 + (data[i] - '0');
+    }
+    return n > 100000000 ? -1 : n;
+}
+
 int main(int argc, char **argv) {
+    long long count = read_rounds();
+    if (count < 0) { fputs("error\n", stdout); return 1; }
     int use_snprintf = argc > 1 && strcmp(argv[1], "snprintf") == 0;
     static uint8_t scratch[4096];
     size_t used = 0;
     uint64_t checksum = 0, state = 88172645463325252u;
-    for (size_t round = 0; round < 1000000; ++round) {
+    for (size_t round = 0; round < (size_t)count; ++round) {
         state ^= (state & 2251799813685247u) << 13;
         state ^= state >> 7;
         state ^= (state & 140737488355327u) << 17;

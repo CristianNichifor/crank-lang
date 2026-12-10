@@ -1,8 +1,9 @@
-// fmt-ints: 10^6 u64 of mixed magnitude, decimal, newline separated, into a
-// 4 KiB scratch that is folded into a checksum whenever it cannot hold one
-// more number. Twin: main.c (hand-written kernel and snprintf). The masked
-// multiplies equal the twin's shifts; a checked shift by a constant still
-// loops in emitted C, which would charge the driver, not the kernel.
+// fmt-ints: count u64 values of mixed magnitude (count on stdin), decimal,
+// newline separated, into a 4 KiB scratch that is folded into a checksum
+// whenever it cannot hold one more number. Twin: main.c (hand-written kernel
+// and snprintf). The masked multiplies equal the twin's shifts; a checked
+// shift by a constant still loops in emitted C, which would charge the
+// driver, not the kernel.
 import core.format_digits.{decimal_u64,u64_decimal_max}
 
 fn fold(scratch: []u8, used: usize, checksum: u64) -> u64 {
@@ -37,6 +38,31 @@ fn run(count: usize) -> !u64 {
     return fold(scratch, used, checksum)
 }
 
-fn main() {
-    print(run(1000000) catch 0)
+// Decimal digits with optional trailing LF; at most 100,000,000 rounds.
+fn rounds(data: []u8) -> !usize {
+    mut end = data.len
+    if end > 0 and data[end - 1] == 10 { end -= 1 }
+    if end == 0 or end > 9 { return fail("error") }
+    mut n: usize = 0
+    for byte in data[0..end] {
+        if byte < 48 or byte > 57 { return fail("error") }
+        n = n * 10 + ((byte - 48) as usize)
+    }
+    if n > 100000000 { return fail("error") }
+    return n
+}
+
+fn report() -> !i32 using IO {
+    let input = try read_stdin()
+    let n = try rounds(input)
+    print(try run(n))
+    return 0
+}
+
+fn main() -> !i32 {
+    with IO = IO {} {
+        let status = report() catch 1
+        if status != 0 { return fail("error") }
+    }
+    return 0
 }
