@@ -214,9 +214,21 @@ class CBackend:
         cap = fn.attrs.get("using")
         if cap: params.append(f"{self.ctype(Ty(cap))} *u_context")
         linkage = "" if fn.value in self.external_functions else "static inline "
+        if linkage and self.grows_storage(fn): linkage += "__attribute__((noinline)) "
         result = self.ctype(fn.attrs['return'])
         if fn.value in self.internal_results: result = f"UNI_IRES({result})"
         return f"{linkage}{result} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
+    def grows_storage(self, fn):
+        # A function that calls buffer_grow is a growth slow path (map insert,
+        # rehash). Inlined, it swells every caller past Clang's inline budget,
+        # so the caller's hit path (core.map increment) keeps a full frame
+        # and out-of-line hash and compare calls. Growth is amortized, so the
+        # extra call costs little.
+        cache = self.__dict__.setdefault("_grows_storage", {})
+        if fn.value not in cache:
+            from arena_provenance import walk
+            cache[fn.value] = any(n.kind == "call" and self.ir.call_parts(n)[0] == "buffer_grow" for n in walk(fn))
+        return cache[fn.value]
     def internal_call(self, name, call):
         if name not in self.internal_results: return call
         ty = self.ir.functions[name].attrs["return"]
