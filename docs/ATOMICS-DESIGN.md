@@ -438,14 +438,14 @@ interpreter, native, Clang Wasm and Direct Wasm (exit 9). It is imported
 with today's loader as `import base.atomic.{...}`, which maps onto
 `base:atomic`. Differences from section 3 that the rest of S1 removes:
 mutating operations take `mut` cells (not read-only borrows), unit
-variants are written `Order.relaxed()`, and `load` takes the cell by
-value, so its native atomic load reads the callee's copy. Native C lowers
+variants are written `Order.relaxed()`, and `load` takes `ref Cell(T)`
+(the existing read-only borrow). Native C lowers
 each operation to C11 `stdatomic.h` (`atomic_*_explicit` on the cell's
 storage, header included only when `base:atomic` is used); Clang Wasm keeps
 the plain body under `#ifdef __wasm__` while memory is not shared. A
 release native build of `tests/pass/atomic-cell.uni` disassembles
 (`objdump -d`) to `xchg` for a `seq_cst` store or swap, `mov` for a
-`relaxed` store, `lock xadd` for `wrapping_add` and `lock cmpxchg` for
+`relaxed` store, `mov` for every load, `lock xadd` for `wrapping_add` and `lock cmpxchg` for
 `compare_exchange`. `Order` also names `acquire`, `release` and
 `acq_rel`, which need `unsafe` and lower to `seq_cst`. E760
 (`atomic-cell-float.uni`), E762 (`atomic-order-runtime.uni`), E763
