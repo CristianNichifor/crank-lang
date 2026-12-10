@@ -1307,7 +1307,9 @@ class CBackend:
                 body = f"{c} out; if (__builtin_{op}_overflow(a,b,&out)) uni_trap(); return out;"
             elif CheckKind.SHIFT_COUNT in checks:
                 bounds = checks[CheckKind.SHIFT_COUNT].bounds
-                body = f"if (b < {bounds.lower} || b >= {bounds.upper}) {{ uni_trap(); }} "
+                # An unsigned count needs no lower check (-Wtype-limits).
+                low_check = f"b < {bounds.lower} || " if plan.result.signed or bounds.lower > 0 else ""
+                body = f"if ({low_check}b >= {bounds.upper}) {{ uni_trap(); }} "
                 if CheckKind.OVERFLOW in checks:
                     high = self.numeric_literal((plan.result.bounds.upper - 1) // 2, Ty(ty))
                     bad = f"a > {high}"
