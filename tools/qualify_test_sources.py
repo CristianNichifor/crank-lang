@@ -127,10 +127,147 @@ def literal_parts(text):
     return match.group(1).lower(), match.group(2)
 
 
+def constant_names(constant):
+    """{selected name: namespace} that the rewritten import constant binds."""
+    rewritten = rewrite_source(constant, PLACEHOLDER)
+    bound = {}
+    for match in re.finditer(r'import "core:([A-Za-z0-9_/]+)"(?:\s+as\s+(\w+))?', rewritten):
+        bound[match.group(1)] = match.group(2) or match.group(1).rsplit("/", 1)[-1]
+    names = {}
+    for match in re.finditer(r"import core\.([A-Za-z0-9_.]+)\.\{([^}]*)\}", constant):
+        module_path = match.group(1).replace(".", "/")
+        for name in match.group(2).split(","):
+            names[name.strip()] = bound[module_path]
+    return names
+
+
+def lexical_qualify(fragment, names):
+    """Qualify selected names in a fragment that does not parse on its own."""
+    tokens = _significant(Parser(fragment, file=PLACEHOLDER).lossless)
+    edits = []
+    for index, token in enumerate(tokens):
+        if token.kind != "id" or token.text not in names: continue
+        before = tokens[index - 1].text if index else ""
+        after = tokens[index + 1].text if index + 1 < len(tokens) else ""
+        if before in {".", "fn", "let", "mut", "type", "for"}: continue
+        if after == ":" and before in {"{", ","}: continue
+        if after == "=" and before not in {"(", ","}: continue
+        if after != "(" and not token.text[:1].isupper(): continue  # prose, not a call
+        edits.append(token.start)
+    out, cursor = [], 0
+    for start in edits:
+        out.append(fragment[cursor:start])
+        token_text = next(t.text for t in tokens if t.start == start)
+        out.append(names[token_text] + ".")
+        cursor = start
+    out.append(fragment[cursor:])
+    return "".join(out)
+
+
+def lexical_fallback(value, constants):
+    """lexical_qualify with the import constant whose names the fragment uses most."""
+    words = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", value)
+    scored = []
+    for constant in constants:
+        names = constant_names(constant)
+        used = {word: names[word] for word in words if word in names}
+        scored.append((len(used), used))
+    scored.sort(key=lambda item: -item[0])
+    if not scored or scored[0][0] == 0:
+        return value
+    best = scored[0]
+    if any(score == best[0] and used != best[1] for score, used in scored[1:]):
+        return value  # two constants bind the same words to different namespaces
+    return lexical_qualify(value, best[1])
+
+
+def split_fstring(inner):
+    """(text, fields) of an f-string body: fields become __field_N__ identifiers."""
+    out, fields, index = [], [], 0
+    while index < len(inner):
+        pair = inner[index:index + 2]
+        if pair in ("{{", "}}"):
+            out.append(pair[0]); index += 2; continue
+        if inner[index] == "{":
+            depth, end = 0, index
+            while end < len(inner):
+                if inner[end] == "{": depth += 1
+                elif inner[end] == "}":
+                    depth -= 1
+                    if depth == 0: break
+                end += 1
+            out.append(f"__field_{len(fields)}__"); fields.append(inner[index:end + 1]); index = end + 1
+            continue
+        out.append(inner[index]); index += 1
+    return "".join(out), fields
+
+
+def join_fstring(text, fields):
+    text = text.replace("{", "{{").replace("}", "}}")
+    for number, field in enumerate(fields):
+        text = text.replace(f"__field_{number}__", field)
+    return text
+
+
+def rewrite_fstring(token, constants):
+    """The rewritten token text of a plain triple- or single-quoted f-string, or None."""
+    kind, quote = literal_parts(token.string)
+    if kind != "f": return None
+    inner = token.string[len(kind) + len(quote):-len(quote)]
+    escaped = "\\" in inner
+    if escaped:
+        # Only a single-quoted fragment whose escapes are all \\n is decoded.
+        if len(quote) == 3 or inner.replace("\\n", "").count("\\"): return None
+        inner = inner.replace("\\n", "\n")
+    value, fields = split_fstring(inner)
+    if "fn " not in value:
+        rewritten = lexical_fallback(value, constants) if constants else value
+        if rewritten == value or any(f"__field_{n}__" not in rewritten for n in range(len(fields))):
+            return None
+        body = join_fstring(rewritten, fields)
+        return "f" + quote + (body.replace("\n", "\\n") if escaped else body) + quote
+    if LEGACY.search(value):
+        rewritten = rewrite_source(value, PLACEHOLDER)
+    else:
+        rewritten = value
+        for candidate in constants:
+            try:
+                rewritten = rewrite_crank(value, candidate, methods=False)
+            except Refusal:
+                continue
+            if rewritten != value: break
+    if rewritten == value and constants:
+        rewritten = lexical_fallback(value, constants)
+    if rewritten == value: return None
+    if any(f"__field_{n}__" not in rewritten for n in range(len(fields))): return None
+    body = join_fstring(rewritten, fields)
+    return "f" + quote + (body.replace("\n", "\\n") if escaped else body) + quote
+
+
+class Literal:
+    """A string literal token; f-strings (several tokens since Python 3.12) as one."""
+    def __init__(self, string, start, end):
+        self.string, self.start, self.end = string, start, end
+
+
 def groups(source):
-    """Runs of adjacent plain STRING tokens (implicit concatenation)."""
-    run = []
+    """Runs of adjacent string literals (implicit concatenation)."""
+    at = offsets(source)
+    fstring_start = getattr(tokenize, "FSTRING_START", None)
+    fstring_end = getattr(tokenize, "FSTRING_END", None)
+    run, depth, opened = [], 0, None
     for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+        if fstring_start is not None and tok.type == fstring_start:
+            if depth == 0: opened = tok.start
+            depth += 1
+            continue
+        if fstring_end is not None and tok.type == fstring_end:
+            depth -= 1
+            if depth == 0:
+                run.append(Literal(source[at(opened):at(tok.end)], opened, tok.end))
+            continue
+        if depth:
+            continue
         if tok.type == tokenize.STRING:
             run.append(tok); continue
         if tok.type in {tokenize.NL, tokenize.COMMENT} and run:
@@ -163,6 +300,15 @@ def rewrite_python(path, report):
                 constants.append(value if value.endswith("\n") else value + "\n")
     for run in runs:
         prefixes = [literal_parts(tok.string) for tok in run]
+        if len(run) == 1 and prefixes[0][0] == "f":
+            try:
+                text = rewrite_fstring(run[0], constants)
+            except Exception as error:  # noqa: BLE001
+                text = None
+                report.append(f"refused {path.name}:{run[0].start[0]}: f-string: {error}")
+            if text is not None:
+                edits.append((at(run[0].start), at(run[0].end), text))
+            continue
         if any(kind not in {"", "r"} for kind, _ in prefixes):
             if any("import core." in tok.string or re.search(r"\w\.\w+\(", tok.string) for tok in run) \
                     and any(LEGACY.search(tok.string) for tok in run):
@@ -191,6 +337,8 @@ def rewrite_python(path, report):
                         continue
                     if rewritten != value: break
                 if rewritten == value and refusal and LEGACY.search(value): raise refusal
+                if rewritten == value and constants and refusal and "does not parse" in str(refusal):
+                    rewritten = lexical_fallback(value, constants)
         except Refusal as refusal:
             if LEGACY.search(value):
                 report.append(f"refused {path.name}:{run[0].start[0]}: {refusal}")
