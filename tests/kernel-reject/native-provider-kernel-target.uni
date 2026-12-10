@@ -1,0 +1,14 @@
+// expect: E721 (build --target native --profile freestanding --no-trap)
+extern "C" allocator pool;
+
+fn reserve_eight() -> !usize {
+    unsafe {
+        mut storage = try native_allocator(pool)
+        let bytes = try allocator_reserve(mut storage, u8, 8)
+        return buffer_capacity(bytes)
+    }
+}
+
+export fn sample(seed: u32) -> u32 {
+    return seed
+}
