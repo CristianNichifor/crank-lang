@@ -120,7 +120,9 @@ class Lowerer:
         self.ir = ProgramIR(native_providers=copy.deepcopy(checker.native_providers), records=copy.deepcopy(checker.records), contexts=copy.deepcopy(checker.contexts))
         # Generic definitions may disappear during specialization. Preserve their
         # target restrictions before erasing source declarations and bodies.
-        self.ir.source_native_only_token = native_only_feature_token(checker.program)
+        from compiler_profile import phase
+        with phase("native evidence"):
+            self.ir.source_native_only_token = native_only_feature_token(checker.program)
         if self._function_reuse is not None:
             # Reuse the producer's target-restriction evidence before any body
             # lookup or capture. Do not memoize a negative fact on mutable IR.
@@ -445,9 +447,10 @@ class Lowerer:
                 raise Fault("E122", "Contexts cannot own heap buffers in v0.1; pass buffers explicitly",context.token)
         with phase("ownership"):
             check_ownership(self.ir, _analysis_reuse=self._function_reuse)
-        for fn in self.ir.functions.values():
-            if self._function_reuse is None or not self._function_reuse.skip_literal_validation(fn):
-                _validate_literals(fn)
+        with phase("literal validation"):
+            for fn in self.ir.functions.values():
+                if self._function_reuse is None or not self._function_reuse.skip_literal_validation(fn):
+                    _validate_literals(fn)
         from liveness import analyze_liveness, insert_last_use_drops
         from origins import analyze_origins
         with phase("liveness"):

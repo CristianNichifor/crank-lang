@@ -1880,6 +1880,8 @@ def _mentions_native_allocator(ty):
 
 def reject_foreign_features(program, target):
     """Fail before unsupported engines can emit or silently skip a scope."""
-    token = native_only_feature_token(program)
+    from compiler_profile import phase
+    with phase("native evidence"):
+        token = native_only_feature_token(program)
     if token is not None:
         raise Fault("E212", f"C interop and unsafe scopes require the native target; {target} is unsupported", token)
