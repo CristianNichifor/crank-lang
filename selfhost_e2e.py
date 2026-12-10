@@ -41,8 +41,8 @@ def generate():
 def python_module():
     out = S / 'python-build'
     sh(sys.executable, 'uni.py', 'build', str(SOURCE), '--target', 'wasm', '--wasm-backend', 'direct', '-o', str(out))
-    found = sorted(out.rglob('*.wasm'))
-    return found[0].read_bytes() if found else None
+    module = out / 'module.wasm'
+    return module.read_bytes() if module.exists() else None
 
 
 def native_module():
