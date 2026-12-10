@@ -1210,6 +1210,8 @@ class CBackend:
         self.line("#else")
         self.line(f"{local} = {self.internal_call(name, f'{symbol}({chr(44).join(values)})')};")
         self.line("#endif")
+        for value, param, by_address in zip(values, params, readonly):
+            if not by_address: self.clear(value, param)  # the frame or the callee owns a moved argument now
         self.env[n.value] = local
         self.__dict__.setdefault("task_frames", {})[n.value] = (frame, local)
 
