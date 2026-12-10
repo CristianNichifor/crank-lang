@@ -1,0 +1,46 @@
+module bench.ring_twin
+
+type RingU8_8 {
+    items: [8]u8,
+    head: usize,
+    count: usize,
+}
+
+fn push(ring: mut RingU8_8, value: u8) -> bool {
+    if ring.count == 8 { return false }
+    mut slot = ring.head + ring.count
+    if slot >= 8 { slot -= 8 }
+    ring.items[slot] = value
+    ring.count += 1
+    return true
+}
+
+fn pop(ring: mut RingU8_8) -> u8 {
+    let value = ring.items[ring.head]
+    ring.head += 1
+    if ring.head == 8 { ring.head = 0 }
+    ring.count -= 1
+    return value
+}
+
+export fn verify(rounds: usize) -> u64 {
+    mut ring = RingU8_8 { items: [8]u8 {0, 0, 0, 0, 0, 0, 0, 0}, head: 0, count: 0 }
+    mut round: usize = 0
+    mut total: u64 = 0
+    while round < rounds {
+        mut k: usize = 0
+        while k < 5 {
+            let ok = push(mut ring, ((round + k) & 255) as u8)
+            k += 1
+        }
+        while ring.count > 0 {
+            total += pop(mut ring) as u64
+        }
+        round += 1
+    }
+    return total
+}
+
+fn main() -> void {
+    print(verify(1000))
+}
