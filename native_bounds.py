@@ -31,6 +31,8 @@ class NativeBoundsFacts:
     stable_views = frozenset()
     remaining_views = {}
     operand_facts = {}
+    sure_reads = frozenset()
+    learned_facts = frozenset()
 
     def reset_bounds_facts(self, fn):
         memory = _analysis()
@@ -49,6 +51,40 @@ class NativeBoundsFacts:
             self.remaining_views = {key: span for key, span in self.remaining_views.items()
                                     if not may_write(n, span[1])}
         return self.proven
+
+    def enter_statement(self, n):
+        """Start collecting the checked reads `n` runs on every path; returns the outer state."""
+        outer = self.sure_reads, self.learned_facts
+        self.sure_reads = frozenset(_analysis().sure_indexes(n)) if self.stable_views else frozenset()
+        self.learned_facts = frozenset()
+        return outer
+
+    def leave_statement(self, n, outer):
+        """Restore the outer state; returns the facts `n` proved by its checked reads.
+
+        A read checked on every path stays below the length until something
+        may write its index."""
+        learned = self.learned_facts
+        self.sure_reads, self.learned_facts = outer
+        if not learned:
+            return frozenset()
+        may_write = _analysis().may_write
+        return frozenset(fact for fact in learned if not may_write(n, fact[1]))
+
+    def note_checked_read(self, n, base, index):
+        """Record that the checked read `n` passed, when it runs on every path.
+
+        Code emitted after it in the same statement runs after the check,
+        so the fact holds there at once, and past the statement through
+        leave_statement."""
+        if id(n) not in self.sure_reads or base.kind != "name" or index.kind != "name":
+            return
+        view = base.attrs.get("binding")
+        if view not in self.stable_views:
+            return
+        fact = (view, index.attrs["binding"], 0)
+        self.learned_facts = self.learned_facts | {fact}
+        self.proven = self.proven | {fact}
 
     def guard_facts(self, condition, holds=True):
         """Facts that hold while `condition` is true (or false, with holds off)."""

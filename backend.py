@@ -290,6 +290,7 @@ class CBackend(NativeBoundsFacts):
                 # A dominating guard gives index < len (see native_bounds).
                 return f"({value}).data[(uni_u64){idx}]"
             checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(value, self.ty(base))})")
+            self.note_checked_read(n, base, index)
             return f"({value}).data[{checked}]"
         self.fail(n, "Expression does not denote mutable storage")
     def readonly_address(self, node, target):
@@ -1192,13 +1193,17 @@ class CBackend(NativeBoundsFacts):
 
     def stmt(self, n):
         kept = self.drop_written_facts(n)
+        outer = self.enter_statement(n)
         scope = self.scopes.current
         start = scope.mark()
-        self.emit_statement(n)
-        if n.kind not in {"return", "break", "continue"}:
-            self.release_temporaries(scope, start)
+        try:
+            self.emit_statement(n)
+            if n.kind not in {"return", "break", "continue"}:
+                self.release_temporaries(scope, start)
+        finally:
+            learned = self.leave_statement(n, outer)
         # Facts found inside a nested body never outlive it.
-        self.learn_after_statement(n, kept)
+        self.learn_after_statement(n, kept | learned)
 
     def emit_statement(self, n):
         k = n.kind
