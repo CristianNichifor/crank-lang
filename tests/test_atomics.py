@@ -1,5 +1,7 @@
-"""base:atomic lowers to C11 stdatomic.h on native only, and checks its orderings."""
+"""base:atomic lowers to compiler __atomic builtins on native only, and checks its orderings."""
+import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -32,15 +34,28 @@ PRELUDE = "import base.atomic.{Cell,Order,cell,load,store,compare_exchange}\n"
 
 
 class NativeLoweringTest(unittest.TestCase):
-    def test_atomic_program_uses_stdatomic_on_native_only(self):
+    def test_atomic_program_uses_builtins_on_native_only(self):
         source = emitted_c(ROOT / "tests" / "pass" / "atomic-cell.uni")
-        self.assertIn("#include <stdatomic.h>", source)
-        for operation in ("atomic_load_explicit", "atomic_store_explicit", "atomic_exchange_explicit",
-                          "atomic_fetch_add_explicit", "atomic_compare_exchange_strong_explicit"):
+        # No header: a native freestanding object may include none (E721).
+        self.assertNotIn("stdatomic", source)
+        for operation in ("__atomic_load_n", "__atomic_store_n", "__atomic_exchange_n",
+                          "__atomic_fetch_add", "__atomic_compare_exchange_n"):
             self.assertIn(operation, source)
         # Every atomic body has a plain Wasm twin while memory is not shared.
-        self.assertEqual(source.count("atomic_load_explicit"), source.count("const _Atomic"))
         self.assertGreaterEqual(source.count("#ifndef __wasm__\n{ "), 5)
+
+    def test_native_freestanding_object_holds_atomics(self):
+        # Outside the kernel target (no --no-trap) base:atomic needs no header (E721);
+        # the kernel target itself still rejects it (E767).
+        with tempfile.TemporaryDirectory() as folder:
+            build = [sys.executable, str(ROOT / "uni.py"), "build", str(ROOT / "tests" / "pass" / "atomic-cell.uni"),
+                     "-o", folder, "--target", "native", "--profile", "freestanding"]
+            result = subprocess.run(build, capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            evidence = json.loads((Path(folder) / "module.freestanding.json").read_text())
+            self.assertEqual(evidence["undefined_symbols"], [])
+            kernel = subprocess.run(build + ["--no-trap"], capture_output=True, text=True, timeout=120)
+            self.assertIn("error[E767]", kernel.stdout + kernel.stderr)
 
     def test_program_without_atomics_has_no_header(self):
         source = emitted_c(ROOT / "tests" / "pass" / "wrapping-add-widths.uni")

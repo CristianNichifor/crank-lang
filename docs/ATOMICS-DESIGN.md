@@ -241,10 +241,11 @@ a read-only view shared by both tasks, section 4.)
 
 ### 5.1 Native C
 
-- `base:atomic` reachable: the emitted C includes `<stdatomic.h>` (a
-  freestanding header in C11, so the native freestanding target of
-  KERNEL-SUITABILITY.md K0 keeps it). Not reachable: no include, and emitted
-  C is byte-identical to today.
+- `base:atomic` reachable: each operation is a GCC/Clang `__atomic_*`
+  builtin on the cell's plain storage, so no header is included and a native
+  freestanding object (KERNEL-SUITABILITY.md K0, which rejects every header
+  with E721) can hold atomic cells. The kernel target (`--no-trap`) still
+  rejects `base:atomic` with E767. Not reachable: emitted C is unchanged.
 - `Cell(T)` is `_Atomic(T)` storage; `atomic.cell` is
   `atomic_init` or a constant initializer.
 - Each operation is one `atomic_*_explicit` call with the matching
@@ -440,8 +441,9 @@ with today's loader as `import base.atomic.{...}`, which maps onto
 mutating operations take `mut` cells (not read-only borrows), unit
 variants are written `Order.relaxed()`, and `load` takes `ref Cell(T)`
 (the existing read-only borrow). Native C lowers
-each operation to C11 `stdatomic.h` (`atomic_*_explicit` on the cell's
-storage, header included only when `base:atomic` is used); Clang Wasm keeps
+each operation to a compiler `__atomic_*` builtin on the cell's storage
+(originally C11 `stdatomic.h`; the builtins need no header, so native
+freestanding objects pass E721); Clang Wasm keeps
 the plain body under `#ifdef __wasm__` while memory is not shared. A
 release native build of `tests/pass/atomic-cell.uni` disassembles
 (`objdump -d`) to `xchg` for a `seq_cst` store or swap, `mov` for a

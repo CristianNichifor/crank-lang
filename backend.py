@@ -246,22 +246,23 @@ class CBackend:
         value_type = self.ctype(typed.attrs["type"] if typed else fn.attrs["return"])
         by_pointer = target.attrs["mutable"] or target.attrs.get("readonly")
         storage = "&arg_target->f_value" if by_pointer else "&arg_target.f_value"
-        cell = f"({'const ' if target.attrs.get('readonly') else ''}_Atomic {value_type} *){storage}"
+        # GCC/Clang __atomic builtins need no header, so a native freestanding
+        # object can hold an atomic cell too (E721 checks every header).
+        cell = f"({'const ' if target.attrs.get('readonly') else ''}{value_type} *){storage}"
         # Order.relaxed is the first variant (tag 1); every other member is at least seq_cst-safe.
-        def order(name): return f"(arg_{name}.tag == 1 ? memory_order_relaxed : memory_order_seq_cst)"
+        def order(name): return f"(arg_{name}.tag == 1 ? __ATOMIC_RELAXED : __ATOMIC_SEQ_CST)"
         operation = match.group(1)
-        if operation == "load": return f"return atomic_load_explicit({cell}, {order('order')});"
-        if operation == "store": return f"atomic_store_explicit({cell}, arg_value, {order('order')});"
-        if operation == "swap": return f"return atomic_exchange_explicit({cell}, arg_value, {order('order')});"
-        if operation == "wrapping_add": return f"return atomic_fetch_add_explicit({cell}, arg_value, {order('order')});"
+        if operation == "load": return f"return __atomic_load_n({cell}, {order('order')});"
+        if operation == "store": return f"__atomic_store_n({cell}, arg_value, {order('order')});"
+        if operation == "swap": return f"return __atomic_exchange_n({cell}, arg_value, {order('order')});"
+        if operation == "wrapping_add": return f"return __atomic_fetch_add({cell}, arg_value, {order('order')});"
         result = self.ctype(fn.attrs["return"])
         return (f"{value_type} observed = arg_expected; "
-                f"uni_u8 swapped = atomic_compare_exchange_strong_explicit({cell}, &observed, arg_desired, "
+                f"uni_u8 swapped = __atomic_compare_exchange_n({cell}, &observed, arg_desired, 0, "
                 f"{order('success')}, {order('failure')}); "
                 f"return ({result}){{.f_swapped=swapped, .f_observed=observed}};")
     def lower_atomic(self, signature, body, atomic):
-        """C11 stdatomic.h on native; Wasm memory is not shared, so it keeps the plain body."""
-        self.atomic_header = True
+        """Compiler __atomic builtins on native; Wasm memory is not shared, so it keeps the plain body."""
         plain = body.removeprefix(signature).lstrip("\n")
         return f"{signature}\n#ifndef __wasm__\n{{ {atomic} }}\n#else\n{plain}\n#endif"
     def internal_call(self, name, call):
@@ -1545,7 +1546,6 @@ class CBackend:
 
     def generate(self):
         signatures = [self.signature(fn) + ";" for fn in self.ir.functions.values()]
-        self.atomic_header = False
         bodies = []
         native_modules = {}
         emission_environment = None
@@ -1680,9 +1680,6 @@ class CBackend:
                 parameter_text = ", ".join(parameters) or "void"
                 prototypes[fn.attrs["c_symbol"]] = f"extern {foreign_types[str(fn.attrs['return'])]} {fn.attrs['c_symbol']}({parameter_text});"
             header += "\n".join(prototypes.values()) + "\n"
-        if self.atomic_header:
-            # Only programs that use base:atomic see the C11 header.
-            header += "\n#ifndef __wasm__\n#include <stddef.h>\n#include <stdatomic.h>\n#endif\n"
         if self.provider_enabled:
             header += "\n" + "\n".join(f"extern const uni_allocator_provider_v1 {n.attrs['c_symbol']};" for n in self.native_providers.values()) + "\n"
         prelude=header+"\n"+"\n".join(v[1] for v in self.types.values())+"\n"+self.layout_assertions()+"\n"+self.access_helpers()+"\n"+self.helper_source()+"\n"
