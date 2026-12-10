@@ -1,0 +1,14 @@
+// expect: E303
+fn work(n: i64) -> !i64 {
+    return n
+}
+fn main() -> !void {
+    mut kept: i64 = 0
+    try task_scope outer = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn outer, work(1)
+        try task_scope inner = task.scope(task.sequential(), task.Policy.join_all) {
+            kept = a catch 0
+        }
+    }
+    return
+}

@@ -1194,3 +1194,40 @@ for its own type arguments (E223). A trait may not be its own supertrait,
 directly or through others (E230).
 
 Not provided yet: trait parameters, `= derive`, bounds on data declarations and `dyn`. See docs/TRAITS-DESIGN.md.
+
+## Structured tasks (slice C1)
+
+Slice C1 of [docs/CONCURRENCY-DESIGN.md](docs/CONCURRENCY-DESIGN.md) runs
+tasks under the sequential executor (strategy A): a task runs to completion
+at its `spawn`, on the caller's stack.
+
+```
+try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
+    let a = try spawn tasks, checksum(left)
+    let b = try spawn tasks, checksum(right)
+    total = try task.join(move a)
+}
+```
+
+- `task_scope` is error-valued and is written `try task_scope` (E306).
+  `return`, `break` and `continue` cannot leave the block (E307).
+- `spawn scope, f(args)` takes a direct call to a named function (E301)
+  that declares no `using` (E302), inside the block of the scope it names
+  (E300). The handle has the layout of the function's `!T` result.
+- `task.join(move handle)` is the only use of a handle, and `spawn` the
+  only use of a scope name (E303). At the closing brace the tasks not
+  joined explicitly are joined in spawn order and the first error is the
+  scope's result; an error leaving the body propagates at its own `try`.
+- `task.Policy.fail_fast`: after a task fails, a later `spawn` of the
+  scope does not call its function and its handle holds `task cancelled`.
+  `task.Policy.join_all` runs every task.
+
+`task_forms.py` rewrites the forms into existing statements before
+checking, so no backend has a task node and a program without the forms
+never loads the module. Limits of this slice, each rejected with E309: the
+executor must be `task.sequential()`; a task is bound with `let` and
+joined at the top level of its block; a spawn names the innermost scope; the
+spawned function has no `comptime` parameter. `task` is a compiler-known
+name here until `base:task` exists as a module (collection roots);
+`task.Cancel`, `task.cancel_token`, `task.check` and
+`task.never_cancelled` are not implemented.

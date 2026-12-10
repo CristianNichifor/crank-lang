@@ -469,6 +469,10 @@ def lex(source, *, symbols=None, file="", _view=None):
     significant_symbols.append(NO_SYMBOL)
     return tokens, diagnostics
 
+# Set by the first parsed task_scope or spawn, so a program without them
+# never loads task_forms.
+_TASK_FORMS_PARSED = [False]
+
 class Parser:
     PRECEDENCE = {"catch": 1, "or": 2, "and": 3, "|": 4, "^": 5, "&": 6,
                   "==": 7, "!=": 7, "<": 8, ">": 8, "<=": 8, ">=": 8,
@@ -837,6 +841,15 @@ class Parser:
             n = Node("name", t, text)
             if record and tokens[self.pos].text == "{" and text[:1].isupper():
                 n = self.record_literal(t)
+            elif text == "task_scope" and tokens[self.pos].kind == "id" and tokens[self.pos + 1].text == "=":
+                scope = self.take(); self.take()
+                init = self.expr(record=False)
+                _TASK_FORMS_PARSED[0] = True
+                return Node("task_scope", t, scope.text, [init], {"body": self.block()})
+            elif text == "spawn" and tokens[self.pos].kind == "id" and tokens[self.pos + 1].text == ",":
+                scope = self.take(); self.take()
+                _TASK_FORMS_PARSED[0] = True
+                return Node("spawn", t, scope.text, [self.expr(13, record)])
         else: raise Fault("E002", f"Expected an expression, found {t.text!r}", t)
         while True:
             t = tokens[self.pos]
@@ -1240,6 +1253,9 @@ class Checker:
     def check(self):
         from generic_data import GenericData
         try:
+            if _TASK_FORMS_PARSED[0]:
+                from task_forms import rewrite
+                rewrite(self.program)
             self.data = GenericData(self.program)
             self.program, data_arguments = self.data.run(RESERVED_DECLARATIONS, _owned=self._owned_generic_data)
         except Fault as error:
