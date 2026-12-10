@@ -24,6 +24,44 @@ def _analysis():
     return memory
 
 
+# Parents under which a usize name is only read. A call argument is a copy
+# unless it is lent with mut/move/ref (a prefix node) or bound to a
+# readonly parameter (then the binding is address-taken and never holds a
+# fact).
+READING_PARENTS = frozenset({"index", "binary", "call", "return", "cast", "if", "while", "expr"})
+READING_PREFIXES = frozenset({"-", "!", "not"})
+
+
+def native_may_write(node, binding):
+    """Whether `binding` appears in `node` anywhere but as a plain read.
+
+    Wider than direct_wasm_memory.may_write: a let initializer, an
+    assignment's right side and a by-value call argument also only read.
+    Unknown parents count as writes."""
+    from frontend import expression_children
+    pending = [(node, None)]
+    while pending:
+        item, parent = pending.pop()
+        if item.kind == "name" and item.attrs.get("binding") == binding:
+            if parent is None:
+                return True
+            if parent.kind == "assign":
+                if parent.children[0] is item:
+                    return True
+            elif parent.kind == "bind":
+                if parent.attrs.get("borrow_alias"):
+                    return True
+            elif parent.kind == "prefix":
+                if parent.value not in READING_PREFIXES:
+                    return True
+            elif parent.kind not in READING_PARENTS:
+                return True
+        pending.extend((child, item) for child in expression_children(item))
+        pending.extend((child, item) for child in item.attrs.get("body", ()))
+        pending.extend((child, item) for child in item.attrs.get("else", ()))
+    return False
+
+
 class NativeBoundsFacts:
     """Mixin for CBackend: tracks range facts during statement emission."""
 
@@ -41,13 +79,18 @@ class NativeBoundsFacts:
         self.remaining_views = {}
         self.operand_facts = {}
 
+    def may_write_index(self, node, binding):
+        if binding in getattr(self, "address_taken", ()):
+            return True
+        return native_may_write(node, binding)
+
     def drop_written_facts(self, n):
         """Forget facts whose index `n` may write; returns the facts kept."""
         if self.proven:
-            may_write = _analysis().may_write
+            may_write = self.may_write_index
             self.proven = frozenset(fact for fact in self.proven if not may_write(n, fact[1]))
         if self.remaining_views:
-            may_write = _analysis().may_write
+            may_write = self.may_write_index
             self.remaining_views = {key: span for key, span in self.remaining_views.items()
                                     if not may_write(n, span[1])}
         return self.proven
@@ -68,7 +111,7 @@ class NativeBoundsFacts:
         self.sure_reads, self.learned_facts = outer
         if not learned:
             return frozenset()
-        may_write = _analysis().may_write
+        may_write = self.may_write_index
         return frozenset(fact for fact in learned if not may_write(n, fact[1]))
 
     def note_checked_read(self, n, base, index):
@@ -120,7 +163,7 @@ class NativeBoundsFacts:
             return
         left, right = n.children
         if n.value == "and":
-            may_write = _analysis().may_write
+            may_write = self.may_write_index
             extra = frozenset(fact for fact in self.guard_facts(left) if not may_write(right, fact[1]))
         else:
             extra = self.refuted_facts(left, n)
