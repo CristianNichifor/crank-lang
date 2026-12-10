@@ -41,20 +41,44 @@ fn lent_field(source: []u8, state: mut Cursor) -> u8 {
     return 0
 }
 
+fn clamp_index(source: []u8, state: mut Cursor) -> usize {
+    if state.pos >= source.len { return source.len - 1 }
+    return state.pos
+}
+
+fn clamped(source: []u8, state: mut Cursor) -> u8 {
+    let at = clamp_index(source, mut state)
+    return source[at]
+}
+
+fn unclamped(source: []u8, state: mut Cursor) -> usize {
+    if state.pos > 100 { return 0 }
+    return state.pos
+}
+
+fn unclamped_read(source: []u8, state: mut Cursor) -> u8 {
+    let at = unclamped(source, mut state)
+    return source[at]
+}
+
 fn main() -> !i32 {
     let text = [6]u8 {49, 50, 32, 51, 32, 52}
     mut cursor = Cursor { pos: 2, count: 0 }
     print(guarded_field(text, mut cursor), stepped_field(text, mut cursor), cursor.pos)
     cursor.pos = 9
     print(guarded_field(text, mut cursor))
+    print(clamped(text, mut cursor))
+    cursor.pos = 3
+    print(unclamped_read(text, mut cursor))
     cursor.pos = 0
     print(lent_field(text, mut cursor))
     return 0
 }
 """
 
-EXPECTED = b'32 135 5\n0\n'
-NAMES = ('guarded_field', 'stepped_field', 'bump', 'lent_field')
+EXPECTED = b'32 135 5\n0\n52\n51\n'
+NAMES = ('guarded_field', 'stepped_field', 'bump', 'lent_field', 'clamp_index', 'clamped', 'unclamped',
+         'unclamped_read')
 
 
 class FieldBoundsFactsTests(unittest.TestCase):
@@ -84,6 +108,10 @@ class FieldBoundsFactsTests(unittest.TestCase):
             self.assertNotIn('uni_index(', bodies['stepped_field'])
             # Lending the record with mut may move the field.
             self.assertIn('uni_index(', bodies['lent_field'])
+            # A result every return keeps below the slice argument's length
+            # proves the read; a result only below 100 does not.
+            self.assertNotIn('uni_index(', bodies['clamped'])
+            self.assertIn('uni_index(', bodies['unclamped_read'])
             run = subprocess.run([str(out / 'program')], capture_output=True, timeout=60)
             self.assertEqual(run.stdout, EXPECTED)
             self.assertNotEqual(run.returncode, 0)
