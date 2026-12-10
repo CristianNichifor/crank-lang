@@ -122,6 +122,13 @@ fn overstepped(source: []u8, at: usize) -> u8 {
     return 0
 }
 
+fn third_after(source: []u8, at: usize) -> u8 {
+    if at > source.len { return 0 }
+    let rest = source.len - at
+    if 2 < rest { return source[at + 2] }
+    return 0
+}
+
 fn unproven(source: []u8, at: usize) -> u8 {
     return source[at]
 }
@@ -133,6 +140,7 @@ fn main() -> !i32 {
     print(copied_index(text), lent_index(text))
     print(until_space(text), else_exit(text, 1), else_exit(text, 6), else_moves(text, 0))
     print(stepped_pair(text, 0), stepped_pair(text, 3), overstepped(text, 0))
+    print(third_after(text, 3), third_after(text, 4))
     print(unproven(text, 7))
     return 0
 }
@@ -140,7 +148,7 @@ fn main() -> !i32 {
 
 PROVEN = ('count_spaces', 'skip_digits', 'byte_or_zero', 'pair_sum')
 CHECKED = ('stepped', 'checked_once')
-LATER = ('is_space', 'bump', 'copied_index', 'lent_index', 'until_space', 'else_exit', 'else_moves', 'stepped_pair', 'overstepped', 'unproven')
+LATER = ('is_space', 'bump', 'copied_index', 'lent_index', 'until_space', 'else_exit', 'else_moves', 'stepped_pair', 'overstepped', 'third_after', 'unproven')
 
 
 def function_bodies(emitted, names):
@@ -174,6 +182,8 @@ class NativeBoundsFactsTests(unittest.TestCase):
             self.assertNotIn('uni_index(', bodies['else_exit'])
             # A constant step keeps what remains of the guard's slack.
             self.assertNotIn('uni_index(', bodies['stepped_pair'])
+            # `let rest = s.len - i` bounds `i + k` through `k < rest`.
+            self.assertNotIn('uni_index(', bodies['third_after'])
             for name in CHECKED + ('lent_index', 'else_moves', 'overstepped', 'unproven'):
                 with self.subTest(name=name):
                     self.assertIn('uni_index(', bodies[name])
@@ -181,7 +191,7 @@ class NativeBoundsFactsTests(unittest.TestCase):
             self.assertEqual(bodies['checked_once'].count('uni_index('), 1)
             self.assertEqual(bodies['checked_once'].count('.data[(uni_u64)'), 2)
             run = subprocess.run([str(out / 'program')], capture_output=True, timeout=60)
-            self.assertEqual(run.stdout, b'2 2 0 99 32\n49 50\n6 0\n99 50 0 50\n82 84 32\n')
+            self.assertEqual(run.stdout, b'2 2 0 99 32\n49 50\n6 0\n99 50 0 50\n82 84 32\n52 0\n')
             self.assertNotEqual(run.returncode, 0)
 
 
