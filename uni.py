@@ -235,6 +235,9 @@ def main():
             if value is not None: print(format_value(value))
             return 0
         if args.command == "build":
+            # One-shot process: its trees live until exit, so collections only re-traverse them.
+            import gc
+            gc.disable()
             from resource_profile import validate_profile, validate_wasm_memory_pages
             validate_profile(args.profile, args.target)
             validate_wasm_memory_pages(args.wasm_memory_pages, args.target)

@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO, TextIOWrapper
 from pathlib import Path
-from compiler_profile import phase
+from compiler_profile import collector_paused, phase
 from incremental_functions import FunctionReuseSession, _EmissionIdentity, _SnapshotMode, _scalar
 
 
@@ -304,7 +304,9 @@ class CEmissionSession:
         return result
 
     def compile(self, entry, *, profile="hosted"):
-        return self._emit_bundle(entry, profile=profile, snapshot_mode=_SnapshotMode.DEFERRED)
+        with collector_paused():
+            return self._emit_bundle(entry, profile=profile,
+                                     snapshot_mode=_SnapshotMode.DEFERRED)
 
     def emit(self, entry, *, profile="hosted"):
         """Return the complete C bundle without exposing IR or capturing new final snapshots.
@@ -314,8 +316,9 @@ class CEmissionSession:
         reused = self._reuse_bundle(entry, profile)
         if reused is not None:
             return reused
-        return self._emit_bundle(entry, profile=profile, snapshot_mode=_SnapshotMode.OMIT,
-                                 _allow_parser_replay=True)
+        with collector_paused():
+            return self._emit_bundle(entry, profile=profile, snapshot_mode=_SnapshotMode.OMIT,
+                                     _allow_parser_replay=True)
 
     def build(self, entry, output, *, native_artifact, optimize=False,
               native_lto="none"):
