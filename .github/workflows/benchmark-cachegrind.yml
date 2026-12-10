@@ -72,6 +72,8 @@ jobs:
         continue-on-error: true
         run: |
           P=$RUNNER_TEMP/cg/candidate/binary-trees
+          python3 scripts/diag_pair.py "$P/c/program" "$P/unified-release/program"
+          python3 scripts/diag_pair.py "$P/unified-release/program" "$P/c/program"
           printf '14\n' > /tmp/in14
           for k in unified-release c; do
             echo "== $k"
