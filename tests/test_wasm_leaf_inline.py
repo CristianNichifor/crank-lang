@@ -102,6 +102,21 @@ class InlineLeavesUnit(unittest.TestCase):
         inline_calls({0: leaf, 1: caller}, {1})
         self.assertTrue(caller.code.startswith(const(9, "i32") + local_set(0) + OP["block"]))
 
+    def test_small_loop_expands_only_at_hot_sites(self):
+        loop = Function(("i32",), None, [], OP["loop"] + b"\x40" + local_get(0) + OP["br_if"] + uleb(0) + OP["end"])
+        cold = Function(("i32",), None, [], local_get(0) + OP["call"] + uleb(0))
+        looping = Function(("i32",), None, [], OP["loop"] + b"\x40" + local_get(0) + OP["call"] + uleb(0) + OP["end"])
+        recursive = Function(("i32",), None, [], local_get(0) + OP["call"] + uleb(0)
+                             + local_get(0) + OP["if"] + b"\x40" + const(0, "i32") + OP["call"] + uleb(3) + OP["end"])
+        large = Function(("i32",), None, [], OP["loop"] + b"\x40" + OP["nop"] * 200 + OP["end"])
+        hot_large = Function(("i32",), None, [], OP["loop"] + b"\x40" + local_get(0) + OP["call"] + uleb(4) + OP["end"])
+        functions = {0: loop, 1: cold, 2: looping, 3: recursive, 4: large, 5: hot_large}
+        self.assertEqual(inline_calls(functions, {1, 2, 3, 5}), ({0}, set()))
+        self.assertEqual(calls(cold.code), [0])
+        self.assertEqual(calls(looping.code), [])
+        self.assertEqual(calls(recursive.code), [3])
+        self.assertEqual(calls(hot_large.code), [4])
+
     def test_loops_calls_and_large_functions_stay_calls(self):
         loop = Function((), None, [], OP["loop"] + b"\x40" + OP["end"])
         calling = Function((), None, [], OP["call"] + uleb(0))
