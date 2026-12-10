@@ -1,0 +1,35 @@
+module selfhost.emit_driver
+
+import parser.{ParseResult,parse}
+import lexer.{Token,lex}
+import checker.{Diagnostic,CheckResult,check}
+import emit_module.{EmitResult,emit_module}
+import core.owned_list.{len,as_slice}
+
+// Reads a scalar program on stdin and writes its Direct Wasm module to
+// stdout: crank run selfhost/emit-driver.uni < prog.uni > prog.wasm.
+// Exit code 2 when the program does not parse or check cleanly, 3 when it
+// uses a construct the self-hosted emitter has not ported (fall back to the
+// Python emitter); nothing is written then.
+fn drive() -> !i32 using IO {
+    let source = try read_stdin()
+    let parsed = try parse(view(source))
+    if !parsed.ok { return 2 }
+    let tokens = try lex(view(source))
+    let token_view = as_slice(Token, tokens)
+    let result = try check(view(source), token_view, ref parsed)
+    if result.unsupported { return 3 }
+    if as_slice(Diagnostic, result.diagnostics).len != 0 { return 2 }
+    let emitted = try emit_module(view(source), token_view, ref parsed, as_slice(u8, result.node_types))
+    if !emitted.supported { return 3 }
+    try write_stdout(as_slice(u8, emitted.bytes))
+    return 0
+}
+
+fn main() -> !i32 {
+    mut status: i32 = 0
+    with IO = IO {} {
+        status = try drive()
+    }
+    return status
+}
