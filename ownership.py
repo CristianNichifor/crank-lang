@@ -273,6 +273,9 @@ class Ownership:
                 # The whole owner is consumed once; its fields become independent bindings.
                 if self.has_drop is not None and self.has_drop.direct(n.children[0].attrs.get("resolved",Ty("void"))):
                     raise Fault("E332","Fields cannot be moved out of a value whose type has a Drop impl; it is destroyed whole",n.token)
+                # A record that owns only through a Drop field is known to own only now.
+                if not n.attrs["owning"] and self.has_drop is not None and self.has_drop(n.attrs["resolved"]):
+                    n.attrs["owning"] = True
                 self.expr(n.children[0], n.attrs["owning"])
                 for binding in n.attrs["bindings"]:
                     if binding.value in self.env and affine(self.env[binding.value][0],self.ir.records): self.fail(binding,"Shadowing an owning binding is not supported")

@@ -587,6 +587,8 @@ class Interpreter:
                     self.mark_bound(value, True)
                 else: value = copy.deepcopy(value)
                 self.scopes[-1][binding.value] = Cell(value)
+                if self.calls_drop(binding.attrs["resolved"]):
+                    self.drop_owners[-1].append((self.scopes[-1][binding.value], binding.attrs["resolved"]))
         elif n.kind == "drop":
             cell = self.cell(n.value, n)
             # A moved binding holds None: its Drop body ran where it was moved to.

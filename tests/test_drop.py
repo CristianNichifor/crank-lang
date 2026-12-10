@@ -120,6 +120,10 @@ RUNS_ONCE = {
         ['411', '3', '412', '400', '3', '411', '-7', '412', '400', '2']),
     'return_temporary_before_live_owners': ('fn make(v: i32) -> Handle {\n    let h = Handle { fd: v }\n    return move h\n}\nfn note(v: i32) { print(v) }\nfn r1() -> i32 {\n    defer note(100)\n    return make(5).fd\n}\nfn r2(v: i32) -> !i32 {\n    defer note(200)\n    let x = try checked(make(v).fd)\n    return x\n}\nfn r3(v: i32) -> !i32 {\n    defer note(300)\n    return checked(make(v).fd)\n}\nfn r5(v: i32) -> !i32 {\n    let h = Handle { fd: 1 }\n    let g = Handle { fd: 2 }\n    defer note(h.fd + 500)\n    print(g.fd)\n    return checked(make(v).fd)\n}\nfn main() { print(r5(3) catch 1) print(r5(-4) catch 2) }\n',
         ['2', '2', '501', '3', '1', '3', '2', '2', '501', '-4', '1', '2']),
+    'destructure_moved_owner': ('type Pair { a: Handle, b: Handle, n: i32 }\nfn main() {\n    let p = Pair { a: Handle { fd: 1 }, b: Handle { fd: 2 }, n: 7 }\n    let Pair { a: x, b: y, n: k } = move p\n    defer print(x.fd + 50)\n    print(k)\n    take(move y)\n    print(9)\n}\n',
+        ['7', '102', '2', '9', '51', '1']),
+    'destructure_temporary': ('type Pair { a: Handle, b: Handle, n: i32 }\nfn pair(n: i32) -> Pair {\n    let p = Pair { a: Handle { fd: n }, b: Handle { fd: n + 1 }, n: 7 }\n    return move p\n}\nfn main() {\n    let Pair { a: x, b: y, n: k } = pair(1)\n    defer print(x.fd + 50)\n    print(k)\n    take(move y)\n    print(9)\n}\n',
+        ['7', '102', '2', '9', '51', '1']),
 }
 
 
