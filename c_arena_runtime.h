@@ -149,8 +149,16 @@ static uni_u64 uni_arena_remaining(uni_u64 token) {
     return slot->budget-slot->used;
 }
 static void uni_arena_scrub_region(uni_arena_slot *slot) {
-    if (!(slot->generation & UNI_ARENA_OWNED_BACKING) && slot->used)
+    if (!(slot->generation & UNI_ARENA_OWNED_BACKING) && slot->used) {
+#if defined(UNI_FREESTANDING) && !defined(__wasm__)
+        /* No libc memset in a native freestanding object; volatile keeps the
+           compiler from turning the loop back into a memset call. */
+        volatile unsigned char *bytes=slot->backing;
+        for (uni_u64 i=0; i<slot->used; ++i) bytes[i]=0;
+#else
         memset(slot->backing,0,(__SIZE_TYPE__)slot->used);
+#endif
+    }
 }
 static void uni_arena_reset(uni_u64 token) {
     uni_arena_slot *slot=uni_arena_lookup(token);
