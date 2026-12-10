@@ -32,6 +32,8 @@ class Generator:
         if ty in FLOATS:
             return self.rng.choice(['0.0', '1.5', '2.0', '0.1', '3.14159', '1e3', '2.5e-3', '100.25'])
         pick = self.rng.random()
+        if ty in SIGNED and pick < 0.15:
+            return '-' + str(self.rng.randint(0, min(LIMIT[ty], 300)))
         if pick < 0.6:
             return str(self.rng.randint(0, min(LIMIT[ty], 300)))
         return str(self.rng.randint(0, LIMIT[ty]))
@@ -97,7 +99,15 @@ class Generator:
         parts = []
         for i in range(self.rng.randint(1, 4)):
             parts.append(self.function(f'f{i}', self.rng.choice(INTS + FLOATS + ['bool'])))
-        parts.append(self.function('main', self.rng.choice(['i32', 'void'])))
+        main = self.function('main', self.rng.choice(['i32', 'void']))
+        # Call every function from main so inlining and dead-code removal run.
+        calls = []
+        for i, (name, params, _) in enumerate(self.functions[:-1]):
+            if self.rng.random() < 0.8:
+                args = ', '.join(self.literal(t) for t in params)
+                calls.append(f'    let c{i} = {name}({args})')
+        head, rest = main.split('\n', 1)
+        parts.append(head + '\n' + ''.join(c + '\n' for c in calls) + rest)
         return '\n'.join(parts)
 
 
