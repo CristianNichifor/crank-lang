@@ -74,6 +74,56 @@ type Row { id: i32, inner: Inner, bytes: Buffer(u8) }
 type Wrap { row: Row, inner: Inner }
 '''
 
+# A plain payload of a borrowed match and a for alias over a ref buffer of plain
+# records both copy whole aggregates out; the copy is mutable and detached.
+MATCH_FOR = '''
+enum Box { Empty, Full(P) }
+fn get(b: ref Box)->usize {
+    match borrow b {
+        Box.Empty { return 0 }
+        Box.Full(p) {
+            let inner=p.inner
+            let arr=p.arr
+            mut t:usize=0
+            match p.tag { Tag.None {} Tag.Some(v) { t=v as usize } }
+            return (inner.x as usize)+(arr[1] as usize)*10+t*100
+        }
+    }
+}
+fn sum(ps: ref Buffer(P))->usize {
+    mut s:usize=0
+    for p in ps {
+        let i=p.inner
+        let arr=p.arr
+        mut q=p
+        q.a=q.a+1
+        s=s+(i.y as usize)+(arr[0] as usize)*10+(q.a as usize)*100
+    }
+    return s
+}
+fn run()->!usize {
+    mut ps=try buffer_reserve(P,2)
+    try buffer_push(mut ps,P{a:1,inner:Inner{x:2,y:3},arr:[2]u8{4,5},tag:Tag.None()})
+    try buffer_push(mut ps,P{a:6,inner:Inner{x:7,y:8},arr:[2]u8{9,2},tag:Tag.Some(3)})
+    let b=Box.Full(ps[1])
+    return sum(ps)+get(b)*1000+(ps[0].a as usize)*1000000
+}
+export fn probe()->usize {return run() catch 0}
+'''
+MATCH_FOR_EXPECTED = (3 + 40 + 200) + (8 + 90 + 700) + (7 + 20 + 300) * 1000 + 1000000
+OWNING_FIELD = '''
+fn idx(rows: ref Buffer(Row))->i32 { let i=rows[1].inner let w=rows[0].inner.y return i.x*100+w }
+fn alias(rows: ref Buffer(Row))->i32 { mut s:i32=0 for r in rows { let i=r.inner s=s+i.x } return s }
+fn run()->!i32 {
+    mut rows=try buffer_reserve(Row,2)
+    try buffer_push(mut rows,Row{id:1,inner:Inner{x:2,y:3},bytes:try buffer_reserve(u8,1)})
+    try buffer_push(mut rows,Row{id:4,inner:Inner{x:5,y:6},bytes:try buffer_reserve(u8,1)})
+    let local=rows[0].inner
+    return idx(rows)*10+alias(rows)+local.x*100000
+}
+export fn probe()->i32 {return run() catch 0}
+'''
+
 
 class RefPlainAggregateTests(unittest.TestCase):
     compile = helpers.ArenaDomainTests.compile
@@ -91,8 +141,6 @@ class RefPlainAggregateTests(unittest.TestCase):
         for function in (
                 'fn f(rows: ref Buffer(Row))->i32 { let r=rows[0] return r.id }',
                 'fn f(rows: ref Buffer(Row))->usize { let b=rows[0].bytes return b.len }',
-                # A plain field of an owning element keeps the scalar-only rule.
-                'fn f(rows: ref Buffer(Row))->i32 { let i=rows[0].inner return i.x }',
                 'fn f(row: ref Row)->usize { let b=row.bytes return b.len }',
                 'fn f(wrap: ref Wrap)->i32 { let r=wrap.row return r.id }',
                 'fn take(row: Row) {} fn f(wrap: ref Wrap) { take(wrap.row) }'):
@@ -101,6 +149,17 @@ class RefPlainAggregateTests(unittest.TestCase):
 
     def test_plain_field_beside_an_owner_copies_out_of_ref_record(self):
         self.compile(OWNING + 'fn f(wrap: ref Wrap)->i32 { let i=wrap.inner return i.x+wrap.row.inner.y }')
+
+
+    def test_plain_payload_copies_out_of_match_borrow(self):
+        self.compare(TYPES + MATCH_FOR, MATCH_FOR_EXPECTED)
+
+    def test_plain_field_of_owning_element_matches_the_for_alias(self):
+        self.compare(OWNING + OWNING_FIELD, 503 * 10 + 7 + 2 * 100000)
+
+    def test_owning_element_projections_stay_read_only(self):
+        self.reject(OWNING + 'fn f(rows: mut Buffer(Row)) { rows[0].inner=Inner{x:1,y:1} }', ('E110',))
+        self.reject(OWNING + 'fn f(rows: ref Buffer(Row)) { for r in rows { r.inner.x=1 } }', ('E110',))
 
 
 if __name__ == '__main__':

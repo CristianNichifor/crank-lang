@@ -388,8 +388,12 @@ has independent value semantics, carries no root of the borrowed place and may
 be mutated, stored or returned without reaching it. An `Id(T)` copied this way
 is a number with a type, not a pointer; indexing with it is checked unless the
 slab brand proof covers it. Copying an owner, or an aggregate that contains
-one, out of a borrowed place stays E122, as does any non-scalar projection of
-an owning buffer element, including a plain field of that element.
+one, out of a borrowed place stays E122, as does any projection of an owning
+buffer element that is not plain. A plain field of an owning element
+(`rows[0].inner`) copies out like the same field read through a `for` alias
+of that element; both are read-only, so assigning through them stays E110.
+Read-only `for` iteration over a borrowed collection of plain elements copies
+each element out.
 
 Views into locals, value/owning parameters, mutable parameters, temporaries, or
 contexts cannot escape through a return. Local views of temporaries or contexts
