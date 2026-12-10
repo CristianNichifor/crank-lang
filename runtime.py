@@ -360,6 +360,14 @@ class Interpreter:
     def region_data(self, arena, capacity, element, stride):
         return RegionData(arena, capacity, element, stride) if arena.backing is not None else [None] * capacity
 
+    def call_drop(self, value, ty):
+        """Run the type's Drop body once, on the value itself, before its fields are released."""
+        record = self.checker.records.get(ty.name) if ty is not None else None
+        drop = record.attrs.get("drop") if record is not None else None
+        if isinstance(drop, str):
+            fn = self.checker.functions[drop]
+            self.invoke(fn, {fn.attrs["params"][0].value: Cell(value)})
+
     def release(self, value, ty=None):
         if ty is not None and not owns(ty, self.checker.records):
             return
@@ -385,8 +393,12 @@ class Interpreter:
                     self.live -= 1
                 elif value.data: self.live -= 1
                 value.data.clear()
-        elif isinstance(value, (Result, EnumValue)): self.release(value.value)
+        elif isinstance(value, EnumValue):
+            self.call_drop(value, ty)
+            self.release(value.value)
+        elif isinstance(value, Result): self.release(value.value)
         elif isinstance(value, dict):
+            self.call_drop(value, ty)
             if ty is None:
                 for child in value.values(): self.release(child)
             else:

@@ -6,14 +6,14 @@ import unittest
 from frontend import Ty, VOID
 from backend_cleanup import (CleanupScheduler, Scope, Owner, Deferred, DestructionPlans,
                              ReleaseArena, ReleaseNativeProvider, ReleaseBuffer, OnSuccess, ForEach,
-                             ForEachBuffer, DestroyField, OnVariant, ClearTag)
+                             ForEachBuffer, DestroyField, OnVariant, ClearTag, CallDrop)
 
 
 BUFFER = Ty('buffer', Ty('u8'))
 
 
-def record(kind, *fields):
-    return SimpleNamespace(kind=kind, children=[
+def record(kind, *fields, attrs=None):
+    return SimpleNamespace(kind=kind, attrs=attrs or {}, children=[
         SimpleNamespace(value=name, attrs={'type': ty}) for name, ty in fields])
 
 
@@ -100,6 +100,21 @@ class DestructionTests(unittest.TestCase):
         self.assertEqual(value['tag'], 0)
         self.assertEqual(self.plans.plan(Ty('error', Ty('Units'))).actions, ())
         self.assertEqual(self.plans.plan(Ty('error', VOID)).actions, ())
+
+    def test_drop_call_runs_before_owning_fields(self):
+        plans = DestructionPlans({
+            'Handle': record('record', ('fd', Ty('i32')), attrs={'drop': 'Drop__Handle__drop'}),
+            'Holder': record('record', ('data', BUFFER), attrs={'drop': 'Drop__Holder__drop'}),
+            'Plain': record('record', ('fd', Ty('i32'))),
+        })
+        handle = plans.plan(Ty('Handle'))
+        self.assertTrue(handle.owns)
+        self.assertEqual(handle.actions, (CallDrop('Drop__Handle__drop'),))
+        holder = plans.plan(Ty('Holder')).actions
+        self.assertEqual(holder[0], CallDrop('Drop__Holder__drop'))
+        self.assertIsInstance(holder[1], DestroyField)
+        self.assertFalse(plans.plan(Ty('Plain')).owns)
+        self.assertEqual(plans.plan(Ty('Plain')).actions, ())
 
     def test_cache_sharing_and_immutability(self):
         plan = self.plans.plan(Ty('Pair'))

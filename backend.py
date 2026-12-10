@@ -15,7 +15,7 @@ from call_count_sums import call_count_additions
 from backend_arena import uses_arena, uses_regions_and_authority, uses_native_providers
 from backend_layouts import BackendLayouts, Scalar, Pointer, Reference, Array, Struct, Union, SCALARS
 from backend_cleanup import (DestructionPlans, ReleaseArena, ReleaseNativeProvider, ReleaseBuffer, OnSuccess, ForEach, ForEachBuffer,
-                             DestroyField, OnVariant, ClearTag, CleanupScheduler, Deferred)
+                             DestroyField, OnVariant, ClearTag, CallDrop, CleanupScheduler, Deferred)
 from backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constructor,
                               plan_call, plan_assignment, plan_return, plan_short_circuit,
                               plan_condition, plan_move)
@@ -1069,6 +1069,8 @@ class CBackend:
                 self.indent -= 1; self.line("}")
             elif isinstance(action, ClearTag):
                 self.line(f"({value}).tag = 0;")
+            elif isinstance(action, CallDrop):
+                self.line(f"{self.function_symbols[action.function]}(&({value}));")
             elif isinstance(action, DestroyField):
                 self.emit_destruction(f"({value}).f_{action.name}", action.plan)
             else:

@@ -63,6 +63,20 @@ def drop_predicate(checker, records):
     has_drop.direct = lambda ty: direct.get(ty.name, False)
     return has_drop
 
+def bind_drop_functions(checker, ir):
+    """Name each Drop record's impl function in record.attrs["drop"], for the CallDrop plan action."""
+    from traits import impl_self_type
+    trait = cleanup_trait(checker, "Drop")
+    for name, fn in ir.functions.items():
+        impl = fn.attrs.get("trait_impl")
+        if impl and impl[0] == trait and impl[1] == "drop" and not fn.attrs.get("trait_generic"):
+            head = impl_self_type(fn)
+            if head.name in ir.records: ir.records[head.name].attrs["drop"] = name
+    for record in ir.records.values():
+        if record.attrs.get("drop") is True:
+            # Fail closed: accepting an impl that never runs would be silent wrong behaviour.
+            raise Fault("E330", f"Drop for generic type {record.value} is not lowered yet", record.token)
+
 def must_consume_predicate(checker, records):
     """The MustConsume test for one checked program, or None when no type opts in.
 
