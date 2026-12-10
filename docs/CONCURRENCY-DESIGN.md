@@ -7,20 +7,12 @@ in use today is E212.
 
 ## Summary of decisions
 
-1. **Threads first, no `async`/`await`.** Tasks are plain function calls run by
-   an executor selected through a capability. No function colouring.
-2. **Structured only.** `scope { ... }` owns every task spawned in it and joins
-   them all before it exits. There is no detached spawn.
-3. **Data-race freedom from the existing borrow rules.** A spawn is a call whose
-   loans last until the scope ends. No new `Send`/`Sync` traits; a small fixed
-   table of type rules instead.
-4. **`Spawn` capability.** `scope` needs `using Spawn`; `with Spawn = ...` picks the
-   executor (inline or thread pool). Inline is the single-threaded fallback.
-5. **Deterministic by construction where possible.** Fork-join, joins and SPSC
-   channels give the same result under every schedule, so all four backends
-   agree. Atomics and cancellation are the stated exceptions.
-6. **A trap in any task traps the program.** Errors are `!T` values returned by
-   `join`; the scope reports the failing task with the lowest spawn index.
+Threads first with no `async`/`await`; structured `scope` blocks only, no
+detached spawn; data-race freedom from the existing borrow rules plus a fixed
+type table (no `Send`/`Sync` traits, no lifetime annotations); a `Spawn`
+capability that selects an inline or thread-pool executor; arenas are
+thread-affine; results are schedule-independent for fork-join and SPSC
+channels; a trap in any task traps the program.
 
 ## What exists today (read for this design)
 
@@ -73,8 +65,7 @@ in use today is E212.
 - A blocking call with an executor capability is the Zig `Io` result: the
   source is not coloured, and the executor behind `Spawn` can change later
   (stack switching on Wasm, an event loop) without changing programs.
-- The compiler workload this language must self-host is CPU-bound fork-join
-  (per-function checking and emission), which threads serve directly.
+- Self-hosting the compiler is CPU-bound fork-join, which threads serve.
 
 Deferred, recorded: phase 5 Component Model async interfaces may need
 suspension at export boundaries. That is decided in phase 5, with evidence,
@@ -156,10 +147,6 @@ fn pipeline(n: u32) -> !u64 using Spawn {
         return join(move total)
     }
 }
-
-fn count(hits: Atomic(u64), xs: []u8) {
-    for x in xs { if x == 0 { atomic_add(hits, 1, .relaxed) } }
-}
 ```
 
 - `channel(T, capacity)` returns `!(Sender(T), Receiver(T))`. Both ends are
@@ -167,8 +154,10 @@ fn count(hits: Atomic(u64), xs: []u8) {
   single-consumer. `sender_clone` (multi-producer) is a later slice and is
   marked non-deterministic.
 - `send` blocks when full and fails when the receiver is gone; `recv` blocks
-  when empty and fails when closed and empty. `T` follows the reserved-buffer
-  element rules; owners move through the channel.
+  when empty and fails when closed and empty. A channel carries only owned
+  values with no borrowed or arena provenance: `T` follows the reserved-buffer
+  element rules, views are excluded by type, and a sent owner must have
+  default-domain provenance in `arena_provenance.py` (E230).
 - `Atomic(T)` for `T` in `bool`, `i32`, `u32`, `i64`, `u64`, `usize`:
   `atomic(T, initial)`, `atomic_load`, `atomic_store`, `atomic_swap`,
   `atomic_add`, `atomic_sub`, `atomic_and`, `atomic_or`,
@@ -197,10 +186,10 @@ A spawn is checked as a call (`Checker.call`), with three changes.
 | --- | --- | --- | --- |
 | Copyable values | copy | yes | one task |
 | Owners (`Buffer`, `ByteBuf`, owning records/enums) | yes | via slice | one task |
-| `[]T` views | n/a | yes | one task |
+| `[]T` views (any provenance) | n/a | yes | one task |
 | `Sender`, `Receiver` | yes | no | one task |
 | `Atomic(T)`, `[]Atomic(T)` | no | yes (always a shared borrow) | n/a |
-| `Arena`, `Allocator` | no (existing rule) | no | one task |
+| `Arena`, `Allocator`, owners with arena provenance | no | no | no |
 | `Task(T)` | no | no | no |
 | Context without `mut` fields, `Spawn` | n/a | yes | n/a |
 | Context with `mut` fields, `IO` | n/a | no | no |
@@ -209,6 +198,29 @@ The conservatism is deliberate: a spawned function may not declare `using` a
 context with `mut` fields or `using IO`. Output therefore stays on the parent
 and its order is the same on every backend. A locked or channel-backed output
 capability is phase 2 work.
+
+**Borrowing from the enclosing scope, without lifetime annotations.** Evaluated
+and accepted: a task may borrow read-only (or one task `mut`) from the
+enclosing function, as in Rust `thread::scope`, with no copy and no
+reference count. The origin system can prove it because `scope` is lexical
+and joins before it exits: every root lent to a task is declared outside the
+scope block or is a scope-level binding, and `origins.py` holds the loan until
+`leave_scope` for that block, which the join precedes. No lifetime syntax is
+added; the callee is a named function, so its existing parameter borrow
+summary is all the checker needs. A spawned function's result must be owned
+with no borrowed or arena provenance (E230), so nothing borrowed flows back
+through `join`.
+
+**Arenas are thread-affine.** An `Arena`, an `Allocator` authority and any
+owner carved from an arena stay on the task that created them: they cannot
+be moved into, lent to, returned from or sent to another task. Moving a whole
+arena together with its owners is **not** allowed: `Arena` is already
+non-transferable, provenance is tracked per local root, and a sound move would
+have to transfer every dependent owner and the instance slot at once. That can
+be revisited with evidence. A task that needs an arena creates it inside the
+task. Read-only and `mut` slices of arena-backed storage may still be lent,
+because a slice carries no allocator authority and cannot grow, free or reset;
+the loan blocks `arena_reset` and arena destruction in the parent (E223).
 
 Other rules:
 
@@ -238,6 +250,7 @@ Proposed diagnostics:
 | E226 | atomic operation needs an explicit ordering |
 | E227 | invalid ordering (`.release` on load, `.acquire` on store, failure stronger than success) |
 | E228 | `Atomic` cannot be copied, moved, returned or passed `mut` |
+| E230 | value with borrowed or arena provenance cannot cross a task boundary |
 | E229 | feature needs the Wasm threads profile (build-time, per target) |
 | R010 | deadlock: every task in the program is blocked (trap) |
 
@@ -285,10 +298,9 @@ stops the scheduler. Deadlock is a trap (R010), as Go reports it.
 (arguments, result slot, state word) lives in the parent's stack frame, which
 the scope guarantees outlives the task. `channel` and `spawn_pool` allocate
 once, visibly, and return `!`. The default domain becomes thread-safe only in
-programs that spawn on a thread pool. The recommended pattern is one arena per
-task: an `Arena` lent `mut` to one task allocates without a lock, and the
-existing provenance rules already prevent its storage escaping the task.
-The eight-slot arena limit is per instance and must become per program with a
+programs that spawn on a thread pool. Arenas need no lock because they are
+thread-affine: a task creates its own arena and allocates from it freely. The
+eight-slot arena limit is per instance and must become per program with a
 locked slot table.
 
 ## Lowering
@@ -326,16 +338,10 @@ either means the same thing on a target or does not build for it.
 
 ## Interactions
 
-- **Ownership and borrowing:** covered by the scope-long loan rule. `move` into
-  a task is an ordinary consumed argument. A `Task` is dropped only by a join.
-- **Errors:** `!T` crosses a join unchanged; error strings are immutable and
-  may be read from any thread.
-- **Comptime generics:** specialised before checking; no runtime dispatch.
 - **Capabilities:** `Spawn` is the only way to create a task. A library without
   `using Spawn` is provably sequential, visible in its signature and in
   `may_spawn`. The hidden context pointer is copied into each task frame.
-- **Arenas:** unchanged rules; `Arena` is lent `mut` to at most one task.
-  `arena_reset` in the parent is rejected while a task holds the loan (E223).
+- **Arenas:** thread-affine, see Checking rules.
 - **Runtime counters:** `identity_token` and `live_allocations` become atomic
   in the threaded runtime variant only.
 
@@ -343,8 +349,7 @@ either means the same thing on a target or does not build for it.
 
 1. **Safety by default.** Can safe code reach undefined behaviour? No. A data
    race needs two tasks reaching one place with one writing; scope-long loans
-   forbid it, and the type table keeps non-thread-safe authorities with one
-   task. Tasks cannot outlive borrowed data because the scope joins first.
+   forbid it, and arenas and allocator authorities never leave their task. Tasks cannot outlive borrowed data because the scope joins first.
    Stated conservatism: no `IO`, mutable contexts or foreign calls in tasks,
    disjoint mutation only through `chunks_mut`, SPSC channels only, no
    detached tasks.
@@ -398,7 +403,7 @@ order. Variants: sequential, inline executor, pool of 4. Ports in C
 
 ## Test plan
 
-- `tests/reject/`: one fixture per diagnostic E220 to E229, plus each "no" cell
+- `tests/reject/`: one fixture per diagnostic E220 to E230, plus each "no" cell
   of the type table, a `mut` root lent to two tasks, parent use of a lent root,
   `arena_reset` under a loan, and a `Task` escaping.
 - `tests/pass/` and conformance (`conformance.py`): fork-join, nested scopes,
@@ -409,8 +414,7 @@ order. Variants: sequential, inline executor, pool of 4. Ports in C
   program on four backends with inline and pool executors; pool runs repeated
   with varied worker counts and injected yields; trap programs compare the
   trap outcome.
-- Native pool builds run under ThreadSanitizer in CI as a check on the
-  soundness argument, on generated C, focused tests only.
+- Native pool builds run under ThreadSanitizer in CI.
 - `test_backend_emission.py`: emitted C and Wasm for existing programs are
   byte-identical. `test_cli_function_effects.py`: `may_spawn`, `may_block`.
 - Leak checks: `live_allocations() == 0` after scopes on every path.
@@ -437,12 +441,8 @@ Slices 4 to 6 meet the phase 4 exit. Slices 7 and 8 are additive.
 
 ## Risks
 
-- The multi-context prerequisite is undesigned; without it `Spawn` and `IO`
-  cannot be combined in one function.
-- Tuple destructuring of `channel`'s result and the `.relaxed` ordering
-  literals are new surface syntax and need a grammar decision in slices 7-8.
-- The Wasm host contract for thread creation is outside the standard and
-  differs per runtime.
-- A single locked queue may not reach Go or Rust on fine-grained tasks.
-- The cancellation readability rule needs a soundness argument in SPEC.md
-  before slice 5 lands.
+The multi-context prerequisite is undesigned. Tuple destructuring of
+`channel`'s result and the `.relaxed` ordering literals are new surface syntax.
+Wasm thread creation is outside the standard and differs per runtime. A single
+locked queue may not reach Go or Rust on fine-grained tasks. The cancellation
+readability rule needs a soundness argument in SPEC.md before slice 5.
