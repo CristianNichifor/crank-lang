@@ -15,12 +15,7 @@ _OWNED_LOWERING_CONSUMED = "_ir_owned_lowering_consumed"
 
 
 def _validate_literals(function):
-    def validate_literal(node,negative=False):
-        if node.kind=="prefix" and node.value=="-" and node.children[0].kind=="literal":
-            child=node.children[0]
-            signed=copy.copy(child); signed.value=-child.value; signed.attrs=dict(child.attrs); signed.attrs["resolved"]=node.attrs["resolved"]
-            validate_literal(signed)
-            return
+    def validate_literal(node):
         if node.kind=="literal" and type(node.value) in {int,float}:
             ty=node.attrs["resolved"]
             if ty.name in NUMBERS and not ty.name.startswith("f"):
@@ -29,11 +24,23 @@ def _validate_literals(function):
                 high=(1<<(bits-(1 if ty.name.startswith("i") else 0)))-1
                 if not low<=node.value<=high: raise Fault("E103",f"Literal is outside {ty} range",node.token)
             elif not math.isfinite(float(node.value)): raise Fault("E103","Non-finite numeric literals are not supported",node.token)
-        for c in node.children: validate_literal(c)
-        for key in ("body","else"):
-            for c in node.attrs.get(key,[]): validate_literal(c)
-        for c in node.attrs.get("fields",{}).values(): validate_literal(c)
-    validate_literal(function)
+    # Preorder over children, body, else and fields, as the first failure reports.
+    pending=[function]
+    while pending:
+        node=pending.pop()
+        kind=node.kind
+        if kind=="prefix" and node.value=="-" and node.children[0].kind=="literal":
+            child=node.children[0]
+            signed=copy.copy(child); signed.value=-child.value; signed.attrs=dict(child.attrs); signed.attrs["resolved"]=node.attrs["resolved"]
+            validate_literal(signed)
+            continue
+        if kind=="literal":
+            validate_literal(node)
+        attrs=node.attrs
+        if "fields" in attrs: pending.extend(reversed(attrs["fields"].values()))
+        if "else" in attrs: pending.extend(reversed(attrs["else"]))
+        if "body" in attrs: pending.extend(reversed(attrs["body"]))
+        pending.extend(reversed(node.children))
 
 
 @dataclass
