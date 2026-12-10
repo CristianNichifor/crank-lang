@@ -21,6 +21,8 @@ type Bucket(comptime V: Type) { items: Buffer(Entry(V)) }
 export type Map(comptime V: Type) {
     private buckets: Buffer(Bucket(V)),
     private keys: Buffer(u8),
+    // Bytes of keys whose entries were removed; compaction reclaims them.
+    private dead_key_bytes: usize,
     private active: usize,
     private count: usize
 }
@@ -41,7 +43,7 @@ export fn new(comptime V: Type, buckets: usize) -> !Map(V) {
         i += 1
     }
     let keys = try buffer_reserve(u8, 0)
-    return Map(V) { buckets: move outer, keys: move keys, active: size, count: 0 }
+    return Map(V) { buckets: move outer, keys: move keys, dead_key_bytes: 0, active: size, count: 0 }
 }
 
 export fn len(comptime V: Type, map: mut Map(V)) -> usize {
@@ -161,6 +163,48 @@ fn rehash(comptime V: Type, map: mut Map(V)) -> !void {
     return
 }
 
+// Whether removed key bytes are worth reclaiming before the next insert: at
+// least the live bytes, so the copy is amortised over the removals, and at least
+// the bucket count, so is the scan of every bucket.
+fn compaction_due(comptime V: Type, map: mut Map(V)) -> bool {
+    let dead = map.dead_key_bytes
+    return dead > 0 and dead >= map.keys.len - dead and dead >= map.active
+}
+
+// Packs every live key, in bucket order, into scratch and then back to the
+// front of the key buffer, and drops the tail. The key buffer keeps its slab
+// and capacity. scratch must hold at least the live key bytes, so no append
+// fails; it is dropped on return.
+fn pack_live_keys(comptime V: Type, map: mut Map(V), scratch: Buffer(u8)) -> void {
+    mut packed = move scratch
+    mut i: usize = 0
+    while i < map.active {
+        for mut entry in map.buckets[i].items {
+            let start = packed.len
+            buffer_append(mut packed, map.keys[entry.key_start..entry.key_start + entry.key_length]) catch assert(false)
+            entry.key_start = start
+        }
+        i += 1
+    }
+    mut at: usize = 0
+    while at < packed.len {
+        map.keys[at] = packed[at]
+        at += 1
+    }
+    while map.keys.len > packed.len {
+        let dropped = buffer_pop(mut map.keys) catch 0 as u8
+    }
+    map.dead_key_bytes = 0
+    return
+}
+
+// Reclaims removed key bytes with scratch from the default domain.
+fn compact_keys(comptime V: Type, map: mut Map(V)) -> !void {
+    let scratch = try buffer_reserve(u8, map.keys.len - map.dead_key_bytes)
+    pack_live_keys(V, mut map, move scratch)
+    return
+}
+
 // Index of the key in its bucket, or the bucket length when absent.
 fn find(comptime V: Type, map: mut Map(V), b: usize, h: u64, key: []u8) -> usize {
     mut at: usize = 0
@@ -175,6 +219,7 @@ fn find(comptime V: Type, map: mut Map(V), b: usize, h: u64, key: []u8) -> usize
 // and drops the value once; a failed growth attempt is not an insert failure.
 fn append(comptime V: Type, map: mut Map(V), h: u64, key: []u8, value: V) -> !void {
     if map.count == 18446744073709551615 { return fail("map too large") }
+    if compaction_due(V, mut map) { try compact_keys(V, mut map) }
     if map.count >= map.active * 2 and map.active < 1048576 {
         rehash(V, mut map) catch assert(true)
     }
@@ -241,8 +286,8 @@ export fn increment(comptime V: Type, map: mut Map(V), key: []u8, by: V) -> !V {
     return by
 }
 
-// Remove and transfer the value. The key bytes stay in the key buffer; no
-// capacity changes.
+// Remove and transfer the value. The key bytes stay in the key buffer until a
+// later insert compacts it; no capacity changes.
 export fn take(comptime V: Type, map: mut Map(V), key: []u8) -> !V {
     let h = hash_bytes_unstable(key)
     let b = slot(map.active, h)
@@ -251,6 +296,7 @@ export fn take(comptime V: Type, map: mut Map(V), key: []u8) -> !V {
     let removed = buffer_swap_remove(mut map.buckets[b].items, at)
     map.count -= 1
     let Entry(V) { key_start: stored_start, key_length: stored_length, hash: stored_hash, value: taken } = move removed
+    map.dead_key_bytes += stored_length
     return move taken
 }
 
@@ -274,8 +320,9 @@ export fn remove(comptime V: Type, map: mut Map(V), key: []u8) -> bool {
     let b = slot(map.active, h)
     let at = find(V, mut map, b, h, key)
     if at == map.buckets[b].items.len { return false }
-    buffer_swap_remove(mut map.buckets[b].items, at)
+    let Entry(V) { key_start: stored_start, key_length: stored_length, hash: stored_hash, value: dropped } = buffer_swap_remove(mut map.buckets[b].items, at)
     map.count -= 1
+    map.dead_key_bytes += stored_length
     return true
 }
 
@@ -299,7 +346,7 @@ export fn new_in(comptime V: Type, a: mut Allocator, buckets: usize) -> !Map(V) 
         i += 1
     }
     let keys = try allocator_reserve(mut a, u8, 0)
-    return Map(V) { buckets: move outer, keys: move keys, active: size, count: 0 }
+    return Map(V) { buckets: move outer, keys: move keys, dead_key_bytes: 0, active: size, count: 0 }
 }
 
 fn rehash_in(comptime V: Type, a: mut Allocator, map: mut Map(V)) -> !void {
@@ -349,6 +396,10 @@ fn rehash_in(comptime V: Type, a: mut Allocator, map: mut Map(V)) -> !void {
 // The count limit and opportunistic growth that precede every arena insert.
 fn prepare_in(comptime V: Type, a: mut Allocator, map: mut Map(V)) -> !void {
     if map.count == 18446744073709551615 { return fail("map too large") }
+    if compaction_due(V, mut map) {
+        let scratch = try allocator_reserve(mut a, u8, map.keys.len - map.dead_key_bytes)
+        pack_live_keys(V, mut map, move scratch)
+    }
     if map.count >= map.active * 2 and map.active < 1048576 {
         rehash_in(V, mut a, mut map) catch assert(true)
     }
