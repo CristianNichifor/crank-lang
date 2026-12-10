@@ -155,7 +155,7 @@ class ProfileTests(unittest.TestCase):
         with self.assertRaises(Fault) as caught:
             check_base_modules(ir, leak)
         diagnostic = caught.exception.diagnostic
-        self.assertEqual(diagnostic.code, 'W701')
+        self.assertEqual(diagnostic.code, 'E740')
         self.assertIn('base:leak', diagnostic.message)
         self.assertRegex(diagnostic.message, r'call chain: main -> \S*padded -> \S*reserve -> buffer_fill$')
         self.assertEqual(Path(diagnostic.token.file), FIXTURES / 'base_leak.uni')
@@ -166,7 +166,7 @@ class ProfileTests(unittest.TestCase):
         for engine in ENGINES:
             with self.subTest(engine=engine), self.assertRaises(Fault) as caught:
                 self.build(engine, ir, self.directory / engine)
-            self.assertEqual(caught.exception.diagnostic.code, 'W701')
+            self.assertEqual(caught.exception.diagnostic.code, 'E740')
 
     def test_base_modules_build_freestanding(self):
         for name, path in resource_profile.BASE_MODULES.items():

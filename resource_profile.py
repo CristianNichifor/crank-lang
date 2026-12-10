@@ -95,7 +95,7 @@ def hosted_intrinsics():
 def check_base_modules(ir, base_modules=None):
     """Reject a base: function whose call graph reaches a hosted intrinsic.
 
-    W701 is a temporary code: the memory design assigns no diagnostic block."""
+    E740 is the first code of the base-profile block E740-E749."""
     from pathlib import Path
     root = Path(__file__).parent
     names = {str(root / path): name for name, path in (BASE_MODULES if base_modules is None else base_modules).items()}
@@ -139,7 +139,7 @@ def check_base_modules(ir, base_modules=None):
                     while visit is not None:
                         chain.append(visit[0])
                         visit = parents[visit]
-                    raise Fault("W701", f"{module} must stay freestanding but reaches hosted intrinsic "
+                    raise Fault("E740", f"{module} must stay freestanding but reaches hosted intrinsic "
                                 f"{callee}; call chain: {' -> '.join(reversed(chain))}", node.token)
             nodes.extend(reversed([
                 *expression_children(node), *node.attrs.get("body", ()), *node.attrs.get("else", ()),

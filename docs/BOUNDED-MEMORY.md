@@ -92,5 +92,5 @@ A freestanding rejection (`P001`) names the call chain from the entry point
 to the offending intrinsic. Independently of the profile, every build rejects
 a bundled `base:` module whose call graph reaches an intrinsic backed by the
 OS, libc or the system heap. The membership table is `BASE_MODULES` in
-`resource_profile.py`; the diagnostic uses the temporary code `W701` until
-the memory design assigns a block.
+`resource_profile.py`; the diagnostic is `E740`, the first code of the block
+`E740`-`E749` reserved for base-profile enforcement.
