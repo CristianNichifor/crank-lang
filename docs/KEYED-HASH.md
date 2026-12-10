@@ -61,6 +61,26 @@ config-arena and map suites before landing; if short keys regress
 measurably, keep the keyed finalizer over a faster unkeyed fold (option 4
 applied to all keys) and accept weaker guarantees, documented as such.
 
+## Measured cost of the seeded hash
+
+Executed instructions against the byte fold, one deterministic run each:
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| word-count medium, Direct Wasm | 147628814 | 131341126 |
+| word-count medium, Clang Wasm | 100834747 | 98505220 |
+| word-count medium, native (`perf_event_open`, user instructions) | 42600833 | 37245573 |
+| borrowing round, Direct Wasm | 4408 | 4258 |
+| borrowing round, Clang Wasm | 1292 | 2126 |
+
+The Clang Wasm borrowing regression is an inlining cliff, not hash cost. The
+call to the word path makes `get_ref` too large for Clang to inline into its
+caller, so the constant four-byte keys are no longer folded. Emitting internal
+functions as `static inline` restores the inlining (1329, other Clang
+programs unchanged) but is not part of this change. The remaining 3% is bucket
+layout: the fold happened to place the 64 benchmark keys without a collision
+(3.0 key comparisons per round, now 3.5).
+
 ## Not in scope
 
 No change to table layout or `KEY-POLICIES`. Ordered or persistent hashing stays out of the core library.
