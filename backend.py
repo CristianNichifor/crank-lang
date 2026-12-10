@@ -687,6 +687,21 @@ class CBackend:
             self.line(f"{result}.value.capacity={result}.value.len;")
             self.line(f"{result}.failed={result}.error.len != 0;")
             return result
+        if name == "allocator_read_stdin":
+            authority = self.place(args[0].children[0])
+            result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
+            self.line(f"{result}.error=uni_read_all_from({authority},&{result}.value.data,&{result}.value.len);")
+            self.line(f"{result}.value.capacity={result}.value.len;")
+            self.line(f"{result}.failed={result}.error.len != 0;")
+            return result
+        if name == "allocator_read_host_file":
+            self.uses_files = True
+            authority = self.place(args[0].children[0])
+            path=self.expr(args[1]); result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
+            self.line(f"{result}.error=uni_read_file_from({authority},{path}.data,{self.length(path,self.ty(args[1]))},&{result}.value.data,&{result}.value.len);")
+            self.line(f"{result}.value.capacity={result}.value.len;")
+            self.line(f"{result}.failed={result}.error.len != 0;")
+            return result
         if name == "read_host_file":
             self.uses_files = True
             path=self.expr(args[0]); result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
@@ -1500,6 +1515,8 @@ class CBackend:
                 header = header[:start] + arena_runtime + "\n" + header[end:]
         if self.profile == "freestanding" and not self.region_only:
             header = "#define UNI_FREESTANDING 1\n" + header
+        if self.arena_enabled and not self.region_only:
+            header += "\n" + (Path(__file__).parent / "c_arena_read_runtime.h").read_text()
         if getattr(self, "uses_files", False):
             header += "\n" + (Path(__file__).parent / "c_files_runtime.h").read_text()
         if self.foreign_functions:

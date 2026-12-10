@@ -14,7 +14,8 @@ ELEMENT = ('element',)
 SUCCESS = ('success',)
 ARENA = ('arena',)
 AUTHORITY_TYPES = {'Arena', 'NativeAllocator', 'Allocator', 'SystemAllocator'}
-ALLOCATOR_INTRINSICS = {'system_allocator', 'allocator_reserve', 'allocator_bytebuf_with_capacity'}
+ALLOCATOR_INTRINSICS = {'system_allocator', 'allocator_reserve', 'allocator_bytebuf_with_capacity',
+                        'allocator_read_stdin', 'allocator_read_host_file'}
 MAX_PATHS = 8192
 MAX_UPDATES = 100000
 
@@ -458,12 +459,12 @@ class ArenaProvenance:
             if self.enforce and not constructor: fail(node, 'system_allocator must be immediately bound to a local authority')
             self.found.constructs |= frozenset({'system'})
             return Value()
-        if name in {'allocator_reserve', 'allocator_bytebuf_with_capacity'}:
+        if name in {'allocator_reserve', 'allocator_bytebuf_with_capacity', 'allocator_read_stdin', 'allocator_read_host_file'}:
             source = args[0].children[0]
             if self.enforce and source.kind != 'name': fail(node, 'Allocator source must be a direct mutable authority name')
             value = self.expr(source, arena_operand=True)
             self.found.allocates_from |= self.provider_atoms(source.attrs['resolved'], value)
-            self.expr(args[2] if name == 'allocator_reserve' else args[1])
+            if name != 'allocator_read_stdin': self.expr(args[2] if name == 'allocator_reserve' else args[1])
             return Value(prefix({SLAB: value.pv.get(ARENA, frozenset())}, SUCCESS))
         if name in {'arena', 'arena_from_slice', 'native_allocator'}:
             self.found.constructs |= frozenset({'fixed' if name == 'arena_from_slice' else 'native' if name == 'native_allocator' else 'hosted'})

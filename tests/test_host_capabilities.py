@@ -36,6 +36,7 @@ FILES = ROOT / 'tests/fixtures/host-files.uni'
 FILES_DENIED = ROOT / 'tests/exit/host-files-denied.uni'
 FILE_READ = ROOT / 'tests/fixtures/host-file-read.uni'
 FILE_BACKENDS = BACKENDS
+READ_ARENA = ROOT / 'tests/fixtures/host-read-arena.uni'
 
 
 class HostCapabilityTests(unittest.TestCase):
@@ -83,6 +84,26 @@ class HostCapabilityTests(unittest.TestCase):
                                      input=folder.encode(), capture_output=True, timeout=300)
                 self.assertEqual(run.returncode, 1, run.stderr.decode())
                 self.assertEqual(run.stdout, b'input read failed\n')
+
+    def test_reads_land_in_the_arena_without_waste(self):
+        # Each read charges 16 header bytes plus the length rounded up to 16,
+        # exactly as allocator_reserve would; a read that does not fit fails
+        # and gives everything back. An empty file still takes its header.
+        for size in (100, 0, 48):
+            for backend in FILE_BACKENDS:
+                with self.subTest(backend=backend, size=size), tempfile.TemporaryDirectory() as folder:
+                    source = Path(folder) / 'in.bin'
+                    source.write_bytes(b'x' * size)
+                    path = str(source).encode()
+                    run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', '--backend', backend, READ_ARENA],
+                                         input=path, capture_output=True, timeout=300)
+                    charge = lambda count: 16 + (count + 15) // 16 * 16
+                    fits = charge(size) <= 64
+                    expected = f'{charge(len(path))} {len(path)} 3\n{charge(size)} {size}\n'.encode() + b'x' * size
+                    expected += f'{size} {charge(size)} 4\n'.encode() if fits else b'0 0 3\n'
+                    again = charge(size) * 2 <= 64
+                    self.assertEqual(run.stdout, expected + (b'' if again else b'allocation failed\n'))
+                    self.assertEqual(run.returncode, 0 if again else 1, run.stderr.decode())
 
     def test_wasm_host_without_files_reports_unavailable(self):
         # The browser worker passes no io.files; core.fs must say so plainly.

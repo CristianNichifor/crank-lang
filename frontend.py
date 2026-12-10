@@ -251,7 +251,8 @@ def _integer_range(name):
 _INTEGER_RANGES = {name: _integer_range(name) for name in NUMBERS if not name.startswith("f")}
 TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "arena_reserve": 1, "allocator_reserve": 1}
 ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
-ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity"}
+ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity",
+                        "allocator_read_stdin", "allocator_read_host_file"}
 ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_reserve", "arena_remaining", "arena_reset"}
 BUFFER_INDEXED_MUTATION_INTRINSICS = {"buffer_replace", "buffer_swap_remove"}
 BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow"} | BUFFER_INDEXED_MUTATION_INTRINSICS
@@ -1718,7 +1719,12 @@ class Checker:
             if name == "system_allocator":
                 if args: self.fail("E108", "system_allocator expects no arguments", n)
                 return Ty("SystemAllocator")
-            arity = 3 if name == "allocator_reserve" else 2
+            arity = {"allocator_reserve": 3, "allocator_read_stdin": 1}.get(name, 2)
+            in_core = self.current is not None and bool(self.current.attrs.get("core_module"))
+            if name == "allocator_read_host_file" and not in_core:
+                self.fail("E204", f"{name} is reserved to core.* modules", n, "Use core.fs with the host.files capability.")
+            if name == "allocator_read_stdin" and "IO" not in self.caps and not in_core:
+                self.fail("E140", f"{name} requires using IO or a with IO block", n)
             if len(args) != arity: self.fail("E108", f"{name} expects {arity} arguments", n)
             target = args[0]
             if target.kind != "prefix" or target.value != "mut" or target.children[0].kind != "name":
@@ -1729,6 +1735,10 @@ class Checker:
                 self.fail("E172", "Expected SystemAllocator, Arena or borrowed Allocator", source)
             self.mutable(source, owning_ok=True)
             target.attrs["allocator_provider_type"] = provider
+            if name == "allocator_read_stdin": return Ty("error", Ty("buffer", Ty("u8")))
+            if name == "allocator_read_host_file":
+                self.expect_type(Ty("slice", Ty("u8")), self.expr(args[1], readonly_slice=True), args[1])
+                return Ty("error", Ty("buffer", Ty("u8")))
             if name == "allocator_reserve":
                 if args[1].kind != "name": self.fail("E108", "allocator_reserve expects an element type", args[1])
                 element = args[1].attrs.get("comptime_type", Ty(args[1].value))

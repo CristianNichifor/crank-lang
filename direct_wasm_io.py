@@ -3,7 +3,7 @@ from frontend import Ty, VOID
 from wasm_abi import SCALARS
 from wasm_allocator import CAP
 from wasm_binary import (BLOCK_VOID, OP, VALTYPE, call, const, local_get, local_set,
-                         local_tee, memory_copy, memory_op, uleb)
+                         local_tee, memory_copy, memory_fill, memory_op, uleb, global_get, global_set)
 
 
 IMPORTS = {
@@ -50,11 +50,11 @@ def install_io_imports(backend):
                 backend.intern_string(" ", node)
             for arg in args:
                 visit(arg.attrs["resolved"], node)
-        elif name == "read_stdin":
+        elif name in {"read_stdin", "allocator_read_stdin"}:
             needed.add("read")
             backend.intern_string("input read failed", node)
             backend.intern_string("allocation failed", node)
-        elif name == "read_host_file":
+        elif name in {"read_host_file", "allocator_read_host_file"}:
             needed.update({"file_open", "file_read", "file_close"})
             for text in ("files are not available", "file open failed", "input read failed", "allocation failed"):
                 backend.intern_string(text, node)
@@ -162,6 +162,80 @@ def install_io_helpers(backend):
         backend.read_all = read_all_helper(backend, backend.io_imports["read"], with_handle=False)
     if "file_read" in backend.io_imports:
         backend.read_all_file = read_all_helper(backend, backend.io_imports["file_read"], with_handle=True)
+    names = {name for name, _, _ in backend.io_calls}
+    if "allocator_read_stdin" in names:
+        backend.read_all_arena = read_arena_helper(backend, backend.io_imports["read"], with_handle=False)
+    if "allocator_read_host_file" in names:
+        backend.read_all_file_arena = read_arena_helper(backend, backend.io_imports["file_read"], with_handle=True)
+
+
+def read_arena_helper(backend, read_import, with_handle):
+    # read_arena(zeroed result pointer, EOF probe byte[, host file handle], arena token).
+    # An arena is a fixed bump region and nothing else allocates during the
+    # read: carve the whole free tail, read straight into it, then give back
+    # everything past the bytes read. No copy and no abandoned block; a failed
+    # read returns the block and zeroes what it wrote (SPEC.md, "Reading into
+    # an allocator").
+    buffer_ty = Ty("buffer", Ty("u8"))
+    ty = Ty("error", buffer_ty)
+    extra = int(with_handle)
+    out, probe, token = 0, 1, 2 + extra
+    data, used, capacity, count, slot, room = range(3 + extra, 9 + extra)
+    source = local_get(2) if with_handle else b""
+    alloc = backend.allocator
+    read = call(read_import)
+    used_field = lambda: local_get(slot) + memory_op("i64.load", 3, 16)
+
+    undo = local_get(data) + OP["if"] + BLOCK_VOID
+    undo += local_get(slot) + used_field() + local_get(capacity) + OP["i64.extend_i32_u"] + const(16, "i64") + OP["i64.add"]
+    undo += OP["i64.sub"] + memory_op("i64.store", 3, 16)
+    undo += local_get(slot) + local_get(slot) + memory_op("i32.load", 2, 24) + const(1, "i32") + OP["i32.sub"] + memory_op("i32.store", 2, 24)
+    undo += global_get(alloc.live) + const(1, "i64") + OP["i64.sub"] + global_set(alloc.live)
+    undo += local_get(data) + const(16, "i32") + OP["i32.sub"] + const(0, "i32")
+    undo += local_get(used) + const(16, "i32") + OP["i32.add"] + memory_fill() + OP["end"]
+
+    def fail(message):
+        return undo + set_error(backend, local_get(out), ty, message) + OP["return"]
+
+    code = local_get(token) + call(alloc.arena_lookup) + local_set(slot)
+    code += local_get(token) + call(alloc.arena_remaining) + const(-16, "i64") + OP["i64.and"] + local_tee(room)
+    code += const(16, "i64") + OP["i64.ge_u"] + OP["if"] + BLOCK_VOID
+    code += local_get(room) + const(16, "i64") + OP["i64.sub"] + local_set(room)
+    code += local_get(room) + const(CAP, "i64") + OP["i64.gt_u"] + OP["if"] + BLOCK_VOID + const(CAP, "i64") + local_set(room) + OP["end"]
+    code += local_get(token) + local_get(room) + call(alloc.arena_allocate) + local_set(data)
+    code += local_get(room) + OP["i32.wrap_i64"] + local_set(capacity) + OP["end"]
+
+    code += OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
+    code += local_get(used) + local_get(capacity) + OP["i32.eq"] + OP["if"] + BLOCK_VOID
+    code += source + local_get(probe) + const(1, "i32") + read + local_tee(count) + OP["i32.eqz"] + OP["br_if"] + uleb(2)
+    code += local_get(count) + const(1, "i32") + OP["i32.gt_s"] + OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
+    code += local_get(count) + const(0, "i32") + OP["i32.lt_s"] + OP["if"] + BLOCK_VOID
+    code += fail("input read failed") + OP["end"] + fail("allocation failed") + OP["end"]
+    code += source + local_get(data) + local_get(used) + OP["i32.add"]
+    code += local_get(capacity) + local_get(used) + OP["i32.sub"] + read + local_tee(count)
+    code += const(0, "i32") + OP["i32.lt_s"] + OP["if"] + BLOCK_VOID + fail("input read failed") + OP["end"]
+    code += local_get(count) + OP["i32.eqz"] + OP["br_if"] + uleb(1)
+    code += local_get(count) + local_get(capacity) + local_get(used) + OP["i32.sub"] + OP["i32.gt_u"]
+    code += OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
+    code += local_get(used) + local_get(count) + OP["i32.add"] + local_set(used)
+    code += OP["br"] + uleb(0) + OP["end"] + OP["end"]
+
+    # No room for even an empty block: the input ended, the allocation fails.
+    code += local_get(data) + OP["i32.eqz"] + OP["if"] + BLOCK_VOID + fail("allocation failed") + OP["end"]
+    # Trim the block to the bytes read; count holds the rounded payload size.
+    code += local_get(used) + const(15, "i32") + OP["i32.add"] + const(-16, "i32") + OP["i32.and"] + local_set(count)
+    code += local_get(data) + const(12, "i32") + OP["i32.sub"] + local_get(count) + memory_op("i32.store", 2, 0)
+    code += local_get(slot) + used_field() + local_get(capacity) + local_get(count) + OP["i32.sub"] + OP["i64.extend_i32_u"]
+    code += OP["i64.sub"] + memory_op("i64.store", 3, 16)
+
+    layout = backend.layouts.layout(buffer_ty, "wasm32")
+    payload = backend.layouts.layout(ty, "wasm32").offset("value")
+    code += local_get(out) + local_get(data) + memory_op("i32.store", offset=payload + layout.offset("data"))
+    code += local_get(out) + local_get(used) + OP["i64.extend_i32_u"] + memory_op("i64.store", offset=payload + layout.offset("len"))
+    code += local_get(out) + local_get(used) + OP["i64.extend_i32_u"] + memory_op("i64.store", offset=payload + layout.offset("capacity"))
+    helper = backend.module.declare_function(("i32",) * (2 + extra) + ("i64",), None)
+    backend.module.define_function(helper, ("i32",) * 5 + ("i64",), code)
+    return helper
 
 
 def read_all_helper(backend, read_import, with_handle):
@@ -216,11 +290,21 @@ def read_all_helper(backend, read_import, with_handle):
     return helper
 
 
+def allocator_token(emitter, target):
+    from direct_wasm_memory import load
+    return emitter.capture(emitter.place(target.children[0]) + load(Ty("u64")), Ty("u64"))
+
+
 def emit_file(emitter, name, args, result, ty):
     backend = emitter.backend
     imports = backend.io_imports
+    token_code = b""
+    if name == "allocator_read_host_file":
+        token_code, token = allocator_token(emitter, args[0])
+        args = args[1:]
     path_ty = args[0].attrs["resolved"]
     code, path = emitter.capture(emitter.expr(args[0]), path_ty)
+    code = token_code + code
     if name == "write_host_file":
         data_ty = args[1].attrs["resolved"]
         data_code, data = emitter.capture(emitter.expr(args[1]), data_ty)
@@ -234,7 +318,12 @@ def emit_file(emitter, name, args, result, ty):
     code += local_get(handle) + const(-2, "i32") + OP["i32.eq"] + OP["if"] + BLOCK_VOID
     code += set_error(backend, result, ty, "files are not available") + OP["else"]
     code += set_error(backend, result, ty, "file open failed") + OP["end"] + OP["else"]
-    if name == "read_host_file":
+    if name == "allocator_read_host_file":
+        code += local_get(token) + OP["i64.eqz"] + OP["if"] + BLOCK_VOID
+        code += result + emitter.slot(Ty("u8")) + local_get(handle) + call(backend.read_all_file) + OP["else"]
+        code += result + emitter.slot(Ty("u8")) + local_get(handle) + local_get(token) + call(backend.read_all_file_arena)
+        code += OP["end"] + local_get(handle) + call(imports["file_close"]) + OP["drop"]
+    elif name == "read_host_file":
         code += result + emitter.slot(Ty("u8")) + local_get(handle) + call(backend.read_all_file)
         code += local_get(handle) + call(imports["file_close"]) + OP["drop"]
     else:
@@ -260,7 +349,13 @@ def emit_io(emitter, node):
     result = emitter.slot(ty)
     if name == "read_stdin":
         return emitter.zero(result, ty) + result + emitter.slot(Ty("u8")) + call(backend.read_all) + result
-    if name in {"read_host_file", "write_host_file"}:
+    if name == "allocator_read_stdin":
+        code, token = allocator_token(emitter, args[0])
+        code += emitter.zero(result, ty) + local_get(token) + OP["i64.eqz"] + OP["if"] + BLOCK_VOID
+        code += result + emitter.slot(Ty("u8")) + call(backend.read_all) + OP["else"]
+        code += result + emitter.slot(Ty("u8")) + local_get(token) + call(backend.read_all_arena) + OP["end"]
+        return code + result
+    if name in {"read_host_file", "write_host_file", "allocator_read_host_file"}:
         return emit_file(emitter, name, args, result, ty)
 
     source = args[0].attrs["resolved"]

@@ -55,6 +55,27 @@ static uni_str uni_read_file(const uni_u8 *path, uni_u64 path_length, uni_u8 **o
     uni_file_close(file);
     return error;
 }
+#ifdef UNI_READ_ARENA_BODY
+static uni_str uni_read_open_file_arena(uni_file file, uni_u64 authority, uni_u8 **out, uni_u64 *length) {
+#define UNI_FILE_READ(data, capacity) uni_file_input(file, data, capacity)
+    UNI_READ_ARENA_BODY(UNI_FILE_READ)
+#undef UNI_FILE_READ
+}
+static uni_str uni_read_file_from(uni_u64 authority, const uni_u8 *path, uni_u64 path_length, uni_u8 **out, uni_u64 *length) {
+    uni_file file;
+    *out=0; *length=0;
+    uni_str error=uni_file_open(path,path_length,0,&file);
+    if (error.data) return error;
+    if (!authority) error=uni_read_open_file(file,out,length);
+#ifdef UNI_NATIVE_AUTHORITY
+    else if (UNI_NATIVE_AUTHORITY(authority))
+        error=uni_read_copy_to_provider(authority,uni_read_open_file(file,out,length),out,length);
+#endif
+    else error=uni_read_open_file_arena(file,authority,out,length);
+    uni_file_close(file);
+    return error;
+}
+#endif
 static uni_str uni_write_file(const uni_u8 *path, uni_u64 path_length, const uni_u8 *data, uni_u64 count) {
     uni_file file;
     uni_str error=uni_file_open(path,path_length,1,&file);

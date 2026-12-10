@@ -13,14 +13,12 @@ export fn write_all(data: []u8) -> !void using IO {
 
 // Stream I/O: the Stream token is the authority, so no IO context is needed.
 // Each call checks the right it uses before touching the host.
-// The caller chooses where the result lives: read_stream allocates it in space.
+// The caller chooses where the result lives: read_stream reads straight into
+// space, with no temporary copy (SPEC.md, "Reading into an allocator").
 export fn read_stream(input: ref Stream, space: mut Allocator) -> !Buffer(u8) {
     if !can_read(input) { return fail("stream is not readable") }
     if stream_handle(input) != 0 { return fail("stream cannot be read") }
-    let raw = try read_stdin()
-    mut bytes = try allocator_reserve(mut space, u8, raw.len)
-    for byte in view(raw) { try buffer_push(mut bytes, byte) }
-    return move bytes
+    return allocator_read_stdin(mut space)
 }
 
 export fn write_stream(output: ref Stream, data: []u8) -> !void {

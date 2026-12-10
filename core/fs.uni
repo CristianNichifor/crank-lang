@@ -4,13 +4,11 @@ import core.host.{Files, files_can_read, files_can_write}
 
 // The Files token is the authority: each call checks the right it uses
 // before the path reaches the host. Every host failure is a language error.
-// The caller chooses where the result lives: read_file allocates it in space.
+// The caller chooses where the result lives: read_file reads straight into
+// space, with no temporary copy (SPEC.md, "Reading into an allocator").
 export fn read_file(files: ref Files, space: mut Allocator, path: []u8) -> !Buffer(u8) {
     if !files_can_read(files) { return fail("files are not readable") }
-    let raw = try read_host_file(path)
-    mut bytes = try allocator_reserve(mut space, u8, raw.len)
-    for byte in view(raw) { try buffer_push(mut bytes, byte) }
-    return move bytes
+    return allocator_read_host_file(mut space, path)
 }
 
 export fn write_file(files: ref Files, path: []u8, bytes: []u8) -> !void {
