@@ -1,0 +1,196 @@
+"""Inline numeric lowering agrees with the out-of-line checked helpers."""
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from backend_ops import numeric_type
+from direct_wasm import DirectWasmBackend
+import test_direct_wasm as scalar
+from wasm_binary import OP, local_get
+import wasm_numeric as numeric
+
+
+TYPES = ("i32", "u32", "u8", "i64", "u64", "usize", "f32", "f64")
+INTEGERS = TYPES[:-2]
+ARITHMETIC = ("+", "-", "*", "/", "%", "<<", ">>", "&", "|", "^")
+COMPARISONS = ("==", "!=", "<", "<=", ">", ">=")
+# SHA-256 of every helper request below as generated before inline lowering:
+# the out-of-line helpers must stay byte-identical (one source of semantics).
+HELPER_DIGEST = "acebd86d53a255eff0199b94ab5c9b6c91a889fa614f9536a8f3ff2770d8480c"
+
+
+def helper_requests():
+    for ty in TYPES:
+        for op in ARITHMETIC:
+            yield ("arithmetic", op, ty)
+        for op in COMPARISONS:
+            yield ("comparison", op, ty)
+        for target in TYPES:
+            yield ("cast", ty, target)
+        yield ("sqrt", ty)
+        yield ("negate", ty)
+
+
+def integer_values(ty):
+    t = numeric_type(ty)
+    lo, hi = t.bounds.lower, t.bounds.upper - 1
+    probes = {lo, lo + 1, hi - 1, hi, 0, 1, 2, 3, t.bits - 1, t.bits, t.bits + 1,
+              255, 256, 1 << 31, (1 << 31) - 1, 1 << 32, 3037000499, 3037000500,
+              -1, -2, -3, -(1 << 31), -(1 << 31) - 1}
+    return sorted(x for x in probes if lo <= x <= hi)
+
+
+FLOATS = ("0", "-0", "1.5", "-1.5", "2", "-1", "4", "0.5", "1e30", "-1e30", "1e308",
+          "Infinity", "-Infinity", "NaN", "255.99", "-0.99", "2147483647.5",
+          "-2147483648.9", "4294967296", "9223372036854775807", "-9223372036854775808",
+          "18446744073709551615")
+
+
+def values(ty):
+    return FLOATS if ty.startswith("f") else tuple(str(x) for x in integer_values(ty))
+
+
+# The shared scalar runner, reading its (large) case list from stdin.
+ARGV_CASES = "const [directory, casesJSON] = process.argv.slice(2);"
+assert ARGV_CASES in scalar.RUNNER
+RUNNER = scalar.RUNNER.replace(ARGV_CASES, "const [directory] = process.argv.slice(2);\n"
+                               "const casesJSON = (await import('node:fs')).readFileSync(0, 'utf8');")
+
+
+@unittest.skipUnless(scalar.NODE, "Node is required for Wasm execution")
+class InlineNumericTests(unittest.TestCase):
+    checked = scalar.DirectWasmTests.checked
+
+    def execute(self, directory, cases):
+        result = subprocess.run(
+            [scalar.NODE, "--input-type=module", "-e", RUNNER,
+             (scalar.ROOT / "wasm-runtime.mjs").as_uri(), str(directory)],
+            input=json.dumps(cases), capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_out_of_line_helpers_are_unchanged(self):
+        digest, count = hashlib.sha256(), 0
+        for key in helper_requests():
+            try:
+                h = getattr(numeric, key[0])(*key[1:])
+            except ValueError:
+                line = repr((key, "ValueError"))
+            else:
+                line = repr((key, h.params, h.result, h.locals, h.code.hex()))
+                count += 1
+            digest.update(line.encode() + b"\n")
+        self.assertEqual((count, digest.hexdigest()), (184, HELPER_DIGEST))
+
+    def test_stack_ops_are_the_whole_helper_body(self):
+        for key in helper_requests():
+            try:
+                h = getattr(numeric, key[0])(*key[1:])
+            except ValueError:
+                continue
+            if h.stack_ops is not None:
+                with self.subTest(key=key):
+                    pushes = b"".join(bytes([0x20, i]) for i in range(len(h.params)))
+                    self.assertEqual(h.locals, ())
+                    self.assertEqual(h.code, pushes + h.stack_ops)
+
+    def program(self):
+        """One exported function per numeric request; returns source and cases."""
+        functions, cases = [], []
+
+        def add(name, params, ret, body, args):
+            signature = ", ".join(f"{p}: {t}" for p, t in params)
+            functions.append(f"export fn {name}({signature}) -> {ret} {{\n{body}\n}}")
+            cases.extend((name, list(a)) for a in args)
+
+        for i, ty in enumerate(TYPES):
+            vs = values(ty)
+            pairs = [(a, b) for a in vs for b in vs]
+            ops = ("+", "-", "*", "/") if ty.startswith("f") else ARITHMETIC
+            for j, op in enumerate(ops):
+                add(f"a{i}_{j}", (("x", ty), ("y", ty)), ty, f"return x {op} y", pairs)
+                if op not in ("+", "-", "*", "/"):
+                    continue
+                # Compound assignment lowers through the assignment COMBINE step.
+                add(f"c{i}_{j}", (("x", ty), ("y", ty)), ty, f"mut z = x\nz {op}= y\nreturn z", pairs)
+            for j, op in enumerate(COMPARISONS):
+                add(f"q{i}_{j}", (("x", ty), ("y", ty)), "bool", f"return x {op} y", pairs)
+            for j, target in enumerate(TYPES):
+                add(f"k{i}_{j}", (("x", ty),), target, f"return x as {target}", [(v,) for v in vs])
+            if ty == "f64":  # sqrt is declared for f64 only
+                add(f"s{i}", (("x", ty),), ty, "return sqrt(x)", [(v,) for v in vs])
+            if ty.startswith("f"):
+                add(f"n{i}", (("x", ty),), ty, "return -x", [(v,) for v in vs])
+            elif ty.startswith("i"):
+                add(f"n{i}", (("x", ty),), ty, "return -x", [(v,) for v in vs])
+        return functions, cases
+
+    def run_backend(self, checker, inline, cases):
+        backend = DirectWasmBackend(checker, inline_numeric=inline)
+        data, manifest = backend.generate()
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            (directory / "module.wasm").write_bytes(data)
+            (directory / "module.json").write_text(json.dumps(manifest))
+            return backend, self.execute(directory, cases)
+
+    def test_inline_matches_out_of_line_at_boundaries(self):
+        functions, cases = self.program()
+        # The second module stores to memory, so every function is lowered by
+        # MemoryEmitter instead of FunctionEmitter.
+        memory = 'export fn memory(x: i32, y: i32) -> i32 {\nmut a = [1]i32 {x}\na[0] += y\nreturn a[0]\n}'
+        memory_cases = [("memory", [a, b]) for a in values("i32") for b in values("i32")]
+        for label, source, run in (("scalar", functions, cases),
+                                   ("memory", functions + [memory], cases + memory_cases)):
+            checker = self.checked("\n".join(source))
+            with self.subTest(emitter=label):
+                inline_backend, inline = self.run_backend(checker, True, run)
+                outline_backend, outline = self.run_backend(checker, False, run)
+                self.assertEqual(inline_backend.memory, label == "memory")
+                self.assertEqual(inline_backend.numeric_forms.keys(), outline_backend.numeric_forms.keys())
+                self.assertEqual(len(inline), len(run))
+                traps = sum("trap" in r for r in outline)
+                self.assertGreater(traps, 0)
+                self.assertGreater(len(run) - traps, 0)
+                for case, a, b in zip(run, inline, outline, strict=True):
+                    if a != b:
+                        self.assertEqual(a, b, case)
+
+    def test_plain_operators_need_no_helper_or_call(self):
+        parts = []
+        for i, ty in enumerate(TYPES):
+            ops = ("+", "-", "*") if ty.startswith("f") else ("/", "%", "&", "|", "^")
+            for j, op in enumerate(ops + COMPARISONS):
+                ret = "bool" if op in COMPARISONS else ty
+                parts.append(f"export fn f{i}_{j}(x: {ty}, y: {ty}) -> {ret} {{ return x {op} y }}")
+        checker = self.checked("\n".join(parts))
+        inline = DirectWasmBackend(checker)
+        inline.generate()
+        outline = DirectWasmBackend(checker, inline_numeric=False)
+        outline.generate()
+        self.assertEqual(inline.helpers, {})
+        self.assertEqual(outline.helpers.keys(), inline.numeric_forms.keys())
+        self.assertEqual(len(inline.module._functions), len(parts))
+        for (category, *args), form in inline.numeric_forms.items():
+            self.assertIsNotNone(form.stack_ops)
+        for name, index in inline.functions.items():
+            i, j = (int(x) for x in name[1:].split("_"))
+            ty = TYPES[i]
+            ops = ("+", "-", "*") if ty.startswith("f") else ("/", "%", "&", "|", "^")
+            op = (ops + COMPARISONS)[j]
+            category = "comparison" if op in COMPARISONS else "arithmetic"
+            form = inline.numeric_forms[(category, op, ty)]
+            # Operands come from eager copies, then the bare operator: no call.
+            tail = local_get(2) + local_get(3) + form.stack_ops + OP["return"] + OP["unreachable"] + OP["end"]
+            self.assertTrue(inline.module._bodies[index].endswith(tail), name)
+
+    def test_invalid_backend_option(self):
+        with self.assertRaises(ValueError):
+            DirectWasmBackend(self.checked("fn main() {}"), inline_numeric=1)
+
+
+if __name__ == "__main__":
+    unittest.main()

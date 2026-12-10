@@ -31,7 +31,7 @@ class StructuralEqualityCodegenTests(unittest.TestCase):
                 backend = DirectWasmBackend(checker)
                 backend.generate()
                 self.assertTrue(backend.equalities)
-                self.assertFalse(any(key[0] == 'comparison' for key in backend.helpers))
+                self.assertFalse(any(key[0] == 'comparison' for key in backend.numeric_forms))
 
     def test_scalar_edges_match_clang(self):
         runner = direct_tests.DirectWasmTests()
