@@ -35,7 +35,31 @@ fn pick(flag: bool) -> i32 {
     }
 }
 
+fn doubled(value: i32) -> i32 {
+    match value * 2 {
+        0..=9 { return 1 }
+        _ { return 2 }
+    }
+}
+
+fn countdown(start: i32) -> i32 {
+    mut left = start
+    mut steps: i32 = 0
+    while left > 0 {
+        match left {
+            1 { left = 0 }
+            2..=10 { left = left - 2 }
+            _ { left = left - 10 }
+        }
+        steps = steps + 1
+    }
+    return steps
+}
+
 fn main() {
+    assert_eq(doubled(4), 1)
+    assert_eq(doubled(5), 2)
+    assert_eq(countdown(25), 5)
     assert_eq(weight(Op.Add()), 1)
     assert_eq(weight(Op.Sub()), 7)
     assert_eq(weight(Op.Neg(5)), 5)

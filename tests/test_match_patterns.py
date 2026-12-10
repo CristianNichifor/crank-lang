@@ -36,7 +36,7 @@ class MatchPatternTests(unittest.TestCase):
         self.assertEqual(diagnostics, [])
         scope = ast.children[0].children[0] if ast.children[0].kind == "fn" else None
         self.assertIsNotNone(scope)
-        chain = scope.attrs["body"][1]
+        chain = scope.attrs["body"][-1]
         self.assertEqual(chain.attrs["else"][0].kind, "return")
 
     @unittest.skipUnless(shutil.which("clang") and shutil.which("node"), "needs clang and node")

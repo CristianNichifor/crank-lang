@@ -802,7 +802,7 @@ class Parser:
         self.expect("}")
         chain = wildcard or []
         for token, condition, body in reversed(arms):
-            chain = [Node("if", token, children=[condition], attrs={"body": body, "else": chain})]
+            chain = [Node("if", token, children=[condition], attrs={"body": body, "else": chain, "literal_arm": True})]
         binding = Node("bind", t, name, [value], {"mutable": False, "type": None})
         return Node("if", t, children=[Node("literal", t, True)],
                     attrs={"body": [binding, *chain], "else": [], "match_scope": True,
@@ -1344,8 +1344,25 @@ class Checker:
         self.expect_type(BOOL, self.expr(n.children[0]), n.children[0])
         self.scopes.append({})
         try:
-            self.stmt(body[0])
-            ty = self.lookup(body[0].value, n).ty
+            direct = info.get("scrutinee")
+            if direct is None and arms and body[0].children[0].kind == "name":
+                # A plain scalar local is read by each arm test directly: no
+                # arm body runs between the tests, so no copy is needed.
+                candidate = body[0].children[0].value; hidden = body[0].value
+                found = next((scope[candidate] for scope in reversed(self.scopes) if candidate in scope), None)
+                if found is not None and (found.ty == BOOL or found.ty.name in _INTEGER_NAMES):
+                    def rename(e):
+                        if e.kind == "name" and e.value == hidden: e.value = candidate
+                        for child in e.children: rename(child)
+                    arm = body[1]
+                    while True:
+                        rename(arm.children[0])
+                        if not arm.attrs["else"] or len(arm.attrs["else"]) != 1 or not arm.attrs["else"][0].attrs.get("literal_arm"): break
+                        arm = arm.attrs["else"][0]
+                    del body[0]; info["scrutinee"] = direct = candidate
+            first = 0 if direct is not None else 1
+            if direct is None: self.stmt(body[0]); ty = self.lookup(body[0].value, n).ty
+            else: ty = self.lookup(direct, n).ty
             if ty == STRING or (arms and ty != BOOL and ty.name not in _INTEGER_NAMES):
                 self.fail("E704", f"match cannot take a scrutinee of type {ty}", n, "Literal arms match integers, bytes and bool.")
             if arms:
@@ -1369,11 +1386,11 @@ class Checker:
                 if exhaustive and not info["wildcard"] and not info.get("final_arm_untested"):
                     # The last arm of a covering match needs no test, like the last variant arm.
                     info["final_arm_untested"] = True
-                    parent = None; last = body[1]
+                    parent = None; last = body[first]
                     while last.attrs["else"]: parent, last = last, last.attrs["else"][0]
-                    if parent is None: body[1:] = [Node("if", last.token, children=[Node("literal", last.token, True)], attrs={"body": last.attrs["body"], "else": []})]
+                    if parent is None: body[first:] = [Node("if", last.token, children=[Node("literal", last.token, True)], attrs={"body": last.attrs["body"], "else": []})]
                     else: parent.attrs["else"] = last.attrs["body"]
-            for statement in body[1:]:
+            for statement in body[first:]:
                 try: self.stmt(statement)
                 except Fault as e: self.diagnostics.append(e.diagnostic)
         finally: self.scopes.pop()
