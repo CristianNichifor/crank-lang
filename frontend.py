@@ -178,9 +178,26 @@ INT = Ty("i32")
 FLOAT = Ty("f64")
 STRING = Ty("str")
 BYTEBUF = Ty("ByteBuf")
+_USIZE = Ty("usize")
+_TYPE_TYPE = Ty("Type")
 NUMBERS = {"i32", "i64", "u8", "u32", "u64", "usize", "f32", "f64"}
 TYPES = NUMBERS | {"bool", "str", "void", "Type", "ByteBuf", "Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
 BUFFER_TYPE_OPERANDS = {"buffer", "buffer_reserve"}
+# Checker membership tests on hot paths; spelled once instead of per call.
+_SCALAR_NAMES = frozenset(NUMBERS | {"bool"})
+_PRINTABLE_SCALARS = frozenset(NUMBERS | {"bool", "str"})
+_INTEGER_NAMES = frozenset(NUMBERS - {"f32", "f64"})
+_NUMERIC_LITERAL_TYPES = frozenset({int, float})
+
+
+def _integer_range(name):
+    bits = 64 if name == "usize" else int(name[1:])
+    low = -(1 << (bits - 1)) if name.startswith("i") else 0
+    high = (1 << (bits - (1 if name.startswith("i") else 0))) - 1
+    return low, high
+
+
+_INTEGER_RANGES = {name: _integer_range(name) for name in NUMBERS if not name.startswith("f")}
 TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "arena_reserve": 1, "allocator_reserve": 1}
 ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
 ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity"}
@@ -213,6 +230,8 @@ def type_operand(node):
 
 
 def mentions_arena(ty):
+    if ty.elem is None and not ty.args:
+        return ty.name in ALLOCATOR_TYPES
     pending = [ty]
     while pending:
         item = pending.pop()
@@ -229,6 +248,8 @@ def borrowed_type(ty):
 
 
 def mentions_ref(ty):
+    if type(ty) is Ty and ty.elem is None and not ty.args:
+        return ty.name == "ref"
     pending = [ty]
     while pending:
         item = pending.pop()
@@ -779,7 +800,7 @@ class Checker:
                 if not size.symbols <= self.integer_params: self.fail("E180", "Array lengths may only reference integer comptime parameters", node)
                 if not size.terms: affine.concrete(size,node.token,affine.MAX_ARRAY)
             self.valid_type(ty.elem, node)
-        elif ty.name not in TYPES | set(self.records) | self.generics:
+        elif ty.name not in TYPES and ty.name not in self.records and ty.name not in self.generics:
             self.fail("E102", f"Unknown type {ty}", node)
 
     STORAGE_LEVELS = 64
@@ -943,7 +964,7 @@ class Checker:
         return False
     def printable(self, ty, visiting=frozenset()):
         """All possible payloads must have a printer, not just the current variant."""
-        if ty.name in NUMBERS | self.generics | {"bool", "str"}: return True
+        if ty.name in _PRINTABLE_SCALARS or ty.name in self.generics: return True
         if ty.name in {"array", "slice", "buffer"}:
             return (ty.name not in {"buffer", "slice"} or not self.contains_owning_buffer(ty)) and self.printable(ty.elem, visiting)
         declaration = self.nominal_declaration(ty)
@@ -953,25 +974,23 @@ class Checker:
                    or self.printable(field.attrs["type"], visiting)
                    for field in declaration.children)
     def expect_type(self, want, got, node):
-        if got.name == 'ref' and want.name in NUMBERS | {'bool'}:
+        if got.name == 'ref' and want.name in _SCALAR_NAMES:
             got = self.read_through(node, got)
         # Unsuffixed numeric literals are context-typed; other conversions are explicit.
         if want.name == "slice":
             self.require_viewable(got, node)
         if want.name == "error" and got.name != "error":
             return self.expect_type(want.elem, got, node)
-        if node.kind == "prefix" and node.value == "-" and node.children[0].kind == "literal" and type(node.children[0].value) in {int, float} and want.name in NUMBERS:
+        if node.kind == "prefix" and node.value == "-" and node.children[0].kind == "literal" and type(node.children[0].value) in _NUMERIC_LITERAL_TYPES and want.name in NUMBERS:
             literal = Node("literal", node.token, -node.children[0].value)
             self.expect_type(want, got, literal)
             node.attrs["resolved"] = want
             node.children[0].attrs["resolved"] = want
             return
-        if node.kind == "literal" and type(node.value) in {int, float} and want.name in NUMBERS:
+        if node.kind == "literal" and type(node.value) in _NUMERIC_LITERAL_TYPES and want.name in NUMBERS:
             if want.name.startswith("f") or type(node.value) is int:
                 if not want.name.startswith("f"):
-                    bits = 64 if want.name == "usize" else int(want.name[1:])
-                    low = -(1 << (bits - 1)) if want.name.startswith("i") else 0
-                    high = (1 << (bits - (1 if want.name.startswith("i") else 0))) - 1
+                    low, high = _INTEGER_RANGES[want.name]
                     if not low <= node.value <= high:
                         self.fail("E103", f"Literal {node.value} is outside the range of {want}", node)
                 node.attrs["resolved"] = want
@@ -1078,8 +1097,8 @@ class Checker:
                 self.current = n
                 self.ret = n.attrs.get("return", VOID)
                 params = n.attrs.get("params", [])
-                self.generics = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == Ty("Type")}
-                self.integer_params = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == Ty("usize")}
+                self.generics = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _TYPE_TYPE}
+                self.integer_params = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _USIZE}
                 self.assumptions = []
                 try:
                     if n.attrs.get("foreign"):
@@ -1186,7 +1205,7 @@ class Checker:
         place = init.children[0] if init.kind == "prefix" and init.value == "mut" else init
         base = place
         while base.kind in {"member", "index"}: base = base.children[0]
-        if base.kind != "name" or base.value == "context" or base.value in TYPES | self.generics | set(self.records):
+        if base.kind != "name" or base.value == "context" or base.value in TYPES or base.value in self.generics or base.value in self.records:
             self.fail("E122", "A mutable alias requires a stable local, parameter, or alias place", place)
         ty = self.expr(place, projection_base=True)
         self.check_projection(place, ty, owning_ok=True)
@@ -1221,7 +1240,7 @@ class Checker:
         bindings = []
         for field in declaration.children:  # declaration order, whatever the pattern order
             binding = pattern[field.value]
-            if binding.value in self.integer_params | self.generics:
+            if binding.value in self.integer_params or binding.value in self.generics:
                 self.fail("E180", "Cannot shadow a compile-time parameter", binding)
             if root.kind == "name" and root.value == binding.value:
                 self.fail("E104", f"Binding {binding.value} reuses the destructured source", binding)
@@ -1237,7 +1256,7 @@ class Checker:
         n.attrs.update({"bindings": bindings, "resolved": ty, "type": ty, "owning": owns(ty, self.records)})
     def stmt(self, n):
         if n.kind == "bind":
-            if n.value in self.integer_params | self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
+            if n.value in self.integer_params or n.value in self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
             declared = n.attrs["type"]
             init = n.children[0]
             if (init.kind == "prefix" and init.value == "mut") or n.attrs.get("alias_mutable"):
@@ -1259,7 +1278,7 @@ class Checker:
             left, right = n.children
             ty = self.expr(left); self.mutable(left)
             self.expect_type(ty, self.expr(right), right)
-            if n.value != "=" and ty.name not in NUMBERS | self.generics: self.fail("E103", "Compound assignment requires numeric operands", n)
+            if n.value != "=" and ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Compound assignment requires numeric operands", n)
         elif n.kind == "return":
             got = self.expr(n.children[0], readonly_slice=self.ret.name == "slice") if n.children else VOID
             if n.children: self.expect_type(self.ret, got, n.children[0])
@@ -1288,7 +1307,7 @@ class Checker:
                 seen.add(arm.value)
                 tag,payload = variants[arm.value]; binding = arm.attrs["payload_name"]
                 if (payload == VOID) != (binding is None): self.fail("E190", "Payload variants require a binding (or _); unit variants have no binding",arm)
-                if binding in self.integer_params | self.generics: self.fail("E180", "Cannot shadow a compile-time parameter",arm)
+                if binding in self.integer_params or binding in self.generics: self.fail("E180", "Cannot shadow a compile-time parameter",arm)
                 arm.attrs.update({"tag":tag,"type":payload})
                 scope = {} if binding in {None,"_"} else {binding:Binding(payload,False,borrowed)}
                 self.scopes.append(scope); self.block(arm.children); self.scopes.pop()
@@ -1301,7 +1320,7 @@ class Checker:
             if n.kind == "while": self.loop -= 1
             else: self.block(n.attrs["else"])
         elif n.kind == "for":
-            if n.value in self.integer_params | self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
+            if n.value in self.integer_params or n.value in self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
             source = n.children[0]
             ty = self.expr(source, projection_base=True)
             if ty.name not in {"array", "slice", "buffer"}: self.fail("E103", "for requires an array or slice", n)
@@ -1347,7 +1366,7 @@ class Checker:
         if ty.name in {'slice', 'ref'}: return False
         return owns(ty, self.records) or self.contains_owning_buffer(ty)
     def check_projection(self, n, ty, readonly_slice=False, owning_ok=False):
-        if ty.name in NUMBERS | {"bool"} | self.generics:
+        if ty.name in _SCALAR_NAMES or ty.name in self.generics:
             return
         if n.attrs.get("owning_element_projection") and not owning_ok and not (readonly_slice and ty.name in {'array', 'buffer', 'slice'}):
             self.fail("E122", "Owning buffer elements expose only read-only scalar projections", n)
@@ -1373,6 +1392,7 @@ class Checker:
         return ty
     def _expr(self, n):
         k = n.kind
+        if k == "call": return self.call(n)
         if k == "deref":
             source = self.expr(n.children[0])
             if source.name != 'ref': self.fail('E172', 'Internal borrowed projection requires a reference', n)
@@ -1386,7 +1406,7 @@ class Checker:
             if n.value == "context":
                 if not self.caps: self.fail("E140", "context requires a using declaration or with block", n)
                 return Ty(self.caps[-1])
-            if n.value in TYPES | self.generics | set(self.records):
+            if n.value in TYPES or n.value in self.generics or n.value in self.records:
                 self.fail("E130", "Type values are only supported as comptime call arguments", n)
             binding = self.lookup(n.value, n)
             if binding.borrowed_alias:
@@ -1440,13 +1460,13 @@ class Checker:
             if base.name not in {"array", "slice", "buffer"}: self.fail("E103", "A range requires an array, buffer, or view", n)
             self.require_viewable(base, n)
             for bound in n.children[1:]:
-                if self.expr(bound).name not in NUMBERS - {"f32", "f64"}: self.fail("E103", "Range bounds must be integers", bound)
+                if self.expr(bound).name not in _INTEGER_NAMES: self.fail("E103", "Range bounds must be integers", bound)
             return Ty("slice", base.elem)
         if k == "index":
             source = n.children[0]
             base = self.read_through(source, self.expr(source, projection_base=True), owning=True); idx = self.expr(n.children[1])
             if base.name not in {"array", "slice", "buffer"}: self.fail("E103", "Indexing requires an array or slice", n)
-            if idx.name not in NUMBERS - {"f32", "f64"}: self.fail("E103", "Index must be an integer", n)
+            if idx.name not in _INTEGER_NAMES: self.fail("E103", "Index must be an integer", n)
             if source.attrs.get("owning_element_projection") or self.owning_element(base.elem):
                 n.attrs["owning_element_projection"] = True
             if source.attrs.get('readonly_slice_projection') or (base.name == 'slice' and self.owning_element(base.elem)):
@@ -1481,7 +1501,7 @@ class Checker:
                 return ty.elem
             ty = self.read_through(source, ty)
             if n.value == "!": self.expect_type(BOOL, ty, n); return BOOL
-            if ty.name not in NUMBERS | self.generics: self.fail("E103", "Negation requires a number", n)
+            if ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Negation requires a number", n)
             return ty
         if k == "binary":
             a, b = n.children
@@ -1507,13 +1527,12 @@ class Checker:
             if n.value in {"and", "or"}: self.expect_type(BOOL, at, a); return BOOL
             if n.value in {"==", "!="}: return BOOL
             if n.value in {"<", "<=", ">", ">="}:
-                if at.name not in NUMBERS | self.generics: self.fail("E103", "Ordering requires numbers", n)
+                if at.name not in NUMBERS and at.name not in self.generics: self.fail("E103", "Ordering requires numbers", n)
                 return BOOL
-            if at.name not in NUMBERS | self.generics: self.fail("E103", "Arithmetic requires numeric operands", n)
+            if at.name not in NUMBERS and at.name not in self.generics: self.fail("E103", "Arithmetic requires numeric operands", n)
             if n.value in {"&", "|", "^", "<<", ">>", "%"} and at.name.startswith("f"):
                 self.fail("E103", "Operator requires integer operands", n)
             return at
-        if k == "call": return self.call(n)
         self.fail("E199", f"Unsupported expression {k}", n)
     def call_parts(self, n):
         callee, *args = n.children
@@ -1627,7 +1646,7 @@ class Checker:
             self.require_viewable(ty, n)
             return Ty("slice", ty.elem)
         if name == "buffer":
-            if len(args) != 2 or args[0].kind != "name" or args[0].value not in NUMBERS | self.generics:
+            if len(args) != 2 or args[0].kind != "name" or (args[0].value not in NUMBERS and args[0].value not in self.generics):
                 self.fail("E108", "buffer expects a numeric type and a length", n)
             self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
             return Ty("error", Ty("buffer", Ty(args[0].value)))
@@ -1737,7 +1756,7 @@ class Checker:
         mapping, accesses = {}, []
         for p, arg in zip(params, args):
             if p.attrs["comptime"]:
-                if p.attrs["type"] == Ty("usize"):
+                if p.attrs["type"] == _USIZE:
                     value = affine.expression(arg,self.integer_params)
                     if not value.terms: affine.concrete(value,arg.token)
                     elif not (affine.proves(value,self.assumptions,self.integer_params) and affine.proves(affine.Affine(affine.MAX_VALUE).combine(value,-1,arg.token),self.assumptions,self.integer_params)):
@@ -1788,8 +1807,9 @@ class Checker:
                 if any(old == r and (explicit or was_mut) for old, was_mut in accesses):
                     self.fail("E112", f"Overlapping access to {r!r} in call to {name}", arg, "Make an explicit value copy before the call.")
             accesses.extend((r, explicit) for r in roots)
-        integer_names = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == Ty("usize")}
-        for condition in affine.constraints(fn.attrs.get("constraints", []),integer_names):
+        constraints = fn.attrs.get("constraints", [])
+        integer_names = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _USIZE} if constraints else ()
+        for condition in affine.constraints(constraints, integer_names):
             required = condition.substitute(mapping,n.token)
             if not affine.proves(required,self.assumptions,self.integer_params):
                 arguments = ", ".join(f"{key} = {value}" for key,value in mapping.items())
