@@ -10,7 +10,7 @@ from frontend import (
 
 
 PROFILES = ("hosted", "freestanding")
-_PURE_INTRINSICS = {"assert", "assert_eq", "fail", "sqrt", "view"}
+_PURE_INTRINSICS = {"assert", "assert_eq", "fail", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "view"}
 _ALLOCATION_INTRINSICS = {
     "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
     "arena", "arena_reserve", "arena_remaining", "arena_reset",
