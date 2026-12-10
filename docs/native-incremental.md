@@ -18,7 +18,8 @@ One rule decides how native code is split, by build mode:
 
 | build                    | units                        | cross-module inlining |
 |--------------------------|------------------------------|-----------------------|
-| `--release`, no LTO      | one unit: the whole `module.c` | Clang, within the unit |
+| `--release` (`--native-lto auto`), `ld.lld` on PATH | per-module objects, cached ThinLTO backends | the ThinLTO link |
+| `--release` (`auto`) without `ld.lld`, or `--native-lto none` | one unit: the whole `module.c` | Clang, within the unit |
 | `--release --native-lto thin` | per-module objects, cached ThinLTO backends | the ThinLTO link |
 | `--release --native-lto full` | per-module objects           | the full LTO link     |
 | debug (`-O0`)            | per-module objects           | none (`-O0` inlines nothing) |
@@ -45,9 +46,14 @@ Measured against both header-inline alternatives (user-space instructions,
 | fmt-ints, 100000 rounds       | 45,050,993 | 43,365,037 | 41,161,092 | 41,061,090 |
 
 
-Use `--native-lto thin` with `--release` to request ThinLTO cross-module
-optimization, or `--native-lto full` for full LTO. Both require `ld.lld` on PATH.
-The API accepts `native_lto="none"|"thin"|"full"`; `none` is the default.
+`uni.py build --release` defaults to `--native-lto auto`: ThinLTO with the
+persistent backend cache when `ld.lld` is on PATH, else one C unit. The
+detection runs once per process (`native_build.release_thinlto_linker`).
+`auto` resolves to `none` for debug and Wasm-only builds, so it never fails.
+Use `--native-lto thin` or `full` to require LTO (both fail without
+`ld.lld`), or `none` to force one unit. The API accepts
+`native_lto="auto"|"none"|"thin"|"full"`; its default stays `none`, so
+library callers keep the unit they asked for.
 LTO is an explicit compilation/link choice, not a measured speed guarantee.
 It can add link work on every rebuild even when module objects are reused.
 Debug builds retain `-O0 -g` unless `--release` is supplied; checked arithmetic,
@@ -233,8 +239,38 @@ inlining within the import limit and reuses both object compilation and
 backend code generation for unchanged modules. It requires LLD, which the release CI already pins. Once the
 code point and fmt-ints programs confirm instruction counts within noise of
 one unit, `--release` could select ThinLTO by default when LLD is present,
-leaving one unit for toolchains without it; that default change is not made
-here.
+leaving one unit for toolchains without it.
+
+### Default ThinLTO for `--release` (implemented)
+
+`--release` now selects ThinLTO when `ld.lld` is present (see the LTO note
+above). User-space instructions, `uni.py build FILE --target native --release
+--native-artifact exe --native-lto none|auto`, then
+`python3 native_instruction_profile.py --json [--input FILE] PROGRAM`, one
+run each (word-count repeated twice: within 2,000 instructions):
+
+| program | one unit | ThinLTO before | ThinLTO after reachable single calls |
+|---------|---------:|---------------:|-------------------------------------:|
+| word-count, `benchmark_programs` medium input (100,000 words) | 29,851,409 | 30,433,437 | 30,509,345 |
+| fmt-ints, 100000 rounds | 37,605,880 | 42,058,055 | 38,691,947 |
+| code point hand loop, 1e6 rounds | 1,170,241,411 | 1,170,241,611 | 1,170,241,593 |
+
+ThinLTO stays above one unit: +2.2 % on word-count and +2.9 % on fmt-ints;
+the code point loop is equal. The fmt-ints gap was 11.8 % because
+`decimal_u64` stayed a call: `decimal_i64`, exported by
+core.format_digits but never called, also calls it, so it had two call sites
+and no `UNI_SINGLE_CALL` mark, while one unit drops the dead caller and
+inlines. Single-call counting now starts from reachable functions (entry
+exports, `main`, tests, native-shared functions and functions used as
+values). Bodies over `SINGLE_CALL_INLINE_NODES` (120 IR nodes) stay
+unmarked: forcing core.text `validate` (129 nodes), which became single-call
+under the new count, cost word-count 1.6M instructions.
+
+Caveats: fmt-ints and core.format_digits are not on this branch; they were
+measured on a scratch merge of perf/fmt-digits whose header-inline rule was
+dropped. The code point for-in program needs the iteration branches and was
+not measured (untested). The benchmark gate has not run on this default
+(untested).
 
 `.native-cache/build.json` lists each unit, its object path and content key, and
 whether the latest object build reused it. A native unit contains every concrete
