@@ -196,6 +196,18 @@ compiler profile or executed instruction counts, not single wall-clock runs.
 | S5 | C emitter in Crank | byte-identical emitted C; native build time equals clang plus link plus under 10 ms |
 | S6 | Bootstrap: the Crank compiler compiles itself; Python compiler kept as oracle in CI only | stage-1 and stage-2 compiler binaries are byte-identical |
 
+S0 result (2026-12-10): borderline, so the 20x exit is not met with margin.
+`python3 selfhost_s0.py OUT all` builds both drivers with `--release`. Input
+is a generated 432,881-byte scalar file (the parser's 65536-node budget caps it
+below 1 MiB); the native tree equals the oracle. Lex plus parse
+(`selfhost/parse-count-driver.uni`) executes 124.9M instructions against
+2416-2661M for `Parser(source).program()` (import baseline subtracted;
+Python 3.14.0 and 3.14.7): 19.3x-21.3x. Wall time on a loaded machine is 13x
+to 23x. The full `parser-driver.uni` executes 444.6M, 72% of it in text output.
+Keyword matching (`is_text`, ~26%) and the lexer (~25%) dominate the native
+parse. On `examples/` and `tests/pass/`, 144 of 148 files hit the E900 subset
+boundary, 3 stop at E001 (non-ASCII), and 1 syntax error matches the oracle.
+
 Relation to the ROADMAP: phase 6 (self-hosting) lists phases 3-5 as its
 entry. S1-S3 need only phase 3 (strings and interning, file I/O, collections);
 concurrency (phase 4) and WASI (phase 5) are not on the compiler's path. The
