@@ -522,6 +522,12 @@ class Parser:
             self.expect("]")
             return Ty("array", self.typ(), length if length.symbols else length.constant)
         name = self.ident().text
+        if name == "task" and self.accept("."):
+            member = self.ident()
+            if member.text != "Cancel":
+                raise Fault("E309", f"task.{member.text} is not a type of this slice", member, "The task type is task.Cancel.")
+            _TASK_FORMS_PARSED[0] = True
+            return Ty("u8")  # the cancellation state of section 4: 0 running, 1 cancelled, 2 deadline
         if qualified and self.tokens[self.pos].text == "." and name != "Buffer":
             # namespace.Type, bound by a collection import (docs/COLLECTIONS.md).
             self.take(); name = f"{name}.{self.ident().text}"

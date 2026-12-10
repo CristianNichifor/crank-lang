@@ -1228,6 +1228,24 @@ never loads the module. Limits of this slice, each rejected with E309: the
 executor must be `task.sequential()`; a task is bound with `let` and
 joined at the top level of its block; a spawn names the innermost scope; the
 spawned function has no `comptime` parameter. `task` is a compiler-known
-name here until `base:task` exists as a module (collection roots);
-`task.Cancel`, `task.cancel_token`, `task.check` and
-`task.never_cancelled` are not implemented.
+name here until `base:task` exists as a module (collection roots).
+
+## Cancellation tokens (slice C2)
+
+- `task.Cancel` is a copyable token. `let cancel = task.cancel_token(scope)`
+  at the top level of the scope's block (E309 elsewhere; E300 when the name
+  is not a task scope in lexical scope) reads the scope's flag at every use,
+  so a spawn passes the state current at that spawn.
+- `try task.check(cancel)` is an explicit cancellation point: it fails with
+  `task cancelled`, or `deadline exceeded` when a deadline set the flag.
+- `task.never_cancelled()` is a token that never reads cancelled; it needs
+  no scope.
+- Under `fail_fast` a failed task sets the flag, so a later spawn does not
+  start and a later `task.check` in the body fails with `task cancelled`
+  (rule 1: the body error wins). Under `join_all` the flag stays clear.
+- The token is the cancellation state (0 running, 1 cancelled, 2 deadline).
+  No form sets the deadline state yet: `time.cancel_after` needs the
+  `core:time` clock capability. `task.request_cancel` and
+  `task.scope_under` are not implemented.
+- A program that names no cancellation form compiles to the same C and
+  Direct Wasm as before this slice.

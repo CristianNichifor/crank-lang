@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 FIXTURE = ROOT / "tests" / "pass" / "task-scope.uni"
 SELECTED = ROOT / "tests" / "exit" / "task-scope-selected-error.uni"
+CANCEL = ROOT / "tests" / "pass" / "task-cancel.uni"
 REJECTS = sorted((ROOT / "tests" / "reject").glob("task-*.uni"))
 PLAIN = ROOT / "examples" / "errors.uni"
 
@@ -31,14 +32,19 @@ def build(source, folder, *options):
 
 class TaskScopeTest(unittest.TestCase):
     def test_four_backends_agree(self):
-        interpreter = [line for line in uni("run", FIXTURE).stdout.splitlines() if "interpreter steps" not in line]
-        self.assertIn("lends 411", interpreter)
-        self.assertIn("caught -3", interpreter)
+        self.agree(FIXTURE, ["lends 411", "caught -3"])
+
+    def test_cancellation_agrees_on_four_backends(self):
+        self.agree(CANCEL, ["21", "103", "-1", "18"])
+
+    def agree(self, fixture, expected):
+        interpreter = [line for line in uni("run", fixture).stdout.splitlines() if "interpreter steps" not in line]
+        for line in expected: self.assertIn(line, interpreter)
         with tempfile.TemporaryDirectory() as folder:
-            native = build(FIXTURE, Path(folder) / "native", "--target", "native")
+            native = build(fixture, Path(folder) / "native", "--target", "native")
             self.assertEqual(run(native / "program").stdout.splitlines(), interpreter, "native")
             for backend in ("clang", "direct"):
-                wasm = build(FIXTURE, Path(folder) / backend, "--target", "wasm", "--wasm-backend", backend)
+                wasm = build(fixture, Path(folder) / backend, "--target", "wasm", "--wasm-backend", backend)
                 self.assertEqual(run("node", ROOT / "wasm-call.mjs", wasm, "__run").stdout.splitlines(), interpreter, backend)
 
     def test_selected_error_is_the_lowest_failing_spawn_index(self):
