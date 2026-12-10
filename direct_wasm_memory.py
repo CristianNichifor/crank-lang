@@ -443,6 +443,7 @@ class MemoryEmitter(FunctionEmitter):
         self.ires = id(fn) in backend.internal_result_ids
         self.raw_call = None
         self.locals, self.labels, self.env = [], [], {}
+        self.nonnegative_bindings = set()
         # env holds either a Wasm local index or bytecode for a memory address.
         # Both survive the shallow environment snapshot used by deferred calls.
         self.address_taken = address_taken_bindings(fn, backend.ir)
