@@ -1176,8 +1176,9 @@ class Checker:
         def record_children(name):
             for f in self.records[name].children:
                 t = f.attrs["type"]
-                while t.elem is not None: t = t.elem
-                if t.name in self.records: yield t.name
+                # An Id is a fixed-size index, so it does not embed its element type.
+                while t.elem is not None and not is_id(t): t = t.elem
+                if t.name in self.records and not is_id(t): yield t.name
         def enter_record(name):
             if name in visiting:
                 self.fail("E121", f"Recursive value type {name} has infinite size", self.records[name])
