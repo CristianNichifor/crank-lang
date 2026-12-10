@@ -48,6 +48,143 @@ __attribute__((weak, visibility("hidden"))) uni_u32 uni_ires_failed;
     else uni_r.value = (V)uni_i; uni_r; })
 #endif
 
+/* uni_format_float writes at most 48 bytes. A C rendering of core/format_float: Steele-White free-format digits on
+   exact 32-bit-limb big integers, so WASI output matches every backend. */
+#define UNI_BIG 40
+typedef struct { uni_u64 w[UNI_BIG]; int n; } uni_big;
+__attribute__((unused)) static void uni_big_set(uni_big *a, uni_u64 v) { for (int i = 0; i < a->n; ++i) a->w[i] = 0; a->w[0] = v & 0xffffffffu; a->w[1] = v >> 32; }
+__attribute__((unused)) static void uni_big_shl(uni_big *a, int bits) {
+    int words = bits / 32; uni_u64 shift = (uni_u64)(bits % 32);
+    for (int i = a->n - 1; i >= 0; --i) {
+        uni_u64 v = 0;
+        if (i >= words) {
+            v = (a->w[i - words] << shift) & 0xffffffffu;
+            if (shift && i > words) v |= a->w[i - words - 1] >> (32 - shift);
+        }
+        a->w[i] = v;
+    }
+}
+__attribute__((unused)) static void uni_big_mul(uni_big *a, uni_u64 f) {
+    uni_u64 carry = 0;
+    for (int i = 0; i < a->n; ++i) { uni_u64 p = a->w[i] * f + carry; a->w[i] = p & 0xffffffffu; carry = p >> 32; }
+}
+__attribute__((unused)) static void uni_big_mul_pow10(uni_big *a, int n) {
+    while (n >= 9) { uni_big_mul(a, 1000000000u); n -= 9; }
+    uni_u64 f = 1; while (n-- > 0) f *= 10;
+    if (f > 1) uni_big_mul(a, f);
+}
+__attribute__((unused)) static void uni_big_add(uni_big *d, const uni_big *x, const uni_big *y) {
+    uni_u64 carry = 0;
+    for (int i = 0; i < d->n; ++i) { uni_u64 s = x->w[i] + y->w[i] + carry; d->w[i] = s & 0xffffffffu; carry = s >> 32; }
+}
+__attribute__((unused)) static void uni_big_sub_multiple(uni_big *a, const uni_big *b, uni_u64 f) {
+    uni_u64 carry = 0, borrow = 0;
+    for (int i = 0; i < a->n; ++i) {
+        uni_u64 p = b->w[i] * f + carry; carry = p >> 32;
+        uni_u64 sub = (p & 0xffffffffu) + borrow;
+        if (a->w[i] >= sub) { a->w[i] -= sub; borrow = 0; } else { a->w[i] = a->w[i] + 4294967296u - sub; borrow = 1; }
+    }
+}
+__attribute__((unused)) static int uni_big_cmp(const uni_big *a, const uni_big *b) {
+    for (int i = a->n - 1; i >= 0; --i) { if (a->w[i] > b->w[i]) return 1; if (a->w[i] < b->w[i]) return -1; }
+    return 0;
+}
+__attribute__((unused)) static int uni_float_integer(char *out, uni_u64 v) {
+    char tmp[24]; int n = 0, at = 0;
+    do { tmp[n++] = (char)('0' + v % 10); v /= 10; } while (v);
+    while (n) out[at++] = tmp[--n];
+    return at;
+}
+__attribute__((unused)) static int uni_float_finite(char *out, uni_u64 f, int e, int unequal) {
+    int at = 0;
+    if (e <= 0 && e >= -52) {
+        uni_u64 shift = (uni_u64)-e;
+        if ((f & ((1ull << shift) - 1)) == 0) {
+            at = uni_float_integer(out, f >> shift); out[at++] = '.'; out[at++] = '0'; return at;
+        }
+    }
+    int width = ((e < 0 ? -e : e) + 96) / 32 + 1, even = (f & 1) == 0;
+    uni_big r, s, mp, mm, t;
+    r.n = s.n = mp.n = mm.n = t.n = width;
+    uni_big_set(&r, f); uni_big_set(&s, 0); uni_big_set(&mp, 1); uni_big_set(&mm, 1); uni_big_set(&t, 0);
+    if (e >= 0) {
+        if (unequal) { uni_big_shl(&r, e + 2); uni_big_set(&s, 4); uni_big_shl(&mp, e + 1); uni_big_shl(&mm, e); }
+        else { uni_big_shl(&r, e + 1); uni_big_set(&s, 2); uni_big_shl(&mp, e); uni_big_shl(&mm, e); }
+    } else {
+        uni_big_set(&s, 1);
+        if (unequal) { uni_big_shl(&r, 2); uni_big_shl(&s, 2 - e); uni_big_set(&mp, 2); }
+        else { uni_big_shl(&r, 1); uni_big_shl(&s, 1 - e); }
+    }
+    int bits = 0; for (uni_u64 p = f; p; p >>= 1) ++bits;
+    int k = ((e + bits - 1) * 30103) / 100000;
+    if (k > 0) uni_big_mul_pow10(&s, k);
+    if (k < 0) { uni_big_mul_pow10(&r, -k); uni_big_mul_pow10(&mp, -k); if (unequal) uni_big_mul_pow10(&mm, -k); }
+    for (;;) {
+        uni_big_add(&t, &r, &mp); int c = uni_big_cmp(&t, &s);
+        if (c > 0 || (even && c == 0)) { uni_big_mul(&s, 10); ++k; } else break;
+    }
+    for (;;) {
+        uni_big_add(&t, &r, &mp); uni_big_mul(&t, 10); int c = uni_big_cmp(&t, &s);
+        if (c > 0 || (even && c == 0)) break;
+        uni_big_mul(&r, 10); uni_big_mul(&mp, 10); if (unequal) uni_big_mul(&mm, 10); --k;
+    }
+    int top = s.n - 1; while (top > 0 && s.w[top] == 0) --top;
+    uni_u64 divisor = s.w[top] + 1;
+    char digits[24]; int count = 0;
+    for (;;) {
+        uni_big_mul(&r, 10); uni_big_mul(&mp, 10); if (unequal) uni_big_mul(&mm, 10);
+        uni_u64 window = top + 1 < r.n ? (r.w[top + 1] << 32) | r.w[top] : r.w[top];
+        uni_u64 estimate = window / divisor; if (estimate > 9) estimate = 9;
+        if (estimate) uni_big_sub_multiple(&r, &s, estimate);
+        int digit = (int)estimate;
+        while (uni_big_cmp(&r, &s) >= 0) { uni_big_sub_multiple(&r, &s, 1); ++digit; }
+        int low_cmp = uni_big_cmp(&r, unequal ? &mm : &mp);
+        int low = low_cmp < 0 || (even && low_cmp == 0);
+        uni_big_add(&t, &r, &mp); int high_cmp = uni_big_cmp(&t, &s);
+        int high = high_cmp > 0 || (even && high_cmp == 0);
+        int done = 1;
+        if (low && high) {
+            t = r; uni_big_shl(&t, 1); int half = uni_big_cmp(&t, &s);
+            if (half > 0 || (half == 0 && (digit & 1))) ++digit;
+        } else if (high) ++digit;
+        else if (!low) done = 0;
+        digits[count++] = (char)digit;
+        if (done) break;
+    }
+    if (k > -4 && k <= 16) {
+        if (k <= 0) { out[at++] = '0'; out[at++] = '.'; for (int i = 0; i < -k; ++i) out[at++] = '0';
+                      for (int i = 0; i < count; ++i) out[at++] = (char)('0' + digits[i]); }
+        else if (k >= count) { for (int i = 0; i < count; ++i) out[at++] = (char)('0' + digits[i]);
+                               for (int i = count; i < k; ++i) out[at++] = '0';
+                               out[at++] = '.'; out[at++] = '0'; }
+        else for (int i = 0; i < count; ++i) { if (i == k) out[at++] = '.'; out[at++] = (char)('0' + digits[i]); }
+    } else {
+        for (int i = 0; i < count; ++i) { if (i == 1) out[at++] = '.'; out[at++] = (char)('0' + digits[i]); }
+        int x = k - 1; out[at++] = 'e'; out[at++] = x < 0 ? '-' : '+'; if (x < 0) x = -x;
+        if (x >= 100) out[at++] = (char)('0' + x / 100);
+        out[at++] = (char)('0' + x / 10 % 10); out[at++] = (char)('0' + x % 10);
+    }
+    return at;
+}
+__attribute__((unused)) static int uni_format_float(char *out, double value, int precision) {
+    int at = 0; uni_u64 mantissa; int biased, negative, top, bias, width;
+    if (precision == 32) {
+        float narrow = (float)value; uni_u32 bits; __builtin_memcpy(&bits, &narrow, 4);
+        negative = (int)(bits >> 31); biased = (int)((bits >> 23) & 255); mantissa = bits & 8388607u;
+        top = 255; bias = 150; width = 23;
+    } else {
+        uni_u64 bits; __builtin_memcpy(&bits, &value, 8);
+        negative = (int)(bits >> 63); biased = (int)((bits >> 52) & 2047); mantissa = bits & 4503599627370495ull;
+        top = 2047; bias = 1075; width = 52;
+    }
+    if (biased == top && mantissa) { out[0] = 'n'; out[1] = 'a'; out[2] = 'n'; return 3; }
+    if (negative) out[at++] = '-';
+    if (biased == top) { out[at++] = 'i'; out[at++] = 'n'; out[at++] = 'f'; }
+    else if (!biased && !mantissa) { out[at++] = '0'; out[at++] = '.'; out[at++] = '0'; }
+    else if (!biased) at += uni_float_finite(out + at, mantissa, 1 - bias, 0);
+    else at += uni_float_finite(out + at, mantissa + (1ull << width), biased - bias, !mantissa && biased > 1);
+    return at;
+}
 
 #ifdef __wasm__
 #ifndef UNI_FREESTANDING
@@ -103,35 +240,8 @@ static void uni_alloc_profile_release(int domain, uni_u64 bytes) {
 #endif
 static void uni_write(uni_str s) { fwrite(s.data, 1, (size_t)s.len, stdout); }
 static void uni_float(double x, int precision) {
-    // The shortest digits that read back to x, laid out as core/format_float
-    // prints them, so every backend writes the same text.
-    if (x != x) { fputs("nan", stdout); return; }
-    if (signbit(x)) { fputc('-', stdout); x = -x; }
-    if (isinf(x)) { fputs("inf", stdout); return; }
-    if (x == 0) { fputs("0.0", stdout); return; }
-    char text[40], digits[24]; int count = 0, exponent = 0;
-    for (int places = 0; places < 17; ++places) {
-        snprintf(text, sizeof text, "%.*e", places, x);
-        double back = strtod(text, 0);
-        if (precision == 32 ? (float)back == (float)x : back == x) break;
-    }
-    char *at = text;
-    for (; *at && *at != 'e'; ++at) if (*at != '.') digits[count++] = *at;
-    exponent = atoi(at + 1);
-    while (count > 1 && digits[count - 1] == '0') --count;
-    digits[count] = 0;
-    int point = exponent + 1;
-    if (point < -3 || point > 16) {
-        fputc(digits[0], stdout);
-        if (count > 1) { fputc('.', stdout); fputs(digits + 1, stdout); }
-        printf("e%c%02d", exponent < 0 ? '-' : '+', exponent < 0 ? -exponent : exponent);
-    } else if (point <= 0) {
-        fputs("0.", stdout); for (int i = point; i < 0; ++i) fputc('0', stdout); fputs(digits, stdout);
-    } else if (point >= count) {
-        fputs(digits, stdout); for (int i = count; i < point; ++i) fputc('0', stdout); fputs(".0", stdout);
-    } else {
-        fwrite(digits, 1, (size_t)point, stdout); fputc('.', stdout); fputs(digits + point, stdout);
-    }
+    char text[48];
+    fwrite(text, 1, (size_t)uni_format_float(text, x, precision), stdout);
 }
 static void uni_integer(uni_i64 x, int is_unsigned) {
     if (is_unsigned) printf("%llu", (uni_u64)x); else printf("%lld", x);
