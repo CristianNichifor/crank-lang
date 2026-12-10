@@ -7,9 +7,11 @@ from dataclasses import asdict, dataclass
 from hashlib import file_digest, sha256
 from io import BytesIO, TextIOWrapper
 import json
+import os
 from pathlib import Path
 import platform
 import sys
+from time import time_ns
 
 from frontend import Fault
 from ir import _lower_owned_fresh, lower
@@ -64,12 +66,54 @@ class CompilerIdentity:
     filesystem_encoding: str
 
 
+# ((resolved path, st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns), digest)
+# for the executable this interpreter last hashed in full, or None.
+_EXECUTABLE_DIGEST = None
+# Timestamps can be coarser than the time between two writes. A digest is only
+# reused for a file whose mtime and ctime are older than this when it was hashed,
+# so a later same-size rewrite cannot keep both timestamps (Git's racy check).
+_SETTLED_NS = 2_000_000_000
+
+
+def _file_key(path, status):
+    return (path, status.st_dev, status.st_ino, status.st_size,
+            status.st_mtime_ns, status.st_ctime_ns)
+
+
+def _executable_sha256(executable):
+    """Hash the interpreter, reusing the last digest while its metadata is unchanged.
+
+    Rewriting, replacing, truncating, retouching or chmod-ing the file changes at
+    least one key field; ctime cannot be set through utime. Any key difference,
+    a stat failure, or metadata changing while the file is read forces a full
+    rehash, and a key that was not observed stably is never reused.
+    """
+    global _EXECUTABLE_DIGEST
+    path = str(executable)
+    started = time_ns()
+    try:
+        key = _file_key(path, os.stat(executable))
+    except OSError:
+        key = None
+    cached = _EXECUTABLE_DIGEST
+    if key is not None and cached is not None and cached[0] == key:
+        return cached[1]
+    _EXECUTABLE_DIGEST = None
+    with executable.open('rb') as stream:
+        before = _file_key(path, os.fstat(stream.fileno()))
+        digest = file_digest(stream, 'sha256').hexdigest()
+        after = _file_key(path, os.fstat(stream.fileno()))
+    if (key is not None and key == before == after
+            and max(key[4], key[5]) + _SETTLED_NS <= started):
+        _EXECUTABLE_DIGEST = (key, digest)
+    return digest
+
+
 def _compiler_identity():
     # Deliberately over-invalidates: adding/changing any root Python source is a
     # change, including the loader, generic/lifetime passes and this manifest code.
     executable = Path(sys.executable).resolve(strict=True)
-    with executable.open('rb') as stream:
-        executable_sha256 = file_digest(stream, 'sha256').hexdigest()
+    executable_sha256 = _executable_sha256(executable)
     with TextIOWrapper(BytesIO()) as stream:
         text_encoding = stream.encoding
     return CompilerIdentity(str(ROOT), tuple((path.name, _digest(path.read_bytes()))

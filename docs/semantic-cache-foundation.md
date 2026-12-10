@@ -72,6 +72,15 @@ every call, including warm parse-cache calls, and discards all mutable results.
   over-invalidates unrelated root Python changes. Newly added root Python files
   also invalidate. Imported core library source is already part of the actual
   reachable source closure.
+- The Python executable is hashed in full the first time an interpreter checks
+  it. Later checks reuse that digest only while the resolved path, `st_dev`,
+  `st_ino`, `st_size`, `st_mtime_ns` and `st_ctime_ns` all match the values
+  observed when it was hashed. Any difference, or a failed `stat`, forces a full
+  rehash, and a failed `stat` also discards the stored digest. A digest is
+  stored only if the metadata stayed the same while the file was read and both
+  timestamps were at least two seconds old when hashing started, so a same-size
+  rewrite within one timestamp tick cannot reuse it. Root Python sources are
+  still read and hashed on every check.
 - `compile_path` currently has no frontend semantic option overrides. Backend
   target, optimization, LTO, profile and emission options are not inputs to this
   frontend-only identity; they still require their existing later checks and
