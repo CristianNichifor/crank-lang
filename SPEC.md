@@ -135,7 +135,9 @@ The arguments of one call apply the same rule. A `mut` argument that names a
 field path of a view-free root (`mut p.right`) holds only that path for the
 call, so another argument may read, view, or mutably pass, a place whose path
 diverges from it (`p.left[0]`, a `[]i32` view of `p.left`, `mut p.count`, or
-the element of an active `for mut item in p.left`). Paths are tracked only for
+the element of an active `for mut item in p.left`). Places under an element
+alias compare at the innermost alias both share, so `add(mut pair.count,
+pair.left[0])` and `swap(mut item, mut p.count)` are admitted. Paths are tracked only for
 the call's own arguments: a call nested inside an argument sees each outer
 root whole. An argument that reaches the whole root (`p`,
 `read(p)`), the same or a prefix path, or an index operand that reads the
