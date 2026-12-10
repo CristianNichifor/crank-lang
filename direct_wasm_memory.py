@@ -1162,6 +1162,91 @@ class MemoryEmitter(FunctionEmitter):
         address = local_get(original)
         return code + self.write(destination, self.adapt(address, source, target), target) + self.clear(address, source)
 
+    def zero_gaps(self, address, ty, written):
+        """Clear the bytes of `ty` at `address` that no (offset, size) range in
+        `written` covers: with stores per gap, or the whole value at once."""
+        size, cursor, gaps = self.layout(ty).size, 0, []
+        for offset, length in sorted(written):
+            if offset > cursor:
+                gaps.append((cursor, offset - cursor))
+            cursor = max(cursor, offset + length)
+        if cursor < size:
+            gaps.append((cursor, size - cursor))
+        code = b""
+        for offset, gap in gaps:
+            part = zero_stores(add_offset(address, offset), gap)
+            if part is None:
+                return self.zero(address, ty, stores=True)
+            code += part
+        return code
+
+    def build_into(self, destination, n, ty):
+        """Code writing literal `n` at `destination` field by field, or None.
+
+        Only for a destination that nothing else in this function reads, such
+        as the caller's result slot: each field is written as its operand is
+        evaluated, in source order, so the literal needs no frame slot and no
+        whole-value copy. Operands that need adaptation or own resources keep
+        the general path, as do niche-tagged enums."""
+        k = n.kind
+        if k not in {"array", "record", "variant"} or n.attrs["resolved"] != ty or self.owns(ty):
+            return None
+        layout = self.layout(ty)
+        written = []
+        if k == "variant":
+            record = self.backend.ir.records[ty.name]
+            if niche_tag(record):
+                return None
+            operands = n.children
+            targets = [record.children[n.attrs["tag"] - 1].attrs["type"]] if operands else []
+            offsets = [layout.offset("payload", "v_" + str(n.attrs["tag"]))] if operands else []
+            written.append((layout.offset("tag"), self.layout(Ty("u32")).size))
+        elif k == "record":
+            operands = list(n.attrs["fields"].values())
+            fields = {f.value: f.attrs["type"] for f in self.backend.ir.records[ty.name].children}
+            targets = [fields[name] for name in n.attrs["fields"]]
+            offsets = [layout.offset("f_" + name) for name in n.attrs["fields"]]
+        else:
+            operands = n.children
+            targets = [ty.elem] * len(operands)
+            offsets = [i * self.layout(ty.elem).size for i in range(len(operands))]
+        if any(operand.attrs["resolved"] != target or self.owns(target)
+               for operand, target in zip(operands, targets)):
+            return None
+        code = self.store_tag(destination, ty, n.attrs["tag"]) if k == "variant" else b""
+        for operand, target, offset in zip(operands, targets, offsets):
+            code += self.write_into(add_offset(destination, offset), operand, target)
+            written.append((offset, self.layout(target).size))
+        return self.zero_gaps(destination, ty, written) + code
+
+    def call_into(self, destination, n, ty):
+        """Code calling `n` with `destination` as its result slot, or None."""
+        if n.kind != "call" or n.attrs["resolved"] != ty or not is_aggregate(ty) or self.owns(ty):
+            return None
+        name, _ = self.backend.ir.call_parts(n)
+        if (name not in self.backend.functions or name not in self.backend.ir.functions
+                or name in self.backend.internal_results or name in IO_INTRINSICS):
+            return None
+        return self.invoke(n, into=destination)
+
+    def write_into(self, destination, n, ty):
+        """Write the value of `n` at a destination nothing else reads.
+
+        Literals are built in place, calls return into it, and a named
+        aggregate is copied from its storage without a snapshot: nothing runs
+        between reading the source and writing the destination."""
+        if is_aggregate(ty) and n.attrs["resolved"] == ty and not self.owns(ty):
+            built = self.build_into(destination, n, ty)
+            if built is None:
+                built = self.call_into(destination, n, ty)
+            if built is not None:
+                return built
+            if n.kind == "name":
+                storage = self.name_storage(n.value)
+                if not isinstance(storage, int):
+                    return self.write(destination, storage, ty)
+        return self.write(destination, self.expr(n), ty)
+
     def return_aggregate(self, node, ty):
         destination = local_get(0)
         if ty.name == "slice" and node.kind == "call" and node.attrs["resolved"] == ty:
@@ -1189,6 +1274,9 @@ class MemoryEmitter(FunctionEmitter):
                         return (self.zero(destination, ty, stores=True)
                                 + self.write_static_failure(destination, ty, args[0].value, args[0]))
                     return self.write_failure(destination, ty, self.expr(args[0]))
+        if ty.name != "slice" and node.attrs["resolved"] == ty and not self.owns(ty):
+            # The caller's fresh result slot is not reachable from this frame.
+            return self.write_into(destination, node, ty)
         return self.transfer(destination, node, ty)
 
     def emit_expr(self, n):
@@ -1770,8 +1858,8 @@ class MemoryEmitter(FunctionEmitter):
         code += OP["else"] + self.data(address, source_ty) + call(self.backend.allocator.release)
         return code + OP["end"] + self.clear(address, source_ty) + result
 
-    def invoke(self, n):
-        code = self.invoke_call(n)
+    def invoke(self, n, into=None):
+        code = self.invoke_call(n, into)
         if not self.param_caches:
             return code
         # The borrow is exclusive: a callee reaches the caller's storage only
@@ -1787,7 +1875,10 @@ class MemoryEmitter(FunctionEmitter):
                           for cache in lent)
         return self.flush_params(lent) + code + reload
 
-    def invoke_call(self, n):
+    def invoke_call(self, n, into=None):
+        """Code calling `n`; an aggregate result lands in a fresh slot whose
+        address is left on the stack, or, given `into`, at that address with
+        nothing left on the stack."""
         name, args = self.backend.ir.call_parts(n)
         ty = n.attrs["resolved"]
         if name in IO_INTRINSICS:
@@ -1931,12 +2022,17 @@ class MemoryEmitter(FunctionEmitter):
                         parts[i] = self.adapt(parts[i], step.source_type, step.target_type)
                 elif step.kind == StepKind.INVOKE:
                     internal = name in self.backend.internal_results
-                    result = self.slot(ty) if is_aggregate(ty) and not internal else b""
+                    if into is not None:
+                        result = into
+                    else:
+                        result = self.slot(ty) if is_aggregate(ty) and not internal else b""
                     code = result + b"".join(parts)
                     required = fn.attrs.get("using")
                     if required:
                         code += next(address for cap, address in reversed(self.capabilities) if cap == required)
                     code += call(self.backend.functions[name])
+                    if into is not None:
+                        return code
                     return self.internal_result(n, code, ty) if internal else code + result
                 elif step.kind not in {StepKind.CAPTURE_ADDRESS, StepKind.CAPTURE_VALUE}:
                     self.backend.fail(n, f"unsupported call step {step.kind}")
@@ -1989,7 +2085,10 @@ class MemoryEmitter(FunctionEmitter):
                 pass
             elif step.kind == StepKind.INVOKE:
                 internal = name in self.backend.internal_results
-                result = self.slot(ty) if is_aggregate(ty) and not internal else None
+                if into is not None:
+                    result = into
+                else:
+                    result = self.slot(ty) if is_aggregate(ty) and not internal else None
                 if result is not None:
                     code += result
                 code += b"".join(local_get(values[j]) for j in range(len(args)))
@@ -1997,6 +2096,8 @@ class MemoryEmitter(FunctionEmitter):
                 if required:
                     code += next(address for cap, address in reversed(self.capabilities) if cap == required)
                 code += call(self.backend.functions[name])
+                if into is not None:
+                    return code
                 if internal:
                     code = self.internal_result(n, code, ty)
                 if result is not None:
