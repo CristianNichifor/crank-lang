@@ -1255,7 +1255,7 @@ class MemoryEmitter(FunctionEmitter):
         code += local_get(pointer) + OP["if"] + BLOCK_VOID
         code += payload + local_get(pointer) + memory_op("i32.store", offset=self.layout(buffer_ty).offset("data"))
         code += payload + local_get(length) + store(Ty("usize"), self.layout(buffer_ty).offset("capacity"))
-        if name != "buffer_reserve":
+        if name not in {"buffer_reserve", "slab_reserve"}:
             code += payload + local_get(length) + store(Ty("usize"), self.layout(buffer_ty).offset("len"))
         if name == "clone":
             code += local_get(pointer) + self.data(local_get(source), buffer_ty) + size + OP["i32.wrap_i64"] + memory_copy()
@@ -1291,7 +1291,7 @@ class MemoryEmitter(FunctionEmitter):
         code += error + const(length_bytes, "i64") + store(Ty("usize"), string.offset("len"))
         return code
 
-    def push_buffer(self, n, destination, item, *, propagate=False):
+    def push_buffer(self, n, destination, item, *, propagate=False, full="buffer full"):
         buffer_ty = destination.attrs["resolved"]
         element = item.attrs["resolved"]
         ty = n.attrs["resolved"]
@@ -1331,7 +1331,7 @@ class MemoryEmitter(FunctionEmitter):
                 code += self.write_static_failure(local_get(0), target, "buffer full", n)
                 code += self.emit_unwind(0) + self.epilogue() + OP["return"]
         else:
-            code += self.write_static_failure(result, ty, "buffer full", n)
+            code += self.write_static_failure(result, ty, full, n)
         code += OP["else"]
         if value is None:
             part, slot = self.capture(self.element(buffer, buffer_ty, length), Ty("u32"))
@@ -1341,6 +1341,8 @@ class MemoryEmitter(FunctionEmitter):
         else:
             code += self.write(self.element(buffer, buffer_ty, length), value, element)
             code += self.clear(value, element)
+        if result is not None and ty.elem != VOID:
+            code += result + length + OP["i32.wrap_i64"] + store(ty.elem, self.layout(ty).offset("value"))
         code += buffer + length + const(1, "i64") + OP["i64.add"] + store(Ty("usize"), layout.offset("len"))
         return code + OP["end"] + (b"" if result is None else result)
 
@@ -1665,8 +1667,13 @@ class MemoryEmitter(FunctionEmitter):
         if name == "buffer_capacity":
             buffer_type = args[0].attrs["resolved"]
             return self.base_place(args[0]) + load(ty, self.layout(buffer_type).offset("capacity"))
-        if name in {"buffer", "buffer_fill", "buffer_reserve", "clone"}:
+        if name in {"buffer", "buffer_fill", "buffer_reserve", "slab_reserve", "clone"}:
             return self.allocate_buffer(n, args, name)
+        if name == "slab_push":
+            return self.push_buffer(n, args[0].children[0], args[1], full="slab full")
+        if name == "slab_clear":
+            value = args[0].children[0]
+            return self.place(value) + const(0, "i64") + store(Ty("usize"), self.layout(value.attrs["resolved"]).offset("len"))
         if name == "buffer_push":
             return self.push_buffer(n, args[0].children[0], args[1])
         if name == "buffer_pop":

@@ -215,7 +215,8 @@ class Ty:
     def __str__(self):
         if self.name == "array": return f"[{self.size}]{self.elem}"
         if self.name == "slice": return f"[]{self.elem}"
-        if self.name == "buffer": return f"Buffer({self.elem})"
+        if self.name == "buffer": return f"{'Slab' if self.size == 'slab' else 'Buffer'}({self.elem})"
+        if self.size == "id": return f"Id({self.elem})"
         if self.name == "error": return f"!{self.elem}"
         if self.name == "ref": return f"ref {self.elem}"
         if self.args: return f"{self.name}({', '.join(map(str, self.args))})"
@@ -232,7 +233,8 @@ _USIZE = Ty("usize")
 _TYPE_TYPE = Ty("Type")
 NUMBERS = {"i32", "i64", "u8", "u32", "u64", "usize", "f32", "f64"}
 TYPES = NUMBERS | {"bool", "str", "void", "Type", "ByteBuf", "Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
-BUFFER_TYPE_OPERANDS = {"buffer", "buffer_reserve"}
+BUFFER_TYPE_OPERANDS = {"buffer", "buffer_reserve", "slab_reserve"}
+SLAB_INTRINSICS = {"slab_reserve", "slab_push", "slab_clear", "id_index"}
 # Checker membership tests on hot paths; spelled once instead of per call.
 _SCALAR_NAMES = frozenset(NUMBERS | {"bool"})
 _PRINTABLE_SCALARS = frozenset(NUMBERS | {"bool", "str"})
@@ -248,7 +250,7 @@ def _integer_range(name):
 
 
 _INTEGER_RANGES = {name: _integer_range(name) for name in NUMBERS if not name.startswith("f")}
-TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "arena_reserve": 1, "allocator_reserve": 1}
+TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "slab_reserve": 0, "arena_reserve": 1, "allocator_reserve": 1}
 ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
 ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity"}
 ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_reserve", "arena_remaining", "arena_reset"}
@@ -263,7 +265,25 @@ RESERVED_DECLARATIONS = TYPES | {"key_hash", "key_equal", "key_policy_check","pr
                                  "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations", "identity_token",
                                  "buffer_capacity", "Buffer", "read_stdin", "write_stdout",
-                                 "view", "IO"} | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
+                                 "view", "IO", "Slab", "Id"} | SLAB_INTRINSICS | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
+
+
+def slab_type(element):
+    """Slab(T): a Buffer(T) layout with a distinct, append-only type."""
+    return Ty("buffer", element, "slab")
+
+
+def id_type(element):
+    """Id(T): a u32 layout that only slab_push can mint."""
+    return Ty("u32", element, "id")
+
+
+def is_slab(ty):
+    return ty.name == "buffer" and ty.size == "slab"
+
+
+def is_id(ty):
+    return ty.name == "u32" and ty.size == "id"
 
 
 def type_operand(node):
@@ -275,6 +295,10 @@ def type_operand(node):
         args = tuple(type_operand(arg) for arg in node.children[1:])
         if name == "Buffer" and len(args) == 1:
             return Ty("buffer", args[0])
+        if name == "Slab" and len(args) == 1:
+            return slab_type(args[0])
+        if name == "Id" and len(args) == 1:
+            return id_type(args[0])
         if args:
             return Ty(name, args=args)
     raise Fault("E130", "Expected a named type or explicit type application", node.token)
@@ -462,6 +486,9 @@ class Parser:
         if name == "Buffer":
             self.expect("("); element = self.typ(); self.expect(")")
             return Ty("buffer", element)
+        if name in {"Slab", "Id"}:
+            self.expect("("); element = self.typ(); self.expect(")")
+            return slab_type(element) if name == "Slab" else id_type(element)
         if self.accept("("):
             args = [self.typ()]
             while self.accept(","): args.append(self.typ())
@@ -1066,13 +1093,13 @@ class Checker:
             self.require_viewable(got, node)
         if want.name == "error" and got.name != "error":
             return self.expect_type(want.elem, got, node)
-        if node.kind == "prefix" and node.value == "-" and node.children[0].kind == "literal" and type(node.children[0].value) in _NUMERIC_LITERAL_TYPES and want.name in NUMBERS:
+        if node.kind == "prefix" and node.value == "-" and node.children[0].kind == "literal" and type(node.children[0].value) in _NUMERIC_LITERAL_TYPES and want.name in NUMBERS and not is_id(want):
             literal = Node("literal", node.token, -node.children[0].value)
             self.expect_type(want, got, literal)
             node.attrs["resolved"] = want
             node.children[0].attrs["resolved"] = want
             return
-        if node.kind == "literal" and type(node.value) in _NUMERIC_LITERAL_TYPES and want.name in NUMBERS:
+        if node.kind == "literal" and type(node.value) in _NUMERIC_LITERAL_TYPES and want.name in NUMBERS and not is_id(want):
             if want.name.startswith("f") or type(node.value) is int:
                 if not want.name.startswith("f"):
                     low, high = _INTEGER_RANGES[want.name]
@@ -1551,6 +1578,14 @@ class Checker:
             source = n.children[0]
             base = self.read_through(source, self.expr(source, projection_base=True), owning=True); idx = self.expr(n.children[1])
             if base.name not in {"array", "slice", "buffer"}: self.fail("E103", "Indexing requires an array or slice", n)
+            lowered = n.children[1].kind == "cast" and n.children[1].attrs.get("id_index")
+            if is_slab(base):
+                if not lowered:
+                    if idx != id_type(base.elem): self.fail("E223", f"A {base} is indexed by Id({base.elem}), found {idx}", n)
+                    token = n.children[1].token
+                    n.children[1] = Node("cast", token, None, [n.children[1]],
+                                         {"type": Ty("usize"), "resolved": Ty("usize"), "id_index": True})
+            elif is_id(idx) or lowered: self.fail("E223", "An Id indexes only its Slab", n)
             if idx.name not in _INTEGER_NAMES: self.fail("E103", "Index must be an integer", n)
             if source.attrs.get("owning_element_projection") or self.owning_element(base.elem):
                 n.attrs["owning_element_projection"] = True
@@ -1563,6 +1598,8 @@ class Checker:
         if k == "cast":
             source = self.value_expr(n.children[0]); target = n.attrs["type"]
             self.valid_type(target, n)
+            if is_id(target) or (is_id(source) and not n.attrs.get("id_index")):
+                self.fail("E224", "An Id is not a number: use id_index to read it; only slab_push creates one", n)
             if source.name not in NUMBERS or target.name not in NUMBERS: self.fail("E103", "Only numeric casts are supported", n)
             return target
         if k == "prefix":
@@ -1593,6 +1630,8 @@ class Checker:
             at = self.expr(a); bt = self.expr(b)
             if n.value != "catch":
                 at = self.read_through(a, at); bt = self.read_through(b, bt)
+            if n.value not in {"catch", "==", "!="} and (is_id(at) or is_id(bt)):
+                self.fail("E224", "An Id is not a number: use id_index to read it; only slab_push creates one", n)
             if n.value == "catch":
                 if at.name != "error": self.fail("E151", "catch requires an error union", n)
                 self.expect_type(at.elem, bt, b); return at.elem
@@ -1743,6 +1782,39 @@ class Checker:
             if self.buffer_element_kind(element, site=args[1]) not in {"copy", "dependent"}:
                 self.fail("E122", f"buffer_fill requires a concrete copyable element, found {element}", args[1])
             return Ty("error", Ty("buffer", element))
+        if name == "slab_reserve":
+            if len(args) != 2 or args[0].kind != "name":
+                self.fail("E108", "slab_reserve expects an element type and a capacity", n)
+            element = args[0].attrs.get("comptime_type", Ty(args[0].value))
+            if self.buffer_element_kind(element, site=args[0]) not in {"copy", "dependent"}:
+                self.fail("E220", "slab_reserve requires a copyable element type", args[0])
+            self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
+            return Ty("error", slab_type(element))
+        if name in {"slab_push", "slab_clear"}:
+            if len(args) != (2 if name == "slab_push" else 1):
+                self.fail("E108", f"{name} expects a mutable slab" + (" and an item" if name == "slab_push" else ""), n)
+            target = args[0]
+            if target.kind != "prefix" or target.value != "mut":
+                self.fail("E111", f"{name} requires an explicit mut slab argument", target)
+            place = target.children[0]
+            ty = self.expr(place, projection_base=True)
+            self.check_projection(place, ty, owning_ok=True)
+            if not is_slab(ty):
+                self.fail("E221", f"{name} requires a Slab", place)
+            self.mutable(place, owning_ok=True)
+            if name == "slab_clear":
+                return VOID
+            self.expect_type(ty.elem, self.expr(args[1]), args[1])
+            return Ty("error", id_type(ty.elem))
+        if name == "id_index":
+            if len(args) != 1:
+                self.fail("E108", "id_index expects one Id", n)
+            if not is_id(self.value_expr(args[0])):
+                self.fail("E222", "id_index requires an Id", args[0])
+            # An Id has the u32 layout, so every backend lowers this as a widening cast.
+            n.kind, n.value, n.children = "cast", None, [args[0]]
+            n.attrs["type"] = Ty("usize"); n.attrs["id_index"] = True
+            return Ty("usize")
         if name == "buffer_reserve":
             if len(args) != 2 or args[0].kind != "name":
                 self.fail("E108", "buffer_reserve expects an element type and a capacity", n)
@@ -1776,6 +1848,8 @@ class Checker:
             self.check_projection(place, ty, owning_ok=True)
             if ty.name != "buffer" or self.buffer_element_kind(ty.elem, site=place) not in {"owning", "copy", "dependent"}:
                 self.fail("E122", f"{name} requires a buffer with copyable or eligible owning elements", place)
+            if is_slab(ty):
+                self.fail("E221", f"{name} requires a Buffer: a Slab is append-only", place)
             self.mutable(place, owning_ok=True)
             if name == "buffer_pop":
                 return Ty("error", ty.elem)
