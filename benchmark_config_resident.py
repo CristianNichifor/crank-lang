@@ -160,7 +160,8 @@ if __name__ == "__main__" and len(sys.argv)>1 and sys.argv[1] == "_build":
     try:
         build_variant(Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]), sys.argv[5])
     except subprocess.CalledProcessError as error:
-        sys.stderr.buffer.write(error.stderr or b"")
+        stderr = error.stderr or b""
+        sys.stderr.buffer.write(stderr.encode() if isinstance(stderr, str) else stderr)
         raise SystemExit(error.returncode)
     raise SystemExit(0)
 
