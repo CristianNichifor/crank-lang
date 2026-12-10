@@ -129,6 +129,8 @@ class SessionNativeEvidenceTests(unittest.TestCase):
         from frontend import Parser, native_only_feature_token
         program = Parser('fn main()->i32 { return 7 }').program()
         self.assertIsNone(native_only_feature_token(program))
+        nested = Parser('fn nested(x:[]NativeAllocator)->i32 { return 1 }').program()
+        self.assertIs(native_only_feature_token(nested), nested.children[0].attrs['params'][0].token)
         unsafe_function = Parser('fn hidden()->i32 { unsafe { return 9 } }').program().children[0]
         program.children.append(unsafe_function)
         self.assertIsNotNone(native_only_feature_token(program))
