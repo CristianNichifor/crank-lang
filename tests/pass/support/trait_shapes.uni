@@ -1,0 +1,8 @@
+module support.trait_shapes
+export trait Eq { fn eq(self: ref Self, other: ref Self) -> bool }
+export trait Area { fn area(self: ref Self) -> !i32 }
+export type Tag { raw: u8 }
+impl Eq for i32 { fn eq(self: ref i32, other: ref i32) -> bool { return self == other } }
+impl Eq for Tag { fn eq(self: ref Tag, other: ref Tag) -> bool { return self.raw == other.raw } }
+export fn same(comptime T: Type, a: ref T, b: ref T) -> bool where T: Eq { return a.eq(b) }
+export fn area_or(comptime T: Type, shape: ref T, fallback: i32) -> i32 where T: Area { return shape.area() catch fallback }
