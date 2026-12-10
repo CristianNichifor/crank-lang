@@ -779,7 +779,9 @@ class MemoryEmitter(FunctionEmitter):
                     else:
                         offset = layout.offset("payload", "v_" + str(n.attrs["tag"]))
                     code += add_offset(destination, offset) + self.expr(operand)
-                code += self.zero(destination, ty)
+                # A record whose fields tile it leaves no padding to zero.
+                if not (k == "record" and sum(self.layout(t).size for t in targets) == layout.size):
+                    code += self.zero(destination, ty)
                 if k == "variant":
                     code += destination + const(n.attrs["tag"], "i32") + store(Ty("u32"))
                 code += b"".join([self.store_value(target) for target in reversed(targets)])
