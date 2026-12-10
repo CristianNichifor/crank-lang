@@ -20,14 +20,14 @@ fn build(nodes: mut Slab(Node), depth: i32) -> !Id(Node) {
     return id
 }
 
-fn check(nodes: mut Slab(Node), id: Id(Node)) -> i64 {
+fn check(nodes: ref Slab(Node), id: Id(Node)) -> i64 {
     let node = nodes[id]
     match node.left {
         Child.None { return 1 }
         Child.Some(left) {
             match node.right {
                 Child.None { return 1 }
-                Child.Some(right) { return 1 + check(mut nodes, left) + check(mut nodes, right) }
+                Child.Some(right) { return 1 + check(nodes, left) + check(nodes, right) }
             }
         }
     }
@@ -36,7 +36,7 @@ fn check(nodes: mut Slab(Node), id: Id(Node)) -> i64 {
 fn tree_check(depth: i32) -> !i64 {
     mut nodes = try slab_reserve(Node, ((1 as usize) << ((depth + 1) as usize)) - 1)
     let root = try build(mut nodes, depth)
-    return check(mut nodes, root)
+    return check(nodes, root)
 }
 
 // Decimal maximum depth from 4 through 20, optional trailing LF.
@@ -71,7 +71,7 @@ fn run() -> !i32 using IO {
         print(iterations, "trees of depth", depth, "check", total)
         depth += 2
     }
-    print("long lived tree of depth", n, "check", check(mut long_lived, long_root))
+    print("long lived tree of depth", n, "check", check(long_lived, long_root))
     return 0
 }
 
