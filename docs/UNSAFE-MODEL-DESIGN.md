@@ -135,7 +135,7 @@ function may:
 - move out of a borrowed place, use a moved value, skip a `defer` or leak an
   owner: affine and cleanup checks run unchanged;
 - let a view outlive its origin: a raw-derived slice has the enclosing
-  `unsafe` block as origin (D5 section 2) and escaping it is **E321**;
+  `unsafe` block as origin (D5 section 2) and escaping it is **E371**;
 - index out of bounds, overflow an integer or ignore a failure: bounds and
   overflow traps and the `try` rule are unchanged, also on raw-derived
   slices;
@@ -143,17 +143,17 @@ function may:
 - fabricate an owner, a slice header, an allocator, a capability or an enum
   from bytes. Owners cross only through D5 `give`; capabilities only
   through their constructors (D3 E141);
-- cast a pointer to or from a function (**E327**); callbacks use D5 `CFn`.
+- cast a pointer to or from a function (**E377**); callbacks use D5 `CFn`.
 
 A wrapper function hides its `unsafe` block; calling it authorises nothing
 in the caller (`SPEC.md:734-735`). There is no `unsafe fn`: a function whose
 callers must uphold a precondition takes a `Ptr` parameter, and D5 E214
 already confines `Ptr` in signatures to non-exported, unsafe-containing
 functions. An `unsafe` block that contains none of the five operations is
-**W320** (unused unsafe), so the marker never overstates.
+**W370** (unused unsafe), so the marker never overstates.
 
 Collections (owner decision 2026-12-10): `base:` and `vendor:` may contain
-`unsafe`; `core:` may not (**E324**), which keeps the standard library and
+`unsafe`; `core:` may not (**E374**), which keeps the standard library and
 the self-hosted compiler (DESIGN-ORDER principle 7, "uses no `unsafe`") inside
 the checked language. Application modules may, and D6 reports it per
 dependency (E805).
@@ -166,7 +166,7 @@ dependency (E805).
 *plain data*: integers, floats, `bool`, fixed arrays of plain data,
 `extern "C" type` records (D5) and `Ptr`/`MutPtr` themselves. Owners,
 slices, `str`, error unions, enums, contexts, capabilities and ordinary
-records are not admitted (**E320**): their layout is not a public ABI
+records are not admitted (**E370**): their layout is not a public ABI
 (`SPEC.md:562-563`) and their validity cannot be checked on read.
 
 A pointer is one machine word: 8 bytes native, 4 bytes wasm32, matching the
@@ -304,7 +304,7 @@ Crank has no `undefined`. Safe code cannot observe an unwritten byte
 - **I2.** A typed read yields a valid value or traps: `bool` must be 0 or 1
   (D5-1 decided the checked load); integers, floats and pointers accept every
   bit pattern; padding bytes of an `extern "C" type` are not read as data.
-  Because enums and owners are not pointees (E320) there is no other invalid
+  Because enums and owners are not pointees (E370) there is no other invalid
   value to produce.
 - **I3.** Guest allocations handed out through `ptr.of_mut` are already
   initialised, since a slice covers only committed elements.
@@ -326,7 +326,7 @@ construct, upholds P1-P4, A1-A4, U7 and I1-I2. The language helps as follows.
    module's `destroy` function, called by the caller or by `defer`. A view
    into foreign memory leaves the wrapper only as a copy, or as a slice whose
    origin is a parameter (the inferred-origin rule, `SPEC.md:345-352`), never
-   as a raw-derived slice (E321).
+   as a raw-derived slice (E371).
 3. **Allocation is explicit.** A wrapper that allocates takes an
    `Allocator` argument or a D5 `give ... in A` contract. Raw memory never
    carries an implicit allocator.
@@ -418,7 +418,7 @@ fn main_device() {
   exactly one access of exactly that width at `base + offset`, in program
   order relative to every other `mmio` call. `offset + N/8 <= len` and
   alignment to the width are checked: at compile time when the offset is a
-  constant (**E323**), otherwise by a bounds trap. Reads take the region
+  constant (**E373**), otherwise by a bounds trap. Reads take the region
   read-only, writes take it `mut`, so register write races are excluded by
   the existing exclusivity rule.
 - No other operation is volatile. `ptr.read` over device memory is a rule
@@ -428,7 +428,7 @@ fn main_device() {
 - Target gating: `base:mmio` needs a freestanding profile that grants raw
   addresses. Today the only freestanding profile is Wasm
   (`docs/FREESTANDING.md:1`), where linear memory holds no devices, so
-  `mmio.region` is **E322** on both Wasm backends and in hosted native
+  `mmio.region` is **E372** on both Wasm backends and in hosted native
   builds until a native freestanding target exists. Wasm programs reach
   devices through host imports (`HOST-ABI.md`).
 
@@ -437,9 +437,9 @@ fn main_device() {
 | D5 feature | Needs from this document | Slice |
 | --- | --- | --- |
 | `extern "C" type` by value (D5 slices 1-2) | nothing; no pointers involved | none |
-| `Ptr`/`MutPtr`/`Opaque` and intrinsics (D5 slice 3) | sections 5.1-5.6: admitted pointees (E320), `base:ptr` names, P1-P4, A1-A4, memcpy lowering, checked `bool` | S1-S2 |
+| `Ptr`/`MutPtr`/`Opaque` and intrinsics (D5 slice 3) | sections 5.1-5.6: admitted pointees (E370), `base:ptr` names, P1-P4, A1-A4, memcpy lowering, checked `bool` | S1-S2 |
 | Records read through pointers | U5 (no TBAA) so `ptr.cast(c, Header)` then `ptr.read` is defined; U7 | S2 |
-| Callbacks (D5 slice 4) | pointer arguments obey A4 inside the callback; user data is `MutPtr(Opaque)`; no function/pointer casts (E327) | S2 |
+| Callbacks (D5 slice 4) | pointer arguments obey A4 inside the callback; user data is `MutPtr(Opaque)`; no function/pointer casts (E377) | S2 |
 | `take`/`give` (D5 slice 5) | I1-I2 for the returned triple; D5 validates it | S2 |
 | WIT/WASI (D5 slices 6-9) | nothing: canonical ABI lifting is compiler-generated, not user `unsafe` | none |
 
@@ -461,7 +461,7 @@ independent of this document.
 | `bool` read | R024 | compare and trap | same | compare and `unreachable` |
 | `--check-unsafe` | always on | null and alignment tests before access | same | same |
 | `extern "C"` call | E212 | direct call (today) | E212 | E212 |
-| `mmio.read_uN` / `write_uN` | device model: byte array plus an ordered access log | `*(volatile uintN_t *)(base + off)` | E322 | E322 |
+| `mmio.read_uN` / `write_uN` | device model: byte array plus an ordered access log | `*(volatile uintN_t *)(base + off)` | E372 | E372 |
 
 Notes:
 
@@ -496,7 +496,7 @@ Notes:
   moves or changes.
 - **Traits (`feat/traits-2`).** `Ptr(T)` implements no trait and cannot be
   a `dyn` capture or an erased value. A generic `fn f(comptime T: Type)`
-  may form `Ptr(T)`; admissibility (E320) is checked after substitution,
+  may form `Ptr(T)`; admissibility (E370) is checked after substitution,
   like other layout rules (`SPEC.md:74`). There is no `Send`-style marker
   trait.
 - **Interop (D5).** Section 9. Renames D5's bare intrinsics to `base:ptr`
@@ -583,13 +583,13 @@ count-gated benchmark, and changes no count in programs that do not use it
 
 | Slice | Scope | Depends on | Measurable exit |
 | --- | --- | --- | --- |
-| S0 | SPEC text for U1, the may/may-not list, W320; no behaviour change except the warning | none | W320 fixture; `python3 bench_changed.py --base origin/dev --candidate HEAD --samples 1 --max-count-increase 1` reports zero changed counts |
-| S1 | `Ptr`/`MutPtr`/`Opaque` types, E320, safe `base:ptr` functions, interpreter allocation model with R020-R022; E212 narrowed to `extern` | S0, collections roots | one rejection fixture per code; emitted C and Wasm byte-identical for every existing example (hash comparison in the fixture) |
+| S0 | SPEC text for U1, the may/may-not list, W370; no behaviour change except the warning | none | W370 fixture; `python3 bench_changed.py --base origin/dev --candidate HEAD --samples 1 --max-count-increase 1` reports zero changed counts |
+| S1 | `Ptr`/`MutPtr`/`Opaque` types, E370, safe `base:ptr` functions, interpreter allocation model with R020-R022; E212 narrowed to `extern` | S0, collections roots | one rejection fixture per code; emitted C and Wasm byte-identical for every existing example (hash comparison in the fixture) |
 | S2 | `ptr.of`, `of_mut`, `read`, `write`, `offset`, `cast`, `copy`, the `_unaligned` pair on four backends; loan taken by `of_mut`; R023-R025 | S1 | benchmark `ptr-sum` (sum a `[]u32` through `ptr.read` + `ptr.offset`) executes no more instructions than the indexed C loop on native and no more than Clang Wasm on Direct Wasm, by `bench_changed.py` and `wasm_instruction_profile.py`; emitted native loop contains one load and no `memcpy` call (`objdump` check in the fixture) |
-| S3 | `slice_from_raw`, `mut_slice_from_raw`, block origin, E321; unblocks D5 slice 3 | S2 | escape fixtures rejected; D5 `checksum` example passes native and the sanitised build |
+| S3 | `slice_from_raw`, `mut_slice_from_raw`, block origin, E371; unblocks D5 slice 3 | S2 | escape fixtures rejected; D5 `checksum` example passes native and the sanitised build |
 | S4 | `--check-unsafe` on the three compiled backends; conformance runs unsafe fixtures under it with ASan/UBSan | S2 | each of R020 and R023 has a fixture that traps identically on four backends; default-build counts unchanged by the flag's existence |
-| S5 | E324 (`core:` has no `unsafe`), E327, Safety-comment listing in tooling | S1, D6 | `rg -n "unsafe" core/` is empty and enforced by a test |
-| S6 | `base:mmio`: `Region`, E322, E323, interpreter device model, native volatile lowering | S1, a native freestanding target | fixture asserts the ordered access log in the interpreter equals the count of volatile loads and stores in the emitted object (one per call, none merged at `-O3`) |
+| S5 | E374 (`core:` has no `unsafe`), E377, Safety-comment listing in tooling | S1, D6 | `rg -n "unsafe" core/` is empty and enforced by a test |
+| S6 | `base:mmio`: `Region`, E372, E373, interpreter device model, native volatile lowering | S1, a native freestanding target | fixture asserts the ordered access log in the interpreter equals the count of volatile loads and stores in the emitted object (one per call, none merged at `-O3`) |
 
 S0-S3 are what D5 needs. S6 is blocked on a target that does not exist and
 should not be scheduled before it.
@@ -597,26 +597,23 @@ should not be scheduled before it.
 ## 14. Diagnostic codes
 
 The registry in `docs/DESIGN-ORDER.md` section 3 (branch
-`docs/design-order`) assigns up to E300-E309 and then E800. Branch
-`docs/typed-errors-design` uses E310-E319 and E399 without a registry row
-(`git grep -o "E3[1-9][0-9]" origin/docs/typed-errors-design`). This design
-therefore takes **E320-E329 and W320-W329**, the next free block. The
-registry is not edited here; the owner adds the row. Other design branches
-being written in parallel may claim the same block; the registry owner
-resolves that by renumbering whichever lands second.
+`docs/design-order`) is stale: several designs written in parallel collided
+on the ranges after E309. The coordinator assigned this design
+**E370-E379 and W370-W379** on 2026-12-10 (interop keeps E320-E329). The
+registry is not edited here; the owner adds the row.
 
 | Code | Meaning |
 | --- | --- |
-| E320 | pointee type not admitted in `Ptr(T)`/`MutPtr(T)` (owner, slice, `str`, error union, enum, context, capability, ordinary record) |
-| E321 | raw-derived slice escapes its `unsafe` block (returned, stored, captured by `defer` past the block) |
-| E322 | `base:mmio` on a target or profile without raw addresses |
-| E323 | constant `mmio` offset out of the region or misaligned for the access width; region with zero length or overflowing range |
-| E324 | `unsafe` block or `extern` declaration in a `core:` module |
-| E325 | `base:ptr` unsafe operation outside lexical `unsafe` when D5's E214 is not yet in the tree (S1-S2 only; folds into E214 when D5 slice 3 lands) |
-| E326 | reserved |
-| E327 | cast between a pointer and a function or `CFn` |
-| E328-E329 | reserved |
-| W320 | `unsafe` block containing no operation that needs it |
+| E370 | pointee type not admitted in `Ptr(T)`/`MutPtr(T)` (owner, slice, `str`, error union, enum, context, capability, ordinary record) |
+| E371 | raw-derived slice escapes its `unsafe` block (returned, stored, captured by `defer` past the block) |
+| E372 | `base:mmio` on a target or profile without raw addresses |
+| E373 | constant `mmio` offset out of the region or misaligned for the access width; region with zero length or overflowing range |
+| E374 | `unsafe` block or `extern` declaration in a `core:` module |
+| E375 | `base:ptr` unsafe operation outside lexical `unsafe` when D5's E214 is not yet in the tree (S1-S2 only; folds into E214 when D5 slice 3 lands) |
+| E376 | reserved |
+| E377 | cast between a pointer and a function or `CFn` |
+| E378-E379 | reserved |
+| W370 | `unsafe` block containing no operation that needs it |
 
 Existing codes kept as they are: E210, E211, E212 (narrowed in S1 to
 `extern` and `native_allocator`), and D5's E213-E217. Runtime traps
@@ -637,9 +634,9 @@ R020-R025 are in section 7.
    on every raw load in emitted C, which C cannot express, and the interpreter
    would have to invent values. Forbidding costs nothing and is checkable
    (R024).
-4. **E214 scope versus E325.** Recommendation: land D5's E214 with S2 instead
-   of introducing E325, if the owner accepts pulling that one diagnostic
-   forward from D5 slice 3. E325 exists only so S1-S2 do not depend on D5.
+4. **E214 scope versus E375.** Recommendation: land D5's E214 with S2 instead
+   of introducing E375, if the owner accepts pulling that one diagnostic
+   forward from D5 slice 3. E375 exists only so S1-S2 do not depend on D5.
 5. **Native freestanding target for `base:mmio`.** Recommendation: do not
    schedule S6 until a bare-metal native target is on the roadmap; keep the
    section as the reserved design so `volatile` is never added as a pointer
