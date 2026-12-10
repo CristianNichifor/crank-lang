@@ -1,0 +1,12 @@
+// expect: E171
+import core.text.{bytes}
+
+fn pick(flag: bool) -> str {
+    if flag { return "ab" }
+    return "abc"
+}
+
+fn main() {
+    let b = bytes(pick(true))
+    print(b.len)
+}

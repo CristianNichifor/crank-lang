@@ -66,6 +66,7 @@ DIRECT_REQUIRED = {
     "tests/pass/bytebuf.uni", "examples/bytebuf-join.uni",
     "tests/pass/utf8-validation.uni", "examples/utf8-echo.uni",
     "tests/pass/str-bytes-view.uni", "tests/trap/str-bytes-view-bounds.uni",
+    "tests/pass/text-str-bytes.uni", "tests/pass/function-value-intrinsic-names.uni",
     "tests/pass/selfhost-lexer.uni",
     "tests/pass/selfhost-parser.uni",
     "tests/pass/config-parser.uni", "examples/config-report.uni",

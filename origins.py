@@ -255,7 +255,7 @@ class Origins:
 
     def returned_parameter(self, root, info):
         return (info['kind'] == 'parameter' and not info['mutable']
-                and (info['type'].name == 'slice' or borrowed_type(info['type']) or root in self.readonly_parameters))
+                and (info['type'].name in {'slice', 'str'} or borrowed_type(info['type']) or root in self.readonly_parameters))
 
     def validate_view(self, roots, node, returned=False):
         if not self.enforce:

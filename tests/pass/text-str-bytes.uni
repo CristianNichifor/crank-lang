@@ -1,0 +1,28 @@
+import core.text.{bytes,from_slice,eq_slice,hash_bytes_unstable,hash_unstable,into_bytes}
+
+fn pick(flag: bool) -> str {
+    if flag { return "héllo" }
+    return "abc"
+}
+
+fn round_trip(s: str) -> !usize {
+    mut text = try from_slice(bytes(s))
+    assert(eq_slice(mut text, bytes(pick(true))))
+    assert_eq(hash_unstable(mut text), hash_bytes_unstable(bytes(s)))
+    let owned = into_bytes(move text)
+    return owned.len
+}
+
+fn main() {
+    let s = "héllo"
+    assert_eq(bytes(s).len, 6)
+    assert_eq(bytes(s)[1], 195)
+    assert(bytes(s) == view(s))
+    assert_eq(bytes(pick(false))[1], 98)
+    assert_eq(bytes("").len, 0)
+    let length = round_trip(s) catch 0
+    assert_eq(length, 6)
+    print(bytes(s).len)
+}
+
+test "core.text bytes of a str" { main() }
