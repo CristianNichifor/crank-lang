@@ -1249,7 +1249,8 @@ class Checker:
                                   and not self.owns_value(f.attrs["type"].elem))
                     self.valid_type(f.attrs["type"], f, allow_slice=view_field)
                     if self.view_record(f.attrs["type"]):
-                        self.fail("E713", f"View-carrying record {f.attrs['type']} cannot be stored in another value type", f)
+                        inner = self.records[f.attrs["type"].name].attrs.get("display_name", f.attrs["type"])
+                        self.fail("E713", f"View-carrying record {inner} cannot be stored in another value type", f)
                     if f.attrs["type"].name in ALLOCATOR_TYPES:
                         self.fail("E172", "Arena cannot be stored in a record, enum or context", f)
                     if f.attrs["type"].name in {"void","Type"}: self.fail("E103", "Fields must have runtime value types", f)
