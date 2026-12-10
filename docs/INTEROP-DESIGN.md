@@ -378,10 +378,12 @@ exactly today's module (no `cabi_realloc`, no extra imports).
 Slices 1-6 depend only on the current native interop; 7-9 need phase 2's real
 `IO` capability (ROADMAP entry criterion) and leave async to phase 4.
 
-## Open questions
+## Decided (2026-12-10)
 
-- Whether `bool` fields should be admitted at all or forced to `u8` (cheaper, no check).
-- Whether the native WASI shim should instead link a real WASI host
-  (e.g. Wasmtime's C API) for exact parity; the shim is smaller but is a second
-  implementation of the standard.
-- Unions and bitfields are excluded; ingestion reports them as skipped.
+From [DESIGN-ORDER.md](DESIGN-ORDER.md) section 5:
+
+- D5-1: `bool` fields are admitted with the checked load (`_Bool` is the C ABI
+  type); authors who want no check write `u8`.
+- D5-2: native WASI is a shim, and it is the D3 host adapter, not a second one;
+  Wasmtime in CI is the conformance reference.
+- D5-3: unions and bitfields are excluded; ingestion reports them as skipped.
