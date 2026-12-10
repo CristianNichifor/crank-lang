@@ -166,7 +166,7 @@ its cost is dominated by the provenance work, not the table.
 
 `tests/test_span_map.py` builds the migrated word count and
 [`tests/pass/span-map.uni`](../tests/pass/span-map.uni) for native, Clang Wasm
-and Direct Wasm and runs them with the interpreter: 11 word-count cases
+and Direct Wasm and runs them with the interpreter: 10 word-count cases
 (including the five rejected inputs) and an API fixture covering growth through
 rehashes, hits by an equal slice from another buffer, the empty span, range and
 source-mismatch errors, and zero live allocations after cleanup.
