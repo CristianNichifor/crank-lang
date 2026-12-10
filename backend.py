@@ -1803,12 +1803,13 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         if native_lto != "none":
             native_common.append("-flto=" + native_lto)
         with phase("native objects"):
-            # Release builds compile module.c as one unit: Clang inlines only
-            # within a unit, and small library calls in hot loops (core.map
-            # increment, core.text hashing and comparison) otherwise cost a
-            # frame each. Debug builds keep per-module objects for reuse.
+            # Release builds without LTO compile module.c as one unit: Clang
+            # inlines only within a unit, and small library calls in hot loops
+            # (core.map increment, core.text hashing and comparison) otherwise
+            # cost a frame each. Debug and LTO builds keep per-module objects.
+            whole = optimize and native_lto == "none"
             objects = build_objects(emitter, debug_dir or output, native_common,
-                                    whole_program=source if optimize else None,
+                                    whole_program=source if whole else None,
                                     cache_output=output if debug_dir is not None else None,
                                     link_options=link_options)
         links = []
