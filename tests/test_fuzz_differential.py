@@ -1,0 +1,53 @@
+"""Deterministic seed set for the differential fuzzer (fuzz_differential.py).
+
+Each seed's program must print the same bytes and reach the same outcome
+(success or trap) on the interpreter, native C, Clang Wasm and Direct Wasm.
+The longer run is `python3 fuzz_differential.py --seeds 0:500 --jobs 4`.
+"""
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import fuzz_differential as fuzz  # noqa: E402
+
+SEEDS = range(8)
+
+
+class GeneratorTests(unittest.TestCase):
+    def test_generation_is_deterministic(self):
+        for seed in SEEDS:
+            self.assertEqual(fuzz.generate(seed), fuzz.generate(seed))
+
+    def test_generated_programs_check(self):
+        from conformance import checked
+        with tempfile.TemporaryDirectory() as temp:
+            for seed in range(60):
+                path = Path(temp) / f'{seed}.uni'
+                path.write_text(fuzz.generate(seed))
+                checked(path)
+
+
+@unittest.skipUnless(shutil.which('node') and shutil.which('clang'), 'Node and Clang are required')
+class SeedSetDifferentialTests(unittest.TestCase):
+    def test_seed_set_agrees_across_backends(self):
+        entries = [fuzz.check_seed(seed) for seed in SEEDS]
+        for entry in entries:
+            with self.subTest(seed=entry['seed']):
+                self.assertEqual(entry['outcome'], 'agreed', entry)
+        statuses = {entry['status'] for entry in entries}
+        self.assertIn('exit:0', statuses)
+        self.assertIn('trap', statuses)
+
+    def test_native_keeps_output_printed_before_a_trap(self):
+        source = 'fn main() {\n    print(375)\n    let x: i32 = 2147483647\n    print(x + 1)\n}\n'
+        with tempfile.TemporaryDirectory() as temp:
+            results = fuzz.execute(source, temp)
+        self.assertIsNone(fuzz.divergence(results), results)
+        self.assertEqual(results['native'], {'status': 'trap', 'output': b'375\n'})
+
+
+if __name__ == '__main__':
+    unittest.main()

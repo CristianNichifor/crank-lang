@@ -314,21 +314,18 @@ class EmittedCReuseTests(unittest.TestCase):
                 path.write_text(source)
                 fresh_ir = compile_fresh_stable(path)
                 with patch.object(backend, 'uses_arena', wraps=backend.uses_arena) as broad, \\
-                     patch.object(backend, 'uses_allocator_authority',
-                                  wraps=backend.uses_allocator_authority) as authority, \\
-                     patch.object(backend, 'uses_fixed_regions', wraps=backend.uses_fixed_regions) as region:
+                     patch.object(backend, 'uses_regions_and_authority',
+                                  wraps=backend.uses_regions_and_authority) as narrow:
                     with patch.object(backend.CBackend, 'generate', observe):
                         emitted = session.emit(path, profile=profile)
                     assert observed.pop() == expected_flags, (source, profile)
                     broad.assert_called_once()
                     if profile == 'freestanding' and source == parameter:
                         assert tuple(broad.call_args.args[0].functions) == ('main',)
-                    assert authority.call_count == region.call_count == int(expected_flags[0])
-                    authority.reset_mock()
-                    region.reset_mock()
+                    assert narrow.call_count == int(expected_flags[0])
+                    narrow.reset_mock()
                     public = backend.CBackend(fresh_ir, profile=profile)
-                    authority.assert_called_once()
-                    region.assert_called_once()
+                    narrow.assert_called_once()
                 assert tuple(getattr(public, name) for name in flag_names) == expected_flags
                 c, manifest = public.generate()
                 assert bundle(c, manifest, public) == bundle(emitted.source, emitted.manifest, emitted)

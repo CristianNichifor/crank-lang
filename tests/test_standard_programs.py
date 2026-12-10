@@ -1,0 +1,57 @@
+"""Every standard workload agrees with its oracle on small inputs across engines and ports."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import benchmark_programs as bench
+
+TOOLS = {k: shutil.which(k) for k in ('clang', 'rustc', 'go', 'node', 'zig')}
+QUICK = ('medium', 'large')
+
+
+@unittest.skipUnless(all(TOOLS[k] for k in ('clang', 'rustc', 'go', 'node')), 'toolchains required')
+class StandardProgramTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        cls.folder = Path(temp.name)
+        cls.env = {**os.environ, 'GOCACHE': str(cls.folder / 'go-cache'), 'GOTOOLCHAIN': 'local',
+                   'GOFLAGS': '', 'GOWORK': 'off', 'ZIG_GLOBAL_CACHE_DIR': str(cls.folder / 'zig'),
+                   'ZIG_LOCAL_CACHE_DIR': str(cls.folder / 'zig-local')}
+
+    def check_workload(self, workload):
+        dest = self.folder / workload
+        commands = bench.build_commands(workload, dest, TOOLS)
+        commands.pop('unified-debug')
+        for key, args in commands.items():
+            (dest / key).mkdir(parents=True, exist_ok=True)
+            bench.command(args, env=self.env, timeout=300)
+        cases = [c for c in bench.GENERATORS[workload]() if c.name not in QUICK]
+        for case in cases:
+            for key in commands:
+                with self.subTest(case=case.name, engine=key):
+                    bench.execute(dest, key, case, TOOLS)
+            if bench.interpreted(workload, case):
+                source = bench.source_path(workload)
+                run = subprocess.run([sys.executable, bench.ROOT / 'uni.py', 'run', source, '--steps', '200000'],
+                                     input=case.data, capture_output=True, timeout=120)
+                with self.subTest(case=case.name, engine='interpreter'):
+                    bench.check_outcome(case, run.returncode, run.stdout, 'interpreter')
+
+    def test_nbody(self):
+        self.check_workload('nbody')
+
+    def test_binary_trees(self):
+        self.check_workload('binary-trees')
+
+    def test_word_count(self):
+        self.check_workload('word-count')
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,47 @@
+module examples.word_count
+import core.map.{new,len,get,set}
+
+// Counts whitespace-separated ASCII words with core.map. Prints the word
+// total, distinct words, the highest count and the sum of squared counts
+// (kept incrementally: core.map has no iteration).
+fn space(byte: u8) -> bool { return byte == 32 or byte == 10 or byte == 9 or byte == 13 }
+
+fn count(data: []u8) -> !void {
+    mut counts = try new(u32, 1024)
+    mut words: u64 = 0
+    mut most: u32 = 0
+    mut squares: u64 = 0
+    mut pos: usize = 0
+    while pos < data.len {
+        while pos < data.len and space(data[pos]) { pos += 1 }
+        let start = pos
+        while pos < data.len and !space(data[pos]) {
+            if data[pos] > 126 or data[pos] < 33 { return fail("error") }
+            pos += 1
+        }
+        if pos > start {
+            let word = data[start..pos]
+            let seen = get(u32, mut counts, word) catch 0
+            try set(u32, mut counts, word, seen + 1)
+            words += 1
+            squares += 2 * (seen as u64) + 1
+            if seen + 1 > most { most = seen + 1 }
+        }
+    }
+    print("words", words, "distinct", len(u32, mut counts), "max", most, "squares", squares)
+    return
+}
+
+fn run() -> !i32 using IO {
+    let input = try read_stdin()
+    try count(input)
+    return 0
+}
+
+fn main() -> !i32 {
+    with IO = IO {} {
+        let status = run() catch 1
+        if status != 0 { return fail("error") }
+    }
+    return 0
+}

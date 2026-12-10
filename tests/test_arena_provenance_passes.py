@@ -3,6 +3,7 @@ import copy
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -47,8 +48,10 @@ fn main() { let unused = leak() }'''
 
 
 class Confirming(ArenaProvenance):
-    """The reference: every fixed point is confirmed by a replayed pass."""
+    """The reference: every fixed point is confirmed by a replayed pass, and
+    every function is enforced in a separate run after its summary converges."""
     skip_settled_passes = False
+    fold_enforcement = False
 
 
 class Differential:
@@ -56,6 +59,7 @@ class Differential:
 
     def __init__(self):
         self.runs = self.reference_passes = self.passes = self.replays = self.faults = 0
+        self.function_runs = self.reference_function_runs = 0
         self.mismatches = []
 
     @staticmethod
@@ -81,6 +85,8 @@ class Differential:
         self.reference_passes += reference.passes
         self.passes += analysis.passes
         self.replays += analysis.replays
+        self.function_runs += analysis.function_runs
+        self.reference_function_runs += reference.function_runs
         self.faults += fault is not None
         if found != expected:
             self.mismatches.append((expected[:4], found[:4]))
@@ -121,6 +127,8 @@ class SettledPassTests(unittest.TestCase):
         self.assertLess(differential.passes, differential.reference_passes)
         # Some passes read a binding that changes later and must be replayed.
         self.assertGreater(differential.replays, 0)
+        # Enforcement is folded into each nonrecursive function's only run.
+        self.assertLess(differential.function_runs, differential.reference_function_runs)
 
     def test_loop_carried_store_is_replayed(self):
         with Differential() as differential:
@@ -139,6 +147,14 @@ class SettledPassTests(unittest.TestCase):
         self.assertEqual(differential.mismatches, [])
         self.assertEqual(differential.runs, 2)
         self.assertEqual(differential.faults, 2)
+
+
+class ScheduleTests(unittest.TestCase):
+    def test_components_run_callees_first_in_definition_order(self):
+        analysis = ArenaProvenance.__new__(ArenaProvenance)
+        analysis.ir = SimpleNamespace(functions=dict.fromkeys(['main', 'left', 'right', 'leaf']))
+        graph = {'main': {'right', 'left'}, 'left': {'right', 'leaf'}, 'right': {'left'}, 'leaf': set()}
+        self.assertEqual(analysis.scc_order(graph), [['leaf'], ['left', 'right'], ['main']])
 
 
 if __name__ == '__main__':
