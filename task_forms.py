@@ -16,11 +16,12 @@ _FLAG = "__task_cancelled"
 _VALUE = "__task_value"
 _LOOPS = {"while", "for"}
 # Static cost model of the inline cutoff, in estimated cycles. A pooled spawn pays one lock, one
-# broadcast and one worker wake-up (a futex round trip, several microseconds) before useful work;
-# a callee whose whole static cost is below TASK_SUBMIT_COST runs at the spawn instead. The
-# weights are estimates, not yet measured: benchmarks/tasks-spawn-cost.uni calibrates
-# TASK_SUBMIT_COST by the callee size at which --threads 4 stops losing to --threads 1.
-TASK_SUBMIT_COST = 4000
+# broadcast and one worker wake-up before useful work; a callee whose whole static cost is below
+# TASK_SUBMIT_COST runs at the spawn instead. TASK_SUBMIT_COST is measured by
+# tools/task_submit_cost.c: a batch of two trivial tasks cost 1031 ns more pooled than inline
+# (one run, i9-9980HK, 4 threads; batches of 4 and 8 cost 406 and 257 ns per pooled task), about
+# 2500 cycles at the 2.4 GHz base clock. The per-node weights below are estimates, not measured.
+TASK_SUBMIT_COST = 2500
 UNBOUNDED_COST = 1 << 62
 _DEFAULT_NODE_COST = 1
 _NODE_COST = {"call": 5, "index": 2, "slice": 2, "deref": 2, "record": 2, "array": 2, "match": 2}
