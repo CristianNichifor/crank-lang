@@ -30,7 +30,7 @@ VARIANTS = {
 }
 COMPILER_SOURCES = (
     "uni.py", "modules.py", "frontend.py", "ir.py", "enum_lowering.py", "ownership.py",
-    "liveness.py", "origins.py", "affine.py", "resource_profile.py", "backend.py", "c_runtime.h",
+    "liveness.py", "origins.py", "affine.py", "compiler_data.py", "resource_profile.py", "backend.py", "c_runtime.h",
     "backend_access.py", "backend_cleanup.py", "backend_layouts.py", "backend_ops.py",
     "backend_sequence.py", "direct_wasm.py", "direct_wasm_memory.py", "direct_wasm_io.py",
     "wasm_abi.py", "wasm_allocator.py", "wasm_binary.py", "wasm_numeric.py",
