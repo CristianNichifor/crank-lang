@@ -121,7 +121,8 @@ def _forwarding_literal(token, target, names, want):
                                          *(Node("name", token, p.value) for p in params)])
     body = [Node("expr", token, children=[call]) if want.elem == VOID else Node("return", token, children=[call])]
     captures = [Node("capture", token, name, attrs={"mode": mode}) for name, mode in names]
-    return Node("closure", token, None, body, {"captures": captures, "params": params, "return": want.elem})
+    return Node("closure", token, None, body, {"captures": captures, "params": params, "return": want.elem,
+                                               "forwarded": (target, names, want)})
 
 
 def _check_in_template(checker, template, n):
@@ -159,13 +160,31 @@ def specialise_call(checker, n):
         return _check_in_template(checker, template, n)
     checker.closure_count += 1
     number = checker.closure_count
-    targets, extra_params, extra_args, kept = {}, [], [], []
+    targets, extra_params, extra_args, kept, key = {}, [], [], [], [callee.value]
     for p, arg in zip(params, args):
         if not is_ref_fn_param(p):
             kept.append(arg)
             continue
         want = p.attrs["type"]
-        if arg.kind == "closure":
+        if arg.kind == "closure" and "forwarded" in arg.attrs:
+            # The captures pass straight through to the original target, and the
+            # shape (target, modes, types) names the specialisation, so a
+            # recursive template reuses its own clone instead of growing.
+            target, outer, given = arg.attrs["forwarded"]
+            if given != want:
+                checker.fail("E234", f"Forwarded closure has type {given}, expected {want}", arg)
+            names, shape = [], []
+            for index, (name, mode) in enumerate(outer):
+                ty = checker.lookup(name, arg).ty
+                hidden = f"{p.value}__{index}"
+                extra_params.append(_param(arg.token, hidden, ty, mode == "ref", mode == "mut"))
+                extra_args.append(_argument(arg.token, name, mode == "mut"))
+                names.append((hidden, mode))
+                shape.append((mode, str(ty)))
+            targets[p.value] = (target, names, want)
+            if key is not None: key.append((p.value, target, tuple(shape)))
+        elif arg.kind == "closure":
+            key = None
             lifted, captures = _lift(checker, arg, want, number)
             checker.program.children.append(lifted)
             checker.functions[lifted.value] = lifted
@@ -183,10 +202,21 @@ def specialise_call(checker, n):
             if got != want:
                 checker.fail("E234", f"{arg.value} has type {got}, expected {want}", arg)
             targets[p.value] = (arg.value, [], want)
+            if key is not None: key.append((p.value, arg.value, ()))
         else:
             checker.fail("E233", f"Parameter {p.value} takes a closure literal or a named function", arg)
+    specs = checker.__dict__.setdefault("closure_specs", {})
+    key = tuple(key) if key is not None else None
+    if key is not None and key in specs:
+        n.children = [Node("name", callee.token, specs[key]), *kept, *extra_args]
+        return None
+    counts = checker.__dict__.setdefault("closure_spec_counts", {})
+    counts[callee.value] = counts.get(callee.value, 0) + 1
+    if counts[callee.value] > 256:
+        checker.fail("E183", f"{callee.value} exceeds 256 closure specialisations", n)
     spec = clone_ast(template)
     spec.value = f"{callee.value}__closure{number}"
+    if key is not None: specs[key] = spec.value
     spec.attrs.pop("export", None)
     spec.attrs["params"] = [q for q in spec.attrs["params"] if q.value not in targets] + extra_params
     callees = set()
