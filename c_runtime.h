@@ -19,10 +19,12 @@ typedef struct { uni_u64 value; uni_u64 failed; } uni_ires;
 __attribute__((weak, visibility("hidden"))) uni_str uni_ires_error;
 #define UNI_IRES(T) uni_ires
 #define UNI_IPACK(T, x) __extension__ ({ T uni_r = (x); uni_ires uni_o = {0, 0}; \
-    if (uni_r.failed) { uni_ires_error = uni_r.error; uni_o.failed = 1; } \
+    if (uni_r.failed) { uni_ires_error.data = uni_r.error.data; \
+        uni_ires_error.len = uni_r.error.len; uni_o.failed = 1; } \
     else uni_o.value = (uni_u64)uni_r.value; uni_o; })
 #define UNI_IUNPACK(T, V, x) __extension__ ({ uni_ires uni_i = (x); T uni_r = {0}; \
-    if (uni_i.failed) { uni_r.failed = 1; uni_r.error = uni_ires_error; } \
+    if (uni_i.failed) { uni_r.failed = 1; uni_r.error.data = uni_ires_error.data; \
+        uni_r.error.len = uni_ires_error.len; } \
     else uni_r.value = (V)uni_i.value; uni_r; })
 #else
 #define UNI_IRES(T) T
