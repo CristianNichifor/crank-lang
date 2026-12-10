@@ -256,7 +256,8 @@ ranges above 2**63 gave modules byte-identical to `uni.py build --target
 wasm --wasm-backend direct` (`cmp`, 86-369 bytes each). The random-program
 script `tests/selfhost_emit_fuzz.py` gave 60/60 identical (seed 3) with the
 final driver; earlier driver builds gave 30/30 (seed 1) and 100/100 (seed 2).
-`tests/test_selfhost_emit.py` holds the fixed programs and has not run.
+`python3 -m unittest tests.test_selfhost_emit` (the fixed programs) passed
+in 6.1 s; the rest of the test suite has not run on this branch.
 
 The remaining native cost is partly Crank's own code generation, not the
 parser's algorithm, and is worth fixing in the compiler. In the emitted C, every `source[pos]`
