@@ -1,7 +1,7 @@
 module main
 import base.iter.{Iter}
-import core.text.{Text,from_slice,as_bytes}
-import core.map.{Map,new,add,len}
+import core.text.{Text, from_slice, as_bytes}
+import core.map.{Map, new, add, len}
 type Stack(comptime T: Type) { items: Buffer(T) }
 impl(comptime T: Type) Iter for Stack(T) {
     fn start(self: ref Stack(T)) -> usize { return 0 }

@@ -1,5 +1,5 @@
 module main
-import core.text.{Text,from_slice,as_bytes}
+import core.text.{Text, from_slice, as_bytes}
 fn count(text: ref Text) -> u64 {
     mut words: u64 = 0
     mut inside = false

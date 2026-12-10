@@ -1,5 +1,5 @@
 module main
-import core.text.{Text,from_slice,as_bytes}
+import core.text.{Text, from_slice, as_bytes}
 import core.code_points.{of}
 fn sum(text: ref Text) -> u64 {
     let points = of(text)
