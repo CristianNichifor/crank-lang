@@ -12,6 +12,8 @@ from backend_layouts import BackendLayouts
 from ownership import owns
 from call_count_sums import call_count_additions, wrap
 
+_WRAP_BITS = {"i32": 32, "u32": 32, "u8": 8, "i64": 64, "u64": 64, "usize": 64}
+
 @dataclass
 class Cell:
     value: object
@@ -935,7 +937,10 @@ class Interpreter:
             return Result(result)
         if name in {"wrapping_add", "wrapping_mul"}:
             a, b = [self.expr(arg) for arg in args]
-            return (a + b if name == "wrapping_add" else a * b) & 0xFFFFFFFFFFFFFFFF
+            width = _WRAP_BITS.get(self.resolve(n.attrs["resolved"]).name, 64) if name == "wrapping_add" else 64
+            value = (a + b if name == "wrapping_add" else a * b) & ((1 << width) - 1)
+            signed = name == "wrapping_add" and self.resolve(n.attrs["resolved"]).name.startswith("i")
+            return value - (1 << width) if signed and value >> (width - 1) else value
         if name in {"load_u64_le", "load_u32_le"}:
             source, at = [self.expr(arg) for arg in args]
             width = 8 if name == "load_u64_le" else 4

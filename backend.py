@@ -44,6 +44,8 @@ __int128 __multi3(__int128 a, __int128 b) {
 #endif"""
 PYCTYPES = {"i32": ctypes.c_int32, "u32": ctypes.c_uint32, "i64": ctypes.c_int64, "u64": ctypes.c_uint64, "usize": ctypes.c_uint64, "u8": ctypes.c_uint8, "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
 
+_WRAP_UNSIGNED = {"i32": "uni_u32", "u32": "uni_u32", "u8": "uni_u8", "i64": "uni_u64", "u64": "uni_u64", "usize": "uni_u64"}
+
 class CBackend:
     def __init__(self, checker, *, profile="hosted", _function_emission_reuse=None,
                  _owned_lowering=False):
@@ -814,7 +816,8 @@ class CBackend:
             return result
         if name in {"wrapping_add", "wrapping_mul"}:
             a, b = self.eager(args)
-            return self.temporary(ty, f"(uni_u64)((uni_u64)({a}) {'+' if name == 'wrapping_add' else '*'} (uni_u64)({b}))")
+            unsigned = _WRAP_UNSIGNED.get(ty.name, "uni_u64") if name == "wrapping_add" else "uni_u64"
+            return self.temporary(ty, f"({self.ctype(ty)})(({unsigned})({a}) {'+' if name == 'wrapping_add' else '*'} ({unsigned})({b}))")
         if name in {"load_u64_le", "load_u32_le"}:
             width = 8 if name == "load_u64_le" else 4
             source, at = self.eager(args)

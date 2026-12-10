@@ -237,6 +237,7 @@ BUFFER_TYPE_OPERANDS = {"buffer", "buffer_reserve", "slab_reserve"}
 SLAB_INTRINSICS = {"slab_reserve", "slab_push", "slab_clear", "id_index"}
 # Checker membership tests on hot paths; spelled once instead of per call.
 _SCALAR_NAMES = frozenset(NUMBERS | {"bool"})
+WRAPPING_INTEGERS = frozenset({"i32", "i64", "u8", "u32", "usize"})
 _PRINTABLE_SCALARS = frozenset(NUMBERS | {"bool", "str"})
 _INTEGER_NAMES = frozenset(NUMBERS - {"f32", "f64"})
 _NUMERIC_LITERAL_TYPES = frozenset({int, float})
@@ -1913,7 +1914,13 @@ class Checker:
         if name in {"wrapping_add", "wrapping_mul"}:
             # Modular u64 arithmetic for hashing; every other integer operator traps on overflow.
             if len(args) != 2: self.fail("E108", f"{name} expects two u64 operands", n)
-            for arg in args: self.expect_type(Ty("u64"), self.value_expr(arg), arg)
+            first = self.value_expr(args[0])
+            if name == "wrapping_add" and (first.name in WRAPPING_INTEGERS or first.name in self.generics):
+                # Every integer width wraps modulo its own size (atomic.wrapping_add needs i32, u8, ...).
+                self.expect_type(first, self.value_expr(args[1]), args[1])
+                return first
+            self.expect_type(Ty("u64"), first, args[0])
+            self.expect_type(Ty("u64"), self.value_expr(args[1]), args[1])
             return Ty("u64")
         if name in {"load_u64_le", "load_u32_le"}:
             # An unaligned little-endian read; traps unless at + width <= bytes.len.
