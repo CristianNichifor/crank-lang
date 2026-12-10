@@ -12,6 +12,7 @@ SELECTED = ROOT / "tests" / "exit" / "task-scope-selected-error.uni"
 CANCEL = ROOT / "tests" / "pass" / "task-cancel.uni"
 REQUEST = ROOT / "tests" / "pass" / "task-request-cancel.uni"
 SHADOW = ROOT / "tests" / "pass" / "task-cancel-shadow.uni"
+DEADLINE = ROOT / "tests" / "pass" / "task-deadline.uni"
 ARGUMENTS = ROOT / "tests" / "pass" / "task-spawn-arguments.uni"
 PARALLEL = ROOT / "tests" / "pass" / "task-parallel.uni"
 ALLOCATING = ROOT / "tests" / "pass" / "task-parallel-alloc.uni"
@@ -46,6 +47,17 @@ class TaskScopeTest(unittest.TestCase):
 
     def test_request_cancel_agrees_on_four_backends(self):
         self.agree(REQUEST, ["21", "-1", "7", "-2", "-3"])
+
+    def test_deadline_agrees_on_four_backends(self):
+        self.agree(DEADLINE, ["0", "-1", "-5", "13", "true", "-1", "13"])
+
+    def test_deadline_failure_reads_deadline_exceeded(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "deadline.uni"
+            source.write_text(DEADLINE.read_text().replace("print(expired_now(test) catch -1)", "print(try expired_now(test))"))
+            done = uni("run", source, check=False)
+            self.assertEqual(done.returncode, 1)
+            self.assertIn("deadline exceeded", done.stdout + done.stderr)
 
     def test_shadowed_token_name_agrees_on_four_backends(self):
         self.agree(SHADOW, ["55", "-1"])

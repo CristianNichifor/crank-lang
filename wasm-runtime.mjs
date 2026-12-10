@@ -227,6 +227,11 @@ export async function instantiate(bytes, write = text => console.log(text), io =
     write(ptr, len) { synchronous(write(decodeOutput(view(ptr, len)))); },
     number(value, precision) { synchronous(write(formatFloat(value, precision))); },
     integer(value, unsigned) { synchronous(write(String(unsigned ? BigInt.asUintN(64, value) : value))); },
+    monotonic_ns() {
+      return io.monotonic_ns ? BigInt.asIntN(64, BigInt(io.monotonic_ns()))
+        : typeof process !== 'undefined' ? BigInt.asIntN(64, process.hrtime.bigint())
+        : BigInt(Math.floor(performance.now() * 1e6));
+    },
   }};
   const result = await WebAssembly.instantiate(bytes, imports);
   const instance = result.instance ?? result;
