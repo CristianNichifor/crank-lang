@@ -114,23 +114,32 @@ ids are live is allowed.
 
 - **H1 (mint).** `slab_push(mut s, v)` returns an id branded `s`.
 - **H2 (use).** `s[id]` requires the brand of `id` to be exactly `s`. An id
-  whose brand is a set of two or more slabs (a branch merge) is rejected. E220.
+  whose brand is a set of two or more slabs (a branch merge) is rejected. E240.
 - **H3 (closure).** A value stored into an element of `s`, by `slab_push` or
   by assignment through `s[id]`, may contain only ids branded `s`. An id read
   out of `s[id]` is branded `s`. A record or enum local that contains ids
-  carries the union of their brands. E221.
+  carries the union of their brands. E241.
 - **H4 (no shrink).** `slab_clear`, moving the slab and destroying it end the
   brand. Any later use of an id with that brand is rejected, in the same pass
-  that checks `arena_reset` against live views. E222.
+  that checks `arena_reset` against live views. E242.
 - **H5 (containment).** Ids may live in locals, parameters, returns, and
   elements of their own slab. They may not be stored in other containers,
-  error payloads, exported globals or foreign calls in the first slices. E223.
+  error payloads, exported globals or foreign calls in the first slices. E243.
 - **H6 (signatures).** Function summaries record which slab parameter brands
   each id parameter and result, inferred across recursion as view origins are
   today. `check` above gets "`id` is branded `nodes`"; `build` gets "result
   is branded `nodes`". Calls substitute the actual bindings. Exported
   functions must spell the brand, `id: Id(Node) in nodes`, and the checker
-  compares it with the inferred one. E224.
+  compares it with the inferred one. E244.
+
+- **H7 (handles and fields).** H2 to H5 apply to `Id` only. A `Handle(T)`
+  (section 2) has no brand: every access through it is generation-checked,
+  so it is an ordinary copyable value and may be stored wherever one may,
+  including record fields, enum payloads, `Buffer` elements, and elements
+  of any `Slab` or `Pool`, the pool it indexes included. A pool element
+  may not contain an `Id` (H5). A slab held in a record field is branded by
+  its place path (`c.ast`); moving or destroying the record ends the brand
+  (H4). Like ids, handles do not cross foreign calls or C exports.
 
 H2 and H5 are conservative on purpose. Long-lived or side-table links use
 `Pool` (section 2) until slice 8 binds an id field to a sibling slab field.
@@ -234,7 +243,7 @@ is **view-carrying** and is treated as a view itself:
   one more carrier.
 - It may be a local (`let` only, like E170 for views), a parameter, or a
   result with an inferred origin. Field assignment after construction is
-  rejected. E225.
+  rejected. E245.
 - Not yet an enum or error payload, array element or container element:
   E120 keeps firing there, and generic_data.py:74 until slice 6.
 - Mutation or transfer of any backing root is rejected while the record
@@ -249,7 +258,7 @@ destruction are already rejected while a dependent view is live (SPEC
 bottom-up with `try arena_put(mut a, Tree.Fork(Pair {left: l, right: r}))`.
 
 A value put into arena `a` may contain only references whose origin is `a`
-(the closure rule H3 again; E221). The data is immutable and built bottom-up,
+(the closure rule H3 again; E241). The data is immutable and built bottom-up,
 so there are no cycles and no aliasing questions. Mutable linked data uses a
 slab. Lowering is a plain address on native and Wasm (wasm_arena.py,
 c_arena_runtime.h bump path) and a cell reference in the interpreter.
@@ -277,7 +286,8 @@ type Compiler { ast: Slab(Ast), types: Pool(Type) }
 
 - Tree edges (`first_child`, `next_sibling`) stay inside one slab, so they
   are proven and cost nothing.
-- Links into another store (`Ast.ty`, type-to-type edges) use `Handle(Type)`:
+- Links into another store (`Ast.ty`, type-to-type edges) use `Handle(Type)`,
+  stored in slab elements, pool elements and buffers under H7:
   8 bytes, one generation compare, no reference count. If the type table
   never removes entries it becomes a `Slab(Type)` and slice 8 proves the
   compare away with a declared brand on the field.
@@ -289,16 +299,18 @@ type Compiler { ast: Slab(Ast), types: Pool(Type) }
 
 | Code | Message |
 | --- | --- |
-| E220 | Id does not belong to this slab (brand is `a`, indexed `b`; or brand is ambiguous) |
-| E221 | Stored value links outside its own slab or arena |
-| E222 | Id used after its slab was cleared, moved or destroyed |
-| E223 | Ids cannot be stored here; use `Pool` handles for long-lived links |
-| E224 | Exported function must declare the slab of each Id (`in name`), or declared brand differs from the inferred one |
-| E225 | View-carrying records are immutable after construction |
+| E240 | Id does not belong to this slab (brand is `a`, indexed `b`; or brand is ambiguous) |
+| E241 | Stored value links outside its own slab or arena |
+| E242 | Id used after its slab was cleared, moved or destroyed |
+| E243 | Ids cannot be stored here; use `Pool` handles for long-lived links |
+| E244 | Exported function must declare the slab of each Id (`in name`), or declared brand differs from the inferred one |
+| E245 | View-carrying records are immutable after construction |
 | E121 | (changed) accepted when every cycle passes through an indirection |
 | E120 | (narrowed) views in enums, arrays, containers and error unions |
 
-E220 to E225 are unused today; the highest code in the tree is E212.
+E240 to E249 is the handles range in the diagnostic registry of
+docs/DESIGN-ORDER.md (branch `docs/design-order`); the highest code in the
+tree is E212.
 
 ## Interactions
 
@@ -397,11 +409,11 @@ Each slice is one pull request into `dev`, with its fixtures and counts.
 | # | Slice | Main files | Rough size |
 | --- | --- | --- | ---: |
 | 1 | `Slab(T)`, `Id(T)` types and builtins, checked access everywhere (no proof yet) | frontend.py, generic_data.py, ir.py, backend_sequence.py, direct_wasm_memory.py, runtime.py | 600 lines |
-| 2 | Brand analysis H1-H6, E220-E224, proof text in SPEC.md | origins.py, arena_provenance.py, SPEC.md, tests/reject | 500 lines |
+| 2 | Brand analysis H1-H6, E240-E244, proof text in SPEC.md | origins.py, arena_provenance.py, SPEC.md, tests/reject | 500 lines |
 | 3 | Remove the proven check on all four backends; rewrite binary-trees; record counts | backend.py, direct_wasm_memory.py, ir_verify.py, benchmarks | 250 lines |
 | 4 | `Box(T)`, E121 relaxation, iterative destruction, expr-tree benchmark | frontend.py, ownership.py, backend_cleanup.py, direct_wasm.py, runtime.py | 700 lines |
 | 5 | Typed 8-byte `Handle(T)` in core/pool.uni, pool-churn benchmark | core/pool.uni, docs/POOL.md, tests/test_pool.py | 200 lines |
-| 6 | View-carrying records, E225, narrowed E120, `arena_put` and `arena_box` | frontend.py, generic_data.py, origins.py, wasm_arena.py, c_arena_runtime.h | 700 lines |
+| 6 | View-carrying records, E245, narrowed E120, `arena_put` and `arena_box` | frontend.py, generic_data.py, origins.py, wasm_arena.py, c_arena_runtime.h | 700 lines |
 | 7 | Niche layout for `enum { None, Some(Id(T)) }` | enum_lowering.py, backend_layouts.py, direct_wasm.py | 300 lines |
 | 8 | Sibling brands: `type Tree { nodes: Slab(Node), root: Id(Node) in nodes }` | origins.py, frontend.py | 400 lines |
 
