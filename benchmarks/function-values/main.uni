@@ -1,0 +1,38 @@
+// Call through a function value versus a direct call of the same function.
+// Profile: python3 wasm_instruction_profile.py benchmarks/function-values/main.uni --function <direct|through_value>
+fn mix(x: i32) -> i32 {
+    return (x * 31 + 7) % 1000003
+}
+
+fn run_direct(rounds: i64) -> i32 {
+    mut acc = 1
+    mut i: i64 = 0
+    while i < rounds {
+        acc = mix(acc)
+        i += 1
+    }
+    return acc
+}
+
+fn run_through(step: fn(i32) -> i32, rounds: i64) -> i32 {
+    mut acc = 1
+    mut i: i64 = 0
+    while i < rounds {
+        acc = step(acc)
+        i += 1
+    }
+    return acc
+}
+
+export fn direct(rounds: i64) -> i32 {
+    return run_direct(rounds)
+}
+
+export fn through_value(rounds: i64) -> i32 {
+    return run_through(mix, rounds)
+}
+
+fn main() {
+    assert_eq(direct(1000 as i64), through_value(1000 as i64))
+    print("checksum", direct(1000 as i64))
+}

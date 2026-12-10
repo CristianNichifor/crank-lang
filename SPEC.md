@@ -31,7 +31,8 @@ foreign-result = foreign-scalar | "void" ;
 parameter    = ["comptime"] identifier ":" ["mut"] type ;
 test         = "test" string block ;
 type         = identifier | "[" affine-integer "]" type | "[]" type | "!" type
-             | "Buffer" "(" type ")" | identifier "(" type {"," type} ")" ;
+             | "Buffer" "(" type ")" | identifier "(" type {"," type} ")"
+             | "fn" "(" [type {"," type}] ")" ["->" type] ;
 block        = "{" { statement [";"] } "}" ;
 statement    = ("let" | "mut") identifier [":" type] "=" expression
              | lvalue assignment-op expression
