@@ -1750,7 +1750,8 @@ class Checker:
                 if declaration.kind == "enum": self.fail("E190", "Access enum payloads through an exhaustive match",n)
                 f = next((f for f in declaration.children if f.value == n.value), None)
                 if f:
-                    if f.attrs.get("private") and not self.same_module(declaration):
+                    if (f.attrs.get("private") and not self.same_module(declaration)
+                            and n.attrs.get("place_module") != declaration.attrs.get("module_id", 0)):
                         self.fail("E206", f"Field {n.value} of {self.display(declaration)} is private to its module", n,
                                   "Use the module's exported functions instead.")
                     return f.attrs["type"]
