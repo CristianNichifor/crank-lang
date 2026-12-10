@@ -129,6 +129,46 @@ class ErrorResultTests(unittest.TestCase):
         expected = [{'value': '1', 'output': [message, '\n']}, {'value': '156', 'output': []}]
         self.assertEqual(self.differential(checker, cases), expected * 6)
 
+    def test_deferred_calls_do_not_replace_internal_result(self):
+        # Cleanup calls functions that publish their own value and message.
+        checker = self.checked(r'''
+            fn noisy(reject: bool) -> !i32 {
+                if reject { return fail("noise") }
+                return 99
+            }
+            fn finish(visits: mut i32) {
+                let a = noisy(true)
+                let b = noisy(false)
+                if a == b { visits += 100 }
+                visits += 10
+            }
+            fn inner(flag: bool, visits: mut i32) -> !i32 {
+                defer finish(mut visits)
+                if flag { return fail("real") }
+                return 7
+            }
+            fn outer(flag: bool, visits: mut i32) -> !i32 {
+                defer finish(mut visits)
+                let v = try inner(flag, mut visits)
+                return v + 1
+            }
+            fn expected(flag: bool) -> !i32 {
+                if flag { return fail("real") }
+                return 8
+            }
+            export fn probe(flag: bool) -> i32 {
+                mut visits = 0
+                let actual = outer(flag, mut visits)
+                assert(actual == expected(flag))
+                return visits
+            }
+        ''')
+        vm = Interpreter(lower(checker))
+        for flag in (False, True):
+            self.assertEqual(vm.invoke(vm.checker.functions['probe'], {'flag': Cell(flag)}), 20)
+        cases = [('probe', ['0']), ('probe', ['1'])] * 4
+        self.assertEqual(self.differential(checker, cases), [{'value': '20', 'output': []}] * len(cases))
+
     def test_failure_during_message_evaluation_returns_once(self):
         checker = self.checked(r'''
             fn message(reject: bool, visits: mut i32) -> !str {
