@@ -2189,7 +2189,9 @@ class MemoryEmitter(FunctionEmitter):
             code += part
             result = self.slot(ty)
             payload = add_offset(result, self.layout(ty).offset("value"))
-            code += self.zero(result, ty)
+            clear = self.fresh_buffer_clear(result, ty, ty.elem)
+            if clear is None:
+                code += self.zero(result, ty)
             code += local_get(count) + const(CAP, "i64") + OP["i64.le_u"] + OP["if"] + VALTYPE["i32"]
             code += local_get(token) + local_get(count) + call(self.backend.allocator.allocate_from if name.startswith("allocator_") else self.backend.allocator.arena_allocate)
             code += OP["else"] + const(0, "i32") + OP["end"]
@@ -2197,10 +2199,11 @@ class MemoryEmitter(FunctionEmitter):
             code += local_set(pointer) + local_get(pointer)
             if name.startswith("allocator_"):
                 code += local_get(token) + OP["i64.eqz"] + local_get(count) + OP["i64.eqz"] + OP["i32.and"] + OP["i32.or"]
-            code += OP["if"] + BLOCK_VOID
+            code += OP["if"] + BLOCK_VOID + (clear or b"")
             code += payload + local_get(pointer) + store(Ty("u32"), self.layout(ty.elem).offset("data"))
             code += payload + local_get(count) + store(Ty("usize"), self.layout(ty.elem).offset("capacity"))
-            code += OP["else"] + self.write_static_failure(result, ty, "allocation failed", n) + OP["end"]
+            code += OP["else"] + (b"" if clear is None else self.zero(result, ty))
+            code += self.write_static_failure(result, ty, "allocation failed", n) + OP["end"]
             return code + result
         if name == "bytebuf_with_capacity":
             return self.make_bytebuf(n, args[0])
