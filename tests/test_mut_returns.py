@@ -64,7 +64,8 @@ class MutReturnTests(unittest.TestCase):
         import fuzz_differential as fuzz
         expected = {"mut-returns-generic.uni": ["1", "42"], "iteration-for-mut-generic.uni": ["11", "21", "31"],
                     "iteration-map-mut.uni": ["55", "9"], "iteration-buffer-iter.uni": ["3", "15"],
-                    "iteration-iter-mut-bound.uni": ["7"], "iteration-for-mut-generic-bound.uni": ["0", "8", "18"]}
+                    "iteration-iter-mut-bound.uni": ["7"], "iteration-for-mut-generic-bound.uni": ["0", "8", "18"],
+                    "iteration-for-mut-generic-forward.uni": ["6", "5"]}
         for name, output in expected.items():
             with self.subTest(fixture=name), tempfile.TemporaryDirectory() as folder:
                 results = fuzz.execute((ROOT / "pass" / name).read_text(), folder)

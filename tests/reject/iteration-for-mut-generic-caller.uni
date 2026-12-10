@@ -8,17 +8,14 @@ impl(comptime T: Type) IterMut for Stack(T) {
     fn item(self: mut Stack(T), cursor: usize) -> mut T { return mut self.items[cursor] }
     fn advance(self: ref Stack(T), cursor: usize) -> usize { return cursor + 1 }
 }
-fn fill(comptime C: Type, c: mut C, z: C.Item) where C: IterMut {
+// A for mut copy is made for Type parameters only; a usize parameter is not copied yet.
+fn fill(comptime N: usize, comptime C: Type, c: mut C, z: C.Item) where C: IterMut {
     for mut x in c { x = z }
-}
-// A bounded caller has no concrete C to copy fill for yet.
-fn forward(comptime C: Type, c: mut C, z: C.Item) where C: IterMut {
-    fill(C, mut c, z)
 }
 fn main() -> !void {
     mut items = try buffer_reserve(i64, 1)
     try buffer_push(mut items, 1)
     mut stack = Stack(i64) { items: move items, len: 1 }
-    forward(Stack(i64), mut stack, 0)
+    fill(1, Stack(i64), mut stack, 0)
     return
 }

@@ -1,0 +1,30 @@
+module main
+import base.iter.{IterMut}
+type Stack(comptime T: Type) { items: Buffer(T), len: usize }
+impl(comptime T: Type) IterMut for Stack(T) {
+    fn start(self: ref Stack(T)) -> usize { return 0 }
+    fn has_item(self: ref Stack(T), cursor: usize) -> bool { return cursor < self.len }
+    fn item(self: mut Stack(T), cursor: usize) -> mut T { return mut self.items[cursor] }
+    fn advance(self: ref Stack(T), cursor: usize) -> usize { return cursor + 1 }
+}
+fn fill(comptime C: Type, c: mut C, z: C.Item) where C: IterMut {
+    for mut x in c { x = z }
+}
+// A bounded caller forwards its own C, so it is copied per instance as well.
+fn forward(comptime C: Type, c: mut C, z: C.Item) where C: IterMut {
+    fill(C, mut c, z)
+}
+fn fill_stack(comptime T: Type, s: mut Stack(T), z: T) {
+    fill(Stack(T), mut s, z)
+}
+fn main() -> !void {
+    mut items = try buffer_reserve(i64, 2)
+    try buffer_push(mut items, 1)
+    try buffer_push(mut items, 2)
+    mut stack = Stack(i64) { items: move items, len: 2 }
+    forward(Stack(i64), mut stack, 3)
+    print(stack.items[0] + stack.items[1])
+    fill_stack(i64, mut stack, 5)
+    print(stack.items[1])
+    return
+}

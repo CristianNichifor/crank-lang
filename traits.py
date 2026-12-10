@@ -567,6 +567,34 @@ def mark_instance_checked(checker):
         places = {p.value for p in params if not p.attrs["comptime"] and p.attrs["type"].name in types}
         if fn.children and places and _walks_parameter_mutably(fn.children, places):
             fn.attrs["instance_checked"] = True
+    # A generic that passes its own type parameter to one is copied per instance too,
+    # so every call of a marked function finally names a concrete type.
+    changed = True
+    while changed:
+        changed = False
+        for fn in checker.functions.values():
+            if fn.attrs.get("instance_checked") or not fn.children: continue
+            types = {p.value for p in fn.attrs.get("params", []) if p.attrs["comptime"] and p.attrs["type"] == Ty("Type")}
+            if types and _forwards_type_parameter(checker, fn.children, types):
+                fn.attrs["instance_checked"] = changed = True
+
+
+def _forwards_type_parameter(checker, body, types):
+    pending = list(body)
+    while pending:
+        node = pending.pop()
+        if node.kind == "call" and node.children and node.children[0].kind == "name":
+            callee = checker.functions.get(node.children[0].value)
+            if callee is not None and callee.attrs.get("instance_checked"):
+                operands = list(node.children[1:])
+                while operands:
+                    operand = operands.pop()
+                    if operand.kind == "name" and operand.value in types: return True
+                    operands.extend(operand.children)
+        pending.extend(node.children)
+        for value in node.attrs.values():
+            if isinstance(value, list): pending.extend(v for v in value if isinstance(v, Node))
+    return False
 
 
 def _mentions(ty, names):
