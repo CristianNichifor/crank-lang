@@ -162,6 +162,36 @@ export fn peek(comptime T: Type, s: Secret, extra: T) -> i32 { let Secret {key: 
         vm.run('main')
         self.assertEqual(lines, ['7'])
 
+    def test_qualified_record_and_variant_patterns(self):
+        # namespace.Type {..} destructures like a bare record pattern; match arms
+        # name namespace.Enum.Variant, with or without a payload binding.
+        ir = self.compile('import "core:bytes"\nimport "core:config"\n'
+                          'fn kind(k: config.DiagnosticKind) -> i32 { match k {\n'
+                          '    config.DiagnosticKind.InvalidUtf8 { return 1 }\n'
+                          '    config.DiagnosticKind.Syntax { return 2 }\n'
+                          '    config.DiagnosticKind.InvalidEscape { return 3 }\n'
+                          '    config.DiagnosticKind.DuplicateKey { return 4 } } return 0 }\n'
+                          'fn main() {\n'
+                          '    let data = [3]u8 {49, 10, 65}\n'
+                          '    let bytes.Statistics {bytes: n, lines: l, digits: d, checksum: c} = bytes.inspect(data)\n'
+                          '    let diag = config.Diagnostic {kind: config.DiagnosticKind.Syntax(), start: 1, end: 4}\n'
+                          '    let config.Diagnostic {kind: k, start: a, end: b} = diag\n'
+                          '    print(n + d)\n'
+                          '    print(kind(k))\n'
+                          '    print(b - a)\n'
+                          '}\n')
+        lines = []
+        vm = Interpreter(ir, lines.append)
+        vm.run('main')
+        self.assertEqual((lines, vm.live), (['4', '2', '3'], 0))
+
+    def test_qualified_pattern_keeps_privacy(self):
+        self.rejected('import "core:text"\n'
+                      'fn main() -> !void { let s = [1]u8 {65} let t = try text.from_slice(s) '
+                      'let text.Text {bytes: raw} = move t print(raw.len) return }\n', ('E206',))
+        self.rejected('import "core:bytes"\nfn main() { let data = [0]u8 {} '
+                      'let bytes.Missing {bytes: n} = bytes.inspect(data) print(n) }\n', ('E204',))
+
     def test_examples_exact_output(self):
         for path, out in (('tests/pass/record-destructure.uni', b'22\n'),
                           ('examples/record-destructure.uni', None)):
