@@ -63,9 +63,11 @@ class FieldBorrowTests(unittest.TestCase):
         start = 'fn main() -> !void { mut p = Pair { left: try buffer_fill(2, 1), right: try buffer_fill(2, 2), count: 0 } '
         for statement in ['bump(mut p.count)', 'try buffer_push(mut p.right, p.left[0])',
                           'for mut item in p.left { try buffer_push(mut p.right, item) }',
-                          'for mut item in p.left { add(mut p.count, item) }']:
+                          'for mut item in p.left { add(mut p.count, item) }',
+                          'sum_into(p.left, mut p.count)']:
             with self.subTest(statement=statement):
-                self.compile('fn add(total: mut i32, by: i32) { total += by }\n' + start + statement + ' return }\n')
+                self.compile('fn add(total: mut i32, by: i32) { total += by }\n'
+                             'fn sum_into(xs: []i32, total: mut i32) { for x in xs { total += x } }\n' + start + statement + ' return }\n')
 
     def test_call_arguments_with_overlapping_paths_are_rejected(self):
         start = 'fn main() -> !void { mut p = Pair { left: try buffer_fill(2, 1), right: try buffer_fill(2, 2), count: 0 } '

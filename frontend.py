@@ -3799,7 +3799,7 @@ class Checker:
                 binding = next((s[r] for s in reversed(self.scopes) if r in s), None)
                 if binding is not None: roots |= binding.view_sources
             path = self.argument_field_path(actual)
-            if explicit and path: actual.attrs["field_place"] = True
+            if path: actual.attrs["field_place"] = True
             bounds = self.subslice_bounds(actual)
             for r in roots:
                 here = bounds if bounds and r == bounds[0] else None

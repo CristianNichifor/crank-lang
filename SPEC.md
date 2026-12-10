@@ -133,9 +133,11 @@ place under the outer path reached from the root (`h.items[0].count`) overlap.
 
 The arguments of one call apply the same rule. A `mut` argument that names a
 field path of a view-free root (`mut p.right`) holds only that path for the
-call, so another argument may read, or mutably pass, a place whose path
-diverges from it (`p.left[0]`, `mut p.count`, or the element of an active
-`for mut item in p.left`). An argument that reaches the whole root (`p`,
+call, so another argument may read, view, or mutably pass, a place whose path
+diverges from it (`p.left[0]`, a `[]i32` view of `p.left`, `mut p.count`, or
+the element of an active `for mut item in p.left`). Paths are tracked only for
+the call's own arguments: a call nested inside an argument sees each outer
+root whole. An argument that reaches the whole root (`p`,
 `read(p)`), the same or a prefix path, or an index operand that reads the
 root (`p.left[p.count]`) still overlaps: E112 in the checker, E172 in the
 origin checker.
