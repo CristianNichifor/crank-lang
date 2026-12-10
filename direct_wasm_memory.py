@@ -508,6 +508,14 @@ class MemoryEmitter(FunctionEmitter):
                     self.setup += local_get(i) + memory_op("i32.load", offset=self.layout(ty).offset("data")) + local_set(data)
                     self.setup += local_get(i) + load(Ty("usize"), self.layout(ty).offset("len")) + local_set(length)
                     self.slice_fields[p.attrs["binding"]] = (data, length)
+            elif (is_aggregate(ty) and ty.name != "slice" and not p.attrs["mutable"]
+                    and not self.owns(ty) and p.attrs["binding"] not in self.address_taken):
+                # An immutable aggregate argument arrives as the address of a
+                # caller temporary (a snapshot, call result or literal slot)
+                # that nothing rewrites while the caller is suspended in this
+                # call, and this function cannot assign the parameter: read
+                # it where it lies instead of copying it into the frame.
+                self.env[p.value] = local_get(i)
             else:
                 # Slice descriptors copy even for mutable parameters; their data
                 # pointer still refers to the caller's backing storage.
