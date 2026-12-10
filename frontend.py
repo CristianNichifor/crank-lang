@@ -261,6 +261,12 @@ BYTEBUF_INSPECTION_INTRINSICS = {"bytebuf_len", "bytebuf_capacity"}
 BYTEBUF_INTRINSICS = BYTEBUF_MUTATION_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS | {
     "bytebuf_with_capacity", "bytebuf_with_capacity_in", "bytebuf_into_bytes",
 }
+# base:int and base:float operations, spelled qualified at the call site.
+INT_BINARY_INTRINSICS = frozenset({"int.wrapping_add", "int.wrapping_sub", "int.wrapping_mul", "int.rotate_left", "int.rotate_right"})
+INT_UNARY_INTRINSICS = frozenset({"int.count_ones", "int.leading_zeros", "int.trailing_zeros"})
+FLOAT_INTRINSICS = frozenset({"float.sqrt"})
+NUMERIC_INTRINSICS = INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS | FLOAT_INTRINSICS
+NUMERIC_INTRINSIC_INTEGERS = frozenset({"i32", "i64", "u32", "u64"})
 RESERVED_DECLARATIONS = TYPES | {"key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "sqrt", "context",
                                  "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations", "identity_token",
@@ -798,6 +804,9 @@ class Parser:
                 continue
             if text == "." and 14 >= minimum:
                 self.take(); name = self.ident()
+                qualified = f"{n.value}.{name.text}" if n.kind == "name" else ""
+                if qualified in NUMERIC_INTRINSICS and tokens[self.pos].text == "(":
+                    n = Node("name", name, qualified); continue
                 n = Node("member", name, name.text, [n]); continue
             if text == "[" and 14 >= minimum:
                 self.take(); idx = self.expr()
@@ -1905,6 +1914,16 @@ class Checker:
         if name == "live_allocations":
             if args: self.fail("E108", "live_allocations takes no arguments", n)
             return Ty("usize")
+        if name in NUMERIC_INTRINSICS:
+            arity = 2 if name in INT_BINARY_INTRINSICS else 1
+            if len(args) != arity: self.fail("E108", f"{name} expects {arity} operand{'s' if arity > 1 else ''}", n)
+            ty = self.value_expr(args[0])
+            domain = {"f32", "f64"} if name in FLOAT_INTRINSICS else NUMERIC_INTRINSIC_INTEGERS
+            if ty.name not in domain:
+                self.fail("E380", f"{name} is not defined for {ty}", args[0],
+                          f"It accepts {', '.join(sorted(domain))}.")
+            for arg in args[1:]: self.expect_type(ty, self.value_expr(arg), arg)
+            return ty
         if name in {"wrapping_add", "wrapping_mul"}:
             # Modular u64 arithmetic for hashing; every other integer operator traps on overflow.
             if len(args) != 2: self.fail("E108", f"{name} expects two u64 operands", n)

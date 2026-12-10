@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
-from frontend import Fault, Ty, VOID, BOOL, NUMBERS
+from frontend import Fault, Ty, VOID, BOOL, NUMBERS, NUMERIC_INTRINSICS
 from ir import lower, _lower_owned_fresh
 from ownership import owns
 from call_count_sums import call_count_additions
@@ -688,6 +688,29 @@ class CBackend:
                     self.print_value(f"{value}.f_{f.value}", f.attrs["type"])
                 self.line(f"uni_write({self.text('}')});")
         else: raise ValueError(f"Printing {ty} is not supported; handle errors with try/catch")
+    def numeric_intrinsic(self, name, values, ty):
+        """base:int and base:float operations as Clang builtins, so release builds emit no calls."""
+        if name == "float.sqrt":
+            return self.temporary(ty, f"{'__builtin_sqrtf' if ty.name == 'f32' else '__builtin_sqrt'}({values[0]})")
+        bits = int(ty.name[1:])
+        ctype, unsigned = self.ctype(ty), f"uni_u{bits}"
+        a = f"({unsigned})({values[0]})"
+        suffix = "ll" if bits == 64 else ""
+        if name == "int.count_ones": return self.temporary(ty, f"({ctype})__builtin_popcount{suffix}({a})")
+        if name in {"int.leading_zeros", "int.trailing_zeros"}:
+            builtin = "__builtin_clz" if name == "int.leading_zeros" else "__builtin_ctz"
+            word = self.temporary(Ty(f"u{bits}"), a)
+            return self.temporary(ty, f"({ctype})({word} ? {builtin}{suffix}({word}) : {bits})")
+        b = f"({unsigned})({values[1]})"
+        if name in {"int.rotate_left", "int.rotate_right"}:
+            count = self.temporary(Ty(f"u{bits}"), b)
+            self.line(f"if ({count} >= {bits}) uni_trap();")
+            direction = "left" if name == "int.rotate_left" else "right"
+            return self.temporary(ty, f"({ctype})__builtin_rotate{direction}{bits}({a}, {count})")
+        op = {"int.wrapping_add": "+", "int.wrapping_sub": "-", "int.wrapping_mul": "*"}[name]
+        # Promote through uni_u64 so a 32-bit product never becomes signed int arithmetic.
+        return self.temporary(ty, f"({ctype})({unsigned})((uni_u64){a} {op} (uni_u64){b})")
+
     def call(self, n):
         name, args = self.ir.call_parts(n)
         ty = self.ty(n)
@@ -812,6 +835,7 @@ class CBackend:
             self.line(f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {result}.value.data[{i}]={initial};")
             self.indent-=1; self.line("}"); self.indent-=1; self.line("}")
             return result
+        if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, self.eager(args), ty)
         if name in {"wrapping_add", "wrapping_mul"}:
             a, b = self.eager(args)
             return self.temporary(ty, f"(uni_u64)((uni_u64)({a}) {'+' if name == 'wrapping_add' else '*'} (uni_u64)({b}))")

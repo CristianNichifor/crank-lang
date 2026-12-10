@@ -8,7 +8,7 @@ import json
 import math
 import struct
 from tempfile import TemporaryDirectory
-from frontend import BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL
+from frontend import BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS
 from ir import lower, _lower_owned_fresh
 from backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
 from wasm_binary import memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call
@@ -170,7 +170,7 @@ class DirectWasmBackend:
                             "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity",
                             "slab_reserve", "slab_push", "slab_clear"}
         allocation_calls |= BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS
-        supported = {"identity_token", "assert", "assert_eq", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "view", "fail", "buffer_capacity"} | allocation_calls
+        supported = NUMERIC_INTRINSICS | {"identity_token", "assert", "assert_eq", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "view", "fail", "buffer_capacity"} | allocation_calls
         def expression(n):
             if n.kind not in expressions:
                 self.fail(n, f"unsupported expression {n.kind}")
@@ -541,6 +541,23 @@ class FunctionEmitter:
         bounds = wasm_numeric.numeric_type(ty.name).bounds
         return bounds.lower <= result[0] and result[1] < bounds.upper
 
+    def numeric_intrinsic(self, name, args, ty):
+        """base:int and base:float operations as single Wasm instructions.
+
+        Wasm clz/ctz already give the width for zero, and a 32-bit add, sub or
+        mul keeps the low 32 bits, so only rotates need code around the opcode."""
+        if name == "float.sqrt": return self.eager(args) + OP[f"{ty.name}.sqrt"]
+        carrier = "i64" if ty.name in {"i64", "u64"} else "i32"
+        unary = {"int.count_ones": "popcnt", "int.leading_zeros": "clz", "int.trailing_zeros": "ctz"}
+        if name in unary: return self.eager(args) + OP[f"{carrier}.{unary[name]}"]
+        if name in {"int.rotate_left", "int.rotate_right"}:
+            code, (value, count) = self.eager_slots(args)
+            code += local_get(count) + const(64 if carrier == "i64" else 32, carrier) + OP[f"{carrier}.ge_u"]
+            code += OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
+            return code + local_get(value) + local_get(count) + OP[f"{carrier}.{'rotl' if name == 'int.rotate_left' else 'rotr'}"]
+        op = {"int.wrapping_add": "add", "int.wrapping_sub": "sub", "int.wrapping_mul": "mul"}[name]
+        return self.eager(args) + OP[f"{carrier}.{op}"]
+
     def eager(self, operands):
         """Evaluate operands once, left to right, leaving them on the stack.
 
@@ -633,6 +650,7 @@ class FunctionEmitter:
                 code += OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
                 code += local_get(source) + memory_op("i32.load", offset=layout.offset("data"))
                 return code + local_get(at) + OP["i32.wrap_i64"] + OP["i32.add"] + memory_op("i64.load" if width == 8 else "i32.load")
+            if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, args, ty)
             code = self.eager(args)
             if name in {"wrapping_add", "wrapping_mul"}: return code + OP["i64.add" if name == "wrapping_add" else "i64.mul"]
             if name in self.backend.functions: return code + call(self.backend.functions[name])
