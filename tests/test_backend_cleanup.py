@@ -5,8 +5,8 @@ import unittest
 
 from frontend import Ty, VOID
 from backend_cleanup import (CleanupScheduler, Scope, Owner, Deferred, DestructionPlans,
-                             ReleaseBuffer, OnSuccess, ForEach, DestroyField,
-                             OnVariant, ClearTag)
+                             ReleaseArena, ReleaseNativeProvider, ReleaseBuffer, OnSuccess, ForEach,
+                             ForEachBuffer, DestroyField, OnVariant, ClearTag)
 
 
 BUFFER = Ty('buffer', Ty('u8'))
@@ -128,6 +128,95 @@ class DestructionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Recursive destruction'):
                 registry.plan(Ty('A'))
         self.assertEqual(registry.plan(BUFFER).actions, (ReleaseBuffer(),))
+
+
+class DestructionOrderTableTests(unittest.TestCase):
+    """One assertion per row of the typed order table (SPEC.md, Destruction order)."""
+    def setUp(self):
+        self.plans = DestructionPlans({
+            'Pair': record('record', ('first', BUFFER), ('scalar', Ty('i32')), ('last', Ty('ByteBuf'))),
+            'Choice': record('enum', ('none', VOID), ('pair', Ty('Pair')), ('plain', Ty('u8')), ('bytes', BUFFER)),
+        })
+
+    def actions(self, ty):
+        plan = self.plans.plan(ty)
+        self.assertTrue(plan.owns)
+        return plan.actions
+
+    def test_record_destroys_owning_fields_in_reverse_declaration_order(self):
+        self.assertEqual([(type(a), a.name) for a in self.actions(Ty('Pair'))],
+                         [(DestroyField, 'last'), (DestroyField, 'first')])
+
+    def test_enum_destroys_the_active_payload_then_clears_the_tag(self):
+        actions = self.actions(Ty('Choice'))
+        self.assertEqual([(type(a), getattr(a, 'tag', None)) for a in actions],
+                         [(OnVariant, 2), (OnVariant, 4), (ClearTag, None)])
+
+    def test_fixed_array_destroys_elements_ascending(self):
+        (action,) = self.actions(Ty('array', BUFFER, 3))
+        self.assertEqual((type(action), action.count), (ForEach, 3))
+        events, value = [], [buffer('a'), buffer('b'), buffer('c')]
+        execute(self.plans.plan(Ty('array', BUFFER, 3)), value, events)
+        self.assertEqual(events, ['a', 'b', 'c'])
+
+    def test_buffer_destroys_committed_elements_then_its_backing(self):
+        self.assertEqual([type(a) for a in self.actions(Ty('buffer', BUFFER))], [ForEachBuffer, ReleaseBuffer])
+        self.assertEqual(self.actions(BUFFER), (ReleaseBuffer(),))
+
+    def test_error_union_destroys_the_payload_only_on_success(self):
+        (action,) = self.actions(Ty('error', BUFFER))
+        self.assertIsInstance(action, OnSuccess)
+        events = []
+        execute(self.plans.plan(Ty('error', BUFFER)), {'failed': True, 'value': buffer('lost')}, events)
+        self.assertEqual(events, [])
+
+    def test_arena_bytebuf_and_native_allocator_are_one_release_action(self):
+        self.assertEqual(self.actions(Ty('Arena')), (ReleaseArena(),))
+        self.assertEqual(self.actions(Ty('ByteBuf')), (ReleaseBuffer(),))
+        self.assertEqual(self.actions(Ty('NativeAllocator')), (ReleaseNativeProvider(),))
+
+    def test_types_that_own_nothing_have_no_action(self):
+        for ty in (Ty('ref', BUFFER), Ty('slice', Ty('u8')), Ty('str'), Ty('Allocator'), Ty('SystemAllocator'),
+                   VOID, Ty('bool'), Ty('i32'), Ty('u32'), Ty('i64'), Ty('u64'), Ty('usize'), Ty('u8'),
+                   Ty('f32'), Ty('f64'), Ty('array', Ty('i32'), 4), Ty('error', Ty('i32'))):
+            with self.subTest(ty=ty):
+                plan = self.plans.plan(ty)
+                self.assertFalse(plan.owns)
+                self.assertEqual(plan.actions, ())
+
+
+class ExitKindOrderTests(unittest.TestCase):
+    """Every exit kind runs defers last in, first out, per scope from inner to outer."""
+    def test_scheduler_yields_each_scope_inner_to_outer_defers_before_owners(self):
+        scheduler = CleanupScheduler()
+        for depth in range(3):
+            scope = scheduler.push()
+            scope.add_owner(f'owner{depth}a', BUFFER)
+            scope.defer(f'defer{depth}a', {}, [])
+            scope.add_owner(f'owner{depth}b', BUFFER)
+            scope.defer(f'defer{depth}b', {}, [])
+        def order(depth):
+            return [item.expression if isinstance(item, Deferred) else item.value for item in scheduler.unwind(depth)]
+        per_scope = lambda d: [f'defer{d}b', f'defer{d}a', f'owner{d}b', f'owner{d}a']
+        self.assertEqual(order(2), per_scope(2))                                # fall-through of the inner block
+        self.assertEqual(order(1), per_scope(2) + per_scope(1))                 # break and continue leave the loop body
+        self.assertEqual(order(0), per_scope(2) + per_scope(1) + per_scope(0))  # return and try leave the function
+
+    def test_exit_kinds_agree_on_four_backends(self):
+        import shutil
+        import tempfile
+        from pathlib import Path
+        if not (shutil.which('node') and shutil.which('clang')):
+            self.skipTest('Node and Clang are required')
+        import fuzz_differential as fuzz
+        source = (Path(__file__).resolve().parent / 'pass' / 'cleanup-exit-order.uni').read_text()
+        with tempfile.TemporaryDirectory() as folder:
+            results = fuzz.execute(source, folder)
+        self.assertEqual(set(results), {'interpreter', 'native', 'clang-wasm', 'direct-wasm'})
+        self.assertFalse(fuzz.divergence(results), results)
+        # fall-through, return, continue, break, try propagation, then return after a later defer.
+        self.assertEqual(results['interpreter']['output'].decode().split(),
+                         ['2', '1', '4', '3', '10', '21', '22', '5', '-1', '6', '5', '0'])
 
 
 class CleanupSchedulerTests(unittest.TestCase):
