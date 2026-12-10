@@ -29,8 +29,56 @@ def _copy_ast_record(value, memo):
     """
     result = object.__new__(type(value))
     memo[id(value)] = result
-    result.__dict__ = deepcopy(vars(value), memo)
+    state = vars(value)
+    # Inlined copying assumes atomics bypass the memo, as deepcopy does here.
+    result.__dict__ = (_copy_value(state, memo) if _COPY_ATOMICS_IGNORE_MEMO
+                       else deepcopy(state, memo))
     return result
+
+
+_MISSING = object()
+
+
+def _copy_value(value, memo):
+    """deepcopy(value, memo) with the AST's container and record types inlined.
+
+    The memo is shared with copy.deepcopy, which still handles every other
+    type, so aliasing across the whole graph is unchanged. Originals stay
+    reachable from the root being copied, so their ids cannot be reused and
+    they need no keep-alive entries. Atomic types are recognised by identity,
+    never by hashing a value's type.
+    """
+    cls = type(value)
+    if (cls is str or cls is int or cls is bool or cls is _NONE_TYPE
+            or cls is float or cls is bytes):
+        return value
+    key = id(value)
+    result = memo.get(key, _MISSING)
+    if result is not _MISSING:
+        return result
+    if cls is dict:
+        result = memo[key] = {}
+        for k, v in value.items():
+            if type(k) is not str: k = _copy_value(k, memo)
+            kind = type(v)
+            result[k] = (v if kind is str or kind is int or kind is bool or kind is _NONE_TYPE
+                         else _copy_value(v, memo))
+        return result
+    if cls is list:
+        result = memo[key] = []
+        append = result.append
+        for item in value:
+            kind = type(item)
+            append(item if kind is str or kind is int or kind is bool or kind is _NONE_TYPE
+                   else _copy_value(item, memo))
+        return result
+    if cls is Ty:
+        return value
+    if cls is Node:
+        return _copy_ast_record(value, memo)
+    if cls is Token:
+        return value.__deepcopy__(memo)
+    return deepcopy(value, memo)
 
 @dataclass
 class Token:
@@ -48,20 +96,22 @@ class Token:
         if id(self) in memo:
             return memo[id(self)]
         state = vars(self)
-        if (type(state) is dict and id(state) not in memo
-                and all(type(k) is str
-                        and ((kind := type(v)) is str or kind is int or kind is bool
-                             or kind is float or kind is bytes or kind is _NONE_TYPE)
-                        and (_COPY_ATOMICS_IGNORE_MEMO
-                             or (id(k) not in memo and id(v) not in memo))
-                        for k, v in state.items())):
-            result = object.__new__(Token)
-            memo[id(self)] = result
-            result.__dict__ = state.copy()
-            memo[id(state)] = result.__dict__
-            _keep_alive(state, memo)
-            return result
-        return _copy_ast_record(self, memo)
+        if type(state) is not dict or id(state) in memo:
+            return _copy_ast_record(self, memo)
+        for k, v in state.items():
+            kind = type(v)
+            if (type(k) is not str
+                    or not (kind is str or kind is int or kind is bool or kind is float
+                            or kind is bytes or kind is _NONE_TYPE)
+                    or not (_COPY_ATOMICS_IGNORE_MEMO
+                            or (id(k) not in memo and id(v) not in memo))):
+                return _copy_ast_record(self, memo)
+        result = object.__new__(Token)
+        memo[id(self)] = result
+        result.__dict__ = state.copy()
+        memo[id(state)] = result.__dict__
+        _keep_alive(state, memo)
+        return result
 
 @dataclass
 class Diagnostic:
