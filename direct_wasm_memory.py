@@ -890,6 +890,18 @@ class MemoryEmitter(FunctionEmitter):
             return self.capabilities[-1][1]
         return self.env[name]
 
+    def tag_known(self, n):
+        """Whether the match arm around a payload access already proved its tag.
+
+        The arm's own enum_is test proves it. The last arm has only the failed
+        tests of the other arms, which decide a niche enum because its word has
+        two states (SPEC "Niche enum layout").
+        """
+        known = n.attrs.get("tag_known")
+        if known == "rest":
+            return bool(niche_tag(self.backend.ir.records[n.children[0].attrs["resolved"].name]))
+        return known == "tested"
+
     def place(self, n):
         if n.kind == "deref":
             return self.expr(n.children[0])
@@ -907,9 +919,11 @@ class MemoryEmitter(FunctionEmitter):
         if n.kind == "enum_borrow":
             source = n.children[0]
             source_type = source.attrs["resolved"]
+            tag = n.attrs["tag"]
+            if self.tag_known(n):
+                return add_offset(self.place(source), self.layout(source_type).offset("payload", f"v_{tag}"))
             code, base = self.tee(self.place(source), source_type)
             address = local_get(base)
-            tag = n.attrs["tag"]
             code += trap_if(tag_is(self.backend.ir.records, source_type, tag) + OP["i32.eqz"])
             offset = self.layout(source_type).offset("payload", f"v_{tag}")
             return code + add_offset(address, offset)
@@ -919,9 +933,9 @@ class MemoryEmitter(FunctionEmitter):
             fields = self.cached_slice(source)
             if n.attrs.get("proof") == "slab-brand":
                 # The brand proof gives id < len (SPEC "Proven check elision").
-                if fields is not None:
-                    return self.cached_element(fields, source_type, self.index_value(index))
-                return self.element(self.base_place(source), source_type, self.index_value(index))
+                data = local_get(fields[0]) if fields is not None else self.data(self.base_place(source), source_type)
+                stride = self.layout(source_type.elem).size
+                return data + indexed_offset(self.index_value(index), stride) + OP["i32.add"]
             proven = self.proven_index(source, index) if fields is not None else None
             if proven is not None:
                 return self.cached_element(fields, source_type, proven)
@@ -1287,7 +1301,8 @@ class MemoryEmitter(FunctionEmitter):
             test = local_get(base) + tag_is(self.backend.ir.records, source_type, n.attrs["tag"])
             if k == "enum_is":
                 return code + test
-            code += trap_if(test + OP["i32.eqz"])
+            if not self.tag_known(n):
+                code += trap_if(test + OP["i32.eqz"])
             payload = add_offset(local_get(base), self.layout(source_type).offset("payload", "v_" + str(n.attrs["tag"])))
             return code + self.read(payload, ty) + self.clear(local_get(base), source_type)
         if k == "binary" and n.value in {"==", "!="} and is_aggregate(n.children[0].attrs["resolved"]):

@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import direct_wasm_memory as memory
 from direct_wasm import build as build_direct
 from direct_wasm_memory import MemoryEmitter
 import test_arena_domains as helpers
@@ -94,6 +95,23 @@ class SlabPlaceTests(unittest.TestCase):
         self.assertEqual(counts['check']['frame_bytes'], 0)
         self.assertEqual(counts['build']['frame_bytes'], 0)
         self.assertGreater(counts['detach']['frame_bytes'], 0)
+
+    def test_match_arms_do_not_test_the_tag_twice(self):
+        ir = self.compile(TREE)
+        trap_if = memory.trap_if
+        def traps(known=MemoryEmitter.tag_known):
+            emitted = []
+            def counted(condition):
+                emitted.append(condition)
+                return trap_if(condition)
+            with tempfile.TemporaryDirectory() as temporary, patch.object(memory, 'trap_if', counted), \
+                    patch.object(MemoryEmitter, 'tag_known', known):
+                build_direct(ir, temporary)
+                self.assertEqual(self.execute(Path(temporary), [('probe', []), ('full', [])]),
+                                 [{'value': str(EXPECTED)}, {'value': '77'}])
+            return len(emitted)
+        # check and detach each bind two payloads in the last arm of a niche match.
+        self.assertEqual(traps(lambda *args: False) - traps(), 4)
 
 
 if __name__ == '__main__': unittest.main()
