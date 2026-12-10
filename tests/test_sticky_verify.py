@@ -1,4 +1,4 @@
-"""Verify typestate of sticky allocation: slice 1 checks, it does not lower."""
+"""Verify typestate of sticky allocation: the static checks."""
 import unittest
 from pathlib import Path
 
@@ -128,7 +128,7 @@ PROGRAMS = {
     'tree read before verify': (TREE % 'return check(mut nodes, root)', 'E281'),
     'match arm join': (TREE % 'try slab_verify(nodes) let n = extend(mut nodes, Child.None()) return check(mut nodes, root)', 'E281'),
     'tree verified': (TREE % 'try slab_verify(nodes) return check(mut nodes, root)', 'E289'),
-    'export verifies': (PREFIX + 'export fn grow(out: mut Buffer(u32))->!void { buffer_push(mut out,1 as u32) try buffer_verify(out) return }', 'E289'),
+    'export verifies': (PREFIX + 'export fn grow(out: mut Buffer(u32))->!void { buffer_push(mut out,1 as u32) try buffer_verify(out) return }', None),
     'returned unverified': (PREFIX + 'fn make()->!Buffer(u32) { mut b=try buffer_reserve(u32,1) buffer_push(mut b,1 as u32) return move b }\n'
                             'fn use()->!usize { let b=try make() return b.len }\nexport fn probe()->usize { return use() catch 0 }', 'E282'),
     'export leaves unverified': (PREFIX + 'export fn grow(out: mut Buffer(u32)) { buffer_push(mut out,1 as u32) }', 'E283'),
@@ -148,10 +148,10 @@ def codes(source, sticky=True):
 
 class StickyVerify(unittest.TestCase):
     def test_accepts_verified_reads(self):
-        # E289 is the slice 1 stop: the typestate accepted the program.
+        # Buffer forms are lowered; E289 stops the accepted slab forms until the scratch element exists.
         for name, body in ACCEPT.items():
             with self.subTest(name=name):
-                self.assertEqual(codes(RUN % body), ['E289'])
+                self.assertEqual(codes(RUN % body), ['E289'] if 'slab_' in RUN % body else [])
 
     def test_rejects_each_rule(self):
         for name, (body, code) in REJECT.items():
@@ -159,7 +159,7 @@ class StickyVerify(unittest.TestCase):
                 self.assertEqual(codes(RUN % body), [code])
         for name, (source, code) in PROGRAMS.items():
             with self.subTest(name=name):
-                self.assertEqual(codes(source), [code])
+                self.assertEqual(codes(source), [code] if code else [])
 
     def test_fallible_forms_are_unchanged(self):
         source = LEGACY % 'try buffer_push(mut b,1 as u32) buffer_push(mut b,2 as u32) catch note(0) return first(mut b) as usize'
@@ -169,7 +169,7 @@ class StickyVerify(unittest.TestCase):
     def test_sticky_forms_need_the_flag(self):
         self.assertEqual(codes(LEGACY % 'buffer_push(mut b,1 as u32) return 0', sticky=False), ['E151'])
         self.assertEqual(codes(LEGACY % 'try buffer_verify(b) return 0', sticky=False), ['E101'])
-        self.assertEqual(codes(LEGACY % 'try buffer_verify(b) return 0'), ['E289'])
+        self.assertEqual(codes(LEGACY % 'try buffer_verify(b) return 0'), [])
 
     def test_existing_programs_pass_under_the_flag(self):
         root = Path(__file__).resolve().parent.parent

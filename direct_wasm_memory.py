@@ -8,7 +8,7 @@ pointer. Export wrappers in direct_wasm reset it after traps. Internal calls nev
 reset it. Host I/O can run with active guest frames. The supplied host adapter
 guards against synchronous reentry into the same instance.
 """
-from frontend import Ty, VOID, BOOL
+from frontend import Checker, Ty, VOID, BOOL
 from liveness import expression_children
 from backend_sequence import plan_call, Parameter, StepKind
 from wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_BOTTOM, STACK_TOP, ALIGNMENT
@@ -1371,7 +1371,7 @@ class MemoryEmitter(FunctionEmitter):
         # The payload store that follows writes the id of the other variant.
         return b"" if tag == niche else destination + const(-1, "i32") + store(Ty("u32"))
 
-    def push_buffer(self, n, destination, item, *, propagate=False, full="buffer full"):
+    def push_buffer(self, n, destination, item, *, propagate=False, full="buffer full", sticky=False):
         buffer_ty = destination.attrs["resolved"]
         element = item.attrs["resolved"]
         ty = n.attrs["resolved"]
@@ -1397,13 +1397,17 @@ class MemoryEmitter(FunctionEmitter):
         length = local_get(index)
         layout = self.layout(buffer_ty)
         capacity = buffer + load(Ty("usize"), layout.offset("capacity"))
-        result = None if propagate else self.slot(ty)
+        result = None if propagate or sticky else self.slot(ty)
         if result is not None:
             code += self.zero(result, ty)
-        code += length + capacity + OP["i64.eq"] + OP["if"] + BLOCK_VOID
+        # With sticky forms a failed buffer carries the tag in the top bit of capacity,
+        # so full is "len >= capacity" as signed words: the same single compare.
+        code += length + capacity + OP["i64.ge_s" if Checker.sticky_verify else "i64.eq"] + OP["if"] + BLOCK_VOID
         if value is not None:
             code += self.destroy(value, element) + self.clear(value, element)
-        if propagate:
+        if sticky:
+            code += buffer + capacity + const(-(1 << 63), "i64") + OP["i64.or"] + store(Ty("usize"), layout.offset("capacity"))
+        elif propagate:
             target = self.fn.attrs["return"]
             if self.ires:
                 code += self.ires_finish(self.ires_static(full, n), const(1, "i32"))
@@ -1425,7 +1429,7 @@ class MemoryEmitter(FunctionEmitter):
         if result is not None and ty.elem != VOID:
             code += result + length + OP["i32.wrap_i64"] + store(ty.elem, self.layout(ty).offset("value"))
         code += buffer + length + const(1, "i64") + OP["i64.add"] + store(Ty("usize"), layout.offset("len"))
-        if result is None and ty.elem != VOID:
+        if result is None and not sticky and ty.elem != VOID:
             # A propagated slab push yields the new id, the old length.
             return code + OP["end"] + length + OP["i32.wrap_i64"]
         return code + OP["end"] + (b"" if result is None else result)
@@ -1753,7 +1757,19 @@ class MemoryEmitter(FunctionEmitter):
             return self.base_place(args[0]) + load(ty, self.layout(args[0].attrs["resolved"]).offset(field))
         if name == "buffer_capacity":
             buffer_type = args[0].attrs["resolved"]
-            return self.base_place(args[0]) + load(ty, self.layout(buffer_type).offset("capacity"))
+            code = self.base_place(args[0]) + load(ty, self.layout(buffer_type).offset("capacity"))
+            if Checker.sticky_verify:
+                # The top bit of capacity is the sticky failed tag.
+                code += const((1 << 63) - 1, "i64") + OP["i64.and"]
+            return code
+        if name == "buffer_verify" and n.attrs.get("sticky"):
+            buffer_type = args[0].attrs["resolved"]
+            result = self.slot(ty)
+            code = self.zero(result, ty)
+            code += self.base_place(args[0]) + load(Ty("usize"), self.layout(buffer_type).offset("capacity"))
+            code += const(0, "i64") + OP["i64.lt_s"] + OP["if"] + BLOCK_VOID
+            code += self.write_static_failure(result, ty, "buffer full", n)
+            return code + OP["end"] + result
         if name in {"buffer", "buffer_fill", "buffer_reserve", "slab_reserve", "clone"}:
             return self.allocate_buffer(n, args, name)
         if name == "slab_push":
@@ -1762,7 +1778,7 @@ class MemoryEmitter(FunctionEmitter):
             value = args[0].children[0]
             return self.place(value) + const(0, "i64") + store(Ty("usize"), self.layout(value.attrs["resolved"]).offset("len"))
         if name == "buffer_push":
-            return self.push_buffer(n, args[0].children[0], args[1])
+            return self.push_buffer(n, args[0].children[0], args[1], sticky=bool(n.attrs.get("sticky")))
         if name == "buffer_pop":
             return self.pop_buffer(n, args[0].children[0])
         if name == "buffer_replace":

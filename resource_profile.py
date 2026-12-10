@@ -175,7 +175,7 @@ def _prepare_fixed_regions(ir):
         elif info.get('kind') != 'local' or 'arena_backing_binding' not in info:
             reject(node, "Arena authority is not proven to use fixed backing")
     allowed = _PURE_INTRINSICS | BUFFER_MUTATION_INTRINSICS | {
-        "arena_from_slice", "arena_reserve", "arena_remaining", "arena_reset", "buffer_capacity", "live_allocations",
+        "arena_from_slice", "arena_reserve", "arena_remaining", "arena_reset", "buffer_capacity", "buffer_verify", "live_allocations",
         "allocator_reserve", "allocator_bytebuf_with_capacity"}
     allowed |= BYTEBUF_INTRINSICS - {"bytebuf_with_capacity"}
     for name in pending:

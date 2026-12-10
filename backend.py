@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
-from frontend import Fault, Ty, VOID, BOOL, NUMBERS
+from frontend import Checker, Fault, Ty, VOID, BOOL, NUMBERS
 from ir import lower, _lower_owned_fresh
 from ownership import owns
 from call_count_sums import call_count_additions
@@ -754,7 +754,15 @@ class CBackend:
             return self.temporary(ty, f"({value}).{field}")
         if name == "buffer_capacity":
             buffer = self.base_place(args[0])
+            if Checker.sticky_verify:
+                # The top bit of capacity is the sticky failed tag (SPEC: Sticky allocation).
+                return self.temporary(ty, f"(({buffer}).capacity & ~STICKY_TAG)".replace("STICKY_TAG", "((uni_u64)1 << 63)"))
             return self.temporary(ty, f"({buffer}).capacity")
+        if name == "buffer_verify" and n.attrs.get("sticky"):
+            buffer = self.base_place(args[0])
+            result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+            self.line(f"if (({buffer}).capacity >> 63) {{ {result}.failed = 1; {result}.error = {self.text('buffer full')}; }}")
+            return result
         if name in {"buffer_reserve", "slab_reserve"}:
             return self.reserve_buffer(ty, args[1])
         if name == "slab_push":
@@ -763,7 +771,7 @@ class CBackend:
             self.line(f"({self.place(args[0].children[0])}).len = 0;")
             return "0"
         if name == "buffer_push":
-            return self.push_buffer(ty, args[0].children[0], args[1])
+            return self.push_buffer(ty, args[0].children[0], args[1], sticky=bool(n.attrs.get("sticky")))
         if name == "buffer_pop":
             return self.pop_buffer(ty, args[0].children[0])
         if name == "buffer_replace":
@@ -948,24 +956,29 @@ class CBackend:
         self.indent -= 1
         self.line("}")
         return result
-    def push_buffer(self, ty, destination, item, full="buffer full"):
+    def push_buffer(self, ty, destination, item, full="buffer full", sticky=False):
         buffer = self.fresh("buffer")
         place = self.place(destination)
         self.line(f"{self.ctype(self.ty(destination))} *{buffer} = &({place});")
         offered = self.expr(item)
         element = self.ty(item)
-        result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
-        self.line(f"if ({buffer}->len == {buffer}->capacity) {{")
+        result = "0" if sticky else self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+        # With sticky forms a failed buffer carries the tag in the top bit of capacity,
+        # so full is "len >= capacity" as signed words: the same single compare.
+        full_test = (f"(uni_i64){buffer}->len >= (uni_i64){buffer}->capacity" if Checker.sticky_verify
+                     else f"{buffer}->len == {buffer}->capacity")
+        self.line(f"if ({full_test}) {{")
         self.indent += 1
         self.destroy(offered, element)
         self.clear(offered, element)
-        self.line(f"{result}.failed = 1; {result}.error = {self.text(full)};")
+        if sticky: self.line(f"{buffer}->capacity |= (uni_u64)1 << 63;")
+        else: self.line(f"{result}.failed = 1; {result}.error = {self.text(full)};")
         self.indent -= 1
         self.line("} else {")
         self.indent += 1
         self.line(f"{buffer}->data[{buffer}->len] = {offered};")
         self.clear(offered, element)
-        if ty.elem != VOID:
+        if not sticky and ty.elem != VOID:
             self.line(f"{result}.value = ({self.ctype(ty.elem)}){buffer}->len;")
         self.line(f"++{buffer}->len;")
         self.indent -= 1

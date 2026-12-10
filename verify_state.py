@@ -188,7 +188,7 @@ class VerifyStates:
         name, arguments = self.ir.call_parts(node)
         function = self.ir.functions.get(name)
         sticky = node.attrs.get("sticky")
-        if sticky and self.sticky_seen is None: self.sticky_seen = node
+        if sticky and name.startswith("slab_") and self.sticky_seen is None: self.sticky_seen = node
         if function is None and name in STICKY_WRITES:
             for argument in arguments[1:]: self.expr(argument)
             place = self.place(arguments[0])
@@ -419,5 +419,5 @@ def analyze_verify(ir):
     states = VerifyStates(ir)
     states.run()
     if states.sticky_seen is not None:
-        raise Fault("E289", "Sticky operations are checked but not lowered yet", states.sticky_seen.token,
-                    "The verify typestate accepted this program; the runtime forms arrive with the next slice.")
+        raise Fault("E289", "Sticky slab operations are checked but not lowered yet", states.sticky_seen.token,
+                    "The verify typestate accepted this program; slab_push needs the scratch element of slice 7.")

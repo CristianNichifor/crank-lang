@@ -130,6 +130,8 @@ class Buffer:
     prefix_length: int | None = None
     # Interpreter-private logical capacity; None means the physical len(data).
     capacity: int | None = None
+    # Sticky allocation: the first failure recorded by a sticky write, or None.
+    failed: str | None = None
     def logical_capacity(self): return len(self.data) if self.capacity is None else self.capacity
     def __deepcopy__(self, memo): return self
     def __len__(self):
@@ -796,6 +798,9 @@ class Interpreter:
             self.release(source)
             self.transfer(result, self.resource_scopes[-1])
             return result
+        if name == "buffer_verify" and n.attrs.get("sticky"):
+            buffer = self.expr(args[0])
+            return Result() if buffer.failed is None else Result(error=buffer.failed)
         if name == "buffer_capacity":
             buffer = self.expr(args[0])
             # Legacy constructors reserve exactly their logical length.
@@ -860,13 +865,17 @@ class Interpreter:
             slot = destination.initialized
             if slot == destination.logical_capacity():
                 self.release(item, destination.element_type)
+                if n.attrs.get("sticky"):
+                    # Recorded once; the buffer stays full, so later pushes are no-ops too.
+                    if destination.failed is None: destination.failed = "buffer full"
+                    return None
                 return Result(error="buffer full")
             destination.data[slot] = item
             self.mark_bound(item, True)
             # The destination prefix now controls its nested buffers' lifetimes.
             self.transfer(item, None)
             destination.initialized += 1
-            return Result()
+            return None if n.attrs.get("sticky") else Result()
         if name == "buffer_pop":
             if not destination.initialized:
                 return Result(error="buffer empty")
