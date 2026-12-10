@@ -373,26 +373,40 @@ class _Rewriter:
         """Whether this spawn may run on a pool worker with the result the sequential executor gives.
 
         An argument is copied into the task frame: a scalar, a read-only view or ref, an owned
-        value given as `move name` (the frame becomes its only owner). The callee and every function it reaches makes no
+        value given as `move name` (the frame becomes its only owner), or a ref fn argument whose
+        closure captures nothing by mut. The callee and every function it reaches makes no
         observable effect (task_safe_body); it may allocate from the system heap and return any
         value, which moves out of the frame when the batch is waited for."""
         if callee.attrs.get("using"): return False
         for param, argument in zip(callee.attrs["params"], call.children[1:]):
             if param.attrs["mutable"] or param.attrs["comptime"]: return False
-            if is_ref_fn_param(param): return False
-            if _owned(param.attrs["type"]) and not param.attrs.get("readonly") and not _moved_name(argument):
+            if is_ref_fn_param(param):
+                if not self.closure_safe(argument): return False
+            elif _owned(param.attrs["type"]) and not param.attrs.get("readonly") and not _moved_name(argument):
                 return False
         return self.task_safe(callee, set())
+
+    def closure_safe(self, argument):
+        """A ref fn argument a pool task may call: a named task-safe function, or a closure literal
+        with no mut capture (two concurrent tasks would write the same caller local) whose body is
+        task-safe."""
+        if argument.kind == "name":
+            function = self.functions.get(argument.value)
+            return function is not None and self.task_safe(function, set())
+        if argument.kind != "closure": return False
+        if any(capture.attrs["mode"] == "mut" for capture in argument.attrs.get("captures", [])): return False
+        return self.task_safe_body(argument.children, set(), set())
 
     def task_safe(self, function, seen):
         if function.value in seen: return True
         seen.add(function.value)
         if function.attrs.get("using") or function.attrs.get("foreign"): return False
-        return self.task_safe_body(function.children, seen)
+        callable_params = {p.value for p in function.attrs["params"] if is_ref_fn_param(p)}
+        return self.task_safe_body(function.children, callable_params, seen)
 
-    def task_safe_body(self, roots, seen):
+    def task_safe_body(self, roots, callable_params, seen):
         """No output, no shared runtime state: a call reaches a user function that is task-safe in
-        turn or TASK_SAFE_INTRINSICS."""
+        turn, a ref fn parameter (checked at its spawn), or TASK_SAFE_INTRINSICS."""
         pending = list(roots)
         while pending:
             node = pending.pop()
@@ -401,7 +415,7 @@ class _Rewriter:
             if node.kind == "call":
                 target = node.children[0]
                 if target.kind == "name":
-                    if target.value not in TASK_SAFE_INTRINSICS:
+                    if target.value not in TASK_SAFE_INTRINSICS and target.value not in callable_params:
                         callee = self.functions.get(target.value)
                         if callee is None or not self.task_safe(callee, seen): return False
                 elif target.kind != "member" or target.value not in TASK_SAFE_INTRINSICS:
@@ -453,7 +467,8 @@ class _Rewriter:
         value_type = result.elem if fallible else result
         params = [Node("param", p.token, p.value, attrs=dict(p.attrs)) for p in callee.attrs["params"]]
         arguments = [Node("prefix", token, "mut" if p.attrs["mutable"] else "move", [name(p.value)])
-                     if p.attrs["mutable"] or _owned(p.attrs["type"]) else name(p.value) for p in params]
+                     if p.attrs["mutable"] or (_owned(p.attrs["type"]) and not is_ref_fn_param(p) and not p.attrs.get("readonly"))
+                     else name(p.value) for p in params]
         call = Node("call", token, children=[name(callee.value), *arguments])
         if fallible: call = Node("prefix", token, "try", [call])
         body = []
