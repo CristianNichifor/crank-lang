@@ -1,0 +1,304 @@
+# Design order, interface locks and diagnostic registry
+
+Status: cross-check of the six phase designs against
+[PRINCIPLES.md](PRINCIPLES.md) and [ROADMAP.md](../ROADMAP.md), 2026-12-10.
+Design only. The designs live on their own branches until merged:
+
+| Id | Design | Branch | ROADMAP phase |
+| --- | --- | --- | --- |
+| D1 | TRAITS-DESIGN.md (traits, closures) | `docs/design-traits` | 3 |
+| D2 | HANDLES-DESIGN.md (slabs, pools, boxes, stored views) | `docs/design-handles` | next actions 5, 3 |
+| D3 | STDLIB-DESIGN.md (host capabilities, library) | `docs/design-stdlib` | 2, 3 |
+| D4 | CONCURRENCY-DESIGN.md (structured tasks, `task_scope`) | `docs/concurrency-design` | 4 |
+| D5 | INTEROP-DESIGN.md (C layer, WASI, components, `vendor:` packages) | `docs/interop-design` | 5 |
+| TE | TYPED-ERRORS-DESIGN.md (error enums, `E!T`) | `docs/typed-errors-design` (implementation `feat/typed-errors`) | - |
+| D6 | TOOLING-SELFHOST-PLAN.md | `docs/design-tooling` | 6 |
+
+`Dn.m` below means slice `m` of the implementation plan in design `n`.
+D4 was first written on `docs/design-concurrency` (65a0f03, `scope`/`spawn`
+with `using Spawn`). That design is **superseded** by the one on
+`docs/concurrency-design`, which keeps decisions D4-1 to D4-7 where they
+still apply and lists each kept, changed or dropped point in its section 10.
+Slice numbers `D4.n` below refer to the superseded plan; the new plan's
+slices are C0-C8, and C1-C3 need neither X1 nor D3.1 because capabilities
+and the executor are explicit arguments.
+
+D5 was first written on `docs/design-interop` (1b1ae1e). That branch is
+**superseded** by `docs/interop-design`, which merges it, keeps it as
+appendix A of INTEROP-DESIGN.md and lists every change in its section 7.
+Slice numbers `D5.n` below refer to the D5 plan (appendix A); the new
+plan's slices are C1-C6, V1-V2 and W1-W4.
+
+`X1` is a slice no design owns yet: several contexts per function
+(`using A, B`), which D4 names as a prerequisite and D3 leaves out.
+
+## 1. Dependency order
+
+```text
+now ──┬─ D6.0 D6.1 D6.3 D6.5 D6.7 D6.9 D6.11      (tooling groundwork, no language change)
+      ├─ D2.1 → D2.2 → D2.3                      (binary-trees path)      D2.4, D2.5, D2.6 independent
+      ├─ D1.1 → D1.2 → D1.3 → D1.4               (static traits, no backend change)
+      ├─ D5.1 → D5.2 → D5.3 → D5.4 → D5.5, D5.6  (C layer, native only)
+      └─ D3.1 → D3.2 → D3.3 → D3.4 → D3.5 → D3.8 (host tokens, files, process)
+                 D3.6, D3.7 pure library, beside D3.2-D3.5
+
+D1.3 ───────────────► D3.10 generic sort and binary_search
+D1.5 (indirect call) ► D1.6 dyn, D1.7 closures
+D3 Option type ─────► D2.7 niche layout, D5.7 option<T>
+D3.1 ───────────────► D4.1 (Spawn minted from Host), D5.7-D5.9, D6.10
+X1 ─────────────────► D4.1; D3 and D5 code that needs two contexts
+D3.4 ───────────────► D5.8 (same host adapters), D4.6 (Wasm host contract)
+D2.1-D2.3, D2.5 + D3.1-D3.8 ► D6.14+ (resolver, checker, lowering, emitters)
+D6.3 ───────────────► D6.4, D6.6          D6.7 ► D6.8          D6.9 ► D6.10
+D4.1 → D4.2 → D4.3 → D4.4 → D4.5 → D4.6;  D4.7, D4.8 additive
+D4 ─────────────────► WASI 0.3 async interfaces in D5 (not designed)
+```
+
+Blocking facts behind the arrows:
+
+- **D3.10 needs D1.1-D1.3 only**, for the `Ord` bound. D2 does not block
+  sorting or searching; the concrete `sort_u64`/`sort_keys` forms (D3.9)
+  need neither.
+- **Self-hosting consumes D2 and D3.** D6.11-D6.13 (lexer, parser, harness)
+  run on today's library. D6.14+ needs `Slab`/`Id` and `Pool`/`Handle`
+  for the AST and type graph (D2 section 5) and D3 stage 1 for files,
+  arguments, formatting and interning. D1 is not required: symbols are `u32`.
+- **D5 splits.** The C layer (D5.1-D5.6) depends only on today's native
+  interop. The component layer (D5.7-D5.9) needs D3 tokens, because WIT
+  resources are those tokens (lock 2).
+- **D4 is last** of the language designs: it needs X1, a `Host`-minted
+  `Spawn` (section 4, item 3) and thread-safe runtime variants, and it adds
+  rows to its type table for every D2 and D3 type (item 6).
+- **ROADMAP entry criterion.** Phase 2 starts after the performance
+  close-out, and D3.1 changes `main` and `IO`: the owner opens it (D3-6).
+
+### First wave (can start now, in parallel worktrees)
+
+| Slice | Touches | Note |
+| --- | --- | --- |
+| D6.0 timing receipt, D6.1 `uni.py fmt` | script, new module | D6.2 (format the tree) waits for a quiet point: it conflicts with every open branch |
+| D6.3 IR `loc`, D6.5 Wasm `name` section | `ir.py`, `wasm_binary.py` | debug-info groundwork |
+| D6.7 checker index sink + LSP | `frontend.py` (sink), new module | records the latency that decides per-module reuse |
+| D6.11 self-host lexer parity | `selfhost/` | |
+| D2.1 `Slab`/`Id`, checked | `frontend.py`, backends | no proof yet; counts unchanged |
+| D1.1 traits, static | `frontend.py`, new `traits.py`, `ir.py` | no backend change |
+| D5.1 `extern "C" type` | `frontend.py`, `backend.py` | native only |
+| D3.7 `core.str`, `core.intern`; D3.6 `slice_writer`/`buf_writer` part | `core/*.uni` | pure library; stream `Writer` waits for D3.1. X1 needs a design note first |
+
+D2.1, D1.1, D5.1 and D6.7 all edit `frontend.py`. Release them to review
+one at a time in that order; the others stay draft and rebase.
+
+## 2. Interface locks
+
+Owner-approved. A slice that needs to break one stops and asks.
+
+1. **Handles are provenance-checked, never counted.** Safe code holds no raw
+   address. A link is an `Id` proven by its slab brand, a `Handle` checked by
+   generation, a `Box` with one owner, or a view checked by origins. No
+   reference count exists anywhere in the runtime. A check is removed only
+   with a proof recorded in SPEC.md.
+2. **Capabilities are explicit host tokens.** Every host operation takes a
+   token that descends from the `Host` argument of `main`; no function
+   returns a token from nothing and no global holds one. Tokens are affine,
+   private-field values; rights only shrink. WASI and Component Model
+   resources are these tokens (`own<R>` is the owner, `borrow<R>` a loan),
+   not a second mechanism. This covers `Spawn` and any future process or
+   network capability.
+3. **Static dispatch is the default.** Traits specialise; dynamic dispatch
+   needs `dyn` in the type and `dyn(...)` at creation. Operators never call
+   user code.
+4. **Closures are explicit.** Captures are listed with their mode. A closure
+   or `dyn` view never outlives a capture's origin (E230) and never
+   allocates implicitly; owning erasure names its allocator (E231).
+5. **C interop only behind `extern "C"` and lexical `unsafe`.** Raw pointers
+   do not appear in safe signatures (E214). The C layer is native only
+   (E212). Errors and closures do not cross the C boundary.
+6. **Arenas are thread-affine.** (Amendment proposed by the new D4, section 3,
+   not yet approved: an arena never moves to another task but may be lent
+   `mut` to exactly one task for the rest of a `task_scope`. Slice C4 waits
+   for the owner's answer.) An `Arena`, an `Allocator` and any owner
+   with arena provenance stay on the task that created them. Channels carry
+   only owned, default-domain values. Tasks may borrow from the enclosing
+   scope (shared, or `mut` to one task) because `scope` is lexical and joins
+   before exit; D4 accepts this and the owner approved it (section 5, D4-2).
+7. **Self-hosting consumes D2 and D3**, uses no `unsafe`, and keeps the
+   Python compiler as oracle until the S1/S2 fixpoint.
+8. **The LSP calls the real checker.** `SemanticSession` reuses only an
+   unchanged whole program today, so every edit is a full check. Per-module
+   session reuse is a required follow-on, scheduled by the D6.7 measurement.
+9. **Standing rules.** Every slice lands on all four backends with
+   differential tests and a benchmark under the count gate, and changes no
+   count in programs that do not use it.
+
+## 3. Diagnostic code registry
+
+Codes in the tree today (`rg -o "E[0-9]{3}" *.py`): E001-E003, E101-E108,
+E110-E112, E120-E122, E130, E140, E150, E151, E160, E170-E172, E180-E185,
+E190-E193, E199, E201-E207, E210-E212, W001, and E290-E294 on
+`feat/collections`; traps R001-R006, R010, R099. `selfhost/parser.uni` uses
+E900. D1, D2 and D4 each proposed E220 onwards; the ranges below remove the
+overlap. A design takes new codes only from its own range.
+
+| Range | Area | Assigned | Change |
+| --- | --- | --- | --- |
+| E140-E149, W140-W149 | capabilities and host (D3) | E141-E144, W140 | none (E140 exists) |
+| E210-E219 | C and component interop (D5) | E213-E219 | none (E210-E212 exist) |
+| E220-E239 | traits and closures (D1) | E220-E231 | none |
+| E240-E249 | handles, boxes, stored views (D2) | E240-E245 | was E220-E225 |
+| E250-E269 | superseded D4 (`docs/design-concurrency`) | none | **superseded**; left unassigned so old notes keep their meaning |
+| E270-E279 | context sets (X1) | none yet | reserved |
+| E280-E289 | sticky allocation (`docs/design-sticky-alloc`) | none | withdrawn: owner decision "one failure rule" drops deferred failure |
+| E290-E299 | collection imports (`feat/collections`) | E290-E295 | new |
+| E300-E309 | concurrency (D4, `docs/concurrency-design`) | E300-E308 | new; replaces E250-E269 |
+| E310-E319, W310-W319 | typed errors (TE, `docs/typed-errors-design`) | E310-E317, W310, W311 | new |
+| E320-E329 | interop: Wasm imports, foreign inputs, vendor packages (D5, `docs/interop-design`) | E320-E324 | new; moved from E310-E319, which typed errors owns. D5 also holds E213-E219 |
+| E330-E339, W330-W339 | cleanup (`docs/cleanup-design`) | E330-E334, W330 | new |
+| E340-E349, W340-W349 | text formatting (`docs/text-format-design`) | E340-E345, W340 | new |
+| E350-E359 | free | none | unassigned |
+| E360-E369, W360-W369 | generics and function values (`docs/generics-design`) | E360-E364, W360, W361 | new |
+| E370-E379, W370-W379 | unsafe model (`docs/unsafe-model-design`) | E370-E378, W370 | new |
+| E380-E389, W380-W389 | numerics (`docs/numerics-design`) | E380-E388, W380 | new |
+| E390-E399 | iteration | none yet | reserved |
+| E700-E719, W700 | language gaps (`docs/language-gaps`) | E700-E712, E715-E719, W700 | new; E713 and E714 are stored views (D2, `feat/stored-views`) |
+| E713-E714 | stored views (D2, `feat/stored-views`) | E713, E714 | new; with E245 |
+| E720-E739 | kernel suitability (`docs/kernel-suitability`) | E720-E730 | new |
+| E740-E749 | resource profiles | none yet | reserved |
+| E750-E751 | trap handler (`docs/language-gaps` 4.6) | E750, E751 | new; moved from E713-E714 |
+| E800-E819 | packages and tooling (D6, `docs/tooling-design`) | E801-E815 | none |
+| E900-E909 | self-hosted compiler limits | E900 | none |
+| R011 | stack overflow trap (`docs/language-gaps` 4.6) | R011 | new |
+| R020-R029 | superseded D4 concurrency traps | none | **superseded**; the new D4 has no deadlock trap (no channels) |
+| R030-R039 | unsafe model raw access traps (`docs/unsafe-model-design`) | R030-R035 | new; moved from R020-R025, which the superseded D4 used |
+
+| Design | Codes |
+| --- | --- |
+| D3 | E141 capability constructed, zeroed, cast or compared outside `core.host` (later `IO {}`); E142 `Writer` leaves scope without `flush` or `move`; E143 invalid `main` signature or `Host` in an export; E144 capability in element storage or escaping an export; W140 deprecated `IO {}` |
+| D5 | E213 invalid C layout; E214 raw pointer outside `unsafe` or in a safe signature; E215 invalid callback; E216 `take`/`give` contract violation; E217 WIT construct with no mapping; E218 nullable pointer used where a non-null pointer is required; E219 `c.errno()` not directly after the foreign call it reports on; E320 malformed or duplicate `extern "wasm"` import; E321 user Wasm import on an engine that cannot supply it; E322 foreign bitcode does not match the pinned compiler, target or data layout, or is supplied without `--native-lto`; E323 vendor manifest invalid, or a listed input is missing, unlisted or has the wrong hash; E324 generated bindings do not match their recorded header, compiler or flags |
+| TE | E310 malformed error enum; E311 `try` would change the error type; E312 `fail` argument is not a value of the function's error type; E313 `E!T` where E is not an error enum; E314 `catch` block can fall through, or the binding escapes; E315 invalid `via` target; E316 `!T` in an exported signature of `base:` or `core:`; E317 error enum in a C signature; W310 as E316, during migration |
+| D1 | E220 malformed trait or impl; E221 impl signature mismatch; E222 missing or extra impl method; E223 type does not implement trait; E224 ambiguous method; E225 operation not provided by bounds; E226 conflicting impls; E227 orphan impl; E228 not object-safe; E229 local missing from capture list; E230 closure or `dyn` view outlives a capture's origin; E231 erased owning closure or `dyn` needs an allocator |
+| D2 | E240 id not of this slab or brand ambiguous (was E220); E241 stored value links outside its slab or arena (E221); E242 id used after slab cleared, moved or destroyed (E222); E243 ids cannot be stored here (E223); E244 export must declare each id's slab (E224); E245 view-carrying record mutated (E225) |
+| Collections | E290 malformed collection import, including a selective form; E291 unknown collection; E292 module is not part of `base:`; E293 namespace conflicts with a declaration, a selected name or another namespace, or a local shadows it; E294 namespace used as a value, or `ns.Type` names an unbound namespace; E295 reserved: `value.method()` call syntax (calls are qualified) |
+| D4 | E300 `spawn` outside a `task_scope` block or naming a scope not in lexical scope; E301 `spawn` of anything but a direct call to a named function; E302 spawned function declares `using C`; E303 `Task(T)` handle or `task.Scope` escapes its block; E304 `spawn` argument not copyable, moved, a read-only view, an exclusive `mut` lend nor a capability; E305 spawned function reaches an `extern "C"` function not declared safe for concurrent calls; E306 ignored `task_scope` result; E307 `return`, `break` or `continue` leaving a `task_scope` block; E308 (reserved, slice C2) place lent `mut` to a task of a failed scope read before reassignment |
+| D4, superseded | E250 `spawn` outside `scope` (was E220); E251 `scope` requires `using Spawn` (E221); E252 `Task` leaves its scope (E222); E253 value borrowed by a task until scope end (E223); E254 type cannot be moved into or lent to a task (E224); E255 unshareable context or foreign call in a spawned function (E225); E256 atomic needs explicit ordering (E226); E257 invalid ordering (E227); E258 `Atomic` copied, moved, returned or passed `mut` (E228); E259 needs the Wasm threads profile (E229); E260 borrowed or arena provenance crosses a task boundary (E230); R020 deadlock trap (was R010) |
+| D6 | E801 unknown dependency; E802 lockfile missing, stale or hash mismatch; E803 dependency name collision; E804 two versions of a package; E805 undeclared `unsafe` in a dependency |
+
+E120 (narrowed) and E121 (relaxed) keep their numbers in D2. D4's
+"unreadable after a failed scope" rule (D4-4) takes E308 when slice C2
+specifies it.
+
+## 4. Cross-design inconsistencies
+
+"Applied" means the design branch carries the fix. The rest need the
+design's author or the owner.
+
+| # | Inconsistency | Fix |
+| --- | --- | --- |
+| 1 | D1, D2 and D4 all claimed E220 onwards | Registry above. **Applied** to D2 and D4; D1 now cites the registry |
+| 2 | D3 section 6 and its principles check named WASI preview 1; D5 targets preview 2 | One interface: WASI 0.2 (preview 2) resource shapes define the tokens. Core modules lower through `wasi_snapshot_preview1` only until D5.8, because Node's `node:wasi` runs preview 1 only; the interim is a recorded departure. **Applied** to D3 and D5 |
+| 3 | D4 mints authority from nothing: `spawn_pool(4)` in a `main()` without `Host` (breaks lock 2) | `Host` gains `threads: Threads`; `spawn_pool(host.threads, n)`. `spawn_inline()` needs no token: it grants nothing. **Applied** to D4 |
+| 4 | D3 passes tokens as parameters and keeps one `using` context; D4 requires `using IO, Spawn`; D5 adds one context per WIT interface | X1: `using` takes a set, one hidden pointer per declared context, erased when unused. Until X1, pass tokens as parameters, which is already the D3 default. Owner decision X-1 |
+| 5 | D2 section 5 stores `Handle(Type)` in slab and pool elements and `Buffer`s, and puts a `Slab` in a record field, but H1-H6 covered neither | New rule H7: a `Handle` has no brand and may be stored anywhere a copyable value may; `Id` stays under H5; a slab in a field is branded by its place path. **Applied** to D2 |
+| 6 | D4's type table has no rows for D2 and D3 types | Add: `Slab`/`Pool`/`Box` (default domain) are owners; `Handle` is copyable and checked on use; `Id` crosses only as an argument beside a loan of its slab in the same `spawn`, never through a channel; view-carrying records follow the view row; arena references never cross; host tokens are owners (`mut` to one task). D4 edit |
+| 7 | D4 states "no closures or function values"; D1.5-D1.7 add them | `spawn` keeps taking a named call. Spawning a closure is a later slice and must apply E230 and the type table to every capture. Note in D4 |
+| 8 | D5's native "C shim to POSIX" for WASI and D3's native POSIX lowering are two host layers | One adapter family per backend: the D3 `host_*` intrinsics. D5.8 maps WIT worlds onto them. D5 edit; answers D5-2 |
+| 9 | D5 says "`IO` becomes the `wasi:cli` capability"; D3 makes `IO` a private-field context bound by `stdio(host)` | Same thing, D3's wording governs. **Applied** to D5 |
+| 10 | Three optional types: D2 `enum Child { None, Some(Id) }`, D5 a generated two-variant enum for `option<T>`, none in D3 | One `core.option.Option(T)` in D3 stage 1. The D2.7 niche applies to `Option(Id(T))`; D5 maps `option<T>` to it |
+| 11 | Typed errors: D3 leaves them open, D5 invents `Result(T, E)`, D6's resolver must match `not found` | One error design before D3.2 fixes the error table; see D3-1 |
+| 12 | D1's examples used a generic record named `Box(T)`; D2 makes `Box(T)` a built-in owner | D1's example renamed `Wrapper(T)`. **Applied** to D1 |
+| 13 | D6 listed "growable arenas for AST/IR" and "a real `IO` capability" as prerequisites; D2 section 5 and D3 specify slabs, pools and `Host` tokens | **Applied** to D6 |
+| 14 | D3 reads `CC` but puts process spawning out of scope; a self-hosted driver must run clang | S1/S2 gates compare emitted C; a script runs clang. A process capability is a later `Host` token, named `Exec` so it does not collide with D4's `Spawn` |
+| 15 | D6.10 fetches git dependencies; D3 has no network capability | `uni.py deps lock` stays a Python tool until a network token is designed; builds never fetch |
+| 16 | D4.6 (`env.task_spawn`), D3.4 (preview 1 imports) and D5.8 (components) each change the Wasm host contract | One HOST-ABI.md revision per slice, in the order D3.4, D5.8, D4.6; threads stay a core-module profile until WASI standardises them |
+
+Shared terminology, to use in every design and in SPEC.md:
+
+| Term | Meaning | Not |
+| --- | --- | --- |
+| token | an affine host capability value (`Dir`, `Stream`, `Threads`) | "handle" (D3 and D5 use it for the `i32` inside; call that a descriptor index) |
+| context | a value bound by `with` and required by `using` | a token passed as a parameter |
+| `Handle(T)` | a generation-checked pool link (D2) | host or resource handles |
+| brand | the slab an `Id` indexes | origin |
+| origin | the place a view, closure or `dyn` borrows from | brand; provenance |
+| provenance | the allocation domain (arena or default) an owner depends on | origin |
+| `Ordering` | result of `Ord.cmp` (D1) | atomic memory orderings (D4): name that type `MemoryOrder` |
+| `spawn` | start a task (D4) | start a process (`Exec`) |
+
+## 5. Decisions (accepted 2026-12-10)
+
+The owner accepted every recommendation below on 2026-12-10; each row is now
+the decision. Each names the principle (P1-P8) that decides it.
+
+**D1 traits and closures**
+
+| # | Question | Decision |
+| --- | --- | --- |
+| D1-1 | Operator overloading | No. Operators keep built-in meaning; user ordering is `a.cmp(b)` (P5) |
+| D1-2 | `Copy` marker bound, associated constants | Defer until a library slice needs one; bounded `T` stays possibly owning (P1) |
+| D1-3 | Owning `dyn` and erased closures | Defer; when added they take an explicit allocator, E231 (P5) |
+| D1-4 | Dictionary-passing instances under the 256-specialisation limit | Specialise always; revisit only if the self-hosted compiler hits E183, with counts (P4, P8) |
+| D1-5 | `impl Trait` infers one type argument | Accept as a recorded departure limited to unnameable closure types (P5) |
+
+**D2 handles**
+
+| # | Question | Decision |
+| --- | --- | --- |
+| D2-1 | Keep `pool_id` (16 bytes) or drop it (8 bytes) | Drop in release, assert in the debug profile. A foreign handle is a logic error, not undefined behaviour (P1), and 8 bytes follows the common slot-map layout (P7). Confirm with `pool-churn` counts (P8) |
+| D2-2 | Infer brands or require `in name` everywhere | Infer inside a module, spell on exports, as view origins work today (P5 at the boundary) |
+| D2-3 | Infallible `slab_push` after an exact reserve | Not until D2.3 measures the remaining compare. If added, the capacity test is removed only by a recorded proof (P2) |
+| D2-4 | `Handle` storage rule H7 | Accept: checked at every use, so no containment rule is needed (P1) |
+
+**D3 standard library and capabilities**
+
+| # | Question | Decision |
+| --- | --- | --- |
+| D3-1 | Typed error codes instead of strings | Yes, as one error-enum design shared with D5 `result<T, E>` and the D6 resolver, decided before D3.2 fixes the error table (P5, P7) |
+| D3-2 | Rights as comptime type parameters | Defer until D1 lands; the run-time mask mirrors WASI descriptor flags (P7) and costs one test (P4, measured by `file-index`) |
+| D3-3 | Windows, seek, memory-mapped files | Out of scope; record as not designed (P8) |
+| D3-4 | WASI version | WASI 0.2 is the interface; preview 1 imports are an interim lowering removed at D5.8 (P7) |
+| D3-5 | `print` stays capability-free | Accept as a diagnostic channel only, as HOST-ABI.md states; freestanding keeps rejecting it (recorded exception to P5) |
+| D3-6 | Start D3.1 before the performance close-out ends | After the performance close-out, as ROADMAP says |
+
+**D4 concurrency** (decided on the superseded design; the new D4 on
+`docs/concurrency-design`, section 10, keeps D4-1 to D4-6 in substance and
+defers D4-7 with atomics; D4-3's lock 6 wording needs the amendment noted in
+section 2)
+
+| # | Question | Decision |
+| --- | --- | --- |
+| D4-1 | Threads first, no `async` | Accept; revisit for WASI 0.3 with evidence (P8) |
+| D4-2 | Tasks borrow from the enclosing scope, read-only or `mut` to one task | Approved: the lexical scope joins before exit, so origins prove it with no annotation and no reference count (P1, lock 1) |
+| D4-3 | Move a whole arena to another task | No; thread-affine stays (P1) |
+| D4-4 | Places lent `mut` to a cancelled task are unreadable on the error path | Accept the conservative rule; soundness argument in SPEC.md before D4.5 (P1, P3) |
+| D4-5 | Wasm thread creation through a host import | Accept as a recorded departure, wasi-threads shape (P7) |
+| D4-6 | `Spawn` minted from `Host` | Yes (lock 2); section 4, item 3 |
+| D4-7 | Atomic arithmetic wraps | Accept; C11 semantics, documented as the one non-trapping arithmetic (P7) |
+
+**D5 interop**
+
+| # | Question | Decision |
+| --- | --- | --- |
+| D5-1 | Admit `bool` fields or force `u8` | Admit with the checked load; `_Bool` is the C ABI type (P7) and the check keeps safe code defined (P1). Authors who want no check write `u8` |
+| D5-2 | Native WASI: own shim or a linked WASI host | Shim, and it is the D3 host adapter, not a second one. Wasmtime in CI is the conformance reference (P3) |
+| D5-3 | Unions and bitfields | Excluded; `bindgen` reports them as skipped (P1) |
+| D5-4 | Body-less `extern "C" type` versus a single `Opaque` | Typed handles; `c.Opaque` stays for untyped `void *` (no run-time cost) |
+| D5-5 | Prebuilt bitcode archives | Sources only in V1 and V2; prebuilt bitcode when a real closed input needs it; E322 specified either way |
+| D5-6 | Reentry marker on non-LTO calls | Kept unconditionally; LTO removes it when provably dead |
+| D5-7 | Vendor manifest format | JSON until D6 fixes a project configuration format |
+| D5-8 | WASI 0.1 first | Yes: 0.1 first, 0.2 by adapter, native canonical ABI last; refines D3-4 (preview 1 stays the lowering until W3) |
+
+**D6 tooling and self-hosting**
+
+| # | Question | Decision |
+| --- | --- | --- |
+| D6-1 | When to build per-module session reuse | Measure in D6.7; above about 200 ms on the 10k-line program it moves ahead of D6.8-D6.10 (P8) |
+| D6-2 | Debug quality at `-O3` | Accept `#line` limits; `--debug` never changes optimisation or counts (P4, P6) |
+| D6-3 | Refactor the Python checker's pass order for span parity | Decide at D6.14 entry from the first mismatch report (P8) |
+| D6-4 | Bootstrap seed; version ranges | Seed is the Python compiler at a pinned commit, no checked-in binary; exact revisions only in slice 1 (P5) |
+
+**Cross-design**
+
+| # | Question | Decision |
+| --- | --- | --- |
+| X-1 | `using` with several contexts | Yes, as slice X1 before D4.1; parameters remain the default way to pass tokens (P5, P6) |
+| X-2 | One `Option(T)` in `core` | Yes, in D3 stage 1 (item 10) |
+| X-3 | Diagnostic ranges in section 3 | Accept; SPEC.md records the registry with the first slice that uses a new range |
