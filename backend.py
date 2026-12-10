@@ -1131,6 +1131,9 @@ class CBackend:
             elif self.foreign_functions:
                 self.line("if (uni_foreign_active) uni_trap();")
         if entering:
+            facts, self.slice_length_facts = getattr(self, "slice_length_facts", ()), ()
+            for expression in facts:
+                self.line(f"UNI_ASSUME({expression}.len <= UNI_OBJECT_SIZE_MAX);")
             for node, pointer in getattr(self, "raw_backings", ()):
                 self.line(f"unsigned char *{pointer} = __builtin_alloca_with_align(sizeof({self.ctype(node.attrs['resolved'])}), 128);")
         previous = None
@@ -1454,6 +1457,7 @@ class CBackend:
                 self.owned_params=[(f"arg_{p.value}",p.attrs["type"]) for p in fn.attrs["params"] if not p.attrs["mutable"] and not p.attrs.get("readonly") and owns(p.attrs["type"],self.ir.records)]
                 for p in fn.attrs["params"]:
                     self.env[p.value] = f"(*arg_{p.value})" if p.attrs.get("readonly") or (p.attrs["mutable"] and p.attrs["type"].name != "slice") else f"arg_{p.value}"
+                self.slice_length_facts = [self.env[p.value] for p in fn.attrs["params"] if p.attrs["type"].name == "slice"]
                 if fn.attrs.get("using"): self.caps=[(fn.attrs["using"],"u_context")]
                 self.public_entry = fn.value in self.external_functions
                 self.line(signature)

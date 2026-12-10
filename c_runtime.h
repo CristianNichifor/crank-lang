@@ -12,6 +12,19 @@ typedef unsigned int uni_u32;
 typedef long long uni_i64;
 typedef unsigned long long uni_u64;
 typedef struct { const char *data; uni_u64 len; } uni_str;
+/* A C object spans at most PTRDIFF_MAX bytes and every slice element takes at
+   least one byte, so a slice length never exceeds UNI_OBJECT_SIZE_MAX. Stating
+   it at function entry lets Clang prove offset + k cannot wrap once offset is
+   below the length, dropping those overflow branches. */
+#define UNI_OBJECT_SIZE_MAX 0x7fffffffffffffffULL
+#if defined(__has_builtin)
+#if __has_builtin(__builtin_assume)
+#define UNI_ASSUME(x) __builtin_assume(x)
+#endif
+#endif
+#ifndef UNI_ASSUME
+#define UNI_ASSUME(x) ((void)0)
+#endif
 /* Internal (non-exported) calls return scalar error results without a result
    struct; the message travels through a side slot written only on failure.
    Native returns the value and the flag in two registers. wasm32 would return
