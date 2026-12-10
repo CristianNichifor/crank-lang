@@ -101,15 +101,20 @@ export fn lex(source: []u8) -> !List(Token) {
                has(source, pos, 62, 62) or has(source, pos, 46, 46) {
                 kind = 6
                 pos += 2
-            } else if byte == 123 or byte == 125 or byte == 40 or byte == 41 or
-                      byte == 91 or byte == 93 or byte == 44 or byte == 58 or
-                      byte == 59 or byte == 46 or byte == 43 or byte == 61 or
-                      byte == 42 or byte == 47 or byte == 37 or byte == 60 or
-                      byte == 62 or byte == 33 or byte == 38 or byte == 124 or
-                      byte == 94 or byte == 45 {
-                kind = 6
+            } else {
+                // One-byte operators: ! % & ( ) * + , - . / : ; < = > [ ] ^ { | }
+                match byte {
+                    33 { kind = 6 }
+                    37..=38 { kind = 6 }
+                    40..=47 { kind = 6 }
+                    58..=62 { kind = 6 }
+                    91 { kind = 6 }
+                    93..=94 { kind = 6 }
+                    123..=125 { kind = 6 }
+                    _ {}
+                }
                 pos += 1
-            } else { pos += 1 }
+            }
         }
         try push(Token, mut tokens, Token { kind: kind, start: begin, end: pos, line: token_line, col: token_col })
         if kind == 2 { line_no += 1; column = 1 }
