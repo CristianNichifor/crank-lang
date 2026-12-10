@@ -1235,6 +1235,11 @@ class Checker:
         from traits import index
         index(self)
         from mut_returns import place_function
+        for fn in self.functions.values():
+            tag = fn.attrs.get("trait_impl")
+            dispatcher = self.trait_dispatch.get((tag[0], tag[1])) if tag else None
+            if dispatcher is not None and bool(dispatcher.attrs.get("mut_return")) != bool(fn.attrs.get("mut_return")):
+                self.diagnostics.append(Diagnostic("E397", f"{tag[1]} must {'' if dispatcher.attrs.get('mut_return') else 'not '}return mut as its trait declares", fn.token, ""))
         for fn in [fn for fn in self.functions.values() if fn.attrs.get("mut_return") and fn.children]:
             try: self.place_functions[fn.value] = place_function(self, fn)
             except Fault as error: self.diagnostics.append(error.diagnostic)

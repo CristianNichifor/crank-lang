@@ -105,7 +105,7 @@ function may return one:
         return mut store.items[index]
     }
 
-Rules (codes E393-E396):
+Rules (codes E393-E397):
 
 - Exactly one `mut` parameter backs the result; the returned place is rooted
   at it (E393). Locals, by-value parameters and `ref` parameters cannot back
@@ -119,6 +119,7 @@ Rules (codes E393-E396):
   alias's scope ends, so the result never outlives its parameter.
 - Arguments other than the `mut` one are names or literals (E396), so
   expanding the place evaluates each exactly once.
+- An impl method returns `mut` exactly when its trait method does (E397).
 
 The checker expands the call to the place with parameters substituted, so no
 backend sees a mutable-alias return and all four engines inherit the existing
@@ -221,7 +222,7 @@ native command: hand 402,276,178, for mut 402,276,199.
    live is E715.
    Open: an `Iter` impl for the built-in `Buffer(T)`.
 3. Done: borrowed items for owning elements; mutable-alias returns
-   (E393-E396) and `for mut` over `IterMut` for concrete impls. Open: generic
+   (E393-E397) and `for mut` over `IterMut` for concrete impls. Open: generic
    `IterMut` impls (a place function takes no comptime parameters, E394) and
    the two extra Direct Wasm local ops per item.
 4. Done: `T: Iter` in generic functions with `T.Item` (E392).

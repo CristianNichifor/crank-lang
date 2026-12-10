@@ -17,6 +17,7 @@ REJECTS = {
     "mut-return-computes.uni": "E394", "mut-return-plain-call.uni": "E395",
     "mut-return-computed-argument.uni": "E396", "mut-return-outlives-borrow.uni": "E172",
     "iteration-for-mut-reads-collection.uni": "E172",
+    "iteration-for-mut-item-not-mut.uni": "E397",
 }
 
 

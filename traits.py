@@ -215,7 +215,7 @@ def expand(nodes, diagnostics, attrs):
             # A default method is the dispatcher with a body: a generic function
             # over Self, specialised for each type whose impl leaves it out.
             for m in n.children:
-                flags = {key: True for key in ("trait_default", "trait_associated") if m.attrs.get(key)}
+                flags = {key: True for key in ("trait_default", "trait_associated", "mut_return") if m.attrs.get(key)}
                 out.append(Node("fn", m.token, f"{n.value}__{m.value}", m.children, {
                     "params": [_type_parameter(m.token, "Self"), *m.attrs["params"]], "return": m.attrs["return"],
                     "using": m.attrs["using"], "constraints": [], "bounds": {"Self": [n.value]},

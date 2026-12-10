@@ -370,8 +370,10 @@ pointee; scalar arithmetic/inspection can copy scalar values. Mutation and owner
 transfer through a reference are rejected. Whole `!ref T` printing and equality
 are rejected; no pointer identity API is defined. References cannot be stored in
 records, arrays, buffers or arbitrary enum payloads or passed as generic storage
-type arguments. Nested reference wrappers, mutable results and public reference
-exports are excluded. The sole borrowed error payload is one `!ref T` wrapper.
+type arguments. Nested reference wrappers and public reference exports are excluded. A
+mutable result is a place function, `fn f(c: mut C, i: usize) -> mut T { return mut PLACE }`,
+rooted at its one `mut` parameter and used only as `let x = mut f(mut c, i)`
+(E393-E397, docs/ITERATION.md). The sole borrowed error payload is one `!ref T` wrapper.
 A bare reference extraction with no possible successful backing is conservatively
 E171, even if a failure-only helper would always propagate an error.
 
