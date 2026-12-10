@@ -1,0 +1,84 @@
+module benchmarks.programs.binary_trees
+
+// Benchmarks Game binary-trees over a slab: each tree is one Slab(Node)
+// built in preorder, linked by ids that the brand proof leaves unchecked.
+enum Child { None, Some(Id(Node)) }
+
+type Node {
+    left: Child
+    right: Child
+}
+
+fn build(nodes: mut Slab(Node), depth: i32) -> !Id(Node) {
+    let id = try slab_push(mut nodes, Node {left: Child.None(), right: Child.None()})
+    if depth > 0 {
+        let left = try build(mut nodes, depth - 1)
+        let right = try build(mut nodes, depth - 1)
+        nodes[id].left = Child.Some(left)
+        nodes[id].right = Child.Some(right)
+    }
+    return id
+}
+
+fn check(nodes: mut Slab(Node), id: Id(Node)) -> i64 {
+    let node = nodes[id]
+    match node.left {
+        Child.None { return 1 }
+        Child.Some(left) {
+            match node.right {
+                Child.None { return 1 }
+                Child.Some(right) { return 1 + check(mut nodes, left) + check(mut nodes, right) }
+            }
+        }
+    }
+}
+
+fn tree_check(depth: i32) -> !i64 {
+    mut nodes = try slab_reserve(Node, ((1 as usize) << ((depth + 1) as usize)) - 1)
+    let root = try build(mut nodes, depth)
+    return check(mut nodes, root)
+}
+
+// Decimal maximum depth from 4 through 20, optional trailing LF.
+fn max_depth(data: []u8) -> !i32 {
+    mut end = data.len
+    if end > 0 and data[end - 1] == 10 { end -= 1 }
+    if end == 0 or end > 2 { return fail("error") }
+    mut n: i32 = 0
+    for byte in data[0..end] {
+        if byte < 48 or byte > 57 { return fail("error") }
+        n = n * 10 + ((byte - 48) as i32)
+    }
+    if n < 4 or n > 20 { return fail("error") }
+    return n
+}
+
+fn run() -> !i32 using IO {
+    let input = try read_stdin()
+    let n = try max_depth(input)
+    print("stretch tree of depth", n + 1, "check", try tree_check(n + 1))
+    mut long_lived = try slab_reserve(Node, ((1 as usize) << ((n + 1) as usize)) - 1)
+    let long_root = try build(mut long_lived, n)
+    mut depth: i32 = 4
+    while depth <= n {
+        let iterations = (1 as i32) << (n - depth + 4)
+        mut total: i64 = 0
+        mut i: i32 = 0
+        while i < iterations {
+            total += try tree_check(depth)
+            i += 1
+        }
+        print(iterations, "trees of depth", depth, "check", total)
+        depth += 2
+    }
+    print("long lived tree of depth", n, "check", check(mut long_lived, long_root))
+    return 0
+}
+
+fn main() -> !i32 {
+    with IO = IO {} {
+        let status = run() catch 1
+        if status != 0 { return fail("error") }
+    }
+    return 0
+}
