@@ -1,3 +1,4 @@
+import core.host.{Host, stdio}
 type Entry { flag: bool, nums: [2]i32 }
 enum Item { Empty, Value(Entry) }
 
@@ -45,8 +46,8 @@ fn formatted() -> !void {
     return
 }
 export fn format_values() { formatted() catch assert(false) assert_eq(live_allocations(), 0) }
-fn main() -> !void {
-    with IO = IO {} { try echo() }
+fn main(host: Host) -> !void {
+    with IO = stdio(host) { try echo() }
     assert_eq(live_allocations(), 0)
     return
 }

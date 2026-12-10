@@ -998,13 +998,23 @@ class Checker:
         return ty
     def in_capability_module(self):
         return self.current is not None and bool(self.current.attrs.get("capability_module"))
+    def in_entry_point(self):
+        """main, tests and root-module exports are entered by the host, whose imports are the authority."""
+        if self.current is None or self.current.attrs.get("module_id", 0) != 0: return False
+        return self.current.kind == "test" or self.current.value == "main" \
+            or bool(self.current.attrs.get("test_name") or self.current.attrs.get("export"))
     def check_private_construction(self, declaration, node):
         if declaration.attrs.get("capability") and not self.in_capability_module() \
                 and self.capability_type(Ty(declaration.value)):
             self.fail("E141", f"{self.display(declaration)} is a host capability and cannot be constructed outside core.host", node,
                       "Capabilities descend from the Host argument of main.")
-        if declaration.kind == "context" and declaration.attrs.get("intrinsic") and not self.in_capability_module():
-            self.warnings.append(Diagnostic("W140", "The IO {} literal is deprecated", node.token,
+        if declaration.kind == "context" and declaration.attrs.get("intrinsic") and not self.in_capability_module() \
+                and not self.in_entry_point():
+            self.fail("E141", "IO can only be bound in an entry point or from a Host", node,
+                      "Take using IO, or bind with IO = stdio(host) from fn main(host: Host).")
+        if declaration.kind == "context" and declaration.attrs.get("intrinsic") and not self.in_capability_module() \
+                and self.current is not None and self.current.value == "main":
+            self.warnings.append(Diagnostic("W140", "The IO {} literal in main is deprecated", node.token,
                                             "Take fn main(host: Host) and bind with IO = stdio(host)."))
         if declaration.kind == "type" and any(f.attrs.get("private") for f in declaration.children) \
                 and not self.same_module(declaration):
