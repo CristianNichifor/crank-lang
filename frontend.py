@@ -321,7 +321,8 @@ def is_id(ty):
     return ty.name == "u32" and ty.size == "id"
 
 
-RAW_POINTER_TYPES = frozenset(("Ptr", "MutPtr"))
+# Nullable forms carry null as their empty state (INTEROP-DESIGN section 1.4).
+RAW_POINTER_TYPES = frozenset(("Ptr", "MutPtr", "NullablePtr", "NullableMutPtr"))
 _PLAIN_SCALARS = frozenset(("i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
                             "isize", "usize", "f32", "f64", "bool"))
 
@@ -693,6 +694,9 @@ class Parser:
             abi = self.take()
             if abi.kind != "string" or abi.text != '"C"':
                 raise Fault("E210", 'Only extern "C" is supported', abi)
+            if self.t.text == "type":
+                from c_interop import parse_extern_type
+                return parse_extern_type(self, t)
             if self.accept("allocator"):
                 name = self.ident().text
                 self.expect(";")
@@ -726,8 +730,12 @@ class Parser:
             attrs = {"params": params, "return": ret, "using": using, "constraints": constraints}
             if bounds: attrs["bounds"] = bounds
             if foreign:
-                self.expect(";")
                 attrs.update(foreign=True, foreign_abi="C", c_symbol=name)
+                if self.t.text == "{":
+                    # A body makes a C-callable callback (INTEROP-DESIGN section 1.5).
+                    attrs["callback"] = True
+                    return Node("fn", t, name, self.block(), attrs)
+                self.expect(";")
                 return Node("fn", t, name, attrs=attrs)
             if getattr(self, "in_trait", False):
                 if self.t.text != "{": return Node("fn", t, name, attrs=attrs)
@@ -975,6 +983,8 @@ class Checker:
         self.loop = 0
         self.unsafe_depth = 0
         self.pointer_operand = 0
+        # True while a callback's C signature is checked (c_interop).
+        self.c_boundary = False
         self.current = None
         self.instances = set()
         self.active_iteration = set()
@@ -1018,6 +1028,8 @@ class Checker:
             pending.extend(f.attrs["type"] for f in declaration.children)
         return False
     def nominal_declaration(self, ty, node=None):
+        if ty.name in RAW_POINTER_TYPES or ty.name == "CFn":
+            return None  # one machine word with no declaration behind it
         if ty.args and ty.name in self.data.templates:
             declaration = self.data.symbolic_declaration(ty, node or self.current, self.generics)
             self.records.update(self.data.concrete)
@@ -1027,9 +1039,15 @@ class Checker:
         return self.records.get(ty.name)
     def admitted_pointee(self, ty, node):
         pointee = ty.args[0] if len(ty.args) == 1 else None
-        if pointee is None or not plain_pointee(pointee):
+        record = self.records.get(pointee.name) if pointee is not None else None
+        if record is not None and record.attrs.get("c_layout") and not pointee.args:
+            pass
+        elif pointee is None or not plain_pointee(pointee):
             self.fail("E370", f"{ty.name} cannot address {pointee if pointee is not None else 'this type'}", node,
                       "A raw pointer addresses Opaque or plain data: integers, floats, bool, fixed arrays of plain data, or another pointer.")
+        # Callback parameters are C values: the pointer arrives from C and is
+        # passed on, so the C boundary is the one place pointer storage exists.
+        if self.c_boundary: return
         self.fail("E130", f"{ty.name}({pointee}) has no lowering until base:ptr operations land", node)
     def valid_type(self, ty, node, allow_slice=False):
         if mentions_ref(ty):
@@ -1050,6 +1068,17 @@ class Checker:
                 self.fail("E711", f"Function type {ty} may only take and return scalar values", node,
                           "Function values pass numbers and bool; wrap other data in a direct call.")
             return
+        if ty.name == "CFn":
+            from c_interop import valid_c_function_type, c_layout_records
+            if not valid_c_function_type(ty, c_layout_records(self.records)):
+                self.fail("E215", f"CFn({', '.join(map(str, ty.args))}) is not a C function type", node,
+                          "CFn(fn(A..) -> R) takes C scalars, pointers, CFn and extern C types.")
+            if not self.c_boundary:
+                self.fail("E130", f"{ty} has no storage until pointer storage lands; pass c.function_of(name) directly to a foreign call", node)
+            return
+        declaration = self.records.get(ty.name) if not ty.args else None
+        if declaration is not None and declaration.attrs.get("c_opaque"):
+            self.fail("E213", f"Opaque handle {ty.name} has no size; hold it behind Ptr or MutPtr", node)
         if ty.args:
             if ty.name in RAW_POINTER_TYPES:
                 self.admitted_pointee(ty, node)
@@ -1141,7 +1170,8 @@ class Checker:
             """Return ('done', info) or ('push', frame)."""
             if ty is None:
                 return "done", None
-            if is_function_type(ty):
+            if is_function_type(ty) or ty.name in RAW_POINTER_TYPES or ty.name == "CFn":
+                # Pointers and C function pointers are one copyable machine word.
                 return "done", ("copy", 0)
             if ty.args and ty.name not in self.data.templates:
                 if node is not None:
@@ -1250,6 +1280,14 @@ class Checker:
                    or self.printable(field.attrs["type"], visiting)
                    for field in declaration.children)
     def expect_type(self, want, got, node):
+        if want.name in RAW_POINTER_TYPES or want.name == "CFn":
+            from c_interop import nullability_violation, pointer_converts
+            if nullability_violation(want, got):
+                self.fail("E218", f"{got} may be null where {want} is required", node,
+                          "Test it at this line: try c.non_null(p).")
+            if pointer_converts(want, got): return
+            if want.name == "CFn" and got != want:
+                self.fail("E215", f"Callback signature {got} does not match {want}", node)
         if got.name == 'ref' and want.name in _SCALAR_NAMES:
             got = self.read_through(node, got)
         # Unsuffixed numeric literals are context-typed; other conversions are explicit.
@@ -1324,8 +1362,14 @@ class Checker:
         for ty, node in data_arguments:
             try: self.valid_type(ty, node)
             except Fault as error: self.diagnostics.append(error.diagnostic)
+        from c_interop import c_layout_records, validate_c_layout
+        c_records = c_layout_records(self.records)
         for n in self.records.values():
             seen = set()
+            if n.attrs.get("c_layout"):
+                try: validate_c_layout(n, c_records)
+                except Fault as e: self.diagnostics.append(e.diagnostic)
+                continue
             if n.kind == "enum" and not n.children:
                 self.diagnostics.append(Diagnostic("E190", "An enum must declare at least one variant",n.token))
             for f in n.children:
@@ -1381,8 +1425,12 @@ class Checker:
                 self.assumptions = []
                 try:
                     if n.attrs.get("foreign"):
-                        validate_foreign_declaration(n)
-                        continue
+                        if n.attrs.get("callback"):
+                            from c_interop import validate_callback
+                            validate_callback(n, c_records)
+                        validate_foreign_declaration(n, c_records)
+                        if not n.attrs.get("callback"): continue
+                    self.c_boundary = bool(n.attrs.get("callback"))
                     if n.attrs.get("trait_dispatch") and not n.attrs.get("trait_default"): continue
                     self.assumptions = affine.constraints(n.attrs.get("constraints", []), self.integer_params)
                     for condition in self.assumptions:
@@ -1413,6 +1461,7 @@ class Checker:
                     self.valid_type(self.ret, n, allow_slice=True)
                     if self.ret.name in ALLOCATOR_TYPES:
                         self.fail("E172", "Arena cannot be returned", n)
+                    self.c_boundary = False
                     cap = n.attrs.get("using")
                     if cap:
                         if cap not in self.contexts: self.fail("E140", f"Unknown context {cap}", n)
@@ -1777,8 +1826,23 @@ class Checker:
                 n.attrs["borrowed_projection"] = True
                 if source.attrs.get("alias_mut"): n.attrs["alias_mut"] = True
             return base.elem
+        if k in ("c_null", "c_function"):
+            # Folded base:c operands (c_interop.check_c_operation).
+            if not self.pointer_operand:
+                self.fail("E130", f"{n.attrs['type']} has no storage yet; pass it directly to a foreign call", n)
+            return n.attrs["type"]
         if k == "cast":
-            source = self.value_expr(n.children[0]); target = n.attrs["type"]
+            target = n.attrs["type"]
+            pointer_like = lambda ty: ty.name in RAW_POINTER_TYPES or ty.name == "CFn" or is_function_type(ty)
+            if pointer_like(target):
+                self.pointer_operand += 1
+                try: source = self.value_expr(n.children[0])
+                finally: self.pointer_operand -= 1
+            else: source = self.value_expr(n.children[0])
+            if pointer_like(source) and pointer_like(target) and (
+                    (source.name in RAW_POINTER_TYPES) != (target.name in RAW_POINTER_TYPES)):
+                self.fail("E377", f"Cannot cast {source} to {target}: pointers and functions do not convert", n,
+                          "Pass a callback with c.function_of(name); carry data through a MutPtr(Opaque) user-data parameter.")
             self.valid_type(target, n)
             if is_id(target) or (is_id(source) and not n.attrs.get("id_index")):
                 self.fail("E249", "An Id is not a number: use id_index to read it; only slab_push creates one", n)
@@ -1943,6 +2007,9 @@ class Checker:
         from key_policies import INTRINSICS, check_call
         if name in INTRINSICS: return check_call(self, n, name, args)
         if name.startswith(PTR_INTRINSIC_PREFIX): return self.check_ptr_operation(n, name[len(PTR_INTRINSIC_PREFIX):], args)
+        if name.startswith("@c."):
+            from c_interop import check_c_operation
+            return check_c_operation(self, n, name[len("@c."):], args)
         if name in ALLOCATOR_INTRINSICS:
             if name == "native_allocator":
                 if not self.unsafe_depth: self.fail("E210", "native_allocator requires lexical unsafe", n)
@@ -2214,6 +2281,12 @@ class Checker:
                 # callee gets a borrowed reference and no owner can escape the call.
                 got = self.expr(actual, projection_base=True)
                 self.check_projection(actual, got, owning_ok=True)
+            elif fn.attrs.get("foreign"):
+                # A foreign argument is a pointer operand: c.null and c.function_of
+                # lower to one C expression in the call, with no storage.
+                self.pointer_operand += 1
+                try: got = self.expr(actual, readonly_slice=want.name == "slice")
+                finally: self.pointer_operand -= 1
             else:
                 got = self.expr(actual, readonly_slice=want.name == "slice")
             injected = explicit and want == Ty("Allocator") and got.name in ALLOCATOR_TYPES
@@ -2313,14 +2386,16 @@ def compile_source(source):
 FOREIGN_SCALARS = frozenset(Ty(name) for name in ("i32", "u32", "i64", "u64", "f32", "f64"))
 _C_KEYWORDS = frozenset("auto break case char const continue default do double else enum extern float for goto if inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while _Alignas _Alignof _Atomic _Bool _Complex _Generic _Imaginary _Noreturn _Static_assert _Thread_local".split())
 
-def validate_foreign_declaration(fn):
-    """The scalar C ABI is deliberately closed and independent of Uni aliases."""
+def validate_foreign_declaration(fn, c_records=None):
+    """The C ABI is closed: scalars, []u8, and with base:c pointers, CFn and extern "C" types."""
+    from c_interop import foreign_value_type
+    c_records = c_records or {}
     def reject(message, node=fn): raise Fault("E210", message, node.token)
     symbol = fn.attrs.get("c_symbol", "")
     if (not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", symbol) or symbol in _C_KEYWORDS
             or symbol == "main" or symbol.startswith(("uni_", "UNI_", "u_function_"))):
         reject(f"Reserved or invalid C symbol {symbol!r}")
-    if not fn.attrs.get("foreign") or fn.attrs.get("foreign_abi") != "C" or fn.children or fn.attrs.get("using") or fn.attrs.get("constraints"):
+    if not fn.attrs.get("foreign") or fn.attrs.get("foreign_abi") != "C" or (fn.children and not fn.attrs.get("callback")) or fn.attrs.get("using") or fn.attrs.get("constraints"):
         reject('extern "C" declarations cannot have a body, using, or constraints')
     names = set()
     for param in fn.attrs["params"]:
@@ -2329,10 +2404,10 @@ def validate_foreign_declaration(fn):
         ty = param.attrs["type"]
         byte_slice = ty == Ty("slice", Ty("u8"))
         if (param.attrs.get("comptime") or param.attrs.get("readonly")
-                or not (ty in FOREIGN_SCALARS or byte_slice)
+                or not (ty in FOREIGN_SCALARS or byte_slice or foreign_value_type(ty, c_records))
                 or (param.attrs.get("mutable") and not byte_slice)):
             reject("Foreign parameters require i32/u32/i64/u64/f32/f64 or []u8/mut []u8", param)
-    if fn.attrs["return"] not in FOREIGN_SCALARS | {VOID}:
+    if fn.attrs["return"] not in FOREIGN_SCALARS | {VOID} and not foreign_value_type(fn.attrs["return"], c_records):
         reject("Foreign results require i32/u32/i64/u64/f32/f64 or void")
 
 def validate_native_provider_declaration(node):

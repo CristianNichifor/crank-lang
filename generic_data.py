@@ -2,6 +2,8 @@
 import copy
 
 import affine
+# Raw pointers and C function pointers (c_interop): one word, no declaration.
+_MACHINE_WORD_TYPES = frozenset(("Ptr", "MutPtr", "NullablePtr", "NullableMutPtr", "CFn"))
 from frontend import Fault, Node, Ty, clone_ast, TYPES, VOID, type_operand, TYPE_OPERAND_POSITIONS, mentions_ref
 
 
@@ -46,6 +48,7 @@ class GenericData:
         return declaration
 
     def check_argument(self, ty, parameters, node):
+        if ty.name in _MACHINE_WORD_TYPES: return
         if mentions_ref(ty): self.fail("E172", "Borrowed results cannot be generic storage arguments", node)
         if ty.name in {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}:
             self.fail("E172", "Allocation authorities cannot be generic storage arguments", node)
@@ -235,6 +238,8 @@ class GenericData:
                     {"module_id": declaration.attrs.get("module_id", 0)})
 
     def resolve(self, ty, node, mapping, symbolic):
+        if ty.name in _MACHINE_WORD_TYPES:
+            return ty  # a raw or C function pointer names no generic declaration
         if ty.name == "fn" and ty.size is None:
             return Ty("fn", self.resolve(ty.elem, node, mapping, symbolic), None,
                       tuple(self.resolve(arg, node, mapping, symbolic) for arg in ty.args))

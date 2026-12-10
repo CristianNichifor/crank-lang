@@ -9,6 +9,7 @@ import copy
 import hashlib
 import re
 from frontend import RAW_POINTER_TYPES, PTR_INTRINSIC_PREFIX, PTR_OPERATIONS
+from c_interop import C_INTRINSIC_PREFIX, C_OPERATIONS
 from frontend import Parser, Checker, Node, Ty, Fault, Diagnostic, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT
 
 _RESERVED_NAME = re.compile(r"m\d+__")
@@ -121,7 +122,8 @@ COLLECTION_ROOTS = {"base": BUNDLED_CORE, "core": BUNDLED_CORE}
 BASE_MODULES = frozenset({"fixed_buffers", "pool", "views"})
 # Modules the compiler provides without a source file. Each member maps to an
 # intrinsic symbol that no source spelling can produce (E207 reserves "@").
-COMPILER_MODULES = {"base:ptr": {name: PTR_INTRINSIC_PREFIX + name for name in PTR_OPERATIONS}}
+COMPILER_MODULES = {"base:ptr": {name: PTR_INTRINSIC_PREFIX + name for name in PTR_OPERATIONS},
+                    "base:c": {name: C_INTRINSIC_PREFIX + name for name in C_OPERATIONS}}
 # vendor: is reserved and ships no binding yet, so it stays an unknown collection.
 RESERVED_COLLECTIONS = frozenset({"base", "core", "vendor"})
 # project: is implicit: the directory of the nearest crank.toml at or above the
@@ -548,7 +550,7 @@ class ModuleLoader:
                 name = t.name if t.name in parameters else mapping.get(t.name, t.name)
                 known = (t.name in parameters or t.name in mapping or t.name in TYPES | {"IO"}
                          or t.elem is not None or t.name in resolved_symbols
-                         or t.name in RAW_POINTER_TYPES or t.name == "Opaque")
+                         or t.name in RAW_POINTER_TYPES or t.name in {"Opaque", "CFn"})
             if not known and (strict or argument or t.args):
                 code = "E130" if argument or t.args else "E102"
                 self.error(code, f"Unknown type {t.name} in this module", context.token)
