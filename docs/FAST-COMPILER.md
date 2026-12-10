@@ -196,17 +196,33 @@ compiler profile or executed instruction counts, not single wall-clock runs.
 | S5 | C emitter in Crank | byte-identical emitted C; native build time equals clang plus link plus under 10 ms |
 | S6 | Bootstrap: the Crank compiler compiles itself; Python compiler kept as oracle in CI only | stage-1 and stage-2 compiler binaries are byte-identical |
 
-S0 result (2026-12-10): borderline, so the 20x exit is not met with margin.
+S0 result (2026-12-10): go, after one round of ordinary Crank tuning.
 `python3 selfhost_s0.py OUT all` builds both drivers with `--release`. Input
 is a generated 432,881-byte scalar file (the parser's 65536-node budget caps it
-below 1 MiB); the native tree equals the oracle. Lex plus parse
-(`selfhost/parse-count-driver.uni`) executes 124.9M instructions against
-2416-2661M for `Parser(source).program()` (import baseline subtracted;
-Python 3.14.0 and 3.14.7): 19.3x-21.3x. Wall time on a loaded machine is 13x
-to 23x. The full `parser-driver.uni` executes 444.6M, 72% of it in text output.
-Keyword matching (`is_text`, ~26%) and the lexer (~25%) dominate the native
-parse. On `examples/` and `tests/pass/`, 144 of 148 files hit the E900 subset
+below 1 MiB); the native tree equals the oracle. The first measurement was
+borderline: lex plus parse (`selfhost/parse-count-driver.uni`) executed
+124.9M instructions, 19.3x-21.3x fewer than `Parser(source).program()`.
+Keyword matching (`is_text`, ~26%) re-packed the token spelling on every
+test, and the lexer probed twelve operator pairs through a helper for every
+non-trivia token. The lexer now stores a packed code for short identifier and
+operator spellings (`Token.text_code`), so a keyword test is one comparison,
+and it dispatches operator pairs on the next byte. Lex plus parse now executes
+70.5M instructions against 2408M (Python 3.14.0) and 2678M (Python 3.14.7) for
+the Python parse, import baseline subtracted: 34.1x-38.0x (`icounts.json` of
+each run). Wall time on a loaded machine is about 35x for both. The full
+`parser-driver.uni` executes 390.2M, 82% of it in text output. On
+`examples/` and `tests/pass/`, 144 of 148 files hit the E900 subset
 boundary, 3 stop at E001 (non-ASCII), and 1 syntax error matches the oracle.
+
+The remaining native cost is partly Crank's own code generation, not the
+parser's algorithm, and is worth fixing in the compiler. In the emitted C, every `source[pos]`
+is a bounds-checked `uni_index` even directly after a `pos < source.len`
+guard; loop counters bounded by a length still use overflow-checked
+`uni_checked_usize_add`; small `static inline` predicates stayed out of line
+(`has` alone drew 12% of instruction samples before it was removed);
+`let token = tokens[index]` copies the whole record to read one field; and
+failure paths emit unreachable release code after `return`. Lexing is still
+about 41% of instruction samples, ~66 instructions per source byte.
 
 Relation to the ROADMAP: phase 6 (self-hosting) lists phases 3-5 as its
 entry. S1-S3 need only phase 3 (strings and interning, file I/O, collections);
