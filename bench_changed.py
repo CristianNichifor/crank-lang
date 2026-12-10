@@ -36,6 +36,15 @@ instructions"; it is not gated. Where perf_event_open is refused
 native rows are skipped with a "native counts unavailable: <reason>" line and
 the gate does not fail.
 
+Beside the totals, each native run and its C port are split per function
+("<workload> medium gap <label> ..."), report only: the share of each function
+group (native_instruction_profile.GAP_FUNCTIONS maps C port functions to
+Crank functions) times the exact total. Shares come from perf record -e
+instructions:u when perf is installed, else from perf_event_open IP sampling
+(tools/isample.c, period ~4M instructions or a tenth of a short run, re-run
+up to 50 times for about 1000 samples); the "native share" row states the
+binomial standard error, about 1.5 percentage points at 1000 samples.
+
 Base trees are exported once per commit and base deterministic results are
 cached per commit under outputs/bench-changed/. --cached-base reuses the last
 timed base samples instead of re-running base (faster, but unpaired). This is a
@@ -78,7 +87,7 @@ CONFIG = ('benchmark_config_arena*.py', 'config_arena_counters.py', 'benchmarks/
           'examples/config-arena*')
 PROGRAMS = ('direct_wasm*.py', 'backend*.py', 'core/*', 'examples/*', 'benchmarks/programs/*',
             'benchmark_programs*.py', 'benchmark_programs_wasm.mjs', 'wasm_instruction_profile.py',
-            'native_instruction_profile.py', 'tools/icount.c')
+            'native_instruction_profile.py', 'tools/icount.c', 'tools/isample.c')
 
 
 def _git(*args, cwd=ROOT):
@@ -357,6 +366,29 @@ profile = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(profile)
 clang = shutil.which('clang')
 result = {}
+
+
+def gap(workload, size, case, out, c_program):
+    """Per-function estimates of the native run against the C port; report only."""
+    try:
+        sides, methods = [], []
+        for program in (out / 'program', c_program):
+            total = profile.count(program, case.data)['instructions']
+            shares, samples, method = profile.function_shares(program, case.data, total)
+            sides.append((shares, samples, total))
+            methods.append(method)
+        rows = profile.gap_rows(workload, sides[0], sides[1], profile.crank_symbols(out / 'module.ir.json'))
+    except Exception as error:
+        return {f'{workload} {size} gap': f'unavailable: {error}'}
+    found = {f'{workload} {size} gap sampling': f'native: {methods[0]}; C port: {methods[1]}'}
+    for label, estimate, c_estimate, ratio, error in rows:
+        prefix = f'{workload} {size} gap {label}'
+        found[f'{prefix} native estimate'] = estimate
+        found[f'{prefix} c-port estimate'] = c_estimate
+        found[f'{prefix} native/c-port'] = ratio
+        found[f'{prefix} native share'] = f'{estimate / sides[0][2]:.1%} +-{error:.1%}'
+    return found
+
 for workload in sys.argv[4].split(','):
     cases = {case.name: case for case in programs.GENERATORS[workload]()}
     out = work / f'{workload}-native'
@@ -386,6 +418,8 @@ for workload in sys.argv[4].split(','):
                 result[f'{workload} {size} c-port instructions'] = counted['instructions']
                 native = result[f'{workload} {size} native executed total']
                 result[f'{workload} {size} native/c-port instructions'] = round(native / counted['instructions'], 3)
+        if len(arms) == 2:
+            result.update(gap(workload, size, case, out, c_program))
 print(json.dumps(result))
 '''
 
