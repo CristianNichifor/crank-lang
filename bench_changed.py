@@ -54,6 +54,7 @@ CONFIG = ('benchmark_config_arena*.py', 'config_arena_counters.py', 'benchmarks/
           'examples/config-arena*')
 
 
+
 def _git(*args, cwd=ROOT):
     return subprocess.run(['git', *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
 
@@ -117,12 +118,16 @@ EDIT_SCENARIOS = ('cold', 'unchanged', 'leaf-body')
 
 
 def probe_edit_reuse(tree, work):
-    """One persistent-session worker from the tree's own semantic benchmark."""
+    """One persistent-session worker from the tree's own semantic benchmark.
+
+    The generated sources' absolute paths reach the IR, so both arms share one
+    workload directory; a per-arm directory would make every fingerprint differ.
+    """
     for stale in ('edit.request.json', 'edit.response.json'):
         (work / stale).unlink(missing_ok=True)
     request, response = work / 'edit.request.json', work / 'edit.response.json'
     request.write_text(json.dumps({
-        'mode': 'measure', 'arm': 'session', 'work_dir': str(work / 'edit'),
+        'mode': 'measure', 'arm': 'session', 'work_dir': str(work.parent / 'shared-workload'),
         'workload': {'name': 'small', 'requested_lines': EDIT_LINES, 'modules': EDIT_MODULES},
         'scenarios': list(EDIT_SCENARIOS), 'fingerprint_ir': True}))
     _run([sys.executable, '-I', '-S', tree / 'semantic_session.py', tree / 'benchmark_semantic_session.py',
@@ -332,6 +337,7 @@ def run_config_arena(base_tree, cand_tree, samples, work):
                      'ratio': (item.get('ratio') or {}).get('median'), 'pairs': item['pairs']})
     return rows, [{'suite': 'config-arena', 'key': 'oracle preflight (verified calls)',
                    'base': record.get('verified_calls'), 'candidate': record.get('verified_calls'), 'same': True}]
+
 
 
 def _cell(value):
