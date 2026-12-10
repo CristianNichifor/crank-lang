@@ -97,7 +97,8 @@ analysis; they match the explicit-allocator rule.
 - An escaping closure needs its environment outside the frame. It is created
   with an explicit allocator and is fallible:
   `let h = try closure_in(arena, fn [move buf, copy k](x: i32) -> i32 {...})`
-  giving `own fn(i32) -> i32`. Without an allocator it is E231.
+  giving `own fn(i32) -> i32`. A literal with no allocator is a stray literal,
+  E233.
 - First escaping slice: arena authority only. The value stays two words; the
   arena frees the storage, and the closure's origin includes the arena, so
   E230 rejects any use after arena reset or destruction. A general allocator
@@ -107,30 +108,53 @@ analysis; they match the explicit-allocator rule.
 
 ### 3.4.1 Implemented lowering of `own fn`
 
-The escaping slice is lowered by closed-world defunctionalisation instead of
-the `{code, env}` pair of 3.3. A program is compiled whole, so every
-closure literal created at a signature is known: the signature becomes an
-enum, the variant tag plays the role of the code word, the environment is the
-variant's payload record, and a call is a `match` that makes a direct call
-of the lifted body (`closures_escaping.py`).
+The value is the {code, env} pair of 3.3 with the environment in the arena.
+Lowering is still done on the checked source tree (`closures_escaping.py`),
+so all four backends see ordinary records, enums, arena buffers, `match` and
+direct calls and none has closure-specific code:
 
-- Gains: no backend changes and no `call_indirect`; every call through an
-  `own fn` is a direct, inlinable call; drop of the environment is the
-  enum's existing drop glue, so `move` captures drop exactly once on every
-  backend; programs without closures are checked once and compile
-  byte-identically (checked on three examples, C and Direct Wasm outputs).
-- Costs: the value is as large as its largest environment plus a tag rather
-  than two words, and adding a literal changes the signature's enum (fine
-  while closures never cross the C boundary, 3.7). `closure_in` charges the
-  environment's size to the arena, so exhaustion fails at the `try` line,
-  but the environment itself lives inline in the value; E230 is enforced in
-  source order against `arena_reset` so a later arena-resident environment
-  keeps the same contract.
-- A closure cannot own a closure of its own signature (E232): the enum would
-  contain itself.
+- Each `own fn` signature is an enum `ClosureFn_k` with one variant per closure
+  literal of that signature. The tag is the code word. Each variant's payload
+  is a `Buffer(ClosureEnv_n)` of one element reserved from the arena by
+  `closure_in`, so the value is the tag plus one buffer handle whatever the
+  environment's size, and the captures live in the arena that is charged.
+- `closure_in` becomes `closure_make_n(mut space, captures...)`:
+  `try arena_reserve(mut space, ClosureEnv_n, 1)`, push the captures, build the
+  variant. Exhaustion fails at the creating `try` line; the charge is the
+  arena's own (16-byte header plus the 16-byte-rounded record).
+- Drop is the buffer's element drop: `move` captures drop exactly once, in
+  capture order, when the value's last owner goes out of scope. Arena reset
+  with a live environment is rejected statically (E230) as before.
+- The full dispatcher `closure_call_k(f, args...)` matches the code word; each
+  arm is a direct call of `closure_body_n(environment[0].captures..., args...)`.
+- **Devirtualisation.** `literal_sets` is a whole-program flow pass over the
+  probe-checked program: literal ids flow through `let` bindings, `move`,
+  `try`, returns of named functions and `own fn` parameters of named
+  functions (the union over every call site, to a fixpoint). Fields, buffer
+  elements, assigned locals, captures and anything inside a closure body are
+  unknown. A site reached by at most `DIRECT_LITERALS` (4) literals calls
+  `closure_call_k_only_<ids>`, whose arms for those literals call the body
+  directly and whose other arms (unreachable there) call the full dispatcher
+  out of line; so one literal is a tag compare plus an inlinable direct call,
+  a few are a compare chain. Other sites use the full dispatcher.
+- A read-only `match borrow` of an arena-rooted enum is normalised to its
+  owner in `arena_provenance.py`, like a read-only iteration binding; that is
+  what lets a dispatcher take an arena-backed value by `ref`.
+- Diagnostics: every stray closure literal (not an argument to a `ref fn`
+  parameter and not the last argument of `closure_in`) is E233; E231 is only
+  `closure_in` without an `Arena`.
 
-The two-word form stays the plan for erased `ref fn` values and for any
-future separately compiled unit.
+Not yet done, and the next step for the "many literals" case: an erased
+code word. Today the code word is the enum tag, so the full dispatcher is a
+`match` (a jump table in C, a branch chain or `br_table` in Wasm) rather than
+a `call_indirect` through the function table or a C function pointer. The
+handle is a buffer descriptor (pointer, length, capacity, domain), not one
+word. Both need a backend-level environment pointer type: C
+`struct { R (*code)(void *, A...); void *env; }`, Wasm two i32 (table slot,
+address), the interpreter a (function, record) pair; the lifted bodies
+already take the captures first, so only the adapter that loads them from
+the pointer is new. A closure still cannot own a closure of its own
+signature (E232).
 
 ### 3.5 Drop
 
@@ -175,9 +199,9 @@ belong to the D1 range E220-E239, where E229-E231 already name them.
 | --- | --- | --- |
 | E229 | closure uses a local not in its capture list | existing (D1) |
 | E230 | closure outlives a capture's origin | existing (D1) |
-| E231 | escaping or erased closure needs an explicit allocator | existing (D1) |
+| E231 | `closure_in` without an `Arena` (escaping environments are arena-backed) | existing (D1) |
 | E232 | capture mode not available here (`mut`/`move` before their slice, `copy` of an owner) | proposed |
-| E233 | closure literal outside an argument to a `ref fn` parameter (slice 1) | proposed |
+| E233 | closure literal outside a `ref fn` argument or the last argument of `closure_in` (every stray literal) | implemented |
 | E234 | closure parameters or result do not match the `fn` type | proposed |
 | E235 | malformed capture list (duplicate, unknown name, capture of a global) | proposed |
 
@@ -201,6 +225,45 @@ HEAD --samples 1 --exclude-suites config-arena --max-count-increase 1`;
 acceptance is executed instructions of the closure loop within 1% of the
 hand-inlined loop on native, Clang Wasm and Direct Wasm (instruction counts,
 `wasm_instruction_profile.py` for Direct Wasm).
+
+### 7.1 Two-word lowering: benchmark comparison plan
+
+Not run yet (the gate is skipped on this branch until the owner's test
+window). Compare three builds of the same programs:
+
+- A: `feat/closures-escaping` 9ee240a, inline environments (enum of
+  environments).
+- B: this branch, arena environment, devirtualisation disabled
+  (`DIRECT_LITERALS = 0`).
+- C: this branch as committed.
+
+Programs: `benchmarks/closures-escaping` (one literal per site, the
+devirtualised case), plus two variants to add: a buffer of 8 closures of one
+signature called in a loop (the full dispatcher), and a closure with a
+256-byte environment stored in a record (the value-size case).
+
+Metrics, per backend (native, Clang Wasm, Direct Wasm; interpreter for
+parity only):
+
+1. Executed instructions of the call loop (native: `perf stat -e
+   instructions:u` through `native_instruction_profile.py`; Direct Wasm:
+   `wasm_instruction_profile.py`). Acceptance: C within 1% of A on the
+   one-literal program; C no worse than A by more than 5% on the 8-literal
+   program.
+2. Bytes copied when a closure moves (value size): emitted C
+   `sizeof(ClosureFn_k)` and the copy bytes counted by the gate
+   (`--max-count-increase 1` with copy bytes weighed). Expect C below A
+   whenever the largest environment exceeds the buffer handle.
+3. Arena bytes and `live_allocations()`: C adds one carve per creation
+   (16-byte header); report it next to A, where nothing was carved.
+4. Code size: `.text` of the native binary and the Wasm code section; the
+   `_only_` dispatchers must not grow it by more than 2% on the suite.
+
+Command (to run after 23:00 Copenhagen):
+`python3 bench_changed.py --base 9ee240a --candidate HEAD --samples 1
+--exclude-suites config-arena --max-count-increase 1`, once with
+`DIRECT_LITERALS` patched to 0 for B. Record each number with its command and
+artifact path.
 
 ## 8. Slices
 
