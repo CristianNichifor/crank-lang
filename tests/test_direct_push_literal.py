@@ -49,8 +49,10 @@ class PushLiteralTests(unittest.TestCase):
         counts = copy_counts(ir, ('fill', 'padded'))
         with patch.object(MemoryEmitter, 'scalar_record_fields', lambda *args: None):
             conservative = copy_counts(ir, ('fill', 'padded'))
-        self.assertEqual(counts['fill']['memory.copy'], conservative['fill']['memory.copy'] - 1)
-        self.assertEqual(counts['padded']['memory.copy'], conservative['padded']['memory.copy'])
+        copies = {name: counts[name].get('memory.copy', 0) for name in counts}
+        baseline = {name: conservative[name].get('memory.copy', 0) for name in conservative}
+        self.assertEqual(copies['fill'], baseline['fill'] - 1)
+        self.assertEqual(copies['padded'], baseline['padded'])
 
 
 if __name__ == '__main__': unittest.main()
