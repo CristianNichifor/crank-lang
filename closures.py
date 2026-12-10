@@ -7,7 +7,7 @@ those captures, and every `f(x)` in the clone becomes a direct call. The
 environment is therefore the call's own arguments: no allocation, no
 indirect call, and every backend sees only plain functions.
 """
-from frontend import FUNCTION_VALUE_SCALARS, Node, clone_ast, is_function_type
+from frontend import FUNCTION_VALUE_SCALARS, VOID, Node, clone_ast, is_function_type
 
 CAPTURE_MODES = frozenset({"ref", "copy", "mut", "move"})
 
@@ -111,6 +111,43 @@ def _lift(checker, literal, want, number):
     return lifted, captures
 
 
+def _forwarding_literal(token, target, names, want):
+    """`g(xs, f)` inside a specialisation: f becomes a literal that calls its
+    target with the same captures, so g is specialised in turn."""
+    params = [Node("param", token, f"arg{i}", attrs={"type": ty, "mutable": False, "comptime": False})
+              for i, ty in enumerate(want.args)]
+    call = Node("call", token, children=[Node("name", token, target),
+                                         *(_argument(token, name, mode == "mut") for name, mode in names),
+                                         *(Node("name", token, p.value) for p in params)])
+    body = [Node("expr", token, children=[call]) if want.elem == VOID else Node("return", token, children=[call])]
+    captures = [Node("capture", token, name, attrs={"mode": mode}) for name, mode in names]
+    return Node("closure", token, None, body, {"captures": captures, "params": params, "return": want.elem})
+
+
+def _check_in_template(checker, template, n):
+    """A call inside a template body: only checked, since the template itself
+    is never emitted; its specialisations are checked again with real targets."""
+    for p, arg in zip(template.attrs["params"], n.children[1:]):
+        want = p.attrs["type"]
+        if is_ref_fn_param(p):
+            if arg.kind == "closure":
+                _lift(checker, arg, want, 0)
+            elif arg.kind == "name" and _in_scope(checker, arg.value):
+                got = checker.lookup(arg.value, arg).ty
+                if got != want:
+                    checker.fail("E234", f"{arg.value} has type {got}, expected {want}", arg)
+            elif arg.kind == "name" and arg.value in checker.functions:
+                got = checker.function_value(Node("name", arg.token, arg.value))
+                if got != want:
+                    checker.fail("E234", f"{arg.value} has type {got}, expected {want}", arg)
+            else:
+                checker.fail("E233", f"Parameter {p.value} takes a closure literal or a named function", arg)
+            continue
+        actual = arg.children[0] if arg.kind == "prefix" and arg.value == "mut" else arg
+        checker.expect_type(want, checker.expr(actual), actual)
+    return template.attrs["return"]
+
+
 def specialise_call(checker, n):
     """Rewrite `callee(..., fn [caps](..) {..}, ...)` into a direct call of a clone."""
     callee = n.children[0]
@@ -118,6 +155,8 @@ def specialise_call(checker, n):
     params, args = template.attrs["params"], n.children[1:]
     if len(args) != len(params):
         checker.fail("E108", f"{callee.value} expects {len(params)} arguments, found {len(args)}", n)
+    if checker.current.kind == "fn" and checker.current.value in checker.closure_templates:
+        return _check_in_template(checker, template, n)
     checker.closure_count += 1
     number = checker.closure_count
     targets, extra_params, extra_args, kept = {}, [], [], []
@@ -136,13 +175,14 @@ def specialise_call(checker, n):
                 mutable = capture.attrs["mode"] == "mut"
                 extra_params.append(_param(capture.token, hidden, ty, _by_address(capture.attrs["mode"], ty), mutable))
                 extra_args.append(_argument(capture.token, capture.value, mutable))
-                names.append((hidden, mutable))
-            targets[p.value] = (lifted.value, names)
+                mode = "mut" if mutable else "ref" if _by_address(capture.attrs["mode"], ty) else "copy"
+                names.append((hidden, mode))
+            targets[p.value] = (lifted.value, names, want)
         elif arg.kind == "name" and arg.value in checker.functions and not _in_scope(checker, arg.value):
             got = checker.function_value(Node("name", arg.token, arg.value))
             if got != want:
                 checker.fail("E234", f"{arg.value} has type {got}, expected {want}", arg)
-            targets[p.value] = (arg.value, [])
+            targets[p.value] = (arg.value, [], want)
         else:
             checker.fail("E233", f"Parameter {p.value} takes a closure literal or a named function", arg)
     spec = clone_ast(template)
@@ -150,18 +190,23 @@ def specialise_call(checker, n):
     spec.attrs.pop("export", None)
     spec.attrs["params"] = [q for q in spec.attrs["params"] if q.value not in targets] + extra_params
     callees = set()
-    for node in _nodes(spec.children):
-        if node.kind == "call" and node.children[0].kind == "name" and node.children[0].value in targets:
+    for node in list(_nodes(spec.children)):
+        if node.kind != "call":
+            continue
+        for index, argument in enumerate(node.children[1:], 1):
+            if argument.kind == "name" and argument.value in targets:
+                node.children[index] = _forwarding_literal(argument.token, *targets[argument.value])
+        if node.children[0].kind == "name" and node.children[0].value in targets:
             head = node.children[0]
-            target, names = targets[head.value]
+            target, names, _ = targets[head.value]
             callees.add(id(head))
             node.children = [Node("name", head.token, target),
-                             *(_argument(head.token, name, mutable) for name, mutable in names), *node.children[1:]]
+                             *(_argument(head.token, name, mode == "mut") for name, mode in names), *node.children[1:]]
             callees.add(id(node.children[0]))
     for node in _nodes(spec.children):
         if node.kind == "name" and node.value in targets and id(node) not in callees:
             checker.fail("E233", f"ref fn parameter {node.value} can only be called", node,
-                         "Slice 1 closures cannot be stored or forwarded.")
+                         "Non-escaping closures cannot be stored or returned; pass them to another ref fn parameter.")
     checker.program.children.append(spec)
     checker.functions[spec.value] = spec
     n.children = [Node("name", callee.token, spec.value), *kept, *extra_args]

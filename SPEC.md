@@ -851,8 +851,8 @@ capture list is always written (`[]` for none); a capture is `copy x` (the
 value at creation), `ref x` (a read-only borrow of the enclosing place) or
 `mut x` (an exclusive borrow, passed as an explicit `mut` argument). `copy`
 and `ref` captures are read-only inside the body. `ref fn(P...) -> R` is a parameter
-type: a borrowed callable that the callee may only call, never store,
-return or forward.
+type: a borrowed callable that the callee may call or pass on to another
+`ref fn` parameter, never store or return.
 
 - A literal is allowed only as an argument to a `ref fn` parameter of a
   named function (E233); a named top-level function is also accepted there.
@@ -865,6 +865,9 @@ return or forward.
   and no indirect call. A `ref` capture of a number or `bool` is passed by
   value, since the borrow already forbids writes during the call.
 - `try` in the body returns from the closure.
+- A `ref fn` parameter passed on to another `ref fn` parameter becomes, in
+  each specialisation, a literal with the same captures that calls the
+  original target, so the next callee is specialised in turn.
 - E229: the body uses an enclosing local it did not capture. E232: `move`
   capture (escaping slice), or `copy` of an owner. E234: parameters or
   result differ from the `ref fn` type. E235: duplicate capture, capture of a

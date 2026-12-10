@@ -1800,7 +1800,8 @@ class Checker:
         if (callee.kind == "name" and callee.value in getattr(self, "closure_templates", ())
                 and not any(callee.value in scope for scope in self.scopes)):
             import closures
-            closures.specialise_call(self, n)
+            checked = closures.specialise_call(self, n)
+            if checked is not None: return checked
             callee = n.children[0]
         if callee.kind == "name" and any(callee.value in scope for scope in self.scopes):
             binding = self.lookup(callee.value, callee)

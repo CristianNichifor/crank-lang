@@ -18,6 +18,10 @@ fn map_fold(items: []i32, step: ref fn(i64, i32) -> i64) -> i64 {
 
 fn is_even(x: i32) -> bool { return x % 2 == 0 }
 
+fn count_where(items: []i32, keep: ref fn(i32) -> bool) -> i64 {
+    return sum_where(items, keep) + map_fold(items, fn [](acc: i64, x: i32) -> i64 { return acc })
+}
+
 fn main() {
     let items = [5]i32{1, 2, 3, 4, 5}
     let k: i32 = 3
@@ -34,4 +38,5 @@ fn main() {
         seen += 1
     })
     print("mut", total, seen)
+    print("forward", count_where(items[0..5], fn [ref limit](x: i32) -> bool { return x < limit }))
 }
