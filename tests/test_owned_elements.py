@@ -228,6 +228,22 @@ export fn probe()->usize {let n=run() catch 1 return n*10+(live_allocations() as
 '''.replace('BACKING', raw)
         self.compare(source, 60)
 
+    def test_failed_arena_replacement_keeps_the_old_owner(self):
+        # The right-hand side fails before the old owner is destroyed: the
+        # record keeps its storage and the live count does not move.
+        source = ARENA_FIELD_REPLACE[:ARENA_FIELD_REPLACE.index('fn run()')] + '''fn attempt(h: mut Holder, a: mut Arena)->!usize { h.bytes=try fill(mut a,100000) return 0 }
+fn keep()->!usize {
+    mut a=try arena(256)
+    mut h=Holder{id:1,bytes:try fill(mut a,3)}
+    let start=live_allocations()
+    let failed=attempt(mut h, mut a) catch 7
+    assert_eq(live_allocations(),start)
+    return h.bytes.len*10+failed
+}
+export fn probe()->usize {let n=keep() catch 1 return n*10+(live_allocations() as usize)}
+'''
+        self.compare(source, 370)
+
     def test_arena_field_replacement_records_the_destroyed_roots(self):
         from arena_provenance import ArenaCleanupVerifier, walk
         from frontend import Fault
