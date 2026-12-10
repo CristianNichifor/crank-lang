@@ -923,7 +923,7 @@ class MemoryEmitter(FunctionEmitter):
                 code += self.destroy(item.value, item.ty, dead=True)
         return code
 
-    def destroy(self, address, ty, dead=False):
+    def destroy(self, address, ty, dead=False, disarm=False):
         """Release what `address` owns, then zero it unless `dead`.
 
         Zeroing lets a later destroy of the same place find nothing to free;
@@ -933,7 +933,9 @@ class MemoryEmitter(FunctionEmitter):
         for action in self.backend.destruction.plan(ty).actions:
             if isinstance(action, ReleaseArena):
                 code += address + load(Ty("u64")) + call(self.backend.allocator.arena_destroy)
-                if not dead:
+                if disarm:
+                    code += address + const(0, "i64") + store(Ty("u64"))
+                elif not dead:
                     code += self.zero(address, ty)
             elif isinstance(action, ReleaseBuffer):
                 # Moved-out and empty buffers hold null data; testing it here
@@ -941,21 +943,26 @@ class MemoryEmitter(FunctionEmitter):
                 data = self.scratch_address(0)
                 code += self.data(address, ty) + local_tee(data) + OP["if"] + BLOCK_VOID
                 code += local_get(data) + call(self.backend.allocator.release) + OP["end"]
-                if not dead:
+                if disarm:
+                    # A later destroy reads only the data pointer and, for
+                    # owned elements, the length.
+                    code += address + const(0, "i32") + store(Ty("u32"), self.layout(ty).offset("data"))
+                    code += address + const(0, "i64") + store(Ty("usize"), self.layout(ty).offset("len"))
+                elif not dead:
                     code += self.zero(address, ty)
             elif isinstance(action, DestroyField):
                 field = add_offset(address, self.layout(ty).offset("f_" + action.name))
-                code += self.destroy(field, action.plan.ty, dead)
+                code += self.destroy(field, action.plan.ty, dead, disarm)
             elif isinstance(action, OnSuccess):
                 code += address + load(Ty("u32"), self.layout(ty).offset("failed")) + OP["i32.eqz"]
                 code += OP["if"] + BLOCK_VOID
-                code += self.destroy(add_offset(address, self.layout(ty).offset("value")), action.payload.ty, dead)
+                code += self.destroy(add_offset(address, self.layout(ty).offset("value")), action.payload.ty, dead, disarm)
                 code += OP["end"]
             elif isinstance(action, OnVariant):
                 code += address + load(Ty("u32")) + const(action.tag, "i32") + OP["i32.eq"]
                 code += OP["if"] + BLOCK_VOID
                 offset = self.layout(ty).offset("payload", "v_" + str(action.tag))
-                code += self.destroy(add_offset(address, offset), action.payload.ty, dead) + OP["end"]
+                code += self.destroy(add_offset(address, offset), action.payload.ty, dead, disarm) + OP["end"]
             elif isinstance(action, ClearTag):
                 code += address + const(0, "i32") + store(Ty("u32"))
             elif isinstance(action, (ForEach, ForEachBuffer)):
@@ -965,7 +972,11 @@ class MemoryEmitter(FunctionEmitter):
                 count = self.length(address, ty) if isinstance(action, ForEachBuffer) else const(action.count, "i64")
                 code += local_get(index) + count + OP["i64.ge_u"] + OP["br_if"] + uleb(1)
                 # The elements die with the buffer released after this loop.
-                code += self.destroy(self.element(address, ty, local_get(index)), action.element.ty, True)
+                # A disarmed fixed array is destroyed again at scope exit, so
+                # its elements are disarmed too; a buffer's elements are not
+                # visited again once its length is cleared.
+                inline = disarm and isinstance(action, ForEach)
+                code += self.destroy(self.element(address, ty, local_get(index)), action.element.ty, not inline, inline)
                 code += local_get(index) + const(1, "i64") + OP["i64.add"] + local_set(index)
                 code += OP["br"] + uleb(0) + OP["end"] + OP["end"]
         return code
@@ -2319,7 +2330,9 @@ class MemoryEmitter(FunctionEmitter):
     def emit_statement(self, n):
         k = n.kind
         if k == "drop":
-            return self.destroy(self.bindings[n.attrs["binding"]], n.attrs["type"])
+            # Liveness drops a binding after its last use: nothing reads it
+            # again but its scope's destroy, which only tests owned pointers.
+            return self.destroy(self.bindings[n.attrs["binding"]], n.attrs["type"], disarm=True)
         if k in {"break", "continue"}:
             return self.emit_unwind(self.loop_depths[-1]) + super().statement(n)
         if k in {"while", "for"}:
