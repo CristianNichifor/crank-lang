@@ -150,12 +150,20 @@ static int uni_output(const uni_u8 *data, uni_u32 count) {
     return 0;
 }
 #endif
+/* Native first slab covers typical inputs in one lazily mapped block, so
+   growth neither copies nor faults in pages the input never reaches. Wasm
+   memory only grows, so it keeps the small first slab. */
+#ifdef __wasm__
+#define UNI_INPUT_FIRST_SLAB 4096ULL
+#else
+#define UNI_INPUT_FIRST_SLAB (1024ULL * 1024ULL)
+#endif
 static uni_str uni_read_all(uni_u8 **out, uni_u64 *length) {
     uni_u8 *data=0; uni_u64 used=0,capacity=0;
     *out=0; *length=0;
     while (1) {
         if (used==capacity) {
-            uni_u64 next=capacity ? capacity*2 : 4096;
+            uni_u64 next=capacity ? capacity*2 : UNI_INPUT_FIRST_SLAB;
             if (next>UNI_ALLOCATION_LIMIT) {
                 uni_u8 extra; int count=uni_input(&extra,1);
                 if (count>1) uni_trap();
