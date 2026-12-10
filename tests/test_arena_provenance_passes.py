@@ -1,0 +1,145 @@
+"""Skipping settled provenance passes leaves every result and diagnostic unchanged."""
+import copy
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import arena_provenance
+from arena_provenance import ArenaProvenance, needs_arena_provenance
+from conformance import checked
+from frontend import Fault
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+CHILDREN = 'mut children = try arena(512)'
+LIST = 'mut list = try with_capacity_in(Buffer(u8), mut slabs, 0)'
+# The loop reads the list before the push that grows its provenance.
+CARRIED = '''import core.owned_list.{with_capacity_in,push}
+
+fn main() -> !void {
+    mut slabs = try arena(1024)
+    %s
+    %s
+    mut n = 0
+    while n < 2 {
+        assert_eq(list.storage.len, n as usize)
+        mut child = try arena_reserve(mut children, u8, 1)
+        try push(Buffer(u8), mut list, move child)
+        n += 1
+    }
+    return
+}'''
+LEAK = '''fn make(a: mut Arena) -> !Buffer(u8) { return arena_reserve(mut a, u8, 1) }
+fn leak() -> !Buffer(u8) {
+    mut a = try arena(64)
+    mut n = 0
+    while n < 2 {
+        let b = try make(mut a)
+        if n == 1 { return move b }
+        n += 1
+    }
+    return buffer(u8, 1)
+}
+fn main() { let unused = leak() }'''
+
+
+class Confirming(ArenaProvenance):
+    """The reference: every fixed point is confirmed by a replayed pass."""
+    skip_settled_passes = False
+
+
+class Differential:
+    """Runs the reference on a copy of each analyzed program and compares."""
+
+    def __init__(self):
+        self.runs = self.reference_passes = self.passes = self.replays = self.faults = 0
+        self.mismatches = []
+
+    @staticmethod
+    def outcome(analysis, ir):
+        try:
+            analysis.run()
+        except Fault as fault:
+            diagnostic = fault.diagnostic
+            return fault, ('fault', diagnostic.code, diagnostic.message, diagnostic.token, diagnostic.hint)
+        info = sorted((identity, sorted(entry.items(), key=lambda item: item[0]))
+                      for identity, entry in ir.binding_info.items())
+        return None, ('ok', json.dumps(ir.dump(), sort_keys=True, default=str), repr(info))
+
+    def analyze(self, ir):
+        if not needs_arena_provenance(ir):
+            return
+        twin = copy.deepcopy(ir)
+        reference = Confirming(twin)
+        _, expected = self.outcome(reference, twin)
+        analysis = ArenaProvenance(ir)
+        fault, found = self.outcome(analysis, ir)
+        self.runs += 1
+        self.reference_passes += reference.passes
+        self.passes += analysis.passes
+        self.replays += analysis.replays
+        self.faults += fault is not None
+        if found != expected:
+            self.mismatches.append((expected[:4], found[:4]))
+        if fault is not None:
+            raise fault
+
+    def __enter__(self):
+        self.patch = patch.object(arena_provenance, 'analyze_arena_provenance', self.analyze)
+        self.patch.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.patch.stop()
+
+
+def compile_source(source):
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / 'probe.uni'
+        path.write_text(source)
+        return checked(path)
+
+
+class SettledPassTests(unittest.TestCase):
+    def test_corpus_and_reject_fixtures_match_the_confirming_reference(self):
+        paths = sorted([*ROOT.glob('tests/pass/*.uni'), *ROOT.glob('tests/reject/*.uni'),
+                        *ROOT.glob('examples/*.uni'), ROOT / 'examples/compiler-workload/main.uni'])
+        with Differential() as differential:
+            for path in paths:
+                try:
+                    checked(path)
+                except Fault:
+                    pass
+                except Exception:
+                    continue
+        self.assertEqual(differential.mismatches, [])
+        self.assertGreaterEqual(differential.runs, 20)
+        self.assertGreaterEqual(differential.faults, 2)
+        self.assertLess(differential.passes, differential.reference_passes)
+        # Some passes read a binding that changes later and must be replayed.
+        self.assertGreater(differential.replays, 0)
+
+    def test_loop_carried_store_is_replayed(self):
+        with Differential() as differential:
+            compile_source(CARRIED % (CHILDREN, LIST))
+        self.assertEqual(differential.mismatches, [])
+        self.assertEqual(differential.runs, 1)
+        self.assertGreater(differential.replays, 0)
+        self.assertLess(differential.passes, differential.reference_passes)
+
+    def test_rejections_inside_loops_keep_their_diagnostic(self):
+        with Differential() as differential:
+            for source in (CARRIED % (LIST, CHILDREN), LEAK):
+                with self.assertRaises(Fault) as caught:
+                    compile_source(source)
+                self.assertEqual(caught.exception.diagnostic.code, 'E172')
+        self.assertEqual(differential.mismatches, [])
+        self.assertEqual(differential.runs, 2)
+        self.assertEqual(differential.faults, 2)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -127,7 +127,10 @@ class Summary:
 
 
 class ArenaProvenance:
+    skip_settled_passes = True
+
     def __init__(self, ir):
+        self.passes = self.replays = 0
         self.ir, self.info = ir, ir.binding_info
         self.summaries = {name: Summary() for name in ir.functions}
         self.shapes = {}
@@ -210,9 +213,20 @@ class ArenaProvenance:
             self.info[identity]['owner_provenance'] = describe(value.pv)
             node.attrs['owner_provenance'] = describe(value.pv)
 
+    def changed(self, identity):
+        """Record that a binding's state changed after a read in an open pass."""
+        seen = self.read.get(identity, 0)
+        if seen > self.stale: self.stale = seen
+
+    def alias(self, identity, location):
+        if self.aliases.get(identity) != location: self.changed(identity)
+        self.aliases[identity] = location
+
     def bind(self, identity, value, node):
         previous = self.values.get(identity, Value())
-        self.values[identity] = Value(joined(previous.pv, value.pv), previous.backing | value.backing)
+        merged = Value(joined(previous.pv, value.pv), previous.backing | value.backing)
+        if merged != previous: self.changed(identity)
+        self.values[identity] = merged
         self.annotate(identity, node)
 
     def adapt(self, value, source, target):
@@ -231,11 +245,13 @@ class ArenaProvenance:
         if node.kind == 'name':
             identity = node.attrs.get('binding')
             if identity is None: return None
+            self.read[identity] = self.tick
             return self.aliases.get(identity, Place(identity, (), self.values.get(identity, Value()).backing))
         if node.kind in {'member', 'index', 'enum_borrow'}:
             parent = self.place(node.children[0])
             if parent is None: return None
             base = node.children[0].attrs['resolved']
+            self.read[parent.binding] = self.tick
             pv = project(self.values.get(parent.binding, Value()).pv, parent.path)
             backing = parent.backing
             if node.kind == 'member': part = ('field', node.value)
@@ -268,6 +284,7 @@ class ArenaProvenance:
                     roots |= frozenset(projected.get(SLAB, ()))
                 return roots
             return frozenset()
+        self.read[location.binding] = self.tick
         pv = project(self.values.get(location.binding, Value()).pv, location.path)
         ty = node.attrs.get('resolved', VOID)
         roots = location.backing
@@ -318,7 +335,9 @@ class ArenaProvenance:
             return
         self.check_store_order(location, all_atoms(pv), node)
         current = self.values.get(location.binding, Value())
-        self.values[location.binding] = Value(joined(current.pv, prefix(pv, location.path)), current.backing)
+        merged = Value(joined(current.pv, prefix(pv, location.path)), current.backing)
+        if merged != current: self.changed(location.binding)
+        self.values[location.binding] = merged
         if location.binding in self.parameter_index:
             index = self.parameter_index[location.binding]
             if self.params[index].attrs['mutable']:
@@ -344,8 +363,10 @@ class ArenaProvenance:
             if ty.name == 'Arena' and not arena_operand and self.enforce:
                 fail(node, 'Arena may only be used as a direct mutable argument')
             identity = node.attrs.get('binding')
+            self.read[identity] = self.tick
             if identity in self.aliases:
                 location = self.aliases[identity]
+                self.read[location.binding] = self.tick
                 value = Value(project(self.values.get(location.binding, Value()).pv, location.path), location.backing)
             else: value = self.values.get(identity, Value())
             self.observe(value)  # Deferred reads use the place's backing too.
@@ -455,6 +476,7 @@ class ArenaProvenance:
             target = args[0].children[0]
             self.expr(target)
             location = self.place(target)
+            if location: self.read[location.binding] = self.tick
             current = project(self.values.get(location.binding, Value()).pv, location.path) if location else {}
             operands = [self.expr(arg) for arg in args[1:]]
             old = project(current, ELEMENT)
@@ -576,7 +598,7 @@ class ArenaProvenance:
                         roots = value.atoms() | set(self.address(init))
                         self.found.restricted |= frozenset(roots)
                         if self.enforce and any(a.kind in {'local', 'arena'} for a in roots): fail(node, 'Rooted alias bindings require a checked authority model')
-                        if location: self.aliases[identity] = location
+                        if location: self.alias(identity, location)
                         value = Value(value.pv, value.backing | self.address(init))
                 self.bind(identity, value, node)
             elif node.kind == 'destructure':
@@ -622,7 +644,7 @@ class ArenaProvenance:
                         # provenance behind the iteration binding.
                         parent = self.place(node.children[0])
                         if parent is not None:
-                            self.aliases[node.attrs['binding']] = Place(parent.binding, parent.path + ELEMENT, self.address(node.children[0]))
+                            self.alias(node.attrs['binding'], Place(parent.binding, parent.path + ELEMENT, self.address(node.children[0])))
                         elif not node.attrs['mutable']:
                             # Readonly computed slices need no writable authority;
                             # their child PV and backing are carried by the alias.
@@ -632,16 +654,30 @@ class ArenaProvenance:
                             if self.enforce and (roots or owns(node.children[0].attrs['resolved'].elem, self.ir.records)):
                                 fail(node, 'Cannot normalize an owning or rooted iteration authority')
                     self.bind(node.attrs['binding'], Value(project(source.pv, ELEMENT), source.backing | self.address(node.children[0]) if borrowed else frozenset()), node)
-                for _ in range(MAX_PATHS):
+                for attempt in range(MAX_PATHS):
                     before = dict(self.values)
+                    self.tick += 1; opened = self.tick
                     if node.kind == 'while': self.expr(node.children[0])
                     self.block(node.attrs['body'])
-                    if before == self.values: break
+                    if self.settled(opened, attempt) or before == self.values: break
                 else: fail(node, 'Owner loop provenance exceeds the bounded work budget', 'E183')
                 continue
             else:
                 for child in node.children: self.expr(child)
             for key in ('body', 'else'): self.block(node.attrs.get(key, ()))
+
+    def settled(self, opened, attempt):
+        """Whether the pass opened at this tick proves its own fixed point.
+
+        Binding state only grows by joins, so a replay differs from the pass
+        it repeats only where it reads a binding that changed after the pass
+        read it. Without such a read the confirming replay is a no-op. The
+        last budgeted pass still has to confirm, keeping the work bound exact.
+        """
+        self.passes += 1
+        if self.skip_settled_passes and self.stale < opened and attempt + 1 < MAX_PATHS: return True
+        self.replays += 1
+        return False
 
     def check_budget(self, function):
         pvs = [value.pv for value in self.values.values()]
@@ -658,6 +694,7 @@ class ArenaProvenance:
         self.parameter_index = {p.attrs['binding']: i for i, p in enumerate(self.params)}
         self.values, self.aliases, self.local_arenas = {}, {}, set()
         self.found, self.defer_mode, self.reset_statement = Summary(), False, None
+        self.read, self.tick, self.stale = {}, 0, 0
         for index, param in enumerate(self.params):
             ty, identity = param.attrs['type'], param.attrs['binding']
             if ty.name in {'Arena', 'NativeAllocator', 'Allocator'}:
@@ -671,11 +708,12 @@ class ArenaProvenance:
         # Defers capture bindings, not immutable owner snapshots. Replaying the
         # body to a value-state fixed point conservatively analyzes every defer
         # against roots that its captured containers can acquire before any exit.
-        for _ in range(MAX_PATHS):
+        for attempt in range(MAX_PATHS):
             before = dict(self.values)
+            self.tick += 1; opened = self.tick
             self.block(function.children)
             self.check_budget(function)
-            if before == self.values: break
+            if self.settled(opened, attempt) or before == self.values: break
         else: fail(function, 'Owner/deferred provenance exceeds the bounded work budget', 'E183')
         return self.found
 
