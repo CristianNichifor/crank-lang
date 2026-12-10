@@ -84,7 +84,8 @@ export async function instantiate(bytes, write = text => console.log(text), io =
     // core.fs: io.files = {open(pathBytes, write), read(handle, view), write(handle, view), close(handle)}.
     // open returns a non-negative handle or a negative status; read a count, 0 at EOF, or negative.
     file_open(ptr, length, write) {
-      return io.files ? status(io.files.open(view(ptr, length).slice(), write !== 0)) : -1;
+      // -2 tells the module that this host supplies no file system at all.
+      return io.files ? status(io.files.open(view(ptr, length).slice(), write !== 0)) : -2;
     },
     file_read(handle, ptr, capacity) {
       if (!io.files) return -1;

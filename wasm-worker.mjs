@@ -18,6 +18,8 @@ self.onmessage = async ({data}) => {
       read(target) { const n=Math.min(target.length,stdin.length-offset);target.set(stdin.subarray(offset,offset+n));offset+=n;return n; },
       write: append,
       error: append,
+      // No io.files: the browser has no file system, so core.fs fails with
+      // "files are not available" (HOST-ABI.md).
     });
     const values=args.map((a,i)=>['i64','u64','usize'].includes(spec.params[i])?BigInt(a):Number(a));
     if(values.length!==spec.params.length)throw new Error(`Expected ${spec.params.length} arguments`);

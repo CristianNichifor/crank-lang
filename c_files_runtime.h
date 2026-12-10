@@ -9,10 +9,12 @@ extern int uni_host_file_write(int, const uni_u8 *, uni_u32);
 __attribute__((import_module("env"), import_name("file_close")))
 extern int uni_host_file_close(int);
 typedef int uni_file;
-static int uni_file_open(const uni_u8 *path, uni_u64 length, int write, uni_file *file) {
-    if (length>0xffffffffULL) return 0;
+/* Status -2 from file_open: the host supplies no file system (HOST-ABI.md). */
+static uni_str uni_file_open(const uni_u8 *path, uni_u64 length, int write, uni_file *file) {
+    if (length>0xffffffffULL) return (uni_str){"file open failed",16};
     *file=uni_host_file_open(path,(uni_u32)length,write);
-    return *file>=0;
+    if (*file==-2) return (uni_str){"files are not available",23};
+    return *file>=0 ? (uni_str){0} : (uni_str){"file open failed",16};
 }
 static int uni_file_input(uni_file file, uni_u8 *data, uni_u32 capacity) { return uni_host_file_read(file,data,capacity); }
 static int uni_file_output(uni_file file, const uni_u8 *data, uni_u64 count) {
@@ -21,14 +23,15 @@ static int uni_file_output(uni_file file, const uni_u8 *data, uni_u64 count) {
 static int uni_file_close(uni_file file) { return uni_host_file_close(file); }
 #else
 typedef FILE *uni_file;
-static int uni_file_open(const uni_u8 *path, uni_u64 length, int write, uni_file *file) {
+static uni_str uni_file_open(const uni_u8 *path, uni_u64 length, int write, uni_file *file) {
+    const uni_str failed={"file open failed",16};
     char *name=malloc(length+1);
-    if (!name) return 0;
-    for (uni_u64 i=0;i<length;++i) { if (!path[i]) { free(name); return 0; } name[i]=(char)path[i]; }
+    if (!name) return failed;
+    for (uni_u64 i=0;i<length;++i) { if (!path[i]) { free(name); return failed; } name[i]=(char)path[i]; }
     name[length]=0;
     *file=fopen(name,write ? "wb" : "rb");
     free(name);
-    return *file!=0;
+    return *file ? (uni_str){0} : failed;
 }
 static int uni_file_input(uni_file file, uni_u8 *data, uni_u32 capacity) {
     size_t n=fread(data,1,capacity,file);
@@ -46,14 +49,16 @@ static uni_str uni_read_open_file(uni_file file, uni_u8 **out, uni_u64 *length) 
 static uni_str uni_read_file(const uni_u8 *path, uni_u64 path_length, uni_u8 **out, uni_u64 *length) {
     uni_file file;
     *out=0; *length=0;
-    if (!uni_file_open(path,path_length,0,&file)) return (uni_str){"file open failed",16};
-    uni_str error=uni_read_open_file(file,out,length);
+    uni_str error=uni_file_open(path,path_length,0,&file);
+    if (error.data) return error;
+    error=uni_read_open_file(file,out,length);
     uni_file_close(file);
     return error;
 }
 static uni_str uni_write_file(const uni_u8 *path, uni_u64 path_length, const uni_u8 *data, uni_u64 count) {
     uni_file file;
-    if (!uni_file_open(path,path_length,1,&file)) return (uni_str){"file open failed",16};
+    uni_str error=uni_file_open(path,path_length,1,&file);
+    if (error.data) return error;
     int failed=uni_file_output(file,data,count);
     if (uni_file_close(file)) failed=1;
     return failed ? (uni_str){"file write failed",17} : (uni_str){0};

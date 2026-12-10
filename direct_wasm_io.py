@@ -56,11 +56,11 @@ def install_io_imports(backend):
             backend.intern_string("allocation failed", node)
         elif name == "read_host_file":
             needed.update({"file_open", "file_read", "file_close"})
-            for text in ("file open failed", "input read failed", "allocation failed"):
+            for text in ("files are not available", "file open failed", "input read failed", "allocation failed"):
                 backend.intern_string(text, node)
         elif name == "write_host_file":
             needed.update({"file_open", "file_write", "file_close"})
-            for text in ("file open failed", "file write failed"):
+            for text in ("files are not available", "file open failed", "file write failed"):
                 backend.intern_string(text, node)
         elif name in {"write_stdout", "write_stderr"}:
             needed.add("write_bytes" if name == "write_stdout" else "write_error")
@@ -230,7 +230,10 @@ def emit_file(emitter, name, args, result, ty):
     code += emitter.data(local_get(path), path_ty) + emitter.length(local_get(path), path_ty) + OP["i32.wrap_i64"]
     code += const(int(name == "write_host_file"), "i32") + call(imports["file_open"]) + local_tee(handle)
     code += const(0, "i32") + OP["i32.lt_s"] + OP["if"] + BLOCK_VOID
-    code += set_error(backend, result, ty, "file open failed") + OP["else"]
+    # Status -2: the host supplies no file system (HOST-ABI.md).
+    code += local_get(handle) + const(-2, "i32") + OP["i32.eq"] + OP["if"] + BLOCK_VOID
+    code += set_error(backend, result, ty, "files are not available") + OP["else"]
+    code += set_error(backend, result, ty, "file open failed") + OP["end"] + OP["else"]
     if name == "read_host_file":
         code += result + emitter.slot(Ty("u8")) + local_get(handle) + call(backend.read_all_file)
         code += local_get(handle) + call(imports["file_close"]) + OP["drop"]
