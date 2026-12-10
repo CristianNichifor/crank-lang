@@ -133,5 +133,49 @@ class NativeFreestandingTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
 
 
+class HostedLiteralShiftTests(unittest.TestCase):
+    """A literal count to a base:int shift or rotate needs no range check, so
+    a hosted Direct Wasm build leaves none, with or without --no-trap."""
+
+    LITERAL = """
+export fn shl32(x: u32) -> u32 { return int.wrapping_shift_left(x, 31) }
+export fn rotl64(x: u64) -> u64 { return int.rotate_left(x, 13) }
+export fn rotr32(x: u32) -> u32 { return int.rotate_right(x, 1) }
+"""
+    DYNAMIC = "export fn shl(x: u32, n: u32) -> u32 { return int.wrapping_shift_left(x, n) }"
+
+    def evidence(self, source, output, **options):
+        from direct_wasm import build as build_direct
+        from frontend import compile_source
+        from native_freestanding import no_trap_wasm_evidence
+        _, _, checker, diagnostics = compile_source(source)
+        self.assertEqual(diagnostics, [], [d.message for d in diagnostics])
+        build_direct(checker, output, **options)
+        return json.loads(no_trap_wasm_evidence(output, (output / "module.wasm").read_bytes()).read_text())
+
+    def test_literal_count_leaves_no_range_check(self):
+        for no_trap in (False, True):
+            with self.subTest(no_trap=no_trap), tempfile.TemporaryDirectory() as directory:
+                evidence = self.evidence(self.LITERAL, Path(directory), no_trap=no_trap)
+                self.assertEqual(evidence["unreachable_instructions"], 0)
+
+    def test_dynamic_count_keeps_its_range_check(self):
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = self.evidence(self.DYNAMIC, Path(directory))
+            self.assertEqual(evidence["unreachable_instructions"], 1)
+
+    def test_elided_shift_and_rotates_compute_the_checked_result(self):
+        import test_direct_wasm
+        cases = [("shl32", ["3"]), ("shl32", ["4294967295"]), ("rotl64", ["18446744073709551615"]),
+                 ("rotl64", ["9223372036854775809"]), ("rotr32", ["1"]), ("rotr32", ["6"])]
+        word, double = (1 << 32) - 1, (1 << 64) - 1
+        expected = [(3 << 31) & word, (word << 31) & word, double,
+                    ((9223372036854775809 << 13) | (9223372036854775809 >> 51)) & double, 1 << 31, 3]
+        with tempfile.TemporaryDirectory() as directory:
+            self.evidence(self.LITERAL, Path(directory))
+            got = test_direct_wasm.DirectWasmTests.execute(self, Path(directory), cases)
+        self.assertEqual(got, [{"value": str(value)} for value in expected])
+
+
 if __name__ == "__main__":
     unittest.main()
