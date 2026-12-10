@@ -797,6 +797,32 @@ class MemoryEmitter(FunctionEmitter):
             prologue += local_tee(self.frame)
         return prologue + global_set(self.backend.stack_global) + self.setup + body
 
+    def adopt_temporary(self, n, ty):
+        """(code, address) binding a fresh owned value where it lies, or None.
+
+        A call result, a try on one, or an aggregate literal lands in a frame
+        slot that only this expression uses; slots are never reused, so the
+        binding can own it instead of a copy, and the temporary's owner (with
+        the zeroing its release needed) goes away."""
+        if not self.owns(ty) or n.attrs["resolved"] != ty:
+            return None
+        if not (n.kind in {"call", "record", "array"}
+                or (n.kind == "prefix" and n.value == "try" and n.children[0].kind == "call")):
+            return None
+        scope = self.cleanup.current
+        mark = scope.mark()
+        code = self.expr(n)
+        value = scope.owners[mark].value if len(scope.owners) == mark + 1 else None
+        if (scope is self.cleanup.current and value is not None and scope.owners[mark].temporary
+                and scope.owners[mark].ty == ty and len(value) == 2 and value[0] == LOCAL_GET):
+            del scope.owners[mark]
+            # expr tees the address; the binding keeps that local.
+            return code + OP["drop"], value
+        # Not a lone temporary: copy it into a slot of its own, as transfer does.
+        address = self.slot(ty)
+        code, original = self.tee(address + code, ty)
+        return code + self.store_value(ty) + self.clear(local_get(original), ty), address
+
     def capture(self, code, ty):
         index = self.local(ty)
         return code + local_set(index), index
@@ -2141,6 +2167,13 @@ class MemoryEmitter(FunctionEmitter):
                 code, pointer = self.capture(self.place(n.children[0]), Ty("u32"))
                 self.env[n.value] = local_get(pointer)
                 self.frozen.add(n.attrs["binding"])
+                return code
+            adopted = self.adopt_temporary(n.children[0], ty) if not n.attrs.get("arena_backing_storage") else None
+            if adopted is not None:
+                code, address = adopted
+                self.env[n.value] = address
+                self.cleanup.current.add_owner(address, ty)
+                self.bindings[n.attrs["binding"]] = address
                 return code
             address = self.slot(ty, alignment=16 if n.attrs.get("arena_backing_storage") else None)
             code = self.transfer(address, n.children[0], ty)
