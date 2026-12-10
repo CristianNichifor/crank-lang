@@ -46,4 +46,11 @@ export fn take_stderr(host: Host) -> Stream {
 }
 
 // The IO context descends from a Host; this replaces the IO {} literal.
-export fn stdio(host: ref Host) -> IO { return IO {} }
+// IO's private fields are filled here and nowhere else; the checker erases
+// them, so the context costs nothing at run time.
+export fn stdio(host: ref Host) -> IO {
+    return IO {
+        input: Stream { handle: host.stdin.handle, rights: host.stdin.rights & 1 },
+        output: Stream { handle: host.stdout.handle, rights: host.stdout.rights & 2 }
+    }
+}

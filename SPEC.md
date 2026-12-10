@@ -535,6 +535,9 @@ rights: u32 }`, and `Host { stdin, stdout, stderr: Stream }`.
   minted by `core.host.mint`, which is `export(core)` (E204 elsewhere). Every
   backend therefore sees an ordinary record value and behaves identically.
   `main` takes `()` or `(host: Host)`; any other parameter list is E143.
+- **Not exportable.** A token in a parameter of a public C or Wasm export
+  (an entry-module `export fn`) is E143; a token in its result, including
+  `!Stream`, is E144. Only `main` receives a `Host`.
 - **Unforgeable.** Outside `core.host` a token cannot be constructed (E141),
   cast (E141), compared (E141), have its fields read (E206) or be stored in
   `Buffer`, array or other element storage (E144).
@@ -546,12 +549,26 @@ rights: u32 }`, and `Host { stdin, stdout, stderr: Stream }`.
   `take_stdin`, `take_stdout` and `take_stderr` consume the `Host` and yield
   one leaf. No operation widens rights and no function returns a token from
   nothing.
-- **`IO` migration.** `with IO = stdio(host)` binds the `IO` context from a
-  `Host`. The literal `IO {}` still compiles and reports warning W140 on
-  stderr; it does not change the exit status and becomes E141 in a later
-  release. `print` stays capability-free as a diagnostic channel.
+- **`IO` migration.** `IO` has two private fields, `input: Stream` and
+  `output: Stream` (the design's `in` and `out`; `in` is a keyword). Only
+  `core.host` can fill them, and `stdio(host)` does so from the read right
+  of `host.stdin` and the write right of `host.stdout`, so
+  `with IO = stdio(host)` is the only way to bind `IO` without the
+  deprecated literal. The checker type-checks the fields and then erases
+  them: `read_stdin` and `write_stdout` still use the fixed host imports
+  in this slice, so `IO` keeps its empty runtime representation and no
+  backend reads a handle. The literal `IO {}` still compiles, with no
+  fields, and reports warning W140 on stderr from `run`, `test`, `check`
+  and `build`; it does not change the exit status and becomes E141 in a
+  later release. `print` stays capability-free as a diagnostic channel.
+- **Cost.** This slice adds no benchmark program: tokens are plain 8-byte
+  records with no host call of their own, and programs that do not import
+  `core.host` compile as before (`bench_changed.py` count gate against
+  `dev`). A program that takes `Host` runs `mint` and `stdio` once at
+  entry.
 
-Fixtures: `tests/pass/host-capabilities.uni`, `tests/reject/host-*.uni`,
+Fixtures: `tests/exit/host-capabilities.uni` (the corpus checks its
+`// exit:` and `// output:` header), `tests/reject/host-*.uni`,
 `tests/test_host_capabilities.py`.
 
 ## Modules and target contract

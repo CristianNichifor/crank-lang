@@ -1,15 +1,16 @@
 """Host capability tokens: minting, attenuation, rejection and the IO {} warning."""
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 from conformance import checked
-from frontend import Fault
+from frontend import Fault, expression_children
 from modules import compile_path
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / 'tests/pass/host-capabilities.uni'
+FIXTURE = ROOT / 'tests/exit/host-capabilities.uni'
 REJECTED = {
     'host-capability-forged': 'E141',
     'host-capability-forged-host': 'E141',
@@ -20,6 +21,9 @@ REJECTED = {
     'host-capability-rights-private': 'E206',
     'host-capability-stored': 'E144',
     'host-main-signature': 'E143',
+    'host-export-parameter': 'E143',
+    'host-export-result': 'E144',
+    'host-io-fields-forged': 'E103',
 }
 
 
@@ -49,6 +53,30 @@ class HostCapabilityTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr.decode())
         self.assertEqual(run.stdout, b'before\nraw\nafter\n')
         self.assertIn(b'warning[W140]', run.stderr)
+
+    def test_build_reports_the_io_literal_warning(self):
+        for flags in (['--target', 'native'], ['--target', 'wasm', '--wasm-backend', 'direct']):
+            with self.subTest(flags=flags), tempfile.TemporaryDirectory() as folder:
+                run = subprocess.run([sys.executable, ROOT / 'uni.py', 'build', ROOT / 'tests/pass/io-order.uni',
+                                      '-o', folder, *flags], capture_output=True, timeout=300)
+                self.assertEqual(run.returncode, 0, run.stderr.decode())
+                self.assertEqual(run.stderr.count(b'warning[W140]'), 2, run.stderr.decode())
+        run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', '--backend', 'native',
+                              ROOT / 'tests/pass/io-order.uni'], capture_output=True, timeout=300)
+        self.assertIn(b'warning[W140]', run.stderr)
+
+    def test_io_fields_are_private_to_core_host(self):
+        # stdio fills IO's Stream fields; the checker erases them after checking.
+        _, checker, diagnostics, _ = compile_path(FIXTURE)
+        self.assertEqual(diagnostics, [])
+        literals = []
+        def walk(node):
+            if node.kind == 'record' and node.value == 'IO': literals.append(node)
+            for child in [*expression_children(node), *node.children, *node.attrs.get('body', [])]: walk(child)
+        for fn in checker.functions.values(): walk(fn)
+        literals = list({id(n): n for n in literals}.values())
+        self.assertEqual([sorted(n.attrs['capability_fields']) for n in literals], [['input', 'output']])
+        self.assertEqual([n.attrs['fields'] for n in literals], [{}])
 
     def test_stdio_binding_has_no_warning(self):
         _, checker, diagnostics, _ = compile_path(FIXTURE)

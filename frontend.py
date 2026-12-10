@@ -836,6 +836,22 @@ class Checker:
         if ty.name in seen: return False
         seen.add(ty.name)
         return any(self.capability_type(f.attrs["type"], seen) for f in declaration.children)
+    def io_literal(self, n, ty):
+        """IO's private Stream fields, which only core.host can fill.
+
+        The fields are checked and then erased: stream I/O still goes through
+        the fixed host imports, so IO keeps its empty runtime representation.
+        """
+        stream = next((d for d in self.records.values()
+                       if d.attrs.get("capability") and self.display(d) == "Stream"), None)
+        fields = n.attrs.get("capability_fields", n.attrs["fields"])
+        if stream is None or set(fields) != {"input", "output"}:
+            self.fail("E103", "Expected fields input, output", n)
+        for name in ("input", "output"):
+            self.expect_type(Ty(stream.value), self.expr(fields[name]), fields[name])
+        n.attrs["capability_fields"] = fields
+        n.attrs["fields"] = {}
+        return ty
     def in_capability_module(self):
         return self.current is not None and bool(self.current.attrs.get("capability_module"))
     def check_private_construction(self, declaration, node):
@@ -1548,6 +1564,8 @@ class Checker:
             if decl is not None and decl.kind == "enum": self.fail("E190", "Construct enums with Enum.Variant(payload)",n)
             if decl is None: self.fail("E102", f"Unknown record {n.value}", n)
             self.check_private_construction(decl, n)
+            if decl.kind == "context" and decl.attrs.get("intrinsic") and self.in_capability_module():
+                return self.io_literal(n, ty)
             fields = n.attrs["fields"]
             expected = {f.value for f in decl.children}
             if set(fields) != expected: self.fail("E103", f"Expected fields {', '.join(sorted(expected))}", n)
