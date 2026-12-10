@@ -1,4 +1,4 @@
-// expect: E172
+// expect: E230
 fn main() -> !void {
     mut space = try arena(256)
     let k: i32 = 1

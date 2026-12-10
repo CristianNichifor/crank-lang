@@ -285,32 +285,37 @@ def arena_origins(probe):
     The origin of an own fn local is every arena named in its initialiser
     (closure_in's arena, or an Arena argument of the call that returned it).
     Within one function, in source order, a call through the local after
-    arena_reset of one of its origins is rejected. Branches and loops are
-    approximated by source order, which only ever rejects more.
+    arena_reset of one of its origins is rejected. Branches are approximated
+    by source order, which only ever rejects more. A loop that holds both the
+    call and the reset, but not the binding, reaches the call again after the
+    reset whatever their order, so that pair is rejected too.
     """
     from frontend import Fault
     diagnostics = []
     for fn in probe.program.children:
         if fn.kind not in {"fn", "test"}:
             continue
-        origins, resets, uses = {}, [], []
+        origins, binds, resets, uses = {}, {}, [], []
+        loops = [{id(n) for n in nodes([loop])} for loop in nodes(fn.children) if loop.kind in {"while", "for"}]
         for node in nodes(fn.children):
             if node.kind == "bind" and node.children and isinstance(node.value, str):
                 init = node.children[0]
                 if _yields_own(init) or any(_yields_own(n) for n in nodes([init]) if n.kind == "call"):
                     origins[node.value] = _arena_names(init)
+                    binds[node.value] = id(node)
             elif node.kind == "call" and node.children and node.children[0].kind == "name":
                 head = node.children[0]
                 if head.value == "arena_reset" and len(node.children) > 1:
                     arg = node.children[1]
                     target = arg.children[0] if arg.kind == "prefix" and arg.children else arg
                     if target.kind == "name":
-                        resets.append((_position(node), target.value))
+                        resets.append((_position(node), target.value, id(node)))
                 elif is_own_function_type(head.attrs.get("resolved")):
                     uses.append((_position(node), head.value, node))
         for where, name, node in uses:
-            for reset_at, space in resets:
-                if reset_at < where and space in origins.get(name, ()):
+            for reset_at, space, reset in resets:
+                repeated = any(id(node) in loop and reset in loop and binds.get(name) not in loop for loop in loops)
+                if (reset_at < where or repeated) and space in origins.get(name, ()):
                     diagnostics.append(Fault("E230", f"Closure {name} is used after its arena {space} was reset",
                                              node.token).diagnostic)
                     break
