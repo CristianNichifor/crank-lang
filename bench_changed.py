@@ -327,7 +327,7 @@ def run_config_arena(base_tree, cand_tree, samples, work):
     dest = work / 'config-arena'
     shutil.rmtree(dest, ignore_errors=True)
     _run([sys.executable, 'benchmark_config_arena_ab.py', 'run', '--baseline', base_tree, '--candidate', cand_tree,
-          '--output-dir', dest, '--samples', samples, '--no-counts', '--rss-samples', 1, '--trace-samples', 1],
+          '--output-dir', dest, '--samples', samples, '--counts-input', CONFIG_COUNTS_INPUT, '--rss-samples', 1, '--trace-samples', 1],
          cand_tree, timeout=3600)
     record = json.loads((dest / 'raw.json').read_text())
     rows = []
@@ -335,9 +335,26 @@ def run_config_arena(base_tree, cand_tree, samples, work):
         rows.append({'suite': 'config-arena', 'metric': f"{item['backend']} {item['mode']} {item['input']} {item['metric']}",
                      'base': item['baseline']['median'], 'candidate': item['candidate']['median'],
                      'ratio': (item.get('ratio') or {}).get('median'), 'pairs': item['pairs']})
-    return rows, [{'suite': 'config-arena', 'key': 'oracle preflight (verified calls)',
-                   'base': record.get('verified_calls'), 'candidate': record.get('verified_calls'), 'same': True}]
+    evidence = [{'suite': 'config-arena', 'key': 'oracle preflight (verified calls)',
+                 'base': record.get('verified_calls'), 'candidate': record.get('verified_calls'), 'same': True}]
+    return rows, evidence + config_counts_evidence(record.get('structural_counts') or {})
 
+
+CONFIG_COUNTS_INPUT = 'small'   # interpreter counters are slow; small still exercises growth
+CONFIG_COUNT_KEYS = ('entries', 'index_initial_buckets', 'index_growths', 'key_hashes', 'key_hashes_in_growth',
+                     'utf8_validations_other', 'utf8_validated_bytes_other', 'key_bytes_copied',
+                     'value_bytes_copied')
+
+
+def config_counts_evidence(counts):
+    """Clock-free structural counts the A/B harness records per variant, checked against its oracle."""
+    if not counts:
+        return []
+    base = counts.get('baseline', {}).get('summary', {})
+    cand = counts.get('candidate', {}).get('summary', {})
+    name = (counts.get('candidate') or counts.get('baseline'))['input']
+    return [{'suite': 'config-arena', 'key': f'{name} {key}', 'base': base.get(key), 'candidate': cand.get(key),
+             'same': base.get(key) == cand.get(key)} for key in CONFIG_COUNT_KEYS if key in base or key in cand]
 
 
 def _cell(value):
