@@ -1203,6 +1203,15 @@ class Parser:
         if t.text == "test":
             label = self.take()
             if label.kind != "string": raise Fault("E002", "Expected a test name string", label)
+            # test "name" (host: Host) { ... } receives a Host like main; see modules.adapt_entry.
+            params = []
+            if self.accept("("):
+                while self.t.text != ")":
+                    p = self.ident(); self.expect(":")
+                    params.append(Node("param", p, p.text, attrs={"type": self.typ(), "mutable": False, "comptime": False}))
+                    if not self.accept(","): break
+                self.expect(")")
+            if params: return Node("test", t, label.text[1:-1], self.block(), {"params": params})
             return Node("test", t, label.text[1:-1], self.block())
         raise Fault("E002", f"Expected a declaration, found {t.text!r}", t)
     def block(self):

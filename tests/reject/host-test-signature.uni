@@ -1,0 +1,4 @@
+test "bad" (n: i32) {
+    assert_eq(n, 0)
+}
+fn main() {}

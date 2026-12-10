@@ -751,11 +751,15 @@ rights: u32 }`, and `Host { stdin, stdout, stderr: Stream }`.
   minted by `core.host.mint`, which is `export(core)` (E204 elsewhere). Every
   backend therefore sees an ordinary record value and behaves identically.
   `main` takes `()` or `(host: Host)`; any other parameter list is E143.
+- **Test Hosts.** A root `test "name" (host: Host) { ... }` block receives its
+  own `Host`, minted by the same adapter when the test runs, so tests reach
+  `stdio`, `os.args` and `core.fs` the way `main` does. A test takes `()` or
+  `(host: Host)`; any other parameter list is E143.
 - **Not exportable.** A token in a parameter of a public C or Wasm export
   (an entry-module `export fn`) is E143; a token in its result, including
   `!Stream`, is E144. The one exception is a leading `host: Host` on an
-  entry-module export: the host enters exports as it enters `main`, so the
-  same adapter mints it and removes it from the exported signature.
+  entry-module export: the host enters exports as it enters `main` and test
+  blocks, so the same adapter mints it and removes it from the exported signature.
 - **Prelude.** `Host` and `stdio` are in scope in every non-core module
   without an import (an explicit `import core.host.{Host, stdio}` still
   works). `core.host` is loaded only when a module names one of them, so
