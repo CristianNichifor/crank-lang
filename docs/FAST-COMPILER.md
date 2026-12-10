@@ -214,6 +214,27 @@ each run). Wall time on a loaded machine is about 35x for both. The full
 `examples/` and `tests/pass/`, 144 of 148 files hit the E900 subset
 boundary, 3 stop at E001 (non-ASCII), and 1 syntax error matches the oracle.
 
+S1 progress (2026-12-10, local branch `feat/selfhost-s1`, not yet run in CI):
+`selfhost/checker.uni` checks what `parser.uni` accepts and reports E101,
+E103, E104, E105, E108 and E130 at the Python checker's tokens and in its
+order; intrinsic calls and radix or suffixed literals report E900 so the
+caller falls back. It also records each node's resolved type, with
+context-typed literals, for the emitter. `selfhost/wasm_binary.uni` ports
+`wasm_binary.Module` and `selfhost/wasm_numeric.uni` ports the checked
+arithmetic and comparison helpers and `inline`. Smoke evidence: two
+programs through `checker-driver.uni` gave the same codes and line:column as
+`uni.py check`; `wasm-numeric-driver.uni` printed all 76 helpers
+identical to `wasm_numeric.py` (920 lines). The full tests
+(`tests/test_selfhost_checker.py`, `tests/test_selfhost_wasm_numeric.py`)
+have not run.
+
+Still open for S1: the function emitter. Byte identity with the Python
+Direct Wasm emitter also needs its call inlining (`wasm_inline.py`), range
+facts that pick unchecked instructions (`FunctionEmitter.exact`), operand
+slot allocation (`eager`, `numeric_local`), dead-function removal and the
+`uni_run` export: for a two-function program the Python emitter inlines the
+callee into `main`, drops it, and exports only `uni_run`.
+
 The remaining native cost is partly Crank's own code generation, not the
 parser's algorithm, and is worth fixing in the compiler. In the emitted C, every `source[pos]`
 is a bounds-checked `uni_index` even directly after a `pos < source.len`
