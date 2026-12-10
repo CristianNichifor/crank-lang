@@ -232,6 +232,10 @@ native command: hand 402,276,178, for mut 402,276,199.
 3. Done: borrowed items for owning elements; mutable-alias returns
    (E393-E397) and `for mut` over `IterMut`, generic impls included.
    `IterMut` lives in `base.iter`; `core.map` implements it over values
-   (`for mut v in map`). Open: the two extra Direct Wasm local ops per item.
+   (`for mut v in map`). A function bounded by `T: IterMut` may name
+   `T.Item`, but `for mut` over its `T` is E391: the generic body is
+   checked once, before an instance names the impl whose `item` place the
+   loop expands. Open: that loop, and the two extra Direct Wasm local ops
+   per item.
 4. Done: `T: Iter` in generic functions with `T.Item` (E392).
 5. Done: read-only use of the collection inside the body.
