@@ -74,6 +74,22 @@ def foreign_value_type(ty, c_records, *, allow_void=False):
     return record is not None and not ty.args and not record.attrs.get("c_opaque")
 
 
+# Scalars that cross a call: narrow integers and bool stay excluded because
+# their C argument promotion is not part of the scalar contract (SPEC "Native
+# scalar C imports"); they are admitted as record fields only.
+_C_CALL_SCALARS = frozenset(("i32", "u32", "i64", "u64", "f32", "f64"))
+
+
+def foreign_call_type(ty, c_records, *, allow_void=False):
+    """Whether ty may be a foreign parameter or result (call boundary)."""
+    if ty == VOID: return allow_void
+    if not isinstance(ty, Ty): return False
+    if ty.name in _C_FIELD_SCALARS and not ty.args and ty.elem is None:
+        return ty.name in _C_CALL_SCALARS
+    if ty.name == "array": return False  # C passes arrays as pointers; use a record
+    return foreign_value_type(ty, c_records)
+
+
 def c_pointee(ty, c_records):
     """Opaque, an opaque handle, a C-layout record, or plain data."""
     if not isinstance(ty, Ty): return False
@@ -86,8 +102,8 @@ def c_pointee(ty, c_records):
 def valid_c_function_type(ty, c_records):
     if len(ty.args) != 1 or not is_function_type(ty.args[0]): return False
     signature = ty.args[0]
-    return (all(foreign_value_type(p, c_records) for p in signature.args)
-            and foreign_value_type(signature.elem, c_records, allow_void=True))
+    return (all(foreign_call_type(p, c_records) for p in signature.args)
+            and foreign_call_type(signature.elem, c_records, allow_void=True))
 
 
 def c_function_type(fn):
@@ -161,12 +177,12 @@ def validate_callback(fn, c_records):
         if param.attrs.get("comptime"): reject("A callback has no comptime parameters", param)
         if param.attrs.get("mutable") or param.attrs.get("readonly"):
             reject("Callback parameters are C values; pass a MutPtr for writes", param)
-        if not foreign_value_type(param.attrs["type"], c_records):
+        if not foreign_call_type(param.attrs["type"], c_records):
             reject(f"Callback parameter {param.value}: {param.attrs['type']} has no C representation", param)
     ret = fn.attrs["return"]
     if ret.name == "error":
         reject("A callback cannot return !T: a C caller cannot see the failure, so handle it with catch")
-    if not foreign_value_type(ret, c_records, allow_void=True):
+    if not foreign_call_type(ret, c_records, allow_void=True):
         reject(f"Callback result {ret} has no C representation")
 
 
