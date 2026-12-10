@@ -7,36 +7,27 @@ without a nominal policy per key type. Principles are from
 
 ## 1. What exists today
 
-- **Generics are explicit comptime parameters.** `Parser` in `frontend.py`
-  reads `comptime T: Type` / `comptime N: usize` parameters and
-  `type_parameters` for data. `Lowerer.specialize` (`ir.py`) clones a function
-  per `(name, comptime arguments)` as `name__ct_N`, capped at 256
-  (`affine.MAX_SPECIALIZATIONS`, E183). `GenericData` (`generic_data.py`)
-  elaborates data the same way. There is no argument inference
-  ([GENERIC-FUNCTIONS.md](GENERIC-FUNCTIONS.md)).
-- **`where` holds only affine integer constraints.** The parser stores
-  `where` as a list of expressions in `attrs["constraints"]`;
-  `affine.constraints` interprets them over `usize` comptime parameters
-  (E181/E182 in `Checker`). No constraint on a `Type` parameter exists.
-- **Generic bodies are checked late.** `Checker` lets `T` through arithmetic,
-  ordering and negation (`ty.name in self.generics`); the truth is established
-  when `Lowerer` re-runs `Checker` over the concrete program ("specialization
-  checking" in `ir.py`). Errors appear at the instantiation, C++-template style.
-- **Key policies are a one-off trait.** `keypolicy P(K) { hash: f, equal: g }`
-  ([KEY-POLICIES.md](KEY-POLICIES.md)): `key_policies.check_call` tags
-  `key_hash(P,k)` with `key_policy_operation`, and `key_policies.lower_call`,
-  called from `Lowerer.node` after substitution, rewrites it into an ordinary
-  direct call. No function pointer or vtable. `validate_effects` bans
-  allocation, I/O and capabilities in policy call graphs.
-- **No function values.** There is no function type, and `direct_wasm*.py`
-  emits no table or `call_indirect`. Calls are direct on every backend
+- **Generics are explicit comptime parameters.** `Parser` (`frontend.py`)
+  reads `comptime T: Type` / `comptime N: usize`. `Lowerer.specialize`
+  (`ir.py`) clones a function per `(name, comptime arguments)` as
+  `name__ct_N`, capped at 256 (`affine.MAX_SPECIALIZATIONS`, E183);
+  `GenericData` (`generic_data.py`) elaborates data the same way. No argument
+  inference ([GENERIC-FUNCTIONS.md](GENERIC-FUNCTIONS.md)).
+- **`where` holds only affine integer constraints**, stored as expressions in
+  `attrs["constraints"]` and read by `affine.constraints` over `usize`
+  parameters (E181/E182). No constraint on a `Type` parameter exists.
+- **Generic bodies are checked late.** `Checker` lets `T` through arithmetic
+  and ordering (`ty.name in self.generics`); `Lowerer` re-runs `Checker` on
+  the concrete program, so errors appear at the instantiation.
+- **Key policies are a one-off trait** ([KEY-POLICIES.md](KEY-POLICIES.md)):
+  `key_policies.check_call` tags `key_hash(P,k)`, and `lower_call`, called
+  from `Lowerer.node` after substitution, rewrites it into a direct call.
+  `validate_effects` bans allocation, I/O and capabilities in policies.
+- **No function values.** No function type exists, and `direct_wasm*.py`
+  emits no table or `call_indirect`; calls are direct on every backend
   (`backend.py` `call`, UFCS through `Checker.call_parts`).
-- `==` is built-in structural equality
-  ([STRUCTURAL-EQUALITY-LOWERING.md](STRUCTURAL-EQUALITY-LOWERING.md)); ordering
-  operators accept numbers only.
+- `==` is built-in structural equality; ordering accepts numbers only.
 
-Traits generalise the key-policy mechanism: tag at check time, rewrite to a
-direct call at specialisation. Backends see nothing new for static dispatch.
 
 ## 2. Traits
 
@@ -97,21 +88,18 @@ fn index_of(comptime T: Type, items: []T, wanted: ref T) -> !usize where T: Eq {
 2. An impl provides every method without a default and nothing extra (E222).
    Default bodies are checked once against `Self: Trait` and specialised per
    impl like any generic function.
-3. **Bounded bodies are checked at the definition.** For a parameter with a
-   bound, the checker resolves methods from the bound set and no longer admits
-   it to the `self.generics` operator escapes: arithmetic, ordering and
-   negation on a bounded `T` are rejected (E225) unless a bound provides
-   them. Unbounded parameters keep today's late checking, so existing code is
-   unchanged. The concrete re-check in `Lowerer` stays as a backstop.
+3. **Bounded bodies are checked at the definition.** A bounded parameter
+   resolves methods from its bounds and loses the `self.generics` operator
+   escapes: arithmetic and ordering on it are E225. Unbounded parameters
+   keep today's late checking, so existing code is unchanged; the concrete
+   re-check in `Lowerer` stays as a backstop.
 4. A call site must prove every bound for its concrete or symbolic argument
-   (E223, naming the missing impl; hint names the caller's `where` when the
-   argument is itself a parameter). Bound checking sits next to the affine
-   proof in the `Checker` call path that reports E181.
+   (E223, naming the missing impl), next to the affine proof that reports
+   E181 in `Checker`.
 5. Supertraits: `T: Ord` implies `T: Eq`; `impl Ord for X` requires
    `impl Eq for X` (E223).
-6. `= derive` is accepted only for `Eq` (and later `Hash`) on types whose
-   fields all implement the trait; it lowers to the existing structural
-   equality, so derived `Eq` adds no code path.
+6. `= derive` is accepted only for `Eq` on types whose fields all implement
+   it, and lowers to the existing structural equality.
 
 New diagnostics (provisional numbers; E220-E239 are unused today):
 
@@ -127,7 +115,8 @@ New diagnostics (provisional numbers; E220-E239 are unused today):
 | E227 | Orphan impl: neither the trait nor the type is declared in this module |
 | E228 | Trait is not object-safe / `dyn` needs an explicit `ref` or `mut` |
 | E229 | Closure uses a local that is not in its capture list |
-| E230 | Closure with borrowed captures escapes its scope |
+| E230 | Closure or `dyn` view outlives a capture's origin (borrowed or arena-backed) |
+| E231 | Erased owning closure or `dyn` needs an explicit allocator |
 
 ### 2.3 Coherence and orphan rule
 
@@ -135,35 +124,30 @@ New diagnostics (provisional numbers; E220-E239 are unused today):
   Identity is the resolved declaration, as for generic data
   ([GENERIC-DATA-CONTRACT.md](GENERIC-DATA-CONTRACT.md)), not the spelling.
 - A generic impl's head is one nominal constructor applied to distinct
-  parameters (`Box(T)`, never `T` or `Box(i32)`). There are no blanket
-  impls and no specialisation, so overlap cannot occur and no solver is
-  needed; lookup is a dictionary keyed by `(trait, constructor)`.
-- **Orphan rule:** an impl lives in the module that declares the trait or the
-  module that declares the type (E227). Built-in types (`u32`, `str`,
-  `Buffer(T)`) count as declared by `core`, so only the trait's module can
-  implement for them. Adding an import can therefore never change which impl
-  a call resolves to.
-- Conservative: no foreign trait for a foreign type. Use a wrapper record or
-  a key policy.
+  parameters (`Box(T)`, never `T` or `Box(i32)`). With no blanket impls and
+  no specialisation, overlap cannot occur and lookup needs no solver.
+- **Orphan rule:** an impl lives in the module that declares the trait or
+  the type (E227). Built-in types count as declared by `core`, so only the
+  trait's module implements for them. An import never changes which impl a
+  call resolves to. Conservative: no foreign trait for a foreign type; use
+  a wrapper record or a key policy.
 
 ### 2.4 Operator traits and map/set keys
 
 - `core.cmp` declares `Eq`, `Hash`, `Ord` with impls for integers, `bool`,
-  `str` and `Text` (`hash_readonly`/`eq_readonly` already exist in
-  `core/text.uni`).
+  `str` and `Text` (`hash_readonly`/`eq_readonly` in `core/text.uni`).
 - **No `Eq`, `Hash` or `Ord` for `f32`/`f64`.** IEEE 754 makes NaN unequal
   to itself, which breaks the reflexivity KEY-POLICIES.md requires. Float keys
   keep needing an explicit `keypolicy`; float `==` and `<` stay built in.
-- **Operators do not call user code in this design.** `==` stays structural
-  and `<` stays numeric; user ordering is `a.cmp(b)`. Operator overloading
-  is a separate decision, recorded here as open.
-- **Collections:** `core.key_map.Map(K,V,P)` keeps its policy. A built-in policy `TraitKey(K)`, valid when `K: Hash + Eq`, makes
+- **Operators do not call user code.** `==` stays structural and `<` numeric;
+  user ordering is `a.cmp(b)`. Operator overloading is left open.
+- **Collections:** `core.key_map.Map(K,V,P)` keeps its policy. A built-in
+  policy `TraitKey(K)`, valid when `K: Hash + Eq`, makes
   `key_hash(TraitKey(K), k)` lower to `K`'s `Hash.hash` in
-  `key_policies.lower_call`. `core.map.Map(K,V)` becomes
-  `key_map.Map(K,V,TraitKey(K))`. Traits give the canonical policy; nominal
-  policies remain for alternatives (case-insensitive text, a NaN decision,
-  seeded hashing from ROADMAP next action 1). `Hash`/`Eq` impls used as keys
-  obey the existing `validate_effects` ban on allocation, I/O and capabilities.
+  `key_policies.lower_call`; `core.map.Map(K,V)` becomes
+  `key_map.Map(K,V,TraitKey(K))`. Nominal policies remain for alternatives
+  (case-insensitive text, NaN decisions, seeded hashing). Key-position impls
+  obey the `validate_effects` ban on allocation, I/O and capabilities.
 - The laws (equal keys hash equal, total order) stay the implementer's
   obligation. Breaking one gives wrong lookups, never memory unsafety.
 
@@ -188,11 +172,10 @@ let view = dyn(Shape, ref c)                // the only way to make one
   ([ALLOCATION-DOMAINS-DESIGN.md](ALLOCATION-DOMAINS-DESIGN.md)).
 - **Object safety (E228):** no comptime parameters on methods, `Self` only as
   the `ref`/`mut` receiver, no associated functions, no by-value `Self`.
-- **Effects:** the trait signature is the contract (rule 1), so a `dyn` call
-  may fail or use a capability only where the signature says. For effects
-  outside signatures (allocation), `function_effects.py` takes the union
-  over every impl coerced with `dyn(Trait, ...)` in the whole program. That is
-  conservative and closed-world; separately compiled plugins are out of scope.
+- **Effects:** a `dyn` call may fail or use a capability only where the trait
+  signature says (rule 1). For allocation, `function_effects.py` takes the
+  union over every impl coerced with `dyn(Trait, ...)` in the program:
+  conservative and closed-world.
 
 ### 2.6 Lowering
 
@@ -250,19 +233,15 @@ fn apply(f: fn(i32) -> i32, x: i32) -> i32 { return f(x) }     // plain function
   as first parameter, so all four backends already handle it.
 - **Non-escaping is zero-cost.** `f: ref impl Fn(i32) -> void` is sugar for
   `comptime F: Type, f: ref F where F: Fn(i32) -> void`; the callee is
-  specialised per closure type and the call is direct. A closure with `ref`
-  or `mut` captures is a view: it carries the origins of its captures and
-  cannot be returned or stored (E230), the same rule as other views.
+  specialised per closure type and the call is direct.
 - **`impl Trait` is the one place the type argument is inferred**, because a
   closure type cannot be named. This departs from "no argument inference" in
   GENERIC-FUNCTIONS.md and is limited to this form; `comptime T: Type`
   parameters stay explicit.
 - **Escaping is explicit.** A closure with only `move`/`copy` captures is an
   owning value: it can be returned as `impl Fn(...)` (one concrete type,
-  static dispatch), stored in a record field of generic type, and is
-  destroyed after its last use like any owner. Type-erased storage is
-  `ref dyn Fn(...)` (2.5) or, later, an owning `dyn` with a named allocator.
-  No closure allocates implicitly.
+  static dispatch) or stored in a field of generic type, and is destroyed
+  after its last use like any owner. Erased storage is `ref dyn Fn(...)`.
 - **Plain function values** `fn(A) -> R` are thin pointers to non-capturing
   functions without comptime parameters: a C function pointer, a Wasm table
   index. The type shows the indirect call. `using` and `!` are part of the
@@ -272,6 +251,29 @@ fn apply(f: fn(i32) -> i32, x: i32) -> i32 { return f(x) }     // plain function
   `!T`. A closure that needs a capability says `using C` in its signature and
   the bound repeats it; it reads `context` from its caller, not from where it
   was created, as functions do today.
+
+### 3.1 Lifetime and allocation rules (owner constraints)
+
+1. **Origin rule (E230).** A closure value's origin set is the union of the
+   origins of every capture: the borrowed place for `ref`/`mut`, and for
+   `move`/`copy` the origins the captured value already carries (a slice or
+   `ref` view, or an owner whose storage depends on an arena, as tracked by
+   `origins.py` and the `arena_roots` of `arena_provenance.py`). The closure
+   must be dead before the drop point of each origin: the last use of a
+   borrowed owner, scope exit of a local, or reset/destruction of an arena.
+   Returning it, storing it in a longer-lived place, or using it after that
+   point is E230, naming the capture and the origin. A `ref dyn` view obeys
+   the same rule. Moving an arena-backed value into a closure therefore does
+   not launder its arena dependency. Conservative: one union per closure
+   value, not per call path.
+2. **No implicit heap allocation (E231).** Creating, passing, returning or
+   calling a closure never allocates: its environment is a by-value record
+   in the enclosing frame or the receiving place. Only owning type erasure
+   needs storage, and it must name its provider
+   (`dyn_in(Trait, alloc, move f)`, deferred with owning `dyn`); without one
+   it is E231. A closure body that allocates does so only through the
+   explicit operations and domains already required, and its
+   `allocator_effects.py` summary is that of an ordinary function.
 
 ## 4. Interactions
 
@@ -302,9 +304,6 @@ fn apply(f: fn(i32) -> i32, x: i32) -> i32 { return f(x) }     // plain function
 | Swift | witness tables unless specialised | at definition | retroactive conformance allowed | `any P`, existential boxes | implicit capture, ARC |
 | C++ | templates; concepts constrain | at instantiation (concepts check uses only) | ODR, no orphan rule | `virtual` in the object | explicit capture list `[&a, b]` |
 
-Crank takes Rust's coherence and definition-time checking without blanket
-impls or inference, Zig's guaranteed specialisation and C++'s capture lists.
-
 ## 6. Principles check
 
 1. **Safety by default.** No safe program gains undefined behaviour: static
@@ -318,29 +317,25 @@ impls or inference, Zig's guaranteed specialisation and C++'s capture lists.
 2. **Proven checks cost nothing.** The design removes no runtime check, so it
    needs no new proof. Existing proofs (index, call-count sums) apply to
    specialised bodies unchanged because they run on concrete IR.
-3. **One meaning, every backend.** Static dispatch is erased in `Lowerer`
-   before any backend, so the four backends receive identical concrete IR.
-   `dyn` and function values add one indirect-call IR operation that lands
-   on all four backends in one PR, with differential fixtures (section 8)
-   including trap parity inside a dynamically called method.
+3. **One meaning, every backend.** Static dispatch is erased in `Lowerer`,
+   so the four backends receive identical concrete IR. `dyn` and function
+   values add one indirect-call IR operation that lands on all four in one
+   PR, with differential fixtures (section 8) including trap parity.
 4. **Performance, measured.** Gate: the trait benchmark (section 7) must
-   execute the same instruction count as its hand-monomorphised twin (0%
-   delta allowed, native and Direct Wasm) and is compared with Rust generics,
-   Zig comptime, C macros and Go generics in the competitor job. The `dyn`
-   variant is compared with Rust `&dyn`, C function-pointer structs and Go
-   interfaces. Expected weak spot: Direct Wasm `call_indirect`, which V8 does
-   not inline; it will be reported with its cause, as the expressions gap is.
+   execute the same instruction count as its hand-monomorphised twin on
+   native and Direct Wasm, and is compared with Rust, Zig, C and Go generics
+   in the competitor job; the `dyn` part with Rust `&dyn`, C function-pointer
+   structs and Go interfaces. Expected weak spot: Direct Wasm
+   `call_indirect`, which V8 does not inline; to be reported with its cause.
 5. **Explicit over implicit.** Type arguments stay explicit except
    `impl Trait` for unnameable closure types (recorded departure). Dynamic
-   dispatch needs `dyn` in the type and `dyn(...)` at creation. Captures,
-   and whether each borrows, moves or copies, are written. Fallibility and
-   capabilities are in trait signatures. Operators never call user code.
-   Nothing here allocates.
+   dispatch needs `dyn` in the type and `dyn(...)` at creation. Capture
+   modes are written. Fallibility and capabilities are in trait signatures.
+   Operators never call user code. Nothing allocates implicitly (3.1, E231).
 6. **Zero cost when unused.** A program with no `trait`, `impl`, `dyn` or
-   closure produces byte-identical C and Wasm: no vtable, no table section,
-   no runtime support code. Vtables and the Wasm table are emitted per coerced
-   pair only. Verified by `bench_changed.py --max-count-increase 1` (expected
-   delta 0) on the existing programs and by an emitted-output equality test.
+   closure produces byte-identical C and Wasm; vtables and the Wasm table
+   are emitted per coerced pair only. Verified by `bench_changed.py
+   --max-count-increase 1` (expected delta 0) and an output-equality test.
 7. **Established standards.** Indirect calls use C function pointers under
    the C ABI and the WebAssembly `call_indirect`/table/element model
    (MVP features only). Float key exclusion follows IEEE 754 equality.
@@ -361,13 +356,12 @@ impls or inference, Zig's guaranteed specialisation and C++'s capture lists.
   `TraitKey`; (c) `each`/`fold` over the records with non-escaping closures;
   (d) a `[]ref dyn Shape` sum over three impls chosen by `kind`.
 - Twins: `trait-dispatch-manual.uni` with hand-written concrete functions and
-  key policies for (a)-(c) and a `match` on an enum for (d); C, Rust, Go and
-  Zig versions in their idiomatic generic form.
+  key policies for (a)-(c) and an enum `match` for (d); idiomatic generic
+  C, Rust, Go and Zig versions.
 - Gates: (a)-(c) instruction counts equal to the manual twin on native and
-  Direct Wasm; all existing programs unchanged under
-  `bench_changed.py --base origin/dev --candidate HEAD --samples 1
-  --max-count-increase 1`; (d) reported against the `match` twin and
-  competitors, no fixed threshold until measured.
+  Direct Wasm; existing programs unchanged under `bench_changed.py
+  --samples 1 --max-count-increase 1`; (d) reported against the `match` twin
+  and competitors, no threshold until measured.
 
 ## 8. Test plan
 
@@ -377,16 +371,15 @@ impls or inference, Zig's guaranteed specialisation and C++'s capture lists.
   parametrised trait; derived `Eq`; `TraitKey` map and set with owning `Text`
   keys (zero live allocations at exit); `dyn` slices; each closure capture
   mode; returned owning closure; function values.
-- **Reject fixtures** (`tests/reject`): one per E220-E230, plus ownership
-  cases (use after `move` capture, overlapping `mut` capture and argument,
-  `dyn` view outliving its value, ignored `!T` from a trait method).
+- **Reject fixtures** (`tests/reject`): one per E220-E231; E230 separately
+  for borrowed, by-value view and arena-backed captures and for a `dyn`
+  view; use after `move` capture; overlapping `mut` capture and argument.
 - **Differential:** extend `fuzz_differential.py` seeds with generated
   trait/impl pairs over scalar types; trap parity (overflow, index, `fail`)
   inside trait methods, `dyn` calls and closures.
 - **Zero-cost:** emitted C and Direct Wasm bytes for existing examples
-  identical before/after; static-trait program's IR equal to its manual twin
-  modulo function names; `ir_verify.py` accepts the new indirect-call op.
-- **Effects and reuse:** effect summaries for `dyn` calls; cache invalidation on a new impl.
+  identical before/after; a test that no closure fixture's IR allocates.
+- **Effects and reuse:** `dyn` effect summaries; invalidation on a new impl.
 - **Sanitizers:** native ASan/UBSan runs of the owning-key and closure fixtures.
 
 ## 9. Implementation plan
@@ -399,7 +392,7 @@ impls or inference, Zig's guaranteed specialisation and C++'s capture lists.
 | 4 | Incremental identities for impl tables | `semantic_identity.py`, `incremental_functions.py` | 150-250 |
 | 5 | Function values and the indirect-call IR op on all four backends (C pointers, Wasm table + `call_indirect`, interpreter) | `ir.py`, `ir_verify.py`, `backend.py`, `wasm_binary.py`, `wasm_code.py`, `direct_wasm.py`, `runtime.py` | 500-700 |
 | 6 | `ref dyn Trait`: object safety, vtables, effect union, E228; benchmark part (d) | `traits.py`, backends, `function_effects.py` | 400-500 |
-| 7 | Closures: capture lists, anonymous records, `Fn`/`FnMut`/`FnOnce`, `impl Trait` parameters and results, E229-E230; benchmark part (c) | `frontend.py`, `traits.py`, `ownership.py`, `origins.py` | 600-800 |
+| 7 | Closures: capture lists, anonymous records, `Fn`/`FnMut`/`FnOnce`, `impl Trait` parameters and results, E229-E231; benchmark part (c) | `frontend.py`, `traits.py`, `ownership.py`, `origins.py` | 600-800 |
 
 Slices 1-4 are static only and touch no backend; slice 5 must land on four
 backends at once. Each slice carries its fixtures and benchmark part.
