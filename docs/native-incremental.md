@@ -138,8 +138,18 @@ runs of the same mode differ by up to 25 %, so only the ordering is a result. Th
 build is faster because module objects and backend jobs run in parallel while
 the one unit compiles serially. The 0.9 % instruction difference is on a
 start-up dominated run and needs the hot-loop programs before any conclusion.
-An edit that adds a function changes the common header and so rebuilds every
-module and every backend job, as for debug builds.
+Internal C symbols were numbered by position (`u_function_<index>`, and
+specializations by creation order), so an edit that added a function renamed
+every later symbol, changed the common header and rebuilt every module object
+and every backend job (10 of 10 in the same check, adding a private function
+`release_probe` to the evaluator). Symbols are now named by the function, or
+for a specialization by its function and compile-time arguments
+(`native_build.internal_function_symbol`); the same edit then reran 2 of the
+10 backend jobs (the evaluator and `main`, which inlines its single-call
+`evaluate`). Adding or changing a function that another module calls still
+changes the common header and recompiles every object; the backend cache does
+not help there either, since each object is compiled from a file named by its
+content key and that name is part of the bitcode.
 
 ### Single-call functions across units (implemented)
 
@@ -241,7 +251,9 @@ The emitted common header includes all concrete signatures, layouts, access
 helpers and checked-operation helpers. Changing it conservatively invalidates
 every object. A body-only edit that leaves this common header unchanged rebuilds
 only its source module. Temporary names restart per function so earlier function
-body edits do not renumber temporaries in otherwise unchanged modules.
+body edits do not renumber temporaries in otherwise unchanged modules, and
+internal function symbols are derived from function names (see above), so
+adding a function does not rename functions in other modules.
 
 Units missing from the cache compile concurrently, at most `UNI_NATIVE_JOBS`
 at a time. When the variable is unset the bound is the number of CPUs available
