@@ -101,6 +101,24 @@ class CountGateTests(unittest.TestCase):
         self.assertEqual(bench_changed.count_regressions(self.evidence(1000, 2000), None), [])
         self.assertEqual(bench_changed.count_regressions(self.evidence(40, 52, 'direct executed store'), 1), [])
 
+    def test_cost_is_gated_instead_of_the_raw_total(self):
+        # Inline stores replacing bulk copies: more instructions, far fewer bytes moved.
+        total = self.evidence(1000, 1060, 'nbody small direct executed total')
+        cheaper = total + self.evidence(1500, 1200, 'nbody small direct executed cost')
+        self.assertEqual(bench_changed.count_regressions(cheaper, 1), [])
+        dearer = total + self.evidence(1500, 1600, 'nbody small direct executed cost')
+        self.assertEqual([item['key'] for item in bench_changed.count_regressions(dearer, 1)],
+                         ['nbody small direct executed cost'])
+
+    def test_raw_total_is_gated_when_an_arm_has_no_cost(self):
+        evidence = self.evidence(1000, 1060) + self.evidence(None, 1200, 'direct executed cost')
+        self.assertEqual([item['key'] for item in bench_changed.count_regressions(evidence, 1)],
+                         ['direct executed total'])
+
+    def test_cost_charges_one_instruction_per_eight_bytes(self):
+        self.assertEqual(bench_changed.executed_cost(100, 64, 16), 110)
+        self.assertIsNone(bench_changed.executed_cost(100, 64, None))
+
     def test_markdown_marks_the_regression(self):
         evidence = self.evidence(1000, 1100)
         report = {'base': 'a' * 40, 'candidate': 'b' * 40, 'suites': ['direct-wasm'], 'samples': 5,
@@ -109,6 +127,7 @@ class CountGateTests(unittest.TestCase):
                             'candidate': 1.0, 'ratio': 0.5, 'pairs': 5}]}
         text = bench_changed.render_markdown(report, bench_changed.count_regressions(evidence, 1))
         self.assertIn('REGRESSED', text)
+        self.assertIn('executed cost', text)
         self.assertIn('0.500', text)
 
 

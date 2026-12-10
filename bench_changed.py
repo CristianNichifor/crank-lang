@@ -144,7 +144,20 @@ def probe_edit_reuse(tree, work):
 
 
 BORROWING = 'benchmarks/borrowing/main.uni'
-INSN_KEYS = ('total', 'call', 'frame_setup', 'load', 'store', 'local', 'trap_guard', 'copy_bytes')
+INSN_KEYS = ('total', 'call', 'frame_setup', 'load', 'store', 'local', 'trap_guard', 'copy_bytes', 'fill_bytes')
+# memory.copy and memory.fill count as one instruction whatever their size, so
+# the raw total rewards replacing inline loads and stores with bulk calls and
+# punishes the reverse. The gated cost charges every 8 bytes they move as one
+# more instruction: one i64 load/store pair, the widest scalar access, moves 8
+# bytes, so the weight prices a bulk operation like the inline code it stands for.
+BYTES_PER_INSTRUCTION = 8
+
+
+def executed_cost(total, copy_bytes, fill_bytes):
+    """Executed instructions plus bulk-memory bytes at BYTES_PER_INSTRUCTION; None if a part is missing."""
+    if None in (total, copy_bytes, fill_bytes):
+        return None
+    return round(total + (copy_bytes + fill_bytes) / BYTES_PER_INSTRUCTION, 3)
 NODE_RUNNER = r"""
 import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
@@ -170,7 +183,12 @@ console.log(JSON.stringify({value, guest_ms: times[times.length >> 1]}));
 def _instructions(tree, engine):
     result = _run([sys.executable, 'wasm_instruction_profile.py', BORROWING, '--engine', engine, '--json'], tree)
     totals = json.loads(result.stdout)[engine]['totals']
-    return {f'{engine} executed {key}': round(totals[key], 3) for key in INSN_KEYS}
+    # An older tree's profiler may not count fill bytes; then no cost is reported.
+    found = {f'{engine} executed {key}': round(totals[key], 3) for key in INSN_KEYS if key in totals}
+    cost = executed_cost(totals.get('total'), totals.get('copy_bytes'), totals.get('fill_bytes'))
+    if cost is not None:
+        found[f'{engine} executed cost'] = cost
+    return found
 
 
 def _guest_time(tree, work, engine, flags, export='uni_benchmark', arg=10_000):
@@ -233,7 +251,8 @@ for workload in sys.argv[6].split(','):
             case = cases[size]
             (out / 'input').write_bytes(case.data)
             done = subprocess.run(['node', *profile.NODE_FLAGS, runner, str(tree / 'wasm-runtime.mjs'),
-                                   str(out / 'instrumented.wasm'), str(out / 'input'), str(len(blocks))],
+                                   str(out / 'instrumented.wasm'), str(out / 'input'), str(len(blocks)),
+                                   ','.join(map(str, functions))],
                                   capture_output=True, text=True, timeout=600)
             if done.returncode:
                 raise SystemExit(f'{workload}/{size}/{engine}: {done.stderr[-2000:]}')
@@ -243,13 +262,20 @@ for workload in sys.argv[6].split(','):
                 raise SystemExit(f'{workload}/{size}/{engine}: output differs from the oracle')
             total = sum(sum(block['classes'].values()) * int(count) for block, count in zip(blocks, record['blocks']))
             result[f'{workload} {size} {engine} executed total'] = total
+            # Byte counters are null when this tree's profiler does not export them.
+            moved = [record[key] for key in ('copy_bytes', 'fill_bytes')]
+            if None not in moved:
+                copied, filled = (sum(map(int, values)) for values in moved)
+                result[f'{workload} {size} {engine} executed copy_bytes'] = copied
+                result[f'{workload} {size} {engine} executed fill_bytes'] = filled
+                result[f'{workload} {size} {engine} executed cost'] = round(total + (copied + filled) / BYTES_PER_INSTRUCTION, 3)
             result[f'{workload} {size} {engine} result'] = f"{record['status']} {stdout.decode()[:24].strip()}"
 print(json.dumps(result))
 '''
 PROGRAM_RUNNER = r"""
 import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
-const [runtime, file, inputFile, blockText] = process.argv.slice(2);
+const [runtime, file, inputFile, blockText, functionText] = process.argv.slice(2);
 const {instantiate} = await import(pathToFileURL(runtime).href);
 const input = readFileSync(inputFile);
 let offset = 0;
@@ -260,14 +286,18 @@ const guest = await instantiate(new WebAssembly.Module(readFileSync(file)), text
   write(bytes) { output.push(Buffer.from(bytes)); return 0; }});
 const status = guest.exports.uni_run();
 const blocks = Array.from({length: Number(blockText)}, (_, i) => String(guest.exports['__profile_block_' + i].value));
-console.log(JSON.stringify({status, stdout: Buffer.concat(output).toString('base64'), consumed: offset, blocks}));
+const functions = functionText ? functionText.split(',') : [];
+const bytes = prefix => functions.every(f => guest.exports[prefix + f])
+  ? functions.map(f => String(guest.exports[prefix + f].value)) : null;
+console.log(JSON.stringify({status, stdout: Buffer.concat(output).toString('base64'), consumed: offset, blocks,
+  copy_bytes: bytes('__profile_copy_bytes_'), fill_bytes: bytes('__profile_fill_bytes_')}));
 """
 
 
 def probe_programs(tree, work, workloads=PROGRAM_WORKLOADS, sizes=PROGRAM_SIZES):
     """Executed Wasm instructions for one whole run of each program on fixed inputs (no timing)."""
     helper, runner = work / 'programs_helper.py', work / 'programs_runner.mjs'
-    helper.write_text(PROGRAM_HELPER)
+    helper.write_text(PROGRAM_HELPER.replace('BYTES_PER_INSTRUCTION', str(BYTES_PER_INSTRUCTION)))
     runner.write_text(PROGRAM_RUNNER)
     result = _run([sys.executable, helper, tree, work, runner, ','.join(sizes), json.dumps(PROGRAM_ENGINES),
                    ','.join(workloads)], tree, timeout=3600)
@@ -521,18 +551,33 @@ def main(argv=None):
     return 1 if wrong or regressions else 0
 
 
-def count_regressions(evidence, limit):
-    """Executed totals do not depend on machine load, so they can gate a change.
+def _number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
-    Per-class counts (stores, locals, ...) are reported but not gated: a change
-    may trade one class for another while the total falls.
+
+def count_regressions(evidence, limit):
+    """Executed counts do not depend on machine load, so they can gate a change.
+
+    The gated metric is the executed cost (see BYTES_PER_INSTRUCTION), so
+    moving bytes inline instead of through memory.copy/fill is not penalized.
+    The raw total is gated only where an arm has no cost, as when the base
+    tree's profiler predates byte counting. Per-class counts (stores,
+    locals, ...) are reported but not gated: a change may trade one class for
+    another while the total falls.
     """
     if limit is None:
         return []
+    costed = {(item['suite'], item['key'][:-len(' cost')]) for item in evidence
+              if item['key'].endswith(' executed cost') and _number(item['base']) and _number(item['candidate'])}
     found = []
     for item in evidence:
-        base, cand = item['base'], item['candidate']
-        if not item['key'].endswith(' executed total') or not isinstance(base, (int, float)) or not isinstance(cand, (int, float)):
+        base, cand, key = item['base'], item['candidate'], item['key']
+        if not _number(base) or not _number(cand):
+            continue
+        if key.endswith(' executed total'):
+            if (item['suite'], key[:-len(' total')]) in costed:
+                continue
+        elif not key.endswith(' executed cost'):
             continue
         if cand > base * (1 + limit / 100) and cand - base > 0.5:
             found.append(item)
@@ -544,6 +589,8 @@ def render_markdown(report, regressions):
              f"suites: {', '.join(report['suites'])}, {report['samples']} alternating pairs, "
              f"load {report['loadavg_before'][0]:.1f} -> {report['loadavg_after'][0]:.1f}.", '',
              '### Deterministic evidence (gates the check)', '',
+             f'Gated: executed cost = executed instructions + (copy_bytes + fill_bytes) / {BYTES_PER_INSTRUCTION}, '
+             'or the raw total where an arm has no cost.', '',
              '| suite | metric | base | candidate | |', '| --- | --- | ---: | ---: | --- |']
     flagged = {(item['suite'], item['key']) for item in regressions}
     for item in report['evidence']:
