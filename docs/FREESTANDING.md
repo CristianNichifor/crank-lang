@@ -75,6 +75,17 @@ embedder region from `arena_from_address` builds in the kernel target
 header, so a native freestanding object passes E721 with atomic cells; the
 kernel target still rejects `base:atomic` (E767).
 
+Native allocator providers (`extern "C" allocator`, `NativeAllocator`) never
+reach a freestanding object, so their runtime keeps its traps rather than
+gaining `UNI_NO_TRAP` refusals: `c_provider_runtime.h` includes
+`<stdlib.h>` and aborts on a broken provider contract, a hosted operation.
+The freestanding profile already filters them (E212); the kernel target
+reports E721 at the declaration or the first `NativeAllocator` use, before
+the `--foreign-object` opt-in is consulted, and `c_provider_domains.h` stops
+with an `#error` under `UNI_FREESTANDING` should any emission path bypass
+that check. A kernel module takes memory from the embedder with
+`arena_from_address` instead (`tests/test_kernel_k4.py`).
+
 `python3 kernel_k0_checks.py ubsan` compiles the emitted C of every positive
 differential-corpus fixture with GCC `-fsanitize=undefined
 -fno-sanitize-recover=undefined`, runs it and requires the Clang executable's
