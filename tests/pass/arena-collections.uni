@@ -1,6 +1,6 @@
-import core.owned_list.{with_capacity_in,push,replace,pop}
-import core.map.{new_in,add_in,add_bytes_in,update,take,len}
-import core.set.{create_in,insert_in,has,remove,size}
+import core.owned_list.{with_capacity_in, push, replace, pop}
+import core.map.{new_in, add_in, add_bytes_in, update, take, len}
+import core.set.{create_in, insert_in, has, remove, size}
 import core.arena_text.{from_slice}
 import core.text.{into_bytes}
 
@@ -51,7 +51,7 @@ fn work() -> !i32 {
     assert(remove(mut words, [1]u8 {98}.view()))
     assert_eq(size(mut words), 0)
 
-    let text = try from_slice(mut children, [2]u8 {65,66}.view())
+    let text = try from_slice(mut children, [2]u8 {65, 66}.view())
     let bytes = into_bytes(move text)
     assert_eq(bytes[0], 65 as u8)
     assert_eq(bytes[1], 66 as u8)

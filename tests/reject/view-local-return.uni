@@ -1,6 +1,6 @@
 // expect: E171
 fn wrong() -> []i32 {
-    let local = [2]i32 {1,2}
+    let local = [2]i32 {1, 2}
     return local
 }
 fn main() {}

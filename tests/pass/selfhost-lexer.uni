@@ -1,7 +1,7 @@
 module tests.pass.selfhost_lexer
 
-import selfhost.lexer.{Token,lex}
-import core.owned_list.{List,as_slice,len,with_capacity,push}
+import selfhost.lexer.{Token, lex}
+import core.owned_list.{List, as_slice, len, with_capacity, push}
 
 fn valid_tokens() -> !void {
     let source = [7]u8 { 120, 13, 10, 47, 47, 99, 10 }
