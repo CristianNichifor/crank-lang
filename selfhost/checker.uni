@@ -368,7 +368,6 @@ fn statement(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
         if n.child_count == 3 { try block(source, tokens, nodes, edges, mut ck, edges[n.first_child + 2]) }
         return
     }
-    if n.kind == 16 { try range_loop(source, tokens, nodes, edges, mut ck, index); return }
     if n.kind == 17 or n.kind == 18 {
         if ck.loop_depth == 0 { try report(mut ck, 900, n.token_index) }
         return
@@ -422,36 +421,6 @@ fn assignment(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
     let got = try expr(source, tokens, nodes, edges, mut ck, value)
     if got == 0 { return }
     try expect_type(source, tokens, nodes, edges, mut ck, want, got, value)
-    return
-}
-
-// for name in low..high { ... } over one integer type. A literal end takes
-// the other end's type. The loop variable is an immutable binding scoped to
-// the body; 'for mut' falls back.
-fn range_loop(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
-              ck: mut Checker, index: usize) -> !void {
-    let n = nodes[index]
-    if n.value_code == 1 { try report(mut ck, 900, n.token_index); return }
-    let low = edges[n.first_child]
-    let high = edges[n.first_child + 1]
-    let low_type = try expr(source, tokens, nodes, edges, mut ck, low)
-    let high_type = try expr(source, tokens, nodes, edges, mut ck, high)
-    if low_type == 0 or high_type == 0 { return }
-    mut want = low_type
-    if nodes[low].kind == 6 { want = high_type }
-    if !numeric(want) or floating(want) { try report(mut ck, 900, n.token_index); return }
-    let low_checked = try expect_type(source, tokens, nodes, edges, mut ck, want, low_type, low)
-    if low_checked == 0 { return }
-    let high_checked = try expect_type(source, tokens, nodes, edges, mut ck, want, high_type, high)
-    if high_checked == 0 { return }
-    if local_declared(source, tokens, mut ck, n.aux_token_index) { try report(mut ck, 900, n.token_index); return }
-    resolve(mut ck, index, want)
-    let saved = len(Binding, mut ck.locals)
-    try push(Binding, mut ck.locals, Binding { name_token: n.aux_token_index, type_code: want, mutable: false })
-    ck.loop_depth += 1
-    try block(source, tokens, nodes, edges, mut ck, edges[n.first_child + 2])
-    ck.loop_depth -= 1
-    while len(Binding, mut ck.locals) > saved { let dropped = try pop(Binding, mut ck.locals) }
     return
 }
 

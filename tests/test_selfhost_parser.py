@@ -13,7 +13,7 @@ FIXTURE = ROOT / 'tests' / 'fixtures' / 'selfhost-parser-input.uni'
 KIND_NAMES = {
     1: 'program', 2: 'fn', 3: 'param', 4: 'bind', 5: 'return',
     6: 'literal', 7: 'literal', 8: 'name', 9: 'call', 10: 'prefix',
-    11: 'binary', 12: 'assign', 13: 'if', 14: 'while', 15: 'block', 16: 'for',
+    11: 'binary', 12: 'assign', 13: 'if', 14: 'while', 15: 'block',
     17: 'break', 18: 'continue',
 }
 TYPE_CODES = {
@@ -73,13 +73,6 @@ def _python_tree(source):
             children = [convert(node.children[0]), block(node.attrs['body'])]
             if node.attrs.get('else'):
                 children.append(block(node.attrs['else']))
-        elif kind == 'for':
-            sequence = node.children[0]
-            if sequence.kind != 'binary' or sequence.value != '..':
-                raise AssertionError('Unexpected Python parser node in supported slice: for over ' + sequence.kind)
-            value = (node.value, bool(node.attrs.get('mutable')))
-            children = [convert(child) for child in sequence.children]
-            children.append(block(node.attrs['body']))
         elif kind in {'break', 'continue'}:
             pass
         else:
@@ -138,8 +131,6 @@ def _flat_tree(source, stdout):
             value = tokens[token_index].text
         elif kind == 'bind':
             value = (tokens[token_index].text, value_code == 1)
-        elif kind == 'for':
-            value = (tokens[aux_index].text, value_code == 1)
         elif kind == 'assign':
             value = tokens[token_index].text
         elif kind == 'block':

@@ -23,7 +23,7 @@ import core.owned_list.{List,with_capacity,push,pop,len,as_slice}
 
 // Node kinds (parser.uni): 1 program, 2 fn, 3 param, 4 let, 5 return,
 // 6 number, 7 bool, 8 name, 9 call, 10 prefix, 11 binary, 12 assign, 13 if,
-// 14 while, 15 block, 16 for, 17 break, 18 continue.
+// 14 while, 15 block, 17 break, 18 continue.
 // Type codes (checker.uni): 1 i32 2 i64 3 u8 4 u32 5 u64 6 usize 7 f32
 // 8 f64 9 bool 11 void.
 
@@ -754,7 +754,6 @@ fn statement(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types
             depth += 1
         }
     }
-    // for over a range has no case in direct_wasm.FunctionEmitter.statement.
     em.unsupported = true
     return
 }
