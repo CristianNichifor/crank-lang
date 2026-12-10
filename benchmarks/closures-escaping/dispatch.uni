@@ -1,0 +1,89 @@
+// Full dispatch: one call site reached by eight closure literals of one
+// signature, against the same eight bodies selected by a direct branch.
+// Profile: python3 wasm_instruction_profile.py benchmarks/closures-escaping/dispatch.uni --function <direct_many|through_many>
+fn make(space: mut Arena, which: i32, k: i32) -> !own fn(i32) -> i32 {
+    if which == 0 {
+        return try closure_in(mut space, fn [copy k](x: i32) -> i32 { return (x * 3 + k) % 1000003 })
+    }
+    if which == 1 {
+        return try closure_in(mut space, fn [copy k](x: i32) -> i32 { return (x * 5 + k) % 1000003 })
+    }
+    if which == 2 {
+        return try closure_in(mut space, fn [copy k](x: i32) -> i32 { return (x * 7 + k) % 1000003 })
+    }
+    if which == 3 {
+        return try closure_in(mut space, fn [copy k](x: i32) -> i32 { return (x * 11 + k) % 1000003 })
+    }
+    if which == 4 {
+        return try closure_in(mut space, fn [copy k](x: i32) -> i32 { return (x * 13 + k) % 1000003 })
+    }
+    if which == 5 {
+        return try closure_in(mut space, fn [copy k](x: i32) -> i32 { return (x * 17 + k) % 1000003 })
+    }
+    if which == 6 {
+        return try closure_in(mut space, fn [copy k](x: i32) -> i32 { return (x * 19 + k) % 1000003 })
+    }
+    if which == 7 {
+        return try closure_in(mut space, fn [copy k](x: i32) -> i32 { return (x * 23 + k) % 1000003 })
+    }
+    return try closure_in(mut space, fn [copy k](x: i32) -> i32 { return x })
+}
+
+fn step_direct(which: i32, x: i32, k: i32) -> i32 {
+    if which == 0 { return (x * 3 + k) % 1000003 }
+    if which == 1 { return (x * 5 + k) % 1000003 }
+    if which == 2 { return (x * 7 + k) % 1000003 }
+    if which == 3 { return (x * 11 + k) % 1000003 }
+    if which == 4 { return (x * 13 + k) % 1000003 }
+    if which == 5 { return (x * 17 + k) % 1000003 }
+    if which == 6 { return (x * 19 + k) % 1000003 }
+    if which == 7 { return (x * 23 + k) % 1000003 }
+    return x
+}
+
+fn run_through(step: ref own fn(i32) -> i32, rounds: i64) -> i32 {
+    mut acc = 1
+    mut i: i64 = 0
+    while i < rounds {
+        acc = step(acc)
+        i += 1
+    }
+    return acc
+}
+
+fn many_rounds(rounds: i64, k: i32) -> !i32 {
+    mut space = try arena(4096)
+    mut total = 0
+    mut which: i32 = 0
+    while which < 8 {
+        let step = try make(mut space, which, k)
+        total = (total + run_through(step, rounds)) % 1000003
+        which += 1
+    }
+    return total
+}
+
+export fn direct_many(rounds: i64) -> i32 {
+    mut total = 0
+    mut which: i32 = 0
+    while which < 8 {
+        mut acc = 1
+        mut i: i64 = 0
+        while i < rounds {
+            acc = step_direct(which, acc, 7)
+            i += 1
+        }
+        total = (total + acc) % 1000003
+        which += 1
+    }
+    return total
+}
+
+export fn through_many(rounds: i64) -> i32 {
+    return many_rounds(rounds, 7) catch -1
+}
+
+fn main() {
+    assert_eq(direct_many(50 as i64), through_many(50 as i64))
+    print("checksum", direct_many(50 as i64))
+}
