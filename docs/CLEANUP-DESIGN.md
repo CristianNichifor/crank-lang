@@ -22,9 +22,9 @@ Everything below follows from that sentence:
 | What is `defer`? | A block-scoped infallible call, LIFO, before the owners of that block (unchanged) |
 | `errdefer`? | No. Owners already unwind on `try`; there is nothing left for it to do |
 | Can a user type define destruction? | Yes: `impl Drop for T`, infallible, no `try`, no contexts, static dispatch |
-| What if cleanup can fail? | It is a consuming function returning `!void`; the type is marked `MustConsume` and a normal exit that drops it implicitly is E311 |
+| What if cleanup can fail? | It is a consuming function returning `!void`; the type is marked `MustConsume` and a normal exit that drops it implicitly is E331 |
 | Arenas? | The arena's destruction is one bulk release; children are still owners, and their per-object release is elided when proven dead with the arena |
-| Moved-from values? | Never destroyed. All-path moves cost nothing; a `Drop` type may not be conditionally moved (E312) |
+| Moved-from values? | Never destroyed. All-path moves cost nothing; a `Drop` type may not be conditionally moved (E332) |
 | Traps? | Bypass all cleanup (unchanged) |
 
 ## 2. Goals
@@ -153,7 +153,7 @@ types with a `Drop` impl. There is no second "scope-end" class of values.
 - Consequence: the RAII guard idiom does not exist. `let g = lock(m)` with
   no later use of `g` would release at once. The spelling is
   `mutex.lock(mut m); defer mutex.unlock(mut m)`.
-- **W310**: a binding of a type with a `Drop` impl that is never used after
+- **W330**: a binding of a type with a `Drop` impl that is never used after
   its initialiser. The message names `defer`.
 - A live view or a pending `defer` extends the lifetime, as today. That is
   the one way to hold a value to the end of a block.
@@ -218,7 +218,7 @@ trait Drop { fn drop(self: mut Self) }
 ```
 
 `impl Drop for T` makes `T` an owning type whose plan starts with a direct
-call to that body. Restrictions, all E310 unless noted:
+call to that body. Restrictions, all E330 unless noted:
 
 1. Signature is exactly `fn drop(self: mut Self)`: returns `void`, no other
    parameter, no `using` context, no allocator or capability argument.
@@ -234,7 +234,7 @@ call to that body. Restrictions, all E310 unless noted:
    `Drop` impl is never copyable.
 6. Generic `impl Drop for Box(T)` is allowed and specialises like any impl;
    there is no `dyn Drop`.
-7. `Drop.drop(x)` cannot be called from source (E313). A value is ended
+7. `Drop.drop(x)` cannot be called from source (E333). A value is ended
    by its last use or by `move` into a consuming function.
 
 Because capabilities and authorities cannot be stored in a value (SPEC.md:842,
@@ -259,7 +259,7 @@ destructor has no line. So:
 - `base:` declares the marker `trait MustConsume {}`. For a type that
   implements it, an **implicit** destruction on a normal exit
   (fall-through, last-use drop, `return`, `break`, `continue`, an ignored
-  result, overwrite by assignment) is **E311**. The value must be moved: into
+  result, overwrite by assignment) is **E331**. The value must be moved: into
   its consuming function, to the caller, or into a container.
 - On a **`try` propagation path** the value is destroyed by its ordinary
   plan, including its `Drop` body, which acts as *abandon* (release the
@@ -275,7 +275,7 @@ destructor has no line. So:
 - A container of `MustConsume` elements is itself `MustConsume`; the
   element type cannot be stored in a container that destroys elements
   implicitly unless the container is drained first. Slice S1 starts with
-  locals, parameters and record fields only; buffer elements are E311 until
+  locals, parameters and record fields only; buffer elements are E331 until
   a drain API exists.
 - The check is purely static and emits no code (Z6).
 
@@ -322,7 +322,7 @@ The concurrency design fixes the order
    cancellation flag, since it contains no `try`.
 5. A `MustConsume` value moved into a task follows R5 inside the task. A
    `Task(T)` handle whose `T` is `MustConsume` must be joined explicitly
-   (E311 at the closing brace otherwise), because the implicit join would
+   (E331 at the closing brace otherwise), because the implicit join would
    destroy the result implicitly on a normal exit.
 6. Places lent `mut` to a failed scope keep the E308 rule
    (`docs/concurrency-design:docs/CONCURRENCY-DESIGN.md:279-284`); their
@@ -338,10 +338,10 @@ The concurrency design fixes the order
    flag (3.4); no separate flag byte is introduced.
 4. A value whose type has a `Drop` impl, directly or in a field, **cannot be
    conditionally moved**: at every join it must be moved on all incoming
-   paths or on none (**E312**). This removes the only case that would need a
+   paths or on none (**E332**). This removes the only case that would need a
    runtime drop flag. The fix is local: move in both branches, or drop the
    `else` asymmetry by restructuring.
-5. Partial moves out of a record with a `Drop` impl are rejected (E312);
+5. Partial moves out of a record with a `Drop` impl are rejected (E332);
    records without one keep today's behaviour.
 6. Moving out of a loop-outer owner stays rejected (ownership.py:49).
 
@@ -400,11 +400,11 @@ What Crank takes and why:
 | Today | `block` runs defers then resources in `finally` for language exits only (runtime.py:307-340); `release` (runtime.py:363); `drop` statement (runtime.py:438) | `cleanup(depth)` re-emits defers and `destroy` per exit (backend.py:1076-1089); plan actions (backend.py:1041-1075); `drop` statement (backend.py:1189) | same emitted C as native | `drop` and `defer` statements (direct_wasm.py:164) over the shared plans (SPEC.md:580-584) |
 | `Drop` (S2) | `release` calls the impl function with the value bound `mut` before releasing fields | new plan action `CallDrop(symbol)` placed first in the record or enum plan (backend_cleanup.py:128-138); emitted as a direct call taking the address | same C; Clang may inline | `call` to the impl's function index with the value's address, then the existing field actions |
 | `MustConsume` (S1) | none: frontend check | none | none | none |
-| E312 (S3) | none: ownership check (ownership.py) | none; no flag | none | none |
+| E332 (S3) | none: ownership check (ownership.py) | none; no flag | none | none |
 | Arena bulk elision (S4) | skip `release` of proven children; arena release sets the live count | omit `destroy` for elided owners in `cleanup`; `uni_arena_destroy`/`uni_arena_reset` (c_arena_runtime.h:155-165) already drop the region | same | same decision from the shared schedule; `arena_destroy`/`arena_reset` (wasm_arena.py:121-122) |
 | Task scopes | sequential executor: join order equals spawn order | per the concurrency design's lowering | same | same |
 
-The elision and E311/E312 decisions are made once, on the shared schedule and
+The elision and E331/E332 decisions are made once, on the shared schedule and
 in the frontend, never per backend, so differential parity holds by
 construction and is then confirmed by fixtures.
 
@@ -419,7 +419,7 @@ Each is a check a slice must pass and report with its command and artifact.
 | Z3 | A defer costs exactly its call at each exit: no registration store, no list | instruction count of a function with `defer f()` equals the same function with `f()` written at each exit (`wasm_instruction_profile.py`; native `native_instruction_profile.py`) |
 | Z4 | An all-path move emits no destruction of the source and no surviving clear | emitted Wasm for the fixture contains no store to the source after the move; native count equal to a hand-written C transfer |
 | Z5 | Bulk elision: destroying an arena with N trivially-planned children costs instructions independent of N | counts at N = 1, 1 000, 100 000 differ only by the scrub of a fixed region |
-| Z6 | `MustConsume` and E312 are compile-time only | Z1 on fixtures that use them, compared with the same fixtures with the marker removed |
+| Z6 | `MustConsume` and E332 are compile-time only | Z1 on fixtures that use them, compared with the same fixtures with the marker removed |
 | Z7 | A `Drop` body is one direct call, with no table and no flag | emitted C shows a direct call; Direct Wasm shows `call`, never `call_indirect` (which the count gate weighs at 4, ROADMAP.md:34-36) |
 | Z8 | No drop flag exists anywhere | no new local, field or global is added by S2-S3; frame sizes of existing benchmarks unchanged |
 
@@ -431,9 +431,9 @@ fixtures run on all four engines.
 | Slice | Content | Depends on | Measurable exit |
 | --- | --- | --- | --- |
 | S0 | Move the order rules into one SPEC.md section (R2) and add structural tests: plan actions per type, schedule order per exit kind | none | tests in `tests/test_backend_cleanup.py` cover every row of 3.2 and every exit kind of R2.3; Z1, Z2 |
-| S1 | `MustConsume` marker, E311, frontend only; `Writer` adopts it | traits on `dev` | E311 fixtures for each normal exit kind and one passing error-path fixture; Z1, Z6 |
-| S2 | `Drop` trait, E310, E313, W310; `CallDrop` plan action on four engines | S0, traits | fixtures printing from `Drop` bodies agree on four engines for every R2 row; Z1, Z7, Z8 |
-| S3 | E312: no conditional or partial move of `Drop` types | S2 | rejection fixtures; Z4, Z8 |
+| S1 | `MustConsume` marker, E331, frontend only; `Writer` adopts it | traits on `dev` | E331 fixtures for each normal exit kind and one passing error-path fixture; Z1, Z6 |
+| S2 | `Drop` trait, E330, E333, W330; `CallDrop` plan action on four engines | S0, traits | fixtures printing from `Drop` bodies agree on four engines for every R2 row; Z1, Z7, Z8 |
+| S3 | E332: no conditional or partial move of `Drop` types | S2 | rejection fixtures; Z4, Z8 |
 | S4 | Arena bulk elision (R6.3) | S0 | Z5; `config-arena` instruction counts do not rise on any backend and the release portion falls; live-allocation parity fixtures |
 | S5 | Task-scope cleanup fixtures (R7) | concurrency slice C1 | spawn-order destruction observed on the sequential executor; R7.5 rejection fixture |
 
@@ -443,19 +443,19 @@ result and not merged.
 
 ## 10. Diagnostics
 
-`docs/design-order:docs/DESIGN-ORDER.md:128-147` lists every range in use;
-it ends the E3xx series at E300-E309 (concurrency). **E310-E319 and
-W310-W319 are free** and are proposed for cleanup. The registry is not edited
+The registry at `docs/design-order:docs/DESIGN-ORDER.md:128-147` is stale.
+The coordinator assigned **E330-E339 and W330-W339** to cleanup
+(2026-12-10); E310-E319 belongs to typed errors. The registry is not edited
 by this branch; the owner adds the row.
 
 | Code | Meaning |
 | --- | --- |
-| E310 | invalid `Drop` impl: wrong signature, `try` or a context in the body, moving out of `self`, impl outside the type's module, or a type that cannot have one (R4.1-R4.5) |
-| E311 | a `MustConsume` value is destroyed implicitly on a normal exit, ignored, overwritten, or stored where it would be (R5, R7.5) |
-| E312 | conditional or partial move of a value whose type has a `Drop` impl (R8.4, R8.5) |
-| E313 | `Drop.drop` called from source (R4.7) |
-| E314-E319 | unassigned |
-| W310 | binding of a `Drop` type never used after its initialiser; destroyed at once (R1) |
+| E330 | invalid `Drop` impl: wrong signature, `try` or a context in the body, moving out of `self`, impl outside the type's module, or a type that cannot have one (R4.1-R4.5) |
+| E331 | a `MustConsume` value is destroyed implicitly on a normal exit, ignored, overwritten, or stored where it would be (R5, R7.5) |
+| E332 | conditional or partial move of a value whose type has a `Drop` impl (R8.4, R8.5) |
+| E333 | `Drop.drop` called from source (R4.7) |
+| E334-E339 | unassigned |
+| W330 | binding of a `Drop` type never used after its initialiser; destroyed at once (R1) |
 
 Existing codes keep their meaning: E150 for defer form (frontend.py:1372-1377),
 E160 for moves and deferred uses (ownership.py:28, :51, :137), E142 for
@@ -465,8 +465,8 @@ E160 for moves and deferred uses (ownership.py:28, :51, :137), E142 for
 
 | # | Question | Recommendation |
 | --- | --- | --- |
-| Q1 | Should types with a `Drop` impl be destroyed at scope end (Rust, C++) instead of at last use? | **No.** Keep one timing rule (R1) and W310. Scope-end timing is spelled `defer`. Revisit only if `vendor:` wrappers show a pattern W310 cannot guide |
-| Q2 | Does E142 stay as `Writer`'s own code or fold into E311? | **Fold into E311** in S1 and retire E142 in the registry, so one rule has one code; the message still names `flush` |
+| Q1 | Should types with a `Drop` impl be destroyed at scope end (Rust, C++) instead of at last use? | **No.** Keep one timing rule (R1) and W330. Scope-end timing is spelled `defer`. Revisit only if `vendor:` wrappers show a pattern W330 cannot guide |
+| Q2 | Does E142 stay as `Writer`'s own code or fold into E331? | **Fold into E331** in S1 and retire E142 in the registry, so one rule has one code; the message still names `flush` |
 | Q3 | Should `MustConsume` also be enforced on `try` propagation paths (full linearity)? | **No.** It would force a `catch` around every `try` while such a value is live. The abandon path plus the already-propagating error is a stated loss |
 | Q4 | Is the marker name `MustConsume` right? Alternatives: `MustClose`, `Linear` | **`MustConsume`**: it says what the checker demands and is not tied to files; `Linear` is jargon and would be inaccurate given Q3 |
 | Q5 | Should an explicit `base` function end a value early (Rust's `drop(x)`)? | **No** for now. Last-use timing already ends it; add `base.discard(move x)` only when a fixture needs to end a value that a later defer or view would otherwise extend |
