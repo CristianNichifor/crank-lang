@@ -1,20 +1,20 @@
 type Uid { raw: u32 }
 trait Eq { fn eq(self: ref Self, other: ref Self) -> bool
-  fn ne(self: ref Self, other: ref Self) -> bool { return Eq.eq(self, other) == false } }
+    fn ne(self: ref Self, other: ref Self) -> bool { return Eq.eq(self, other) == false } }
 trait Ord: Eq { fn less(self: ref Self, other: ref Self) -> bool
-  fn greater(self: ref Self, other: ref Self) -> bool { return Ord.less(other, self) }
-  fn less_or_equal(self: ref Self, other: ref Self) -> bool { return Ord.less(self, other) or Eq.eq(self, other) } }
+    fn greater(self: ref Self, other: ref Self) -> bool { return Ord.less(other, self) }
+    fn less_or_equal(self: ref Self, other: ref Self) -> bool { return Ord.less(self, other) or Eq.eq(self, other) } }
 trait Default { fn make() -> Self
-  fn count() -> u32 { return 1 } }
+    fn count() -> u32 { return 1 } }
 trait Marker { }
 impl Marker for Uid { }
 impl Eq for Uid { fn eq(self: ref Uid, other: ref Uid) -> bool { return self.raw == other.raw } }
 impl Ord for Uid { fn less(self: ref Uid, other: ref Uid) -> bool { return self.raw < other.raw } }
 impl Eq for i32 { fn eq(self: ref i32, other: ref i32) -> bool { return self == other }
-  fn ne(self: ref i32, other: ref i32) -> bool { return self != other } }
+    fn ne(self: ref i32, other: ref i32) -> bool { return self != other } }
 impl Default for Uid { fn make() -> Uid { return Uid { raw: 42 } } }
 impl Default for i32 { fn make() -> i32 { return 7 }
-  fn count() -> u32 { return 2 } }
+    fn count() -> u32 { return 2 } }
 fn largest(comptime T: Type, a: ref T, b: ref T) -> T where T: Ord + Default {
     if Eq.eq(a, b) { return Default.make(T) }
     return Default.make(T)
