@@ -299,7 +299,7 @@ class _Rewriter:
                             f"        {enum}.{variant}(environment) {{ {call} }}")
             self.decls.extend(_parse(
                 f"fn closure_call_{index}(f: ref {enum}{params}){result} {{\n"
-                f"    match f {{\n" + "\n".join(arms) + "\n    }\n"
+                f"    match borrow f {{\n" + "\n".join(arms) + "\n    }\n"
                 + ("" if ty.elem == VOID else "") + "}\n"))
 
 
