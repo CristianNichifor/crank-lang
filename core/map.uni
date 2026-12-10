@@ -209,7 +209,7 @@ fn find(comptime V: Type, map: mut Map(V), b: usize, h: u64, key: []u8) -> usize
 fn append(comptime V: Type, map: mut Map(V), h: u64, key: []u8, value: V) -> !void {
     if map.count == 18446744073709551615 { return fail("map too large") }
     if compaction_due(V, mut map) { try compact_keys(V, mut map) }
-    if map.count >= map.active * 2 and map.active < 1048576 {
+    if map.count >= map.active * 4 and map.active < 1048576 {
         rehash(V, mut map) catch assert(true)
     }
     let b = slot(map.active, h)
@@ -385,7 +385,7 @@ fn prepare_in(comptime V: Type, a: mut Allocator, map: mut Map(V)) -> !void {
         let scratch = try allocator_reserve(mut a, u8, map.keys.len - map.dead_key_bytes)
         pack_live_keys(V, mut map, move scratch)
     }
-    if map.count >= map.active * 2 and map.active < 1048576 {
+    if map.count >= map.active * 4 and map.active < 1048576 {
         rehash_in(V, mut a, mut map) catch assert(true)
     }
     return
@@ -483,7 +483,7 @@ export fn add_joined_in(comptime V: Type, a: mut Allocator, map: mut Map(V), fir
         return fail("duplicate key")
     }
     // Table growth leaves the key buffer alone, so the pending key survives it.
-    if map.count >= map.active * 2 and map.active < 1048576 {
+    if map.count >= map.active * 4 and map.active < 1048576 {
         rehash_in(V, mut a, mut map) catch assert(true)
     }
     let b = slot(map.active, h)
