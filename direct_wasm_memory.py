@@ -229,6 +229,10 @@ def bound_facts(node, slice_fields, aliases=None, holds=True):
         span = remaining(high)
         if span is not None and literal(low) is not None and literal(low) >= slack:
             return found | {(span[0], span[1], literal(low) - slack)}
+        if span is not None and index is not None:
+            # `j + k < s.len - i` as (s, j, k, i): j + i + k < s.len, which
+            # also gives j + k < s.len since i is unsigned.
+            return found | {(span[0], index[0], index[1] - slack, span[1])}
         return found
 
     facts = set()
@@ -251,11 +255,13 @@ def bound_facts(node, slice_fields, aliases=None, holds=True):
         elif relation == ">=":
             facts |= compare(right, left, False)
     # A later operand of the same condition may still move the index.
-    return {fact for fact in facts if not may_write(node, fact[1])}
+    return {fact for fact in facts if not may_write(node, fact[1])
+            and not (len(fact) > 3 and may_write(node, fact[3]))}
 
 
-def length_bind(node, slice_fields):
-    """(slice, index, -1) when `node` is `mut i = s.len` over a stable view: i <= s.len."""
+def length_bind(node, slice_fields, proven):
+    """(slice, index, k) when `node` sets i to `s.len` (k = -1) over a stable
+    view, or to `a + b` under a fact `a + b + k < s.len`."""
     if node.kind == "bind" and node.children and "binding" in node.attrs:
         target, value = node.attrs["binding"], node.children[0]
     elif (node.kind == "assign" and node.value == "=" and node.children[0].kind == "name"
@@ -266,6 +272,12 @@ def length_bind(node, slice_fields):
     if (value.kind == "member" and value.value == "len" and value.children[0].kind == "name"
             and value.children[0].attrs.get("binding") in slice_fields):
         return value.children[0].attrs["binding"], target, -1
+    if (value.kind == "binary" and value.value == "+"
+            and all(item.kind == "name" and "binding" in item.attrs for item in value.children)):
+        left, right = (item.attrs["binding"] for item in value.children)
+        for fact in proven:
+            if len(fact) > 3 and {fact[1], fact[3]} == {left, right} and target not in {left, right}:
+                return fact[0], target, fact[2]
     return None
 
 
@@ -1112,7 +1124,8 @@ class MemoryEmitter(FunctionEmitter):
             self.labels.append(None)
             saved = self.proven
             self.proven = saved | {fact for fact in bound_facts(left, self.slice_fields, self.remaining)
-                                   if not may_write(right, fact[1])}
+                                   if not may_write(right, fact[1])
+                                   and not (len(fact) > 3 and may_write(right, fact[3]))}
             code += self.expr(right) + OP["else"] + const(0, "i32")
             self.proven = saved
             self.labels.pop()
@@ -1994,8 +2007,9 @@ class MemoryEmitter(FunctionEmitter):
             self.exact_step = n
         self.sure_indexes = sure_indexes(n)
         self.learned = set()
-        self.proven = {fact for fact in self.proven if not may_write(n, fact[1])
-                       or (upper_fact(fact) and only_decreases(n, fact[1]))}
+        self.proven = {fact for fact in self.proven
+                       if all(not may_write(n, binding) or (upper_fact(fact) and only_decreases(n, binding))
+                              for binding in fact[1:2] + fact[3:])}
         self.remaining = {key: span for key, span in self.remaining.items() if not may_write(n, span[1])}
         self.element_addresses = {key: local for key, local in self.element_addresses.items()
                                   if not may_write(n, key[1])}
@@ -2015,7 +2029,7 @@ class MemoryEmitter(FunctionEmitter):
             # Past `if c { ...; return }` the condition was false.
             self.proven = (saved | learned | refuted_indexes(n.children[0], n, self.slice_fields)
                            | bound_facts(n.children[0], self.slice_fields, self.remaining, holds=False))
-        length = length_bind(n, self.slice_fields)
+        length = length_bind(n, self.slice_fields, self.proven)
         if length is not None:
             self.proven = self.proven | {length}
         alias = remaining_alias(n, self.slice_fields)
