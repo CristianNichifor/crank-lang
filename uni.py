@@ -324,6 +324,7 @@ def main():
             for path in artifacts: print(path)
             return 0
         ast, checker, diagnostics, _ = compile_path(args.file)
+        for warning in getattr(checker, "warnings", ()): print(warning.render(source, args.file), file=sys.stderr)
         selected=getattr(args,"backend","interpreter")
         if selected!="interpreter" and args.command in {"run","test"}:
             if diagnostics:

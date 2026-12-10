@@ -37,6 +37,8 @@ class GenericDataTests(unittest.TestCase):
                                            'borrowed sum 15', 'consumed bytes 3']),
             ('tests/pass/generic-data-values.uni', ['Pair(str, Plain) {first: ok, last: Plain {first: 3}}',
                                                     'Message(i32).Idle()', 'Plain {first: 5}']),
+            ('tests/pass/generic-ring.uni', ['true true true false', '7 8', 'true true 3', '9 11 12',
+                                             'true -5 4 3', '9']),
         ]:
             with self.subTest(path=relative):
                 _, checker, ds, _ = compile_path(ROOT / relative)
@@ -115,7 +117,7 @@ class GenericDataTests(unittest.TestCase):
     def test_malformed_and_nonconcrete_applications(self):
         for usage, code in [
             ('fn f(a:Box){}', 'E130'), ('fn f(a:Box(i32,u8)){}', 'E130'),
-            ('fn f(a:Box()){}', 'E002'), ('fn f(a:Box(7)){}', 'E002'),
+            ('fn f(a:Box()){}', 'E002'), ('fn f(a:Box(7)){}', 'E130'),
             ('type Bad(comptime N:usize){n:N}', 'E130'),
             ('type Bad(comptime A:Type,comptime A:Type){x:A}', 'E104'),
             ('type Bad(A:Type){x:A}', 'E002'),
@@ -353,3 +355,36 @@ class GenericDataTests(unittest.TestCase):
                 _, other = build(ir, path, target='wasm', profile='freestanding')
                 self.assertEqual(other, manifest)
                 self.assertEqual(self.execute(path, calls), [{'value': '255'}, {'value': '0'}])
+
+    def test_integer_parameters_prove_requirements_per_application(self):
+        ring = 'type Ring(comptime T: Type, comptime N: usize) where N >= 1, N <= 16 { items: [N]T, count: usize }\n'
+        for usage, code in [
+            ('fn f(r: Ring(u8, 0)) {}', 'E182'),
+            ('fn f(r: Ring(u8, 17)) {}', 'E182'),
+            ('fn f(comptime N: usize, r: Ring(u8, N)) {}', 'E182'),
+            ('fn f(comptime N: usize, r: Ring(u8, N + 1)) where N >= 1, N <= 16 {}', 'E182'),
+            ('fn f(r: Ring(u8, u8)) {}', 'E130'),
+            ('fn f(r: Ring(4, 4)) {}', 'E130'),
+            ('type Bad(comptime N: usize) { n: N }', 'E130'),
+            ('type Bad(comptime N: usize) where N >= 1 { a: [M]u8 }', 'E180'),
+        ]:
+            with self.subTest(usage=usage):
+                self.assertEqual(self.diagnostic(ring + usage).code, code)
+        self.checked(ring + 'fn f(comptime N: usize, r: Ring(u8, N + 1)) where N >= 0, N <= 15 {}')
+        self.checked(ring + 'fn f(r: Ring(u8, 2 * 8)) {}')
+
+    def test_equal_canonical_arguments_share_one_instance(self):
+        ir = lower(self.checked('type Ring(comptime T: Type, comptime N: usize) { items: [N]T }\n'
+                                'fn a(r: Ring(u8, 4)) -> usize { return r.items.len }\n'
+                                'fn b(r: Ring(u8, 2 * 2)) -> usize { return r.items.len }\n'
+                                'fn c(r: Ring(u8, 5)) -> usize { return r.items.len }\n'))
+        names = [ir.functions[f].attrs['params'][0].attrs['type'].name for f in 'abc']
+        self.assertEqual(names[0], names[1])
+        self.assertNotEqual(names[0], names[2])
+
+    def test_w360_warns_when_length_is_only_a_runtime_value(self):
+        source = ('fn runtime(comptime N: usize, values: []u8) -> usize { return values.len + N }\n'
+                  'fn typed(comptime N: usize, values: [N]u8) -> usize { return N }\n')
+        _, _, checker, diagnostics = compile_source(source)
+        self.assertEqual(diagnostics, [])
+        self.assertEqual([(w.code, w.token.line) for w in checker.warnings], [('W360', 1)])

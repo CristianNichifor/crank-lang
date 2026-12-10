@@ -176,7 +176,7 @@ class Diagnostic:
         lines = source.splitlines()
         line = lines[self.token.line - 1] if self.token.line <= len(lines) else ""
         caret = " " * (self.token.col - 1) + "^" * max(1, min(len(self.token.text), 30))
-        return (f"{filename}:{self.token.line}:{self.token.col}: error[{self.code}]: {self.message}\n"
+        return (f"{filename}:{self.token.line}:{self.token.col}: {'warning' if self.code.startswith('W') else 'error'}[{self.code}]: {self.message}\n"
                 f"  {line}\n  {caret}" + (f"\n  help: {self.hint}" if self.hint else ""))
 
 class Fault(Exception):
@@ -213,6 +213,7 @@ class Ty:
         return self  # Types and their affine lengths are immutable.
 
     def __str__(self):
+        if self.name == "@usize": return str(self.size)
         if self.name == "array": return f"[{self.size}]{self.elem}"
         if self.name == "slice": return f"[]{self.elem}"
         if self.name == "buffer": return f"{'Slab' if self.size == 'slab' else 'Buffer'}({self.elem})"
@@ -310,19 +311,48 @@ def is_id(ty):
     return ty.name == "u32" and ty.size == "id"
 
 
+def integer_type_argument(value):
+    """A `comptime N: usize` argument of a generic record or enum, in canonical affine form."""
+    value = affine.as_affine(value)
+    return Ty("@usize", size=value if value.terms else value.constant)
+
+
+def _type_mentions(ty, name):
+    if not isinstance(ty, Ty): return False
+    if ty.name == name or (isinstance(ty.size, affine.Affine) and name in ty.size.symbols): return True
+    return _type_mentions(ty.elem, name) or any(_type_mentions(arg, name) for arg in ty.args)
+
+
+def runtime_only_integer_warnings(fn, integers):
+    """G2.6: W360 for each `comptime N: usize` that no type in the function mentions."""
+    if not integers: return []
+    types, stack = [], [fn]
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, Node): continue
+        for key, value in node.attrs.items():
+            if isinstance(value, Ty):
+                types.append(value)
+            elif key == "params":
+                stack.extend(value)
+        stack.extend(node.children)
+    params = {p.value: p for p in fn.attrs.get("params", [])}
+    return [Diagnostic("W360", f"Comptime parameter {name} is used only as a runtime value; take a slice []T instead",
+                       params[name].token, "One body then serves every length.")
+            for name in sorted(integers) if not any(_type_mentions(ty, name) for ty in types)]
+
+
 def type_operand(node):
     """Read an explicit named type operand from call-shaped syntax."""
     if node.kind == "name":
         return Ty(node.value)
     if node.kind == "call" and node.children[0].kind == "name":
         name = node.children[0].value
-        args = tuple(type_operand(arg) for arg in node.children[1:])
-        if name == "Buffer" and len(args) == 1:
-            return Ty("buffer", args[0])
-        if name == "Slab" and len(args) == 1:
-            return slab_type(args[0])
-        if name == "Id" and len(args) == 1:
-            return id_type(args[0])
+        if name in {"Buffer", "Slab", "Id"} and len(node.children) == 2:
+            element = type_operand(node.children[1])
+            return Ty("buffer", element) if name == "Buffer" else slab_type(element) if name == "Slab" else id_type(element)
+        args = tuple(integer_type_argument(affine.expression(arg)) if arg.kind in {"literal", "binary"} else type_operand(arg)
+                     for arg in node.children[1:])
         if args:
             return Ty(name, args=args)
     raise Fault("E130", "Expected a named type or explicit type application", node.token)
@@ -514,11 +544,18 @@ class Parser:
             self.expect("("); element = self.typ(); self.expect(")")
             return slab_type(element) if name == "Slab" else id_type(element)
         if self.accept("("):
-            args = [self.typ()]
-            while self.accept(","): args.append(self.typ())
+            args = [self.type_argument()]
+            while self.accept(","): args.append(self.type_argument())
             self.expect(")")
             return Ty(name, args=tuple(args))
         return Ty(name)
+    def type_argument(self):
+        # An integer argument starts with a literal (`256`, `2 * N`) or is a name in
+        # arithmetic (`N + 1`); a bare name is resolved by its parameter.
+        follows = self.tokens[self.pos + 1].text if self.pos + 1 < len(self.tokens) else ""
+        if self.t.kind == "number" or (self.t.kind == "id" and follows in {"+", "-", "*"}):
+            return integer_type_argument(affine.expression(self.expr(record=False)))
+        return self.typ()
     def type_parameters(self):
         parameters = []
         if self.accept("("):
@@ -529,7 +566,12 @@ class Parser:
                 parameters.append(Node("param", name, name.text, attrs={"type": self.typ()}))
                 if not self.accept(","): break
             self.expect(")")
-        return {"type_params": parameters} if parameters else {}
+        if not parameters: return {}
+        attrs = {"type_params": parameters}
+        if self.accept("where"):
+            attrs["constraints"] = [self.expr(record=False)]
+            while self.accept(","): attrs["constraints"].append(self.expr(record=False))
+        return attrs
     def program(self):
         nodes = []
         while self.t.kind != "eof":
@@ -850,6 +892,7 @@ class Checker:
         self.generics = set()
         self.integer_params = set()
         self.assumptions = []
+        self.warnings = []
         self.loop = 0
         self.unsafe_depth = 0
         self.current = None
@@ -1239,11 +1282,13 @@ class Checker:
                 self.generics = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _TYPE_TYPE}
                 self.integer_params = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _USIZE}
                 self.assumptions = []
+                self.data.integers, self.data.assumptions = self.integer_params, self.assumptions
                 try:
                     if n.attrs.get("foreign"):
                         validate_foreign_declaration(n)
                         continue
-                    self.assumptions = affine.constraints(n.attrs.get("constraints", []), self.integer_params)
+                    self.assumptions = self.data.assumptions = affine.constraints(n.attrs.get("constraints", []), self.integer_params)
+                    self.warnings += runtime_only_integer_warnings(n, self.integer_params)
                     for condition in self.assumptions:
                         if not condition.terms and condition.constant < 0: self.fail("E182", "Unsatisfied compile-time constraint", n)
                     seen_runtime = False
@@ -1703,7 +1748,7 @@ class Checker:
         size = ty.size
         if isinstance(size, affine.Affine):
             size = size.substitute(mapping, self.current.token)
-            if not size.terms: size = affine.concrete(size,self.current.token,affine.MAX_ARRAY)
+            if not size.terms: size = affine.concrete(size,self.current.token,affine.MAX_ARRAY if ty.name == "array" else affine.MAX_VALUE)
         result = Ty(ty.name, self.substitute(ty.elem, mapping) if ty.elem else None, size,
                     tuple(self.substitute(arg, mapping) for arg in ty.args))
         return self.resolve_data_type(result, self.current) if result.args else result
@@ -2084,6 +2129,12 @@ class Checker:
                 self.fail("E361", f"Arguments {first} and {source[0]} of {self.function_display(name)} determine different values for comptime parameter {parameter}", arg,
                           f"{first}: {show(first_type)} gives {parameter} = {show(first_value)}; "
                           f"{source[0]}: {show(source[1])} gives {parameter} = {show(value)}.")
+        if declared.name == "@usize":
+            size = declared.size
+            if got.name == "@usize" and isinstance(size, affine.Affine) and size.constant == 0 and len(size.terms) == 1 \
+                    and size.terms[0][1] == 1 and (size.terms[0][0] in unbound or size.terms[0][0] in sources):
+                bind(size.terms[0][0], affine.as_affine(got.size))
+            return
         if declared.elem is None and not declared.args and declared.size is None:
             if declared.name in unbound or declared.name in sources: bind(declared.name, got)
             return
@@ -2106,6 +2157,7 @@ class Checker:
         self.infer_comptime(declared.elem, got.elem, mapping, unbound, sources, source, name, arg)
     def comptime_argument_node(self, value, token):
         """The explicit comptime argument a user could have typed, or None when it has no spelling."""
+        if isinstance(value, Ty) and value.name == "@usize": value = affine.as_affine(value.size)
         if isinstance(value, affine.Affine):
             node = Node("literal", token, value.constant) if value.constant or not value.terms else None
             for symbol, coefficient in value.terms:

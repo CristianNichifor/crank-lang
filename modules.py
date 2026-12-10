@@ -253,7 +253,7 @@ class ModuleLoader:
                 imported[name] = symbols[name]
         mapping = {**imported, **renamed}
         def ty(t, context, parameters, strict=False, argument=False):
-            if not isinstance(t,Ty): return t
+            if not isinstance(t,Ty) or t.name == "@usize": return t
             name = t.name if t.name in parameters else mapping.get(t.name, t.name)
             known = (t.name in parameters or t.name in mapping or t.name in TYPES | {"IO"}
                      or t.elem is not None)
