@@ -379,3 +379,11 @@ export fn encode(module: mut Module) -> !List(u8) {
     }
     return move out
 }
+
+// Registers a signature without declaring a function. The Python encoder
+// keeps the signatures of functions it later removes; a caller that never
+// declares those functions registers their signatures here, in declaration
+// order, to produce the same type section.
+export fn declare_signature(module: mut Module, params: []u8, result: u8) -> !usize {
+    return try signature_index(mut module, params, result)
+}
