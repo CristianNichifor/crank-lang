@@ -523,6 +523,37 @@ process/Wasm-instance lifetime. A per-allocation 64 MiB ceiling provides predict
 failure. Native uses malloc/free; Wasm uses a reusable free list over linear memory.
 There is no user allocator interface or total memory quota yet.
 
+## Host capability tokens
+
+`core.host` holds the host capability tokens (stage 1 of
+docs/STDLIB-DESIGN.md, branch `docs/design-stdlib`). A token is an affine value
+of a `core.host` type whose fields are private: `Stream { handle: i32,
+rights: u32 }`, and `Host { stdin, stdout, stderr: Stream }`.
+
+- **One root.** `fn main(host: Host)` receives the only `Host`. The entry
+  adapter rewrites it during module resolution to `fn main()` with a local
+  minted by `core.host.mint`, which is `export(core)` (E204 elsewhere). Every
+  backend therefore sees an ordinary record value and behaves identically.
+  `main` takes `()` or `(host: Host)`; any other parameter list is E143.
+- **Unforgeable.** Outside `core.host` a token cannot be constructed (E141),
+  cast (E141), compared (E141), have its fields read (E206) or be stored in
+  `Buffer`, array or other element storage (E144).
+- **Affine.** A token is moved, never copied: a second use after `move` and an
+  implicit copy are E160, as for owning values. Tokens own no storage, so they
+  add no cleanup. `ref` borrows one; `host.stdin` borrows a leaf.
+- **Rights only shrink.** `read_only` and `write_only` consume a `Stream` and
+  return one with `rights & mask`; `can_read` and `can_write` inspect it.
+  `take_stdin`, `take_stdout` and `take_stderr` consume the `Host` and yield
+  one leaf. No operation widens rights and no function returns a token from
+  nothing.
+- **`IO` migration.** `with IO = stdio(host)` binds the `IO` context from a
+  `Host`. The literal `IO {}` still compiles and reports warning W140 on
+  stderr; it does not change the exit status and becomes E141 in a later
+  release. `print` stays capability-free as a diagnostic channel.
+
+Fixtures: `tests/pass/host-capabilities.uni`, `tests/reject/host-*.uni`,
+`tests/test_host_capabilities.py`.
+
 ## Modules and target contract
 
 Selective imports resolve relative to the importer, with bundled `core.*` fallback.

@@ -55,6 +55,7 @@ def evaluate(source, action="run", name="playground.uni", steps=200_000, compile
         output.append(text); chunks.append(data)
     result = {"ok": not diagnostics, "output": output, "diagnostics": [d.render(source, name) for d in diagnostics],
               "issues": [{"code": d.code, "message": d.message, "line": d.token.line, "column": d.token.col, "start": d.token.start, "end": d.token.end, "hint": d.hint} for d in diagnostics],
+              "warnings": list(dict.fromkeys(d.render(source, name) for d in getattr(checker, "warnings", ()))),
               "tokens": len(parser.lossless) if parser else None, "functions": list(checker.functions), "steps": 0}
     if not diagnostics:
         try:
@@ -116,6 +117,7 @@ def display(result):
         sys.stdout.buffer.flush()
     else:
         for line in result["output"]: print(line)
+    for line in result.get("warnings", ()): print(line, file=sys.stderr)
     for line in result["diagnostics"]: print(line, file=sys.stderr)
     tokens=f"; {result['tokens']} tokens" if result['tokens'] is not None else ""
     print(f"[{result['milliseconds']:.2f} ms{tokens}; {result['steps']} interpreter steps]", file=sys.stderr)

@@ -1,0 +1,7 @@
+// expect: E160
+import core.host.{Host, Stream, take_stdout, can_write}
+fn main(host: Host) {
+    let first = take_stdout(move host)
+    let second = take_stdout(move host)
+    assert(can_write(first))
+}

@@ -176,7 +176,8 @@ class Diagnostic:
         lines = source.splitlines()
         line = lines[self.token.line - 1] if self.token.line <= len(lines) else ""
         caret = " " * (self.token.col - 1) + "^" * max(1, min(len(self.token.text), 30))
-        return (f"{filename}:{self.token.line}:{self.token.col}: error[{self.code}]: {self.message}\n"
+        severity = "warning" if self.code.startswith("W") else "error"
+        return (f"{filename}:{self.token.line}:{self.token.col}: {severity}[{self.code}]: {self.message}\n"
                 f"  {line}\n  {caret}" + (f"\n  help: {self.hint}" if self.hint else ""))
 
 class Fault(Exception):
@@ -793,6 +794,7 @@ class Checker:
         self.functions, self.records, self.contexts = {}, {}, {}
         self.native_providers = {}
         self.diagnostics = []
+        self.warnings = []
         self.scopes = [{}]
         self.caps = []
         self.ret = VOID
@@ -822,7 +824,28 @@ class Checker:
     def display(self, declaration):
         name = declaration.attrs.get("display_name", declaration.value)
         return re.sub(r"\bm\d+__", "", name)
+    def capability_type(self, ty, seen=None):
+        """True if ty holds a core.host token (docs/STDLIB-DESIGN.md section 3)."""
+        if ty.name in {"ref", "slice", "buffer", "array", "error"} and ty.elem is not None:
+            return self.capability_type(ty.elem, seen)
+        declaration = self.records.get(ty.name)
+        if declaration is None or declaration.kind != "type": return False
+        if declaration.attrs.get("capability") and any(f.attrs.get("private") for f in declaration.children):
+            return True
+        seen = set() if seen is None else seen
+        if ty.name in seen: return False
+        seen.add(ty.name)
+        return any(self.capability_type(f.attrs["type"], seen) for f in declaration.children)
+    def in_capability_module(self):
+        return self.current is not None and bool(self.current.attrs.get("capability_module"))
     def check_private_construction(self, declaration, node):
+        if declaration.attrs.get("capability") and not self.in_capability_module() \
+                and self.capability_type(Ty(declaration.value)):
+            self.fail("E141", f"{self.display(declaration)} is a host capability and cannot be constructed outside core.host", node,
+                      "Capabilities descend from the Host argument of main.")
+        if declaration.kind == "context" and declaration.attrs.get("intrinsic") and not self.in_capability_module():
+            self.warnings.append(Diagnostic("W140", "The IO {} literal is deprecated", node.token,
+                                            "Take fn main(host: Host) and bind with IO = stdio(host)."))
         if declaration.kind == "type" and any(f.attrs.get("private") for f in declaration.children) \
                 and not self.same_module(declaration):
             self.fail("E206", f"{self.display(declaration)} has private fields and cannot be constructed here", node,
@@ -900,6 +923,9 @@ class Checker:
         Strings, views, errors, contexts, ByteBuf and recursive nominal types are not storable.
         The traversal is iterative, so graph depth never consumes host stack.
         """
+        if node is not None and self.capability_type(element):
+            self.fail("E144", "Host capabilities cannot be stored in element storage", node,
+                      "Keep capabilities in locals, parameters and record fields.")
         info = self._storable(element, node)
         if info is None:
             return None
@@ -1563,6 +1589,8 @@ class Checker:
         if k == "cast":
             source = self.value_expr(n.children[0]); target = n.attrs["type"]
             self.valid_type(target, n)
+            if self.capability_type(source) or self.capability_type(target):
+                self.fail("E141", "Host capabilities cannot be cast", n)
             if source.name not in NUMBERS or target.name not in NUMBERS: self.fail("E103", "Only numeric casts are supported", n)
             return target
         if k == "prefix":
@@ -1598,6 +1626,8 @@ class Checker:
                 self.expect_type(at.elem, bt, b); return at.elem
             if n.value in {"==", "!="} and any(borrowed_type(t) for t in (at, bt)):
                 self.fail('E172', 'Borrowed descriptors have no equality or identity operation; inspect their pointees', n)
+            if n.value in {"==", "!="} and not self.in_capability_module() and any(self.capability_type(ty) for ty in (at, bt)):
+                self.fail("E141", "Host capabilities cannot be compared outside core.host", n)
             if n.value in {"==", "!="} and any(self.exposes_private(ty) for ty in (at, bt)):
                 self.fail("E206", "Cannot compare values that expose another module's private fields", n)
             if n.value in {"==", "!="} and any(

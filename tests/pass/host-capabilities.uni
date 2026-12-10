@@ -1,0 +1,32 @@
+// exit: 0
+// output: "rw 1 0 0 1\nhost io\n"
+import core.host.{Host, Stream, stdio, take_stdout, read_only, write_only, can_read, can_write}
+
+fn bit(value: bool) -> i32 {
+    if value { return 1 }
+    return 0
+}
+
+fn describe(s: ref Stream) -> i32 { return bit(can_read(s)) * 10 + bit(can_write(s)) }
+
+fn narrowed(s: Stream) -> i32 {
+    let write = write_only(move s)
+    let before = describe(write)
+    // Rights only shrink: a read mask on a write-only stream leaves nothing.
+    let none = read_only(move write)
+    return before * 100 + describe(none)
+}
+
+fn probe(host: Host) -> i32 {
+    let read = describe(host.stdin)
+    return read * 1000 + narrowed(take_stdout(move host))
+}
+
+fn main(host: Host) -> !void {
+    print("rw", bit(can_read(host.stdin)), bit(can_write(host.stdin)), bit(can_read(host.stdout)), bit(can_write(host.stdout)))
+    with IO = stdio(host) {
+        try write_stdout([8]u8 { 104, 111, 115, 116, 32, 105, 111, 10 })
+    }
+    assert_eq(probe(move host), 10100)
+    return
+}

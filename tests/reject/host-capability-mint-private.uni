@@ -1,0 +1,3 @@
+// expect: E204
+import core.host.{Host, mint}
+fn main() { let host = mint() }
