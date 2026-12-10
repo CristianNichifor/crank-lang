@@ -936,6 +936,9 @@ class Interpreter:
         if name in {"wrapping_add", "wrapping_mul"}:
             a, b = [self.expr(arg) for arg in args]
             return (a + b if name == "wrapping_add" else a * b) & 0xFFFFFFFFFFFFFFFF
+        if name in {"f64_to_bits", "f32_to_bits"}:
+            fmt = "<d" if name == "f64_to_bits" else "<f"
+            return int.from_bytes(struct.pack(fmt, self.expr(args[0])), "little")
         if name in {"load_u64_le", "load_u32_le"}:
             source, at = [self.expr(arg) for arg in args]
             width = 8 if name == "load_u64_le" else 4

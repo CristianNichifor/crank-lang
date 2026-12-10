@@ -815,6 +815,12 @@ class CBackend:
         if name in {"wrapping_add", "wrapping_mul"}:
             a, b = self.eager(args)
             return self.temporary(ty, f"(uni_u64)((uni_u64)({a}) {'+' if name == 'wrapping_add' else '*'} (uni_u64)({b}))")
+        if name in {"f64_to_bits", "f32_to_bits"}:
+            (value,) = self.eager(args)
+            source = self.ctype(self.ty(args[0]))
+            word = self.temporary(ty, "0")
+            self.line(f"{{ {source} uni_bits_source = {value}; __builtin_memcpy(&{word}, &uni_bits_source, sizeof(uni_bits_source)); }}")
+            return word
         if name in {"load_u64_le", "load_u32_le"}:
             width = 8 if name == "load_u64_le" else 4
             source, at = self.eager(args)
