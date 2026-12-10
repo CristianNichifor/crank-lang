@@ -1,13 +1,13 @@
 module selfhost.wasm_passes
 
-import wasm_binary.{append,uleb}
+import wasm_binary.{append,uleb,sleb}
 import core.owned_list.{List,with_capacity,push,len,as_slice}
 
 // Code rewrites the Python Direct Wasm emitter applies to every function,
 // ported from wasm_code.py for the opcodes the scalar emitter produces:
-// flatten_or and tee_pairs. fold_offsets and forward_loads only touch memory
-// instructions, which this subset never emits; mask_tests is not ported yet
-// (see emit.uni).
+// flatten_or, mask_tests and tee_pairs, applied in that order. fold_offsets
+// and forward_loads only touch memory instructions, which this subset never
+// emits.
 
 export type Instruction {
     opcode: u8
@@ -145,6 +145,85 @@ export fn tee_pairs(code: []u8, out: mut List(u8)) -> !void {
             try uleb(mut out, item.immediate)
             index += 2
             continue
+        }
+        try append(mut out, raw(code, item))
+        index += 1
+    }
+    return
+}
+
+// The constant c of '[local.get local;] i32.const c; i32.eq' at 'at', when
+// c is below 64; 255 otherwise. 'local' below 0 means no leading read.
+fn mask_term(code: []u8, items: []Instruction, at: usize, local: i64) -> u8 {
+    mut pos = at
+    if local >= 0 {
+        if pos >= items.len or items[pos].opcode != 32 or items[pos].immediate != local as u64 { return 255 }
+        pos += 1
+    }
+    if pos + 1 >= items.len or items[pos].opcode != 65 or items[pos + 1].opcode != 70 { return 255 }
+    let item = items[pos]
+    if item.size == 2 and code[item.start + 1] < 64 { return code[item.start + 1] }
+    return 255
+}
+
+// wasm_code.mask_tests: 'x == c1 or x == c2 or ...' over one i32 local and
+// three or more constants below 64 becomes one bit test,
+// '(mask >> x) & (x < 64)'; a leading local.tee becomes local.set and reads.
+export fn mask_tests(code: []u8, out: mut List(u8)) -> !void {
+    let decoded = try decode(code)
+    let items = as_slice(Instruction, decoded)
+    let count = items.len
+    mut index: usize = 0
+    while index < count {
+        let item = items[index]
+        if item.opcode == 32 or item.opcode == 34 {
+            let first = mask_term(code, items, index + 1, -1)
+            mut constants = try with_capacity(u8, 4)
+            try push(u8, mut constants, first)
+            mut at = index + 3
+            if first != 255 {
+                while true {
+                    let constant = mask_term(code, items, at, item.immediate as i64)
+                    if constant == 255 or at + 3 >= count or items[at + 3].opcode != 114 { break }
+                    try push(u8, mut constants, constant)
+                    at += 4
+                }
+            }
+            if as_slice(u8, constants).len >= 3 {
+                mut mask: u64 = 0
+                for constant in as_slice(u8, constants) {
+                    mut bit: u64 = 1
+                    mut shift: u8 = 0
+                    while shift < constant { bit *= 2; shift += 1 }
+                    if mask / bit % 2 == 0 { mask += bit }
+                }
+                if item.opcode == 34 {
+                    try push(u8, mut out, 33)
+                    try uleb(mut out, item.immediate)
+                }
+                try push(u8, mut out, 66)
+                if mask >= 9223372036854775808 {
+                    let base: i64 = -9223372036854775807
+                    let one: i64 = 1
+                    try sleb(mut out, base - one + (mask - 9223372036854775808) as i64)
+                } else {
+                    try sleb(mut out, mask as i64)
+                }
+                try push(u8, mut out, 32)
+                try uleb(mut out, item.immediate)
+                try push(u8, mut out, 173)
+                try push(u8, mut out, 136)
+                try push(u8, mut out, 167)
+                try push(u8, mut out, 32)
+                try uleb(mut out, item.immediate)
+                try push(u8, mut out, 65)
+                try push(u8, mut out, 192)
+                try push(u8, mut out, 0)
+                try push(u8, mut out, 73)
+                try push(u8, mut out, 113)
+                index = at
+                continue
+            }
         }
         try append(mut out, raw(code, item))
         index += 1
