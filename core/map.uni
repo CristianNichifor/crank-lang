@@ -4,177 +4,297 @@ import core.text.{Text,copy_valid,eq_slice,hash_bytes_unstable,as_bytes}
 import core.utf8.{validate}
 
 // Bounded string-keyed table: keys are validated UTF-8 stored as Text, lookup is
-// byte equality, buckets are chained. The hash is unstable and non-cryptographic:
-// an operation costs O(chain), so n colliding keys cost O(n) each and O(n^2) in
-// total. Correctness never depends on the hash. Bucket entry order is unspecified.
+// byte equality. Open addressing with control bytes: slots come in groups of 8
+// whose control bytes share one u64 word (128 empty, 255 deleted, else a 7-bit
+// hash tag), so a probe tests 8 slots with one word compare. Keys, hashes and
+// values live in parallel dense buffers; a slot holds an entry index. The hash is unstable and
+// non-cryptographic; correctness never depends on it. Entry order is unspecified.
 
-// hash caches hash_bytes_unstable(key): growth never rehashes key bytes, and
-// the miss-prone probes (contains, insert, removal) compare it before the key
-// bytes. Value lookups, usually hits, compare the bytes directly.
-type Entry(comptime V: Type) { key: Text, hash: u64, value: V }
-type Bucket(comptime V: Type) { items: Buffer(Entry(V)) }
-
-// Buckets are always a power of two in [1, 1048576].
+// active is the group count, a power of two in [1, 1048576]; used counts full
+// and deleted slots and stays below 8 * active, so every probe meets an empty.
 export type Map(comptime V: Type) {
-    private buckets: Buffer(Bucket(V)),
+    private ctrl: Buffer(u64),
+    private index: Buffer(usize),
+    private keys: Buffer(Text),
+    private hashes: Buffer(u64),
+    private values: Buffer(V),
     private active: usize,
-    private count: usize
+    private count: usize,
+    private used: usize
 }
 
-fn empty_bucket(comptime V: Type) -> !Bucket(V) {
-    return Bucket(V) { items: try buffer_reserve(Entry(V), 0) }
+fn tag_of(h: u64) -> u64 {
+    return (h >> 21) & 127
 }
 
-// n == 0 means one bucket; more than 1048576 is "map too large".
+// High bit of each byte that is zero in x; exact, and no byte carries.
+fn zero_bytes(x: u64) -> u64 {
+    return ((((x & 9187201950435737471) + 9187201950435737471) | x) & 9259542123273814144) ^ 9259542123273814144
+}
+
+// n == 0 means one group; more than 1048576 is "map too large".
 export fn new(comptime V: Type, buckets: usize) -> !Map(V) {
     if buckets > 1048576 { return fail("map too large") }
     mut size: usize = 1
     while size < buckets { size *= 2 }
-    mut outer = try buffer_reserve(Bucket(V), size)
-    mut i: usize = 0
-    while i < size {
-        try buffer_push(mut outer, try empty_bucket(V))
-        i += 1
-    }
-    return Map(V) { buckets: move outer, active: size, count: 0 }
+    let empty: u64 = 9259542123273814144
+    let zero: usize = 0
+    mut ctrl = try buffer_fill(size, empty)
+    mut index = try buffer_fill(size * 8, zero)
+    mut keys = try buffer_reserve(Text, 0)
+    mut hashes = try buffer_reserve(u64, 0)
+    mut values = try buffer_reserve(V, 0)
+    return Map(V) { ctrl: move ctrl, index: move index, keys: move keys, hashes: move hashes, values: move values, active: size, count: 0, used: 0 }
 }
 
 export fn len(comptime V: Type, map: mut Map(V)) -> usize {
     return map.count
 }
 
-fn slot(active: usize, h: u64) -> usize {
-    return (h % (active as u64)) as usize
+// Slot of the key, or the maximum usize when absent. Lookups take the map as
+// `mut`, so they hold an exclusive borrow. They never validate: an invalid
+// slice equals no stored (valid) key.
+fn find(comptime V: Type, map: mut Map(V), h: u64, key: []u8) -> usize {
+    let mask = map.active - 1
+    let rep = tag_of(h) * 72340172838076673
+    mut g: usize = (h & (mask as u64)) as usize
+    mut done = false
+    while done == false {
+        let w = map.ctrl[g]
+        mut bits = zero_bytes(w ^ rep)
+        mut s = g * 8
+        while bits != 0 {
+            if (bits & 2155905152) == 0 {
+                bits = bits >> 32
+                s += 4
+            }
+            if (bits & 32896) == 0 {
+                bits = bits >> 16
+                s += 2
+            }
+            if (bits & 128) == 0 {
+                bits = bits >> 8
+                s += 1
+            }
+            let e = map.index[s]
+            if as_bytes(map.keys[e]) == key { return s }
+            bits = bits >> 8
+            s += 1
+        }
+        if zero_bytes(w ^ 9259542123273814144) != 0 { done = true } else { g = (g + 1) & mask }
+    }
+    return 18446744073709551615
 }
 
-// Lookups take the map as `mut`, so they hold an exclusive borrow: they cannot
-// overlap another use of the same map. They never validate: an invalid slice
-// equals no stored (valid) key.
-export fn contains(comptime V: Type, map: mut Map(V), key: []u8) -> bool {
-    let h = hash_bytes_unstable(key)
-    let b = slot(map.active, h)
-    for mut entry in map.buckets[b].items {
-        if entry.hash == h and eq_slice(mut entry.key, key) { return true }
+fn find_ref(comptime V: Type, map: ref Map(V), h: u64, key: []u8) -> usize {
+    let mask = map.active - 1
+    let rep = tag_of(h) * 72340172838076673
+    mut g: usize = (h & (mask as u64)) as usize
+    mut done = false
+    while done == false {
+        let w = map.ctrl[g]
+        mut bits = zero_bytes(w ^ rep)
+        mut s = g * 8
+        while bits != 0 {
+            if (bits & 2155905152) == 0 {
+                bits = bits >> 32
+                s += 4
+            }
+            if (bits & 32896) == 0 {
+                bits = bits >> 16
+                s += 2
+            }
+            if (bits & 128) == 0 {
+                bits = bits >> 8
+                s += 1
+            }
+            let e = map.index[s]
+            if as_bytes(map.keys[e]) == key { return s }
+            bits = bits >> 8
+            s += 1
+        }
+        if zero_bytes(w ^ 9259542123273814144) != 0 { done = true } else { g = (g + 1) & mask }
     }
-    return false
+    return 18446744073709551615
+}
+
+export fn contains(comptime V: Type, map: mut Map(V), key: []u8) -> bool {
+    return find(V, mut map, hash_bytes_unstable(key), key) != 18446744073709551615
 }
 
 // Copyable V only: an owning value cannot be copied out.
 export fn get(comptime V: Type, map: mut Map(V), key: []u8) -> !V {
-    let h = hash_bytes_unstable(key)
-    let b = slot(map.active, h)
-    for mut entry in map.buckets[b].items {
-        if eq_slice(mut entry.key, key) { return entry.value }
-    }
-    return fail("key not found")
+    let s = find(V, mut map, hash_bytes_unstable(key), key)
+    if s == 18446744073709551615 { return fail("key not found") }
+    let e = map.index[s]
+    return map.values[e]
 }
 
 // Shared lookup; no value copy or allocation. The result retains this map.
 export fn get_ref(comptime V: Type, map: ref Map(V), key: []u8) -> !ref V {
-    let h = hash_bytes_unstable(key)
-    let b = slot(map.active, h)
-    for entry in map.buckets[b].items {
-        if as_bytes(entry.key) == key { return ref entry.value }
-    }
-    return fail("key not found")
+    let s = find_ref(V, map, hash_bytes_unstable(key), key)
+    if s == 18446744073709551615 { return fail("key not found") }
+    let e = map.index[s]
+    return ref map.values[e]
 }
 
 // Borrow the stored key (including an empty Text), not the query slice.
 export fn get_key_ref(comptime V: Type, map: ref Map(V), key: []u8) -> !ref Text {
-    let h = hash_bytes_unstable(key)
-    let b = slot(map.active, h)
-    for entry in map.buckets[b].items {
-        if as_bytes(entry.key) == key { return ref entry.key }
-    }
-    return fail("key not found")
+    let s = find_ref(V, map, hash_bytes_unstable(key), key)
+    if s == 18446744073709551615 { return fail("key not found") }
+    let e = map.index[s]
+    return ref map.keys[e]
 }
 
-// Doubles the bucket count in place. Invariants: buckets at index >= active are
-// empty and unreachable, the outer buffer holds at most 2 * active buckets, and a
-// target bucket reserves exactly the capacity it needs (a repeat request for the
-// same need does not grow again). A failed attempt costs one hash scan per entry
-// and is retried by the next insert, so a persistently failing table pays that
-// scan on every insert until growth succeeds; correctness is unaffected. Passes 1-2 only reserve capacity and are
-// safe to repeat: an error leaves every entry where it was and `active` unchanged
-// (the logical map is intact; private storage may be larger). Pass 3 moves whole
-// owners into capacity already held, so any violated obligation traps.
+// Claims the first empty or deleted slot on h's probe path for entry e.
+fn place(comptime V: Type, map: mut Map(V), h: u64, e: usize) -> usize {
+    let mask = map.active - 1
+    mut g: usize = (h & (mask as u64)) as usize
+    mut free = map.ctrl[g] & 9259542123273814144
+    while free == 0 {
+        g = (g + 1) & mask
+        free = map.ctrl[g] & 9259542123273814144
+    }
+    mut p: u64 = 1
+    mut s = g * 8
+    while (free & 128) == 0 {
+        free = free >> 8
+        p *= 256
+        s += 1
+    }
+    // Byte masks only: a checked u64 product of two variables needs a 128-bit
+    // multiply that freestanding Wasm cannot link.
+    let w = map.ctrl[g]
+    let byte = 255 * p
+    if (w & byte) == (9259542123273814144 & byte) { map.used += 1 }
+    map.ctrl[g] = (w & (byte ^ 18446744073709551615)) | ((tag_of(h) * 72340172838076673) & byte)
+    map.index[s] = e
+    return s
+}
+
+// Repoints the slot of the entry with hash h from entry index `from` to `to`.
+fn relocate(comptime V: Type, map: mut Map(V), h: u64, from: usize, to: usize) -> usize {
+    let mask = map.active - 1
+    let rep = tag_of(h) * 72340172838076673
+    mut g: usize = (h & (mask as u64)) as usize
+    mut done = false
+    while done == false {
+        let w = map.ctrl[g]
+        mut bits = zero_bytes(w ^ rep)
+        mut s = g * 8
+        while bits != 0 {
+            if (bits & 128) != 0 and map.index[s] == from {
+                map.index[s] = to
+                return s
+            }
+            bits = bits >> 8
+            s += 1
+        }
+        assert(zero_bytes(w ^ 9259542123273814144) == 0)
+        g = (g + 1) & mask
+    }
+    return 18446744073709551615
+}
+
+// Frees slot s, drops its key and returns its value. The slot becomes empty when its group
+// already ends probes, otherwise deleted. The last entry fills the gap.
+fn erase(comptime V: Type, map: mut Map(V), s: usize) -> V {
+    let g = s / 8
+    mut j = s % 8
+    mut p: u64 = 1
+    while j > 0 {
+        p *= 256
+        j -= 1
+    }
+    let w = map.ctrl[g]
+    let byte = 255 * p
+    let e = map.index[s]
+    if zero_bytes(w ^ 9259542123273814144) != 0 {
+        map.ctrl[g] = (w & (byte ^ 18446744073709551615)) | (9259542123273814144 & byte)
+        map.used -= 1
+    } else {
+        map.ctrl[g] = w | byte
+    }
+    buffer_swap_remove(mut map.keys, e)
+    buffer_swap_remove(mut map.hashes, e)
+    let removed = buffer_swap_remove(mut map.values, e)
+    map.count -= 1
+    let last = map.values.len
+    if e < last {
+        let moved = map.hashes[e]
+        relocate(V, mut map, moved, last, e)
+    }
+    return move removed
+}
+
+// Rebuilds the slots in place: doubled when at least half are live, otherwise
+// the same size to purge deleted slots. Both arrays reserve their capacity
+// before any change, so an error leaves the map as it was; a failed attempt is retried by the next
+// insert that needs room.
 fn rehash(comptime V: Type, map: mut Map(V)) -> !void {
-    let n = map.active
-    if n >= 1048576 { return fail("map too large") }
-    let doubled = n * 2
-    if map.buckets.len < doubled {
-        try buffer_grow(mut map.buckets, doubled)
-        while map.buckets.len < doubled {
-            try buffer_push(mut map.buckets, try empty_bucket(V))
+    mut groups = map.active
+    if map.count >= groups * 4 {
+        if groups >= 1048576 { return fail("map too large") }
+        groups = groups * 2
+        try buffer_grow(mut map.ctrl, groups)
+        try buffer_grow(mut map.index, groups * 8)
+        while map.ctrl.len < groups {
+            buffer_push(mut map.ctrl, 9259542123273814144) catch assert(false)
+        }
+        while map.index.len < groups * 8 {
+            buffer_push(mut map.index, 0) catch assert(false)
         }
     }
-    mut longest: usize = 0
     mut i: usize = 0
-    while i < n {
-        mut moving: usize = 0
-        for mut entry in map.buckets[i].items {
-            if entry.hash % (doubled as u64) >= (n as u64) { moving += 1 }
-        }
-        try buffer_grow(mut map.buckets[i + n].items, moving)
-        if map.buckets[i].items.len > longest { longest = map.buckets[i].items.len }
+    while i < groups {
+        map.ctrl[i] = 9259542123273814144
         i += 1
     }
-    mut scratch = try buffer_reserve(Entry(V), longest)
+    map.active = groups
+    map.used = 0
     i = 0
-    while i < n {
-        while map.buckets[i].items.len > 0 {
-            assert(map.buckets[i].items.len > 0)
-            let moved = try buffer_pop(mut map.buckets[i].items)
-            buffer_push(mut scratch, move moved) catch assert(false)
-        }
-        while scratch.len > 0 {
-            assert(scratch.len > 0)
-            mut entry = try buffer_pop(mut scratch)
-            let to = (entry.hash % (doubled as u64)) as usize
-            assert(to == i or to == i + n)
-            buffer_push(mut map.buckets[to].items, move entry) catch assert(false)
-        }
+    while i < map.hashes.len {
+        let h = map.hashes[i]
+        place(V, mut map, h, i)
         i += 1
     }
-    map.active = doubled
     return
 }
 
-// Index of the key in its bucket, or the bucket length when absent.
-fn find(comptime V: Type, map: mut Map(V), b: usize, h: u64, key: []u8) -> usize {
-    mut at: usize = 0
-    for mut entry in map.buckets[b].items {
-        if entry.hash == h and eq_slice(mut entry.key, key) { return at }
-        at += 1
-    }
-    return at
-}
-
 // Inserts a key known to be absent. Every error leaves the logical map unchanged
-// and drops the value once; a failed growth attempt is not an insert failure.
+// and drops the value once; a failed growth attempt fails the insert only when
+// no slot may be used (one slot always stays empty).
 fn append(comptime V: Type, map: mut Map(V), h: u64, key: []u8, value: V) -> !void {
     if map.count == 18446744073709551615 { return fail("map too large") }
-    if map.count >= map.active * 2 and map.active < 1048576 {
-        rehash(V, mut map) catch assert(true)
+    if map.used >= map.active * 7 {
+        if map.used + 1 >= map.active * 8 { try rehash(V, mut map) } else { rehash(V, mut map) catch assert(true) }
     }
-    let b = slot(map.active, h)
     // add and set validated key before the duplicate check and growth.
     let text = try copy_valid(key)
-    let length = map.buckets[b].items.len
-    let capacity = buffer_capacity(map.buckets[b].items)
-    if length == capacity {
-        // Geometric growth, then one exact retry only when it asks for more.
-        mut target: usize = 4
-        if capacity >= 4 and capacity <= 9223372036854775807 { target = capacity * 2 }
-        if length == 18446744073709551615 { return fail("map too large") }
-        let exact = length + 1
-        if target > exact {
-            buffer_grow(mut map.buckets[b].items, target) catch try buffer_grow(mut map.buckets[b].items, exact)
-        } else {
-            try buffer_grow(mut map.buckets[b].items, exact)
-        }
+    return store(V, mut map, h, move text, move value)
+}
+
+// Stores an owned key, growing only the entry slabs.
+fn store(comptime V: Type, map: mut Map(V), h: u64, text: Text, value: V) -> !void {
+    let length = map.keys.len
+    if length == 18446744073709551615 { return fail("map too large") }
+    // Geometric growth, then one exact retry only when it asks for more.
+    let exact = length + 1
+    mut target: usize = 4
+    if length >= 4 and length <= 9223372036854775807 { target = length * 2 }
+    if length == buffer_capacity(map.keys) {
+        buffer_grow(mut map.keys, target) catch try buffer_grow(mut map.keys, exact)
     }
-    buffer_push(mut map.buckets[b].items, Entry(V) { key: move text, hash: h, value: move value }) catch assert(false)
+    if length == buffer_capacity(map.hashes) {
+        buffer_grow(mut map.hashes, target) catch try buffer_grow(mut map.hashes, exact)
+    }
+    if length == buffer_capacity(map.values) {
+        buffer_grow(mut map.values, target) catch try buffer_grow(mut map.values, exact)
+    }
+    buffer_push(mut map.keys, move text) catch assert(false)
+    buffer_push(mut map.hashes, h) catch assert(false)
+    buffer_push(mut map.values, move value) catch assert(false)
+    place(V, mut map, h, length)
     map.count += 1
     return
 }
@@ -183,8 +303,7 @@ fn append(comptime V: Type, map: mut Map(V), h: u64, key: []u8, value: V) -> !vo
 export fn add(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> !void {
     try validate(key)
     let h = hash_bytes_unstable(key)
-    let b = slot(map.active, h)
-    if find(V, mut map, b, h, key) < map.buckets[b].items.len { return fail("duplicate key") }
+    if find(V, mut map, h, key) != 18446744073709551615 { return fail("duplicate key") }
     return append(V, mut map, h, key, move value)
 }
 
@@ -192,27 +311,25 @@ export fn add(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> !void {
 export fn set(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> !void {
     try validate(key)
     let h = hash_bytes_unstable(key)
-    let b = slot(map.active, h)
-    for mut entry in map.buckets[b].items {
-        if entry.hash == h and eq_slice(mut entry.key, key) {
-            entry.value = value
-            return
-        }
+    let s = find(V, mut map, h, key)
+    if s != 18446744073709551615 {
+        let e = map.index[s]
+        map.values[e] = value
+        return
     }
     return append(V, mut map, h, key, value)
 }
 
 // Adds `by` to the count under key, inserting the key with `by` when absent,
-// and returns the new count. One hash and one bucket scan; only a new key is
+// and returns the new count. One hash and one probe; only a new key is
 // validated and copied (a stored key is valid, so an equal slice is too).
 export fn increment(comptime V: Type, map: mut Map(V), key: []u8, by: V) -> !V {
     let h = hash_bytes_unstable(key)
-    let b = slot(map.active, h)
-    for mut entry in map.buckets[b].items {
-        if entry.hash == h and eq_slice(mut entry.key, key) {
-            entry.value += by
-            return entry.value
-        }
+    let s = find(V, mut map, h, key)
+    if s != 18446744073709551615 {
+        let e = map.index[s]
+        map.values[e] += by
+        return map.values[e]
     }
     try validate(key)
     try append(V, mut map, h, key, by)
@@ -222,13 +339,9 @@ export fn increment(comptime V: Type, map: mut Map(V), key: []u8, by: V) -> !V {
 // Remove and transfer the value. The owned key is dropped; no capacity changes.
 export fn take(comptime V: Type, map: mut Map(V), key: []u8) -> !V {
     let h = hash_bytes_unstable(key)
-    let b = slot(map.active, h)
-    let at = find(V, mut map, b, h, key)
-    if at == map.buckets[b].items.len { return fail("key not found") }
-    let removed = buffer_swap_remove(mut map.buckets[b].items, at)
-    map.count -= 1
-    let Entry(V) { key: stored_key, hash: stored_hash, value: taken } = move removed
-    return move taken
+    let s = find(V, mut map, h, key)
+    if s == 18446744073709551615 { return fail("key not found") }
+    return erase(V, mut map, s)
 }
 
 // Replace only an existing value. Validation and missing-key errors both drop
@@ -236,133 +349,78 @@ export fn take(comptime V: Type, map: mut Map(V), key: []u8) -> !V {
 export fn update(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> !V {
     try validate(key)
     let h = hash_bytes_unstable(key)
-    let b = slot(map.active, h)
-    let at = find(V, mut map, b, h, key)
-    if at == map.buckets[b].items.len { return fail("key not found") }
-    let Entry(V) { key: stored_key, hash: stored_hash, value: previous } = buffer_swap_remove(mut map.buckets[b].items, at)
-    // The extracted slot supplies room to reinsert the same key without grow.
-    buffer_push(mut map.buckets[b].items, Entry(V) { key: move stored_key, hash: stored_hash, value: move value }) catch assert(false)
-    return move previous
+    let s = find(V, mut map, h, key)
+    if s == 18446744073709551615 { return fail("key not found") }
+    let e = map.index[s]
+    return buffer_replace(mut map.values, e, move value)
 }
 
 // Remove and drop the key and value, or return false when absent.
 export fn remove(comptime V: Type, map: mut Map(V), key: []u8) -> bool {
     let h = hash_bytes_unstable(key)
-    let b = slot(map.active, h)
-    let at = find(V, mut map, b, h, key)
-    if at == map.buckets[b].items.len { return false }
-    buffer_swap_remove(mut map.buckets[b].items, at)
-    map.count -= 1
+    let s = find(V, mut map, h, key)
+    if s == 18446744073709551615 { return false }
+    erase(V, mut map, s)
     return true
 }
 
-// Explicit-arena insertion controls fresh keys, buckets and scratch storage.
-// Growing an existing slab follows that slab's original domain; mixed domains
-// are permitted. These mirror the default table's growth and failure algorithm.
+// Explicit-arena insertion controls fresh keys and the initial slot arrays.
+// Growing a slot array or entry slab follows that slab's original domain; mixed domains are permitted.
+// These mirror the default table's growth and failure algorithm.
 import core.text.{from_bytes,copy_valid_in}
 
-fn empty_bucket_in(comptime V: Type, a: mut Allocator) -> !Bucket(V) {
-    return Bucket(V) { items: try allocator_reserve(mut a, Entry(V), 0) }
+fn words_in(a: mut Allocator, count: usize, value: u64) -> !Buffer(u64) {
+    mut out = try allocator_reserve(mut a, u64, count)
+    mut i: usize = 0
+    while i < count {
+        try buffer_push(mut out, value)
+        i += 1
+    }
+    return move out
+}
+
+fn slots_in(a: mut Allocator, count: usize) -> !Buffer(usize) {
+    mut out = try allocator_reserve(mut a, usize, count)
+    mut i: usize = 0
+    while i < count {
+        try buffer_push(mut out, 0)
+        i += 1
+    }
+    return move out
 }
 
 export fn new_in(comptime V: Type, a: mut Allocator, buckets: usize) -> !Map(V) {
     if buckets > 1048576 { return fail("map too large") }
     mut size: usize = 1
     while size < buckets { size *= 2 }
-    mut outer = try allocator_reserve(mut a, Bucket(V), size)
-    mut i: usize = 0
-    while i < size {
-        try buffer_push(mut outer, try empty_bucket_in(V, mut a))
-        i += 1
-    }
-    return Map(V) { buckets: move outer, active: size, count: 0 }
+    mut ctrl = try words_in(mut a, size, 9259542123273814144)
+    mut index = try slots_in(mut a, size * 8)
+    mut keys = try allocator_reserve(mut a, Text, 0)
+    mut hashes = try allocator_reserve(mut a, u64, 0)
+    mut values = try allocator_reserve(mut a, V, 0)
+    return Map(V) { ctrl: move ctrl, index: move index, keys: move keys, hashes: move hashes, values: move values, active: size, count: 0, used: 0 }
 }
 
-fn rehash_in(comptime V: Type, a: mut Allocator, map: mut Map(V)) -> !void {
-    let n = map.active
-    if n >= 1048576 { return fail("map too large") }
-    let doubled = n * 2
-    if map.buckets.len < doubled {
-        try buffer_grow(mut map.buckets, doubled)
-        while map.buckets.len < doubled {
-            try buffer_push(mut map.buckets, try empty_bucket_in(V, mut a))
-        }
-    }
-    mut longest: usize = 0
-    mut i: usize = 0
-    while i < n {
-        mut moving: usize = 0
-        for mut entry in map.buckets[i].items {
-            if entry.hash % (doubled as u64) >= (n as u64) { moving += 1 }
-        }
-        try buffer_grow(mut map.buckets[i + n].items, moving)
-        if map.buckets[i].items.len > longest { longest = map.buckets[i].items.len }
-        i += 1
-    }
-    mut scratch = try allocator_reserve(mut a, Entry(V), longest)
-    i = 0
-    while i < n {
-        while map.buckets[i].items.len > 0 {
-            assert(map.buckets[i].items.len > 0)
-            let moved = try buffer_pop(mut map.buckets[i].items)
-            buffer_push(mut scratch, move moved) catch assert(false)
-        }
-        while scratch.len > 0 {
-            assert(scratch.len > 0)
-            mut entry = try buffer_pop(mut scratch)
-            let to = (entry.hash % (doubled as u64)) as usize
-            assert(to == i or to == i + n)
-            buffer_push(mut map.buckets[to].items, move entry) catch assert(false)
-        }
-        i += 1
-    }
-    map.active = doubled
-    return
-}
-
-// The count limit and opportunistic growth that precede every arena insert.
+// The count limit and growth that precede every arena insert.
 fn prepare_in(comptime V: Type, a: mut Allocator, map: mut Map(V)) -> !void {
     if map.count == 18446744073709551615 { return fail("map too large") }
-    if map.count >= map.active * 2 and map.active < 1048576 {
-        rehash_in(V, mut a, mut map) catch assert(true)
+    if map.used >= map.active * 7 {
+        if map.used + 1 >= map.active * 8 { try rehash(V, mut map) } else { rehash(V, mut map) catch assert(true) }
     }
     return
 }
 
 fn append_in(comptime V: Type, a: mut Allocator, map: mut Map(V), h: u64, key: []u8, value: V) -> !void {
     try prepare_in(V, mut a, mut map)
-    let b = slot(map.active, h)
     // add_in and set_in validated key before the duplicate check and growth.
     let text = try copy_valid_in(mut a, key)
-    return place_in(V, mut map, b, h, move text, move value)
-}
-
-// Stores an owned key in bucket b, growing only that bucket's slab.
-fn place_in(comptime V: Type, map: mut Map(V), b: usize, h: u64, text: Text, value: V) -> !void {
-    let length = map.buckets[b].items.len
-    let capacity = buffer_capacity(map.buckets[b].items)
-    if length == capacity {
-        // Geometric growth, then one exact retry only when it asks for more.
-        mut target: usize = 4
-        if capacity >= 4 and capacity <= 9223372036854775807 { target = capacity * 2 }
-        if length == 18446744073709551615 { return fail("map too large") }
-        let exact = length + 1
-        if target > exact {
-            buffer_grow(mut map.buckets[b].items, target) catch try buffer_grow(mut map.buckets[b].items, exact)
-        } else {
-            try buffer_grow(mut map.buckets[b].items, exact)
-        }
-    }
-    buffer_push(mut map.buckets[b].items, Entry(V) { key: move text, hash: h, value: move value }) catch assert(false)
-    map.count += 1
-    return
+    return store(V, mut map, h, move text, move value)
 }
 
 export fn add_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key: []u8, value: V) -> !void {
     try validate(key)
     let h = hash_bytes_unstable(key)
-    let b = slot(map.active, h)
-    if find(V, mut map, b, h, key) < map.buckets[b].items.len { return fail("duplicate key") }
+    if find(V, mut map, h, key) != 18446744073709551615 { return fail("duplicate key") }
     return append_in(V, mut a, mut map, h, key, move value)
 }
 
@@ -372,22 +430,19 @@ export fn add_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key: []u8,
 export fn add_bytes_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key: Buffer(u8), value: V) -> !void {
     let text = try from_bytes(move key)
     let h = hash_bytes_unstable(as_bytes(text))
-    let probe = slot(map.active, h)
-    if find(V, mut map, probe, h, as_bytes(text)) < map.buckets[probe].items.len { return fail("duplicate key") }
+    if find(V, mut map, h, as_bytes(text)) != 18446744073709551615 { return fail("duplicate key") }
     try prepare_in(V, mut a, mut map)
-    let b = slot(map.active, h)
-    return place_in(V, mut map, b, h, move text, move value)
+    return store(V, mut map, h, move text, move value)
 }
 
 export fn set_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key: []u8, value: V) -> !void {
     try validate(key)
     let h = hash_bytes_unstable(key)
-    let b = slot(map.active, h)
-    for mut entry in map.buckets[b].items {
-        if entry.hash == h and eq_slice(mut entry.key, key) {
-            entry.value = value
-            return
-        }
+    let s = find(V, mut map, h, key)
+    if s != 18446744073709551615 {
+        let e = map.index[s]
+        map.values[e] = value
+        return
     }
     return append_in(V, mut a, mut map, h, key, value)
 }
