@@ -1,0 +1,47 @@
+// Iteration through an element alias or a mut parameter blocks only the
+// walked field path: a sibling field of the alias, or of the root, stays usable.
+type Pair { left: Buffer(i32), right: Buffer(i32), count: i32 }
+type Holder { items: Buffer(Pair), tag: i32 }
+
+fn add(total: mut i32, by: i32) { total += by }
+
+fn tally(h: mut Holder) {
+    for pair in h.items {
+        h.tag += pair.count
+        add(mut h.tag, 1)
+    }
+}
+
+fn walk(h: mut Holder) {
+    for mut pair in h.items {
+        for mut x in pair.left {
+            x += pair.count + h.tag
+            pair.count += 1
+            h.tag += 1
+        }
+    }
+}
+
+fn make_pair(seed: i32) -> !Pair {
+    mut left = try buffer_reserve(i32, 4)
+    try buffer_push(mut left, seed)
+    try buffer_push(mut left, seed + 1)
+    return Pair { left: move left, right: try buffer_fill(1, 0), count: seed }
+}
+
+fn main() -> !void {
+    mut items = try buffer_reserve(Pair, 2)
+    try buffer_push(mut items, try make_pair(1))
+    try buffer_push(mut items, try make_pair(10))
+    mut h = Holder { items: move items, tag: 0 }
+    tally(mut h)
+    walk(mut h)
+    for pair in h.items {
+        h.tag += pair.left[1]
+    }
+    print(h.tag)
+    print(h.items[0].count)
+    print(h.items[0].left[0])
+    print(h.items[1].left[1])
+    return
+}

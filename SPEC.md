@@ -119,8 +119,17 @@ read, written, mutably borrowed or iterated when the two paths differ at their
 first divergence (`map.keys` beside `map.buckets[b].items`). A path that is a
 prefix of the other overlaps: the root itself, the same field, and any sibling
 reached past an index (`map.buckets[1].seen` beside `map.buckets[0].items`)
-keep E112, and the origin checker keeps E172 for the same overlaps. Iteration
-through a `ref` parameter still blocks the whole root.
+keep E112, and the origin checker keeps E172 for the same overlaps.
+
+Iteration through a reference (a `mut` parameter, or the element alias of an
+outer iteration) blocks only the walked path too. A read-only iteration whose
+elements are borrowed (`for pair in h.items` over owning elements) loans only
+`items`, so `h.tag` stays writable and `mut h.items` or a whole `mut h`
+keeps E172. A mutable iteration through an outer element alias
+(`for mut x in pair.left` inside `for mut pair in h.items`) holds `left`
+relative to `pair`: `pair.count` and a root field disjoint from the outer
+path (`h.tag`) stay accessible; `pair.left`, `pair` as a whole, and any
+place under the outer path reached from the root (`h.items[0].count`) overlap.
 
 The arguments of one call apply the same rule. A `mut` argument that names a
 field path of a view-free root (`mut p.right`) holds only that path for the

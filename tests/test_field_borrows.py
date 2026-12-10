@@ -76,6 +76,20 @@ class FieldBorrowTests(unittest.TestCase):
                 self.rejected('fn add(total: mut i32, by: i32) { total += by }\n' + start + statement + ' return }\n',
                               ('E112', 'E172'))
 
+    def test_iteration_through_element_aliases_blocks_only_the_walked_path(self):
+        types = 'type Holder { items: Buffer(Pair), tag: i32 }\nfn reset(h: mut Holder) { h.tag = 0 }\n'
+        for body in ['for pair in h.items { h.tag += pair.count }',
+                     'for mut pair in h.items { for mut x in pair.left { x += pair.count + h.tag } }',
+                     'for mut pair in h.items { for mut x in pair.left { pair.count += x } }']:
+            with self.subTest(body=body):
+                self.compile(types + f'fn f(h: mut Holder) {{ {body} }}\nfn main() -> !void {{ return }}\n')
+        for body in ['for pair in h.items { h.tag += pair.count\n reset(mut h) }',
+                     'for mut pair in h.items { for mut x in pair.left { x += pair.left[0] } }',
+                     'for mut pair in h.items { for mut x in pair.left { x += h.items[0].count } }']:
+            with self.subTest(body=body):
+                self.rejected(types + f'fn f(h: mut Holder) {{ {body} }}\nfn main() -> !void {{ return }}\n',
+                              ('E112', 'E172'))
+
 
 if __name__ == '__main__':
     unittest.main()
