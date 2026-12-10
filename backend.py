@@ -1638,7 +1638,9 @@ class CBackend:
         if self.provider_enabled:
             header += "\n" + "\n".join(f"extern const uni_allocator_provider_v1 {n.attrs['c_symbol']};" for n in self.native_providers.values()) + "\n"
         tables = self.static_table_definitions()
-        prelude=header+"\n"+"\n".join(v[1] for v in self.types.values())+"\n"+tables+self.layout_assertions()+"\n"+self.access_helpers()+"\n"+self.helper_source()+"\n"
+        support="\n".join(v[1] for v in self.types.values())+"\n"+tables+self.layout_assertions()+"\n"+self.access_helpers()+"\n"+self.helper_source()+"\n"
+        prints_floats = "uni_float(" in support or any("uni_float(" in body for body in bodies)
+        prelude=include_float_formatter(header, prints_floats)+"\n"+support
         # Native units are split per source module. A function referenced only
         # inside its own unit keeps static linkage so Clang can inline and drop
         # it; one referenced from another unit, the shared prelude or the entry
@@ -1673,6 +1675,20 @@ class CBackend:
         self.native_entry = native_entry
         source="/* Generated from unified.typed-ir.v2. */\n"+prelude+"\n".join(signatures+bodies)+"\n"
         return source,manifest
+
+FLOAT_FORMATTER_MARKER = "/* UNI_FLOAT_FORMATTER:"
+
+
+def include_float_formatter(header, prints_floats):
+    """Put the Ryu tables and formatter into the runtime only for a program that prints a float."""
+    start = header.index(FLOAT_FORMATTER_MARKER)
+    end = header.index("\n", start) + 1
+    if not prints_floats:
+        return header[:start] + header[end:]
+    root = Path(__file__).parent
+    formatter = (root / "c_pow5_tables.h").read_text() + (root / "c_float_ryu.h").read_text()
+    return header[:start] + formatter + header[end:]
+
 
 def target_cpu_option(target_cpu, target, optimize):
     """Clang flag selecting an opt-in native CPU for release builds, or none."""
