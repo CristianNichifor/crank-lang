@@ -108,6 +108,44 @@ export fn probe()->usize {return run() catch 0}
 '''
 
 
+# Arena-backed owners replaced in a local field, an element field and through
+# a mut parameter. The probe adds the live allocation count, so a leaked or
+# twice-destroyed old owner changes the answer on every engine.
+ARENA_FIELD_REPLACE = '''type Holder { id: i32, bytes: Buffer(u8) }
+fn fill(a: mut Arena, n: usize)->!Buffer(u8) {
+    mut b=try arena_reserve(mut a,u8,n)
+    mut i:usize=0
+    while i<n { try buffer_push(mut b, 7 as u8) i+=1 }
+    return move b
+}
+fn regrow(h: mut Holder, a: mut Arena, n: usize)->!void { h.bytes=try fill(mut a,n) return }
+fn run()->!usize {
+    mut a=try arena(4096)
+    mut h=Holder{id:1,bytes:try fill(mut a,2)}
+    let start=live_allocations()
+    mut total:usize=0
+    mut i:usize=0
+    while i<4 {
+        h.bytes=try fill(mut a,i+3)
+        assert_eq(live_allocations(),start)
+        total+=h.bytes.len
+        i+=1
+    }
+    h.bytes=try buffer_reserve(u8,5)
+    assert_eq(live_allocations(),start)
+    h.bytes=try fill(mut a,1)
+    try regrow(mut h, mut a, 4)
+    assert_eq(live_allocations(),start)
+    mut rows=try buffer_reserve(Holder,1)
+    try buffer_push(mut rows,Holder{id:2,bytes:try fill(mut a,2)})
+    rows[0].bytes=try fill(mut a,6)
+    try regrow(mut rows[0], mut a, 3)
+    return total*1000+h.bytes.len*100+rows[0].bytes.len*10
+}
+export fn probe()->usize {let n=run() catch 1 return n+(live_allocations() as usize)}
+'''
+
+
 class OwnedElementTests(unittest.TestCase):
     compile = helpers.ArenaDomainTests.compile
     compare = helpers.ArenaDomainTests.compare
@@ -135,6 +173,9 @@ export fn probe()->usize {return keep() catch 0}
 '''
         source = REPLACE_THROUGH[:REPLACE_THROUGH.index('export fn probe')] + keep
         self.compare(source, 37)
+
+    def test_arena_backed_field_replacement_destroys_the_old_owner_once(self):
+        self.compare(ARENA_FIELD_REPLACE, (3 + 4 + 5 + 6) * 1000 + 4 * 100 + 3 * 10)
 
     def test_mut_element_argument_replaces_an_owning_field(self):
         self.compare(ELEMENT_ARGUMENT, 3 * 100 + 5)
