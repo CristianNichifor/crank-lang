@@ -173,8 +173,8 @@ I64_DIV_U, I64_REM_U, I32_WRAP_I64 = 0x80, 0x82, 0xa7
 
 def install_wasi_io(backend, needed, node):
     """Define the private host functions over WASI; returns {name: function index}."""
-    if "number" in needed:
-        raise float_output_error()
+    # Float output never reaches here: direct_wasm_io compiles core/format_float in.
+    assert "number" not in needed
     # WASI hosts reject an unaligned iovec or result pointer, and interned text has no alignment.
     base, _ = backend.intern_string("\0" * (_SCRATCH + 8) + "uni-wasi-scratch", node)
     base = (base + 7) & ~7

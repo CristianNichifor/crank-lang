@@ -85,7 +85,7 @@ byte-identical to before.
 
 | Code | Meaning |
 | --- | --- |
-| E213 | `--wasi --wasm-backend direct` with floating-point `print` (Direct Wasm has no in-module float formatter yet; Clang Wasm prints floats) |
+| E213 | Retired: `--wasi --wasm-backend direct` now compiles `core/format_float` into a module that prints floats |
 | E214 | `--wasi` without `--target wasm`, or with `--profile freestanding` |
 | E215 | a `--wasi` module still imports a non-WASI function |
 | E216 | `--wasi` without `main` |

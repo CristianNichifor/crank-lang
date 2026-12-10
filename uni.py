@@ -310,10 +310,16 @@ def main():
                 if args.target_cpu is not None:
                     raise ValueError("--target-cpu requires --release and --target native or both")
                 from direct_wasm import build
+
+                def recompile(implicit_modules):
+                    checker, diagnostics, _ = _compile_path_owned(args.file, implicit_modules)
+                    if diagnostics:
+                        raise ValueError("bundled module failed to check: " + diagnostics[0].render(source, args.file))
+                    return checker
                 artifacts, _ = build(checker, args.output, profile=args.profile,
                                      wasm_memory_pages=args.wasm_memory_pages,
                                      fuse_try_push=args.wasm_fuse_try_push is not False,
-                                     _owned_lowering=True, wasi=args.wasi)
+                                     _owned_lowering=True, wasi=args.wasi, recompile=recompile)
             else:
                 from backend import build
                 artifacts, _ = build(checker, args.output, args.target, args.release,

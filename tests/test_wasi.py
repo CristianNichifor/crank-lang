@@ -37,25 +37,31 @@ class WasiTarget(unittest.TestCase):
                     run = subprocess.run(wasi_command(out / "module.wasm"), input=STDIN, capture_output=True)
                     self.assertEqual((run.returncode, run.stdout), (native.returncode, native.stdout))
 
-    def test_clang_float_output_matches_native(self):
+    def test_float_output_matches_native_on_both_wasm_backends(self):
         with tempfile.TemporaryDirectory() as scratch:
             scratch = Path(scratch)
             source = scratch / "f.uni"
-            source.write_text("fn main() {\n    let x: f32 = 0.1\n    print(1.5, 0.1 + 0.2, 1e300, -0.0, x)\n}\n")
+            source.write_text("fn main() {\n    let x: f32 = 0.1\n"
+                              "    print(1.5, 0.1 + 0.2, 1e300, -0.0, x, 5e-324, 123456.789)\n}\n")
             self.assertEqual(build(source, scratch / "native", "--target", "native").returncode, 0)
             native = subprocess.run([str(scratch / "native" / "program")], capture_output=True)
-            result = build(source, scratch / "clang", "--target", "wasm", "--wasi", "--wasm-backend", "clang")
-            self.assertEqual(result.returncode, 0, result.stderr)
-            run = subprocess.run(wasi_command(scratch / "clang" / "module.wasm"), capture_output=True)
-            self.assertEqual((run.returncode, run.stdout), (native.returncode, native.stdout))
+            for backend in ("clang", "direct"):
+                with self.subTest(backend=backend):
+                    result = build(source, scratch / backend, "--target", "wasm", "--wasi", "--wasm-backend", backend)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    binary = (scratch / backend / "module.wasm").read_bytes()
+                    self.assertEqual({module for module, _ in wasm_imports(binary)}, {WASI_MODULE})
+                    run = subprocess.run(wasi_command(scratch / backend / "module.wasm"), capture_output=True)
+                    self.assertEqual((run.returncode, run.stdout), (native.returncode, native.stdout))
 
-    def test_direct_float_output_is_rejected(self):
+    def test_direct_without_float_output_leaves_the_formatter_out(self):
         with tempfile.TemporaryDirectory() as scratch:
-            source = Path(scratch) / "f.uni"
-            source.write_text("fn main() {\n    print(1.5)\n}\n")
+            source = Path(scratch) / "i.uni"
+            source.write_text("fn main() {\n    print(15)\n}\n")
             result = build(source, Path(scratch) / "direct", "--target", "wasm", "--wasi", "--wasm-backend", "direct")
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("E213", result.stderr)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            ir = (Path(scratch) / "direct" / "module.ir.json").read_text()
+            self.assertNotIn("append_f64_bits", ir)
 
     def test_wasi_requires_wasm_target(self):
         with tempfile.TemporaryDirectory() as scratch:

@@ -26,6 +26,15 @@ import wasm_inline
 from call_count_sums import module_call_count_additions
 
 IO_INTRINSICS = {"print", "read_stdin", "write_stdout"}
+FLOAT_FORMATTER_MODULE = "core.format_float"
+
+
+class FloatFormatterRequired(Exception):
+    """The program prints floats on a host that has no float formatter.
+
+    The caller recompiles with core/format_float as an implicit module
+    (see modules.ModuleLoader.discover) and builds again.
+    """
 
 
 class DirectWasmBackend:
@@ -57,6 +66,10 @@ class DirectWasmBackend:
         self.inlined = set()
         self.removed = set()
         self.frameless = set()
+        # Export map of core/format_float when the build compiled it in for
+        # float output; None leaves float printing to the host.
+        self.float_formatter = getattr(checker, "implicit_symbols", {}).get(FLOAT_FORMATTER_MODULE)
+        self.float_writers = {}
         if hasattr(checker, "exports"):
             self.ir = checker
         else:
@@ -321,6 +334,9 @@ class DirectWasmBackend:
         for name, fn in self.ir.functions.items():
             params, result = self.signature(fn)
             self.functions[name] = self.module.declare_function(params, result)
+        if self.float_writers:
+            from direct_wasm_io import define_float_writers
+            define_float_writers(self)
         if self.memory and self.elide_frames:
             from direct_wasm_memory import call_cycle_functions
             cyclic = call_cycle_functions(self.ir)
@@ -352,6 +368,8 @@ class DirectWasmBackend:
             keep.update(self.functions[fn.value] for fn in self.ir.tests)
             if "main" in self.functions:
                 keep.add(self.functions["main"])
+            # Float writers are defined outside language code and call these.
+            keep.update(self.functions[name] for name in self.float_writer_callees())
             names = {index: name for name, index in self.functions.items()}
             inlined, unreferenced = wasm_inline.inline_calls(emitted, keep)
             self.inlined = {names[index] for index in inlined}
@@ -385,6 +403,11 @@ class DirectWasmBackend:
         if unreferenced:
             self.drop_functions(unreferenced)
         return self.module.encode(), self.manifest
+
+    def float_writer_callees(self):
+        if not self.float_writers:
+            return ()
+        return tuple(self.float_formatter[f"append_f{width}_bits"] for width in self.float_writers)
 
     def drop_functions(self, indices):
         """Remove functions no code reaches and renumber the index maps."""
@@ -986,7 +1009,22 @@ class FunctionEmitter:
 
 
 def build(checker, output, *, profile="hosted", wasm_memory_pages=None, fuse_try_push=True,
-          _owned_lowering=False, wasi=False):
+          _owned_lowering=False, wasi=False, recompile=None):
+    """Build a module; recompile(implicit_modules) returns a fresh checker when
+    the program needs a bundled module compiled in (float output under --wasi)."""
+    try:
+        return _build(checker, output, profile=profile, wasm_memory_pages=wasm_memory_pages,
+                      fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering, wasi=wasi)
+    except FloatFormatterRequired:
+        if recompile is None:
+            from wasi_target import float_output_error
+            raise float_output_error() from None
+        return _build(recompile((FLOAT_FORMATTER_MODULE,)), output, profile=profile,
+                      wasm_memory_pages=wasm_memory_pages, fuse_try_push=fuse_try_push,
+                      _owned_lowering=_owned_lowering, wasi=wasi)
+
+
+def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned_lowering, wasi):
     validate_profile(profile, "wasm")
     from wasi_target import validate_wasi
     validate_wasi(wasi, "wasm", profile)
