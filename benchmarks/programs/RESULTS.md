@@ -73,8 +73,43 @@ unchanged. Native release (`uni.py build --target native --release
 
 The proof removes every index check in `build` and `check` (74.7M
 instructions, 4.1%), but the slab program is still 7.4% above the buffer
-program: a negative result against the design's prediction. The remainder
-was not profiled; the candidates named in the design are the tagged `Child`
-enum (a tag store per link, two tag tests and a payload trap test per
-`match`) and the `slab_push` capacity test with its `!Id` result. The niche
-layout for `enum { None, Some(Id(T)) }` (design slice 7) is the stated fix.
+program: a negative result against the design's prediction.
+
+Per function (`native_instruction_profile.function_shares`, the
+`tools/isample.c` sampler of `chore/gap-attribution`, about 1,200 to 1,300
+samples a program, so a share is good to about 1.3 points or 22M; each share
+is scaled by the exact count above):
+
+| Function | C | Buffer | Slab |
+| --- | ---: | ---: | ---: |
+| `build` | 63.4%, 802M | 67.2%, 1,079M | 65.7%, 1,133M |
+| `check` | 34.6%, 438M | 30.1%, 484M | 32.0%, 553M |
+
+Read from `objdump -d` of the three release binaries:
+
+- `check`, per inner node, runs 17 instructions over a slab, 13 over a
+  buffer and 11 in C. The four extra are the second `match` (load the right
+  tag, `cmp 2`, `jne`: the buffer program tests the left link only), the
+  `Id` widening (`mov eax, ebp`) and a reload of `nodes.data` on every
+  iteration, because `nodes` is `mut` and the recursive call may write it. A
+  leaf also pays `cmp tag, 1; jne` for the invalid-tag trap of the last arm.
+- `build` writes a link as two 32-bit stores (tag, id) with `nodes.data`
+  reloaded between the links: five instructions where the buffer program
+  has two stores behind one bounds check. The new node costs two 64-bit
+  stores of tag 1 where C and the buffer program store one zeroed vector.
+  The capacity test and the `!Id` result are the same three instructions
+  and `rdx` tests as `buffer_push` and `!usize`.
+- `Node` is 16 bytes in all three, so the tag buys no density.
+
+Tried and dropped: reading `len` once in `push_buffer` (backend.py) leaves
+the slab program at 1,725,684,765 and moves `main.uni` from 1,606,846,543 to
+1,636,817,809 (`inc [len]` becomes `lea` and a store behind a kept copy).
+
+`check` cannot take `nodes: ref Slab(Node)` today: `nodes[id]` and
+`nodes[id].left` are refused with E122 ("A borrowed aggregate requires a
+projection or a read-only view"), because `check_projection` lets only
+scalars be copied out of a borrowed place, although `Node` and `Child` own
+nothing. Allowing copies of non-owning aggregates there would remove the
+`data` reload. The niche layout for `enum { None, Some(Id(T)) }` (design
+slice 7) removes the tag stores, the trap test and half of `Node`; neither
+is implemented here.
