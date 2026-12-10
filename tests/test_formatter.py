@@ -46,6 +46,11 @@ class FormatterTests(unittest.TestCase):
         self.assertEqual(format_source(src), "fn f(a: i32, b: i32) -> i32 {\n    let c = a - -b * 2\n    let d = -c\n"
                          "    if !(d < 0) and a >= b { return -(a % b) }\n    return c << 1\n}\n")
 
+    def test_match_range_arms_stay_tight(self):
+        src = "fn f(x: i32) -> i32 {\n    match x {\n        -9 ..= -1 { return 1 }\n        0..=9 { return 2 }\n        _ { return 3 }\n    }\n}\n"
+        self.assertEqual(format_source(src), "fn f(x: i32) -> i32 {\n    match x {\n        -9..=-1 { return 1 }\n"
+                         "        0..=9 { return 2 }\n        _ { return 3 }\n    }\n}\n")
+
     def test_import_list_follows_the_dot(self):
         self.assertEqual(format_source("import core.map. {Map,new}\nfn main() { return }\n"),
                          "import core.map.{Map, new}\nfn main() { return }\n")
