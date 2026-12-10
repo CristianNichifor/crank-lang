@@ -29,6 +29,15 @@ class GeneratorTests(unittest.TestCase):
                 path.write_text(fuzz.generate(seed))
                 checked(path)
 
+    def test_elision_programs_check(self):
+        from conformance import checked
+        with tempfile.TemporaryDirectory() as temp:
+            for seed in range(40):
+                self.assertEqual(fuzz.generate_elision(seed), fuzz.generate_elision(seed))
+                path = Path(temp) / f'{seed}.uni'
+                path.write_text(fuzz.generate_elision(seed))
+                checked(path)
+
 
 @unittest.skipUnless(shutil.which('node') and shutil.which('clang'), 'Node and Clang are required')
 class SeedSetDifferentialTests(unittest.TestCase):
@@ -40,6 +49,13 @@ class SeedSetDifferentialTests(unittest.TestCase):
         statuses = {entry['status'] for entry in entries}
         self.assertIn('exit:0', statuses)
         self.assertIn('trap', statuses)
+
+    def test_elision_seed_set_agrees_across_backends(self):
+        entries = [fuzz.check_seed(seed, profile='elision') for seed in SEEDS]
+        for entry in entries:
+            with self.subTest(seed=entry['seed']):
+                self.assertEqual(entry['outcome'], 'agreed', entry)
+        self.assertIn('trap', {entry['status'] for entry in entries})
 
     def test_native_keeps_output_printed_before_a_trap(self):
         source = 'fn main() {\n    print(375)\n    let x: i32 = 2147483647\n    print(x + 1)\n}\n'
