@@ -1,0 +1,986 @@
+module selfhost.names
+
+// Spelling tables the self-hosted checker needs. Each test compares bytes in
+// place, so classifying a name allocates nothing.
+
+// Names in RESERVED_DECLARATIONS or key_policies.INTRINSICS: calls to them are
+// intrinsics, outside this checker's subset, and user declarations of them are E104.
+// Generated from frontend.py; byte tests keep the check allocation-free.
+export fn reserved_name(source: []u8, start: usize, length: usize) -> bool {
+    if length == 2 {
+        // IO
+        if source[start] == 73 and
+            source[start + 1] == 79 { return true }
+        // Id
+        if source[start] == 73 and
+            source[start + 1] == 100 { return true }
+        // u8
+        if source[start] == 117 and
+            source[start + 1] == 56 { return true }
+        return false
+    }
+    if length == 3 {
+        // f32
+        if source[start] == 102 and
+            source[start + 1] == 51 and
+            source[start + 2] == 50 { return true }
+        // f64
+        if source[start] == 102 and
+            source[start + 1] == 54 and
+            source[start + 2] == 52 { return true }
+        // i32
+        if source[start] == 105 and
+            source[start + 1] == 51 and
+            source[start + 2] == 50 { return true }
+        // i64
+        if source[start] == 105 and
+            source[start + 1] == 54 and
+            source[start + 2] == 52 { return true }
+        // str
+        if source[start] == 115 and
+            source[start + 1] == 116 and
+            source[start + 2] == 114 { return true }
+        // u32
+        if source[start] == 117 and
+            source[start + 1] == 51 and
+            source[start + 2] == 50 { return true }
+        // u64
+        if source[start] == 117 and
+            source[start + 1] == 54 and
+            source[start + 2] == 52 { return true }
+        return false
+    }
+    if length == 4 {
+        // Slab
+        if source[start] == 83 and
+            source[start + 1] == 108 and
+            source[start + 2] == 97 and
+            source[start + 3] == 98 { return true }
+        // Type
+        if source[start] == 84 and
+            source[start + 1] == 121 and
+            source[start + 2] == 112 and
+            source[start + 3] == 101 { return true }
+        // bool
+        if source[start] == 98 and
+            source[start + 1] == 111 and
+            source[start + 2] == 111 and
+            source[start + 3] == 108 { return true }
+        // fail
+        if source[start] == 102 and
+            source[start + 1] == 97 and
+            source[start + 2] == 105 and
+            source[start + 3] == 108 { return true }
+        // sqrt
+        if source[start] == 115 and
+            source[start + 1] == 113 and
+            source[start + 2] == 114 and
+            source[start + 3] == 116 { return true }
+        // view
+        if source[start] == 118 and
+            source[start + 1] == 105 and
+            source[start + 2] == 101 and
+            source[start + 3] == 119 { return true }
+        // void
+        if source[start] == 118 and
+            source[start + 1] == 111 and
+            source[start + 2] == 105 and
+            source[start + 3] == 100 { return true }
+        return false
+    }
+    if length == 5 {
+        // Arena
+        if source[start] == 65 and
+            source[start + 1] == 114 and
+            source[start + 2] == 101 and
+            source[start + 3] == 110 and
+            source[start + 4] == 97 { return true }
+        // arena
+        if source[start] == 97 and
+            source[start + 1] == 114 and
+            source[start + 2] == 101 and
+            source[start + 3] == 110 and
+            source[start + 4] == 97 { return true }
+        // clone
+        if source[start] == 99 and
+            source[start + 1] == 108 and
+            source[start + 2] == 111 and
+            source[start + 3] == 110 and
+            source[start + 4] == 101 { return true }
+        // print
+        if source[start] == 112 and
+            source[start + 1] == 114 and
+            source[start + 2] == 105 and
+            source[start + 3] == 110 and
+            source[start + 4] == 116 { return true }
+        // usize
+        if source[start] == 117 and
+            source[start + 1] == 115 and
+            source[start + 2] == 105 and
+            source[start + 3] == 122 and
+            source[start + 4] == 101 { return true }
+        return false
+    }
+    if length == 6 {
+        // Buffer
+        if source[start] == 66 and
+            source[start + 1] == 117 and
+            source[start + 2] == 102 and
+            source[start + 3] == 102 and
+            source[start + 4] == 101 and
+            source[start + 5] == 114 { return true }
+        // assert
+        if source[start] == 97 and
+            source[start + 1] == 115 and
+            source[start + 2] == 115 and
+            source[start + 3] == 101 and
+            source[start + 4] == 114 and
+            source[start + 5] == 116 { return true }
+        // buffer
+        if source[start] == 98 and
+            source[start + 1] == 117 and
+            source[start + 2] == 102 and
+            source[start + 3] == 102 and
+            source[start + 4] == 101 and
+            source[start + 5] == 114 { return true }
+        return false
+    }
+    if length == 7 {
+        // ByteBuf
+        if source[start] == 66 and
+            source[start + 1] == 121 and
+            source[start + 2] == 116 and
+            source[start + 3] == 101 and
+            source[start + 4] == 66 and
+            source[start + 5] == 117 and
+            source[start + 6] == 102 { return true }
+        // context
+        if source[start] == 99 and
+            source[start + 1] == 111 and
+            source[start + 2] == 110 and
+            source[start + 3] == 116 and
+            source[start + 4] == 101 and
+            source[start + 5] == 120 and
+            source[start + 6] == 116 { return true }
+        return false
+    }
+    if length == 8 {
+        // id_index
+        if source[start] == 105 and
+            source[start + 1] == 100 and
+            source[start + 2] == 95 and
+            source[start + 3] == 105 and
+            source[start + 4] == 110 and
+            source[start + 5] == 100 and
+            source[start + 6] == 101 and
+            source[start + 7] == 120 { return true }
+        // key_hash
+        if source[start] == 107 and
+            source[start + 1] == 101 and
+            source[start + 2] == 121 and
+            source[start + 3] == 95 and
+            source[start + 4] == 104 and
+            source[start + 5] == 97 and
+            source[start + 6] == 115 and
+            source[start + 7] == 104 { return true }
+        return false
+    }
+    if length == 9 {
+        // Allocator
+        if source[start] == 65 and
+            source[start + 1] == 108 and
+            source[start + 2] == 108 and
+            source[start + 3] == 111 and
+            source[start + 4] == 99 and
+            source[start + 5] == 97 and
+            source[start + 6] == 116 and
+            source[start + 7] == 111 and
+            source[start + 8] == 114 { return true }
+        // assert_eq
+        if source[start] == 97 and
+            source[start + 1] == 115 and
+            source[start + 2] == 115 and
+            source[start + 3] == 101 and
+            source[start + 4] == 114 and
+            source[start + 5] == 116 and
+            source[start + 6] == 95 and
+            source[start + 7] == 101 and
+            source[start + 8] == 113 { return true }
+        // key_equal
+        if source[start] == 107 and
+            source[start + 1] == 101 and
+            source[start + 2] == 121 and
+            source[start + 3] == 95 and
+            source[start + 4] == 101 and
+            source[start + 5] == 113 and
+            source[start + 6] == 117 and
+            source[start + 7] == 97 and
+            source[start + 8] == 108 { return true }
+        // slab_push
+        if source[start] == 115 and
+            source[start + 1] == 108 and
+            source[start + 2] == 97 and
+            source[start + 3] == 98 and
+            source[start + 4] == 95 and
+            source[start + 5] == 112 and
+            source[start + 6] == 117 and
+            source[start + 7] == 115 and
+            source[start + 8] == 104 { return true }
+        return false
+    }
+    if length == 10 {
+        // buffer_pop
+        if source[start] == 98 and
+            source[start + 1] == 117 and
+            source[start + 2] == 102 and
+            source[start + 3] == 102 and
+            source[start + 4] == 101 and
+            source[start + 5] == 114 and
+            source[start + 6] == 95 and
+            source[start + 7] == 112 and
+            source[start + 8] == 111 and
+            source[start + 9] == 112 { return true }
+        // read_stdin
+        if source[start] == 114 and
+            source[start + 1] == 101 and
+            source[start + 2] == 97 and
+            source[start + 3] == 100 and
+            source[start + 4] == 95 and
+            source[start + 5] == 115 and
+            source[start + 6] == 116 and
+            source[start + 7] == 100 and
+            source[start + 8] == 105 and
+            source[start + 9] == 110 { return true }
+        // slab_clear
+        if source[start] == 115 and
+            source[start + 1] == 108 and
+            source[start + 2] == 97 and
+            source[start + 3] == 98 and
+            source[start + 4] == 95 and
+            source[start + 5] == 99 and
+            source[start + 6] == 108 and
+            source[start + 7] == 101 and
+            source[start + 8] == 97 and
+            source[start + 9] == 114 { return true }
+        return false
+    }
+    if length == 11 {
+        // arena_reset
+        if source[start] == 97 and
+            source[start + 1] == 114 and
+            source[start + 2] == 101 and
+            source[start + 3] == 110 and
+            source[start + 4] == 97 and
+            source[start + 5] == 95 and
+            source[start + 6] == 114 and
+            source[start + 7] == 101 and
+            source[start + 8] == 115 and
+            source[start + 9] == 101 and
+            source[start + 10] == 116 { return true }
+        // buffer_fill
+        if source[start] == 98 and
+            source[start + 1] == 117 and
+            source[start + 2] == 102 and
+            source[start + 3] == 102 and
+            source[start + 4] == 101 and
+            source[start + 5] == 114 and
+            source[start + 6] == 95 and
+            source[start + 7] == 102 and
+            source[start + 8] == 105 and
+            source[start + 9] == 108 and
+            source[start + 10] == 108 { return true }
+        // buffer_grow
+        if source[start] == 98 and
+            source[start + 1] == 117 and
+            source[start + 2] == 102 and
+            source[start + 3] == 102 and
+            source[start + 4] == 101 and
+            source[start + 5] == 114 and
+            source[start + 6] == 95 and
+            source[start + 7] == 103 and
+            source[start + 8] == 114 and
+            source[start + 9] == 111 and
+            source[start + 10] == 119 { return true }
+        // buffer_push
+        if source[start] == 98 and
+            source[start + 1] == 117 and
+            source[start + 2] == 102 and
+            source[start + 3] == 102 and
+            source[start + 4] == 101 and
+            source[start + 5] == 114 and
+            source[start + 6] == 95 and
+            source[start + 7] == 112 and
+            source[start + 8] == 117 and
+            source[start + 9] == 115 and
+            source[start + 10] == 104 { return true }
+        // bytebuf_len
+        if source[start] == 98 and
+            source[start + 1] == 121 and
+            source[start + 2] == 116 and
+            source[start + 3] == 101 and
+            source[start + 4] == 98 and
+            source[start + 5] == 117 and
+            source[start + 6] == 102 and
+            source[start + 7] == 95 and
+            source[start + 8] == 108 and
+            source[start + 9] == 101 and
+            source[start + 10] == 110 { return true }
+        // load_u32_le
+        if source[start] == 108 and
+            source[start + 1] == 111 and
+            source[start + 2] == 97 and
+            source[start + 3] == 100 and
+            source[start + 4] == 95 and
+            source[start + 5] == 117 and
+            source[start + 6] == 51 and
+            source[start + 7] == 50 and
+            source[start + 8] == 95 and
+            source[start + 9] == 108 and
+            source[start + 10] == 101 { return true }
+        // load_u64_le
+        if source[start] == 108 and
+            source[start + 1] == 111 and
+            source[start + 2] == 97 and
+            source[start + 3] == 100 and
+            source[start + 4] == 95 and
+            source[start + 5] == 117 and
+            source[start + 6] == 54 and
+            source[start + 7] == 52 and
+            source[start + 8] == 95 and
+            source[start + 9] == 108 and
+            source[start + 10] == 101 { return true }
+        return false
+    }
+    if length == 12 {
+        // slab_reserve
+        if source[start] == 115 and
+            source[start + 1] == 108 and
+            source[start + 2] == 97 and
+            source[start + 3] == 98 and
+            source[start + 4] == 95 and
+            source[start + 5] == 114 and
+            source[start + 6] == 101 and
+            source[start + 7] == 115 and
+            source[start + 8] == 101 and
+            source[start + 9] == 114 and
+            source[start + 10] == 118 and
+            source[start + 11] == 101 { return true }
+        // wrapping_add
+        if source[start] == 119 and
+            source[start + 1] == 114 and
+            source[start + 2] == 97 and
+            source[start + 3] == 112 and
+            source[start + 4] == 112 and
+            source[start + 5] == 105 and
+            source[start + 6] == 110 and
+            source[start + 7] == 103 and
+            source[start + 8] == 95 and
+            source[start + 9] == 97 and
+            source[start + 10] == 100 and
+            source[start + 11] == 100 { return true }
+        // wrapping_mul
+        if source[start] == 119 and
+            source[start + 1] == 114 and
+            source[start + 2] == 97 and
+            source[start + 3] == 112 and
+            source[start + 4] == 112 and
+            source[start + 5] == 105 and
+            source[start + 6] == 110 and
+            source[start + 7] == 103 and
+            source[start + 8] == 95 and
+            source[start + 9] == 109 and
+            source[start + 10] == 117 and
+            source[start + 11] == 108 { return true }
+        // write_stdout
+        if source[start] == 119 and
+            source[start + 1] == 114 and
+            source[start + 2] == 105 and
+            source[start + 3] == 116 and
+            source[start + 4] == 101 and
+            source[start + 5] == 95 and
+            source[start + 6] == 115 and
+            source[start + 7] == 116 and
+            source[start + 8] == 100 and
+            source[start + 9] == 111 and
+            source[start + 10] == 117 and
+            source[start + 11] == 116 { return true }
+        return false
+    }
+    if length == 13 {
+        // arena_reserve
+        if source[start] == 97 and
+            source[start + 1] == 114 and
+            source[start + 2] == 101 and
+            source[start + 3] == 110 and
+            source[start + 4] == 97 and
+            source[start + 5] == 95 and
+            source[start + 6] == 114 and
+            source[start + 7] == 101 and
+            source[start + 8] == 115 and
+            source[start + 9] == 101 and
+            source[start + 10] == 114 and
+            source[start + 11] == 118 and
+            source[start + 12] == 101 { return true }
+        // bytebuf_clear
+        if source[start] == 98 and
+            source[start + 1] == 121 and
+            source[start + 2] == 116 and
+            source[start + 3] == 101 and
+            source[start + 4] == 98 and
+            source[start + 5] == 117 and
+            source[start + 6] == 102 and
+            source[start + 7] == 95 and
+            source[start + 8] == 99 and
+            source[start + 9] == 108 and
+            source[start + 10] == 101 and
+            source[start + 11] == 97 and
+            source[start + 12] == 114 { return true }
+        return false
+    }
+    if length == 14 {
+        // buffer_replace
+        if source[start] == 98 and
+            source[start + 1] == 117 and
+            source[start + 2] == 102 and
+            source[start + 3] == 102 and
+            source[start + 4] == 101 and
+            source[start + 5] == 114 and
+            source[start + 6] == 95 and
+            source[start + 7] == 114 and
+            source[start + 8] == 101 and
+            source[start + 9] == 112 and
+            source[start + 10] == 108 and
+            source[start + 11] == 97 and
+            source[start + 12] == 99 and
+            source[start + 13] == 101 { return true }
+        // buffer_reserve
+        if source[start] == 98 and
+            source[start + 1] == 117 and
+            source[start + 2] == 102 and
+            source[start + 3] == 102 and
+            source[start + 4] == 101 and
+            source[start + 5] == 114 and
+            source[start + 6] == 95 and
+            source[start + 7] == 114 and
+            source[start + 8] == 101 and
+            source[start + 9] == 115 and
+            source[start + 10] == 101 and
+            source[start + 11] == 114 and
+            source[start + 12] == 118 and
+            source[start + 13] == 101 { return true }
+        // identity_token
+        if source[start] == 105 and
+            source[start + 1] == 100 and
+            source[start + 2] == 101 and
+            source[start + 3] == 110 and
+            source[start + 4] == 116 and
+            source[start + 5] == 105 and
+            source[start + 6] == 116 and
+            source[start + 7] == 121 and
+            source[start + 8] == 95 and
+            source[start + 9] == 116 and
+            source[start + 10] == 111 and
+            source[start + 11] == 107 and
+            source[start + 12] == 101 and
+            source[start + 13] == 110 { return true }
+        return false
+    }
+    if length == 15 {
+        // NativeAllocator
+        if source[start] == 78 and
+            source[start + 1] == 97 and
+            source[start + 2] == 116 and
+            source[start + 3] == 105 and
+            source[start + 4] == 118 and
+            source[start + 5] == 101 and
+            source[start + 6] == 65 and
+            source[start + 7] == 108 and
+            source[start + 8] == 108 and
+            source[start + 9] == 111 and
+            source[start + 10] == 99 and
+            source[start + 11] == 97 and
+            source[start + 12] == 116 and
+            source[start + 13] == 111 and
+            source[start + 14] == 114 { return true }
+        // SystemAllocator
+        if source[start] == 83 and
+            source[start + 1] == 121 and
+            source[start + 2] == 115 and
+            source[start + 3] == 116 and
+            source[start + 4] == 101 and
+            source[start + 5] == 109 and
+            source[start + 6] == 65 and
+            source[start + 7] == 108 and
+            source[start + 8] == 108 and
+            source[start + 9] == 111 and
+            source[start + 10] == 99 and
+            source[start + 11] == 97 and
+            source[start + 12] == 116 and
+            source[start + 13] == 111 and
+            source[start + 14] == 114 { return true }
+        // arena_remaining
+        if source[start] == 97 and
+            source[start + 1] == 114 and
+            source[start + 2] == 101 and
+            source[start + 3] == 110 and
+            source[start + 4] == 97 and
+            source[start + 5] == 95 and
+            source[start + 6] == 114 and
+            source[start + 7] == 101 and
+            source[start + 8] == 109 and
+            source[start + 9] == 97 and
+            source[start + 10] == 105 and
+            source[start + 11] == 110 and
+            source[start + 12] == 105 and
+            source[start + 13] == 110 and
+            source[start + 14] == 103 { return true }
+        // buffer_capacity
+        if source[start] == 98 and
+            source[start + 1] == 117 and
+            source[start + 2] == 102 and
+            source[start + 3] == 102 and
+            source[start + 4] == 101 and
+            source[start + 5] == 114 and
+            source[start + 6] == 95 and
+            source[start + 7] == 99 and
+            source[start + 8] == 97 and
+            source[start + 9] == 112 and
+            source[start + 10] == 97 and
+            source[start + 11] == 99 and
+            source[start + 12] == 105 and
+            source[start + 13] == 116 and
+            source[start + 14] == 121 { return true }
+        // bytebuf_reserve
+        if source[start] == 98 and
+            source[start + 1] == 121 and
+            source[start + 2] == 116 and
+            source[start + 3] == 101 and
+            source[start + 4] == 98 and
+            source[start + 5] == 117 and
+            source[start + 6] == 102 and
+            source[start + 7] == 95 and
+            source[start + 8] == 114 and
+            source[start + 9] == 101 and
+            source[start + 10] == 115 and
+            source[start + 11] == 101 and
+            source[start + 12] == 114 and
+            source[start + 13] == 118 and
+            source[start + 14] == 101 { return true }
+        return false
+    }
+    if length == 16 {
+        // arena_from_slice
+        if source[start] == 97 and
+            source[start + 1] == 114 and
+            source[start + 2] == 101 and
+            source[start + 3] == 110 and
+            source[start + 4] == 97 and
+            source[start + 5] == 95 and
+            source[start + 6] == 102 and
+            source[start + 7] == 114 and
+            source[start + 8] == 111 and
+            source[start + 9] == 109 and
+            source[start + 10] == 95 and
+            source[start + 11] == 115 and
+            source[start + 12] == 108 and
+            source[start + 13] == 105 and
+            source[start + 14] == 99 and
+            source[start + 15] == 101 { return true }
+        // bytebuf_capacity
+        if source[start] == 98 and
+            source[start + 1] == 121 and
+            source[start + 2] == 116 and
+            source[start + 3] == 101 and
+            source[start + 4] == 98 and
+            source[start + 5] == 117 and
+            source[start + 6] == 102 and
+            source[start + 7] == 95 and
+            source[start + 8] == 99 and
+            source[start + 9] == 97 and
+            source[start + 10] == 112 and
+            source[start + 11] == 97 and
+            source[start + 12] == 99 and
+            source[start + 13] == 105 and
+            source[start + 14] == 116 and
+            source[start + 15] == 121 { return true }
+        // key_policy_check
+        if source[start] == 107 and
+            source[start + 1] == 101 and
+            source[start + 2] == 121 and
+            source[start + 3] == 95 and
+            source[start + 4] == 112 and
+            source[start + 5] == 111 and
+            source[start + 6] == 108 and
+            source[start + 7] == 105 and
+            source[start + 8] == 99 and
+            source[start + 9] == 121 and
+            source[start + 10] == 95 and
+            source[start + 11] == 99 and
+            source[start + 12] == 104 and
+            source[start + 13] == 101 and
+            source[start + 14] == 99 and
+            source[start + 15] == 107 { return true }
+        // live_allocations
+        if source[start] == 108 and
+            source[start + 1] == 105 and
+            source[start + 2] == 118 and
+            source[start + 3] == 101 and
+            source[start + 4] == 95 and
+            source[start + 5] == 97 and
+            source[start + 6] == 108 and
+            source[start + 7] == 108 and
+            source[start + 8] == 111 and
+            source[start + 9] == 99 and
+            source[start + 10] == 97 and
+            source[start + 11] == 116 and
+            source[start + 12] == 105 and
+            source[start + 13] == 111 and
+            source[start + 14] == 110 and
+            source[start + 15] == 115 { return true }
+        // native_allocator
+        if source[start] == 110 and
+            source[start + 1] == 97 and
+            source[start + 2] == 116 and
+            source[start + 3] == 105 and
+            source[start + 4] == 118 and
+            source[start + 5] == 101 and
+            source[start + 6] == 95 and
+            source[start + 7] == 97 and
+            source[start + 8] == 108 and
+            source[start + 9] == 108 and
+            source[start + 10] == 111 and
+            source[start + 11] == 99 and
+            source[start + 12] == 97 and
+            source[start + 13] == 116 and
+            source[start + 14] == 111 and
+            source[start + 15] == 114 { return true }
+        // system_allocator
+        if source[start] == 115 and
+            source[start + 1] == 121 and
+            source[start + 2] == 115 and
+            source[start + 3] == 116 and
+            source[start + 4] == 101 and
+            source[start + 5] == 109 and
+            source[start + 6] == 95 and
+            source[start + 7] == 97 and
+            source[start + 8] == 108 and
+            source[start + 9] == 108 and
+            source[start + 10] == 111 and
+            source[start + 11] == 99 and
+            source[start + 12] == 97 and
+            source[start + 13] == 116 and
+            source[start + 14] == 111 and
+            source[start + 15] == 114 { return true }
+        return false
+    }
+    if length == 17 {
+        // allocator_reserve
+        if source[start] == 97 and
+            source[start + 1] == 108 and
+            source[start + 2] == 108 and
+            source[start + 3] == 111 and
+            source[start + 4] == 99 and
+            source[start + 5] == 97 and
+            source[start + 6] == 116 and
+            source[start + 7] == 111 and
+            source[start + 8] == 114 and
+            source[start + 9] == 95 and
+            source[start + 10] == 114 and
+            source[start + 11] == 101 and
+            source[start + 12] == 115 and
+            source[start + 13] == 101 and
+            source[start + 14] == 114 and
+            source[start + 15] == 118 and
+            source[start + 16] == 101 { return true }
+        return false
+    }
+    if length == 18 {
+        // buffer_swap_remove
+        if source[start] == 98 and
+            source[start + 1] == 117 and
+            source[start + 2] == 102 and
+            source[start + 3] == 102 and
+            source[start + 4] == 101 and
+            source[start + 5] == 114 and
+            source[start + 6] == 95 and
+            source[start + 7] == 115 and
+            source[start + 8] == 119 and
+            source[start + 9] == 97 and
+            source[start + 10] == 112 and
+            source[start + 11] == 95 and
+            source[start + 12] == 114 and
+            source[start + 13] == 101 and
+            source[start + 14] == 109 and
+            source[start + 15] == 111 and
+            source[start + 16] == 118 and
+            source[start + 17] == 101 { return true }
+        // bytebuf_into_bytes
+        if source[start] == 98 and
+            source[start + 1] == 121 and
+            source[start + 2] == 116 and
+            source[start + 3] == 101 and
+            source[start + 4] == 98 and
+            source[start + 5] == 117 and
+            source[start + 6] == 102 and
+            source[start + 7] == 95 and
+            source[start + 8] == 105 and
+            source[start + 9] == 110 and
+            source[start + 10] == 116 and
+            source[start + 11] == 111 and
+            source[start + 12] == 95 and
+            source[start + 13] == 98 and
+            source[start + 14] == 121 and
+            source[start + 15] == 116 and
+            source[start + 16] == 101 and
+            source[start + 17] == 115 { return true }
+        return false
+    }
+    if length == 20 {
+        // bytebuf_append_slice
+        if source[start] == 98 and
+            source[start + 1] == 121 and
+            source[start + 2] == 116 and
+            source[start + 3] == 101 and
+            source[start + 4] == 98 and
+            source[start + 5] == 117 and
+            source[start + 6] == 102 and
+            source[start + 7] == 95 and
+            source[start + 8] == 97 and
+            source[start + 9] == 112 and
+            source[start + 10] == 112 and
+            source[start + 11] == 101 and
+            source[start + 12] == 110 and
+            source[start + 13] == 100 and
+            source[start + 14] == 95 and
+            source[start + 15] == 115 and
+            source[start + 16] == 108 and
+            source[start + 17] == 105 and
+            source[start + 18] == 99 and
+            source[start + 19] == 101 { return true }
+        return false
+    }
+    if length == 21 {
+        // bytebuf_with_capacity
+        if source[start] == 98 and
+            source[start + 1] == 121 and
+            source[start + 2] == 116 and
+            source[start + 3] == 101 and
+            source[start + 4] == 98 and
+            source[start + 5] == 117 and
+            source[start + 6] == 102 and
+            source[start + 7] == 95 and
+            source[start + 8] == 119 and
+            source[start + 9] == 105 and
+            source[start + 10] == 116 and
+            source[start + 11] == 104 and
+            source[start + 12] == 95 and
+            source[start + 13] == 99 and
+            source[start + 14] == 97 and
+            source[start + 15] == 112 and
+            source[start + 16] == 97 and
+            source[start + 17] == 99 and
+            source[start + 18] == 105 and
+            source[start + 19] == 116 and
+            source[start + 20] == 121 { return true }
+        return false
+    }
+    if length == 24 {
+        // bytebuf_with_capacity_in
+        if source[start] == 98 and
+            source[start + 1] == 121 and
+            source[start + 2] == 116 and
+            source[start + 3] == 101 and
+            source[start + 4] == 98 and
+            source[start + 5] == 117 and
+            source[start + 6] == 102 and
+            source[start + 7] == 95 and
+            source[start + 8] == 119 and
+            source[start + 9] == 105 and
+            source[start + 10] == 116 and
+            source[start + 11] == 104 and
+            source[start + 12] == 95 and
+            source[start + 13] == 99 and
+            source[start + 14] == 97 and
+            source[start + 15] == 112 and
+            source[start + 16] == 97 and
+            source[start + 17] == 99 and
+            source[start + 18] == 105 and
+            source[start + 19] == 116 and
+            source[start + 20] == 121 and
+            source[start + 21] == 95 and
+            source[start + 22] == 105 and
+            source[start + 23] == 110 { return true }
+        return false
+    }
+    if length == 31 {
+        // allocator_bytebuf_with_capacity
+        if source[start] == 97 and
+            source[start + 1] == 108 and
+            source[start + 2] == 108 and
+            source[start + 3] == 111 and
+            source[start + 4] == 99 and
+            source[start + 5] == 97 and
+            source[start + 6] == 116 and
+            source[start + 7] == 111 and
+            source[start + 8] == 114 and
+            source[start + 9] == 95 and
+            source[start + 10] == 98 and
+            source[start + 11] == 121 and
+            source[start + 12] == 116 and
+            source[start + 13] == 101 and
+            source[start + 14] == 98 and
+            source[start + 15] == 117 and
+            source[start + 16] == 102 and
+            source[start + 17] == 95 and
+            source[start + 18] == 119 and
+            source[start + 19] == 105 and
+            source[start + 20] == 116 and
+            source[start + 21] == 104 and
+            source[start + 22] == 95 and
+            source[start + 23] == 99 and
+            source[start + 24] == 97 and
+            source[start + 25] == 112 and
+            source[start + 26] == 97 and
+            source[start + 27] == 99 and
+            source[start + 28] == 105 and
+            source[start + 29] == 116 and
+            source[start + 30] == 121 { return true }
+        return false
+    }
+    return false
+}
+
+// frontend.TYPES: a type used as a value is E130.
+// Generated from frontend.py; byte tests keep the check allocation-free.
+export fn type_name(source: []u8, start: usize, length: usize) -> bool {
+    if length == 2 {
+        // u8
+        if source[start] == 117 and
+            source[start + 1] == 56 { return true }
+        return false
+    }
+    if length == 3 {
+        // i32
+        if source[start] == 105 and
+            source[start + 1] == 51 and
+            source[start + 2] == 50 { return true }
+        // i64
+        if source[start] == 105 and
+            source[start + 1] == 54 and
+            source[start + 2] == 52 { return true }
+        // u32
+        if source[start] == 117 and
+            source[start + 1] == 51 and
+            source[start + 2] == 50 { return true }
+        // u64
+        if source[start] == 117 and
+            source[start + 1] == 54 and
+            source[start + 2] == 52 { return true }
+        // f32
+        if source[start] == 102 and
+            source[start + 1] == 51 and
+            source[start + 2] == 50 { return true }
+        // f64
+        if source[start] == 102 and
+            source[start + 1] == 54 and
+            source[start + 2] == 52 { return true }
+        // str
+        if source[start] == 115 and
+            source[start + 1] == 116 and
+            source[start + 2] == 114 { return true }
+        return false
+    }
+    if length == 4 {
+        // bool
+        if source[start] == 98 and
+            source[start + 1] == 111 and
+            source[start + 2] == 111 and
+            source[start + 3] == 108 { return true }
+        // void
+        if source[start] == 118 and
+            source[start + 1] == 111 and
+            source[start + 2] == 105 and
+            source[start + 3] == 100 { return true }
+        // Type
+        if source[start] == 84 and
+            source[start + 1] == 121 and
+            source[start + 2] == 112 and
+            source[start + 3] == 101 { return true }
+        return false
+    }
+    if length == 5 {
+        // usize
+        if source[start] == 117 and
+            source[start + 1] == 115 and
+            source[start + 2] == 105 and
+            source[start + 3] == 122 and
+            source[start + 4] == 101 { return true }
+        // Arena
+        if source[start] == 65 and
+            source[start + 1] == 114 and
+            source[start + 2] == 101 and
+            source[start + 3] == 110 and
+            source[start + 4] == 97 { return true }
+        return false
+    }
+    if length == 7 {
+        // ByteBuf
+        if source[start] == 66 and
+            source[start + 1] == 121 and
+            source[start + 2] == 116 and
+            source[start + 3] == 101 and
+            source[start + 4] == 66 and
+            source[start + 5] == 117 and
+            source[start + 6] == 102 { return true }
+        return false
+    }
+    if length == 9 {
+        // Allocator
+        if source[start] == 65 and
+            source[start + 1] == 108 and
+            source[start + 2] == 108 and
+            source[start + 3] == 111 and
+            source[start + 4] == 99 and
+            source[start + 5] == 97 and
+            source[start + 6] == 116 and
+            source[start + 7] == 111 and
+            source[start + 8] == 114 { return true }
+        return false
+    }
+    if length == 15 {
+        // NativeAllocator
+        if source[start] == 78 and
+            source[start + 1] == 97 and
+            source[start + 2] == 116 and
+            source[start + 3] == 105 and
+            source[start + 4] == 118 and
+            source[start + 5] == 101 and
+            source[start + 6] == 65 and
+            source[start + 7] == 108 and
+            source[start + 8] == 108 and
+            source[start + 9] == 111 and
+            source[start + 10] == 99 and
+            source[start + 11] == 97 and
+            source[start + 12] == 116 and
+            source[start + 13] == 111 and
+            source[start + 14] == 114 { return true }
+        // SystemAllocator
+        if source[start] == 83 and
+            source[start + 1] == 121 and
+            source[start + 2] == 115 and
+            source[start + 3] == 116 and
+            source[start + 4] == 101 and
+            source[start + 5] == 109 and
+            source[start + 6] == 65 and
+            source[start + 7] == 108 and
+            source[start + 8] == 108 and
+            source[start + 9] == 111 and
+            source[start + 10] == 99 and
+            source[start + 11] == 97 and
+            source[start + 12] == 116 and
+            source[start + 13] == 111 and
+            source[start + 14] == 114 { return true }
+        return false
+    }
+    return false
+}
