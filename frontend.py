@@ -2638,6 +2638,9 @@ class Checker:
             # no owner is created, dropped or duplicated by the store.
             plain_field = left.kind == "member" and self.plain_value(ty)
             self.mutable(left, owning_ok=plain_field)
+            # Ownership admits only field places; every engine destroys the old owner first.
+            from ownership import owns
+            if owns(ty, self.records): n.attrs["replaces_owner"] = True
             if left.kind == "member" and ty.name == "slice" and self.view_record(left.children[0].attrs.get("resolved")):
                 self.fail("E245", f"View field {left.value} is fixed at construction", left)
             if left.kind == "name" and self.view_record(ty):
