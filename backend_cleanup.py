@@ -175,6 +175,9 @@ class Owner:
     ty: Ty
     temporary: bool = False
     forgotten: bool = False
+    # The IR node whose value a temporary owner holds, so a move of that node
+    # forgets this owner whatever local the backend copied its address into.
+    identity: object = None
 
 
 @dataclass(frozen=True)
@@ -189,8 +192,8 @@ class Scope:
     owners: list[Owner] = field(default_factory=list)
     defers: list[Deferred] = field(default_factory=list)
 
-    def add_owner(self, value, ty: Ty, temporary=False) -> Owner:
-        owner = Owner(value, ty, temporary)
+    def add_owner(self, value, ty: Ty, temporary=False, identity=None) -> Owner:
+        owner = Owner(value, ty, temporary, identity=identity)
         self.owners.append(owner)
         return owner
 
@@ -237,14 +240,16 @@ class CleanupScheduler:
         """Remove a scope after the caller has emitted its cleanup."""
         return self.scopes.pop()
 
-    def forget(self, value) -> None:
+    def forget(self, value=None, *, identity=None) -> None:
         """Stop tracking an owner the frontend proved moved or already destroyed.
 
         Only Drop owners are forgotten: E332 rules out conditional moves, so the
         emission point of the move or last-use drop decides it statically.
         """
         for scope in self.scopes:
-            scope.owners = [replace(owner, forgotten=True) if owner.value == value else owner for owner in scope.owners]
+            scope.owners = [replace(owner, forgotten=True) if owner.value == value
+                            or (identity is not None and owner.identity is identity) else owner
+                            for owner in scope.owners]
 
     def forgotten(self, value) -> bool:
         return any(owner.forgotten and owner.value == value for scope in self.scopes for owner in scope.owners)

@@ -435,7 +435,6 @@ class MemoryEmitter(FunctionEmitter):
         self.frame = self.local(Ty("u32"))
         self.setup = b""
         self.cleanup = CleanupScheduler()
-        self.owner_aliases = {}
         self.cleanup.push()
         self.loop_depths = []
         self.bindings = {}
@@ -1015,24 +1014,11 @@ class MemoryEmitter(FunctionEmitter):
         # Not a lone temporary: copy it into a slot of its own, as transfer does.
         address = self.slot(ty)
         code, original = self.tee(address + code, ty)
-        return code + self.store_value(ty) + self.clear(local_get(original), ty), address
+        return code + self.store_value(ty) + self.clear(local_get(original), ty, n), address
 
     def capture(self, code, ty):
         index = self.local(ty)
-        self.note_owner_alias(code, index)
         return code + local_set(index), index
-
-    def note_owner_alias(self, code, index):
-        """Remember that local index holds a Drop owner's address, so clearing it forgets that owner.
-
-        A moved-from value is cleared through such a copy; the owner it names is
-        known only by the code that produced the address."""
-        if not self.cleanup.scopes: return
-        for scope in self.cleanup.scopes:
-            for owner in scope.owners:
-                if isinstance(owner.value, bytes) and self.backend.destruction.calls_drop(owner.ty):
-                    if code == owner.value or (owner.value[:1] == bytes([LOCAL_GET]) and code.endswith(local_tee(owner.value[1]) if len(owner.value) == 2 else b"\xff\xff")):
-                        self.owner_aliases[local_get(index)] = owner.value
 
     def reuse(self, code, ty):
         """capture(), except that a bare local read is used where it lies.
@@ -1047,7 +1033,6 @@ class MemoryEmitter(FunctionEmitter):
     def tee(self, code, ty):
         """Capture a value its first reader consumes straight from the stack."""
         index = self.local(ty)
-        self.note_owner_alias(code, index)
         return code + local_tee(index), index
 
     def owns(self, ty):
@@ -1098,11 +1083,20 @@ class MemoryEmitter(FunctionEmitter):
             return None
         return held
 
-    def clear(self, address, ty):
+    def clear(self, address, ty, source=None):
+        """Zero a moved-from owner; source is the IR node whose value moved.
+
+        A Drop owner is forgotten by identity: a named one by its binding's
+        address, a temporary by the node that produced it."""
         if not self.owns(ty):
             return b""
         if self.backend.destruction.calls_drop(ty):
-            self.cleanup.forget(self.owner_aliases.get(address, address))
+            if source is not None and source.kind == "prefix" and source.value == "move":
+                self.cleanup.forget(identity=source)
+                source = source.children[0]
+            if source is not None and source.kind == "name" and source.value in self.env:
+                self.cleanup.forget(self.env[source.value])
+            self.cleanup.forget(address, identity=source)
         # A moved-from place is not read again before it is rewritten whole,
         # except by its scope's destroy: clear only the words that destroy
         # reads when they are known without a tag.
@@ -1468,7 +1462,7 @@ class MemoryEmitter(FunctionEmitter):
         code = self.emit_expr(n)
         if owner:
             code, result = self.tee(code, ty)
-            self.cleanup.current.add_owner(local_get(result), ty, temporary=True)
+            self.cleanup.current.add_owner(local_get(result), ty, temporary=True, identity=n)
         return code
 
     def moved_place(self, n):
@@ -1491,10 +1485,10 @@ class MemoryEmitter(FunctionEmitter):
         moved = self.moved_place(n)
         if source == target:
             code, original = self.tee(destination + (self.expr(n) if moved is None else moved), source)
-            return code + self.store_value(target) + self.clear(local_get(original), source)
+            return code + self.store_value(target) + self.clear(local_get(original), source, n)
         code, original = self.capture(self.expr(n) if moved is None else moved, source)
         address = local_get(original)
-        return code + self.write(destination, self.adapt(address, source, target), target) + self.clear(address, source)
+        return code + self.write(destination, self.adapt(address, source, target), target) + self.clear(address, source, n)
 
     def zero_gaps(self, address, ty, written):
         """Clear the bytes of `ty` at `address` that no (offset, size) range in
@@ -1755,7 +1749,7 @@ class MemoryEmitter(FunctionEmitter):
             if adopted and scope is self.cleanup.current and len(scope.owners) == mark + 1:
                 del scope.owners[mark]
                 return code + payload
-            return code + self.read(payload, ty) + self.clear(local_get(original), source_type)
+            return code + self.read(payload, ty) + self.clear(local_get(original), source_type, source)
         if k == "binary" and n.value == "!=" and self.held_probe(n) is not None:
             # (h catch A) != (h catch B) with A != B is true exactly when h holds a failure.
             return local_get(self.held_probe(n).failed)
@@ -1778,7 +1772,7 @@ class MemoryEmitter(FunctionEmitter):
                 payload = add_offset(local_get(original), self.layout(source_type).offset("value"))
                 value = payload if is_aggregate(ty) else payload + load(ty)
                 code += OP["else"] + self.write(result, value, ty)
-            code += OP["end"] + self.clear(local_get(original), source_type)
+            code += OP["end"] + self.clear(local_get(original), source_type, left)
             if result is None:
                 return code
             return code + (result if is_aggregate(ty) else result + load(ty))
@@ -1863,7 +1857,7 @@ class MemoryEmitter(FunctionEmitter):
                 source = operand.attrs["resolved"]
                 value = self.adapt(local_get(slot), source, targets[i])
                 code += self.write(add_offset(destination, offset), value, targets[i])
-                code += self.clear(local_get(slot), source)
+                code += self.clear(local_get(slot), source, operand)
             return code + destination
         if k == "member":
             source = n.children[0]
@@ -1904,7 +1898,7 @@ class MemoryEmitter(FunctionEmitter):
             if not self.tag_known(n):
                 code += trap_if(test + OP["i32.eqz"])
             payload = add_offset(local_get(base), self.layout(source_type).offset("payload", "v_" + str(n.attrs["tag"])))
-            return code + self.read(payload, ty) + self.clear(local_get(base), source_type)
+            return code + self.read(payload, ty) + self.clear(local_get(base), source_type, source)
         if k == "binary" and n.value in {"==", "!="} and is_aggregate(n.children[0].attrs["resolved"]):
             code = self.byte_equality(*n.children)
             if code is None:
@@ -1915,7 +1909,7 @@ class MemoryEmitter(FunctionEmitter):
         if k == "prefix" and n.value == "move":
             source = n.children[0]
             code, place = self.reuse(self.place(source), Ty("u32"))
-            return code + self.read(local_get(place), ty) + self.clear(local_get(place), ty)
+            return code + self.read(local_get(place), ty) + self.clear(local_get(place), ty, source)
         return super().expr(n)
 
     def allocate_buffer(self, n, args, name):
@@ -2040,7 +2034,7 @@ class MemoryEmitter(FunctionEmitter):
             code += self.zero(result, ty)
         code += length + capacity + OP["i64.eq"] + OP["if"] + BLOCK_VOID
         if value is not None:
-            code += self.destroy(value, element) + self.clear(value, element)
+            code += self.destroy(value, element) + self.clear(value, element, item)
         if propagate:
             target = self.fn.attrs["return"]
             if self.ires:
@@ -2063,7 +2057,7 @@ class MemoryEmitter(FunctionEmitter):
                 code += self.write(add_offset(local_get(slot), offset), local_get(local), target)
         else:
             code += self.write(self.element(buffer, buffer_ty, length), value, element)
-            code += self.clear(value, element)
+            code += self.clear(value, element, item)
         if result is not None and ty.elem != VOID:
             code += result + length + OP["i32.wrap_i64"] + store(ty.elem, self.layout(ty).offset("value"))
         code += buffer + length + const(1, "i64") + OP["i64.add"] + store(Ty("usize"), layout.offset("len"))
@@ -2327,7 +2321,7 @@ class MemoryEmitter(FunctionEmitter):
         code += result + local_get(length) + store(Ty("usize"), layout.offset("len"))
         code += result + local_get(length) + store(Ty("usize"), layout.offset("capacity"))
         code += OP["else"] + self.data(address, source_ty) + call(self.backend.allocator.release)
-        return code + OP["end"] + self.clear(address, source_ty) + result
+        return code + OP["end"] + self.clear(address, source_ty, operand) + result
 
     def invoke(self, n, into=None):
         code = self.invoke_call(n, into)
@@ -2575,7 +2569,7 @@ class MemoryEmitter(FunctionEmitter):
                 code += part
             elif step.kind == StepKind.CLEAR_SOURCE:
                 if not (i in fresh and staged.get(i) is fresh[i]):
-                    code += self.clear(local_get(originals[i]), step.source_type)
+                    code += self.clear(local_get(originals[i]), step.source_type, actuals[i])
             elif step.kind == StepKind.HANDOFF_OWNER:
                 pending = local_get(values[i])
                 owners = self.cleanup.current.owners
@@ -2587,7 +2581,7 @@ class MemoryEmitter(FunctionEmitter):
                     del owners[position]
                     continue
                 part, values[i] = self.capture(self.read(pending, step.target_type), step.target_type)
-                code += part + self.clear(pending, step.target_type)
+                code += part + self.clear(pending, step.target_type, actuals[i])
             elif step.kind in {StepKind.CAPTURE_ADDRESS, StepKind.CAPTURE_VALUE}:
                 pass
             elif step.kind == StepKind.INVOKE:
@@ -2809,7 +2803,7 @@ class MemoryEmitter(FunctionEmitter):
                 code += self.write(slot, field if is_aggregate(fty) else field + load(fty), fty)
                 bound.append((b, slot, fty))
             if n.attrs["owning"]:
-                code += self.clear(local_get(source), record)
+                code += self.clear(local_get(source), record, n.children[0])
             for b, slot, fty in bound:
                 self.env[b.value] = slot
                 if self.owns(fty):
