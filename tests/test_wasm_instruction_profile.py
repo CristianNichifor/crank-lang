@@ -5,7 +5,7 @@ import shutil
 import unittest
 
 from wasm_binary import (Module, OP, BLOCK_VOID, call, const, global_get, global_set, local_get,
-                         local_set, memory_copy, memory_op, uleb)
+                         local_set, memory_copy, memory_fill, memory_op, uleb)
 import wasm_instruction_profile as profile
 from test_borrowing_workload import SOURCE, expected_digest
 
@@ -26,6 +26,7 @@ def counting_module():
     code += local_get(0) + OP['i64.eqz'] + OP['br_if'] + uleb(1)
     code += const(0, 'i32') + const(0, 'i32') + memory_op('i32.load') + memory_op('i32.store')
     code += const(64, 'i32') + const(0, 'i32') + const(8, 'i32') + memory_copy()
+    code += const(128, 'i32') + const(0, 'i32') + const(5, 'i32') + memory_fill()
     code += local_get(0) + const(0, 'i64') + OP['i64.lt_s'] + OP['if'] + BLOCK_VOID + OP['unreachable'] + OP['end']
     code += local_get(0) + call(helper) + local_set(0)
     code += OP['br'] + uleb(0) + OP['end'] + OP['end']
@@ -41,9 +42,10 @@ class InstructionProfileTests(unittest.TestCase):
         low, high = profile.run(binary, 'work', (3, 10), stack_global=stack, names=names)
         self.assertEqual((low['value'], high['value']), ('7', '7'))
         rows = {row['name']: row for row in profile.per_iteration(low, high).values()}
-        expected = {'local': 4, 'compare': 2, 'control': 2, 'const': 6, 'load': 1, 'store': 1,
-                    'memory_copy': 1, 'trap_guard': 1, 'call': 1, 'copy_bytes': 8, 'total': 19}
-        for name in (*profile.CLASSES, 'copy_bytes', 'total', 'entries'):
+        expected = {'local': 4, 'compare': 2, 'control': 2, 'const': 9, 'load': 1, 'store': 1,
+                    'memory_copy': 1, 'memory_fill': 1, 'trap_guard': 1, 'call': 1, 'copy_bytes': 8,
+                    'fill_bytes': 5, 'total': 23}
+        for name in (*profile.CLASSES, 'copy_bytes', 'fill_bytes', 'total', 'entries'):
             with self.subTest(function='work', name=name):
                 self.assertEqual(rows['work'][name], Fraction(expected.get(name, 0)))
         self.assertEqual({name: rows['helper'][name] for name in ('entries', 'local', 'const', 'arithmetic', 'total')},
@@ -52,7 +54,8 @@ class InstructionProfileTests(unittest.TestCase):
         classes = high['functions'][max(names)]['classes']
         self.assertEqual((classes['frame_setup'], classes['sp_get'], classes['sp_set']), (4, 1, 1))
         self.assertEqual(high['functions'][max(names)]['copy_bytes'], 80)
-        self.assertEqual(profile.totals(profile.per_iteration(low, high))['total'], 22)
+        self.assertEqual(high['functions'][max(names)]['fill_bytes'], 50)
+        self.assertEqual(profile.totals(profile.per_iteration(low, high))['total'], 26)
 
     def test_dead_code_and_unknown_opcodes(self):
         module = Module()
