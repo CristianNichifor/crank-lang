@@ -177,6 +177,37 @@ export fn probe()->usize {return keep() catch 0}
     def test_arena_backed_field_replacement_destroys_the_old_owner_once(self):
         self.compare(ARENA_FIELD_REPLACE, (3 + 4 + 5 + 6) * 1000 + 4 * 100 + 3 * 10)
 
+    def test_native_live_counter_sees_each_old_owner_destroyed_once(self):
+        # Read uni_live_allocations through the native module only: equal
+        # counts after each replacement mean no leak, and a second destroy of
+        # the same owner would drop the count below the starting value.
+        import tempfile
+        from backend import build, native_call
+        source = ARENA_FIELD_REPLACE[:ARENA_FIELD_REPLACE.index('export fn probe')] + '''fn steps()->!usize {
+    mut a=try arena(4096)
+    mut h=Holder{id:1,bytes:try fill(mut a,2)}
+    let start=live_allocations()
+    mut same:usize=0
+    mut i:usize=0
+    while i<8 {
+        h.bytes=try fill(mut a,i+1)
+        if live_allocations()==start { same+=1 }
+        i+=1
+    }
+    h.bytes=try buffer_reserve(u8,3)
+    // Read h after the count: an owner dies at its last use.
+    let now=live_allocations()
+    if now==start { same+=buffer_capacity(h.bytes)-2 }
+    return same
+}
+export fn probe()->usize {let same=steps() catch 0 return same*10+live_allocations()}
+'''
+        ir = self.compile(source)
+        with tempfile.TemporaryDirectory() as directory:
+            build(ir, directory, target='native', optimize=True)
+            for _ in range(3):
+                self.assertEqual(native_call(directory, 'probe', []), 90)
+
     def test_arena_field_replacement_records_the_destroyed_roots(self):
         from arena_provenance import ArenaCleanupVerifier, walk
         from frontend import Fault
