@@ -106,6 +106,41 @@ class DirectWasmBackend:
 
     internal_results = internal_result_ids = frozenset()
 
+    def drop_unreached_formatter_functions(self):
+        """Keep only the core/format_float functions a printed float width calls.
+
+        The formatter is compiled in whole, but a program that prints only
+        f64 never runs the f32 path; dropping it before function indices are
+        reserved keeps its code out of the module. User functions stay, so
+        every one of them is still checked and emitted.
+        """
+        functions = self.ir.functions
+        entries = [name for name in self.float_formatter.values() if name in functions]
+        if not entries:
+            return
+        source = functions[entries[0]].token.file
+        owned = {name for name, fn in functions.items() if fn.token.file == source}
+        pending = [self.float_formatter[f"append_f{width}_bits"] for width in self.float_writers]
+        reached = set()
+        while pending:
+            name = pending.pop()
+            if name in reached or name not in owned:
+                continue
+            reached.add(name)
+            nodes = [functions[name]]
+            while nodes:
+                node = nodes.pop()
+                if node.kind == "call":
+                    pending.append(self.ir.call_parts(node)[0])
+                attrs = node.attrs
+                nodes.extend(node.children)
+                nodes.extend(attrs.get("body", ()))
+                nodes.extend(attrs.get("else", ()))
+                if "fields" in attrs:
+                    nodes.extend(attrs["fields"].values())
+        for name in owned - reached:
+            del functions[name]
+
     def signature(self, fn):
         params, result = signature(fn)
         return (params[1:], "i32") if id(fn) in self.internal_result_ids else (params, result)
@@ -324,6 +359,8 @@ class DirectWasmBackend:
             # Intern formatting data and declare imports before fixing the heap base
             # and reserving indices for allocator, I/O and language functions.
             install_io_imports(self)
+        if self.float_formatter is not None:
+            self.drop_unreached_formatter_functions()
         # WASI preview 1 hosts read and write through the exported "memory".
         if self.memory or self.wasm_memory_pages is not None or self.wasi:
             pages = max(MEMORY_PAGES, (self.pool_end + WASM_PAGE_BYTES - 1) // WASM_PAGE_BYTES)
