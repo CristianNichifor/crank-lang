@@ -4,5 +4,5 @@ fn first(comptime N: usize, values: []i32) -> []i32 where N <= 8 {
 }
 fn main() {
     let data = [1]i32 {1}
-    print(first(2,data))
+    print(first(2, data))
 }

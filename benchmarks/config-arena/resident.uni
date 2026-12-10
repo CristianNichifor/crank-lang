@@ -1,40 +1,40 @@
 // Benchmark-only evaluator: resident input acquisition and report formatting
 // belong to the host. A fresh parser Arena and all cleanup remain in each call.
-import core.config_arena.{parse,ParseResult,Entry,DiagnosticKind}
+import core.config_arena.{parse, ParseResult, Entry, DiagnosticKind}
 import core.owned_list.{List}
 
 type ResidentReport {
-    status:i32, diagnostic:i32, start:usize, end:usize,
-    entries:usize, section_bytes:usize, key_bytes:usize, value_bytes:usize, digest:u32
+    status: i32, diagnostic: i32, start: usize, end: usize,
+    entries: usize, section_bytes: usize, key_bytes: usize, value_bytes: usize, digest: u32
 }
 
-fn blank(status:i32, diagnostic:i32, start:usize, end:usize)->ResidentReport {
-    return ResidentReport{status:status,diagnostic:diagnostic,start:start,end:end,
-        entries:0,section_bytes:0,key_bytes:0,value_bytes:0,digest:0}
+fn blank(status: i32, diagnostic: i32, start: usize, end: usize) -> ResidentReport {
+    return ResidentReport {status: status, diagnostic: diagnostic, start: start, end: end,
+        entries: 0, section_bytes: 0, key_bytes: 0, value_bytes: 0, digest: 0}
 }
 
-fn fold_field(seed:u32, bytes:[]u8)->u32 {
-    mut digest=seed
-    for byte in bytes {digest=(digest*257+(byte as u32))%65521}
-    return (digest*257)%65521
+fn fold_field(seed: u32, bytes: []u8) -> u32 {
+    mut digest = seed
+    for byte in bytes {digest = (digest * 257 + (byte as u32)) % 65521}
+    return (digest * 257) % 65521
 }
 
-fn summarize(entries:List(Entry))->ResidentReport {
-    mut report=blank(0,0,0,0)
-    report.entries=entries.storage.len
-    report.digest=1
+fn summarize(entries: List(Entry)) -> ResidentReport {
+    mut report = blank(0, 0, 0, 0)
+    report.entries = entries.storage.len
+    report.digest = 1
     for item in entries.storage {
-        report.section_bytes+=item.section.len
-        report.key_bytes+=item.key.len
-        report.value_bytes+=item.value.len
-        report.digest=fold_field(report.digest,item.section)
-        report.digest=fold_field(report.digest,item.key)
-        report.digest=fold_field(report.digest,item.value)
+        report.section_bytes += item.section.len
+        report.key_bytes += item.key.len
+        report.value_bytes += item.value.len
+        report.digest = fold_field(report.digest, item.section)
+        report.digest = fold_field(report.digest, item.key)
+        report.digest = fold_field(report.digest, item.value)
     }
     return report
 }
 
-fn diagnostic_code(kind:DiagnosticKind)->i32 {
+fn diagnostic_code(kind: DiagnosticKind) -> i32 {
     match kind {
         DiagnosticKind.InvalidUtf8 {return 1}
         DiagnosticKind.Syntax {return 2}
@@ -43,19 +43,19 @@ fn diagnostic_code(kind:DiagnosticKind)->i32 {
     }
 }
 
-fn work(input:[]u8,budget:usize)->!ResidentReport {
-    mut space=try arena(budget)
-    let parsed=try parse(mut space,input)
+fn work(input: []u8, budget: usize) -> !ResidentReport {
+    mut space = try arena(budget)
+    let parsed = try parse(mut space, input)
     match move parsed {
         ParseResult.Parsed(entries) {return summarize(move entries)}
         ParseResult.Invalid(problem) {
-            return blank(1,diagnostic_code(problem.kind),problem.start,problem.end)
+            return blank(1, diagnostic_code(problem.kind), problem.start, problem.end)
         }
     }
 }
 
-fn resident_evaluate(input:[]u8,budget:usize)->!ResidentReport {
-    let report=work(input,budget)
-    assert_eq(live_allocations(),0)
+fn resident_evaluate(input: []u8, budget: usize) -> !ResidentReport {
+    let report = work(input, budget)
+    assert_eq(live_allocations(), 0)
     return report
 }

@@ -14,7 +14,7 @@ export fn reserve(buf: mut ByteBuf, additional: usize) -> !void {
 }
 
 export fn append_byte(buf: mut ByteBuf, value: u8) -> !void {
-    let one = [1]u8{value}
+    let one = [1]u8 {value}
     return bytebuf_append_slice(mut buf, one)
 }
 
