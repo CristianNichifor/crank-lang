@@ -104,7 +104,11 @@ shared = "../shared"
 ```
 
 - CLI flags override the config file; paths in the file are relative to it.
-- `base`, `core` and `vendor` cannot be rebound.
+- `project:` is implicit and cannot be rebound: it is the directory that holds
+  the nearest `crank.toml` at or above the entry file, or the entry file's
+  directory when there is none. `import "project:foo/bar"` binds `bar` from
+  `foo/bar.uni` under that directory, from any file of the build.
+- `base`, `core`, `vendor` and `project` cannot be rebound.
 - Two names may not resolve to the same directory, so a file has one identity.
 - A root must exist when the build starts; the table is fixed for the build.
 - A table that breaks one of these rules is E296, reported at the first

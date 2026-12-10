@@ -182,7 +182,8 @@ class CollectionRootTests(unittest.TestCase):
             plain.write_text('import "core:text"\\nfn main() {}\\n')
             session.compile(plain)
             assert session._manifests[str(plain)].collections == ()
-            assert session._manifests[str(entry)].collections == (('geo', str(folder / 'moved')),)
+            assert session._manifests[str(entry)].collections == (
+                ('geo', str(folder / 'moved')), ('project', str(folder / 'app')))
         '''))
         run = subprocess.run([sys.executable, '-I', '-S', str(ROOT / 'semantic_session.py'), str(client)],
                              capture_output=True, text=True, timeout=120)

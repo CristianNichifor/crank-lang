@@ -120,6 +120,9 @@ COLLECTION_ROOTS = {"base": BUNDLED_CORE, "core": BUNDLED_CORE}
 BASE_MODULES = frozenset({"fixed_buffers", "pool", "views"})
 # vendor: is reserved and ships no binding yet, so it stays an unknown collection.
 RESERVED_COLLECTIONS = frozenset({"base", "core", "vendor"})
+# project: is implicit: the directory of the nearest crank.toml at or above the
+# entry file, or the entry file's own directory without one. It cannot be rebound.
+PROJECT_COLLECTION = "project"
 CONFIG_FILE = "crank.toml"
 _COLLECTION_NAME = re.compile(r"[A-Za-z_]\w*")
 # name -> absolute directory, from --collection name=dir. These override crank.toml.
@@ -144,7 +147,7 @@ def set_cli_collections(items):
 def _checked_collection_table(table):
     roots, owners = {}, {}
     for name in sorted(table):
-        if name in RESERVED_COLLECTIONS:
+        if name in RESERVED_COLLECTIONS or name == PROJECT_COLLECTION:
             raise ValueError(f"Collection {name} is built in and cannot be rebound")
         if not _COLLECTION_NAME.fullmatch(name):
             raise ValueError(f"Collection name {name!r} is not an identifier")
@@ -162,12 +165,15 @@ def named_collections(entry):
     """Named roots of the build that compiles entry: {name: resolved directory}, in name order.
 
     The table is the [collections] section of the nearest crank.toml at or
-    above the entry file, overridden by --collection flags. It is read only
+    above the entry file, overridden by --collection flags, plus the implicit
+    project root: that crank.toml's directory, or the entry file's directory
+    when there is none. It is read only
     when an import names a collection that is not built in, so a program
     without named roots does no extra file system work. Raises ValueError
     for a table that breaks a rule of docs/COLLECTIONS.md, Named roots.
     """
     table = {}
+    project = Path(entry).absolute().parent
     for folder in Path(entry).absolute().parents:
         config = folder / CONFIG_FILE
         if config.is_file():
@@ -179,9 +185,13 @@ def named_collections(entry):
             if not isinstance(section, dict) or not all(type(value) is str for value in section.values()):
                 raise ValueError(f"{config}: [collections] must map names to directory strings")
             table = {name: folder / value for name, value in section.items()}
+            project = folder
             break
     table.update(_cli_collections)
-    return _checked_collection_table(table)
+    roots = _checked_collection_table(table)
+    # The project root may also be a named root: it is not a second name the user chose.
+    roots[PROJECT_COLLECTION] = project.resolve()
+    return dict(sorted(roots.items()))
 
 
 def same_package(importer, target):
