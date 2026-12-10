@@ -25,6 +25,17 @@ INTS = ('i32', 'i64', 'u8', 'u64')
 BOUNDS = {'i32': (-(1 << 31), (1 << 31) - 1), 'i64': (-(1 << 63), (1 << 63) - 1),
           'u8': (0, 255), 'u64': (0, (1 << 64) - 1), 'usize': (0, (1 << 64) - 1)}
 RECORD = 'type Rec { x: i32, y: i64, z: u8 }'
+ENUM = 'enum Op { Keep, Add(i32), Scale(i64), Mark(Rec) }'
+# A fallible helper (fail/try) and its caller, called from main through catch.
+FALLIBLE = '''fn check(value: i32, limit: i32) -> !i32 {
+    if value > limit { return fail("over limit") }
+    return value
+}
+fn checked_pair(a: i32, b: i32) -> !i64 {
+    let first = try check(a, 100)
+    let second = try check(b, first)
+    return (first as i64) + (second as i64)
+}'''
 FIELDS = {'x': 'i32', 'y': 'i64', 'z': 'u8'}
 ARRAY_LEN = 4
 # Operand masks that keep checked arithmetic in range: sums, differences and
@@ -80,8 +91,8 @@ class Gen:
             if kind == 'logic':
                 return f'({self.expr(env, "bool", depth - 1)} {r.choice(("and", "or"))} {self.expr(env, "bool", depth - 1)})'
             return f'!({self.expr(env, "bool", depth - 1)})'
-        kind = r.choices(('arith', 'bits', 'shift', 'cast', 'field', 'index', 'len', 'call', 'neg'),
-                         (6, 3, 1, 3, 2, 2, 1, 2, 1))[0]
+        kind = r.choices(('arith', 'bits', 'shift', 'cast', 'field', 'index', 'len', 'call', 'neg', 'catch'),
+                         (6, 3, 1, 3, 2, 2, 1, 2, 1, 1))[0]
         if kind == 'arith':
             op = r.choices(('+', '-', '*', '/', '%'), (5, 4, 2, 1, 1))[0]
             return self.arith(self.operand(env, ty, depth - 1), op, self.expr(env, ty, depth - 1), ty)
@@ -125,6 +136,10 @@ class Gen:
                 args = ', '.join(self.argument(env, pty, depth - 1) for _, pty in params)
                 if args is not None:
                     return f'{name}({args})'
+        if kind == 'catch' and ty in ('i32', 'i64'):
+            call = (f'check({self.expr(env, "i32", depth - 1)}, {self.expr(env, "i32", depth - 1)})' if ty == 'i32'
+                    else f'checked_pair({self.expr(env, "i32", depth - 1)}, {self.expr(env, "i32", depth - 1)})')
+            return f'({call} catch {self.literal(ty)})'
         if kind == 'neg' and ty in ('i32', 'i64'):
             return f'-({self.operand(env, ty, depth - 1)})'
         return self.expr(env, ty, 0)
@@ -189,8 +204,8 @@ class Gen:
         pad = '    ' * indent
         r = self.rng
         for _ in range(r.randint(1, budget)):
-            kind = r.choices(('let', 'assign', 'if', 'while', 'for', 'field', 'store', 'slice'),
-                             (4, 4, 2 if depth else 0, 1 if depth else 0, 1 if depth else 0, 2, 1, 1))[0]
+            kind = r.choices(('let', 'assign', 'if', 'while', 'for', 'field', 'store', 'slice', 'match'),
+                             (4, 4, 2 if depth else 0, 1 if depth else 0, 1 if depth else 0, 2, 1, 1, 1))[0]
             if kind == 'let':
                 ty = r.choice(INTS + ('bool',))
                 name = self.fresh('v')
@@ -256,6 +271,22 @@ class Gen:
                 if not arrays:
                     continue
                 lines.append(f'{pad}{r.choice(arrays)}[{self.index(env, 1)}] = {self.expr(env, "i32", 2)}')
+            elif kind == 'match':
+                variant = r.choice(('Keep()', 'Add', 'Scale', 'Mark'))
+                if variant == 'Add':
+                    variant = f'Add({self.expr(env, "i32", 2)})'
+                elif variant == 'Scale':
+                    variant = f'Scale({self.expr(env, "i64", 2)})'
+                elif variant == 'Mark':
+                    variant = f'Mark({self.argument(env, "Rec", 1)})'
+                name, a, b, c = self.fresh('op'), self.fresh('n'), self.fresh('k'), self.fresh('pm')
+                lines.append(f'{pad}let {name} = Op.{variant}')
+                lines.append(f'{pad}match {name} {{')
+                lines.append(f'{pad}    Op.Keep {{ print(0) }}')
+                lines.append(f'{pad}    Op.Add({a}) {{ print({a}) }}')
+                lines.append(f'{pad}    Op.Scale({b}) {{ print({b}) }}')
+                lines.append(f'{pad}    Op.Mark({c}) {{ print({c}.x) }}')
+                lines.append(f'{pad}}}')
             elif kind == 'slice':
                 arrays = [n for n in env if env[n] == 'arr' and n not in mutable]
                 if not arrays:
@@ -296,7 +327,7 @@ class Gen:
 
     def program(self):
         r = self.rng
-        out = [RECORD]
+        out = [RECORD, ENUM, FALLIBLE]
         for index in range(r.randint(1, 4)):
             out += self.helper(index)
         env, mutable = {}, set()
@@ -314,7 +345,7 @@ class Gen:
                 if len(parts) > 2 and parts[0] in ('let', 'mut') and not line.startswith('        '):
                     name = parts[1].rstrip(':')
                     if parts[2] == '=':
-                        env[name] = 'slice'
+                        env[name] = 'Op' if parts[3].startswith('Op.') else 'slice'
                     else:
                         env[name] = parts[2]
                         if parts[0] == 'mut':
