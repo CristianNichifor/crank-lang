@@ -5,6 +5,7 @@ import sys
 import unittest
 
 from frontend import compile_source
+from closures_escaping import nodes as _nodes
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = {
@@ -16,6 +17,7 @@ EXAMPLES = {
     'closures-escaping-exhausted.uni': ['small -1 large 3'],
     'closures-escaping-callbacks.uni': ['total 52'],
     'closures-escaping-owned-callbacks.uni': ['live 0', 'total 42', 'after 0'],
+    'closures-escaping-dispatch.uni': ['one 9', 'chosen 23', 'total 22', 'result 22'],
 }
 REJECTS = {
     'closure-escaping-no-allocator.uni': 'E233',
@@ -69,6 +71,26 @@ class EscapingClosureTests(unittest.TestCase):
         self.assertIn('closure_call_0', names)
         self.assertIn('closure_make_0', names)
         self.assertIn('closure_body_1', names)
+
+    def test_sites_with_known_literals_call_them_directly(self):
+        _, _, checker, diagnostics = compile_source(
+            (ROOT / 'examples' / 'closures-escaping-dispatch.uni').read_text())
+        self.assertEqual(diagnostics, [])
+        names = {n.value for n in checker.program.children}
+        partial = sorted(name for name in names if name.startswith('closure_call_0_only_'))
+        # one literal reaches 'one', two reach 'chosen'; apply's parameter sees all six.
+        self.assertEqual([len(name.split('_only_')[1].split('_')) for name in partial], [1, 2])
+        self.assertIn('closure_call_0', names)
+
+    def test_environment_lives_in_the_arena(self):
+        _, _, checker, diagnostics = compile_source(
+            (ROOT / 'examples' / 'closures-escaping.uni').read_text())
+        self.assertEqual(diagnostics, [])
+        maker = next(n for n in checker.program.children if n.value == 'closure_make_0')
+        reserves = [m for m in _nodes([maker]) if m.kind == 'call' and m.children[0].kind == 'name'
+                    and m.children[0].value == 'arena_reserve']
+        self.assertEqual(len(reserves), 1)
+        self.assertTrue(reserves[0].children[2].value.startswith('ClosureEnv_'))
 
     def test_programs_without_closures_check_once(self):
         _, _, checker, diagnostics = compile_source('fn main() { print(1) }\n')
