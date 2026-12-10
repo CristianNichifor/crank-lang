@@ -95,7 +95,7 @@ def check_two_pass(checker):
     probe = Checker(checker.program)
     probe.escaping_probe = True
     probe.escaping_records = {"creations": {}, "calls": {}}
-    diagnostics = probe.check() or arena_origins(probe)
+    diagnostics = probe.check() or arena_origins(probe) or implicit_copies(probe)
     if diagnostics:
         checker.__dict__.update(probe.__dict__)
         return diagnostics
@@ -231,6 +231,38 @@ def arena_origins(probe):
                     diagnostics.append(Fault("E230", f"Closure {name} is used after its arena {space} was reset",
                                              node.token).diagnostic)
                     break
+    return diagnostics
+
+
+def implicit_copies(probe):
+    """E160: an own fn is an owner, so a plain use that would copy it is rejected.
+
+    Allowed: calling it, `move f`, `ref f`, and passing it to a read-only
+    `ref` parameter. The rewrite turns an environment of only copy captures
+    into plain data, so this is where the owner rule is kept for those.
+    """
+    from frontend import Fault
+    diagnostics = []
+    for fn in probe.program.children:
+        if fn.kind not in {"fn", "test"}:
+            continue
+        allowed = set()
+        for node in nodes(fn.children):
+            if node.kind == "call" and node.children:
+                head = node.children[0]
+                allowed.add(id(head))
+                declaration = probe.functions.get(head.value) if head.kind == "name" else None
+                if declaration is not None and declaration.kind == "fn":
+                    for param, arg in zip(declaration.attrs.get("params", ()), node.children[1:]):
+                        if param.attrs.get("readonly"):
+                            allowed.add(id(arg))
+            elif node.kind == "prefix" and node.value in {"move", "ref"} and node.children:
+                allowed.add(id(node.children[0]))
+        for node in nodes(fn.children):
+            if (node.kind == "name" and id(node) not in allowed
+                    and is_own_function_type(node.attrs.get("resolved"))):
+                diagnostics.append(Fault("E160", f"Using {node.value} would copy an owning closure",
+                                         node.token, f"Write move {node.value} or ref {node.value}.").diagnostic)
     return diagnostics
 
 

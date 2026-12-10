@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = {
     'closures-escaping.uni': ['add3 7', 'times 40', 'applied 8', 'result 23'],
     'closures-escaping-move.uni': ['live 1', 'sum 12', 'after 0'],
+    'closures-escaping-fields.uni': ['consume 101', 'field 93', 'id 1', 'live 0'],
 }
 REJECTS = {
     'closure-escaping-no-allocator.uni': 'E231',
@@ -20,6 +21,7 @@ REJECTS = {
     'closure-escaping-mismatch.uni': 'E103',
     'closure-escaping-use-after-move.uni': 'E160',
     'closure-escaping-after-reset.uni': 'E230',
+    'closure-escaping-copy.uni': 'E160',
     'closure-escaping-returned-after-reset.uni': 'E230',
 }
 
