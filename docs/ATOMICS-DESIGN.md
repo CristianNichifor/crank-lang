@@ -450,8 +450,15 @@ release native build of `tests/pass/atomic-cell.uni` disassembles
 `acq_rel`, which need `unsafe` and lower to `seq_cst`. E760
 (`atomic-cell-float.uni`), E762 (`atomic-order-runtime.uni`), E763
 (`atomic-order-unsafe.uni`, `atomic-order-load-release.uni`) and E768
-(`atomic-cell-foreign.uni`) are checked; E765 and E767 wait for a pointer
-type and a kernel target, neither of which the language has yet. Projection, equality, printing and destructuring of a cell
+(`atomic-cell-foreign.uni`) are checked. E765 rejects `Ptr`/`MutPtr` of a
+cell or of storage holding one, in a type, `ptr.null`, `ptr.size_of` and
+`ptr.from_address` (`atomic-cell-pointer.uni`, `atomic-cell-pointer-record.uni`,
+`atomic-cell-pointer-null.uni`, `atomic-cell-device-address.uni`). E767
+rejects a reachable `base:atomic` call in the kernel target, a native
+`--profile freestanding --no-trap` build
+(`tests/kernel-reject/atomic-cell-kernel-target.uni`, run by
+`tests/test_kernel_k2.py`); its `vendor:linux` half waits for that
+collection. Projection, equality, printing and destructuring of a cell
 outside the module are E764 (`tests/reject/atomic-cell-projection.uni`,
 `atomic-cell-equality.uni`); binding or assigning a cell, or a record
 holding one, from a place is E761 (`atomic-cell-copy.uni`,
