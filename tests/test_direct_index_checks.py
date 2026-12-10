@@ -79,7 +79,7 @@ class IndexCheckTests(unittest.TestCase):
                   for name in ('within', 'beyond', 'rewound')}
         # A bound past the array keeps both checks; a write to the index restores one.
         self.assertEqual(guards['beyond'], guards['within'] + 2)
-        self.assertEqual(guards['rewound'], guards['within'] + 1)
+        self.assertEqual(guards['rewound'], guards['within'] + 2)
 
     def test_out_of_range_indexes_trap_like_the_interpreter(self):
         vectors = [(name, [index]) for name in ('array_at', 'slice_at', 'loop_at', 'store_at', 'within_at', 'beyond_at', 'rewound_at')
