@@ -43,7 +43,7 @@ class PointerAllocationModelTests(unittest.TestCase):
         return done, ran
 
     def test_native_matches_the_interpreter(self):
-        for name in ("ptr-of-local", "ptr-of-elements", "ptr-size-of-pointer"):
+        for name in ("ptr-of-local", "ptr-of-elements", "ptr-of-slice-parameter", "ptr-size-of-pointer"):
             source = FIXTURES / f"{name}.uni"
             with self.subTest(fixture=name):
                 done, ran = self.build(source, "--target", "native")
