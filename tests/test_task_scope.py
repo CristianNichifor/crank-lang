@@ -13,6 +13,7 @@ CANCEL = ROOT / "tests" / "pass" / "task-cancel.uni"
 SHADOW = ROOT / "tests" / "pass" / "task-cancel-shadow.uni"
 ARGUMENTS = ROOT / "tests" / "pass" / "task-spawn-arguments.uni"
 PARALLEL = ROOT / "tests" / "pass" / "task-parallel.uni"
+ALLOCATING = ROOT / "tests" / "pass" / "task-parallel-alloc.uni"
 SPAWN_ERRORS = {"spawn-argument-type.uni": ("E103", ":10:40:"), "spawn-argument-count.uni": ("E108", ":10:39:")}
 REJECTS = sorted((ROOT / "tests" / "reject").glob("task-*.uni"))
 PLAIN = ROOT / "examples" / "errors.uni"
@@ -105,6 +106,72 @@ fn main() {
             self.assertIn("uni_task_group(u_task_group", text)
             self.assertEqual(text.count("typedef struct { uni_task task;"), 2, "only the loop callee gets a task frame")
             self.assertEqual(run(native / "program").stdout, "fan 4883\n")
+
+    def test_allocating_and_closure_spawns_run_on_the_pool(self):
+        expected = ["owned 308", "moved 4494", "closures 567590"]
+        self.agree(ALLOCATING, expected)
+        with tempfile.TemporaryDirectory() as folder:
+            native = build(ALLOCATING, Path(folder) / "threaded", "--target", "native", "--threads", "4")
+            text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
+            self.assertEqual(text.count("uni_task_group(u_task_group"), 3, "owned results, moved arguments and closures")
+            self.assertEqual(run(native / "program").stdout.splitlines(), expected)
+
+    def test_observable_effects_and_mut_captures_stay_on_the_caller(self):
+        source = """fn noisy(x: i64) -> i64 {
+    mut i: i64 = 0
+    while i < x { i += 1 }
+    print("noisy", x)
+    return i
+}
+
+fn fold(count: i64, step: ref fn(i64) -> i64) -> !i64 {
+    mut acc: i64 = 0
+    mut i: i64 = 0
+    while i < count {
+        acc += step(i)
+        i += 1
+    }
+    return acc
+}
+
+fn fan(base: i64) -> !i64 {
+    mut total: i64 = 0
+    mut seen: i64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, noisy(base)
+        let b = try spawn tasks, noisy(base + 1)
+        let c = try spawn tasks, fold(base, fn [mut seen](x: i64) -> i64 {
+            seen += 1
+            return x
+        })
+        total = try task.join(move a) + try task.join(move b) + try task.join(move c)
+    }
+    return total + seen
+}
+
+fn main() {
+    print("fan", fan(5) catch -1)
+}
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            fixture = Path(folder) / "effects.uni"
+            fixture.write_text(source)
+            expected = ["noisy 5", "noisy 6", "fan 26"]
+            self.agree(fixture, expected)
+            native = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4")
+            text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
+            self.assertNotIn("uni_task_group(u_task_group", text)
+            self.assertEqual(run(native / "program").stdout.splitlines(), expected)
+
+    def test_static_cost_weighs_division_and_allocation(self):
+        import task_forms
+        from frontend import Node
+        token = None
+        division = Node("binary", token, "/", [])
+        addition = Node("binary", token, "+", [])
+        allocation = Node("call", token, None, [Node("name", token, "buffer")])
+        self.assertGreater(task_forms._node_cost(division), task_forms._node_cost(addition))
+        self.assertEqual(task_forms._node_cost(allocation), task_forms._ALLOCATING_CALL_COST)
 
     def test_spawn_in_an_imported_module(self):
         library = """fn sq(x: i64) -> i64 {
