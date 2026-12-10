@@ -48,6 +48,37 @@ fn run()->!usize {
 }
 export fn probe()->usize {return run() catch 0}
 '''
+TREE = '''
+enum Child { None, Some(Id(Node)) }
+type Node { left: Child, right: Child }
+fn build(nodes: mut Slab(Node), depth: i32) -> !Id(Node) {
+    let id = try slab_push(mut nodes, Node {left: Child.None(), right: Child.None()})
+    if depth > 0 {
+        let left = try build(mut nodes, depth - 1)
+        let right = try build(mut nodes, depth - 1)
+        nodes[id].left = Child.Some(left)
+        nodes[id].right = Child.Some(right)
+    }
+    return id
+}
+fn check(nodes: mut Slab(Node), id: Id(Node)) -> usize {
+    match nodes[id].left {
+        Child.None { return 1 }
+        Child.Some(left) {
+            match nodes[id].right {
+                Child.None { return 1 }
+                Child.Some(right) { return 1 + check(mut nodes, left) + check(mut nodes, right) }
+            }
+        }
+    }
+}
+fn run()->!usize {
+    mut nodes=try slab_reserve(Node,64)
+    let root=try build(mut nodes,4)
+    return check(mut nodes,root)+nodes.len*1000
+}
+export fn probe()->usize {return run() catch 0}
+'''
 PREFIX = 'fn run()->!usize { mut s=try slab_reserve(u32,2) let a=try slab_push(mut s,1 as u32) '
 
 
@@ -59,6 +90,10 @@ class SlabTests(unittest.TestCase):
     def test_push_index_clear_and_full_agree_across_backends(self):
         expected = 7 + 4 * 10 + 5 * 100 + 2 * 1000 + 3 * 10000 + 4 * 100000 + 1000000 + 10000000 + 2 * 1000000000
         self.compare(SLAB, expected)
+
+    def test_node_links_itself_through_ids(self):
+        # Id(Node) is fixed-size, so Node is not a recursive value type (E121).
+        self.compare(TREE, 31 + 31 * 1000)
 
     def test_stale_id_is_still_bounds_checked(self):
         # Brand analysis is not implemented yet, so slab[id] keeps its check.
