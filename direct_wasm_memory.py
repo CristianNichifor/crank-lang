@@ -12,7 +12,8 @@ from frontend import Ty, VOID, BOOL
 from liveness import expression_children
 from bounds_facts import (bound_facts, remaining_alias, sure_indexes, refuted_indexes, may_write,
                           may_write_index, view_index_proven, array_index_proven, exact_step,
-                          stepped_facts, branch_facts, facts_after_statement)
+                          stepped_facts, branch_facts, facts_after_statement,
+                          call_result_facts, callee_result_bounds)
 from backend_sequence import plan_call, Parameter, StepKind
 from wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_BOTTOM, STACK_TOP, ALIGNMENT
 from wasm_binary import (OP, BLOCK_VOID, VALTYPE, uleb, const, call, local_get,
@@ -1750,6 +1751,10 @@ class MemoryEmitter(FunctionEmitter):
     def may_write_index(self, node, binding):
         return may_write_index(node, binding, self.address_taken)
 
+    def result_below_parameters(self, call):
+        """Parameter positions whose length bounds the result of `call` (see bounds_facts)."""
+        return callee_result_bounds(call, self.backend.ir, self.__dict__.setdefault("result_bounds", {}))
+
     def enter_branch(self, n, holds):
         """Add the facts of the then-branch (holds) or else-branch of the if `n`."""
         saved = self.proven
@@ -1785,7 +1790,8 @@ class MemoryEmitter(FunctionEmitter):
         learned = {fact for fact in self.learned if not written(n, fact[1])}
         self.sure_indexes, self.learned = outer_sure, outer_learned
         self.pending_loop_facts, self.element_addresses = None, saved_addresses
-        self.proven = set(facts_after_statement(n, saved | learned | stepped, self.slice_fields,
+        results = call_result_facts(n, self.slice_fields, self.result_below_parameters) if self.slice_fields else set()
+        self.proven = set(facts_after_statement(n, saved | learned | stepped | results, self.slice_fields,
                                                 self.remaining, written))
         alias = remaining_alias(n, self.slice_fields)
         if alias is not None:

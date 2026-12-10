@@ -35,6 +35,10 @@ class NativeBoundsFacts:
     def may_write_index(self, node, binding):
         return facts_rules.may_write_index(node, binding, getattr(self, "address_taken", ()))
 
+    def result_below_parameters(self, call):
+        """Parameter positions whose length bounds the result of `call` (see bounds_facts)."""
+        return facts_rules.callee_result_bounds(call, self.ir, self.__dict__.setdefault("result_bounds", {}))
+
     def stepped_facts(self, n):
         """Facts that still hold after `n` when it is `i += k` or `i -= k`."""
         return facts_rules.stepped_facts(n, self.proven, getattr(self, "address_taken", ()))
@@ -96,6 +100,8 @@ class NativeBoundsFacts:
 
     def learn_after_statement(self, n, kept):
         """Facts that hold right after `n`, given `kept` held before it."""
+        if self.stable_views:
+            kept = kept | facts_rules.call_result_facts(n, self.stable_views, self.result_below_parameters)
         self.proven = facts_rules.facts_after_statement(n, kept, self.stable_views, self.remaining_views,
                                                         self.may_write_index)
         if self.stable_views:

@@ -412,3 +412,121 @@ def facts_after_statement(n, kept, views, remaining, may_write_index):
         return frozenset(kept) | frozenset(fact for fact in bound_facts(condition, views, remaining)
                                            if not may_write_index(n, fact[1]))
     return frozenset(kept)
+
+
+def _contains_return(node):
+    pending = [node]
+    while pending:
+        item = pending.pop()
+        if item.kind == "return":
+            return True
+        pending.extend(item.attrs.get("body", ()))
+        pending.extend(item.attrs.get("else", ()))
+    return False
+
+
+def _below_length(value, view, proven):
+    """Whether the usize `value` is below `view.len` where it is evaluated."""
+    if view_index_proven(proven, view, value) is not None:
+        return True
+    # `view.len - k` with k >= 1: the checked subtraction traps when it
+    # would wrap, so a value that exists is below the length.
+    return (value.kind == "binary" and value.value == "-" and value.children[0].kind == "member"
+            and value.children[0].value == "len" and value.children[0].children[0].kind == "name"
+            and value.children[0].children[0].attrs.get("binding") == view
+            and value.children[1].kind == "literal" and type(value.children[1].value) is int
+            and value.children[1].value >= 1)
+
+
+def result_below_parameters(fn, address_taken):
+    """Positions of `fn`'s slice parameters whose length bounds every returned value.
+
+    The contract `f(..., s, ...) < s.len` holds when the function returns a
+    usize, the parameter is an immutable view whose length cannot change
+    during the call, and each return statement returns a value the guards
+    above it put below that length. Returns nested anywhere but in if
+    branches make the function fail the check, as do readonly parameters."""
+    returned = fn.attrs.get("return")
+    if returned is None or getattr(returned, "name", None) != "usize":
+        return frozenset()
+    params = fn.attrs.get("params") or ()
+    candidates = {p.attrs["binding"]: position for position, p in enumerate(params)
+                  if p.attrs["type"].name == "slice" and not p.attrs.get("mutable")
+                  and not p.attrs.get("readonly") and p.attrs["binding"] not in address_taken}
+    if not candidates:
+        return frozenset()
+
+    def written(node, key):
+        return may_write_index(node, key, address_taken)
+
+    def walk(body, proven, view):
+        for statement in body:
+            if statement.kind == "return":
+                if not statement.children or not _below_length(statement.children[0], view, proven):
+                    return False
+                return True
+            stepped = stepped_facts(statement, proven, address_taken)
+            kept = frozenset(fact for fact in proven if not written(statement, fact[1]))
+            if statement.kind == "if" and not statement.attrs.get("match_scope"):
+                if not walk(statement.attrs.get("body") or (), kept | branch_facts(statement, views, {}, True), view):
+                    return False
+                if not walk(statement.attrs.get("else") or (), kept | branch_facts(statement, views, {}, False), view):
+                    return False
+            elif _contains_return(statement):
+                return False
+            proven = facts_after_statement(statement, kept | stepped, views, {}, written)
+        return True
+
+    def ends_in_return(body):
+        # Every path must leave through a checked return statement.
+        if not body:
+            return False
+        last = body[-1]
+        if last.kind == "return":
+            return True
+        return (last.kind == "if" and not last.attrs.get("match_scope")
+                and ends_in_return(last.attrs.get("body") or ()) and ends_in_return(last.attrs.get("else") or ()))
+
+    if not ends_in_return(fn.children):
+        return frozenset()
+    views = frozenset(candidates)
+    return frozenset(position for view, position in candidates.items()
+                     if walk(fn.children, frozenset(), view))
+
+
+def call_result_facts(statement, views, below_parameters):
+    """Facts from `let x = f(..., s, ...)` when f's result is below its parameter's length.
+
+    `below_parameters(call)` gives the parameter positions of the callee
+    (see result_below_parameters); the argument there must be a stable
+    view of the caller, passed as a plain name."""
+    if statement.kind != "bind" or not statement.children or statement.attrs.get("borrow_alias"):
+        return frozenset()
+    call = statement.children[0]
+    resolved = statement.attrs.get("resolved")
+    if call.kind != "call" or resolved is None or resolved.name != "usize" or "binding" not in statement.attrs:
+        return frozenset()
+    arguments = call.children[1:]
+    facts = set()
+    for position in below_parameters(call):
+        if position < len(arguments):
+            argument = arguments[position]
+            if argument.kind == "name" and argument.attrs.get("binding") in views:
+                facts.add((argument.attrs["binding"], statement.attrs["binding"], 0))
+    return frozenset(facts)
+
+
+def callee_result_bounds(call, ir, cache):
+    """result_below_parameters of the function `call` names directly, memoised in `cache`.
+
+    A callee that is a local binding (a function value) proves nothing."""
+    callee = call.children[0] if call.children else None
+    if callee is None or callee.kind != "name" or "binding" in callee.attrs:
+        return frozenset()
+    fn = ir.functions.get(callee.value)
+    if fn is None:
+        return frozenset()
+    if callee.value not in cache:
+        from direct_wasm_memory import address_taken_bindings
+        cache[callee.value] = result_below_parameters(fn, address_taken_bindings(fn, ir))
+    return cache[callee.value]
