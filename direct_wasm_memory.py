@@ -480,12 +480,22 @@ class MemoryEmitter(FunctionEmitter):
         if size >= 1 << 32:
             self.backend.fail(self.fn, "aligned function frame exceeds wasm32 address space")
         prologue = global_get(self.backend.stack_global) + local_tee(self.saved_sp)
-        prologue += trap_if(const(STACK_BOTTOM, "i32") + OP["i32.lt_u"])
-        prologue += trap_if(local_get(self.saved_sp) + const(STACK_BOTTOM, "i32")
-                            + OP["i32.sub"] + const(size, "i32") + OP["i32.lt_u"])
-        prologue += (local_get(self.saved_sp) + const(size, "i32") + OP["i32.sub"]
-                     + local_tee(self.frame) + global_set(self.backend.stack_global))
-        return prologue + self.setup + body
+        if size <= STACK_TOP - STACK_BOTTOM:
+            # Every writer of the stack pointer keeps it in
+            # [STACK_BOTTOM, STACK_TOP]: entries reset it to STACK_TOP, a frame
+            # is only taken after this guard, and epilogues restore the value
+            # read here. So one comparison against a constant that cannot wrap
+            # decides the overflow trap.
+            prologue += trap_if(const(STACK_BOTTOM + size, "i32") + OP["i32.lt_u"])
+        else:
+            prologue += trap_if(const(STACK_BOTTOM, "i32") + OP["i32.lt_u"])
+            prologue += trap_if(local_get(self.saved_sp) + const(STACK_BOTTOM, "i32")
+                                + OP["i32.sub"] + const(size, "i32") + OP["i32.lt_u"])
+        prologue += local_get(self.saved_sp) + const(size, "i32") + OP["i32.sub"]
+        if self.frame_used:
+            # An unused frame only bounds recursion, so nothing reads its base.
+            prologue += local_tee(self.frame)
+        return prologue + global_set(self.backend.stack_global) + self.setup + body
 
     def capture(self, code, ty):
         index = self.local(ty)
