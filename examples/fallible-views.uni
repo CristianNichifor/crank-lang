@@ -1,0 +1,35 @@
+module examples.fallible_views
+
+fn first_word(text: []u8) -> ![]u8 {
+    if text.len == 0 { return fail("empty text") }
+    mut end: usize = 0
+    while end < text.len {
+        if text[end] == 32 { return text[0..end] }
+        end += 1
+    }
+    return text
+}
+
+fn empty_error() -> ![]u8 { return fail("empty text") }
+
+fn first_word_or_all(text: []u8) -> []u8 {
+    return first_word(text) catch text
+}
+
+fn work() -> !usize {
+    let text = [9]u8 { 104, 105, 32, 116, 104, 101, 114, 101, 33 }
+    let word = try first_word(text)
+    assert(word.len == 2)
+    assert(word[0] == 104)
+    let empty = [0]u8 {}
+    let fallback = first_word_or_all(empty)
+    assert(fallback.len == 0)
+    assert(first_word(empty) == empty_error())
+    return word.len
+}
+
+fn main() -> !void {
+    let length = try work()
+    print("fallible view", length)
+    return
+}

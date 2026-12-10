@@ -335,6 +335,11 @@ def mentions_arena(ty):
     return False
 
 
+def fallible_view(ty):
+    """An error union whose success payload is a read-only view: ![]T."""
+    return isinstance(ty, Ty) and ty.name == "error" and isinstance(ty.elem, Ty) and ty.elem.name == "slice"
+
+
 def borrowed_type(ty):
     """The two ephemeral borrowed descriptor forms admitted by this slice."""
     return isinstance(ty, Ty) and (ty.name == "ref" or (
@@ -952,7 +957,7 @@ class Checker:
         if ty.name in self.generics:
             return None
         return self.records.get(ty.name)
-    def valid_type(self, ty, node, allow_slice=False):
+    def valid_type(self, ty, node, allow_slice=False, allow_fallible_view=False):
         if mentions_ref(ty):
             if not allow_slice or not borrowed_type(ty):
                 self.fail("E172", "Borrowed results cannot be nested or stored in value types", node)
@@ -987,7 +992,8 @@ class Checker:
                 size = affine.as_affine(ty.size)
                 if not size.symbols <= self.integer_params: self.fail("E180", "Array lengths may only reference integer comptime parameters", node)
                 if not size.terms: affine.concrete(size,node.token,affine.MAX_ARRAY)
-            self.valid_type(ty.elem, node)
+            # ![]T is admitted only as a function result, with the same origins as a []T result.
+            self.valid_type(ty.elem, node, allow_slice=allow_fallible_view and fallible_view(ty))
         elif ty.name not in TYPES and ty.name not in self.records and ty.name not in self.generics:
             self.fail("E102", f"Unknown type {ty}", node)
 
@@ -1326,7 +1332,7 @@ class Checker:
                             self.fail("E172", "ref parameters require a storable read-only value type", p)
                         self.scopes[0][p.value] = Binding(p.attrs["type"], p.attrs["mutable"],
                             bool(p.attrs.get("readonly") and self.owns_value(p.attrs["type"])))
-                    self.valid_type(self.ret, n, allow_slice=True)
+                    self.valid_type(self.ret, n, allow_slice=True, allow_fallible_view=True)
                     if self.mut_view_record(self.ret):
                         # The caller's one exclusive argument becomes the record's only writable source.
                         mutable = [p for p in params if p.attrs["mutable"]]
@@ -1496,7 +1502,7 @@ class Checker:
             self.expect_type(ty, self.expr(right), right)
             if n.value != "=" and ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Compound assignment requires numeric operands", n)
         elif n.kind == "return":
-            got = self.expr(n.children[0], readonly_slice=self.ret.name == "slice") if n.children else VOID
+            got = self.expr(n.children[0], readonly_slice=self.ret.name == "slice" or fallible_view(self.ret)) if n.children else VOID
             if n.children: self.expect_type(self.ret, got, n.children[0])
             elif self.ret not in {VOID, Ty("error", VOID)}: self.fail("E103", f"Expected a return value of type {self.ret}", n)
         elif n.kind in {"expr", "defer"}:
