@@ -8,6 +8,7 @@ import platform
 import re
 import shutil
 import subprocess
+import threading
 from tempfile import TemporaryDirectory
 from frontend import Fault, Ty, VOID, BOOL, NUMBERS, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS, static_tables
 from ir import lower, _lower_owned_fresh
@@ -2718,25 +2719,97 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
 
 
 class _WasmBuild:
-    """One Clang Wasm compile/link, started early to run beside the native build."""
+    """One Clang Wasm compile/link, started early to run beside the native build.
 
-    def __init__(self, command):
-        self.command = command
+    The Wasm module is a pure function of the command, module.c, the include
+    closure Clang resolves for wasm32, the compiler and wasm-ld binaries and
+    the tool environment. A module built under the same content key is reused
+    from the output's .wasm-cache instead of compiling and linking again.
+    """
+
+    FORMAT = "unified.wasm-module.v1"
+
+    def __init__(self, command, source, dest, cache, *, staging=None, published=None):
+        self.command, self.source, self.dest, self.cache = command, source, Path(dest), Path(cache)
+        # A staged build compiles in a temporary directory whose debug paths are
+        # remapped to the published output; key on the published paths so a
+        # staged build and a direct build of the same output share entries.
+        self.key_command = [arg.replace(staging, published) for arg in command] \
+            if staging is not None and published is not None and staging != published else command
+        self.process, self.error, self.reused = None, None, False
+        self.stopped = threading.Event()
+        self.thread = threading.Thread(target=self._run, name="uni-wasm", daemon=True)
+        self.thread.start()
+
+    def _spawn(self, command):
+        if self.stopped.is_set():
+            raise RuntimeError("Wasm build cancelled")
         self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE, text=True)
-
-    def finish(self, timeout=60):
         try:
-            stdout, stderr = self.process.communicate(timeout=timeout)
+            stdout, stderr = self.process.communicate(timeout=60)
         except subprocess.TimeoutExpired:
-            self.cancel()
+            self.process.kill()
+            self.process.communicate()
             raise
         if self.process.returncode:
-            raise subprocess.CalledProcessError(self.process.returncode, self.command, stdout, stderr)
+            raise subprocess.CalledProcessError(self.process.returncode, command, stdout, stderr)
+        return stdout
+
+    def _key(self):
+        import os, shlex
+        from native_build import TOOL_ENV, content_key, digest_file
+        output_index = self.command.index("-o")
+        compile_only = [arg for arg in self.command[:output_index] + self.command[output_index + 2:]
+                        if not arg.startswith("-Wl,")]
+        scan = self._spawn([*compile_only, "-Wno-unused-command-line-argument",
+                            "-M", "-MT", "wasm"])
+        dependencies = sorted(set(shlex.split(scan.split(":", 1)[1].replace("\\\n", ""))))
+        compiler = Path(shutil.which(self.command[0]) or self.command[0]).resolve()
+        linker = shutil.which("wasm-ld")
+        return content_key({
+            "format": self.FORMAT, "command": self.key_command,
+            "source": sha256(self.source.encode()).hexdigest(),
+            "dependencies": [(path, digest_file(path)) for path in dependencies],
+            "compiler": [str(compiler), digest_file(compiler)],
+            "linker": [str(Path(linker).resolve()), digest_file(Path(linker).resolve())] if linker else None,
+            "environment": {name: os.environ.get(name) for name in TOOL_ENV},
+        })
+
+    def _run(self):
+        try:
+            key = self._key()
+            cached = self.cache / (key + ".wasm")
+            if cached.is_file() and cached.stat().st_size:
+                shutil.copyfile(cached, self.dest)
+                self.reused = True
+                return
+            self._spawn(self.command)
+            if not self.dest.stat().st_size:
+                raise ValueError("Wasm link produced an empty module")
+            self.cache.mkdir(parents=True, exist_ok=True)
+            from tempfile import NamedTemporaryFile
+            with NamedTemporaryFile(dir=self.cache, suffix=".wasm", delete=False) as stream:
+                temporary = Path(stream.name)
+            try:
+                shutil.copyfile(self.dest, temporary)
+                temporary.replace(cached)
+            finally:
+                temporary.unlink(missing_ok=True)
+        except BaseException as error:
+            self.error = error
+
+    def finish(self):
+        self.thread.join()
+        if self.error is not None:
+            raise self.error
 
     def cancel(self):
-        self.process.kill()
-        self.process.communicate()
+        self.stopped.set()
+        process = self.process
+        if process is not None and process.poll() is None:
+            process.kill()
+        self.thread.join()
 
 
 def _build_artifacts(emitter, source, manifest, compiler, output, target, optimize,
@@ -2793,7 +2866,9 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         if wasm_memory_pages is not None:
             size = wasm_memory_pages * WASM_PAGE_BYTES
             wasm_command.extend([f"-Wl,--initial-memory={size}", f"-Wl,--max-memory={size}"])
-        wasm_build = _WasmBuild([*wasm_command, "-o", str(wasm_dest)])
+        wasm_build = _WasmBuild([*wasm_command, "-o", str(wasm_dest)], source, wasm_dest,
+                                Path(debug_dir or output)/".wasm-cache",
+                                staging=str(output), published=str(debug_dir or output))
     try:
         if target in {"native","both"}:
             artifacts.extend(_build_native(emitter, source, manifest, compiler, output, target, optimize,
