@@ -260,7 +260,7 @@ _INTEGER_RANGES = {name: _integer_range(name) for name in NUMBERS if not name.st
 TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "slab_reserve": 0, "arena_reserve": 1, "allocator_reserve": 1}
 ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
 ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity"}
-ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_reserve", "arena_remaining", "arena_reset"}
+ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_from_address", "arena_reserve", "arena_remaining", "arena_reset"}
 BUFFER_INDEXED_MUTATION_INTRINSICS = {"buffer_replace", "buffer_swap_remove"}
 BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow"} | BUFFER_INDEXED_MUTATION_INTRINSICS
 BYTEBUF_MUTATION_INTRINSICS = {"bytebuf_reserve", "bytebuf_append_slice", "bytebuf_clear"}
@@ -2180,6 +2180,15 @@ class Checker:
             if name == "arena":
                 if len(args) != 1: self.fail("E108", "arena expects a byte budget", n)
                 self.expect_type(Ty("usize"), self.expr(args[0]), args[0])
+                return Ty("error", Ty("Arena"))
+            if name == "arena_from_address":
+                # The kernel's allocator hook: memory the embedder already owns
+                # (KERNEL-SUITABILITY.md 3.1, 3.2). Only a native freestanding
+                # build can reach it; hosted builds report allocation failure.
+                if not self.unsafe_depth:
+                    self.fail("E375", "arena_from_address requires lexical unsafe", n)
+                if len(args) != 2: self.fail("E108", "arena_from_address expects a base address and a byte count", n)
+                for arg in args: self.expect_type(Ty("usize"), self.expr(arg), arg)
                 return Ty("error", Ty("Arena"))
             if name == "arena_from_slice":
                 if len(args) != 1: self.fail("E108", "arena_from_slice expects one mutable fixed byte array", n)

@@ -58,5 +58,27 @@ class VolatileRegisterTests(unittest.TestCase):
             self.assertIn("error[R030]", result.stdout + result.stderr)
 
 
+class AllocatorHookTests(unittest.TestCase):
+    EXAMPLE = ROOT / "examples" / "kernel-allocator-hook.uni"
+
+    def test_freestanding_object_takes_its_arena_from_the_embedder(self):
+        # Without --no-trap: the arena runtime still holds its token checks.
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            result = subprocess.run([sys.executable, str(ROOT / "uni.py"), "build", str(self.EXAMPLE),
+                                     "-o", str(output), "--target", "native", "--profile", "freestanding"],
+                                    capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("uni_arena_from_slice((unsigned char *)", (output / "module.c").read_text())
+            undefined = subprocess.run(["nm", "-u", str(output / "module.o")], check=True,
+                                       capture_output=True, text=True).stdout
+            self.assertEqual(undefined.strip(), "")
+
+    def test_hosted_run_reports_allocation_failure(self):
+        result = subprocess.run([sys.executable, str(ROOT / "uni.py"), "run", str(self.EXAMPLE)],
+                                capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

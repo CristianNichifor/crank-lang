@@ -1,0 +1,22 @@
+// K2: the kernel hands the module memory it already owns, and the module
+// allocates from it through an ordinary Arena. Hosted builds have no memory at
+// a raw address, so arena_from_address fails there and fill returns 0.
+export fn fill(base: usize, bytes: usize) -> usize {
+    let left = remaining_after_reserve(base, bytes) catch 0
+    return left
+}
+
+fn remaining_after_reserve(base: usize, bytes: usize) -> !usize {
+    unsafe {
+        mut region = try arena_from_address(base, bytes)
+        let values = try arena_reserve(mut region, u8, 16)
+        return arena_remaining(mut region)
+    }
+}
+
+fn main() -> i32 {
+    if fill(4096, 64) == 0 {
+        return 0
+    }
+    return 1
+}

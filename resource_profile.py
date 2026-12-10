@@ -142,7 +142,7 @@ def _prepare_fixed_regions(ir):
             node = stack.pop(); nodes.append(node)
             if node.kind == "call":
                 callee, _ = ir.call_parts(node)
-                found |= callee == "arena_from_slice"
+                found |= callee in {"arena_from_slice", "arena_from_address"}
                 if callee in ir.functions and callee not in reachable:
                     reachable.add(callee); pending.append(callee)
             stack.extend(reversed([*expression_children(node), *node.attrs.get("body", ()), *node.attrs.get("else", ())]))
@@ -172,10 +172,11 @@ def _prepare_fixed_regions(ir):
         if info.get('type') not in {Ty('Arena'), Ty('Allocator')}: reject(node, "unknown or System allocation authority")
         if info.get('kind') == 'parameter':
             if not info.get('mutable'): reject(node, "Arena authority parameter is not mutable")
-        elif info.get('kind') != 'local' or 'arena_backing_binding' not in info:
+        elif info.get('kind') != 'local' or ('arena_backing_binding' not in info
+                                             and not info.get('arena_device_region')):
             reject(node, "Arena authority is not proven to use fixed backing")
     allowed = _PURE_INTRINSICS | BUFFER_MUTATION_INTRINSICS | {
-        "arena_from_slice", "arena_reserve", "arena_remaining", "arena_reset", "buffer_capacity", "live_allocations",
+        "arena_from_slice", "arena_from_address", "arena_reserve", "arena_remaining", "arena_reset", "buffer_capacity", "live_allocations",
         "allocator_reserve", "allocator_bytebuf_with_capacity"}
     allowed |= BYTEBUF_INTRINSICS - {"bytebuf_with_capacity"}
     for name in pending:

@@ -757,6 +757,9 @@ class Interpreter:
             try: self.byte_writer(bytes(data))
             except OSError: return Result(error="output write failed")
             return Result()
+        if name == "arena_from_address":
+            # The interpreter has no memory at a raw address.
+            return Result(error="allocation failed")
         if name in {"arena", "arena_from_slice"}:
             backing = self.ref(args[0].children[0]).get() if name == "arena_from_slice" else None
             budget = len(backing) if backing is not None else self.expr(args[0])

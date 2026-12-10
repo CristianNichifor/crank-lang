@@ -846,6 +846,15 @@ class CBackend:
         if name in {"arena_remaining", "arena_reset"}:
             arena = self.place(args[0].children[0])
             return self.temporary(ty, f"uni_{name}({arena})")
+        if name == "arena_from_address":
+            base, count = self.expr(args[0]), self.expr(args[1])
+            result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+            if self.profile == "freestanding":
+                self.line(f"{result}.value=uni_arena_from_slice((unsigned char *)(__UINTPTR_TYPE__)({base}), {count});")
+            else:
+                self.line(f"(void){base}; (void){count};")
+            self.line(f"if (!{result}.value) {{ {result}.failed=1; {result}.error={self.text('allocation failed')}; }}")
+            return result
         if name == "arena_from_slice":
             backing = args[0].children[0]
             pointer = self.byte_storage(backing)

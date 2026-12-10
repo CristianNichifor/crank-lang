@@ -3,7 +3,7 @@ from frontend import Node, Ty, TYPE_OPERAND_POSITIONS
 
 _ARENA_TYPES = frozenset({'Arena', 'Allocator', 'SystemAllocator', 'NativeAllocator'})
 _ARENA_CALLS = frozenset({
-    'arena', 'arena_from_slice', 'arena_reserve', 'arena_remaining', 'arena_reset',
+    'arena', 'arena_from_slice', 'arena_from_address', 'arena_reserve', 'arena_remaining', 'arena_reset',
     'system_allocator', 'allocator_reserve', 'allocator_bytebuf_with_capacity'})
 _AUTHORITY_CALLS = frozenset({'system_allocator', 'allocator_reserve',
                               'allocator_bytebuf_with_capacity'})
@@ -98,7 +98,7 @@ def _region_and_authority(ir, region, authority):
         children = node.children
         if node.kind == 'call':
             callee = children[0].value
-            if not region and callee == 'arena_from_slice':
+            if not region and callee in {'arena_from_slice', 'arena_from_address'}:
                 region = True
             if not authority and callee in _AUTHORITY_CALLS:
                 authority = True
