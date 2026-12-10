@@ -17,7 +17,9 @@ from backend import CBackend
 from benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
 from emitted_c import CEmission, CEmissionSession
 from frontend import Checker, Fault, Node, Token
+import generic_data
 import incremental_functions as reuse
+import ir as ir_module
 from ir import Lowerer
 from liveness_sidecar import _ScalarBody
 
@@ -110,6 +112,7 @@ def observe():
         for obj, name, hook in (
             (Checker, 'check', observe_check), (Checker, 'block', observe_block),
             (copy, 'deepcopy', observe_copy), (Lowerer, 'node', observe_lower),
+            (ir_module, 'clone_ast', observe_copy), (generic_data, 'clone_ast', observe_copy),
             (reuse, '_thaw_lowered_body', observe_thaw),
             (reuse, '_capture_lowered_body', observe_capture),
             (CBackend, 'generate', observe_generate),

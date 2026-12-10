@@ -2,7 +2,7 @@
 import copy
 
 import affine
-from frontend import Fault, Node, Ty, TYPES, VOID, type_operand, TYPE_OPERAND_POSITIONS, mentions_ref
+from frontend import Fault, Node, Ty, clone_ast, TYPES, VOID, type_operand, TYPE_OPERAND_POSITIONS, mentions_ref
 
 
 _DATA_SCALARS = TYPES - {"void", "Type", "ByteBuf"}
@@ -328,7 +328,7 @@ class GenericData:
     def fork(self):
         result = copy.copy(self)
         result.instances = self.instances.copy()
-        result.concrete = copy.deepcopy(self.concrete)
+        result.concrete = clone_ast(self.concrete)
         result.sites = self.sites.copy()
         result.checked_arguments = self.checked_arguments.copy()
         return result
@@ -355,7 +355,7 @@ class GenericData:
                         and node.attrs.get("using") is None
                         and not any(param.attrs.get("comptime")
                                     for param in node.attrs.get("params", ())))
-            concrete = node if transfer else copy.deepcopy(node)
+            concrete = node if transfer else clone_ast(node)
             self.rewrite(concrete)
             program.children.append(concrete)
         program.children.extend(self.concrete.values())

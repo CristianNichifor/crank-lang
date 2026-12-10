@@ -26,7 +26,9 @@ class SessionConnectedFixtureTests(unittest.TestCase):
                 from emitted_c import CEmissionSession
                 from frontend import Checker, Node
                 from ir import Lowerer
+                import generic_data
                 import incremental_functions as reuse
+                import ir as ir_module
 
                 path = root / 'main.uni'
                 source = fixture.read_text()
@@ -72,6 +74,8 @@ class SessionConnectedFixtureTests(unittest.TestCase):
                             (Checker, 'block', observed_block), (Lowerer, 'node', observed_lower),
                             (reuse, '_thaw_lowered_body', observed_thaw),
                             (copy, 'deepcopy', observed_copy), (CBackend, 'generate', observed_generate),
+                            (ir_module, 'clone_ast', observed_copy),
+                            (generic_data, 'clone_ast', observed_copy),
                         ): stack.enter_context(patch.object(obj, name, hook))
                         result = session.emit(path)
                     ir, = seen.pop('ir')

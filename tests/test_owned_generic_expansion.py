@@ -15,17 +15,17 @@ class OwnedGenericExpansionTests(unittest.TestCase):
                             'fn first(x:Box(i32))->i32{return x.value}\\n'
                             'fn identity(comptime T:Type,x:T)->T{return x}\\n')
             original_run = GenericData.run
-            original_copy = generic_data.copy.deepcopy
+            original_copy = generic_data.clone_ast
             observations = []
             def observe(data, *args, **kwargs):
                 if not data.templates:
                     return original_run(data, *args, **kwargs)
                 roots = {n.value: n for n in data.program.children if n.kind == 'fn'}
                 copied = []
-                def copy(value, *a, **k):
+                def copy(value):
                     copied.append(id(value))
-                    return original_copy(value, *a, **k)
-                with patch.object(generic_data.copy, 'deepcopy', copy):
+                    return original_copy(value)
+                with patch.object(generic_data, 'clone_ast', copy):
                     result = original_run(data, *args, **kwargs)
                 for name, node in roots.items():
                     actual = next(n for n in result[0].children if n.value == name)

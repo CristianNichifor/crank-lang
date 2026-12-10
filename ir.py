@@ -9,7 +9,7 @@ import copy
 import math
 import affine
 from collections import deque
-from frontend import Node, Ty, VOID, Fault, Checker, NUMBERS, TYPE_OPERAND_POSITIONS, borrowed_type, native_only_feature_token
+from frontend import Node, Ty, VOID, Fault, Checker, clone_ast, NUMBERS, TYPE_OPERAND_POSITIONS, borrowed_type, native_only_feature_token
 
 _OWNED_LOWERING_CONSUMED = "_ir_owned_lowering_consumed"
 
@@ -190,7 +190,7 @@ class Lowerer:
                     fn.token = copy.copy(fn.token)
             else:
                 fn = (original if self._can_transfer_owned_function(original, signature, mapping)
-                      else copy.deepcopy(original))
+                      else clone_ast(original))
             self._attach_function_instance_id(fn, original, signature, mapping)
             fn.value = key
             fn.attrs["params"] = [p for p, param in zip(fn.attrs["params"], signature.params)
