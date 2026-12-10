@@ -13,6 +13,7 @@ from hashlib import sha256
 from threading import Lock
 import copy
 
+from compiler_profile import phase
 from frontend import INT, Node, Ty, NUMBERS, native_only_feature_token
 from immutable_ir import (FunctionSnapshot, _CheckedGeneration, _ImageBuilder,
                           _freeze_functions_verified, _thaw_lowered_body)
@@ -719,16 +720,18 @@ class FunctionReuseSession:
             _certify_source_call=_raw_ordinary_call if _allow_parser_replay else None)
         try:
             program = loader.discover(invocation)
-            before = dep._manifest_for_loader(loader, invocation, resolved,
-                                              self._guard._runtime.identity,
-                                             _check_compiler=not _defer_compiler_validation,
-                                             _verify_executable_hash=self._guard._verify_executable_hash)
+            with phase("dependency manifest"):
+                before = dep._manifest_for_loader(
+                    loader, invocation, resolved, self._guard._runtime.identity,
+                    _check_compiler=not _defer_compiler_validation,
+                    _verify_executable_hash=self._guard._verify_executable_hash)
             # Generic data checking can remove source declarations. Detect
             # native-only features before those templates can disappear.
             disabled = ('type_spellings' in program.attrs
                         and _may_have_raw_native_only(loader.sources.values())
                         and native_only_feature_token(program) is not None)
-            interface = _interface_revision(loader, program)
+            with phase("interface revision"):
+                interface = _interface_revision(loader, program)
             carried = getattr(self._entries, 'rechecked', None)
             transaction = _Transaction(
                 self._entries, disabled, _allow_parser_replay=_allow_parser_replay,
@@ -752,7 +755,8 @@ class FunctionReuseSession:
                 candidates[name] = (key, staged)
                 return True
 
-            dependencies = _checked_function_dependencies(ir, select=select)
+            with phase("dependency summaries"):
+                dependencies = _checked_function_dependencies(ir, select=select)
             reusable = {}
             eligible = {}
             for name, dependency in dependencies.items():
@@ -799,9 +803,10 @@ class FunctionReuseSession:
                                               identity, transaction.recipes.get(key[0], ()))
             # The runtime validation right after this owns the compiler check;
             # nothing between the two can change the interpreter or sources.
-            after = dep._manifest_for_loader(loader, invocation, resolved,
-                                             self._guard._runtime.identity,
-                                             _check_compiler=False)
+            with phase("dependency manifest"):
+                after = dep._manifest_for_loader(loader, invocation, resolved,
+                                                 self._guard._runtime.identity,
+                                                 _check_compiler=False)
             if after != before:
                 raise dep.DependencyChanged('Dependencies changed during function reuse')
             self._validate(_check_compiler=not _defer_compiler_validation)
