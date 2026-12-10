@@ -2618,6 +2618,127 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
     return artifacts, native_objects_reused
 
 
+def _build_native(emitter, source, manifest, compiler, output, target, optimize, common, native_artifact,
+                  debug_dir, native_lto, foreign_objects, foreign_inputs, target_cpu,
+                  foreign_bitcode, bitcode_pin):
+    """Compile, cache and link the native objects; returns the native artifacts."""
+    artifacts = []
+    cfile = output/"module.c"
+    from native_build import build_objects, lto_link_options
+    native_common = common.copy()
+    native_common.remove(str(cfile))
+    if optimize:
+        # -O3 fully unrolls short fixed-count loops (n-body pairs); IEEE results
+        # are unchanged because fast-math and contraction stay off.
+        native_common[native_common.index("-O2")] = "-O3"
+    # The flag is part of every object's compile command, so it is part of
+    # every object cache key; the default stays a portable build.
+    native_common += target_cpu_option(target_cpu, target, optimize)
+    if NATIVE_ALLOC_PROFILE: native_common.append("-DUNI_ALLOC_PROFILE")
+    if NATIVE_THREADS: native_common += [f"-DUNI_THREADS={NATIVE_THREADS}", "-pthread"]
+    link_options = lto_link_options(native_lto)
+    if native_lto != "none":
+        native_common.append("-flto=" + native_lto)
+    with phase("native objects"):
+        # Release builds without LTO compile module.c as one unit: Clang
+        # inlines only within a unit, and small library calls in hot loops
+        # (core.map increment, core.text hashing and comparison) otherwise
+        # cost a frame each. Debug and LTO builds keep per-module objects.
+        whole = optimize and native_lto == "none"
+        objects = build_objects(emitter, debug_dir or output, native_common,
+                                whole_program=source if whole else None,
+                                cache_output=output if debug_dir is not None else None,
+                                link_options=link_options)
+    links = []
+    objects = [*objects, *foreign_objects]
+    # ThinLTO keeps per-module objects and still inlines across modules at
+    # link time; LLD's persistent backend cache then skips optimizing and
+    # code-generating modules whose bitcode and imports are unchanged.
+    # Staged builds link against a seeded copy and publish new entries
+    # with the object cache.
+    from native_build import thinlto_cache_options, thinlto_cache_entries, seed_thinlto_cache
+    from compiler_profile import active as active_profile
+    if native_lto == "thin" and debug_dir is not None:
+        seed_thinlto_cache(debug_dir, output)
+    cache_options = thinlto_cache_options(native_lto, output)
+    if cache_options:
+        # Backend jobs honour the same bound as object compiles.
+        from native_build import native_jobs
+        cache_options.append(f"-Wl,--thinlto-jobs={native_jobs()}")
+    cached_before = thinlto_cache_entries(output) if cache_options else set()
+    link_options = [*link_options, *cache_options]
+    if native_artifact != "exe":
+        dest=output/"module.so"
+        links.append([*native_common,*link_options,*map(str,objects),"-shared","-fPIC",*(["-Wl,--no-undefined"] if foreign_inputs or foreign_bitcode else []),"-lm","-o",str(dest)])
+        artifacts.append(dest)
+    if native_artifact != "shared" and "__run" in manifest:
+        dest=output/"program"
+        links.append([*native_common,*link_options,*map(str,objects),"-lm","-o",str(dest)])
+        artifacts.append(dest)
+    # The shared and executable links read the same objects and write
+    # distinct files, so they run concurrently; errors surface in order.
+    with phase("link"):
+        def link(command):
+            return subprocess.run(command,check=True,capture_output=True,text=True,timeout=60)
+        if len(links) > 1:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=len(links)) as pool:
+                pending = [pool.submit(link, command) for command in links]
+            for future in pending:
+                future.result()
+        else:
+            for command in links:
+                link(command)
+    if cache_options:
+        added = len(thinlto_cache_entries(output) - cached_before)
+        if active_profile(): active_profile().add_counter("native_thinlto_backends_compiled", added)
+    if foreign_inputs or foreign_bitcode:
+        from native_build import tool_identity, link_tool_identity, content_key, digest_file
+        receipt = {"format": "unified.native-foreign.v1", "foreign_objects": list(foreign_inputs),
+                   "tool": tool_identity(compiler), "link_options": link_options,
+                   "target": "native", "optimize": optimize, "native_artifact": native_artifact,
+                   "linker": link_tool_identity(links[0]),
+                   "commands": links, "generated_objects": [digest_file(p) for p in objects[:len(objects)-len(foreign_objects)]]}
+        if foreign_bitcode:
+            # Recorded only for bitcode builds: receipts without it keep their key.
+            receipt["foreign_bitcode"] = list(foreign_bitcode)
+            receipt["bitcode_pin"] = bitcode_pin
+            receipt["native_lto"] = native_lto
+        if emitter.provider_enabled:
+            receipt["native_providers"] = {"abi_version": 1,
+                "descriptor_symbols": [n.attrs['c_symbol'] for n in emitter.native_providers.values()],
+                "abi_header_sha256": digest_file(output / "uni_allocator_provider.h")}
+        receipt["key"] = content_key({**{k: v for k, v in receipt.items() if k != "commands"},
+                                      "commands": [[arg.replace(str(output), str(debug_dir or output))
+                                                    for arg in command] for command in links]})
+        path = output / "module.native.json"
+        path.write_text(json.dumps(receipt, indent=2) + "\n")
+        artifacts.append(path)
+    return artifacts
+
+
+class _WasmBuild:
+    """One Clang Wasm compile/link, started early to run beside the native build."""
+
+    def __init__(self, command):
+        self.command = command
+        self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, text=True)
+
+    def finish(self, timeout=60):
+        try:
+            stdout, stderr = self.process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self.cancel()
+            raise
+        if self.process.returncode:
+            raise subprocess.CalledProcessError(self.process.returncode, self.command, stdout, stderr)
+
+    def cancel(self):
+        self.process.kill()
+        self.process.communicate()
+
+
 def _build_artifacts(emitter, source, manifest, compiler, output, target, optimize,
                      native_artifact, *, debug_dir=None, wasm_memory_pages=None, native_lto="none",
                      foreign_objects=(), foreign_inputs=(), target_cpu=None, foreign_headers=(),
@@ -2651,99 +2772,12 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         abi_path = output / "uni_allocator_provider.h"
         abi_path.write_text(emitter.provider_abi_header)
         artifacts.append(abi_path)
-    if target in {"native","both"}:
-        from native_build import build_objects, lto_link_options
-        native_common = common.copy()
-        native_common.remove(str(cfile))
-        if optimize:
-            # -O3 fully unrolls short fixed-count loops (n-body pairs); IEEE results
-            # are unchanged because fast-math and contraction stay off.
-            native_common[native_common.index("-O2")] = "-O3"
-        # The flag is part of every object's compile command, so it is part of
-        # every object cache key; the default stays a portable build.
-        native_common += target_cpu_option(target_cpu, target, optimize)
-        if NATIVE_ALLOC_PROFILE: native_common.append("-DUNI_ALLOC_PROFILE")
-        if NATIVE_THREADS: native_common += [f"-DUNI_THREADS={NATIVE_THREADS}", "-pthread"]
-        link_options = lto_link_options(native_lto)
-        if native_lto != "none":
-            native_common.append("-flto=" + native_lto)
-        with phase("native objects"):
-            # Release builds without LTO compile module.c as one unit: Clang
-            # inlines only within a unit, and small library calls in hot loops
-            # (core.map increment, core.text hashing and comparison) otherwise
-            # cost a frame each. Debug and LTO builds keep per-module objects.
-            whole = optimize and native_lto == "none"
-            objects = build_objects(emitter, debug_dir or output, native_common,
-                                    whole_program=source if whole else None,
-                                    cache_output=output if debug_dir is not None else None,
-                                    link_options=link_options)
-        links = []
-        objects = [*objects, *foreign_objects]
-        # ThinLTO keeps per-module objects and still inlines across modules at
-        # link time; LLD's persistent backend cache then skips optimizing and
-        # code-generating modules whose bitcode and imports are unchanged.
-        # Staged builds link against a seeded copy and publish new entries
-        # with the object cache.
-        from native_build import thinlto_cache_options, thinlto_cache_entries, seed_thinlto_cache
-        from compiler_profile import active as active_profile
-        if native_lto == "thin" and debug_dir is not None:
-            seed_thinlto_cache(debug_dir, output)
-        cache_options = thinlto_cache_options(native_lto, output)
-        if cache_options:
-            # Backend jobs honour the same bound as object compiles.
-            from native_build import native_jobs
-            cache_options.append(f"-Wl,--thinlto-jobs={native_jobs()}")
-        cached_before = thinlto_cache_entries(output) if cache_options else set()
-        link_options = [*link_options, *cache_options]
-        if native_artifact != "exe":
-            dest=output/"module.so"
-            links.append([*native_common,*link_options,*map(str,objects),"-shared","-fPIC",*(["-Wl,--no-undefined"] if foreign_inputs or foreign_bitcode else []),"-lm","-o",str(dest)])
-            artifacts.append(dest)
-        if native_artifact != "shared" and "__run" in manifest:
-            dest=output/"program"
-            links.append([*native_common,*link_options,*map(str,objects),"-lm","-o",str(dest)])
-            artifacts.append(dest)
-        # The shared and executable links read the same objects and write
-        # distinct files, so they run concurrently; errors surface in order.
-        with phase("link"):
-            def link(command):
-                return subprocess.run(command,check=True,capture_output=True,text=True,timeout=60)
-            if len(links) > 1:
-                from concurrent.futures import ThreadPoolExecutor
-                with ThreadPoolExecutor(max_workers=len(links)) as pool:
-                    pending = [pool.submit(link, command) for command in links]
-                for future in pending:
-                    future.result()
-            else:
-                for command in links:
-                    link(command)
-        if cache_options:
-            added = len(thinlto_cache_entries(output) - cached_before)
-            if active_profile(): active_profile().add_counter("native_thinlto_backends_compiled", added)
-        if foreign_inputs or foreign_bitcode:
-            from native_build import tool_identity, link_tool_identity, content_key, digest_file
-            receipt = {"format": "unified.native-foreign.v1", "foreign_objects": list(foreign_inputs),
-                       "tool": tool_identity(compiler), "link_options": link_options,
-                       "target": "native", "optimize": optimize, "native_artifact": native_artifact,
-                       "linker": link_tool_identity(links[0]),
-                       "commands": links, "generated_objects": [digest_file(p) for p in objects[:len(objects)-len(foreign_objects)]]}
-            if foreign_bitcode:
-                # Recorded only for bitcode builds: receipts without it keep their key.
-                receipt["foreign_bitcode"] = list(foreign_bitcode)
-                receipt["bitcode_pin"] = bitcode_pin
-                receipt["native_lto"] = native_lto
-            if emitter.provider_enabled:
-                receipt["native_providers"] = {"abi_version": 1,
-                    "descriptor_symbols": [n.attrs['c_symbol'] for n in emitter.native_providers.values()],
-                    "abi_header_sha256": digest_file(output / "uni_allocator_provider.h")}
-            receipt["key"] = content_key({**{k: v for k, v in receipt.items() if k != "commands"},
-                                          "commands": [[arg.replace(str(output), str(debug_dir or output))
-                                                        for arg in command] for command in links]})
-            path = output / "module.native.json"
-            path.write_text(json.dumps(receipt, indent=2) + "\n")
-            artifacts.append(path)
+    # The Wasm compile/link reads only module.c and writes only module.wasm, so
+    # it starts before the native objects and overlaps them. A native failure
+    # still surfaces first: the Wasm process is then stopped and discarded.
+    wasm_build = None
     if target in {"wasm","both"}:
-        dest=output/"module.wasm"
+        wasm_dest = output/"module.wasm"
         wasm_command = [*common, "--target=wasm32", "-ffreestanding", "-fno-builtin", "-nostdlib",
                         "-Wl,--no-entry", "-Wl,--export-memory",
                         *(f'-Wl,--export={v["symbol"]}' for v in manifest.values())]
@@ -2753,16 +2787,27 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
             # A sizing link: wasm-ld's default initial memory is the stack and
             # static data rounded up to pages, which the heap reserve adds to.
             with phase("Clang Wasm compile/link"):
-                subprocess.run([*wasm_command, "-o", str(dest)], check=True,
+                subprocess.run([*wasm_command, "-o", str(wasm_dest)], check=True,
                                capture_output=True, text=True, timeout=60)
-            wasm_memory_pages = memory_limit_pages(memory_limit, wasm_initial_pages(dest.read_bytes()))
+            wasm_memory_pages = memory_limit_pages(memory_limit, wasm_initial_pages(wasm_dest.read_bytes()))
         if wasm_memory_pages is not None:
             size = wasm_memory_pages * WASM_PAGE_BYTES
             wasm_command.extend([f"-Wl,--initial-memory={size}", f"-Wl,--max-memory={size}"])
+        wasm_build = _WasmBuild([*wasm_command, "-o", str(wasm_dest)])
+    try:
+        if target in {"native","both"}:
+            artifacts.extend(_build_native(emitter, source, manifest, compiler, output, target, optimize,
+                                           common, native_artifact, debug_dir, native_lto, foreign_objects,
+                                           foreign_inputs, target_cpu, foreign_bitcode, bitcode_pin))
+    except BaseException:
+        if wasm_build is not None:
+            wasm_build.cancel()
+        raise
+    if wasm_build is not None:
+        dest = wasm_dest
         try:
             with phase("Clang Wasm compile/link"):
-                subprocess.run([*wasm_command, "-o", str(dest)], check=True,
-                               capture_output=True, text=True, timeout=60)
+                wasm_build.finish()
         except subprocess.CalledProcessError as error:
             detail = error.stderr or ""
             if wasm_memory_pages is not None and ("initial memory too small" in detail
