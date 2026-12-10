@@ -1,7 +1,7 @@
 module workload.pipeline.lexer
-import core.text.{Text,from_slice}
+import core.text.{Text, from_slice}
 import core.utf8.{validate}
-import core.owned_list.{List,new,push}
+import core.owned_list.{List, new, push}
 
 // kind: name=1, integer=2, '='=3, '+'=4, '*'=5, ';'=6, let=7.
 export type Token { kind: u8, spelling: Text, value: u64 }
@@ -21,7 +21,7 @@ export fn tokenize(data: []u8) -> !List(Token) {
         if letter(b) {
             kind = 1
             while i < data.len and (letter(data[i]) or digit(data[i]) or data[i] == 95) { i += 1 }
-            if data[start..i] == [3]u8 {108,101,116} { kind = 7 }
+            if data[start..i] == [3]u8 {108, 101, 116} { kind = 7 }
         } else if digit(b) {
             kind = 2
             while i < data.len and digit(data[i]) {
@@ -39,7 +39,7 @@ export fn tokenize(data: []u8) -> !List(Token) {
             i += 1
         }
         let spelling = try from_slice(data[start..i])
-        try push(Token,mut tokens,Token { kind: kind, spelling: move spelling, value: value })
+        try push(Token, mut tokens, Token { kind: kind, spelling: move spelling, value: value })
     }
     return move tokens
 }

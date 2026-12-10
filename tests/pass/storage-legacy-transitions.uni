@@ -1,6 +1,6 @@
 // Legacy-constructed buffers expose capacity == len, then follow the same
 // pop/push/grow transitions as reserved storage.
-import core.bytebuf.{with_capacity,append_byte,into_bytes}
+import core.bytebuf.{with_capacity, append_byte, into_bytes}
 
 type Pair { a: u8, b: i32 }
 fn full() -> !void { return fail("buffer full") }
