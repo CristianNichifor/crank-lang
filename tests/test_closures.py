@@ -68,6 +68,20 @@ class ClosureTests(unittest.TestCase):
         self.assertEqual([p.value for p in spec.attrs['params']], ['x', 'f__k'])
         self.assertFalse(any(node.attrs.get('indirect') for node in _calls(spec.children)))
 
+    def test_mut_capture_rules(self):
+        cases = {
+            'fn each(xs: []i32, f: ref fn(i32)) { for x in xs { f(x) } }\n'
+            'fn main() { let items = [2]i32{1, 2}\n let t: i32 = 0\n each(items[0..2], fn [mut t](x: i32) { t += x }) }\n': 'immutable',
+            'fn fill(xs: mut [2]i32, f: ref fn(i32)) { f(xs[0]) }\n'
+            'fn main() { mut items = [2]i32{1, 2}\n fill(mut items, fn [mut items](x: i32) { items[1] = x }) }\n': 'E112',
+        }
+        for source, expected in cases.items():
+            with self.subTest(expected=expected):
+                _, _, _, diagnostics = compile_source(source)
+                self.assertTrue(diagnostics)
+                if expected.startswith('E'):
+                    self.assertEqual(diagnostics[0].code, expected)
+
     def test_ref_capture_keeps_overlap_rule(self):
         _, _, _, diagnostics = compile_source(
             'fn bump(n: mut i32, f: ref fn() -> i32) { n = f() }\n'
