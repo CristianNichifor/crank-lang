@@ -1,0 +1,5 @@
+fn make() -> !i32 {
+    let space = try arena(5000)
+    return 1
+}
+fn main() { print("arena", make() catch -1) }

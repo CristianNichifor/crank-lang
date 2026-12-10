@@ -24,6 +24,7 @@ from backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast
 from compiler_profile import phase
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
                               has_wasm_evidence, prepare_freestanding, validate_profile, validate_wasm_memory_pages,
+                              validate_memory_limit,
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
                               write_profile_evidence)
 
@@ -1563,12 +1564,14 @@ NATIVE_ALLOC_PROFILE = False
 
 def build(checker, output, target="both", optimize=False, *, native_artifact=None,
           profile="hosted", wasm_memory_pages=None, native_lto="none",
-          foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None):
+          foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
+          memory_limit=None):
     if target not in {"both", "native", "wasm"}:
         raise ValueError(f"Unknown build target: {target}")
     target_cpu_option(target_cpu, target, optimize)
     validate_profile(profile, target)
     validate_wasm_memory_pages(wasm_memory_pages, target)
+    validate_memory_limit(memory_limit)
     if native_artifact not in {None, "exe", "shared", "both"}:
         raise ValueError("native_artifact must be exe, shared, or both")
     if native_artifact is not None and target == "wasm":
@@ -1614,6 +1617,12 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     emitter=CBackend(checker, profile=profile, _owned_lowering=_owned_lowering)
     with phase("emission"):
         source,manifest=emitter.generate()
+    if memory_limit is not None:
+        # In the source, not only the command, so every build cache keys on it.
+        define = f"#define UNI_MEMORY_LIMIT {memory_limit}ULL\n"
+        source = define + source
+        # Native objects compile against the split runtime header, not module.c.
+        emitter.native_header = define + emitter.native_header
     if native_artifact in {"exe", "both"} and "__run" not in manifest:
         raise ValueError(f"--native-artifact {native_artifact} requires a main entry point")
     output = Path(output).resolve()

@@ -11,6 +11,26 @@
 #define UNI_ARENA_GENERATION_MAX 0x7ffffffU
 #define UNI_ARENA_OWNED_BACKING 0x80000000U
 UNI_RUNTIME_STORAGE uni_u64 uni_live_allocations UNI_RUNTIME_INIT(= 0);
+#ifndef UNI_MEMORY_FITS
+/* --memory-limit: live heap bytes, each block rounded to 16, bounded at
+   allocation. Without the define these expand to nothing. */
+#ifdef UNI_MEMORY_LIMIT
+UNI_RUNTIME_STORAGE uni_u64 uni_live_bytes UNI_RUNTIME_INIT(= 0);
+#define UNI_MEMORY_FITS(n) ((n)<=UNI_MEMORY_LIMIT-uni_live_bytes)
+#define UNI_MEMORY_CHARGE(n) (uni_live_bytes+=(n))
+#define UNI_MEMORY_REFUND(n) (uni_live_bytes-=(n))
+/* A reused block may exceed its request, so a live block notes the bytes it
+   was charged in its otherwise unused next field. */
+#define UNI_MEMORY_NOTE(block,n) ((block)->next=(uni_u32)(n))
+#define UNI_MEMORY_NOTED(block) ((uni_u64)(block)->next)
+#else
+#define UNI_MEMORY_FITS(n) 1
+#define UNI_MEMORY_CHARGE(n) ((void)0)
+#define UNI_MEMORY_REFUND(n) ((void)0)
+#define UNI_MEMORY_NOTE(block,n) ((void)0)
+#define UNI_MEMORY_NOTED(block) 0
+#endif
+#endif
 typedef struct { uni_u64 size; uni_u32 next; uni_u32 state; } uni_domain_block;
 _Static_assert(sizeof(uni_domain_block)==16, "domain header must occupy 16 bytes");
 typedef struct { unsigned char *backing; uni_u64 budget, used, live; uni_u32 generation; } uni_arena_slot;
@@ -36,11 +56,12 @@ static void *uni_allocate(uni_u64 bytes) {
 #ifdef __wasm__
     for (uni_u32 *link=&uni_domain_free; *link; link=&block->next) {
         block=(uni_domain_block *)(unsigned long)*link;
-        if (block->size>=bytes) {
+        if (block->size>=bytes && UNI_MEMORY_FITS(bytes)) {
             *link=block->next; block->next=0;
-            block->state=0; ++uni_live_allocations; return block+1;
+            block->state=0; ++uni_live_allocations; UNI_MEMORY_CHARGE(bytes); UNI_MEMORY_NOTE(block,bytes); return block+1;
         }
     }
+    if (!UNI_MEMORY_FITS(bytes)) return 0;
     uni_u64 start=uni_heap_end;
     if (!start) start=((uni_u64)(unsigned long)&__heap_base+15)&~15ULL;
     uni_u64 end=start+16+bytes;
@@ -50,11 +71,12 @@ static void *uni_allocate(uni_u64 bytes) {
     block=(uni_domain_block *)(unsigned long)start;
     block->next=0; uni_heap_end=end;
 #else
+    if (!UNI_MEMORY_FITS(bytes)) return 0;
     block=malloc((size_t)(16+bytes));
     if (!block) return 0;
     block->next=0;
 #endif
-    block->size=bytes; block->state=0; ++uni_live_allocations;
+    block->size=bytes; block->state=0; ++uni_live_allocations; UNI_MEMORY_CHARGE(bytes); UNI_MEMORY_NOTE(block,bytes);
     UNI_ALLOC_PROFILE_ALLOCATE(0,bytes);
     return block+1;
 }
@@ -74,7 +96,7 @@ static void uni_release(void *pointer) {
 #ifdef UNI_REGION_ONLY
     uni_trap();
 #else
-    block->state=1; --uni_live_allocations;
+    block->state=1; --uni_live_allocations; UNI_MEMORY_REFUND(UNI_MEMORY_NOTED(block));
     UNI_ALLOC_PROFILE_RELEASE(0,block->size);
 #ifdef __wasm__
     block->next=uni_domain_free; uni_domain_free=(uni_u32)(unsigned long)block;

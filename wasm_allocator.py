@@ -13,14 +13,18 @@ class AllocatorHandles:
         self.live = live
 
 
-def install_allocator(module, heap_base, *, arena_table=None):
-    """Install allocate(i64)->i32, release(i32)->void and a live-count global."""
+def install_allocator(module, heap_base, *, arena_table=None, memory_limit=None):
+    """Install allocate(i64)->i32, release(i32)->void and a live-count global.
+
+    memory_limit bounds live block capacity in bytes (--memory-limit); None
+    emits no accounting at all."""
     if type(heap_base) is not int or heap_base < PAGE or heap_base >= 1 << 32 or heap_base % 16:
         raise ValueError("heap_base must be 16-aligned wasm32 and at least 65536")
     live = module.declare_global("i64", 0, mutable=True)
     top = module.declare_global("i32", heap_base, mutable=True)
     # Free-list nodes are stored in 16-byte headers (next pointer, payload capacity, free flag).
     head = module.declare_global("i32", 0, mutable=True)
+    live_bytes = module.declare_global("i64", 0, mutable=True) if memory_limit is not None else None
     allocate = module.declare_function(("i64",), "i32")
     release = module.declare_function(("i32",), None)
     handles = AllocatorHandles(allocate, release, live)
@@ -39,6 +43,9 @@ def install_allocator(module, heap_base, *, arena_table=None):
         from wasm_arena import domain_release
         code += domain_release(handles)
     code += local_get(1) + const(1, "i32") + memory_op("i32.store", 2, 8)
+    if live_bytes is not None:
+        code += (global_get(live_bytes) + local_get(1) + memory_op("i32.load", 2, 0) + OP["i64.extend_i32_u"]
+                 + OP["i64.sub"] + global_set(live_bytes))
     # Push the block onto the free-list and decrement the live allocation count.
     code += local_get(1) + global_get(head) + memory_op("i32.store", 2, 0)
     code += local_get(1) + global_set(head)
@@ -50,6 +57,9 @@ def install_allocator(module, heap_base, *, arena_table=None):
     c += local_get(0) + OP["i64.eqz"] + OP["if"] + BLOCK_VOID + const(0, "i32") + OP["return"] + OP["end"]
     c += local_get(0) + const(CAP, "i64") + OP["i64.gt_u"] + OP["if"] + BLOCK_VOID + const(0, "i32") + OP["return"] + OP["end"]
     c += local_get(0) + const(15, "i64") + OP["i64.add"] + const(-16, "i64") + OP["i64.and"] + local_set(capacity)
+    if live_bytes is not None:
+        c += local_get(capacity) + const(memory_limit, "i64") + global_get(live_bytes) + OP["i64.sub"] + OP["i64.gt_u"]
+        c += OP["if"] + BLOCK_VOID + const(0, "i32") + OP["return"] + OP["end"]
     # Find the first released block large enough for the aligned request.
     # previous starts at zero, so a match there updates the head.
     c += global_get(head) + local_set(node)
@@ -82,11 +92,16 @@ def install_allocator(module, heap_base, *, arena_table=None):
     c += OP["end"]
 
     # Both paths now own the entire block, including its original capacity.
-    c += local_get(node) + const(0, "i32") + memory_op("i32.store", 2, 0)
+    # A live block's next field is free; with a memory limit it notes the
+    # charged request, since a reused block may be larger.
+    c += local_get(node) + (local_get(capacity) + OP["i32.wrap_i64"] if live_bytes is not None else const(0, "i32"))
+    c += memory_op("i32.store", 2, 0)
     c += local_get(node) + const(0, "i32") + memory_op("i32.store", 2, 8)
     if arena_table is not None:
         c += local_get(node) + const(0, "i32") + memory_op("i32.store", 2, 12)
     c += global_get(live) + const(1, "i64") + OP["i64.add"] + global_set(live)
+    if live_bytes is not None:
+        c += global_get(live_bytes) + local_get(capacity) + OP["i64.add"] + global_set(live_bytes)
     c += local_get(node) + const(16, "i32") + OP["i32.add"]
     module.define_function(allocate, ("i64", "i64", "i32", "i32", "i64", "i64"), bytes(c))
     return handles

@@ -37,6 +37,29 @@ def validate_wasm_memory_pages(pages, target):
         raise ValueError("--wasm-memory-pages must be an integer from 2 to 65536")
 
 
+MEMORY_UNITS = {"": 1, "B": 1, "KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30,
+                "KB": 1000, "MB": 1000 ** 2, "GB": 1000 ** 3}
+
+
+def parse_memory_limit(text):
+    """Parse --memory-limit: a byte count with an optional unit, e.g. 64MiB."""
+    import re
+    match = re.fullmatch(r"\s*(\d+)\s*([A-Za-z]*)\s*", text)
+    if not match or match.group(2) not in MEMORY_UNITS:
+        raise ValueError(f"--memory-limit expects bytes with an optional unit "
+                         f"({', '.join(unit for unit in MEMORY_UNITS if unit)}), got {text!r}")
+    limit = int(match.group(1)) * MEMORY_UNITS[match.group(2)]
+    validate_memory_limit(limit)
+    return limit
+
+
+def validate_memory_limit(limit):
+    if limit is None:
+        return
+    if type(limit) is not int or not 1 <= limit < 1 << 63:
+        raise ValueError("--memory-limit must be a positive byte count below 2^63")
+
+
 def has_wasm_evidence(output):
     return (output / PROFILE_ARTIFACT).exists() or (output / MEMORY_ARTIFACT).exists()
 
