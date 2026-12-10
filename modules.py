@@ -202,6 +202,8 @@ class ModuleLoader:
                 if tag:
                     n.attrs[key] = (ids[tag[0]], tag[1])
                     if key == "trait_dispatch": self.trait_table[ids[tag[0]]][tag[1]] = n
+            if "trait_supers" in n.attrs:
+                n.attrs["trait_supers"] = [resolve(trait, n.token) for trait in n.attrs["trait_supers"]]
             if n.attrs.get("bounds"):
                 n.attrs["bounds"] = {parameter: [resolve(trait, n.token) for trait in traits]
                                      for parameter, traits in n.attrs["bounds"].items()}
@@ -219,7 +221,7 @@ class ModuleLoader:
                 method.attrs["trait_impl"] = (resolved, name)
                 checks.append((method, required[name], trait))
             provided = {method.attrs["trait_impl"][1] for method in methods}
-            missing = [name for name in required if name not in provided]
+            missing = [name for name in required if name and name not in provided and not required[name].attrs.get("trait_default")]
             if missing:
                 self.error("E222", f"Impl of {trait} for {self_type.name} is missing {', '.join(missing)}", token)
         return scope, checks
@@ -375,7 +377,7 @@ class ModuleLoader:
             if n.kind == "call" and n.children[0].kind == "member" and not (n.children[0].children[0].kind == "name" and n.children[0].children[0].value in mapping):
                 n.children[0].value=mapping.get(n.children[0].value,n.children[0].value)
             if n.kind == "with": n.value=mapping.get(n.value,n.value)
-            for key in ("type", "resolved", "return", "enum_type", "instance_type", "key_policy_type"):
+            for key in ("type", "resolved", "return", "trait_self", "enum_type", "instance_type", "key_policy_type"):
                 if key in n.attrs: n.attrs[key]=ty(n.attrs[key], n, parameters, strict)
             for policy_member in ("key_policy_hash", "key_policy_equal"):
                 if policy_member in n.attrs:

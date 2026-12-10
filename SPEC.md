@@ -909,5 +909,25 @@ for a trait method. E224 (ambiguous method) is retired: a qualified call names
 its trait. Messages spell traits and types as the source does, never by their
 module-qualified or instance names.
 
+A trait function without a `Self` receiver is an associated function. It is
+called with its type as the first operand: `Default.make(Id)`, or
+`Default.make(T)` for a `T` bounded by the trait (E231 when the type is left
+out, E223 when the type has no impl).
+
+A trait method with a body is a default: an impl may leave it out or provide
+its own. The body is checked once, at the trait, against `Self: Trait`, so it
+uses only the trait's own methods and those of its supertraits. A default is a
+generic function over `Self`, specialised for each type that calls it and
+absent from the program otherwise. An impl still provides every method without
+a default (E222), and an impl of a trait whose methods all have defaults, or
+that has none, is written `impl Marker for Id { }`.
+
+`trait Ord: Eq + Hash { ... }` names supertraits. A bound `T: Ord` implies
+`T: Eq`: the methods of `Eq` are callable on `T` and `T` proves an `Eq` bound.
+`impl Ord for X` requires an impl of each supertrait for `X` (E229); a generic
+impl requires one for its type constructor, and each use proves the supertrait
+for its own type arguments (E223). A trait may not be its own supertrait,
+directly or through others (E230).
+
 Not provided yet: default methods, supertraits, trait parameters, associated functions,
 `= derive`, bounds on data declarations and `dyn`. See docs/TRAITS-DESIGN.md.

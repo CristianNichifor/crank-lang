@@ -218,3 +218,105 @@ class CrossModuleTraitTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+DEFAULTS = """trait Eq {
+    fn eq(self: ref Self, other: ref Self) -> bool
+    fn ne(self: ref Self, other: ref Self) -> bool { return Eq.eq(self, other) == false }
+}
+trait Ord: Eq { fn less(self: ref Self, other: ref Self) -> bool }
+trait Default { fn make() -> Self }
+trait Marker { }
+type Id { raw: u32 }
+impl Eq for Id { fn eq(self: ref Id, other: ref Id) -> bool { return self.raw == other.raw } }
+impl Ord for Id { fn less(self: ref Id, other: ref Id) -> bool { return self.raw < other.raw } }
+impl Default for Id { fn make() -> Id { return Id { raw: 42 } } }
+impl Marker for Id { }
+"""
+
+
+class DefaultAssociatedSupertraitTests(unittest.TestCase):
+    def fault(self, source, extra=None):
+        with self.assertRaises(Fault) as raised: compile_source(source, extra)
+        return raised.exception.diagnostic.code
+
+    def test_default_method_is_specialised_only_where_it_is_called(self):
+        unused = compile_source(DEFAULTS + "fn main() { print(1) }\n")
+        self.assertFalse([name for name in unused.functions if name.startswith("Eq__ne") or name.endswith("__")])
+        used = compile_source(DEFAULTS + "fn main() { let a = Id { raw: 1 }\n print(Eq.ne(a, a)) }\n")
+        self.assertEqual(run_main(used), ["false"])
+        self.assertEqual(len([name for name in used.functions if name.startswith("Eq__ne")]), 1)
+        found = set()
+        for fn in used.functions.values(): calls(fn, found)
+        self.assertIn("Eq__Id__eq", found)
+        self.assertNotIn("Eq__eq", found)
+
+    def test_impl_method_overrides_the_default(self):
+        ir = compile_source(DEFAULTS + "impl Eq for i32 { fn eq(self: ref i32, other: ref i32) -> bool { return self == other }\n"
+                            " fn ne(self: ref i32, other: ref i32) -> bool { return true } }\n"
+                            "fn main() { let n: i32 = 4\n print(Eq.ne(n, n)) }\n")
+        self.assertEqual(run_main(ir), ["true"])
+        self.assertIn("Eq__i32__ne", ir.functions)
+
+    def test_associated_function_is_a_direct_call_to_the_impl(self):
+        ir = compile_source(DEFAULTS + "fn fresh(comptime T: Type) -> T where T: Default { return Default.make(T) }\n"
+                            "fn main() { print(Default.make(Id).raw)\n print(fresh(Id).raw) }\n")
+        self.assertEqual(run_main(ir), ["42", "42"])
+        found = set()
+        for fn in ir.functions.values(): calls(fn, found)
+        self.assertIn("Default__Id__make", found)
+        self.assertNotIn("Default__make", found)
+
+    def test_supertrait_bound_provides_its_methods_and_proves_its_bounds(self):
+        ir = compile_source(DEFAULTS + "fn same(comptime T: Type, a: ref T, b: ref T) -> bool where T: Eq { return Eq.eq(a, b) }\n"
+                            "fn ordered(comptime T: Type, a: ref T, b: ref T) -> bool where T: Ord {\n"
+                            "    return Ord.less(a, b) or same(T, a, b) or Eq.ne(a, b)\n}\n"
+                            "fn marked(comptime T: Type, a: ref T) -> bool where T: Marker { return true }\n"
+                            "fn main() { let a = Id { raw: 1 }\n print(ordered(Id, a, a))\n print(marked(Id, a)) }\n")
+        self.assertEqual(run_main(ir), ["true", "true"])
+
+    def test_diagnostics(self):
+        cases = {
+            "E222": DEFAULTS + "impl Eq for i32 { }\nfn main() {}\n",
+            "E223": DEFAULTS + "fn main() { let n: i32 = Default.make(i32)\n print(n) }\n",
+            "E225": DEFAULTS + "fn same(comptime T: Type, a: ref T) -> bool where T: Marker { return Eq.ne(a, a) }\nfn main() {}\n",
+            "E229": DEFAULTS + "impl Ord for i32 { fn less(self: ref i32, other: ref i32) -> bool { return self < other } }\nfn main() {}\n",
+            "E230": "trait A: B { }\ntrait B: A { }\nfn main() {}\n",
+            "E231": DEFAULTS + "fn main() { print(Default.make().raw) }\n",
+        }
+        for code, source in cases.items():
+            with self.subTest(code=code): self.assertEqual(self.fault(source), code)
+        self.assertEqual(self.fault(DEFAULTS + "fn main() { let n: i32 = 1\n print(Eq.ne(n, n)) }\n"), "E223")
+        self.assertEqual(self.fault(DEFAULTS + "fn main() { let n: i32 = 1\n print(n.ne(n)) }\n"), "E228")
+
+    def test_imported_trait_defaults_supertraits_and_empty_impls(self):
+        library = ("module lib\nexport trait Eq { fn eq(self: ref Self, other: ref Self) -> bool\n"
+                   " fn ne(self: ref Self, other: ref Self) -> bool { return Eq.eq(self, other) == false } }\n"
+                   "export trait Ord: Eq { fn less(self: ref Self, other: ref Self) -> bool }\n"
+                   "export trait Marker { }\n"
+                   "export fn marked(comptime T: Type, a: ref T) -> bool where T: Marker { return true }\n")
+        main = "module main\nimport lib.{Eq,Ord,Marker,marked}\ntype Id { raw: u32 }\n"
+        less = "impl Ord for Id { fn less(self: ref Id, other: ref Id) -> bool { return self.raw < other.raw } }\n"
+        ir = compile_source(main + ID_IMPL + less + "impl Marker for Id { }\n"
+                            "fn main() { let a = Id { raw: 1 }\n print(Eq.ne(a, a))\n print(marked(Id, a)) }\n", {"lib.uni": library})
+        self.assertEqual(run_main(ir), ["false", "true"])
+        self.assertEqual(self.fault(main + less + "fn main() {}\n", {"lib.uni": library}), "E229")
+        self.assertEqual(self.fault(main + "fn main() { let a = Id { raw: 1 }\n print(marked(Id, a)) }\n", {"lib.uni": library}), "E223")
+
+    @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
+    def test_fixtures_agree_on_four_backends(self):
+        import fuzz_differential as fuzz
+        root = Path(__file__).resolve().parent / "pass"
+        expected = {
+            "traits-defaults.uni": ["true", "false", "7", "true", "false", "true", "false", "42", "7", "1", "2", "42", "true", "1"],
+            "traits-defaults-modules.uni": ["true", "false", "true", "true", "8", "9", "true", "false", "1", "13"],
+        }
+        for name, output in expected.items():
+            with self.subTest(fixture=name), tempfile.TemporaryDirectory() as folder:
+                (Path(folder) / "support").mkdir()
+                shutil.copy(root / "support" / "trait_defaults.uni", Path(folder) / "support")
+                results = fuzz.execute((root / name).read_text(), folder)
+                self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
+                self.assertFalse(fuzz.divergence(results), results)
+                self.assertEqual(results["interpreter"]["status"], "exit:0")
+                self.assertEqual(results["interpreter"]["output"].decode().split(), output)

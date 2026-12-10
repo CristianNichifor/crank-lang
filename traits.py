@@ -6,13 +6,17 @@ and direct calls. See docs/TRAITS-DESIGN.md (branch docs/design-traits).
 """
 import re
 
-from frontend import Diagnostic, Fault, Node, Ty
+from frontend import Diagnostic, Fault, Node, Ty, VOID
 
 
 def parse_trait(parser, token):
     name = parser.ident()
+    supers = []
+    if parser.accept(":"):
+        supers.append(parser.ident().text)
+        while parser.accept("+"): supers.append(parser.ident().text)
     if parser.t.text != "{":
-        raise Fault("E220", "Malformed trait declaration: supertraits and trait parameters are not supported yet", parser.t)
+        raise Fault("E220", "Malformed trait declaration: trait parameters are not supported yet", parser.t)
     parser.expect("{")
     methods = []
     while parser.t.text != "}" and parser.t.kind != "eof":
@@ -22,11 +26,12 @@ def parse_trait(parser, token):
         try: methods.append(parser.decl())
         finally: parser.in_trait = False
         params = methods[-1].attrs["params"]
+        # A function without a Self receiver is associated: called as Trait.f(Type).
         if not params or params[0].attrs["type"] != Ty("Self") or params[0].attrs["comptime"]:
-            raise Fault("E220", "A trait method takes Self as its first parameter; associated functions are not supported yet", methods[-1].token)
+            methods[-1].attrs["trait_associated"] = True
         parser.accept(";")
     parser.expect("}")
-    return Node("trait", token, name.text, methods)
+    return Node("trait", token, name.text, methods, {"supers": supers})
 
 
 def parse_impl(parser, token):
@@ -86,12 +91,19 @@ def source_name(name):
 
 
 def impl_self_type(fn):
-    """The Self type of an impl method: its first runtime parameter."""
-    return next(p.attrs["type"] for p in fn.attrs["params"] if not p.attrs["comptime"])
+    """The Self type of an impl function: the head of its impl."""
+    return fn.attrs["trait_self"]
 
 
 def impl_parameters(fn):
     return [p.value for p in fn.attrs["params"] if p.attrs["comptime"]]
+
+
+def _application(checker, ty):
+    """A concrete generic record is an instance name; spell it as its application."""
+    for (name, arguments), instance in checker.data.instances.items():
+        if instance == ty: return Ty(name, args=arguments)
+    return ty
 
 
 def unify(pattern, ty, variables, found):
@@ -111,11 +123,7 @@ def match_impl(checker, fn, ty):
     """The impl's type arguments for ty, or None when the impl is for another type."""
     parameters = impl_parameters(fn)
     if not parameters: return {} if impl_self_type(fn) == ty else None
-    # A concrete generic record is an instance name; match on its application.
-    for (name, arguments), instance in checker.data.instances.items():
-        if instance == ty:
-            ty = Ty(name, args=arguments); break
-    return unify(impl_self_type(fn), ty, set(parameters), {})
+    return unify(impl_self_type(fn), _application(checker, ty), set(parameters), {})
 
 
 def show(checker, ty):
@@ -139,7 +147,24 @@ def _finish_method(m, impl, head):
     if impl.attrs["bounds"]:
         merged = m.attrs.setdefault("bounds", {})
         for name, traits in impl.attrs["bounds"].items(): merged.setdefault(name, []).extend(traits)
+    m.attrs["trait_self"] = head
+    m.attrs["trait_generic"] = bool(impl.attrs["generics"])
     m.value = f"{impl.value}__{head.name}__{m.value}"
+
+
+def _type_parameter(token, name):
+    return Node("param", token, name, attrs={"type": Ty("Type"), "mutable": False, "comptime": True})
+
+
+def _marker(impl, head):
+    """An impl that provides no method still records that the type implements the trait.
+
+    The marker is generic, so it is never specialised and reaches no backend.
+    """
+    m = Node("fn", impl.token, "", [], {"params": [_type_parameter(impl.token, "Self")], "return": VOID,
+                                        "using": None, "constraints": []})
+    _finish_method(m, impl, head)
+    return m
 
 
 def expand(nodes, diagnostics, attrs):
@@ -158,17 +183,25 @@ def expand(nodes, diagnostics, attrs):
             if m.value in seen: report("E220", f"Trait {n.value} declares {m.value} twice", m.token)
             seen.add(m.value)
         if n.value in traits: report("E220", f"Duplicate trait {n.value}", n.token)
+        if n.value in n.attrs["supers"]: report("E230", f"Trait {n.value} is its own supertrait", n.token)
         traits[n.value] = n
     out, implemented = [], set()
     for n in nodes:
         if n.kind == "trait":
             # One generic dispatcher per method types calls on a bounded
             # parameter; lowering replaces each call with the concrete impl.
+            # A default method is the dispatcher with a body: a generic function
+            # over Self, specialised for each type whose impl leaves it out.
             for m in n.children:
-                self_param = Node("param", m.token, "Self", attrs={"type": Ty("Type"), "mutable": False, "comptime": True})
-                out.append(Node("fn", m.token, f"{n.value}__{m.value}", [], {
-                    "params": [self_param, *m.attrs["params"]], "return": m.attrs["return"],
-                    "using": m.attrs["using"], "constraints": [], "trait_dispatch": (n.value, m.value)}))
+                flags = {key: True for key in ("trait_default", "trait_associated") if m.attrs.get(key)}
+                out.append(Node("fn", m.token, f"{n.value}__{m.value}", m.children, {
+                    "params": [_type_parameter(m.token, "Self"), *m.attrs["params"]], "return": m.attrs["return"],
+                    "using": m.attrs["using"], "constraints": [], "bounds": {"Self": [n.value]},
+                    "trait_dispatch": (n.value, m.value), **flags}))
+            # The trait itself: its supertraits, and a name for impls without methods.
+            out.append(Node("fn", n.token, f"{n.value}__", [], {
+                "params": [_type_parameter(n.token, "Self")], "return": VOID, "using": None, "constraints": [],
+                "trait_dispatch": (n.value, ""), "trait_supers": list(n.attrs["supers"])}))
             continue
         if n.kind == "fn":
             generic = {p.value for p in n.attrs["params"] if p.attrs["comptime"] and p.attrs["type"] == Ty("Type")}
@@ -200,6 +233,10 @@ def expand(nodes, diagnostics, attrs):
                 m.attrs["trait_pending"] = m.value
                 _finish_method(m, n, self_type)
                 pending.append(m); out.append(m)
+            if not pending:
+                m = _marker(n, self_type)
+                m.attrs["trait_pending"] = ""
+                pending.append(m); out.append(m)
             attrs.setdefault("pending_impls", []).append((n.value, self_type, n.token, pending))
             continue
         required = {m.value: m for m in trait.children}
@@ -210,7 +247,7 @@ def expand(nodes, diagnostics, attrs):
                        else f"Impl provides {m.value} twice", m.token)
                 continue
             provided[m.value] = m
-        missing = [name for name in required if name not in provided]
+        missing = [name for name in required if name not in provided and not required[name].attrs.get("trait_default")]
         if missing:
             report("E222", f"Impl of {n.value} for {self_type} is missing {', '.join(missing)}", n.token)
         for name, m in provided.items():
@@ -218,6 +255,10 @@ def expand(nodes, diagnostics, attrs):
                 report("E221", f"{name} does not match the signature in trait {n.value}", m.token); continue
             m.attrs["trait_impl"] = (n.value, name)
             _finish_method(m, n, self_type)
+            out.append(m)
+        if not provided:
+            m = _marker(n, self_type)
+            m.attrs["trait_impl"] = (n.value, "")
             out.append(m)
     if traits: attrs["traits"] = traits
     return out
@@ -241,13 +282,52 @@ def index(checker):
             heads[head] = fn
         tag = fn.attrs.get("trait_dispatch")
         if tag: dispatch[tag] = fn
+    checker.trait_methods, checker.trait_dispatch = methods, dispatch
+    checker.trait_supers = supers = {trait: fn.attrs["trait_supers"] for (trait, name), fn in dispatch.items() if name == ""}
+    for trait in supers:
+        if trait in implied(checker, supers[trait]):
+            checker.diagnostics.append(Diagnostic("E230", f"Trait {source_name(trait)} is its own supertrait", dispatch[trait, ""].token, ""))
+    checked = set()
+    for fn in heads.values():
+        trait, ty = fn.attrs["trait_impl"][0], impl_self_type(fn)
+        if (trait, ty.name) in checked: continue
+        checked.add((trait, ty.name))
+        for required in supers.get(trait, []):
+            # A generic impl needs an impl of the supertrait for its constructor;
+            # each use then proves the supertrait for its own type arguments.
+            if fn.attrs["trait_generic"]:
+                held = any(other.attrs["trait_impl"][0] == required and impl_self_type(other).name == ty.name for other in heads.values())
+            else: held = implements(checker, required, ty)
+            if not held:
+                checker.diagnostics.append(Diagnostic(
+                    "E229", f"Impl of {source_name(trait)} for {show(checker, ty)} requires an impl of its supertrait {source_name(required)}", fn.token, ""))
     return methods, dispatch
 
 
+def implied(checker, traits):
+    """The given traits with every supertrait they imply."""
+    out, todo = [], list(traits)
+    while todo:
+        trait = todo.pop(0)
+        if trait in out: continue
+        out.append(trait)
+        todo.extend(checker.trait_supers.get(trait, []))
+    return out
+
+
+def bound_traits(checker, name):
+    """The bounds of a type parameter of the current function, supertraits included."""
+    return implied(checker, checker.current.attrs.get("bounds", {}).get(name, []))
+
+
 def implements(checker, trait, ty):
-    """True when ty has an impl of trait whose own bounds hold for ty's arguments."""
-    if ty.name in checker.generics:
-        return trait in checker.current.attrs.get("bounds", {}).get(ty.name, [])
+    """True when ty has an impl of trait and of its supertraits whose own bounds hold for ty's arguments."""
+    if ty.name in getattr(checker, "generics", ()):
+        return trait in bound_traits(checker, ty.name)
+    return all(_has_impl(checker, each, ty) for each in implied(checker, [trait]))
+
+
+def _has_impl(checker, trait, ty):
     for fns in checker.trait_methods.values():
         for fn in fns:
             if fn.attrs["trait_impl"][0] != trait: continue
@@ -265,6 +345,9 @@ def impl_for(checker, tag, ty, site):
         if fn.attrs["trait_impl"][0] != trait: continue
         found = match_impl(checker, fn, ty)
         if found is not None: return fn.value, found
+    default = checker.trait_dispatch.get(tag)
+    if default is not None and default.attrs.get("trait_default") and implements(checker, trait, ty):
+        return default.value, {"Self": ty}
     raise Fault("E223", f"{show(checker, ty)} does not implement {source_name(trait)}", site)
 
 
@@ -304,14 +387,21 @@ def resolve_call(checker, n):
         named = " or ".join(sorted(f"{source_name(trait)}.{method}(value)" for trait in dispatch))
         checker.fail("E228", f"A trait method is called through its trait: {named}", n,
                      "value.method() is not a trait call form.")
+    dispatcher = dispatch[owner.value]
+    if dispatcher.attrs.get("trait_associated"):
+        # The type is the first operand; the generic call proves the bound and
+        # lowering picks the impl.
+        if not operands:
+            checker.fail("E231", f"An associated function names its type: {source_name(owner.value)}.{method}(Type)", n)
+        n.children = [Node("name", callee.token, dispatcher.value), *operands]
+        return
     if not operands: checker.fail("E220", f"Trait method {method} needs a receiver", n)
     receiver = operands[0]
     value = receiver.children[0] if receiver.kind == "prefix" and receiver.value == "mut" else receiver
     actual = checker.expr(value)
     if actual.name in checker.generics:
-        bounds = checker.current.attrs.get("bounds", {}).get(actual.name)
-        if bounds is None: return
-        found = [trait for trait in bounds if trait in dispatch]
+        if checker.current.attrs.get("bounds", {}).get(actual.name) is None: return
+        found = [trait for trait in bound_traits(checker, actual.name) if trait in dispatch]
         if not found: checker.fail("E225", f"{method} is not provided by the bounds of {actual.name}", n)
         n.children = [Node("name", callee.token, dispatch[found[0]].value),
                       Node("name", callee.token, actual.name), *operands]
@@ -319,6 +409,10 @@ def resolve_call(checker, n):
     matches = [(fn, found) for fn in checker.trait_methods.get(method, []) if fn.attrs["trait_impl"][0] in dispatch
                for found in [match_impl(checker, fn, actual)] if found is not None]
     if not matches:
+        if dispatcher.attrs.get("trait_default") and implements(checker, owner.value, actual):
+            n.children = [Node("name", callee.token, dispatcher.value),
+                          _type_node(_application(checker, actual), callee.token, n), *operands]
+            return
         checker.fail("E223", f"{show(checker, actual)} does not implement {' or '.join(sorted(map(source_name, dispatch)))}", n)
     fn, found = matches[0]
     # A generic impl is an ordinary generic function: pass its type arguments explicitly.
