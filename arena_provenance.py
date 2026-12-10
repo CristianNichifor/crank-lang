@@ -555,14 +555,14 @@ class ArenaProvenance:
             return Value(self.substitute_pv(summary.returned, actuals), backing)
         # Intrinsic summaries. These calls never store owning arguments into
         # unknown destinations; constructors allocate in the default domain.
-        if name in {'buffer', 'buffer_reserve', 'buffer_fill', 'clone', 'read_stdin', 'bytebuf_with_capacity'}:
+        if name in {'buffer', 'buffer_reserve', 'slab_reserve', 'buffer_fill', 'clone', 'read_stdin', 'bytebuf_with_capacity'}:
             self.found.allocates_from |= frozenset({Atom('system', 0)})
         values = [self.expr(arg) for arg in expression_children(node)]
         if name in {'bytebuf_reserve', 'bytebuf_append_slice'}:
             self.found.allocates_from |= frozenset(values[0].pv.get(SLAB, ())) or frozenset({Atom('system', 0)})
         if name == 'view': return Value(prefix(project(values[0].pv, ELEMENT), ELEMENT), values[0].backing | self.address(args[0]))
         if name == 'bytebuf_into_bytes': return Value({SLAB: values[0].pv.get(SLAB, frozenset())})
-        known = {'buffer', 'buffer_reserve', 'buffer_fill', 'buffer_capacity', 'clone', 'live_allocations', 'identity_token',
+        known = {'slab_reserve', 'slab_push', 'slab_clear', 'buffer', 'buffer_reserve', 'buffer_fill', 'buffer_capacity', 'clone', 'live_allocations', 'identity_token',
                  'read_stdin', 'write_stdout', 'write_stderr', 'read_host_file', 'write_host_file', 'print', 'assert', 'assert_eq', 'fail', 'sqrt', 'wrapping_add', 'wrapping_mul', 'load_u64_le', 'load_u32_le',
                  'bytebuf_with_capacity', 'bytebuf_len', 'bytebuf_capacity'} | BYTEBUF_MUTATION_INTRINSICS
         if name not in known and self.enforce: fail(node, f'Missing owner effect summary for {name}')

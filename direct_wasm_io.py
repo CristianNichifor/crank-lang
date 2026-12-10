@@ -1,6 +1,7 @@
 """Private direct-Wasm helpers for synchronous host IO."""
 from frontend import Ty, VOID
 from wasm_abi import SCALARS
+from backend_layouts import niche_tag
 from wasm_allocator import CAP
 from wasm_binary import (BLOCK_VOID, OP, VALTYPE, call, const, local_get, local_set,
                          local_tee, memory_copy, memory_fill, memory_op, uleb, global_get, global_set)
@@ -133,8 +134,13 @@ def printer(backend, ty, node):
     name = record.attrs.get("display_name", ty.name)
     if record.kind == "enum":
         code = b""
+        niche = niche_tag(record)
         for tag, variant in enumerate(record.children, 1):
-            code += value + memory_op("i32.load") + const(tag, "i32") + OP["i32.eq"] + OP["if"] + BLOCK_VOID
+            if niche:
+                code += value + memory_op("i32.load") + const(-1, "i32") + OP["i32.ne" if tag == niche else "i32.eq"]
+            else:
+                code += value + memory_op("i32.load") + const(tag, "i32") + OP["i32.eq"]
+            code += OP["if"] + BLOCK_VOID
             code += text(f"{name}.{variant.value}(")
             if variant.attrs["type"] != VOID:
                 code += at(add_offset(value, layout.offset("payload", f"v_{tag}")), variant.attrs["type"])

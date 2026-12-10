@@ -5,7 +5,7 @@ pin all possible backing bindings until their final use. The analysis is deliber
 conservative about branches, loops, fields of the same root, and ambient contexts.
 """
 from collections import defaultdict, deque
-from frontend import borrowed_type, Fault, BUFFER_MUTATION_INTRINSICS, TYPE_OPERAND_POSITIONS, BYTEBUF_MUTATION_INTRINSICS, ARENA_INTRINSICS, ALLOCATOR_INTRINSICS
+from frontend import borrowed_type, is_slab, Fault, BUFFER_MUTATION_INTRINSICS, TYPE_OPERAND_POSITIONS, BYTEBUF_MUTATION_INTRINSICS, ARENA_INTRINSICS, ALLOCATOR_INTRINSICS
 from liveness import expression_children
 from ownership import owns
 
@@ -501,3 +501,344 @@ class Origins:
 
 def analyze_origins(ir, *, _analysis_reuse=None):
     Origins(ir, _analysis_reuse=_analysis_reuse).run()
+
+
+class Brands:
+    """Static brands for Id values (rules H1 to H7 of docs/HANDLES-DESIGN.md).
+
+    A brand is the slab place that minted an id. Brands of locals are a
+    flow-insensitive union, parameters start symbolic and are bound to a slab
+    parameter by their first use, and a place is named only by a parameter or
+    an owning local and its fields. Every accepted slab[id] is marked
+    proof="slab-brand"; anything the pass cannot name is rejected.
+    """
+
+    def __init__(self, ir):
+        self.ir = ir
+        self.info = ir.binding_info
+        self.requirements = {name: {} for name in ir.functions}
+        self.results = {name: set() for name in ir.functions}
+        self.clears = {name: set() for name in ir.functions}
+        self.enforce = False
+        self._has_id = {}
+        self._has_slab = {}
+
+    def fail(self, code, message, node):
+        raise Fault(code, message, node.token)
+
+    def has_id(self, ty):
+        if ty is None: return False
+        if ty.size == "id": return True
+        if ty.name == "buffer": return False
+        if ty.elem is not None: return self.has_id(ty.elem)
+        if ty.name not in self.ir.records: return False
+        if ty.name not in self._has_id:
+            self._has_id[ty.name] = False
+            self._has_id[ty.name] = any(self.has_id(f.attrs.get("type")) for f in self.ir.records[ty.name].children)
+        return self._has_id[ty.name]
+
+    def has_slab(self, ty):
+        if ty is None or ty.size == "id": return False
+        if ty.name == "buffer": return ty.size == "slab"
+        if ty.elem is not None: return self.has_slab(ty.elem)
+        if ty.name not in self.ir.records: return False
+        if ty.name not in self._has_slab:
+            self._has_slab[ty.name] = False
+            self._has_slab[ty.name] = any(self.has_slab(f.attrs.get("type")) for f in self.ir.records[ty.name].children)
+        return self._has_slab[ty.name]
+
+    def stray_ids(self, ty):
+        # H5: ids live in locals, parameters, results and their own slab only.
+        if ty is None or ty.size == "id": return False
+        if ty.name == "buffer": return ty.size != "slab" and (self.has_id(ty.elem) or self.stray_ids(ty.elem))
+        if ty.elem is not None: return self.stray_ids(ty.elem)
+        return False
+
+    def place(self, node):
+        while node.kind == "deref" or (node.kind == "prefix" and node.value in {"mut", "ref"}):
+            node = node.children[0]
+        if node.kind == "name":
+            identity = node.attrs.get("binding")
+            if identity is None or identity in self.aliases: return None
+            return (identity, ())
+        if node.kind == "member":
+            base = self.place(node.children[0])
+            return None if base is None else (base[0], base[1] + (node.value,))
+        return None
+
+    @staticmethod
+    def overlaps(left, right):
+        if left[0] != right[0]: return False
+        size = min(len(left[1]), len(right[1]))
+        return left[1][:size] == right[1][:size]
+
+    def demand(self, brand, place, code, node, strict=False):
+        """Require every id in a value to be branded with one slab place."""
+        if place is None:
+            if self.enforce: self.fail(code, "The slab must be named by a parameter or an owning local so its ids can be checked", node)
+            return False
+        if self.enforce and any(self.overlaps(place, killed) for killed in self.statement_kills):
+            self.fail("E242", "Id used after its slab was cleared, moved or destroyed", node)
+        root = self.info[place[0]]
+        for item in brand:
+            if item == ("place",) + place: continue
+            if item[0] == "param" and root["kind"] == "parameter" and item[1] not in self.requirements[self.name]:
+                self.requirements[self.name][item[1]] = (root["parameter"], place[1])
+                self.changed = True
+                continue
+            if self.enforce:
+                self.fail(code, "Id does not belong to this slab" if code == "E240" else "Stored value links outside its own slab", node)
+            return False
+        if not brand and strict:
+            # A stored value may hold no id at all; an index always has one.
+            if self.enforce: self.fail(code, "The slab of this id is unknown", node)
+            return False
+        return True
+
+    def kill(self, place, node):
+        """H4: clearing, moving or destroying a slab ends its brand."""
+        if place is None:
+            if self.enforce: self.fail("E242", "A slab can be cleared or moved only through a parameter or an owning local", node)
+            return
+        if self.deferring and self.enforce:
+            self.fail("E242", "A slab cannot be cleared or moved in a defer: ids would outlive it unchecked", node)
+        root = self.info[place[0]]
+        if root["kind"] == "parameter":
+            entry = (root["parameter"], place[1])
+            if entry not in self.clears[self.name]:
+                self.clears[self.name].add(entry)
+                self.changed = True
+        self.statement_kills.append(place)
+        for identity, brand in self.brands.items():
+            for item in brand:
+                if (item[0] == "place" and self.overlaps(item[1:], place)) or (item[0] == "param" and root["kind"] == "parameter"):
+                    self.stale.add(identity)
+
+    def add(self, identity, brand):
+        current = self.brands.setdefault(identity, set())
+        if not brand <= current:
+            current |= brand
+            self.local_changed = True
+
+    def expression(self, node):
+        kind = node.kind
+        ty = node.attrs.get("resolved")
+        if kind == "name":
+            identity = node.attrs.get("binding")
+            if not self.has_id(ty): return set()
+            if identity is None: return {("unknown",)}
+            if self.enforce and identity in self.stale:
+                self.fail("E242", "Id used after its slab was cleared, moved or destroyed", node)
+            return set(self.brands.get(identity, (("unknown",),)))
+        if kind == "index" and is_slab(node.children[0].attrs["resolved"]):
+            base, index = node.children
+            self.expression(base)
+            place = self.place(base)
+            if index.kind == "cast" and index.attrs.get("id_index"): index = index.children[0]
+            if self.demand(self.expression(index), place, "E240", node, strict=True) and self.enforce:
+                node.attrs["proof"] = "slab-brand"
+            return {("place",) + place} if place is not None else set()
+        if kind == "prefix" and node.value == "move":
+            brand = self.expression(node.children[0])
+            if self.has_slab(node.children[0].attrs.get("resolved")):
+                self.kill(self.place(node.children[0]), node)
+            return brand
+        if kind == "call":
+            return self.call(node)
+        if kind in {"member", "index", "slice", "enum_borrow", "deref"}:
+            brand = self.expression(node.children[0])
+            for child in node.children[1:]:
+                self.expression(child)
+            return brand if self.has_id(ty) else set()
+        brand = set()
+        for child in expression_children(node):
+            brand |= self.expression(child)
+        return brand if self.has_id(ty) else set()
+
+    def call(self, node):
+        name, arguments = self.ir.call_parts(node)
+        ty = node.attrs.get("resolved")
+        type_index = 0 if name == "native_allocator" else TYPE_OPERAND_POSITIONS.get(name)
+        values = [set() if index == type_index else self.expression(argument) for index, argument in enumerate(arguments)]
+        function = self.ir.functions.get(name)
+        if function is None:
+            if name == "slab_push":
+                place = self.place(arguments[0])
+                if self.has_id(arguments[1].attrs.get("resolved")):
+                    self.demand(values[1], place, "E241", node)
+                elif place is None and self.enforce:
+                    self.fail("E240", "The slab must be named by a parameter or an owning local so its ids can be checked", node)
+                return {("place",) + place} if place is not None else set()
+            if name == "slab_clear":
+                self.kill(self.place(arguments[0]), node)
+                return set()
+            if name in self.ir.foreign_functions and self.enforce and (self.has_id(ty) or any(
+                    self.has_id(a.attrs.get("resolved")) for a in arguments)):
+                self.fail("E243", "Ids cannot cross a foreign call", node)
+            if name in self.ir.foreign_functions: return set()
+            return set().union(*values) if self.has_id(ty) else set()
+        places = [self.place(argument) for argument in arguments]
+
+        def actual(entry):
+            index, path = entry
+            return None if places[index] is None else (places[index][0], places[index][1] + path)
+        for index, entry in sorted(self.requirements[name].items()):
+            self.demand(values[index], actual(entry), "E240", arguments[index])
+        for entry in sorted(self.clears[name]):
+            self.kill(actual(entry), node)
+        brand = set()
+        for item in self.results[name]:
+            if item[0] == "id": brand |= values[item[1]]
+            else:
+                place = actual(item[1:])
+                if place is not None: brand.add(("place",) + place)
+                elif self.enforce: self.fail("E240", "The slab must be named by a parameter or an owning local so its ids can be checked", node)
+        return brand if self.has_id(ty) else set()
+
+    def store(self, left, brand, node):
+        target = left
+        while target.kind in {"member", "index", "enum_borrow", "deref"}:
+            if target.kind == "index" and is_slab(target.children[0].attrs["resolved"]):
+                self.demand(brand, self.place(target.children[0]), "E241", node)
+                return
+            target = target.children[0]
+        identity = target.attrs.get("binding") if target.kind == "name" else None
+        if identity is None or identity in self.aliases or self.info[identity]["kind"] == "parameter":
+            if self.enforce: self.fail("E243", "Ids cannot be stored here; use Pool handles for long-lived links", node)
+            return
+        self.add(identity, brand)
+
+    def declare(self, identity, ty, brand):
+        if self.enforce and self.stray_ids(ty):
+            self.fail("E243", "Ids cannot be stored here; use Pool handles for long-lived links", self.function)
+        if self.has_id(ty): self.add(identity, brand)
+        self.stale.discard(identity)
+        if any(item[0] == "place" and self.overlaps(item[1:], killed) for item in brand for killed in self.statement_kills):
+            self.stale.add(identity)
+
+    def block(self, body, scoped=True):
+        owned = []
+        for node in body:
+            self.statement_kills = []
+            kind = node.kind
+            if kind == "bind":
+                ty = node.attrs["resolved"]
+                identity = node.attrs["binding"]
+                if node.attrs.get("alias_mutable") or node.attrs.get("borrow_alias") or borrowed_type(ty) or ty.name == "slice":
+                    self.aliases.add(identity)
+                self.declare(identity, ty, self.expression(node.children[0]))
+                if self.has_slab(ty) and identity not in self.aliases: owned.append(identity)
+            elif kind == "destructure":
+                brand = self.expression(node.children[0])
+                for binding in node.attrs["bindings"]:
+                    self.declare(binding.attrs["binding"], binding.attrs.get("resolved") or self.info[binding.attrs["binding"]]["type"], brand)
+            elif kind == "assign":
+                left, right = node.children
+                brand = self.expression(right)
+                self.expression(left)
+                if self.has_slab(left.attrs.get("resolved")): self.kill(self.place(left), node)
+                if self.has_id(right.attrs.get("resolved")): self.store(left, brand, node)
+            elif kind == "return":
+                brand = self.expression(node.children[0]) if node.children else set()
+                for item in brand:
+                    if item[0] == "unknown":
+                        if self.enforce: self.fail("E240", "The slab of this id is unknown", node)
+                        continue
+                    if item[0] == "param": entry = ("id", item[1])
+                    elif self.info[item[1]]["kind"] == "parameter":
+                        entry = ("slab", self.info[item[1]]["parameter"], item[2])
+                        if self.enforce and any(self.overlaps(item[1:], killed) for killed in self.statement_kills):
+                            self.fail("E242", "Id used after its slab was cleared, moved or destroyed", node)
+                    else:
+                        if self.enforce: self.fail("E242", "Returned id outlives its slab", node)
+                        continue
+                    if entry not in self.results[self.name]:
+                        self.results[self.name].add(entry)
+                        self.changed = True
+            elif kind == "if":
+                self.expression(node.children[0])
+                self.block(node.attrs["body"])
+                self.block(node.attrs["else"])
+            elif kind in {"for", "while"}:
+                # The body runs twice so a clear late in one iteration reaches
+                # the uses early in the next.
+                for _ in range(2):
+                    brand = self.expression(node.children[0])
+                    if kind == "for":
+                        identity = node.attrs["binding"]
+                        self.aliases.add(identity)
+                        self.declare(identity, self.info[identity]["type"], brand)
+                    self.block(node.attrs["body"])
+            elif kind in {"with", "unsafe"}:
+                if kind == "with": self.expression(node.children[0])
+                self.block(node.attrs["body"])
+            elif kind == "defer":
+                self.deferring += 1
+                for child in node.children:
+                    self.expression(child)
+                self.block(node.attrs.get("body", ()), scoped=False)
+                self.deferring -= 1
+            else:
+                for child in node.children:
+                    self.expression(child)
+                for key in ("body", "else"):
+                    if key in node.attrs: self.block(node.attrs[key])
+        if scoped:
+            # Leaving the scope destroys its slabs (H4).
+            self.statement_kills = []
+            deferring, self.deferring = self.deferring, 0
+            for identity in owned:
+                self.kill((identity, ()), body[-1])
+            self.deferring = deferring
+
+    def analyze(self, name, function):
+        self.name, self.function = name, function
+        self.aliases = set()
+        self.brands = {}
+        for index, parameter in enumerate(function.attrs["params"]):
+            identity = parameter.attrs["binding"]
+            ty = parameter.attrs["type"]
+            if self.enforce and self.stray_ids(ty):
+                self.fail("E243", "Ids cannot be stored here; use Pool handles for long-lived links", parameter)
+            if self.has_id(ty):
+                entry = self.requirements[name].get(index)
+                slab = entry and function.attrs["params"][entry[0]].attrs["binding"]
+                self.brands[identity] = {("place", slab, entry[1])} if entry else {("param", index)}
+        # Brands reach their fixed point first; only the final walk, over
+        # complete brands, reports errors and marks proofs.
+        enforce, self.enforce = self.enforce, False
+        while True:
+            self.local_changed = False
+            self.stale = set()
+            self.deferring = 0
+            self.statement_kills = []
+            self.block(function.children, scoped=False)
+            if not self.local_changed:
+                if self.enforce == enforce: break
+                self.enforce = enforce
+
+    def run(self):
+        functions = self.ir.functions
+        exports = getattr(self.ir, "exports", None) or ()
+        for name, function in functions.items():
+            if (function.attrs.get("export") or name in exports) and (self.has_id(function.attrs["return"]) or any(
+                    self.has_id(p.attrs["type"]) for p in function.attrs["params"])):
+                self.fail("E244", "Exported function must declare the slab of each Id (in name); the declaration is not implemented yet", function)
+        while True:
+            self.changed = False
+            for name, function in functions.items():
+                self.analyze(name, function)
+            if not self.changed: break
+        self.enforce = True
+        for name, function in functions.items():
+            self.analyze(name, function)
+        if self.changed:
+            raise AssertionError("brand summaries changed while enforcing")
+
+
+def analyze_brands(ir):
+    """Check Id brands and mark every proven slab[id]; a no-op without slabs or ids."""
+    brands = Brands(ir)
+    if any(brands.has_id(info["type"]) or brands.has_slab(info["type"]) or brands.stray_ids(info["type"])
+           for info in ir.binding_info.values()):
+        brands.run()
