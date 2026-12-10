@@ -470,7 +470,12 @@ class _Rewriter:
                     if target.value not in TASK_SAFE_INTRINSICS and target.value not in callable_params:
                         callee = self.functions.get(target.value)
                         if callee is None or not self.task_safe(callee, seen): return False
-                elif target.kind != "member" or target.value not in TASK_SAFE_INTRINSICS:
+                elif target.kind == "member":
+                    # a qualified call x.name(...) checks like name(x, ...): a builtin first, then a user function
+                    if target.value not in TASK_SAFE_INTRINSICS:
+                        callee = self.functions.get(target.value)
+                        if callee is None or not self.task_safe(callee, seen): return False
+                else:
                     return False
             pending.extend(node.children)
             for key in ("body", "else"):
@@ -529,8 +534,9 @@ class _Rewriter:
             if node.kind in _LOOPS: return UNBOUNDED_COST
             cost += _node_cost(node)
             if cost >= limit: return cost
-            if node.kind == "call" and node.children[0].kind == "name" and node.children[0].value in self.functions:
-                pending.append(self.functions[node.children[0].value])
+            if (node.kind == "call" and node.children[0].kind in {"name", "member"} and node.children[0].value in self.functions
+                    and node.children[0].value not in TASK_SAFE_INTRINSICS):
+                pending.append(self.functions[node.children[0].value])  # x.name(...) reaches name like name(x, ...)
             pending.extend(node.children)
             for key in ("body", "else"):
                 pending.extend(node.attrs.get(key) or [])
