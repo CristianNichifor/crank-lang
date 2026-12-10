@@ -102,6 +102,26 @@ fn else_moves(source: []u8, at: usize) -> u8 {
     return source[pos]
 }
 
+fn stepped_pair(source: []u8, at: usize) -> u8 {
+    mut pos = at
+    if pos + 2 < source.len {
+        pos += 1
+        let first = source[pos]
+        pos += 1
+        return first + source[pos]
+    }
+    return 0
+}
+
+fn overstepped(source: []u8, at: usize) -> u8 {
+    mut pos = at
+    if pos + 1 < source.len {
+        pos += 2
+        return source[pos]
+    }
+    return 0
+}
+
 fn unproven(source: []u8, at: usize) -> u8 {
     return source[at]
 }
@@ -112,6 +132,7 @@ fn main() -> !i32 {
     print(checked_once(text, 0), checked_once(text, 1))
     print(copied_index(text), lent_index(text))
     print(until_space(text), else_exit(text, 1), else_exit(text, 6), else_moves(text, 0))
+    print(stepped_pair(text, 0), stepped_pair(text, 3), overstepped(text, 0))
     print(unproven(text, 7))
     return 0
 }
@@ -119,7 +140,7 @@ fn main() -> !i32 {
 
 PROVEN = ('count_spaces', 'skip_digits', 'byte_or_zero', 'pair_sum')
 CHECKED = ('stepped', 'checked_once')
-LATER = ('is_space', 'bump', 'copied_index', 'lent_index', 'until_space', 'else_exit', 'else_moves', 'unproven')
+LATER = ('is_space', 'bump', 'copied_index', 'lent_index', 'until_space', 'else_exit', 'else_moves', 'stepped_pair', 'overstepped', 'unproven')
 
 
 def function_bodies(emitted, names):
@@ -151,14 +172,16 @@ class NativeBoundsFactsTests(unittest.TestCase):
             # An exit in either branch proves the condition's outcome after it.
             self.assertNotIn('uni_index(', bodies['until_space'])
             self.assertNotIn('uni_index(', bodies['else_exit'])
-            for name in CHECKED + ('lent_index', 'else_moves', 'unproven'):
+            # A constant step keeps what remains of the guard's slack.
+            self.assertNotIn('uni_index(', bodies['stepped_pair'])
+            for name in CHECKED + ('lent_index', 'else_moves', 'overstepped', 'unproven'):
                 with self.subTest(name=name):
                     self.assertIn('uni_index(', bodies[name])
             # The first read is checked; the two later reads reuse its check.
             self.assertEqual(bodies['checked_once'].count('uni_index('), 1)
             self.assertEqual(bodies['checked_once'].count('.data[(uni_u64)'), 2)
             run = subprocess.run([str(out / 'program')], capture_output=True, timeout=60)
-            self.assertEqual(run.stdout, b'2 2 0 99 32\n49 50\n6 0\n99 50 0 50\n')
+            self.assertEqual(run.stdout, b'2 2 0 99 32\n49 50\n6 0\n99 50 0 50\n82 84 32\n')
             self.assertNotEqual(run.returncode, 0)
 
 
