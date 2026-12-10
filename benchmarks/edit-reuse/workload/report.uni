@@ -1,0 +1,48 @@
+module workload.report
+
+// Aggregate leaf module: a record, an owning enum, generic data and a generic
+// function. benchmark_edit_reuse.py anchors its scripted edits to this text.
+export type Sample { id: u64, weight: u64 }
+export enum Outcome { Empty, Scalar(u64), Pair(Sample), Bytes(Buffer(u8)) }
+type Box(comptime T: Type) { value: T }
+enum Choice(comptime T: Type) { Empty, Value(T) }
+
+export fn identity(comptime T: Type, value: T) -> T { return value }
+
+export fn classify(value: u64) -> !Outcome {
+    if value == 0 { return Outcome.Empty() }
+    if value % 3 == 0 { return Outcome.Pair(Sample { id: value, weight: value % 7 }) }
+    if value % 5 == 0 {
+        let bytes = try buffer_fill(4, (value % 251) as u8)
+        return Outcome.Bytes(move bytes)
+    }
+    return Outcome.Scalar(identity(u64, value))
+}
+
+export fn weigh(outcome: Outcome) -> u64 {
+    match move outcome {
+        Outcome.Empty { return 1 }
+        Outcome.Scalar(value) { return value + 2 }
+        Outcome.Pair(sample) { return sample.id + sample.weight * 3 }
+        Outcome.Bytes(bytes) { return bytes.len as u64 + 5 }
+    }
+}
+
+fn boxed(value: u64) -> u64 {
+    let choice = Choice(Box(u64)).Value(Box(u64) { value: value })
+    match move choice {
+        Choice(Box(u64)).Empty { return 0 }
+        Choice(Box(u64)).Value(inner) { return inner.value }
+    }
+}
+
+export fn summarize(count: u64) -> !u64 {
+    mut total: u64 = 0
+    mut i: u64 = 0
+    while i < count {
+        let outcome = try classify(i)
+        total = (total * 131 + weigh(move outcome) + boxed(i)) % 2147483647
+        i += 1
+    }
+    return total
+}

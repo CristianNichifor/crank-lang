@@ -1,0 +1,84 @@
+"""The frozen edit-reuse workload and its measurement script."""
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import benchmark_edit_reuse as harness
+
+EXPECTED = "edit-reuse workload 669258675"
+
+
+def uni(*arguments, timeout=300):
+    return subprocess.run([sys.executable, str(ROOT / "uni.py"), *map(str, arguments)],
+                          cwd=ROOT, capture_output=True, text=True, timeout=timeout)
+
+
+class EditReuseWorkloadTests(unittest.TestCase):
+    def test_workload_is_pinned_and_every_scripted_edit_applies(self):
+        self.assertEqual(harness.workload_sha256(), harness.WORKLOAD_SHA256)
+        self.assertEqual(set(harness.EDITS), set(harness.SCENARIOS)
+                         - {"cold", "unchanged", "unchanged-after-edit"})
+        with tempfile.TemporaryDirectory() as directory:
+            entry = harness.prepare(Path(directory) / "workload")
+            seen = [harness.inventory(entry.parent)]
+            for scenario in harness.SCENARIOS:
+                harness.mutate(entry.parent, scenario)
+                current = harness.inventory(entry.parent)
+                self.assertEqual(current != seen[-1], scenario in harness.EDITS, scenario)
+                seen.append(current)
+            with self.assertRaisesRegex(ValueError, "edit anchor"):
+                harness.mutate(entry.parent, "leaf-body")
+            edited = uni("run", entry)
+            self.assertEqual(edited.returncode, 0, edited.stdout + edited.stderr)
+            self.assertIn("edit-reuse workload ", edited.stdout)
+            self.assertNotIn(EXPECTED, edited.stdout)
+        self.assertEqual(harness.workload_sha256(), harness.WORKLOAD_SHA256)
+
+    def test_workload_agrees_between_the_interpreter_and_native_code(self):
+        interpreted = uni("run", harness.WORKLOAD / "main.uni")
+        self.assertEqual(interpreted.returncode, 0, interpreted.stdout + interpreted.stderr)
+        self.assertEqual(interpreted.stdout.splitlines()[0], EXPECTED)
+        if shutil.which("clang") is None and shutil.which("cc") is None:
+            self.skipTest("no C compiler")
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "workload"
+            built = uni("build", harness.WORKLOAD / "main.uni", "--target", "native",
+                        "--native-artifact", "exe", "-o", output)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            executable = next(path for path in Path(directory).rglob("*")
+                              if path.is_file() and path.stat().st_mode & 0o111)
+            native = subprocess.run([str(executable)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(native.returncode, 0, native.stdout + native.stderr)
+            self.assertEqual(native.stdout.splitlines()[0], EXPECTED)
+
+    def test_measurement_reports_each_request_kind_against_fresh_compiles(self):
+        with tempfile.TemporaryDirectory() as directory:
+            report = harness.run(Path(directory) / "out", rounds=0)
+            self.assertTrue((Path(directory) / "out" / "report.md").read_text()
+                            .startswith("# Edit-reuse measurement"))
+        self.assertEqual(report["workload_sha256"], harness.WORKLOAD_SHA256)
+        scenarios = report["summary"]
+        self.assertEqual(tuple(scenarios), harness.SCENARIOS)
+        for scenario, row in scenarios.items():
+            self.assertEqual(row["fresh_ns"], [])
+            self.assertIn("resolution", row["phases"], scenario)
+            self.assertIn("unattributed", row["phases"], scenario)
+            self.assertEqual(sum(row["eligibility"].values()), row["functions"])
+        # Only the scalar leaf has a function entry to replace.
+        self.assertEqual(scenarios["scalar-leaf-body"]["c_bodies_emitted"], 1)
+        self.assertEqual(scenarios["leaf-body"]["c_bodies_emitted"], 0)
+        self.assertEqual(scenarios["unchanged"]["c_bodies_reused"],
+                         scenarios["cold"]["c_bodies_emitted"])
+        eligibility = scenarios["unchanged"]["eligibility"]
+        self.assertEqual(eligibility["reusable"], scenarios["unchanged"]["function_entries"])
+        self.assertGreater(eligibility["non-scalar return"], eligibility["reusable"])
+
+
+if __name__ == "__main__":
+    unittest.main()

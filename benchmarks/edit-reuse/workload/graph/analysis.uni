@@ -1,0 +1,41 @@
+module workload.graph.analysis
+
+import model.{Graph}
+
+type Frame { node: usize, edge_at: usize }
+fn none() -> usize { return 18446744073709551615 }
+
+// Iterative DFS over forward-star adjacency. Each node and edge is examined
+// at most once: O(V+E), with an explicit O(V) frame stack.
+export fn has_cycle(graph: ref Graph) -> !bool {
+    mut state = try buffer(u8, graph.names.len)
+    mut i: usize = 0
+    while i < state.len { state[i] = 0; i += 1 }
+    mut frames = try buffer_reserve(Frame, graph.names.len)
+    mut root: usize = 0
+    while root < graph.names.len {
+        if state[root] == 0 {
+            try buffer_push(mut frames, Frame { node: root, edge_at: graph.heads[root] })
+            state[root] = 1
+            while frames.len > 0 {
+                let top = frames.len - 1
+                let node = frames[top].node
+                let edge_at = frames[top].edge_at
+                if edge_at != none() {
+                    let target = graph.targets[edge_at]
+                    frames[top].edge_at = graph.next_edge[edge_at]
+                    if state[target] == 1 { return true }
+                    if state[target] == 0 {
+                        state[target] = 1
+                        try buffer_push(mut frames, Frame { node: target, edge_at: graph.heads[target] })
+                    }
+                } else {
+                    state[node] = 2
+                    let discarded = try buffer_pop(mut frames)
+                }
+            }
+        }
+        root += 1
+    }
+    return false
+}

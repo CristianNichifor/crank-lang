@@ -1,0 +1,120 @@
+module workload.syntax.lexer
+
+import core.owned_list.{List,with_capacity,push}
+
+// Kinds match frontend.lex's lossless token categories. Spelling remains in the
+// caller's source; Token deliberately stores only scalar byte offsets/position.
+export type Token {
+    kind: u8
+    start: usize
+    end: usize
+    line: usize
+    col: usize
+}
+
+export fn kind_code(token: ref Token) -> u8 { return token.kind }
+export fn start(token: ref Token) -> usize { return token.start }
+export fn end(token: ref Token) -> usize { return token.end }
+export fn line(token: ref Token) -> usize { return token.line }
+export fn col(token: ref Token) -> usize { return token.col }
+
+fn digit(byte: u8) -> bool { return byte >= 48 and byte <= 57 }
+fn ident_start(byte: u8) -> bool {
+    return (byte >= 65 and byte <= 90) or (byte >= 97 and byte <= 122) or byte == 95
+}
+fn ident_continue(byte: u8) -> bool { return ident_start(byte) or digit(byte) }
+fn horizontal(byte: u8) -> bool { return byte == 32 or byte == 9 or byte == 13 }
+fn has(data: []u8, at: usize, first: u8, second: u8) -> bool {
+    return at + 1 < data.len and data[at] == first and data[at + 1] == second
+}
+
+// Scan bounded ASCII source using the Python frontend's regex ordering and
+// maximal matches. Non-ASCII input is outside this initial self-hosted slice.
+export fn lex(source: []u8) -> !List(Token) {
+    if source.len > 1048576 { return fail("selfhost lexer source exceeds 1 MiB") }
+    mut checked: usize = 0
+    while checked < source.len {
+        if source[checked] >= 128 { return fail("selfhost lexer supports ASCII source only") }
+        checked += 1
+    }
+    mut tokens = try with_capacity(Token, source.len + 1)
+    mut pos: usize = 0
+    mut line_no: usize = 1
+    mut column: usize = 1
+    while pos < source.len {
+        let begin = pos
+        let token_line = line_no
+        let token_col = column
+        let byte = source[pos]
+        mut kind: u8 = 7
+        if horizontal(byte) {
+            kind = 0
+            while pos < source.len and horizontal(source[pos]) { pos += 1 }
+        } else if byte == 10 {
+            kind = 2
+            pos += 1
+        } else if has(source, pos, 47, 47) {
+            kind = 1
+            while pos < source.len and source[pos] != 10 { pos += 1 }
+        } else if digit(byte) {
+            kind = 3
+            while pos < source.len and digit(source[pos]) { pos += 1 }
+            if pos + 1 < source.len and source[pos] == 46 and digit(source[pos + 1]) {
+                pos += 1
+                while pos < source.len and digit(source[pos]) { pos += 1 }
+            }
+            if pos < source.len and (source[pos] == 69 or source[pos] == 101) {
+                mut exponent = pos + 1
+                if exponent < source.len and (source[exponent] == 43 or source[exponent] == 45) { exponent += 1 }
+                if exponent < source.len and digit(source[exponent]) {
+                    pos = exponent + 1
+                    while pos < source.len and digit(source[pos]) { pos += 1 }
+                }
+            }
+        } else if byte == 34 {
+            // The regex recognizes only closed, single-line strings. An
+            // unclosed quote is one bad byte, then scanning resumes normally.
+            mut cursor = pos + 1
+            mut closed = false
+            while cursor < source.len and source[cursor] != 10 {
+                if source[cursor] == 92 {
+                    if cursor + 1 < source.len and source[cursor + 1] != 10 { cursor += 2 }
+                    else { break }
+                } else if source[cursor] == 34 {
+                    cursor += 1
+                    closed = true
+                    break
+                } else { cursor += 1 }
+            }
+            if closed { kind = 4; pos = cursor }
+            else { pos += 1 }
+        } else if ident_start(byte) {
+            kind = 5
+            while pos < source.len and ident_continue(source[pos]) { pos += 1 }
+        } else {
+            // Longest two-character operators precede their one-byte forms.
+            if has(source, pos, 45, 62) or has(source, pos, 61, 61) or
+               has(source, pos, 33, 61) or has(source, pos, 60, 61) or
+               has(source, pos, 62, 61) or has(source, pos, 43, 61) or
+               has(source, pos, 45, 61) or has(source, pos, 42, 61) or
+               has(source, pos, 47, 61) or has(source, pos, 60, 60) or
+               has(source, pos, 62, 62) or has(source, pos, 46, 46) {
+                kind = 6
+                pos += 2
+            } else if byte == 123 or byte == 125 or byte == 40 or byte == 41 or
+                      byte == 91 or byte == 93 or byte == 44 or byte == 58 or
+                      byte == 59 or byte == 46 or byte == 43 or byte == 61 or
+                      byte == 42 or byte == 47 or byte == 37 or byte == 60 or
+                      byte == 62 or byte == 33 or byte == 38 or byte == 124 or
+                      byte == 94 or byte == 45 {
+                kind = 6
+                pos += 1
+            } else { pos += 1 }
+        }
+        try push(Token, mut tokens, Token { kind: kind, start: begin, end: pos, line: token_line, col: token_col })
+        if kind == 2 { line_no += 1; column = 1 }
+        else { column += pos - begin }
+    }
+    try push(Token, mut tokens, Token { kind: 8, start: source.len, end: source.len, line: line_no, col: column })
+    return move tokens
+}
