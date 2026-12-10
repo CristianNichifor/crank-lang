@@ -525,13 +525,15 @@ def lower_for(checker, n, ty):
         # The item is an exclusive alias of PLACE for the rest of the body, so
         # advance first: let next = advance(PLACE, c); let x = mut item(mut PLACE, c); c = next.
         # The alias itself makes any other use of PLACE in the body E172.
-        following = f"{cursor}_next"
-        item = Node("bind", token, following, [call("advance", name())], {"mutable": False, "type": None})
         borrowed = Node("prefix", token, "mut", [copy.deepcopy(source)])
         alias = Node("call", token, children=[Node("member", token, "item", [Node("name", token, found[0])]),
                                                borrowed, name()], attrs={"trait_scope": (found[0],)})
-        step = Node("bind", token, n.value, [Node("prefix", token, "mut", [alias])], {"mutable": False, "type": None})
-        n.attrs["body"] = [Node("assign", token, "=", [name(), Node("name", token, following)]), *n.attrs["body"]]
+        item = Node("bind", token, n.value, [Node("prefix", token, "mut", [alias])], {"mutable": False, "type": None})
+        # let x = mut item(mut PLACE, c); c = advance(PLACE, c). advance runs
+        # before the body writes through x, so origins lets it read PLACE.
+        advance = call("advance", name())
+        advance.attrs["iteration_advance"] = True
+        step = Node("assign", token, "=", [name(), advance])
     # The cursor is declared in the enclosing block, which inserts cursor_bind before the loop.
     loop = Node("while", token, children=[call("has_item", name())],
                 attrs={"body": [item, step, *n.attrs["body"]], **({} if n.attrs["mutable"] else {"iteration_root": root})})
