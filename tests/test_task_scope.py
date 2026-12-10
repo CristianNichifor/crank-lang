@@ -267,6 +267,40 @@ fn main() {
             self.assertEqual(text.count("typedef struct { uni_task task;"), 5, "three builtin spawns and two reached loops")
             self.assertEqual(run(native / "program").stdout.splitlines(), expected)
 
+    def test_submit_cost_falls_with_the_batch(self):
+        import task_forms
+        costs = [task_forms.submit_cost(n) for n in (1, 2, 3, 4, 7, 8, 64)]
+        self.assertEqual(costs, sorted(costs, reverse=True), "never higher for a larger batch")
+        self.assertEqual(task_forms.submit_cost(2), task_forms.TASK_SUBMIT_COST)
+        self.assertEqual(task_forms.submit_cost(3), task_forms.submit_cost(2), "between probes, the smaller batch's cost")
+        self.assertLess(task_forms.submit_cost(8), task_forms.submit_cost(4))
+
+    def test_a_wide_batch_pools_mid_sized_callees(self):
+        """A loop-free callee between the 4-batch and the 2-batch cutoff stays inline in a pair and
+        goes to the pool in a run of four spawns."""
+        terms = " + ".join(f"x / {k}" for k in range(3, 63))
+        def fan(width):
+            spawns = "\n".join(f"        let t{i} = try spawn tasks, mid(base + {i})" for i in range(width))
+            joins = " + ".join(f"try task.join(move t{i})" for i in range(width))
+            return f"""fn fan{width}(base: i64) -> !i64 {{
+    mut total: i64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {{
+{spawns}
+        total = {joins}
+    }}
+    return total
+}}
+"""
+        source = f"fn mid(x: i64) -> i64 {{\n    return {terms}\n}}\n\n{fan(2)}\n{fan(4)}\nfn main() {{\n    print(\"pair\", fan2(1000) catch -1)\n    print(\"wide\", fan4(1000) catch -1)\n}}\n"
+        with tempfile.TemporaryDirectory() as folder:
+            fixture = Path(folder) / "batch.uni"
+            fixture.write_text(source)
+            plain = build(fixture, Path(folder) / "plain", "--target", "native")
+            native = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4")
+            text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
+            self.assertEqual(text.count("uni_task_group(u_task_group"), 1, "only the run of four is pooled")
+            self.assertEqual(run(native / "program").stdout, run(plain / "program").stdout)
+
     def test_static_cost_weighs_division_and_allocation(self):
         import task_forms
         from frontend import Node
