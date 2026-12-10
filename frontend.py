@@ -1727,7 +1727,7 @@ class Checker:
             if TASK_CANCEL in (source, target) and source != target and not n.attrs.get("task_internal"):
                 self.fail("E103", "task.Cancel is not a number: a token comes only from task.cancel_token or task.never_cancelled", n)
             if TIME_CLOCK in (source, target) and source != target and not n.attrs.get("task_internal"):
-                self.fail("E103", "time.Clock is not a number: a clock comes only from time.monotonic or time.test_clock", n)
+                self.fail("E103", "time.Clock is not a number: a clock comes only from time.monotonic(host) or time.test_clock", n)
             if source.name not in NUMBERS or target.name not in NUMBERS: self.fail("E103", "Only numeric casts are supported", n)
             return target
         if k == "prefix":

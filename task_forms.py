@@ -353,15 +353,35 @@ class _Rewriter:
         name = self.helper("__time_now", [("clock", TIME_CLOCK)], Ty("i64"), body)
         return Node("call", token, children=[Node("name", token, name), clock])
 
+    def host_type(self, token):
+        """The Host record of core.host: the capability type whose fields are stdin, stdout, stderr and files."""
+        for declaration in self.program.children:
+            if (declaration.kind == "type" and declaration.attrs.get("capability")
+                    and {f.value for f in declaration.children} == {"stdin", "stdout", "stderr", "files"}):
+                return Ty(declaration.value)
+        raise Fault("E309", "time.monotonic(host) needs the Host capability", token,
+                    "Declare fn main(host: Host) and pass host to time.monotonic.")
+
+    def host_clock(self, token, host):
+        """time.monotonic(host): the host clock is authority, so it descends from the Host token (borrowed)."""
+        host_type = Ty("ref", self.host_type(token))
+        name = self.helper("__time_monotonic", [("host", host_type)], TIME_CLOCK, lambda t: [Node("return", t, children=[
+            Node("cast", t, None, [Node("literal", t, 1)], {"type": TIME_CLOCK, "task_internal": True})])])
+        if not (host.kind == "prefix" and host.value == "ref"): host = Node("prefix", host.token, "ref", [host])
+        return Node("call", token, children=[Node("name", token, name), host])
+
     def time_form(self, node, scope, top):
         token = node.token
-        if _time_call(node, "monotonic", 0): return self.clock(token, 1)
+        if _time_call(node, "monotonic", 0):
+            raise Fault("E309", "time.monotonic takes the Host capability: time.monotonic(host)", token,
+                        "Declare fn main(host: Host) and pass host; time.test_clock() needs no capability.")
+        if _time_call(node, "monotonic", 1): return self.host_clock(token, self.expression(node.children[1], scope, top))
         if _time_call(node, "test_clock", 0): return self.clock(token, 0)
         if _time_call(node, "now", 1): return self.now(token, self.expression(node.children[1], scope, top))
         if _time_call(node, "cancel_after", 3):
             raise Fault("E309", "time.cancel_after(scope, clock, ns) is a statement at the top level of that scope's block", token)
         raise Fault("E309", f"time.{node.children[0].value} is not a function of this slice", token,
-                    "The time functions are time.monotonic, time.test_clock, time.now and time.cancel_after.")
+                    "The time functions are time.monotonic(host), time.test_clock, time.now and time.cancel_after.")
 
     def cancel_after(self, statement, scope, top):
         """time.cancel_after(scope, clock, ns): later spawns and token reads see "deadline exceeded" once now >= start + ns."""

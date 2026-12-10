@@ -1,0 +1,19 @@
+// expect: E309
+fn plain(n: i64) -> i64 {
+    return n + 1
+}
+fn run(clock: time.Clock) -> !i64 {
+    mut total: i64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        if total == 0 {
+            time.cancel_after(tasks, clock, 0)
+        }
+        let a = try spawn tasks, plain(1)
+        total = task.join(move a) catch -1
+    }
+    return total
+}
+fn main() -> !void {
+    print(try run(time.test_clock()))
+    return
+}

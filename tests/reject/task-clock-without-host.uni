@@ -1,0 +1,6 @@
+// expect: E309
+fn main() -> !void {
+    let clock = time.monotonic()
+    print(time.now(clock) >= 0)
+    return
+}
