@@ -63,10 +63,16 @@ class ConfigProfileTests(unittest.TestCase):
                     self.check_run(backend, 'no_duplicates', data, summary(accepted))
 
     def test_input_growth_before_invalid_utf8(self):
-        for size, capacities in [(4095, [4096]), (4096, [4096, 8192]), (8192, [4096, 8192, 16384])]:
+        # Native unified input starts with a 1 MiB slab; the reference grows from 4096.
+        slab = 1024 * 1024
+        doubling = [4096 << i for i in range(10)]
+        for size, reference, unified in [(4095, [4096], [slab]), (4096, [4096, 8192], [slab]),
+                                         (8192, [4096, 8192, 16384], [slab]),
+                                         (slab, doubling, [slab, 2 * slab])]:
             wire = b'#' + bytes(size - 2) + b'\xff'
             for backend in self.programs:
                 with self.subTest(size=size, backend=backend):
+                    capacities = unified if backend == 'unified' else reference
                     profile = self.check_run(backend, 'counters', wire, oracle(wire))
                     counters = profile['counters']
                     self.assertEqual(counters['prior_entry_visits'], 0)
