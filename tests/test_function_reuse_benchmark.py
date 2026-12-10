@@ -59,8 +59,9 @@ class FunctionReuseBenchmarkTests(unittest.TestCase):
                 reused = run_worker(dict(base, arm='function-reuse', reference=fresh))
                 cold, warm, edited = [row['reuse_counters'] for row in reused['samples']]
                 assert cold['body_hits'] == cold['body_skips'] == 0
-                assert warm['body_hits'] == warm['body_skips'] == 2
-                assert edited['body_hits'] == edited['body_skips'] == 1
+                # Replays plus the concrete functions whose rechecks carry over.
+                assert warm['body_hits'] == 2 <= warm['body_skips']
+                assert edited['body_hits'] == 1 <= edited['body_skips'] < warm['body_skips']
                 assert [cold['snapshots_built'], warm['snapshots_built'], edited['snapshots_built']] == [2, 0, 1]
                 assert warm['body_checks'] < cold['body_checks']
                 assert edited['ownership_checks'] < cold['ownership_checks']

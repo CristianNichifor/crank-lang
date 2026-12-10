@@ -209,6 +209,11 @@ def run_worker(config):
                       "c_bodies_reused": emission.body_hits,
                       "c_bodies_emitted": emission.eligible_bodies_emitted,
                       "bundle_reused": emission.bundle_reused}
+            # Concrete body checks run and skipped; ownership counts match them.
+            # A reused bundle stages no function, so it checks none.
+            sample["rechecks_run"], sample["rechecks_skipped"] = (
+                (0, 0) if emission.bundle_reused
+                else session._functions._entries.work[:2])
             if profiler is not None:
                 sample["phases"] = _phases(profiler, session_ns)
                 sample["counters"] = dict(profiler.counters)
@@ -263,7 +268,8 @@ def run(destination, *, rounds=3):
                 "pair_ratios": [s / f for s, f in zip(session, fresh)],
                 **{name: profiled[name] for name in (
                     "functions", "function_entries", "c_bodies_reused", "c_bodies_emitted",
-                    "bundle_reused", "phases", "counters", "eligibility")}}
+                    "bundle_reused", "rechecks_run", "rechecks_skipped",
+                    "phases", "counters", "eligibility")}}
     report = {"format": FORMAT, "revision": revision, "git_status": status,
               "workload_sha256": WORKLOAD_SHA256, "rounds": rounds,
               "workload": {"files": len(inventory(WORKLOAD)),
@@ -291,15 +297,17 @@ def render(report):
     for arm, scenarios in report["summary"].items():
         lines += [f"## Arm `{arm}`", "",
                   "| Scenario | Fresh ms | Session ms | Session / fresh pairs | Functions | "
-                  "Entries | C bodies reused / emitted | Bundle reused |",
-                  "| --- | ---: | ---: | --- | ---: | ---: | ---: | --- |"]
+                  "Entries | C bodies reused / emitted | Rechecks run / skipped | "
+                  "Bundle reused |",
+                  "| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | --- |"]
         for scenario, row in scenarios.items():
             ratios = ", ".join(f"{ratio:.2f}" for ratio in row["pair_ratios"])
             lines.append(
                 f"| {scenario} | {_ms(row['fresh_median_ns'])} | "
                 f"{_ms(row['session_median_ns'])} | {ratios} | {row['functions']} | "
                 f"{row['function_entries']} | {row['c_bodies_reused']} / "
-                f"{row['c_bodies_emitted']} | {'yes' if row['bundle_reused'] else 'no'} |")
+                f"{row['c_bodies_emitted']} | {row['rechecks_run']} / "
+                f"{row['rechecks_skipped']} | {'yes' if row['bundle_reused'] else 'no'} |")
         names = []
         for row in scenarios.values():
             names += [name for name in row["phases"] if name not in names]

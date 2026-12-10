@@ -81,6 +81,25 @@ class EditReuseWorkloadTests(unittest.TestCase):
             self.assertEqual(scenarios["leaf-body"]["c_bodies_emitted"], 0)
             self.assertEqual(scenarios["unchanged"]["c_bodies_reused"],
                              scenarios["cold"]["c_bodies_emitted"])
+            # A reused bundle stages nothing. Otherwise a body edit rechecks the
+            # edited function and the specializations, while interface, layout
+            # and generic edits recheck every aggregate function. Both arms
+            # must carry: the published entries hold the carried keys.
+            functions = scenarios["cold"]["functions"]
+            entries = scenarios["cold"]["function_entries"]
+            for scenario, row in scenarios.items():
+                staged = 0 if row["bundle_reused"] else functions
+                self.assertEqual(row["rechecks_run"] + row["rechecks_skipped"], staged,
+                                 (arm, scenario))
+            self.assertEqual(scenarios["cold"]["rechecks_skipped"], 0)
+            specializations = report["summary"]["session"]["unchanged"]["rechecks_run"]
+            self.assertLess(specializations, functions // 2)
+            for scenario in ("scalar-leaf-body", "leaf-body"):
+                self.assertEqual(scenarios[scenario]["rechecks_run"], specializations + 1,
+                                 (arm, scenario))
+            for scenario in ("interface", "layout", "generic-body"):
+                self.assertEqual(scenarios[scenario]["rechecks_skipped"], entries,
+                                 (arm, scenario))
             eligibility = scenarios["unchanged"]["eligibility"]
             self.assertEqual(eligibility["reusable"], scenarios["unchanged"]["function_entries"])
             self.assertGreater(eligibility["non-scalar return"], eligibility["reusable"])

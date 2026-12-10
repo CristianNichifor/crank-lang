@@ -96,10 +96,13 @@ class SessionConnectedFixtureTests(unittest.TestCase):
                 assert 'score' in second['source']
                 for phase in ('concrete', 'lower', 'thaw'):
                     assert 'score' not in second[phase], (phase, second)
+                # Unchanged owners are source-checked and lowered afresh; only
+                # their concrete recheck is carried from the previous request.
                 for name in ('owner', 'main'):
-                    for phase in ('source', 'concrete', 'lower'):
+                    for phase in ('source', 'lower'):
                         assert name in second[phase], (name, phase, second)
-                    assert name not in second['thaw']
+                    assert name not in second['concrete'] and name not in second['thaw']
+                assert any(name.startswith('identity__ct_') for name in second['concrete']), second
                 # Owned nominal expansion transfers the source function directly.
                 assert second['copy'].count('score') == 0, second
                 assert first['copy'].count('score') == second['copy'].count('score')

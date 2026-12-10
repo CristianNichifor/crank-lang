@@ -164,8 +164,9 @@ class SessionNativeBuildTests(unittest.TestCase):
             assert first.body_hits == 1
             assert first.compilation.lowered_body_hits == 0
             assert first.compilation.source_body_skips == 0
-            assert first.compilation.body_checks == 1
-            assert first.compilation.ownership_checks == 1
+            # Its concrete recheck is carried from the committed emit request.
+            assert first.compilation.body_checks == 0
+            assert first.compilation.ownership_checks == 0
             assert first.compilation.snapshot_hits == 0
             assert first.compilation.snapshots_built == 1
             expected = freeze_function(first.ir, 'main')
