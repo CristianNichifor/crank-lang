@@ -96,6 +96,18 @@ class NativeLTOTests(unittest.TestCase):
         self.assertLess(len(added), len(first))
         self.execute(22)
 
+    def test_profile_counts_backend_jobs_not_reused(self):
+        from compiler_profile import CompilerProfiler
+        with CompilerProfiler() as profile:
+            self.compile(optimize=True, native_lto="thin")
+        self.assertGreater(profile.counters["native_thinlto_backends_compiled"], 0)
+        with CompilerProfiler() as profile:
+            self.compile(optimize=True, native_lto="thin")
+        self.assertEqual(profile.counters["native_thinlto_backends_compiled"], 0)
+        with CompilerProfiler() as profile:
+            self.compile(optimize=True)
+        self.assertNotIn("native_thinlto_backends_compiled", profile.counters)
+
     def test_staged_thin_link_publishes_cache_entries_only_on_success(self):
         self.compile(optimize=True, native_lto="thin")
         before = native_build.thinlto_cache_entries(self.output)
