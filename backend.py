@@ -244,6 +244,15 @@ class CBackend:
         if n.kind in {"name", "member", "index", "deref"}:
             return self.place(n)
         return self.expr(n)
+    def element_alias(self, binding, ty):
+        """An immutable plain record bound straight from an element of a shared slice parameter."""
+        init = binding.children[0]
+        if (binding.attrs.get("mutable") or ty.name not in self.ir.records or owns(ty, self.ir.records)
+                or binding.attrs.get("arena_backing_storage") or binding.attrs["binding"] in getattr(self, "address_taken", ())
+                or init.kind != "index" or init.attrs.get("resolved") != ty):
+            return False
+        source = init.children[0]
+        return source.kind == "name" and source.attrs.get("binding") in getattr(self, "shared_slices", ())
     def capture_place(self, value, ty, prefix, *, readonly=False):
         pointer = self.fresh(prefix)
         self.line(f"{'const ' if readonly else ''}{self.ctype(ty)} *{pointer} = &({value});")
@@ -1187,6 +1196,11 @@ class CBackend:
                 self.env[n.value] = self.capture_place(place, ty, n.value,
                                                       readonly=not n.attrs.get("alias_mutable"))
                 return
+            if self.element_alias(n, ty):
+                # Fields are read through the element in place: the shared
+                # slice cannot change during this call, so no copy is needed.
+                self.env[n.value] = self.capture_place(self.place(n.children[0]), ty, n.value, readonly=True)
+                return
             value = self.borrow(n.children[0]) if ty.name == "slice" else self.expr(n.children[0])
             if n.attrs.get("arena_backing_storage"):
                 raw = self.raw_arrays[n.attrs["binding"]]
@@ -1452,6 +1466,11 @@ class CBackend:
                             qualifier = "const " if parameter.attrs.get("readonly") else ""
                             self.raw_arrays[parameter.attrs["binding"]] = f"(({qualifier}unsigned char *)arg_{parameter.value})"
                 self.return_type=fn.attrs["return"]
+                from direct_wasm_memory import address_taken_bindings
+                self.address_taken = address_taken_bindings(fn, self.ir)
+                self.shared_slices = {p.attrs["binding"] for p in fn.attrs["params"]
+                                      if p.attrs["type"].name == "slice" and not p.attrs["mutable"]
+                                      and not p.attrs.get("readonly") and p.attrs["binding"] not in self.address_taken}
                 self.call_count_sums = call_count_additions(fn, self.ir.functions, self.ir.call_parts)
                 self.internal_result = fn.value in self.internal_results
                 self.owned_params=[(f"arg_{p.value}",p.attrs["type"]) for p in fn.attrs["params"] if not p.attrs["mutable"] and not p.attrs.get("readonly") and owns(p.attrs["type"],self.ir.records)]
