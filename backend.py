@@ -82,6 +82,9 @@ class CBackend:
         self.region_only = profile == "freestanding" and self.region_enabled
         external = set(self.ir.exports.values()) | {fn.value for fn in self.ir.tests}
         self.external_functions = external
+        # Internal functions a caller-supplied native entry references; they
+        # keep hidden external linkage instead of unit-local static linkage.
+        self.native_shared_functions = set()
         self.function_symbols = {name: "uni_" + name if name in external else f"u_function_{i}"
                                  for i, name in enumerate(self.ir.functions)}
         integers = {"bool", "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize"}
@@ -1502,7 +1505,7 @@ class CBackend:
         identifier = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
         def referenced(text):
             return {symbol_names[word] for word in identifier.findall(text) if word in symbol_names}
-        shared = set(self.external_functions) | referenced(prelude) | referenced(native_entry)
+        shared = set(self.external_functions) | self.native_shared_functions | referenced(prelude) | referenced(native_entry)
         for name, parts in native_modules.items():
             owned = {fn.value for fn, _, _ in parts}
             for other, other_parts in native_modules.items():

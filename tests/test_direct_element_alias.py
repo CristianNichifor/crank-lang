@@ -76,8 +76,9 @@ class ElementAliasTests(unittest.TestCase):
             conservative = copy_counts(ir, names)
         copies = lambda found: {name: found[name].get('memory.copy', 0) for name in names}
         # A snapshot and a binding copy per element read; a mutable slice
-        # parameter and a mutable binding keep both.
-        self.assertEqual(copies(conservative), {'check': 2, 'rows': 2, 'rewrite': 3, 'shadow': 2})
+        # parameter and a mutable binding keep both. A two-byte row moves as
+        # one load and one store, never as memory.copy.
+        self.assertEqual(copies(conservative), {'check': 2, 'rows': 0, 'rewrite': 3, 'shadow': 2})
         self.assertEqual(copies(counts), {'check': 0, 'rows': 0, 'rewrite': 3, 'shadow': 2})
         self.assertEqual(counts['check']['frame_bytes'], 0)
 

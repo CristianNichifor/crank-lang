@@ -1475,7 +1475,9 @@ class Checker:
             elif n.attrs["mutable"]:
                 self.borrow_place(source)
             else:
-                self.check_projection(source, ty)
+                # Read-only iteration copies each element out; plain elements carry
+                # no owner or view, so iterating a borrowed collection of them is safe.
+                self.check_projection(source, ty, readonly_slice=self.plain_value(ty.elem))
             if n.attrs["mutable"]: self.mutable(source, owning_ok=True)
             root = self.root(source)
             old_iteration = self.active_iteration.copy()
@@ -1504,12 +1506,17 @@ class Checker:
         from ownership import owns
         if ty.name in {'slice', 'ref'}: return False
         return owns(ty, self.records) or self.contains_owning_buffer(ty)
+    def plain_value(self, ty):
+        # Storable and copy-kind: scalars, Ids, fixed arrays, records and enums of
+        # those. No owner, view, reference, string, error or context is reachable,
+        # so a copy duplicates no ownership and carries no borrow out of the place.
+        return self.buffer_element_kind(ty) == 'copy' and not self.owns_value(ty)
     def check_projection(self, n, ty, readonly_slice=False, owning_ok=False):
         if ty.name in _SCALAR_NAMES or ty.name in self.generics:
             return
-        if n.attrs.get("owning_element_projection") and not owning_ok and not (readonly_slice and ty.name in {'array', 'buffer', 'slice'}):
+        if n.attrs.get("owning_element_projection") and not owning_ok and not (readonly_slice and ty.name in {'array', 'buffer', 'slice'}) and not self.plain_value(ty):
             self.fail("E122", "Owning buffer elements expose only read-only scalar projections", n)
-        if n.attrs.get("borrowed_projection") and not (readonly_slice and ty.name in {"array", "buffer", "slice"}) and not (owning_ok and n.attrs.get("alias_mut")) and not (n.attrs.get("alias_mut") and not self.owns_value(ty)):
+        if n.attrs.get("borrowed_projection") and not (readonly_slice and ty.name in {"array", "buffer", "slice"}) and not (owning_ok and n.attrs.get("alias_mut")) and not (n.attrs.get("alias_mut") and not self.owns_value(ty)) and not self.plain_value(ty):
             self.fail("E122", "A borrowed aggregate requires a projection or a read-only view", n)
     def read_through(self, n, ty, owning=False):
         if ty.name != 'ref': return ty

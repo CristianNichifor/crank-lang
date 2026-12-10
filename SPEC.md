@@ -301,10 +301,11 @@ is contextual: existing calls `match borrow(...)` and an enum variable used as
 The active payload is an immutable non-owning alias for the arm. It never clears
 the enum tag, transfers a payload or acquires a destruction obligation. The
 original containing root is frozen against mutation and moves until the match
-scope and its local defers finish. Numeric and bool reads/copies, nested borrowed matching,
-and read-only views of copyable inner arrays/buffers are supported. Whole
-aggregate extraction, mutable access and owner transfers through aliases are
-rejected. A returned derived view must satisfy the existing origin rule: it may
+scope and its local defers finish. Numeric and bool reads/copies, copies of plain
+aggregates (defined under borrowed references below), nested borrowed matching,
+and read-only views of copyable inner arrays/buffers are supported. Extraction of
+an aggregate that is not plain, mutable access and owner transfers through aliases
+are rejected. A returned derived view must satisfy the existing origin rule: it may
 originate only in a read-only slice or `ref` parameter, including a projected
 enum payload. Views rooted in callee-local, by-value owned or mutable parameter
 storage cannot escape through a helper or a return. See [borrowed access](docs/BORROWED-ACCESS-CONTRACT.md).
@@ -371,6 +372,28 @@ type arguments. Nested reference wrappers, mutable results and public reference
 exports are excluded. The sole borrowed error payload is one `!ref T` wrapper.
 A bare reference extraction with no possible successful backing is conservatively
 E171, even if a failure-only helper would always propagate an error.
+
+A plain value may be copied out of a borrowed place: a `ref` parameter or
+local, a place projected from one (`r.field`, `r[i]`, `r[id]` for a
+`ref Slab(T)`), or a read-only alias. A type is plain when the storage
+classifier (`buffer_element_kind`) gives it kind copy and the ownership
+predicate (`owns_value`) is false: a numeric scalar, bool, `Id(T)`, or a fixed
+array, record or enum built only from plain types. The definition is closed, so
+a plain value reaches no `Buffer`, `Slab`, `ByteBuf`, arena or allocator, no
+view or reference, no `str`, error union or context. The copy is sound for two
+reasons. No ownership is duplicated: a plain value holds no owner, so the copy
+acquires no destruction obligation and the borrowed place keeps every one it
+had. No borrow escapes: a plain value holds no view or reference, so the copy
+has independent value semantics, carries no root of the borrowed place and may
+be mutated, stored or returned without reaching it. An `Id(T)` copied this way
+is a number with a type, not a pointer; indexing with it is checked unless the
+slab brand proof covers it. Copying an owner, or an aggregate that contains
+one, out of a borrowed place stays E122, as does any projection of an owning
+buffer element that is not plain. A plain field of an owning element
+(`rows[0].inner`) copies out like the same field read through a `for` alias
+of that element; both are read-only, so assigning through them stays E110.
+Read-only `for` iteration over a borrowed collection of plain elements copies
+each element out.
 
 Views into locals, value/owning parameters, mutable parameters, temporaries, or
 contexts cannot escape through a return. Local views of temporaries or contexts
