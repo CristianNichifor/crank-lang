@@ -1242,6 +1242,14 @@ class Checker:
                         self.scopes[0][p.value] = Binding(p.attrs["type"], p.attrs["mutable"],
                             bool(p.attrs.get("readonly") and self.owns_value(p.attrs["type"])))
                     self.valid_type(self.ret, n, allow_slice=True)
+                    if n.attrs.get("export") and n.attrs.get("module_id", 0) == 0 and not self.in_capability_module():
+                        for p in params:
+                            if self.capability_type(p.attrs["type"]):
+                                self.fail("E143", "A host capability cannot be a parameter of a public export", p,
+                                          "Only main receives a Host; export a scalar adapter.")
+                        if self.capability_type(self.ret):
+                            self.fail("E144", "A host capability cannot escape through a public export", n,
+                                      "Keep capabilities in locals, parameters and record fields.")
                     if self.ret.name in ALLOCATOR_TYPES:
                         self.fail("E172", "Arena cannot be returned", n)
                     cap = n.attrs.get("using")
