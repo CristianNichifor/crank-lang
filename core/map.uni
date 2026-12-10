@@ -127,7 +127,7 @@ fn rehash(comptime V: Type, map: mut Map(V)) -> !void {
         // A non-empty target takes the insert path's first capacity, so its
         // next insert does not reallocate the slab it just received.
         mut room = moving
-        if moving > 0 and moving < 4 { room = 4 }
+        if moving > 0 and moving < 8 { room = 8 }
         try buffer_grow(mut map.buckets[i + n].items, room)
         i += 1
     }
@@ -217,8 +217,8 @@ fn append(comptime V: Type, map: mut Map(V), h: u64, key: []u8, value: V) -> !vo
     let capacity = buffer_capacity(map.buckets[b].items)
     if length == capacity {
         // Geometric growth, then one exact retry only when it asks for more.
-        mut target: usize = 4
-        if capacity >= 4 and capacity <= 9223372036854775807 { target = capacity * 2 }
+        mut target: usize = 8
+        if capacity >= 8 and capacity <= 9223372036854775807 { target = capacity * 2 }
         if length == 18446744073709551615 { return fail("map too large") }
         let exact = length + 1
         if target > exact {
@@ -355,7 +355,7 @@ fn rehash_in(comptime V: Type, a: mut Allocator, map: mut Map(V)) -> !void {
             if (entry.hash & (n as u64)) != 0 { moving += 1 }
         }
         mut room = moving
-        if moving > 0 and moving < 4 { room = 4 }
+        if moving > 0 and moving < 8 { room = 8 }
         try buffer_grow(mut map.buckets[i + n].items, room)
         i += 1
     }
@@ -416,8 +416,8 @@ fn reserve_slot(comptime V: Type, map: mut Map(V), b: usize) -> !void {
     let capacity = buffer_capacity(map.buckets[b].items)
     if length == capacity {
         // Geometric growth, then one exact retry only when it asks for more.
-        mut target: usize = 4
-        if capacity >= 4 and capacity <= 9223372036854775807 { target = capacity * 2 }
+        mut target: usize = 8
+        if capacity >= 8 and capacity <= 9223372036854775807 { target = capacity * 2 }
         if length == 18446744073709551615 { return fail("map too large") }
         let exact = length + 1
         if target > exact {
