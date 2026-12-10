@@ -89,8 +89,8 @@ def render(report):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--cold-samples', type=int, default=2)
-    parser.add_argument('--warm-samples', type=int, default=3)
+    parser.add_argument('--cold-samples', type=int, default=1)
+    parser.add_argument('--warm-samples', type=int, default=2)
     args = parser.parse_args()
     zig = shutil.which('zig')
     if not zig:
@@ -109,10 +109,11 @@ def main():
                                                       args.cold_samples, args.warm_samples)
             except RuntimeError as error:
                 report['ports'][port][mode] = {'error': str(error)}
+            # Written after every mode so a step timeout keeps finished rows.
+            (dest / 'zig-build-times.json').write_text(json.dumps(report, indent=2) + '\n')
+            (dest / 'zig-build-times.md').write_text(render(report))
             print(f'{port} / {mode} done', flush=True)
     shutil.rmtree(dest / 'work', ignore_errors=True)
-    (dest / 'zig-build-times.json').write_text(json.dumps(report, indent=2) + '\n')
-    (dest / 'zig-build-times.md').write_text(render(report))
     print(render(report))
 
 
