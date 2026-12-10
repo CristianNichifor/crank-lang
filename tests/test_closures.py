@@ -143,6 +143,23 @@ class ClosureTests(unittest.TestCase):
         self.assertEqual([(d.code, d.message) for d in diagnostics], [('E234', 'show has type fn(i32), expected fn(i64)')])
         self.assertEqual(diagnostics[0].hint, 'In the copy of show_all for T = i64.')
 
+    def test_generic_template_in_imported_module(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'lib.uni').write_text(
+                'export fn each(comptime T: Type, items: []T, f: ref fn(T)) { for x in items { f(x) } }\n'
+                'export fn total(comptime T: Type, items: []T, init: T) -> T {\n    mut acc: T = init\n'
+                '    each(T, items, fn [mut acc](x: T) { acc = acc + x })\n    return acc\n}\n')
+            (root / 'main.uni').write_text(
+                'import lib.{each, total}\nfn main() {\n    let items = [2]i32{1, 2}\n    let k: i32 = 5\n'
+                '    each(i32, items[0..2], fn [copy k](x: i32) { print("mod", x * k) })\n'
+                '    print("total", total(i32, items[0..2], 0))\n}\n')
+            result = subprocess.run([sys.executable, 'uni.py', 'run', str(root / 'main.uni')],
+                                    cwd=ROOT, capture_output=True, text=True, check=True)
+        self.assertEqual([line for line in result.stdout.splitlines() if not line.startswith('[')],
+                         ['mod 5', 'mod 10', 'total 3'])
+
     def test_specialised_diagnostics_use_user_names(self):
         _, _, _, diagnostics = compile_source(
             'fn apply(x: i32, f: ref fn(i32) -> i32) -> i32 {\n    let y: bool = f(x)\n    return 0\n}\n'
