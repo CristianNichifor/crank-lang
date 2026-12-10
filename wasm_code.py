@@ -751,8 +751,9 @@ def _thread_at(instructions, index, reads):
 
     set_result = bytes([LOCAL_SET]) + _encode_u32(result)
     set_target = bytes([LOCAL_SET]) + _encode_u32(target)
-    out = bytearray(bytes([BLOCK, 0x40]))
-    out += body(prefix)
+    # Arms nest as if/else, as a hand-written chain would: no block to enter
+    # and no br to leave it. Nothing in the arms branches, so no depth moves.
+    out = bytearray(body(prefix))
     copy_alias = alias is not None and reads.get(alias, 0) > len(arms2) - 1
     for (kind, local, constant, span), (_, _, _, span2) in zip(arms, arms2):
         out += bytes([kind]) + _encode_u32(local) + constant + bytes([_I32_LT_U, IF, 0x40])
@@ -760,9 +761,9 @@ def _thread_at(instructions, index, reads):
         if copy_alias:
             # W is read outside the folded compares: give it V as the second chain did.
             out += bytes([LOCAL_GET]) + _encode_u32(value) + bytes([LOCAL_SET]) + _encode_u32(alias)
-        out += body(span2) + set_target + bytes([BR, 1, END])
+        out += body(span2) + set_target + bytes([ELSE])
     out += body(tail) + set_result
     if copy_alias:
         out += bytes([LOCAL_GET]) + _encode_u32(value) + bytes([LOCAL_SET]) + _encode_u32(alias)
-    out += body(tail2) + set_target + bytes([END])
+    out += body(tail2) + set_target + bytes([END]) * len(arms)
     return bytes(out), end2 + 2
