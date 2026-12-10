@@ -844,8 +844,13 @@ like every C form; the types keep the bare spellings already in the tree.
   declaration order, C padding, never reordered. Fields are C scalars (not
   `usize`/`isize`), fixed arrays, other C-layout records, pointers and `CFn`.
   `module.imports.h` carries the `struct` with `_Static_assert` on size,
-  alignment and every offset (field names are the backend's `f_<name>`; the
-  ABI fixes layout, not names). `extern "C" type Name;` is an opaque handle:
+  alignment and every offset. Fields have their declared names, so C code
+  reads `p.x`; each shares an anonymous union with the backend spelling
+  `f_<name>`, which leaves the layout unchanged. `--foreign-header H`
+  (repeatable, native only) compiles a probe that includes `H` in place of
+  the generated structs, with the generated prototypes and layout asserts; a
+  differing prototype, missing field or layout is **E213** naming it.
+  `extern "C" type Name;` is an opaque handle:
   it has no size and appears only behind a pointer. Invalid layout is **E213**.
 - `Ptr(T)`/`MutPtr(T)` are non-null; `NullablePtr(T)`/`NullableMutPtr(T)`
   may be null. All four are one C pointer. Non-null converts to nullable and
@@ -856,7 +861,11 @@ like every C form; the types keep the bare spellings already in the tree.
 - `CFn(fn(A..) -> R)` is a C function pointer. `extern "C" fn name(..) -> R {
   body }` defines a callback with that C symbol: no `using`, generics,
   comptime, `mut`/`ref` parameters or `!T` result (**E215**). The symbol
-  traps unless entered from inside a foreign call. `c.function_of(name)`
+  traps unless the calling thread is inside a foreign call: each foreign
+  call raises a per-thread depth, and the callback saves it, clears it for
+  its body and restores it. A call from another thread, or after the
+  runtime returned to its host, traps; a retained callback called during a
+  later foreign call on the same thread runs. `c.function_of(name)`
   names a callback; a mismatched `CFn` signature is E215.
 - Pointer and `CFn` values have no storage yet: `c.null`, `c.function_of`,
   `c.non_null` and pointer-returning foreign calls are operands of a foreign
@@ -867,6 +876,16 @@ like every C form; the types keep the bare spellings already in the tree.
   `c.read(p)` loads, `c.write(p, v)` stores through a `MutPtr`, and
   `c.offset(p, n: i64)` moves by `n` elements, unchecked. Each is one C
   expression. Reading or writing through a nullable pointer is E218.
+- Inside `unsafe`: `c.slice_from(p, n: u64)` is a `[]T` view of `n`
+  elements at `p`, and `c.mut_slice_from(p, n)` a writable one over a
+  `MutPtr`, passed as `mut c.mut_slice_from(p, n)`. No copy is made;
+  indexing keeps its bounds check against `n`. The view borrows from the
+  enclosing `unsafe` block: returning or storing it is **E371**.
+- An exported function whose signature mentions a pointer or `CFn`, or an
+  exported non-C record with such a field, is **E214**: the safe surface is
+  slices, owners and `extern "C" type` values.
+- An `unsafe` block containing no operation that needs it is warning
+  **W370**.
 - `c.size_of(T)` and `c.align_of(T)` fold to `usize` constants of the C
   layout; an opaque handle has none (E213).
 - `c.errno()` (in `unsafe`) reads the thread's `errno` as `i32`. It must be
