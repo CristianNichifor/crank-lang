@@ -88,6 +88,16 @@ class FixImportsTests(unittest.TestCase):
         self.assertEqual(fix_imports.ir_sha256(path), before)
         self.assertEqual(fix_imports.fix_file(path), 'unchanged')
 
+    def test_qualifies_record_patterns_to_the_same_ir(self):
+        path = self.write('pattern.uni', 'import core.bytes.{Statistics,inspect}\n'
+                          'fn main() { let data = [2]u8 {49, 50}\n'
+                          '    let Statistics {bytes: n, lines: l, digits: d, checksum: c} = inspect(data)\n'
+                          '    print(n + d) }\n')
+        before = fix_imports.ir_sha256(path)
+        self.assertEqual(fix_imports.fix_file(path), 'rewritten')
+        self.assertIn('let core_bytes.Statistics {bytes: n,', path.read_text())
+        self.assertEqual(fix_imports.ir_sha256(path), before)
+
     def test_check_reports_without_writing(self):
         source = 'import core.utf8.{validate}\nfn main() -> !void { try validate([1]u8 {65})\n return }\n'
         path = self.write('echo.uni', source)
