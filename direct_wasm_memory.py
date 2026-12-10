@@ -1453,7 +1453,13 @@ class MemoryEmitter(FunctionEmitter):
                 self.status_only_push = source
             scope = self.cleanup.current
             mark = scope.mark()
-            code, original = self.tee(self.expr(source), source_type)
+            storage = self.name_storage(source.value) if source.kind == "name" else None
+            if (storage is not None and not isinstance(storage, int) and not self.owns(source_type)
+                    and source.attrs.get("binding") in self.immutable_bindings()):
+                # Nothing writes an immutable binding: test it where it lies.
+                code, original = self.tee(storage, source_type)
+            else:
+                code, original = self.tee(self.expr(source), source_type)
             # A call's result slot is this expression's own temporary: its
             # payload can be the value itself, with no snapshot to copy and no
             # result to zero, once its owner moves from the result to the
