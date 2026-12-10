@@ -3,4 +3,4 @@ trait Hash { fn hash(self: ref Self) -> u64 }
 type Uid { raw: u32 }
 impl Hash for Uid { fn hash(self: ref Uid) -> u64 { return 1 } }
 fn main() { let n: i32 = 3
- print(Hash.hash(n)) }
+    print(Hash.hash(n)) }
