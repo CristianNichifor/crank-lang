@@ -43,7 +43,8 @@ The four `file_*` imports exist only in modules that call `core.fs`.
 capability of `main` and an explicit allocator (`SystemAllocator`, `Arena` or a
 borrowed `Allocator`), and return `!Buffer(u8)` owned by that allocator. The
 `Host` argument is checked and erased; it has no run-time representation.
-`read_stdin(mut alloc)` likewise reads into the caller's allocator. The guest asks for the
+`read_stdin(mut alloc)` likewise reads into the caller's allocator, and the
+`read_host_file` intrinsic is gone: use `fs.read_file(files, mut alloc, path)`. The guest asks for the
 length with capacity zero, allocates exactly that many bytes and fills them with a
 second call; a length change between the calls is `host query failed`. An unset
 variable is `environment variable not set`. Programs that do not call them import

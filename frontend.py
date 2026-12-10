@@ -3441,7 +3441,9 @@ class Checker:
             return self.bytebuf_call(name, args, n)
         if name in OS_INTRINSICS:
             return self.os_call(name, args, n)
-        if name in {"read_host_file", "write_host_file"}:
+        if name == "read_host_file":
+            self.fail("E204", "read_host_file is removed", n, "Use fs.read_file(files, mut alloc, path) from core.fs.")
+        if name == "write_host_file":
             if not (self.current is not None and self.current.attrs.get("core_module")):
                 self.fail("E204", f"{name} is reserved to core.* modules", n, "Use core.fs with the host.files capability.")
             if len(args) != (1 if name == "read_host_file" else 2):
