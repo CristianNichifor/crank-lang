@@ -55,13 +55,16 @@ def install_io_imports(backend):
             backend.intern_string("output write failed", node)
 
     floats = sorted(int(ty.name[1:]) for ty in printed if ty.name in {"f32", "f64"})
-    if floats and (backend.float_formatter is not None or getattr(backend, "wasi", False)):
+    # A build that can recompile (uni.py build) prints floats with the compiled
+    # core/format_float on every host, so no Direct Wasm module needs a host
+    # formatter; WASI hosts have none, so --wasi always does.
+    compiled = backend.float_formatter is not None or backend.can_recompile or getattr(backend, "wasi", False)
+    if floats and compiled:
         if backend.float_formatter is None:
             from direct_wasm import FloatFormatterRequired
             raise FloatFormatterRequired()
         # Floats print through the compiled core/format_float, not a host import.
         needed.discard("number")
-        declare_float_writers(backend, floats, main or backend.io_calls[0][1])
 
     if getattr(backend, "wasi", False):
         from wasi_target import install_wasi_io
@@ -71,6 +74,9 @@ def install_io_imports(backend):
                               for name, signature in IMPORTS.items() if name in needed}
     if "write" in needed:
         backend.write_import = backend.io_imports["write"]
+    if floats and compiled:
+        # After the imports: Wasm numbers imported functions first.
+        declare_float_writers(backend, floats, main or backend.io_calls[0][1])
 
     # Build printers while their punctuation can still enter the static pool.
     backend.printers = {

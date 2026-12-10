@@ -70,6 +70,7 @@ class DirectWasmBackend:
         # float output; None leaves float printing to the host.
         self.float_formatter = getattr(checker, "implicit_symbols", {}).get(FLOAT_FORMATTER_MODULE)
         self.float_writers = {}
+        self.can_recompile = False
         if hasattr(checker, "exports"):
             self.ir = checker
         else:
@@ -1014,7 +1015,8 @@ def build(checker, output, *, profile="hosted", wasm_memory_pages=None, fuse_try
     the program needs a bundled module compiled in (float output under --wasi)."""
     try:
         return _build(checker, output, profile=profile, wasm_memory_pages=wasm_memory_pages,
-                      fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering, wasi=wasi)
+                      fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering, wasi=wasi,
+                      can_recompile=recompile is not None)
     except FloatFormatterRequired:
         if recompile is None:
             from wasi_target import float_output_error
@@ -1024,13 +1026,15 @@ def build(checker, output, *, profile="hosted", wasm_memory_pages=None, fuse_try
                       _owned_lowering=_owned_lowering, wasi=wasi)
 
 
-def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned_lowering, wasi):
+def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned_lowering, wasi,
+           can_recompile=False):
     validate_profile(profile, "wasm")
     from wasi_target import validate_wasi
     validate_wasi(wasi, "wasm", profile)
     validate_wasm_memory_pages(wasm_memory_pages, "wasm")
     emitter = DirectWasmBackend(checker, profile=profile, wasm_memory_pages=wasm_memory_pages,
                                 fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering, wasi=wasi)
+    emitter.can_recompile = can_recompile
     from compiler_profile import phase
     with phase("Direct Wasm emission"):
         binary, manifest = emitter.generate()
