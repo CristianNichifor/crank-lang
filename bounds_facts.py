@@ -1,0 +1,386 @@
+"""Range facts shared by the C and Direct Wasm emitters.
+
+A fact (view, index, k) says `index + k < view.len` holds at the current
+point of emission; (("limit", L), index, 0) says `index < L`, which proves
+reads of fixed arrays of at least L elements. Facts come from dominating
+guards:
+
+- a while condition holds at the start of each body iteration;
+- an if condition holds in its then-branch and fails in its else-branch;
+- past `if c { ...; return }` (or break, continue) the condition was false,
+  and past `if c { ... } else { ...; return }` it held;
+- past a while loop without a break its condition was false;
+- the right operand of `a and b` runs only when `a` held, and of
+  `a or b` only when `a` failed;
+- a checked read that runs on every path of a statement passed its check;
+- `i += k` and `i -= k` move the slack of facts about `i`.
+
+Only stable views count: immutable slice bindings whose length cannot
+change while the function runs. A fact is dropped before any statement
+that may write its index, and facts learned inside a nested statement never
+outlive it. Everything here is target-neutral: each emitter keeps the facts
+in its own state and asks these functions what holds.
+"""
+
+from liveness import expression_children
+
+EXITS = frozenset({"return", "break", "continue"})
+
+def bound_facts(node, slice_fields, aliases=None, holds=True):
+    """(slice, index, k) binding triples where `node` proves `index + k < slice.len`.
+
+    `node` is taken as true, or as false when `holds` is off. Only
+    comparisons of `i` or `i + k` with `s.len`, and of `k` with `s.len - i`
+    (or a let bound to it, in `aliases`), count, with `i` a usize and `s` a
+    cached stable view whose length cannot change in the function. Every
+    operand is a checked usize, so a comparison that evaluated at all compares
+    the exact values. A fact is dropped when `node` uses its index as
+    anything but a plain read, since that use may run after the comparison.
+    """
+    aliases = aliases or {}
+
+    def usize_name(item):
+        return item.kind == "name" and "binding" in item.attrs and item.attrs["resolved"].name == "usize"
+
+    def literal(item):
+        return item.value if item.kind == "literal" and isinstance(item.value, int) and item.value >= 0 else None
+
+    def view_length(item):
+        return (item.kind == "member" and item.value == "len" and item.children[0].kind == "name"
+                and item.children[0].attrs.get("binding") in slice_fields)
+
+    def offset_index(item):
+        # `i` or `i + k` as (binding, k).
+        if usize_name(item):
+            return item.attrs["binding"], 0
+        if item.kind == "binary" and item.value == "+":
+            left, right = item.children
+            if usize_name(left) and literal(right) is not None:
+                return left.attrs["binding"], literal(right)
+            if usize_name(right) and literal(left) is not None:
+                return right.attrs["binding"], literal(left)
+        return None
+
+    def remaining(item):
+        # `s.len - i` or a let bound to it, as (slice, index).
+        if item.kind == "name" and item.attrs.get("binding") in aliases:
+            return aliases[item.attrs["binding"]]
+        if item.kind == "binary" and item.value == "-" and view_length(item.children[0]) and usize_name(item.children[1]):
+            return item.children[0].children[0].attrs["binding"], item.children[1].attrs["binding"]
+        return None
+
+    def compare(low, high, strict):
+        # `low < high` (strict) or `low <= high`.
+        slack = 0 if strict else 1
+        index = offset_index(low)
+        if index is not None and view_length(high) and index[1] >= slack:
+            return {(high.children[0].attrs["binding"], index[0], index[1] - slack)}
+        if index is not None and literal(high) is not None and literal(high) + slack > index[1]:
+            # `i + k < L` bounds `i` itself: a fixed array of at least that
+            # many elements needs no check (see proven_array_index).
+            return {(("limit", literal(high) + slack - index[1]), index[0], 0)}
+        span = remaining(high)
+        if span is not None and literal(low) is not None and literal(low) >= slack:
+            return {(span[0], span[1], literal(low) - slack)}
+        return set()
+
+    facts = set()
+    pending = [node]
+    while pending:
+        item = pending.pop()
+        if item.kind != "binary":
+            continue
+        if item.value == ("and" if holds else "or"):
+            pending.extend(item.children)
+            continue
+        left, right = item.children
+        relation = item.value if holds else {"<": ">=", ">": "<=", "<=": ">", ">=": "<"}.get(item.value)
+        if relation == "<":
+            facts |= compare(left, right, True)
+        elif relation == ">":
+            facts |= compare(right, left, True)
+        elif relation == "<=":
+            facts |= compare(left, right, False)
+        elif relation == ">=":
+            facts |= compare(right, left, False)
+    # A later operand of the same condition may still move the index.
+    return {fact for fact in facts if not may_write(node, fact[1])}
+
+
+def remaining_alias(node, slice_fields):
+    """(slice, index) when `node` is `let r = s.len - i` over a stable view."""
+    if node.kind != "bind" or node.attrs.get("mutable") or not node.children:
+        return None
+    value = node.children[0]
+    if not (value.kind == "binary" and value.value == "-"):
+        return None
+    length, index = value.children
+    if (length.kind == "member" and length.value == "len" and length.children[0].kind == "name"
+            and length.children[0].attrs.get("binding") in slice_fields
+            and index.kind == "name" and "binding" in index.attrs and index.attrs["resolved"].name == "usize"):
+        return length.children[0].attrs["binding"], index.attrs["binding"]
+    return None
+
+
+def sure_indexes(statement):
+    """Ids of `s[i]` reads the statement evaluates on every path before its body.
+
+    Only a usize name indexing a named view counts, reached through operators
+    that always evaluate their operands (the left side alone of and/or), and
+    only when no part of the evaluated expression may write the index."""
+    roots = statement.children[:1] if statement.kind in {"if", "while"} else (
+        statement.children if statement.kind in {"bind", "assign", "expr", "return"} else ())
+    found, pending = set(), list(roots)
+    while pending:
+        item = pending.pop()
+        if item.kind == "index":
+            source, index = item.children
+            if (source.kind == "name" and "binding" in source.attrs and index.kind == "name"
+                    and "binding" in index.attrs and index.attrs["resolved"].name == "usize"
+                    and not any(may_write(root, index.attrs["binding"]) for root in roots)):
+                found.add(id(item))
+        elif item.kind == "binary":
+            pending.extend(item.children[:1] if item.value in {"and", "or"} else item.children)
+        elif item.kind == "cast" or (item.kind == "prefix" and item.value in {"-", "!", "not"}):
+            pending.extend(item.children)
+    return found
+
+
+def refuted_indexes(condition, statement, slice_fields):
+    """(slice, index, 0) facts that hold once `condition` evaluated to false.
+
+    A false `a or b or c` evaluated every disjunct, so an index check that a
+    disjunct always runs has passed. Only a usize name indexing a stable view
+    counts, and only when the statement cannot write the index."""
+    disjuncts, pending = [], [condition]
+    while pending:
+        item = pending.pop()
+        if item.kind == "binary" and item.value == "or":
+            pending.extend(item.children)
+        else:
+            disjuncts.append(item)
+    facts = set()
+    while disjuncts:
+        item = disjuncts.pop()
+        if item.kind == "index":
+            source, index = item.children
+            if (source.kind == "name" and source.attrs.get("binding") in slice_fields and index.kind == "name"
+                    and "binding" in index.attrs and index.attrs["resolved"].name == "usize"
+                    and not may_write(statement, index.attrs["binding"])):
+                facts.add((source.attrs["binding"], index.attrs["binding"], 0))
+        elif item.kind == "binary":
+            disjuncts.extend(item.children[:1] if item.value in {"and", "or"} else item.children)
+        elif item.kind == "cast" or (item.kind == "prefix" and item.value in {"-", "!", "not"}):
+            disjuncts.extend(item.children)
+    return facts
+
+
+def may_write(node, binding):
+    """Whether `binding` appears anywhere other than as a plain read.
+
+    Reads are an index operand or a binary operand; every other use (an
+    assignment target, a call argument, a borrow) may change it.
+    """
+    pending = [(node, None)]
+    while pending:
+        item, parent = pending.pop()
+        if item.kind == "name" and item.attrs.get("binding") == binding:
+            if not (parent is not None and parent.kind in {"index", "binary"}
+                    and (parent.kind != "index" or parent.children[1] is item)):
+                return True
+        pending.extend((child, item) for child in expression_children(item))
+        pending.extend((child, item) for child in item.attrs.get("body", ()))
+        pending.extend((child, item) for child in item.attrs.get("else", ()))
+    return False
+
+
+# Parents under which a usize name is only read. A call argument is a copy
+# unless it is lent with mut/move/ref (a prefix node) or bound to a
+# readonly parameter (then the binding is address-taken and never holds a
+# fact).
+READING_PARENTS = frozenset({"index", "binary", "call", "return", "cast", "if", "while", "expr"})
+READING_PREFIXES = frozenset({"-", "!", "not"})
+
+
+def may_write_wide(node, binding):
+    """Whether `binding` appears in `node` anywhere but as a plain read.
+
+    Wider than direct_wasm_memory.may_write: a let initializer, an
+    assignment's right side and a by-value call argument also only read.
+    Unknown parents count as writes."""
+    pending = [(node, None)]
+    while pending:
+        item, parent = pending.pop()
+        if item.kind == "name" and item.attrs.get("binding") == binding:
+            if parent is None:
+                return True
+            if parent.kind == "assign":
+                if parent.children[0] is item:
+                    return True
+            elif parent.kind == "bind":
+                if parent.attrs.get("borrow_alias"):
+                    return True
+            elif parent.kind == "prefix":
+                if parent.value not in READING_PREFIXES:
+                    return True
+            elif parent.kind not in READING_PARENTS:
+                return True
+        pending.extend((child, item) for child in expression_children(item))
+        pending.extend((child, item) for child in item.attrs.get("body", ()))
+        pending.extend((child, item) for child in item.attrs.get("else", ()))
+    return False
+
+
+def breaks_out(body):
+    """Whether a break in `body` can leave the loop that owns it."""
+    pending = list(body)
+    while pending:
+        item = pending.pop()
+        if item.kind == "break":
+            return True
+        if item.kind in {"while", "for"}:
+            continue
+        pending.extend(item.attrs.get("body", ()))
+        pending.extend(item.attrs.get("else", ()))
+    return False
+
+
+def may_write_index(node, binding, address_taken):
+    """may_write_wide, and every use of an address-taken binding counts as a write."""
+    return binding in address_taken or may_write_wide(node, binding)
+
+
+def offset_name(index):
+    """(name node, k) when `index` is a usize `i` or `i + k` with k >= 0, else None."""
+    if index.kind == "name":
+        name, offset = index, 0
+    elif (index.kind == "binary" and index.value == "+" and index.children[0].kind == "name"
+          and index.children[1].kind == "literal" and type(index.children[1].value) is int):
+        name, offset = index.children[0], index.children[1].value
+    else:
+        return None
+    resolved = name.attrs.get("resolved")
+    if resolved is None or resolved.name != "usize" or offset < 0 or "binding" not in name.attrs:
+        return None
+    return name, offset
+
+
+def view_index_proven(proven, view, index):
+    """(name node, k) when a fact puts `index` (`i` or `i + k`) below `view`'s length.
+
+    The fact is `i + j < view.len` with `j >= k`, so `i + k` neither
+    overflows nor reaches the length."""
+    if not proven:
+        return None
+    parsed = offset_name(index)
+    if parsed is None:
+        return None
+    binding = parsed[0].attrs["binding"]
+    if any(fact[0] == view and fact[1] == binding and fact[2] >= parsed[1] for fact in proven):
+        return parsed
+    return None
+
+
+def array_index_proven(proven, index, size, address_taken):
+    """True when `index` is below a fixed array's `size`.
+
+    A literal below the size, or a usize `i` or `i + k` with a fact
+    `i < L` such that L + k <= size."""
+    if index.kind == "literal":
+        return type(index.value) is int and 0 <= index.value < size
+    parsed = offset_name(index)
+    if parsed is None or not proven:
+        return False
+    binding = parsed[0].attrs["binding"]
+    if binding in address_taken:
+        return False
+    return any(isinstance(fact[0], tuple) and fact[0][0] == "limit" and fact[1] == binding
+               and fact[0][1] + parsed[1] <= size for fact in proven)
+
+
+def exact_step(n, proven):
+    """True when `n` is `i += k` and a fact makes `i + k` fit a usize.
+
+    From `i + j < len` with k <= j + 1, `i + k <= len`, and a length fits
+    its type."""
+    if not (n.kind == "assign" and n.value == "+=" and proven):
+        return False
+    target, step = n.children
+    if (target.kind != "name" or target.attrs.get("resolved") is None
+            or target.attrs["resolved"].name != "usize"
+            or step.kind != "literal" or type(step.value) is not int):
+        return False
+    binding = target.attrs.get("binding")
+    return any(fact[1] == binding and 0 <= step.value <= fact[2] + 1 for fact in proven)
+
+
+def stepped_facts(n, proven, address_taken):
+    """Facts that still hold after `n` when it is `i += k` or `i -= k`.
+
+    From `i + j < len`: after `i += k` with k <= j, `i + (j - k) < len`;
+    after `i -= k`, `i + (j + k) < len`. Both steps are checked, so a
+    step that wraps traps before the fact is used."""
+    if not (n.kind == "assign" and n.value in {"+=", "-="} and proven):
+        return frozenset()
+    target, step = n.children
+    if (target.kind != "name" or target.attrs.get("resolved") is None
+            or target.attrs["resolved"].name != "usize"
+            or step.kind != "literal" or type(step.value) is not int or step.value < 0):
+        return frozenset()
+    binding = target.attrs.get("binding")
+    if binding in address_taken:
+        return frozenset()
+    k = step.value
+    facts = set()
+    for view, index, j in proven:
+        if index != binding:
+            continue
+        if isinstance(view, tuple):
+            # `i < L` survives a step down, or a zero step.
+            if n.value == "-=" or k == 0:
+                facts.add((view, index, j))
+        elif n.value == "+=":
+            if j >= k:
+                facts.add((view, index, j - k))
+        else:
+            facts.add((view, index, j + k))
+    return frozenset(facts)
+
+
+def branch_facts(statement, views, remaining, holds):
+    """Facts for the then-branch (holds) or else-branch of the if `statement`."""
+    condition = statement.children[0]
+    facts = bound_facts(condition, views, remaining, holds=holds)
+    if not holds:
+        facts |= refuted_indexes(condition, statement, views)
+    return frozenset(facts)
+
+
+def facts_after_statement(n, kept, views, remaining, may_write_index):
+    """Facts that hold right after `n`, given `kept` held before it and through it.
+
+    `may_write_index(node, binding)` says whether `node` may write an index."""
+    body = n.attrs.get("body") or ()
+    otherwise = n.attrs.get("else") or ()
+    if n.kind == "while" and not breaks_out(body):
+        # Without a break the loop ends only when its condition fails, and
+        # nothing runs between that test and the next statement.
+        condition = n.children[0]
+        return frozenset(kept) | refuted_indexes(condition, n, views) | bound_facts(
+            condition, views, remaining, holds=False)
+    if n.kind != "if" or n.attrs.get("match_scope"):
+        return frozenset(kept)
+    condition = n.children[0]
+    if body and body[-1].kind in EXITS:
+        # Control reaches past `if c { ...; return }` only when c was false:
+        # through no else, or through an else that wrote nothing the facts name.
+        learned = refuted_indexes(condition, n, views) | bound_facts(condition, views, remaining, holds=False)
+        if otherwise:
+            learned = {fact for fact in learned if not may_write_index(n, fact[1])}
+        return frozenset(kept) | frozenset(learned)
+    if otherwise and otherwise[-1].kind in EXITS:
+        # Past `if c { ... } else { ...; return }` c held, unless the
+        # then-branch wrote the index.
+        return frozenset(kept) | frozenset(fact for fact in bound_facts(condition, views, remaining)
+                                           if not may_write_index(n, fact[1]))
+    return frozenset(kept)
