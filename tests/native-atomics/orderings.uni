@@ -1,0 +1,46 @@
+import base.atomic.{Cell,Order,cell,load,store,swap,compare_exchange,wrapping_add}
+
+// acquire, release and acq_rel are unsafe orderings (E763), and unsafe is
+// native only (E212), so this program is not in the four-backend corpus.
+// Single-threaded, every ordering reads and writes the same values; the
+// emitted instructions differ (tests/test_atomics.py).
+fn publish(flag: mut Cell(u32), value: u32) {
+    unsafe {
+        store(u32, mut flag, value, Order.release())
+    }
+}
+
+fn observe(flag: ref Cell(u32)) -> u32 {
+    unsafe {
+        return load(u32, flag, Order.acquire())
+    }
+}
+
+fn bump(count: mut Cell(u64)) -> u64 {
+    unsafe {
+        return wrapping_add(u64, mut count, 1, Order.acq_rel())
+    }
+}
+
+fn claim(owner: mut Cell(i32), expected: i32, desired: i32) -> bool {
+    unsafe {
+        return compare_exchange(i32, mut owner, expected, desired, Order.acq_rel(), Order.acquire()).swapped
+    }
+}
+
+fn main() -> i32 {
+    mut flag = cell(u32, 0)
+    publish(mut flag, 7)
+    assert_eq(observe(flag), 7)
+    mut count = cell(u64, 41)
+    assert_eq(bump(mut count), 41)
+    assert_eq(load(u64, count, Order.seq_cst()), 42)
+    mut owner = cell(i32, 0)
+    assert(claim(mut owner, 0, 3))
+    assert(!claim(mut owner, 0, 4))
+    mut slot = cell(u8, 1)
+    unsafe {
+        assert_eq(swap(u8, mut slot, 2, Order.release()), 1)
+    }
+    return load(i32, owner, Order.relaxed())
+}

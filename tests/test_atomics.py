@@ -1,5 +1,7 @@
 """base:atomic lowers to C11 stdatomic.h on native only, and checks its orderings."""
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -46,6 +48,63 @@ class NativeLoweringTest(unittest.TestCase):
         source = emitted_c(ROOT / "tests" / "pass" / "wrapping-add-widths.uni")
         self.assertNotIn("stdatomic", source)
         self.assertNotIn("_Atomic", source)
+
+
+ORDERINGS = ROOT / "tests" / "native-atomics" / "orderings.uni"
+
+
+class OrderingLoweringTest(unittest.TestCase):
+    def test_unsafe_orderings_keep_their_own_memory_order(self):
+        source = emitted_c(ORDERINGS)
+        for order in ("relaxed", "acquire", "release", "acq_rel", "seq_cst"):
+            self.assertIn(f"memory_order_{order}", source)
+
+    def test_orderings_map_by_member_name_not_position(self):
+        source = emitted_c(ORDERINGS)
+        # Order is { relaxed, seq_cst, acquire, release, acq_rel }: tags 1..5.
+        self.assertIn(".tag == 1 ? memory_order_relaxed", source)
+        self.assertIn(".tag == 3 ? memory_order_acquire", source)
+        self.assertIn(".tag == 4 ? memory_order_release", source)
+        self.assertIn(".tag == 5 ? memory_order_acq_rel", source)
+
+    def test_forbidden_orderings_fall_back_to_seq_cst(self):
+        source = emitted_c(ORDERINGS)
+        for line in source.splitlines():
+            if "atomic_load_explicit" in line:
+                self.assertNotIn("memory_order_release", line)
+                self.assertNotIn("memory_order_acq_rel", line)
+            if "atomic_store_explicit" in line:
+                self.assertNotIn("memory_order_acquire", line)
+
+
+def aarch64_disassembly(source, march):
+    with tempfile.TemporaryDirectory() as folder:
+        c_path, object_path = Path(folder) / "main.c", Path(folder) / "main.o"
+        c_path.write_text(source)
+        # glibc's x86-64 headers name __float128; on AArch64 long double is that type.
+        subprocess.run(["clang", "--target=aarch64-linux-gnu", f"-march={march}", "-O2", "-fno-inline", "-std=c11",
+                        "-D__float128=long double", "-I", str(ROOT), "-c", str(c_path), "-o", str(object_path)],
+                       check=True, capture_output=True)
+        return subprocess.run(["llvm-objdump", "-d", "--no-show-raw-insn", str(object_path)],
+                              check=True, capture_output=True, text=True).stdout
+
+
+@unittest.skipUnless(shutil.which("clang") and shutil.which("llvm-objdump"), "needs clang and llvm-objdump")
+class AArch64LoweringTest(unittest.TestCase):
+    def test_armv8_uses_acquire_release_loads_stores_and_exclusives(self):
+        text = aarch64_disassembly(emitted_c(ORDERINGS), "armv8-a")
+        self.assertIn("ldar\tw", text)     # acquire load of Cell(u32)
+        self.assertIn("stlr\tw", text)     # release store of Cell(u32)
+        self.assertIn("ldaxr\t", text)     # acq_rel read-modify-write
+        self.assertIn("stlxr\t", text)
+        self.assertIn("ldxrb\t", text)     # release swap: no acquire half
+        self.assertIn("stlxrb\t", text)
+
+    def test_armv8_1_uses_lse_with_the_requested_ordering(self):
+        text = aarch64_disassembly(emitted_c(ORDERINGS), "armv8.1-a")
+        self.assertIn("ldaddal\t", text)   # acq_rel wrapping_add
+        self.assertIn("casal\t", text)     # acq_rel compare_exchange
+        self.assertIn("swplb\t", text)     # release swap of Cell(u8)
 
 
 class OrderingCheckTest(unittest.TestCase):
