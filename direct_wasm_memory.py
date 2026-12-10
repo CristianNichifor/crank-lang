@@ -500,15 +500,15 @@ class MemoryEmitter(FunctionEmitter):
             fields = self.cached_slice(source)
             if fields is not None:
                 code, idx = self.tee(self.index_value(index), Ty("i64"))
-                code += trap_if(const(0, "i64") + OP["i64.lt_s"])
-                code += trap_if(local_get(idx) + local_get(fields[1]) + OP["i64.ge_u"])
+                code += trap_if(local_get(fields[1]) + OP["i64.ge_u"])
                 return code + self.cached_element(fields, source_type, local_get(idx))
             code, base = self.reuse(self.base_place(source), source_type)
             evaluated, idx = self.tee(self.index_value(index), Ty("i64"))
             code += evaluated
             length = self.length(local_get(base), source_type)
-            code += trap_if(const(0, "i64") + OP["i64.lt_s"])
-            code += trap_if(local_get(idx) + length + OP["i64.ge_u"])
+            # A length never reaches 2**63, so the unsigned comparison also
+            # rejects every negative index. The teed index is its left operand.
+            code += trap_if(length + OP["i64.ge_u"])
             return code + self.element(local_get(base), source_type, local_get(idx))
         self.backend.fail(n, "expression has no addressable storage")
 
