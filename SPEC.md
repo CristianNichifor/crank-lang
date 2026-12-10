@@ -861,6 +861,18 @@ like every C form; the types keep the bare spellings already in the tree.
 - Pointer and `CFn` values have no storage yet: `c.null`, `c.function_of`,
   `c.non_null` and pointer-returning foreign calls are operands of a foreign
   call (E130 otherwise). Callback parameters are the exception.
+- Inside `unsafe` (**E375** outside): `c.pointer_of(s)` / `c.pointer_of(mut s)`
+  gives `Ptr(T)` / `MutPtr(T)` to the first element of an array or slice (the
+  place itself, not a copy); `c.cast(p, U)` retypes keeping mutability;
+  `c.read(p)` loads, `c.write(p, v)` stores through a `MutPtr`, and
+  `c.offset(p, n: i64)` moves by `n` elements, unchecked. Each is one C
+  expression. Reading or writing through a nullable pointer is E218.
+- `c.size_of(T)` and `c.align_of(T)` fold to `usize` constants of the C
+  layout; an opaque handle has none (E213).
+- Foreign parameters also take `[]T` / `mut []T` of `i32`/`u32`/`i64`/`u64`/
+  `f32`/`f64` or an `extern "C" type`, as a pointer and `size_t` count; C-layout
+  records cross by value as parameters and results. Narrow scalars and `bool`
+  stay record-field-only.
 - Casting between a pointer and a function or `CFn` is **E377**.
 - `core:` modules declare no `extern "C"` item (**E374**).
 
