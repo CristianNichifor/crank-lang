@@ -177,6 +177,10 @@ class DirectWasmBackend:
             if n.kind == "prefix" and n.value == "mut":
                 expression(n.children[0])
                 return
+            if n.kind == "cast" and "raw_source" in n.attrs:
+                # ptr.of gives its place a frame slot in linear memory; safe
+                # code never reaches here, so its lowering stays unchanged.
+                self.memory = True
             self.type(n.attrs["resolved"], n, allow_void=True)
             if n.kind == "literal" and n.attrs["resolved"].name == "str":
                 self.intern_string(n.value, n)

@@ -50,10 +50,14 @@ class PointerAllocationModelTests(unittest.TestCase):
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 self.assertEqual(ran.stdout.split(), run(source))
 
-    def test_direct_wasm_rejects_ptr_of(self):
-        done, _ = self.build(FIXTURES / "ptr-of-local.uni", "--target", "wasm", "--wasm-backend", "direct")
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn("E130", done.stdout + done.stderr)
+    def test_direct_wasm_matches_the_interpreter(self):
+        for name in ("ptr-of-local", "ptr-of-elements", "ptr-of-slice-parameter", "ptr-write-pointer-first-live"):
+            source = FIXTURES / f"{name}.uni"
+            with self.subTest(fixture=name):
+                done = subprocess.run([sys.executable, str(ROOT / "uni.py"), "run", "--backend", "direct-wasm", str(source)],
+                                      capture_output=True, text=True, cwd=ROOT, timeout=120)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(done.stdout.split(), run(source))
 
 
 if __name__ == "__main__":

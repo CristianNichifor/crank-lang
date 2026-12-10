@@ -101,6 +101,9 @@ def trap_if(condition):
     return condition + OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
 
 
+RAW_POINTER_ATTRS = frozenset(("raw_source", "raw_read", "raw_write", "raw_offset"))
+
+
 def address_taken_bindings(fn, ir):
     """Find named places whose address is requested anywhere in this function."""
     taken = set()
@@ -111,6 +114,12 @@ def address_taken_bindings(fn, ir):
             target = node.children[0]
             if target.kind == "name" and "binding" in target.attrs:
                 taken.add(target.attrs["binding"])
+        if node.kind == "cast" and "raw_source" in node.attrs:
+            # ptr.of / ptr.of_mut: the place's root lives in the frame.
+            root = node.children[0]
+            while root.kind in {"member", "index"}: root = root.children[0]
+            if root.kind == "name" and "binding" in root.attrs:
+                taken.add(root.attrs["binding"])
         if node.kind == "call":
             callee, args = ir.call_parts(node)
             function = ir.functions.get(callee)
@@ -482,6 +491,7 @@ class MemoryEmitter(FunctionEmitter):
         for i, p in enumerate(self.params, first):
             ty = p.attrs["type"]
             if (p.attrs["mutable"] and not p.attrs.get("readonly") and ty.name in SCALARS
+                    and p.attrs["binding"] not in self.address_taken
                     and cacheable_mutable_scalar(fn, p.attrs["binding"])):
                 # The checker rejects aliasing mutable access, so only a call
                 # can observe or change the caller's storage: keep the value
@@ -1031,7 +1041,59 @@ class MemoryEmitter(FunctionEmitter):
         code += result + length + store(Ty("usize"), self.layout(target).offset("len"))
         return code + result
 
+    def raw_pointer(self, n):
+        """Lower base:ptr operations to linear-memory access (UNSAFE-MODEL-DESIGN 10).
+
+        A pointer is a usize word holding a wasm32 address. ptr.of takes the
+        frame slot of an address-taken local (address_taken_bindings) or the
+        data address of an array or slice. Accesses check null only, like
+        emitted C; ptr.write evaluates the pointer, the value, then the check.
+        Returns None for nodes that keep their ordinary lowering.
+        """
+        attrs = n.attrs
+        wrap = OP["i32.wrap_i64"]
+        if n.kind == "cast" and "raw_source" in attrs:
+            place = n.children[0]
+            if attrs["raw_aggregate"]:
+                ty = place.attrs["resolved"]
+                base = self.base_place(place)
+                address = base if ty.name == "array" else self.data(base, ty)
+            else:
+                address = self.place(place)
+            return address + OP["i64.extend_i32_u"]
+        if "raw_read" in attrs and n.kind in {"cast", "binary"}:
+            ty = BOOL if n.kind == "binary" else attrs["resolved"]
+            at = self.local(Ty("usize"))
+            code = self.expr(n.children[0].children[1]) + local_set(at)
+            code += trap_if(local_get(at) + OP["i64.eqz"])
+            return code + self.read(local_get(at) + wrap, ty)
+        if n.kind == "call" and "raw_write" in attrs:
+            evaluated, checked = n.children[1].children
+            value_node = evaluated.children[0]
+            if "raw_value" in value_node.attrs: value_node = value_node.children[0]
+            ty = value_node.attrs["resolved"]
+            at, value = self.local(Ty("usize")), self.local(ty)
+            code = self.expr(checked.children[0].children[1]) + local_set(at)
+            code += self.expr(value_node) + local_set(value)
+            code += trap_if(local_get(at) + OP["i64.eqz"])
+            return code + self.write(local_get(at) + wrap, local_get(value), ty)
+        if n.kind == "cast" and attrs.get("raw_offset"):
+            address_node, moved = n.children[0].children
+            count_node = moved.children[1].children[1].children[0]
+            at, count = self.local(Ty("usize")), self.local(Ty("i64"))
+            # The count first, then the address, as on the interpreter and C.
+            code = self.index_value(count_node) + local_set(count)
+            code += self.expr(address_node) + local_set(at)
+            code += trap_if(local_get(at) + OP["i64.eqz"] + local_get(count) + const(0, "i64")
+                            + OP["i64.ne"] + OP["i32.and"])
+            return (code + local_get(at) + local_get(count) + const(attrs["raw_offset"], "i64")
+                    + OP["i64.mul"] + OP["i64.add"])
+        return None
+
     def expr(self, n):
+        if n.kind in {"cast", "binary", "call"} and n.attrs.keys() & RAW_POINTER_ATTRS:
+            raw = self.raw_pointer(n)
+            if raw is not None: return raw
         if n.kind == "binary" and n.value == "and":
             left, right = n.children
             code = self.expr(left) + OP["if"] + VALTYPE["i32"]
