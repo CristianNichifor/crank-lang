@@ -1067,8 +1067,22 @@ class Checker:
         if ty.name in self.generics:
             return None
         return self.records.get(ty.name)
+    def holds_atomic_cell(self, ty):
+        """True when ty is a base:atomic cell or storage containing one."""
+        try:
+            hidden = self.exposes_private(ty)
+        except Fault:
+            return False
+        return hidden is not None and bool(hidden.attrs.get("base_atomic"))
+    def reject_atomic_pointee(self, pointee, node, operation=None):
+        """A raw pointer never addresses a cell: its accesses would bypass base:atomic (E765)."""
+        if pointee is not None and not plain_pointee(pointee) and self.holds_atomic_cell(pointee):
+            source = f"ptr.{operation}" if operation else "A raw pointer"
+            self.fail("E765", f"{source} cannot address an atomic cell or storage containing one", node,
+                      "Borrow the cell (ref or mut) and use base:atomic operations on it.")
     def admitted_pointee(self, ty, node):
         pointee = ty.args[0] if len(ty.args) == 1 else None
+        self.reject_atomic_pointee(pointee, node)
         if pointee is None or not plain_pointee(pointee):
             self.fail("E370", f"{ty.name} cannot address {pointee if pointee is not None else 'this type'}", node,
                       "A raw pointer addresses Opaque or plain data: integers, floats, bool, fixed arrays of plain data, or another pointer.")
@@ -1931,6 +1945,7 @@ class Checker:
             self.fail("E108", f"ptr.{operation} expects {arity} argument{'s' if arity > 1 else ''}", n)
         if operation in ("null", "size_of", "align_of"):
             ty = type_operand(args[0])
+            self.reject_atomic_pointee(ty, args[0], operation)
             if not plain_pointee(ty):
                 self.fail("E370", f"ptr.{operation} cannot address {ty}", args[0],
                           "A raw pointer addresses Opaque or plain data: integers, floats, bool, fixed arrays of plain data, or another pointer.")
