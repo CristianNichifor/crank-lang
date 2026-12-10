@@ -213,9 +213,9 @@ Expected outcome: little saving for large engineering cost.
 
 ### Recommendation
 
-ThinLTO with the persistent cache gives one-unit inlining within the import
-limit and reuses both object compilation and backend code generation for
-unchanged modules. It requires LLD, which the release CI already pins. Once the
+ThinLTO with the persistent cache, plus single-call marking, gives one-unit
+inlining within the import limit and reuses both object compilation and
+backend code generation for unchanged modules. It requires LLD, which the release CI already pins. Once the
 code point and fmt-ints programs confirm instruction counts within noise of
 one unit, `--release` could select ThinLTO by default when LLD is present,
 leaving one unit for toolchains without it; that default change is not made
