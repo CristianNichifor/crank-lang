@@ -864,7 +864,8 @@ class Checker:
         self.unsafe_depth = 0
         self.current = None
         self.instances = set()
-        self.active_iteration = set()
+        self.active_iteration = {}
+        self._disjoint_iteration_names = set()
     def fail(self, code, message, node, hint=""): raise Fault(code, message, node.token, hint)
     def lookup(self, name, node):
         for scope in reversed(self.scopes):
@@ -1243,7 +1244,8 @@ class Checker:
         for n in self.program.children:
             if n.kind in {"fn", "test"}:
                 self.scopes = [{}]; self.caps = []; self.loop = 0; self.unsafe_depth = 0
-                self.active_iteration = set()
+                self.active_iteration = {}
+                self._disjoint_iteration_names = set()
                 self.current = n
                 self.ret = n.attrs.get("return", VOID)
                 params = n.attrs.get("params", [])
@@ -1318,6 +1320,37 @@ class Checker:
         if n.kind == "prefix" and n.value == "mut": return self.root(n.children[0])
         if n.kind in {"member", "index"}: return self.root(n.children[0])
         return n.value if n.kind == "name" else None
+    def field_path(self, n):
+        # The root name and the field names leading from it up to the first
+        # index or deref. Past an index, places are not statically distinct.
+        chain = []
+        while True:
+            if n.kind == "prefix" and n.value == "mut": n = n.children[0]
+            elif n.kind in {"member", "index", "deref"}: chain.append(n); n = n.children[0]
+            else: break
+        path = []
+        for node in reversed(chain):
+            if node.kind != "member": break
+            path.append(node.value)
+        return n, tuple(path)
+    def root_type(self, n):
+        base, _ = self.field_path(n)
+        return base.attrs.get("resolved") if base.kind == "name" else None
+    def view_free(self, ty, seen=None):
+        if not isinstance(ty, Ty) or ty.name in {"slice", "ref", "str"} or ty.name in self.generics: return False
+        seen = set() if seen is None else seen
+        if ty.elem is not None and not self.view_free(ty.elem, seen): return False
+        if ty.name in self.records and ty.name not in seen:
+            seen.add(ty.name)
+            return all(self.view_free(f.attrs["type"], seen) for f in self.records[ty.name].children)
+        return True
+    def mark_disjoint_iteration_access(self, n):
+        # Two places of one root are disjoint when their field paths differ at
+        # the first divergence; a prefix of the iterated path still overlaps it.
+        base, path = self.field_path(n)
+        if base.kind != "name" or base.value not in self.active_iteration: return
+        if all(any(a != b for a, b in zip(path, held)) for held in self.active_iteration[base.value]):
+            self._disjoint_iteration_names.add(id(base))
     def borrow_place(self, n):
         if n.kind == 'deref': return
         if n.kind in {'member', 'index', 'enum_borrow'}:
@@ -1492,10 +1525,16 @@ class Checker:
                 self.check_projection(source, ty, readonly_slice=self.plain_value(ty.elem))
             if n.attrs["mutable"]: self.mutable(source, owning_ok=True)
             root = self.root(source)
+            if root and self.field_path(source)[1] and self.view_free(self.root_type(source)):
+                n.attrs["disjoint_fields"] = True
             old_iteration = self.active_iteration.copy()
             if (n.attrs["mutable"] or (ty.name == "buffer" and not borrowed)) and root:
                 if n.value == root: self.fail("E112", "Mutable iteration variable must differ from its collection", n)
-                self.active_iteration.add(root)
+                _, path = self.field_path(source)
+                # Records cannot embed views today (E120); should one ever hold a
+                # view, it could alias a sibling field, so keep the whole root.
+                if not self.view_free(self.root_type(source)): path = ()
+                self.active_iteration[root] = self.active_iteration.get(root, ()) + (path,)
             self.scopes.append({n.value: Binding(ty.elem, n.attrs["mutable"], borrowed, bool(n.attrs.get("alias_mutable")))})
             self.loop += 1; self.block(n.attrs["body"]); self.loop -= 1; self.scopes.pop()
             self.active_iteration = old_iteration
@@ -1559,7 +1598,7 @@ class Checker:
         if k == "literal":
             return BOOL if type(n.value) is bool else INT if type(n.value) is int else FLOAT if type(n.value) is float else STRING
         if k == "name":
-            if n.value in self.active_iteration:
+            if n.value in self.active_iteration and id(n) not in self._disjoint_iteration_names:
                 self.fail("E112", f"Collection {n.value!r} is exclusively accessed by mutable iteration", n, "Access the current loop element instead.")
             if n.value == "context":
                 if not self.caps: self.fail("E140", "context requires a using declaration or with block", n)
@@ -1594,6 +1633,7 @@ class Checker:
             return ty
         if k == "member":
             source = n.children[0]
+            self.mark_disjoint_iteration_access(n)
             base = self.read_through(source, self.expr(source, projection_base=True), owning=True)
             if source.attrs.get("owning_element_projection"):
                 n.attrs["owning_element_projection"] = True

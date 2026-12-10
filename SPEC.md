@@ -106,6 +106,18 @@ rejected if one has exclusive access. Mutable iteration blocks the original
 collection root; buffer iteration also blocks root access to keep its storage
 stable. These rules are conservative: disjoint indices are not proven independent.
 
+Disjoint field borrows: the block covers the iterated place's field path, not
+the whole root. A place's field path is the field names from its root binding up
+to the first index or dereference (`map.buckets[b].items` has path `buckets`).
+While a field-path iteration is active, another place of the same root may be
+read, written, mutably borrowed or iterated when the two paths differ at their
+first divergence (`map.keys` beside `map.buckets[b].items`). A path that is a
+prefix of the other overlaps: the root itself, the same field, and any sibling
+reached past an index (`map.buckets[1].seen` beside `map.buckets[0].items`)
+keep E112, and the origin checker keeps E172 for the same overlaps. Iteration
+through a `ref` parameter, and the arguments of one call that mixes the
+iteration element with a `mut` sibling field, still block the whole root.
+
 Mutable parameter exclusivity: for the duration of a call, the storage of a
 `mut` argument is reachable only through that parameter. No other argument of
 the call shares its root (E112, `Checker.call` in `frontend.py`, including roots
