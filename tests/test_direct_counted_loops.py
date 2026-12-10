@@ -58,7 +58,8 @@ class CountedLoopTests(unittest.TestCase):
         cls.ir = lower(scalar.DirectWasmTests.checked(cls(), SOURCE))
 
     def test_only_dominated_indexes_lose_their_guard(self):
-        backend = DirectWasmBackend(self.ir)
+        # Inlining would fold these functions into their callers.
+        backend = DirectWasmBackend(self.ir, inline_calls=False)
         binary, _ = backend.generate()
         _, blocks, _ = profile.instrument(binary, backend.stack_global)
         expected = {'skip': 1, 'total': 2, 'late': 2, 'reversed': 1, 'moved': 1}
