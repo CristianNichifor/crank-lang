@@ -123,15 +123,19 @@ class SlabTests(unittest.TestCase):
 
     def test_ids_are_not_numbers(self):
         for body, code in (
-                ('return s[0]', 'E223'),
-                ('let b=try buffer_reserve(u32,1) return b[a] as usize', 'E223'),
-                ('return (a as usize)', 'E224'),
+                ('return s[0]', 'E240'),
+                ('let b=try buffer_reserve(u32,1) return b[a] as usize', 'E240'),
+                ('return (a as usize)', 'E249'),
                 ('let b:Id(u32)=1 return 0', 'E103'),
-                ('return id_index(a+a)', 'E224'),
-                ('try buffer_push(mut s,1 as u32) return 0', 'E221'),
-                ('let o=try slab_reserve(str,1) return 0', 'E220'),
-                ('mut b=try buffer_reserve(u32,1) slab_clear(mut b) return 0', 'E221'),
-                ('return id_index(1 as u32)', 'E222')):
+                ('return id_index(a+a)', 'E249'),
+                ('try buffer_push(mut s,1 as u32) return 0', 'E247'),
+                ('let o=try slab_reserve(str,1) return 0', 'E246'),
+                ('mut b=try buffer_reserve(u32,1) slab_clear(mut b) return 0', 'E247'),
+                ('return id_index(1 as u32)', 'E248'),
+                ('print(a) return 0', 'E249'),
+                ('let c=try clone(s) return c.len', 'E243'),
+                ('return buffer_capacity(s)', 'E247'),
+                ('let v=s[0..1] return v.len', 'E243')):
             with self.subTest(body=body):
                 diagnostics = [d for part in compile_source(PREFIX + body + ' }') if isinstance(part, list)
                                for d in part if hasattr(d, 'code')]
