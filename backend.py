@@ -602,8 +602,11 @@ class CBackend:
         """Sums in a slice loop that one entry test can prove overflow-free.
 
         A sum qualifies when it is a plain unsigned local whose only uses in
-        the body are `sum += narrow as T` statements outside nested loops,
-        so each iteration adds at most the narrow type's maximum per statement.
+        the body are `sum += narrow as T` or `sum += k` (a positive integer
+        literal) statements outside nested loops, so each iteration adds at
+        most the narrow type's maximum, or k, per statement. A counter such as
+        `if byte == 10 { count += 1 }` then runs unchecked, which lets Clang
+        vectorize the scan.
         """
         import re
         if loop.children[0].kind != "slice" or not re.fullmatch(r"u_v_\d+", value): return None
@@ -611,18 +614,22 @@ class CBackend:
         def candidate(n):
             if n.kind != "assign" or n.value != "+=": return None
             lhs, rhs = n.children
+            if (lhs.kind == "name" and rhs.kind == "literal" and type(rhs.value) is int and rhs.value > 0
+                    and self.ty(rhs) == self.ty(lhs) and self.SUM_BITS.get(self.ty(lhs).name) in (32, 64)
+                    and re.fullmatch(r"u_\w+_\d+", self.env.get(lhs.value, ""))):
+                return lhs.value, self.SUM_BITS[self.ty(lhs).name], rhs.value
             if lhs.kind != "name" or rhs.kind != "cast" or len(rhs.children) != 1: return None
             narrow = rhs.children[0]
             wide, small = self.SUM_BITS.get(self.ty(lhs).name), self.SUM_BITS.get(self.ty(narrow).name)
             if narrow.kind != "name" or self.ty(rhs) != self.ty(lhs) or wide not in (32, 64) or not small or small >= wide: return None
             if not re.fullmatch(r"u_\w+_\d+", self.env.get(lhs.value, "")): return None
-            return lhs.value, wide, small
+            return lhs.value, wide, (1 << small) - 1
         def visit(n, nested):
             hit = None if nested else candidate(n)
             if hit:
-                name, wide, small = hit
+                name, wide, increment = hit
                 limit, step, keys = found.get(name, ((1 << wide) - 1, 0, ()))
-                found[name] = (limit, step + (1 << small) - 1, keys + (id(n),))
+                found[name] = (limit, step + increment, keys + (id(n),))
                 return
             if isinstance(n.value, str): spoiled.add(n.value)
             nested = nested or n.kind in {"while", "for"}
