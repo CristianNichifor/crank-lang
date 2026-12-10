@@ -141,10 +141,24 @@ class Lowerer:
         self._active_source_function = None
         self._reuse_target_is_leaf = {}
 
+    @property
+    def erase_raw_pointers(self):
+        """base:ptr erases Ptr/MutPtr to an address word; base:c keeps C pointers.
+
+        A program with extern "C" functions passes pointers to C, so they keep
+        their pointer type and the C backend spells them as C pointers. Mixing
+        base:ptr storage with extern "C" in one program is not lowered yet.
+        """
+        cached = getattr(self, "_erase_raw_pointers", None)
+        if cached is None:
+            functions = getattr(self.checker, "functions", {})
+            cached = not any(fn.attrs.get("foreign") for fn in functions.values())
+            self._erase_raw_pointers = cached
+        return cached
     def subst(self, value, mapping):
         if isinstance(value, Ty):
             if value.name in mapping: return mapping[value.name]
-            if value.name in RAW_POINTER_TYPES:
+            if value.name in RAW_POINTER_TYPES and self.erase_raw_pointers:
                 # Lowered storage: a raw pointer is a 64-bit address word.
                 return ADDRESS_WORD
             # Concrete atomic types are immutable and have no children, affine
@@ -431,6 +445,7 @@ class Lowerer:
         # depends on T (e.g. modulo is invalid for a floating-point instantiation).
         self.ir.records.update(self.data.concrete)
         for record in self.ir.records.values():
+            if not self.erase_raw_pointers: break
             for member in record.children:
                 if isinstance(member.attrs.get("type"), Ty) and _mentions_raw_pointer(member.attrs["type"]):
                     member.attrs["type"] = self.subst(member.attrs["type"], {})
