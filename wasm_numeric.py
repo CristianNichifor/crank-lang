@@ -11,9 +11,11 @@ float conversions already have the desired minimum/-1 and truncation semantics.
 Reference: https://webassembly.github.io/spec/core/exec/numerics.html
 """
 from dataclasses import dataclass
+from functools import lru_cache
 
 from backend_ops import CheckKind as C, numeric_type, plan_arithmetic, plan_cast
-from wasm_binary import OP, const, local_get, local_set, local_tee
+from wasm_binary import OP, const, local_get, local_set, local_tee, uleb
+from wasm_code import LOCAL_GET, LOCAL_SET, LOCAL_TEE, decode
 
 
 @dataclass(frozen=True)
@@ -26,6 +28,39 @@ class Helper:
     # by these instructions, which use no locals and no checks: a caller may
     # apply them directly to operands already on its stack instead of calling.
     stack_ops: bytes | None = None
+
+
+@lru_cache(maxsize=None)
+def _template(helper):
+    """helper.code as literal byte runs alternating with (opcode, local) uses."""
+    parts, run = [], b""
+    for op, index, raw in decode(helper.code):
+        if op in (LOCAL_GET, LOCAL_SET, LOCAL_TEE):
+            if op != LOCAL_GET and index < len(helper.params):
+                raise ValueError("A numeric helper must not write its parameters")
+            parts += [run, (bytes([op]), index)]
+            run = b""
+        else:
+            run += raw
+    return tuple(parts), run
+
+
+def inline(helper, operands, scratch):
+    """The helper body for a caller whose locals `operands` hold the arguments.
+
+    scratch(i, type) names the caller local standing in for helper local i.
+    The operand locals are only read, so the caller may keep using them. The
+    code leaves the result on the stack and traps exactly where the call would.
+    """
+    parts, tail = _template(helper)
+    if len(operands) != len(helper.params):
+        raise ValueError("Operand count differs from the helper's parameters")
+    mapping = list(operands) + [scratch(i, ty) for i, ty in enumerate(helper.locals)]
+    out = []
+    for i in range(0, len(parts), 2):
+        op, index = parts[i + 1]
+        out += [parts[i], op, uleb(mapping[index])]
+    return b"".join(out) + tail
 
 
 def _op(name):

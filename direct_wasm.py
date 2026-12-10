@@ -362,12 +362,33 @@ class FunctionEmitter:
         self.locals.append(self.backend.type(ty, self.fn))
         return index
 
-    def numeric(self, category, args, node):
-        """Code consuming the operands on the stack and leaving the checked result."""
+    def numeric_local(self, role, index, valtype):
+        """A local reused by every inlined numeric check of this function.
+
+        It is written and read only inside one inlined body, after that
+        operation's operands were evaluated, so nested operations can share it."""
+        pool = self.__dict__.setdefault("numeric_locals", {})
+        key = (role, index, valtype)
+        if key not in pool:
+            pool[key] = self.local(Ty(valtype))
+        return pool[key]
+
+    def numeric(self, category, args, node, operands=None):
+        """Code leaving the checked result on the stack.
+
+        The operands are on the stack, or in the locals `operands` when given."""
         form = self.backend.numeric_form(category, *args, node=node)
-        if self.backend.inline_numeric and form.stack_ops is not None:
-            return form.stack_ops
-        return call(self.backend.helper(category, *args, node=node))
+        pushes = b"".join(local_get(i) for i in operands or ())
+        if not self.backend.inline_numeric:
+            return pushes + call(self.backend.helper(category, *args, node=node))
+        if form.stack_ops is not None:
+            return pushes + form.stack_ops
+        # A checked body runs in place: V8's baseline tier inlines no call.
+        spill = b""
+        if operands is None:
+            operands = [self.numeric_local("operand", i, ty) for i, ty in enumerate(form.params)]
+            spill = b"".join(local_set(i) for i in reversed(operands))
+        return spill + wasm_numeric.inline(form, operands, lambda i, ty: self.numeric_local("scratch", i, ty))
 
     def eager(self, operands):
         """Evaluate operands once, left to right, leaving them on the stack.
