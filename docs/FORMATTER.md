@@ -7,6 +7,7 @@ Implementation: `source_formatter.py`.
 ```sh
 python3 uni.py fmt a.uni b.uni        # rewrite in place
 python3 uni.py fmt --check a.uni      # change nothing; exit 1 if a file differs
+python3 uni.py fmt --check --skip-invalid a.uni   # leave unparsable fixtures alone
 ```
 
 ## Layout
@@ -35,7 +36,7 @@ diagnostic is printed; `fmt` then exits 1.
 ## Contract
 
 `tests/test_formatter.py` checks, for every tracked `.uni` file that parses
-(396 of 406; the rest are syntax-rejection fixtures):
+(402 of 412; the rest are syntax-rejection fixtures):
 
 1. the token stream without whitespace is identical before and after;
 2. `fmt(fmt(s)) == fmt(s)`;
@@ -43,8 +44,8 @@ diagnostic is printed; `fmt` then exits 1.
    column, start, end) are removed, or both sides give the same diagnostic
    codes. Positions necessarily move when whitespace changes.
 
-The test formats in memory; the repository's files are not reformatted yet
-(slice 2: format the tree and add `fmt --check` to CI).
+The repository's `.uni` files are formatted; `.github/workflows/format.yml`
+runs `fmt --check --skip-invalid` over every tracked one.
 
 ## Not yet
 
