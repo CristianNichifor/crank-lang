@@ -2,5 +2,5 @@
 trait Eq { fn eq(self: ref Self, other: ref Self) -> bool }
 impl Eq for i32 { fn eq(self: ref i32, other: ref i32) -> bool { return self == other } }
 trait Hash { fn hash(self: ref Self) -> u64 }
-fn digest(comptime T: Type, a: ref T) -> u64 where T: Eq { return a.hash() }
+fn digest(comptime T: Type, a: ref T) -> u64 where T: Eq { return Hash.hash(a) }
 fn main() {}

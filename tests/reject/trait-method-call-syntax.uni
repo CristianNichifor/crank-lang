@@ -1,4 +1,4 @@
-// expect: E224
+// expect: E228
 trait Hash { fn hash(self: ref Self) -> u64 }
 type Uid { raw: u32 }
 trait Digest { fn hash(self: ref Self) -> u64 }
