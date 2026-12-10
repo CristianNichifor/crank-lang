@@ -302,6 +302,22 @@ def is_slab(ty):
     return ty.name == "buffer" and ty.size == "slab"
 
 
+def relaxed_store_index(assign, records):
+    """The index node of a plain store that a failed sticky Buffer drops instead of trapping, else None.
+
+    SPEC "Sticky allocation at run time": the store target is c[i] or a field
+    path of it, c is a Buffer (not a Slab or a view) and its elements own nothing.
+    """
+    if not Checker.sticky_verify or assign.value != "=": return None
+    from ownership import owns
+    node = assign.children[0]
+    while node.kind == "member": node = node.children[0]
+    if node.kind != "index": return None
+    ty = node.children[0].attrs.get("resolved")
+    if ty is None or ty.name != "buffer" or is_slab(ty) or owns(ty.elem, records): return None
+    return node
+
+
 def is_id(ty):
     return ty.name == "u32" and ty.size == "id"
 

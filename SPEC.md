@@ -895,10 +895,11 @@ a trap.
 
 ## Verify typestate for sticky allocation (experimental)
 
-Slice 1 of docs/STICKY-ALLOC-DESIGN.md (branch `docs/design-sticky-alloc`):
-the static analysis only. It runs when `UNI_STICKY_VERIFY=1` is set and
-changes no program that compiles without it. No backend lowers the sticky
-forms yet, so a program that uses one is checked and then stopped with E289.
+Slices 1 and 2 of docs/STICKY-ALLOC-DESIGN.md (branch `docs/design-sticky-alloc`):
+the static analysis, and the run-time forms for `Buffer` on all four backends.
+Everything runs only when `UNI_STICKY_VERIFY=1` is set and changes no program
+that compiles without it. A sticky `slab_push` or `slab_verify` is checked and
+then stopped with E289: it needs the slab scratch element.
 
 **Forms.** With the flag, a `buffer_push` that is a whole statement, and a
 `slab_push` that is the whole value of a `let`, `mut` or assignment, is a
@@ -949,8 +950,50 @@ Diagnostics take E280 to E289 of the diagnostic registry: E280 read of a
 possibly unverified container; E281 argument possibly unverified where the
 callee reads first; E282 unverified container returned, stored, or written
 with no trackable place; E283 export leaves a container unverified; E284 use
-of a poisoned container; E289 sticky forms not lowered yet. E285 (arena
+of a poisoned container; E289 sticky slab forms not lowered yet. E285 (arena
 roots) and W280 (migration warning) arrive with their slices.
+
+### Sticky allocation at run time
+
+A `Buffer` is *failed* once a sticky `buffer_push` found it full. The state
+is one bit, because "buffer full" is the only error a push can record.
+
+- A sticky `buffer_push` on a full buffer stores nothing, drops its argument at
+  once (an owning element is destroyed there) and marks the buffer failed.
+  `len` counts only the pushes that happened.
+- No operation allowed on a possibly unverified buffer lowers `len` or raises
+  the capacity (removals and `buffer_grow` are reads), so a failed buffer stays
+  full and every later push is the same no-op. A `try buffer_push` on it
+  returns "buffer full" as before.
+- `buffer_verify(b)` returns "buffer full" if `b` is failed, else success.
+- `buffer_capacity` reports the reserved capacity in either state.
+- **Relaxed store.** A plain store `c[i] = v` or `c[i].f = v` into a failed
+  `Buffer` whose elements own nothing does not trap when `i` is outside
+  `0..len`: its operands are evaluated, in the usual order, and the value is
+  discarded. When the buffer is not failed the store traps as always. Stores
+  into a slab, a view, or a buffer of owning elements keep the trap in both
+  states.
+
+Why the relaxed store is sound. The index of such a store usually comes from
+a `len` read before a push that was then dropped, so it names an element
+that does not exist. (1) Nothing is written outside the buffer: the store is
+discarded, not redirected into it. (2) A store neither changes the typestate
+nor clears the failed bit, so the buffer is still possibly unverified
+afterwards, and every read of it is rejected (E280) until a
+`buffer_verify`. (3) That verify fails, because the bit is set, and the
+buffer is then poisoned (E284): the program never observes contents that
+miss the discarded store. (4) The same store on a buffer that is not failed
+still traps, so a wrong index in a program whose pushes all succeeded is
+reported exactly as before. (5) A bound check passed by a relaxed store
+proves nothing, so the compiled backends give every such store its own
+check and never reuse one from an earlier store; checks reused by reads stay
+valid, since a read needs a successful verify, after which no store was
+relaxed.
+
+Representation. The compiled backends keep the failed bit in the top bit of
+`capacity`, which the 64 MiB allocation limit leaves free; the interpreter
+keeps an attribute. The header does not grow, and "full or failed" is the one
+signed compare `len >= capacity`. Without the flag no emitted code changes.
 
 ## Owned byte builder
 

@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
-from frontend import Checker, Fault, Ty, VOID, BOOL, NUMBERS
+from frontend import Checker, relaxed_store_index, Fault, Ty, VOID, BOOL, NUMBERS
 from ir import lower, _lower_owned_fresh
 from ownership import owns
 from call_count_sums import call_count_additions
@@ -271,6 +271,14 @@ class CBackend:
                 return f"{raw}[{checked}]"
             value = self.base_place(base)
             idx = self.expr(index)
+            if n is getattr(self, "sticky_target", None):
+                # A failed sticky buffer drops an out-of-range store: it lands in a scratch
+                # element. The check is never taken from an earlier store, which may not have trapped.
+                element, pointer, scratch = self.ctype(self.ty(n)), self.fresh("slot"), self.fresh("scratch")
+                self.line(f"{element} {scratch} = {{0}}; {element} *{pointer} = &{scratch};")
+                self.line(f"if ((uni_u64)(uni_i64){idx} < {self.length(value, self.ty(base))}) {pointer} = &({value}).data[(uni_u64)(uni_i64){idx}];")
+                self.line(f"else if (!(({value}).capacity >> 63)) uni_trap();")
+                return f"(*{pointer})"
             if n.attrs.get("proof") == "slab-brand":
                 # The brand proof gives id < len (SPEC "Proven check elision").
                 return f"({value}).data[(uni_u64){idx}]"
@@ -1208,6 +1216,7 @@ class CBackend:
             self.destroy(self.env[n.value], n.attrs["type"])
         elif k == "assign":
             lhs, rhs = n.children
+            self.sticky_target = relaxed_store_index(n, self.ir.records)
             raw = self.byte_storage(lhs)
             if raw is not None:
                 if n.value != "=": self.fail(n, "Raw array assignment requires =")

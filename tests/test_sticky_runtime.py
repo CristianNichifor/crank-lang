@@ -43,7 +43,32 @@ fn nested(n: usize, cap: usize)->!usize {
     }
     return live_allocations()*10+outer.len
 }
+type Node { left: u32, right: u32 }
+fn build(nodes: mut Buffer(Node), depth: u32)->usize {
+    let index=nodes.len
+    buffer_push(mut nodes,Node{left:0,right:0})
+    if depth>0 {
+        let l=build(mut nodes,depth-1)
+        nodes[index].left=l as u32
+        nodes[index].right=(l+1) as u32
+        nodes[index]=Node{left:l as u32,right:depth}
+    }
+    return index
+}
+fn tree(depth: u32, cap: usize)->!usize {
+    mut nodes=try buffer_reserve(Node,cap)
+    let root=build(mut nodes,depth)
+    let seen=nodes.len
+    try buffer_verify(nodes)
+    return seen*100+(nodes[root].left as usize)*10+(nodes[root].right as usize)
+}
 fn run()-> !usize {
+    let built=try tree(3,4)
+    let short=tree(3,2) catch 9
+    let none=tree(2,0) catch 4
+    assert_eq(built,413)
+    assert_eq(short,9)
+    assert_eq(none,4)
     let ok=try sum(3,4)
     let exact=try sum(4,4)
     let full=sum(5,4) catch 7

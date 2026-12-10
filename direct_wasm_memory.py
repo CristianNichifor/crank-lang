@@ -8,7 +8,7 @@ pointer. Export wrappers in direct_wasm reset it after traps. Internal calls nev
 reset it. Host I/O can run with active guest frames. The supplied host adapter
 guards against synchronous reentry into the same instance.
 """
-from frontend import Checker, Ty, VOID, BOOL
+from frontend import Checker, relaxed_store_index, Ty, VOID, BOOL
 from liveness import expression_children
 from backend_sequence import plan_call, Parameter, StepKind
 from wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_BOTTOM, STACK_TOP, ALIGNMENT
@@ -916,6 +916,17 @@ class MemoryEmitter(FunctionEmitter):
         if n.kind == "index":
             source, index = n.children
             source_type = source.attrs["resolved"]
+            if n is self.__dict__.get("sticky_target"):
+                # A failed sticky buffer drops an out-of-range store: it lands in a scratch
+                # slot. The check is never taken from an earlier store, which may not have trapped.
+                code, base = self.reuse(self.base_place(source), source_type)
+                evaluated, idx = self.tee(self.index_value(index), Ty("i64"))
+                code += evaluated + self.length(local_get(base), source_type) + OP["i64.ge_u"]
+                code += OP["if"] + VALTYPE["i32"]
+                code += trap_if(local_get(base) + load(Ty("usize"), self.layout(source_type).offset("capacity"))
+                                + const(0, "i64") + OP["i64.ge_s"])
+                code += self.slot(source_type.elem)
+                return code + OP["else"] + self.element(local_get(base), source_type, local_get(idx)) + OP["end"]
             fields = self.cached_slice(source)
             if n.attrs.get("proof") == "slab-brand":
                 # The brand proof gives id < len (SPEC "Proven check elision").
@@ -2093,6 +2104,7 @@ class MemoryEmitter(FunctionEmitter):
             return code
         if k == "assign":
             lhs, rhs = n.children
+            self.sticky_target = relaxed_store_index(n, self.backend.ir.records)
             if lhs.kind == "name" and isinstance(self.name_storage(lhs.value), int):
                 return super().statement(n)
             ty = lhs.attrs["resolved"]

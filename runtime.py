@@ -10,6 +10,7 @@ from frontend import (
 )
 from backend_layouts import BackendLayouts
 from ownership import owns
+from frontend import relaxed_store_index
 from call_count_sums import call_count_additions, wrap
 
 @dataclass
@@ -442,6 +443,20 @@ class Interpreter:
             self.release(cell.get())
             cell.set(None)
         elif n.kind == "assign":
+            target = relaxed_store_index(n, self.checker.records)
+            if target is not None:
+                items = self.expr(target.children[0])
+                if isinstance(items, Buffer) and items.failed is not None:
+                    # Failed sticky buffer: an out-of-range store is dropped, its operands still run.
+                    i = self.expr(target.children[1])
+                    value = self.expr(n.children[1])
+                    if not 0 <= i < len(items): return
+                    path, node = [], n.children[0]
+                    while node is not target: path.append(node.value); node = node.children[0]
+                    dest = Ref(items, i)
+                    for field in reversed(path): dest = Ref(dest.get(), field)
+                    dest.set(copy.deepcopy(self.adapt(value, n.children[1].attrs["resolved"], n.children[0].attrs["resolved"], n)))
+                    return
             dest = self.ref(n.children[0]); before = copy.deepcopy(dest.get())
             value = self.expr(n.children[1])
             if n.value != "=": value = self.binary(n.value[0], before, value, n)
