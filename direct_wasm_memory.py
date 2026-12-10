@@ -1164,6 +1164,11 @@ class MemoryEmitter(FunctionEmitter):
                     code += self.emit_unwind(0) + self.epilogue() + OP["return"]
                 code += OP["end"]
                 return code + (b"" if ty == VOID else global_get(self.backend.result_globals[value_type(ty)]))
+            if (ty == VOID and source_type == Ty("error", VOID) and source.kind == "call"
+                    and self.backend.ir.call_parts(source)[0] == "buffer_push"):
+                # This try reads the status, and the error only after a
+                # failure, so the push may leave the rest of a success unset.
+                self.status_only_push = source
             code, original = self.tee(self.expr(source), source_type)
             code += load(Ty("i32"), self.layout(source_type).offset("failed"))
             code += OP["if"] + BLOCK_VOID
@@ -1394,6 +1399,8 @@ class MemoryEmitter(FunctionEmitter):
         buffer_ty = destination.attrs["resolved"]
         element = item.attrs["resolved"]
         ty = n.attrs["resolved"]
+        status_only = getattr(self, "status_only_push", None) is n
+        self.status_only_push = None
         code, address = self.reuse(self.place(destination), buffer_ty)
         fields = self.scalar_record_fields(item)
         if fields is None:
@@ -1417,7 +1424,7 @@ class MemoryEmitter(FunctionEmitter):
         layout = self.layout(buffer_ty)
         capacity = buffer + load(Ty("usize"), layout.offset("capacity"))
         result = None if propagate else self.slot(ty)
-        if result is not None:
+        if result is not None and not status_only:
             code += self.zero(result, ty)
         code += length + capacity + OP["i64.eq"] + OP["if"] + BLOCK_VOID
         if value is not None:
@@ -1431,8 +1438,12 @@ class MemoryEmitter(FunctionEmitter):
                 code += self.write_static_failure(local_get(0), target, full, n)
                 code += self.emit_unwind(0) + self.epilogue() + OP["return"]
         else:
+            if status_only:
+                code += self.zero(result, ty)
             code += self.write_static_failure(result, ty, full, n)
         code += OP["else"]
+        if status_only:
+            code += result + const(0, "i32") + store(Ty("u32"), self.layout(ty).offset("failed"))
         if value is None:
             part, slot = self.capture(self.element(buffer, buffer_ty, length), Ty("u32"))
             code += part
