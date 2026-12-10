@@ -1,58 +1,58 @@
 module workload.parser
 import lexer.{Token}
-import core.text.{Text,from_slice,as_bytes}
-import core.owned_list.{List,new,push}
+import "core:text"
+import "core:owned_list"
 
 // Postorder flat AST: literal=1, reference=2, add=3, multiply=4, bind=5.
 // Every node owns a Text (empty except references and bindings).
-export type Node { kind: u8, name: Text, left: usize, right: usize, value: u64 }
-fn append(nodes: mut List(Node), kind: u8, name: []u8, left: usize, right: usize, value: u64) -> !usize {
+export type Node { kind: u8, name: text.Text, left: usize, right: usize, value: u64 }
+fn append(nodes: mut owned_list.List(Node), kind: u8, name: []u8, left: usize, right: usize, value: u64) -> !usize {
     let index = nodes.storage.len
-    let owned = try from_slice(name)
-    try push(Node,mut nodes,Node { kind: kind, name: move owned, left: left, right: right, value: value })
+    let owned = try text.from_slice(name)
+    try owned_list.push(Node, mut nodes, Node { kind: kind, name: move owned, left: left, right: right, value: value })
     return index
 }
-fn atom(tokens: []Token, pos: mut usize, nodes: mut List(Node)) -> !usize {
+fn atom(tokens: []Token, pos: mut usize, nodes: mut owned_list.List(Node)) -> !usize {
     if pos >= tokens.len { return fail("expected atom") }
     let token = ref tokens[pos]
     pos += 1
-    if token.kind == 2 { return append(mut nodes,1,[0]u8 {},0,0,token.value) }
-    if token.kind == 1 { return append(mut nodes,2,as_bytes(token.spelling),0,0,0) }
+    if token.kind == 2 { return append(mut nodes, 1, [0]u8 {}, 0, 0, token.value) }
+    if token.kind == 1 { return append(mut nodes, 2, text.as_bytes(token.spelling), 0, 0, 0) }
     return fail("expected atom")
 }
-fn term(tokens: []Token, pos: mut usize, nodes: mut List(Node)) -> !usize {
-    mut left = try atom(tokens,mut pos,mut nodes)
+fn term(tokens: []Token, pos: mut usize, nodes: mut owned_list.List(Node)) -> !usize {
+    mut left = try atom(tokens, mut pos, mut nodes)
     while pos < tokens.len and tokens[pos].kind == 5 {
         pos += 1
-        let right = try atom(tokens,mut pos,mut nodes)
-        left = try append(mut nodes,4,[0]u8 {},left,right,0)
+        let right = try atom(tokens, mut pos, mut nodes)
+        left = try append(mut nodes, 4, [0]u8 {}, left, right, 0)
     }
     return left
 }
-fn expression(tokens: []Token, pos: mut usize, nodes: mut List(Node)) -> !usize {
-    mut left = try term(tokens,mut pos,mut nodes)
+fn expression(tokens: []Token, pos: mut usize, nodes: mut owned_list.List(Node)) -> !usize {
+    mut left = try term(tokens, mut pos, mut nodes)
     while pos < tokens.len and tokens[pos].kind == 4 {
         pos += 1
-        let right = try term(tokens,mut pos,mut nodes)
-        left = try append(mut nodes,3,[0]u8 {},left,right,0)
+        let right = try term(tokens, mut pos, mut nodes)
+        left = try append(mut nodes, 3, [0]u8 {}, left, right, 0)
     }
     return left
 }
-export fn parse(tokens: []Token) -> !List(Node) {
-    mut nodes = try new(Node)
+export fn parse(tokens: []Token) -> !owned_list.List(Node) {
+    mut nodes = try owned_list.new(Node)
     mut pos: usize = 0
     while pos < tokens.len {
         if tokens[pos].kind != 7 { return fail("expected let") }
         pos += 1
         if pos >= tokens.len or tokens[pos].kind != 1 { return fail("expected name") }
-        let name = as_bytes(tokens[pos].spelling)
+        let name = text.as_bytes(tokens[pos].spelling)
         pos += 1
         if pos >= tokens.len or tokens[pos].kind != 3 { return fail("expected equals") }
         pos += 1
-        let root = try expression(tokens,mut pos,mut nodes)
+        let root = try expression(tokens, mut pos, mut nodes)
         if pos >= tokens.len or tokens[pos].kind != 6 { return fail("expected semicolon") }
         pos += 1
-        try append(mut nodes,5,name,root,0,0)
+        try append(mut nodes, 5, name, root, 0, 0)
     }
     return move nodes
 }

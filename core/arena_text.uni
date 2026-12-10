@@ -1,10 +1,10 @@
 module core.arena_text
 
-import core.utf8.{validate}
-import core.text.{Text,copy_valid_in}
+import "core:utf8"
+import "core:text"
 
 // Validate once, before consuming arena budget.
-export fn from_slice(a: mut Allocator, source: []u8) -> !Text {
-    try validate(source)
-    return copy_valid_in(mut a, source)
+export fn from_slice(a: mut Allocator, source: []u8) -> !text.Text {
+    try utf8.validate(source)
+    return text.copy_valid_in(mut a, source)
 }

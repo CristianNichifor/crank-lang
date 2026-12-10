@@ -8,10 +8,12 @@ Trap text and exit signals are not compared.
 
     python3 fuzz_differential.py --seeds 0:200 --jobs 2 [--release]
     python3 fuzz_differential.py --seed 17 --minimize
+    python3 fuzz_differential.py --profile elision --seeds 0:100 --jobs 2
 """
 import argparse
 import base64
 import json
+import time
 import random
 import shutil
 import subprocess
@@ -50,6 +52,7 @@ class Gen:
 
     def __init__(self, seed):
         self.rng = random.Random(seed)
+        self.seed = seed
         self.counter = 0
         self.helpers = []  # (name, params[(name, type)], return type)
 
@@ -325,6 +328,23 @@ class Gen:
     def _visible(self, lines, env):
         return {}
 
+    def trait_pair(self):
+        """One trait, impls for two scalar types, and qualified and bounded calls."""
+        r = random.Random(self.seed * 2654435761 + 17)  # own stream: earlier seeds keep their bodies
+        out, calls = ['trait Mix { fn mix(self: Self, other: Self) -> Self }'], []
+        for index, ty in enumerate(r.sample(INTS, 2)):
+            op = r.choice('+*')
+            mask = (ADD_MASK if op == '+' else MUL_MASK)[ty]
+            a, b = (f'(self & {mask})', f'(other & {mask})') if r.random() < SAFE else ('self', 'other')
+            out.append(f'impl Mix for {ty} {{ fn mix(self: {ty}, other: {ty}) -> {ty} {{ return {a} {op} {b} }} }}')
+            hi = BOUNDS[ty][1]
+            x, y = (hi if r.random() < 0.1 else r.randint(0, min(hi, 1000)) for _ in range(2))
+            calls += [f'    let tm{index}: {ty} = {x}', f'    let tn{index}: {ty} = {y}',
+                      f'    print(Mix.mix(tm{index}, tn{index}))', f'    print(Mix.mix(tn{index}, tm{index}))',
+                      f'    print(mixed({ty}, tm{index}, tn{index}))']
+        out.append('fn mixed(comptime T: Type, a: T, b: T) -> T where T: Mix { return Mix.mix(a, b) }')
+        return out, calls
+
     def program(self):
         r = self.rng
         out = [RECORD, ENUM, FALLIBLE]
@@ -352,6 +372,9 @@ class Gen:
                             mutable.add(name)
             ty = r.choice(INTS + ('bool',))
             main.append(f'    print({self.operand(env, ty, 3) if ty != "bool" else self.expr(env, ty, 3)})')
+        traits, calls = self.trait_pair()
+        out += traits
+        main += calls
         main.append('    print(rec.x) print(rec.y) print(rec.z)')
         main.append('    for item in arr { print(item) }')
         main.append('}')
@@ -360,6 +383,200 @@ class Gen:
 
 def generate(seed):
     return Gen(seed).program()
+
+
+# --- Elision-biased programs ------------------------------------------------
+# Each block targets one rule that lets a backend drop a check, and feeds it
+# values at the edge of what the rule proves: the last value that fits and the
+# first that does not. A wrong elision then prints a wrapped value or skips a
+# trap on some backend, which the four-way comparison reports.
+LIMITS = {'i32': BOUNDS['i32'], 'i64': BOUNDS['i64'], 'u8': BOUNDS['u8'], 'u64': BOUNDS['u64']}
+
+
+def _lit(value):
+    return f'({value})' if value < 0 else str(value)
+
+
+class ElisionGen:
+    """Programs at the boundary of each check-elision rule."""
+
+    RULES = ('range_add', 'range_mul', 'range_sub', 'cast_guard', 'cast_widen', 'index_step',
+             'accumulator', 'call_count')
+
+    def __init__(self, seed):
+        self.rng = random.Random(seed)
+        self.counter = 0
+        self.helpers = []
+        self.lets = []
+        self.calls = []  # (traps, statement); main runs trapping ones last
+
+    def fresh(self, prefix):
+        self.counter += 1
+        return f'{prefix}{self.counter}'
+
+    def edge(self):
+        """-1, 0 or +1 around a proven boundary, biased toward the boundary itself."""
+        return self.rng.choice((-1, 0, 0, 1))
+
+    def guard(self, name, ty):
+        """A guard narrowing `name` to [low, high] (learn_range), near the type limits."""
+        r = self.rng
+        lo, hi = LIMITS[ty]
+        low = r.choice((lo, lo + 1, -1000, -1, 0, 1)) if lo < 0 else r.choice((0, 1, 2))
+        high = r.choice((hi, hi - 1, 1000, 255, 256, 127, 65535))
+        if high <= low:
+            high = low + 7
+        return low, high, f'    if {name} < {_lit(low)} or {name} > {_lit(high)} {{ return 0 }}'
+
+    def probes(self, low, high, ty):
+        lo, hi = LIMITS[ty]
+        values = {low, high, low + 1, high - 1, 0, 1, -1}
+        return sorted(v for v in values if max(lo, low - 1) <= v <= min(hi, high + 1))
+
+    def range_op(self, op):
+        """x op k after a guard: k is the largest constant the range proof accepts, +-1."""
+        r = self.rng
+        ty = r.choice(('i32', 'i64'))
+        lo, hi = LIMITS[ty]
+        name = self.fresh('rg')
+        low, high, guard = self.guard('x', ty)
+        if op == '+':
+            k = hi - high + self.edge()
+            k = min(max(k, lo), hi)
+        elif op == '-':
+            # x - k >= lo needs k <= low - lo; x - k <= hi needs k >= high - hi.
+            k = (low - lo if r.random() < 0.5 else high - hi) + self.edge()
+            k = min(max(k, lo), hi)
+        else:
+            bound = max(abs(low), abs(high), 1)
+            k = hi // bound + self.edge()
+            k = min(max(k, 1), hi)
+        self.helpers += [f'fn {name}(x: {ty}) -> {ty} {{', guard,
+                         f'    let k: {ty} = {_lit(k)}', f'    return x {op} k', '}']
+        # A second shape: the constant as a literal operand, so exact() sees it.
+        lit = self.fresh('rl')
+        self.helpers += [f'fn {lit}(x: {ty}) -> {ty} {{', guard, f'    return x {op} {_lit(k)}', '}']
+        apply = {'+': lambda x: x + k, '-': lambda x: x - k, '*': lambda x: x * k}[op]
+        for value in self.probes(low, high, ty):
+            traps = low <= value <= high and not lo <= apply(value) <= hi
+            self.calls.append((traps, f'    print({name}({_lit(value)}))'))
+            self.calls.append((traps, f'    print({lit}({_lit(value)}))'))
+
+    def cast_guard(self):
+        """A narrowing cast after a guard; the cast check is dropped only when the guard proves it."""
+        r = self.rng
+        source = r.choice(('i32', 'i64', 'u64'))
+        target = r.choice([t for t in ('u8', 'i32', 'u64', 'i64') if t != source])
+        tlo, thi = LIMITS[target]
+        slo, shi = LIMITS[source]
+        low = max(slo, tlo + r.choice((-1, 0, 0, 1)))
+        high = min(shi, thi + r.choice((-1, 0, 0, 1)))
+        if high <= low:
+            return
+        name = self.fresh('cg')
+        self.helpers += [f'fn {name}(x: {source}) -> {target} {{',
+                         f'    if x < {_lit(low)} or x > {_lit(high)} {{ return 0 }}',
+                         f'    return x as {target}', '}']
+        for value in self.probes(low, high, source):
+            traps = low <= value <= high and not tlo <= value <= thi
+            self.calls.append((traps, f'    print({name}({_lit(value)}))'))
+
+    def cast_widen(self):
+        """Mask or narrow-source ranges (value_range) feeding casts and arithmetic."""
+        r = self.rng
+        mask = r.choice((0x7F, 0xFF, 0x7FFF, 0xFFFF, 0x7FFFFFFF))
+        name = self.fresh('cw')
+        # (x & mask) as i32 lies in [0, mask]; times k fits exactly when k <= i32 max // mask.
+        k = ((1 << 31) - 1) // mask + self.edge()
+        k = max(k, 1)
+        kb = ((1 << 31) - 1) // 255 + self.edge()
+        self.helpers += [f'fn {name}(x: i64, b: u8) -> i32 {{',
+                         f'    let m = ((x & {mask}) as i32) * {k}',
+                         f'    let w = (b as i32) * {kb}',
+                         '    return m + (w & 1)', '}']
+        for x in (mask, mask - 1, (1 << 62) | mask, 0, -1):
+            b = r.choice((255, 254, 0))
+            traps = (x & mask) * k >= 1 << 31 or b * kb >= 1 << 31 or (x & mask) * k + ((b * kb) & 1) >= 1 << 31
+            self.calls.append((traps, f'    print({name}({_lit(x)}, {b}))'))
+
+    def index_step(self):
+        """while i + k < s.len { s[i + j]; i += step }: index facts and exact steps."""
+        r = self.rng
+        k = r.randint(0, 3)
+        j = k + r.choice((-1, 0, 0, 1)) if k else r.choice((0, 0, 1))
+        step = max(1, k + 1 + r.choice((-1, 0, 0, 1)))
+        name = self.fresh('ix')
+        self.helpers += [f'fn {name}(s: []i32) -> i64 {{', '    mut total: i64 = 0', '    mut i: usize = 0',
+                         f'    while i + {k} < s.len {{',
+                         f'        total = total * 3 + (s[i + {j}] as i64)',
+                         f'        i += {step}', '    }', '    return total', '}']
+        length = r.randint(1, 7)
+        values = ', '.join(str(r.randint(-9, 9)) for _ in range(length))
+        array = self.fresh('ia')
+        self.lets.append(f'    let {array} = [{length}]i32 {{{values}}}')
+        traps = j > k  # s[i + j] may pass the end that i + k < s.len guards
+        self.calls.append((traps, f'    print({name}({array}))'))
+        lo = r.randint(0, length - 1)
+        self.calls.append((traps, f'    print({name}({array}[{lo}..{length}]))'))
+
+    def accumulator(self):
+        """for b in s[0..s.len] { sum += b as T }: the entry test len <= (max - sum) / 255.
+
+        Native drops the add checks only for a slice-expression loop; the plain
+        `for b in s` shape stays checked and serves as the control.
+        """
+        r = self.rng
+        wide, narrow = r.choice((('u64', 'u8'), ('u32', 'u8')))
+        top = (1 << (64 if wide == 'u64' else 32)) - 1
+        length = r.randint(1, 6)
+        values = [r.choice((255, 255, 254, 0, 1)) for _ in range(length)]
+        name = self.fresh('ac')
+        self.helpers += [f'fn {name}(s: []u8, start: {wide}) -> {wide} {{', f'    mut sum: {wide} = start',
+                         f'    for b in {r.choice(("s[0..s.len]", "s[0..s.len]", "s"))} {{ sum += b as {wide} }}',
+                         '    return sum', '}']
+        array = self.fresh('aa')
+        self.lets.append(f'    let {array} = [{length}]u8 {{{", ".join(map(str, values))}}}')
+        exact = top - sum(values)
+        for start in sorted({exact, exact + 1, top - 255 * length, top - 255 * length + 1, 0}):
+            if 0 <= start <= top:
+                self.calls.append((start + sum(values) > top, f'    print({name}({array}, {start}))'))
+
+    def call_count(self):
+        """Self-call sums that count calls may wrap; one literal more must stay checked."""
+        r = self.rng
+        ty = r.choice(('i64', 'u64'))
+        name = self.fresh('cc')
+        extra = r.choice((0, 1, 1, 2, LIMITS[ty][1]))
+        tail = f' + {extra}' if extra else ''
+        self.helpers += [f'fn {name}(n: i32) -> {ty} {{', '    if n <= 0 { return 1 }',
+                         f'    return {name}(n - 1) + {name}(n - 2){tail}', '}']
+        self.calls.append((extra > 2, f'    print({name}({r.randint(0, 12)}))'))
+
+    def program(self):
+        r = self.rng
+        for _ in range(r.randint(3, 6)):
+            rule = r.choice(self.RULES)
+            if rule == 'range_add': self.range_op('+')
+            elif rule == 'range_sub': self.range_op('-')
+            elif rule == 'range_mul': self.range_op('*')
+            elif rule == 'cast_guard': self.cast_guard()
+            elif rule == 'cast_widen': self.cast_widen()
+            elif rule == 'index_step': self.index_step()
+            elif rule == 'accumulator': self.accumulator()
+            else: self.call_count()
+        # A trap ends the program, so keep one predicted trap and run it last:
+        # every other probe's result is then printed and compared.
+        safe = [line for traps, line in self.calls if not traps]
+        risky = [line for traps, line in self.calls if traps]
+        risky = [r.choice(risky)] if risky else []
+        return '\n'.join(self.helpers + ['fn main() {'] + self.lets + safe + risky + ['}']) + '\n'
+
+
+def generate_elision(seed):
+    return ElisionGen(seed).program()
+
+
+GENERATORS = {'mixed': generate, 'elision': generate_elision}
 
 
 # Runs __run in each artifact directory with the production host adapter.
@@ -443,9 +660,9 @@ def divergence(results):
     return None if len(groups) == 1 else sorted(groups.values())
 
 
-def check_seed(seed, release=False, keep=None):
+def check_seed(seed, release=False, keep=None, profile='mixed'):
     """Run one seed; return a JSON-ready report entry."""
-    source = generate(seed)
+    source = GENERATORS[profile](seed)
     with tempfile.TemporaryDirectory(prefix=f'fuzz-{seed}-') as temp:
         try:
             results = execute(source, Path(keep or temp) / str(seed), release)
@@ -520,21 +737,25 @@ def main(argv=None):
     parser.add_argument('--jobs', type=int, default=1)
     parser.add_argument('--minimize', action='store_true', help='minimize --seed before printing')
     parser.add_argument('--report', type=Path, help='write a JSON report')
+    parser.add_argument('--profile', choices=sorted(GENERATORS), default='mixed',
+                        help='mixed programs, or boundary values for the check-elision rules')
     args = parser.parse_args(argv)
     if not (shutil.which('node') and shutil.which('clang')):
         parser.error('node and clang are required')
     if args.seed is not None:
-        source = generate(args.seed)
+        source = GENERATORS[args.profile](args.seed)
         if args.minimize:
             source = minimize(source, args.release)
         print(source)
-        entry = check_seed(args.seed, args.release) if not args.minimize else None
+        entry = check_seed(args.seed, args.release, profile=args.profile) if not args.minimize else None
         if entry:
             print(json.dumps(entry, indent=2))
         return 0
     seeds = parse_seeds(args.seeds)
+    started = time.monotonic()
     with ProcessPoolExecutor(max_workers=args.jobs) as pool:
-        entries = list(pool.map(check_seed, seeds, [args.release] * len(seeds)))
+        entries = list(pool.map(check_seed, seeds, [args.release] * len(seeds), [None] * len(seeds),
+                                [args.profile] * len(seeds)))
     counts = {}
     for entry in entries:
         key = entry['outcome'] if entry['outcome'] != 'agreed' else f"agreed:{entry['status']}"
@@ -546,8 +767,10 @@ def main(argv=None):
     print(json.dumps(counts, sort_keys=True))
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)
-        args.report.write_text(json.dumps({'release': args.release, 'counts': counts,
-                                           'entries': entries}, indent=2) + '\n')
+        args.report.write_text(json.dumps({'release': args.release, 'profile': args.profile,
+                                           'seeds': args.seeds, 'seed_count': len(seeds),
+                                           'seconds': round(time.monotonic() - started, 1),
+                                           'counts': counts, 'entries': entries}, indent=2) + '\n')
     return 1 if counts.get('diverged') else 0
 
 

@@ -1,0 +1,6 @@
+// expect: E222
+trait Pair { fn a(self: ref Self) -> u32
+ fn b(self: ref Self) -> u32 }
+type Uid { raw: u32 }
+impl Pair for Uid { fn a(self: ref Uid) -> u32 { return self.raw } }
+fn main() {}

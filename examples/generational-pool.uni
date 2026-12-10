@@ -1,24 +1,24 @@
-import core.pool.{new,insert,contains,get_ref,remove,len}
+import "core:pool"
 
 fn exercise() -> !i32 {
-    mut left = try new(Buffer(u8))
-    mut right = try new(Buffer(u8))
-    let stale = try insert(Buffer(u8), mut left, try buffer_fill(2, 17 as u8))
-    let foreign = try insert(Buffer(u8), mut right, try buffer_fill(1, 29 as u8))
-    assert(!contains(Buffer(u8), ref left, foreign))
-    assert(!contains(Buffer(u8), ref right, stale))
+    mut left = try pool.new(Buffer(u8))
+    mut right = try pool.new(Buffer(u8))
+    let stale = try pool.insert(Buffer(u8), mut left, try buffer_fill(2, 17 as u8))
+    let foreign = try pool.insert(Buffer(u8), mut right, try buffer_fill(1, 29 as u8))
+    assert(!pool.contains(Buffer(u8), ref left, foreign))
+    assert(!pool.contains(Buffer(u8), ref right, stale))
 
-    let removed = try remove(Buffer(u8), mut left, stale)
+    let removed = try pool.remove(Buffer(u8), mut left, stale)
     assert(removed[0] == 17)
-    assert(!contains(Buffer(u8), ref left, stale))
-    let current = try insert(Buffer(u8), mut left, try buffer_fill(3, 5 as u8))
-    assert(!contains(Buffer(u8), ref left, stale))
-    assert(contains(Buffer(u8), ref left, current))
-    assert((try get_ref(Buffer(u8), ref left, current))[2] == 5)
-    assert((try get_ref(Buffer(u8), ref right, foreign))[0] == 29)
-    assert(len(Buffer(u8), ref left) == 1)
-    return (removed[0] as i32) + ((try get_ref(Buffer(u8), ref left, current))[2] as i32) +
-        ((try get_ref(Buffer(u8), ref right, foreign))[0] as i32)
+    assert(!pool.contains(Buffer(u8), ref left, stale))
+    let current = try pool.insert(Buffer(u8), mut left, try buffer_fill(3, 5 as u8))
+    assert(!pool.contains(Buffer(u8), ref left, stale))
+    assert(pool.contains(Buffer(u8), ref left, current))
+    assert((try pool.get_ref(Buffer(u8), ref left, current))[2] == 5)
+    assert((try pool.get_ref(Buffer(u8), ref right, foreign))[0] == 29)
+    assert(pool.len(Buffer(u8), ref left) == 1)
+    return (removed[0] as i32) + ((try pool.get_ref(Buffer(u8), ref left, current))[2] as i32) +
+    ((try pool.get_ref(Buffer(u8), ref right, foreign))[0] as i32)
 }
 
 fn main() -> !void {

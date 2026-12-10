@@ -1,6 +1,6 @@
 module examples.owned_packet_report
 
-import core.owned_list.{List,new,push,pop}
+import "core:owned_list"
 
 type Frame {
     tag: u8,
@@ -26,8 +26,8 @@ fn copy_payload(data: []u8) -> !Buffer(u8) {
     return move payload
 }
 
-fn parse(data: []u8) -> !List(Frame) {
-    mut frames = try new(Frame)
+fn parse(data: []u8) -> !owned_list.List(Frame) {
+    mut frames = try owned_list.new(Frame)
     mut offset: usize = 0
     while offset < data.len {
         let remaining = data.len - offset
@@ -45,7 +45,7 @@ fn parse(data: []u8) -> !List(Frame) {
         if sum % 256 != (checksum as u32) { return fail("checksum mismatch") }
 
         let payload = try copy_payload(data[start..trailer])
-        try push(Frame, mut frames, Frame { tag: tag, payload: move payload, checksum: checksum })
+        try owned_list.push(Frame, mut frames, Frame { tag: tag, payload: move payload, checksum: checksum })
         offset = trailer + 1
     }
     return move frames
@@ -63,7 +63,7 @@ fn fold_frame(seed: u32, tag: u8, payload: []u8, checksum: u8) -> u32 {
     return mix(digest, checksum)
 }
 
-fn summarize(batch: List(Frame)) -> !PacketReport {
+fn summarize(batch: owned_list.List(Frame)) -> !PacketReport {
     mut frames = move batch
     mut report = PacketReport {
         frames: frames.storage.len,
@@ -80,7 +80,7 @@ fn summarize(batch: List(Frame)) -> !PacketReport {
     }
 
     while frames.storage.len != 0 {
-        let frame = try pop(Frame, mut frames)
+        let frame = try owned_list.pop(Frame, mut frames)
         report.lifo_digest = fold_frame(report.lifo_digest, frame.tag, frame.payload, frame.checksum)
     }
     return report
@@ -98,8 +98,8 @@ fn main() -> !void {
         assert_eq(live_allocations(), 0)
         let report = try result
         print("frames", report.frames, "bytes", report.payload_bytes,
-              "tags", report.by_tag[0], report.by_tag[1], report.by_tag[2],
-              "digest", report.digest, "lifo", report.lifo_digest)
+            "tags", report.by_tag[0], report.by_tag[1], report.by_tag[2],
+            "digest", report.digest, "lifo", report.lifo_digest)
     }
     return
 }

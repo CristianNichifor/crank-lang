@@ -196,7 +196,8 @@ class Node:
     def dump(self):
         def clean(v):
             if isinstance(v, Node): return v.dump()
-            if isinstance(v, list): return [clean(x) for x in v]
+            if isinstance(v, (list, tuple)): return [clean(x) for x in v]
+            if isinstance(v, Token): return {"line": v.line, "column": v.col, "file": v.file}
             if isinstance(v, dict): return {k: clean(x) for k, x in v.items()}
             if isinstance(v, (Ty, affine.Affine)): return str(v)
             return v
@@ -331,13 +332,26 @@ def in_core_collection(token):
         return False
 
 
-def type_operand(node):
-    """Read an explicit named type operand from call-shaped syntax."""
+def qualified_name(node):
+    """The namespace.Name spelling of a member of a plain name, else None."""
+    if node.kind == "member" and node.children[0].kind == "name":
+        return f"{node.children[0].value}.{node.value}"
+    return None
+
+
+def type_operand(node, qualified=False):
+    """Read an explicit named type operand from call-shaped syntax.
+
+    The parser passes qualified=True to accept namespace.Type before module
+    resolution; afterwards a namespace member is already a plain name.
+    """
     if node.kind == "name":
         return Ty(node.value)
-    if node.kind == "call" and node.children[0].kind == "name":
-        name = node.children[0].value
-        args = tuple(type_operand(arg) for arg in node.children[1:])
+    if qualified and qualified_name(node):
+        return Ty(qualified_name(node))
+    if node.kind == "call" and (node.children[0].kind == "name" or qualified and qualified_name(node.children[0])):
+        name = qualified_name(node.children[0]) if node.children[0].kind == "member" else node.children[0].value
+        args = tuple(type_operand(arg, qualified) for arg in node.children[1:])
         if name == "Buffer" and len(args) == 1:
             return Ty("buffer", args[0])
         if name == "Slab" and len(args) == 1:
@@ -403,7 +417,7 @@ _FIXED_SPELLINGS = (
     "else", "enum", "export", "extern", "false", "fn", "for", "if", "import",
     "in", "keypolicy", "let", "module", "move", "mut", "or", "private", "ref",
     "return", "test", "true", "try", "type", "unsafe", "while",
-    "allocator", "defer", "match", "using", "where", "with",
+    "allocator", "defer", "match", "using", "where", "with", "trait", "impl",
 )
 # The same alternatives without names: findall then returns plain spellings,
 # which are contiguous because "bad" takes any other character. The kind is
@@ -518,7 +532,7 @@ class Parser:
     def ident(self):
         if self.t.kind != "id": raise Fault("E002", "Expected an identifier", self.t)
         return self.take()
-    def typ(self):
+    def typ(self, qualified=True):
         if self.accept("!"): return Ty("error", self.typ())
         if self.accept("ref"): return Ty("ref", self.typ())
         if self.accept("["):
@@ -528,6 +542,9 @@ class Parser:
             self.expect("]")
             return Ty("array", self.typ(), length if length.symbols else length.constant)
         name = self.ident().text
+        if qualified and self.tokens[self.pos].text == "." and name != "Buffer":
+            # namespace.Type, bound by a collection import (docs/COLLECTIONS.md).
+            self.take(); name = f"{name}.{self.ident().text}"
         if name == "Buffer":
             self.expect("("); element = self.typ(); self.expect(")")
             return Ty("buffer", element)
@@ -561,30 +578,40 @@ class Parser:
                 self.diagnostics.append(e.diagnostic)
                 nodes.append(Node("error", e.diagnostic.token))
                 if self.pos == start: self.take()
-                while self.t.kind != "eof" and self.t.text not in {"fn", "extern", "export", "type", "enum", "context", "test", "module", "import", "keypolicy"}: self.take()
-        return Node("program", self.tokens[0], children=nodes)
+                while self.t.kind != "eof" and self.t.text not in {"fn", "extern", "export", "pub", "type", "enum", "context", "test", "module", "import", "keypolicy", "trait", "impl"}: self.take()
+        from traits import expand
+        attrs = {}
+        return Node("program", self.tokens[0], children=expand(nodes, self.diagnostics, attrs), attrs=attrs)
     def decl(self):
         t = self.take()
         if t.text == "keypolicy":
             from key_policies import parse_declaration
             return parse_declaration(self, t)
+        if t.text in {"trait", "impl"}:
+            import traits
+            return traits.parse_trait(self, t) if t.text == "trait" else traits.parse_impl(self, t)
         if t.text in {"module", "import"}:
             parts = []
             while self.t.kind != "eof" and self.t.line == t.line: parts.append(self.take().text)
             return Node(t.text, t, "".join(parts))
-        if t.text == "export":
-            # export(core) limits importers to the bundled core.* library.
+        if t.text == "export" or (t.text == "pub" and t.kind == "id"):
+            # pub is the visibility keyword; export is its synonym for now
+            # (docs/COLLECTIONS.md). pub(package) limits importers to the
+            # declaring file's directory; export(core) is that scope in core/.
+            pub = t.text == "pub"
             scope = None
             if self.accept("("):
                 scope = self.ident()
-                if scope.text != "core": raise Fault("E002", "The only export scope is export(core)", scope)
+                if pub and scope.text != "package": raise Fault("E002", "The only pub scope is pub(package)", scope)
+                if not pub and scope.text != "core": raise Fault("E002", "The only export scope is export(core)", scope)
                 self.expect(")")
             n = self.decl()
-            if n.kind not in {"fn", "foreign_allocator", "type", "context", "enum"}: raise Fault("E002", "Only functions, allocator descriptors, types, enums, and contexts can be exported", t)
+            if n.kind not in {"fn", "foreign_allocator", "type", "context", "enum", "trait"}: raise Fault("E002", "Only functions, allocator descriptors, types, enums, contexts, and traits can be exported", t)
             n.attrs["export"] = True
             if scope is not None:
-                if n.kind != "fn": raise Fault("E002", "Only functions can use export(core)", t)
+                if not pub and n.kind != "fn": raise Fault("E002", "Only functions can use export(core)", t)
                 n.attrs["export_core"] = True
+                if pub: n.attrs["pub_package"] = True
             return n
         if t.text == "enum":
             name = self.ident().text
@@ -645,15 +672,25 @@ class Parser:
             self.expect(")")
             ret = self.typ() if self.accept("->") else VOID
             using = self.ident().text if self.accept("using") else None
-            constraints = []
+            constraints, bounds = [], {}
             if self.accept("where"):
-                constraints.append(self.expr(record=False))
-                while self.accept(","): constraints.append(self.expr(record=False))
+                while True:
+                    # Name ":" Trait is a bound; anything else stays an affine constraint.
+                    if self.t.kind == "id" and self.tokens[self.pos + 1].text == ":":
+                        from traits import parse_bound
+                        parse_bound(self, bounds)
+                    else: constraints.append(self.expr(record=False))
+                    if not self.accept(","): break
             attrs = {"params": params, "return": ret, "using": using, "constraints": constraints}
+            if bounds: attrs["bounds"] = bounds
             if foreign:
                 self.expect(";")
                 attrs.update(foreign=True, foreign_abi="C", c_symbol=name)
                 return Node("fn", t, name, attrs=attrs)
+            if getattr(self, "in_trait", False):
+                if self.t.text != "{": return Node("fn", t, name, attrs=attrs)
+                self.in_trait = False
+                return Node("fn", t, name, self.block(), {**attrs, "trait_default": True})
             return Node("fn", t, name, self.block(), attrs)
         if t.text == "test":
             label = self.take()
@@ -714,14 +751,14 @@ class Parser:
             if borrowed: self.take()
             value = self.expr(record=False); self.expect("{"); arms = []
             while self.t.text != "}" and self.t.kind != "eof":
-                owner = self.t
-                enum_type = self.typ()
+                # Enum.Variant, or namespace.Enum.Variant for a qualified enum.
+                enum_type = self.typ(qualified=self.arm_enum_is_qualified())
                 self.expect("."); variant = self.ident()
                 binding = None
                 if self.accept("("):
                     binding = self.ident().text; self.expect(")")
-                attrs = {"enum": owner.text, "payload_name": binding}
-                if enum_type != Ty(owner.text):
+                attrs = {"enum": enum_type.name, "payload_name": binding}
+                if enum_type != Ty(enum_type.name):
                     attrs["enum_type"] = enum_type
                 arms.append(Node("arm", variant, variant.text, self.block(), attrs))
                 self.accept(",")
@@ -764,7 +801,24 @@ class Parser:
             else: n = Node("expr", t, children=[lhs])
         self.accept(";")
         return n
-    def record_literal(self, token, instance=None):
+    def arm_enum_is_qualified(self):
+        """True when a match arm starts namespace.Enum.Variant or namespace.Enum(args).Variant."""
+        tokens, pos = self.tokens, self.pos
+        if tokens[pos + 1].text != "." or tokens[pos + 2].kind != "id":
+            return False
+        if tokens[pos + 3].text == ".":
+            return True
+        if tokens[pos + 3].text != "(":
+            return False
+        depth, pos = 0, pos + 3
+        while tokens[pos].kind != "eof":
+            if tokens[pos].text == "(": depth += 1
+            elif tokens[pos].text == ")":
+                depth -= 1
+                if depth == 0: return tokens[pos + 1].text == "."
+            pos += 1
+        return False
+    def record_literal(self, token, instance=None, name=None):
         self.expect("{")
         fields = {}
         while self.t.text != "}":
@@ -776,7 +830,7 @@ class Parser:
         attrs = {"fields": fields}
         if instance is not None:
             attrs["instance_type"] = instance
-        return Node("record", token, token.text, attrs=attrs)
+        return Node("record", token, name or token.text, attrs=attrs)
     def expr(self, minimum=0, record=True, applied_record=True):
         tokens = self.tokens
         t = self.take()
@@ -819,11 +873,16 @@ class Parser:
                 self.expect(")")
                 n = Node("call", t, children=[n, *args]); continue
             if (text == "{" and record and applied_record and n.kind == "call" and len(n.children) > 1
-                    and n.children[0].kind == "name"):
-                n = self.record_literal(n.children[0].token, type_operand(n))
+                    and (n.children[0].kind == "name" or qualified_name(n.children[0]))):
+                n = self.record_literal(n.children[0].token, type_operand(n, qualified=True),
+                                        qualified_name(n.children[0]))
                 continue
             if text == "." and 14 >= minimum:
                 self.take(); name = self.ident()
+                if (tokens[self.pos].text == "{" and record and n.kind == "name"
+                        and name.text[:1].isupper()):
+                    # namespace.Record { ... }
+                    n = self.record_literal(name, name=f"{n.value}.{name.text}"); continue
                 n = Node("member", name, name.text, [n]); continue
             if text == "[" and 14 >= minimum:
                 self.take(); idx = self.expr()
@@ -1193,6 +1252,8 @@ class Checker:
                 else:
                     self.records[n.value] = n
                     if n.kind == "context": self.contexts[n.value] = n
+        from traits import index
+        index(self)
         foreign_symbols = {}
         for fn in self.functions.values():
             if not fn.attrs.get("foreign"):
@@ -1271,6 +1332,7 @@ class Checker:
                     if n.attrs.get("foreign"):
                         validate_foreign_declaration(n)
                         continue
+                    if n.attrs.get("trait_dispatch") and not n.attrs.get("trait_default"): continue
                     self.assumptions = affine.constraints(n.attrs.get("constraints", []), self.integer_params)
                     for condition in self.assumptions:
                         if not condition.terms and condition.constant < 0: self.fail("E182", "Unsatisfied compile-time constraint", n)
@@ -1715,6 +1777,8 @@ class Checker:
             self.expect_type(at, bt, b)
             if n.value in {"and", "or"}: self.expect_type(BOOL, at, a); return BOOL
             if n.value in {"==", "!="}: return BOOL
+            if at.name in self.current.attrs.get("bounds", {}):
+                self.fail("E225", f"Operator {n.value} is not provided by the bounds of {at.name}", n)
             if n.value in {"<", "<=", ">", ">="}:
                 if at.name not in NUMBERS and at.name not in self.generics: self.fail("E103", "Ordering requires numbers", n)
                 return BOOL
@@ -1752,6 +1816,9 @@ class Checker:
                 if args: self.expect_type(payload,self.expr(args[0]),args[0])
                 n.attrs.update({"enum_constructor":owner_type if owner_type.args else owner,"tag":tag})
                 return owner_type
+        if self.trait_dispatch and callee.kind == "member":
+            from traits import resolve_call
+            resolve_call(self, n)
         name, args = self.call_parts(n)
         n.attrs["callee"] = name
         from key_policies import INTRINSICS, check_call
@@ -2009,6 +2076,9 @@ class Checker:
                 self.valid_type(argument_type, arg)
                 arg.attrs["comptime_type"] = argument_type
                 mapping[p.value] = argument_type
+                if fn.attrs.get("bounds"):
+                    from traits import check_bound
+                    check_bound(self, fn, p, argument_type, arg)
                 continue
             explicit = arg.kind == "prefix" and arg.value == "mut"
             actual = arg.children[0] if explicit else arg
