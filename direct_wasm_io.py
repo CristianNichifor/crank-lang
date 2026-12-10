@@ -13,6 +13,7 @@ IMPORTS = {
     "integer": (("i64", "i32"), None),
     "read": (("i32", "i32"), "i32"),
     "write_bytes": (("i32", "i32"), "i32"),
+    "monotonic_ns": ((), "i64"),
     "write_error": (("i32", "i32"), "i32"),
     "file_open": (("i32", "i32", "i32"), "i32"),
     "file_read": (("i32", "i32", "i32"), "i32"),
@@ -55,6 +56,8 @@ def install_io_imports(backend):
             needed.add("read")
             backend.intern_string("input read failed", node)
             backend.intern_string("allocation failed", node)
+        elif name == "__time_monotonic_ns":
+            needed.add("monotonic_ns")
         elif name in {"read_host_file", "allocator_read_host_file"}:
             needed.update({"file_open", "file_read", "file_close"})
             for text in ("files are not available", "file open failed", "input read failed", "allocation failed"):
@@ -343,6 +346,8 @@ def emit_file(emitter, name, args, result, ty):
 def emit_io(emitter, node):
     backend = emitter.backend
     name, args = backend.ir.call_parts(node)
+    if name == "__time_monotonic_ns":
+        return call(backend.io_imports["monotonic_ns"])
     if name == "print":
         code, slots = emitter.eager_slots(args)
         for i, (arg, slot) in enumerate(zip(args, slots, strict=True)):

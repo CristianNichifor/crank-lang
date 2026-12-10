@@ -802,6 +802,8 @@ class CBackend:
             return result
         if name == "identity_token":
             return self.temporary(ty, "uni_identity_token()")
+        if name == "__time_monotonic_ns":
+            return self.temporary(ty, "uni_monotonic_ns()")
         if name == "live_allocations":
             count = "uni_live_allocations + uni_native_provider_runtime.live_allocations" if self.provider_enabled else "uni_live_allocations"
             return self.temporary(ty, count)

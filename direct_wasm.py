@@ -26,7 +26,7 @@ from wasm_code import flatten_or, fold_offsets, forward_loads, mask_tests, tee_p
 import wasm_inline
 from call_count_sums import module_call_count_additions
 
-IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file",
+IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file", "__time_monotonic_ns",
                  "allocator_read_stdin", "allocator_read_host_file"}
 
 
