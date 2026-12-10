@@ -367,7 +367,9 @@ def bind_associated(checker, fn, param, ty, mapping, site):
             mapping[name] = Ty(f"{ty.name}.{name.split('.', 1)[1]}")
         else:
             impl, bindings = impl_for(checker, (trait, method), ty, site.token)
-            mapping[name] = checker.substitute(checker.functions[impl].attrs["return"], bindings)
+            # A place function (IterMut.item) has left the function table once checked.
+            fn = checker.functions[impl] if impl in checker.functions else checker.place_functions[impl][0]
+            mapping[name] = checker.substitute(fn.attrs["return"], bindings)
 
 
 def implements(checker, trait, ty):

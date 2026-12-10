@@ -212,7 +212,10 @@ class Lowerer:
         mapping = dict(mapping)
         for name, (param, trait, method) in found.items():
             impl, bindings = impl_for(self.checker, (trait, method), mapping[param], site or original.token)
-            mapping[name] = self.subst(self.checker.functions[impl].attrs["return"], bindings)
+            # A place function (IterMut.item) has left the function table once checked.
+            fn = (self.checker.functions[impl] if impl in self.checker.functions
+                  else self.checker.place_functions[impl][0])
+            mapping[name] = self.subst(fn.attrs["return"], bindings)
         return mapping
 
     def _record_reuse_recipe(self, original, mapping, site, generated_name):
