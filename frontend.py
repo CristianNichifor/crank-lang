@@ -1942,7 +1942,7 @@ class Checker:
                       "ptr.of addresses plain scalars, fixed arrays of plain data, or the elements of an array or slice of them.")
         n.kind, n.value, n.children = "cast", None, [place]
         n.attrs = {"type": Ty(kind, args=(pointee,)), "raw_address": True, "raw_source": operation,
-                   "raw_element_size": layout[0], "raw_aggregate": aggregate}
+                   "raw_element_size": layout[0], "raw_element_align": layout[1], "raw_aggregate": aggregate}
         return self.expr(n)
     def check_ptr_access(self, n, operation, args):
         """Lower ptr.read/ptr.write to the access trap of the allocation model.

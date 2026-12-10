@@ -15,7 +15,10 @@ from call_count_sums import call_count_additions, wrap
 # Raw pointer traps of the interpreter allocation model (UNSAFE-MODEL-DESIGN section 6).
 RAW_ACCESS_TRAPS = {"R030": "Access through a pointer with no allocation",
                     "R031": "Pointer offset is outside its allocation",
-                    "R032": "Access after the allocation ended"}
+                    "R032": "Access after the allocation ended",
+                    "R033": "Misaligned pointer access",
+                    "R034": "Read of unwritten memory",
+                    "R035": "Raw access conflicts with a live loan"}
 # Interpreter addresses start above zero and leave a gap after each
 # allocation, so one past its end never lands inside the next one.
 RAW_FIRST_ADDRESS = 0x10000
@@ -30,6 +33,7 @@ class RawAllocation:
     places: list
     root: object
     live: bool = True
+    align: int = 1
     @property
     def end(self): return self.base + self.size * len(self.places)
 
@@ -634,7 +638,8 @@ class Interpreter:
         allocations = self.raw_allocations
         base = allocations[-1].end + RAW_ALLOCATION_GAP if allocations else RAW_FIRST_ADDRESS
         base += -base % 16
-        allocation = RawAllocation(base, size, places, self.raw_root(place_node))
+        allocation = RawAllocation(base, size, places, self.raw_root(place_node),
+                                   align=n.attrs.get("raw_element_align", size))
         allocations.append(allocation)
         memo[key] = (allocation, storage)  # storage keeps the id stable
         return base
@@ -653,13 +658,20 @@ class Interpreter:
         if allocation is None:
             self.raw_trap("R031" if self.raw_find(address, one_past=True) else "R030", n)
         if not allocation.live: self.raw_trap("R032", n)
-        index, misaligned = divmod(address - allocation.base, allocation.size)
-        if misaligned: self.raw_trap("R031", n)
+        # The base is 16-byte aligned, so the address alone decides alignment
+        # (R033); an aligned address inside an element is still outside every
+        # place the allocation holds (R031).
+        if address % allocation.align: self.raw_trap("R033", n)
+        index, between = divmod(address - allocation.base, allocation.size)
+        if between: self.raw_trap("R031", n)
         return allocation.places[index]
     def raw_read(self, n):
         # cast(T)[1 / address] or (1 / address) != 0 for bool
         address = self.expr(n.children[0].children[1])
-        return self.raw_place(address, n).get()
+        value = self.raw_place(address, n).get()
+        # A place that was never given a value is unwritten memory (I1).
+        if value is None: self.raw_trap("R034", n)
+        return value
     def raw_write(self, n):
         # assert((value or true) and (1 / address == 0)), value first
         evaluated, checked = n.children[1].children
