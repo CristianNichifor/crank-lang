@@ -228,12 +228,31 @@ identical to `wasm_numeric.py` (920 lines). The full tests
 (`tests/test_selfhost_checker.py`, `tests/test_selfhost_wasm_numeric.py`)
 have not run.
 
-Still open for S1: the function emitter. Byte identity with the Python
-Direct Wasm emitter also needs its call inlining (`wasm_inline.py`), range
-facts that pick unchecked instructions (`FunctionEmitter.exact`), operand
-slot allocation (`eager`, `numeric_local`), dead-function removal and the
-`uni_run` export: for a two-function program the Python emitter inlines the
-callee into `main`, drops it, and exports only `uni_run`.
+S1 emitter (branch `feat/selfhost-s1-emit`): `selfhost/emit.uni` ports
+`FunctionEmitter` for the parser's scalar subset (let, return, literals,
+names, calls, unary and binary operators): operand slots (`numeric_local`,
+`numeric_operands` with re-readable operands), range facts that pick
+unchecked `add`/`sub`/`mul` (`value_range`, `exact`), call-count sums and
+float literals. `selfhost/wasm_inline.uni` ports `inline_calls` (single-site
+and leaf expansion, argument forwarding, pooled leaf locals, dead-function
+detection), `selfhost/wasm_passes.uni` ports `flatten_or`, `mask_tests` and
+`tee_pairs`, and `selfhost/emit_module.uni` assembles the module with the
+`uni_run` export. `selfhost/emit-driver.uni` reads a program on stdin and
+writes the `.wasm` to stdout (exit 2: rejected, 3: construct not ported).
+
+Divergences, all conservative: ranges are i64 pairs, so a range whose bound
+leaves i64 (any u64/usize value reaching 2**63) counts as the whole type and
+keeps its check; float literals are converted only when they reduce to
+p / 10**k with p < 2**64 and k <= 18. Functions holding a loop are never
+inlined (the subset has no loops).
+
+Evidence (smoke, not the test suite): six programs covering single-site
+inlining, checked i64 `/` and `%`, u32 comparisons with `and`/`or`, i32
+negation, u64/u8 leaf inlining with a void `main`, a mask test, f32/f64
+literals including `-0.0` and `2.5e-3`, and a call-count sum gave modules
+byte-identical to `uni.py build --target wasm --wasm-backend direct`
+(`cmp`, 86-369 bytes each). `tests/test_selfhost_emit.py` holds these
+programs and has not run.
 
 The remaining native cost is partly Crank's own code generation, not the
 parser's algorithm, and is worth fixing in the compiler. In the emitted C, every `source[pos]`
