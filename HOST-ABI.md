@@ -26,7 +26,7 @@ themselves; the low-level instance facade does not have manifest type informatio
 |---|---|---|
 | `write` | `(i32 pointer, i32 length) -> void` | Append UTF-8 diagnostic or print text, preserving NULs and an initial BOM. |
 | `integer` | `(i64 value, i32 unsigned) -> void` | Append signed or unsigned decimal text. |
-| `number` | `(f64 value, i32 precision) -> void` | Append the existing f32/f64 print representation; precision is 32 or 64. |
+| `number` | `(f64 value, i32 precision) -> void` | Append the shortest text that reads back to the same f32 or f64, laid out as `core/format_float` writes it (`0.1`, `100.0`, `1e+16`, `-0.0`, `inf`, `nan`); precision is 32 or 64. |
 | `read` | `(i32 pointer, i32 capacity) -> i32` | Fill at most capacity bytes; return a count, zero for EOF, or a negative status for failure. |
 | `write_bytes` | `(i32 pointer, i32 length) -> i32` | Write all supplied bytes; return zero for success or nonzero for failure. |
 
@@ -85,7 +85,7 @@ byte-identical to before.
 
 | Code | Meaning |
 | --- | --- |
-| E213 | `--wasi` with floating-point `print` (no WASI float formatter yet) |
+| E213 | `--wasi --wasm-backend direct` with floating-point `print` (Direct Wasm has no in-module float formatter yet; Clang Wasm prints floats) |
 | E214 | `--wasi` without `--target wasm`, or with `--profile freestanding` |
 | E215 | a `--wasi` module still imports a non-WASI function |
 | E216 | `--wasi` without `main` |
