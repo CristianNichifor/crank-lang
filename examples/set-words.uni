@@ -1,44 +1,44 @@
 // Insert-only Set of UTF-8 keys: duplicates allocate nothing, invalid keys fail.
-import core.set.{Set, create, insert, has, size}
+import "core:set"
 
 fn word(id: usize) -> [4]u8 {
     return [4]u8 { 119, (48 + (id / 100) % 10) as u8, (48 + (id / 10) % 10) as u8, (48 + id % 10) as u8 }
 }
 
 fn too_large() -> !void {
-    let s = try create(2000000)
+    let s = try set.create(2000000)
     return
 }
 
-fn bad_key(s: mut Set) -> !void {
+fn bad_key(s: mut set.Set) -> !void {
     let bad = [2]u8 { 255, 0 }
-    let added = try insert(mut s, bad)
+    let added = try set.insert(mut s, bad)
     return
 }
 
 fn run() -> !i32 {
-    mut s = try create(0)
+    mut s = try set.create(0)
     mut id: usize = 0
     mut fresh: i32 = 0
     while id < 12 {
-        if try insert(mut s, word(id)) { fresh += 1 }
+        if try set.insert(mut s, word(id)) { fresh += 1 }
         id += 1
     }
-    assert_eq(size(mut s), 12)
+    assert_eq(set.size(mut s), 12)
     let before = live_allocations()
     id = 0
     mut again: i32 = 0
     while id < 12 {
-        if try insert(mut s, word(id)) { again += 1 }
+        if try set.insert(mut s, word(id)) { again += 1 }
         id += 1
     }
-    print("fresh", fresh, "again", again, "size", size(mut s), "no allocation", live_allocations() == before)
+    print("fresh", fresh, "again", again, "size", set.size(mut s), "no allocation", live_allocations() == before)
     let accent = [3]u8 { 99, 195, 169 }
-    print("accent", try insert(mut s, accent), try insert(mut s, accent), has(mut s, accent), size(mut s))
-    print("has", has(mut s, word(3)), has(mut s, word(500)), has(mut s, [2]u8 { 255, 0 }))
+    print("accent", try set.insert(mut s, accent), try set.insert(mut s, accent), set.has(mut s, accent), set.size(mut s))
+    print("has", set.has(mut s, word(3)), set.has(mut s, word(500)), set.has(mut s, [2]u8 { 255, 0 }))
     let mid = live_allocations()
-    bad_key(mut s) catch print("invalid key rejected, size", size(mut s), "live same", live_allocations() == mid)
-    return size(mut s) as i32
+    bad_key(mut s) catch print("invalid key rejected, size", set.size(mut s), "live same", live_allocations() == mid)
+    return set.size(mut s) as i32
 }
 
 fn main() -> !void {

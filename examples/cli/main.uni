@@ -1,10 +1,10 @@
 module examples.byte_report
-import core.bytes.{inspect}
-import core.io.{read_all}
+import "core:bytes"
+import "core:io"
 
 fn report() -> !void using IO {
-    let data = try read_all()
-    let stats = inspect(data)
+    let data = try io.read_all()
+    let stats = bytes.inspect(data)
     print("bytes:", stats.bytes)
     print("lines:", stats.lines)
     print("digits:", stats.digits)
