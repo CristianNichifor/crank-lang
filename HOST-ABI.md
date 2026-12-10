@@ -46,7 +46,10 @@ borrowed `Allocator`), and return `!Buffer(u8)` owned by that allocator. The
 `read_stdin(mut alloc)` likewise reads into the caller's allocator, and the
 `read_host_file` intrinsic is gone: use `fs.read_file(files, mut alloc, path)`. The guest asks for the
 length with capacity zero, allocates exactly that many bytes and fills them with a
-second call; a length change between the calls is `host query failed`. An unset
+second call; when the length changes between the calls the block is released and
+the guest asks again, and a length still changing after three attempts is `host query failed`. Under `--wasi` the guest
+instead sizes the WASI string vector, takes one block of exactly that size from the
+caller's allocator and compacts the payload into it. An unset
 variable is `environment variable not set`. Programs that do not call them import
 neither function and their artifacts are unchanged. JavaScript hosts supply
 `io.args` (strings) and `io.env` (an object); native builds read `argv` and
