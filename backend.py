@@ -42,6 +42,9 @@ __int128 __multi3(__int128 a, __int128 b) {
     return (__int128)(((unsigned __int128)hi << 64) | lo);
 }
 #endif"""
+# Largest single-call function (IR nodes, arena_provenance.walk) marked
+# UNI_SINGLE_CALL; see CBackend.single_call_functions.
+SINGLE_CALL_INLINE_NODES = 120
 PYCTYPES = {"i32": ctypes.c_int32, "u32": ctypes.c_uint32, "i64": ctypes.c_int64, "u64": ctypes.c_uint64, "usize": ctypes.c_uint64, "u8": ctypes.c_uint8, "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
 
 class CBackend:
@@ -228,22 +231,44 @@ class CBackend:
         # themselves and not kept out of line as growth paths. One unit
         # inlines them through Clang's single-use static bonus; split units
         # mark them UNI_SINGLE_CALL to keep that inlining under ThinLTO.
+        # Only call sites in functions the program can reach count: a library
+        # export no one calls (core.format_digits.decimal_i64) is dead in one
+        # unit, so its call does not cost the callee the single-use bonus there,
+        # and must not cost it the UNI_SINGLE_CALL mark here.
         if "_single_call" not in self.__dict__:
             from arena_provenance import walk
-            counts, recursive = {}, set()
-            for caller in self.ir.functions.values():
+            functions = self.ir.functions
+            calls, referenced_values = {}, set()
+            for caller in functions.values():
                 for node in walk(caller):
-                    if node.kind != "call":
-                        continue
-                    callee = self.ir.call_parts(node)[0]
-                    if callee not in self.ir.functions:
-                        continue
+                    if node.kind == "call":
+                        callee = self.ir.call_parts(node)[0]
+                        if callee in functions:
+                            calls.setdefault(caller.value, []).append(callee)
+                    elif node is not caller and isinstance(node.value, str) and node.value in functions:
+                        referenced_values.add(node.value)
+            roots = (set(self.ir.exports.values()) | {fn.value for fn in self.ir.tests}
+                     | self.native_shared_functions | referenced_values | ({"main"} & functions.keys()))
+            reachable, pending = set(roots), list(roots)
+            while pending:
+                for callee in calls.get(pending.pop(), ()):
+                    if callee not in reachable:
+                        reachable.add(callee)
+                        pending.append(callee)
+            counts, recursive = {}, set()
+            for caller in reachable:
+                for callee in calls.get(caller, ()):
                     counts[callee] = counts.get(callee, 0) + 1
-                    if callee == caller.value:
+                    if callee == caller:
                         recursive.add(callee)
+            # Forced inlining of a large single-call body grows its caller
+            # past what Clang's own single-use bonus would accept: word-count's
+            # core.text validate (129 IR nodes) cost 1.6M instructions when
+            # marked, while fmt-ints' decimal_u64 (84 nodes) saved 3.4M.
             self._single_call = {name for name, count in counts.items()
                                  if count == 1 and name not in recursive
-                                 and not self.grows_storage(self.ir.functions[name])}
+                                 and not self.grows_storage(functions[name])
+                                 and sum(1 for _ in walk(functions[name])) <= SINGLE_CALL_INLINE_NODES}
         return self._single_call
     def grows_storage(self, fn):
         # A function that calls buffer_grow is a growth slow path (map insert,
