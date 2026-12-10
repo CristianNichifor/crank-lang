@@ -13,7 +13,8 @@ FIXTURE = ROOT / 'tests' / 'fixtures' / 'selfhost-parser-input.uni'
 KIND_NAMES = {
     1: 'program', 2: 'fn', 3: 'param', 4: 'bind', 5: 'return',
     6: 'literal', 7: 'literal', 8: 'name', 9: 'call', 10: 'prefix',
-    11: 'binary',
+    11: 'binary', 12: 'assign', 13: 'if', 14: 'while', 15: 'block', 16: 'for',
+    17: 'break',
 }
 TYPE_CODES = {
     'void': 11, 'i32': 1, 'i64': 2, 'u8': 3, 'u32': 4, 'u64': 5,
@@ -46,7 +47,7 @@ def _python_tree(source):
             value = node.value
             type_code = TYPE_CODES[str(node.attrs['type'])]
         elif kind == 'bind':
-            value = node.value
+            value = (node.value, bool(node.attrs.get('mutable')))
             if node.attrs.get('type') is not None:
                 type_code = TYPE_CODES[str(node.attrs['type'])]
             children = [convert(child) for child in node.children]
@@ -65,9 +66,29 @@ def _python_tree(source):
             children = [convert(child) for child in node.children]
         elif kind == 'program':
             children = [convert(child) for child in node.children]
+        elif kind == 'assign':
+            value = node.value
+            children = [convert(child) for child in node.children]
+        elif kind in {'if', 'while'}:
+            children = [convert(node.children[0]), block(node.attrs['body'])]
+            if node.attrs.get('else'):
+                children.append(block(node.attrs['else']))
+        elif kind == 'for':
+            sequence = node.children[0]
+            if sequence.kind != 'binary' or sequence.value != '..':
+                raise AssertionError('Unexpected Python parser node in supported slice: for over ' + sequence.kind)
+            value = (node.value, bool(node.attrs.get('mutable')))
+            children = [convert(child) for child in sequence.children]
+            children.append(block(node.attrs['body']))
+        elif kind == 'break':
+            pass
         else:
             raise AssertionError('Unexpected Python parser node in supported slice: ' + kind)
         return (kind, token, value, type_code, tuple(children))
+
+    # Blocks have no Python node; both trees key them without a token.
+    def block(statements):
+        return ('block', None, None, 0, tuple(convert(child) for child in statements))
 
     return convert(root), None
 
@@ -113,8 +134,16 @@ def _flat_tree(source, stdout):
         value, children = None, []
         if kind == 'fn':
             value = (tokens[aux_index].text, value_code)
-        elif kind in {'param', 'bind', 'name'}:
+        elif kind in {'param', 'name'}:
             value = tokens[token_index].text
+        elif kind == 'bind':
+            value = (tokens[token_index].text, value_code == 1)
+        elif kind == 'for':
+            value = (tokens[aux_index].text, value_code == 1)
+        elif kind == 'assign':
+            value = tokens[token_index].text
+        elif kind == 'block':
+            token = None
         elif kind == 'literal':
             value = tokens[token_index].text
             if kind_code == 7:
@@ -125,6 +154,9 @@ def _flat_tree(source, stdout):
             value = tokens[token_index].text
         for child in edges[first:first + count]:
             children.append(convert(child))
+        # 'else {}' is an empty else list in Python, so no else child.
+        if kind == 'if' and len(children) == 3 and not children[2][4]:
+            children.pop()
         return (kind, token, value, type_code, tuple(children))
 
     return convert(root), None
