@@ -104,8 +104,8 @@ class TryPushTests(unittest.TestCase):
         default,_=DirectWasmBackend(ir).generate()
         disabled,_=DirectWasmBackend(ir,fuse_try_push=False).generate()
         enabled,_=DirectWasmBackend(ir,fuse_try_push=True).generate()
-        self.assertEqual(default,disabled)
-        self.assertNotEqual(default,enabled)
+        self.assertEqual(default,enabled)
+        self.assertNotEqual(default,disabled)
         with tempfile.TemporaryDirectory() as temporary:
             for flag in (False,True):
                 output=Path(temporary)/str(flag)
