@@ -848,6 +848,28 @@ the `Buffer(T)` layout and an id the `u32` layout on every backend.
   reject it (E247). It has no ranges and no `clone` (E243): a view or a
   copy would let ids reach elements outside the slab that minted them.
 
+**Niche enum layout.** An enum with exactly two variants, one without a
+payload and one whose payload is an `Id(T)`, in either order (for example
+`enum Child { None, Some(Id(Node)) }`), is one `u32` word with no tag on the
+native, Clang Wasm and Direct Wasm backends: size and alignment 4. The word
+`4294967295` (2^32 - 1) is the payload-less variant and any other word is the
+id of the payload variant. Construction stores the word, `match` is one
+compare against the reserved word, and `==` compares the two words. Every
+other enum keeps the tag-and-payload layout. The interpreter keeps its tagged
+value; the layout is not observable, since an id has no cast and no literal.
+
+- Claim: no id equals the reserved word.
+  1. Only `slab_push` creates an id, and its index is the length before the
+     push, which is below the slab's capacity.
+  2. `slab_reserve` is the only source of a capacity and fails with
+     "allocation failed" when `capacity * size(T)` exceeds the 64 MiB
+     allocation limit (`UNI_ALLOCATION_LIMIT`, `wasm_allocator.CAP`, the
+     interpreter's limit). Every element type occupies at least one byte.
+  3. So an id is below 2^26, far from 2^32 - 1. Raising the allocation limit
+     to 4 GiB or adding a second source of ids would need a capacity check.
+- The all-zero word is the payload variant holding id 0, not an empty value.
+  A niche enum owns nothing, so no backend clears or destroys one.
+
 Diagnostics use the handles range E240 to E249 of the diagnostic registry
 (docs/DESIGN-ORDER.md section 3, branch `docs/design-order`): E240 wrong
 index or slab type, id of another slab, or ambiguous brand; E241 stored

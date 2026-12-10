@@ -6,7 +6,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-from frontend import Fault, compile_source
+from frontend import Fault, Ty, compile_source, niche_tag, NICHE_EMPTY
+from backend_layouts import BackendLayouts
+import wasm_allocator
 
 from test_arena_domains import Interpreter, build, build_direct, native_call
 
@@ -263,6 +265,115 @@ class SlabTests(unittest.TestCase):
                 diagnostics = [d for part in compile_source(PREFIX + body + ' }') if isinstance(part, list)
                                for d in part if hasattr(d, 'code')]
                 self.assertIn(code, [d.code for d in diagnostics])
+
+NICHE = '''
+enum Link { None, Some(Id(Item)) }
+enum Back { At(Id(Item)), Absent }
+enum Wide { None, Some(Id(Item)), Other }
+enum Count { None, Some(u32) }
+enum Ring { End, To(Id(Ring)) }
+type Item { value: u32, next: Link, prev: Back }
+type Pair { a: Link, b: Back }
+fn pass(l: Link)->Link { return l }
+fn wrap(l: Link, ok: bool)->!Link { if ok { return l } return fail("no") }
+fn score(l: Link)->usize {
+    match l { Link.None { return 7 } Link.Some(id) { return id_index(id)+10 } }
+}
+fn ring(r: Ring)->usize {
+    match r { Ring.End { return 7 } Ring.To(id) { return id_index(id)+10 } }
+}
+fn back(b: Back)->usize {
+    match b { Back.At(id) { return id_index(id)+20 } Back.Absent { return 3 } }
+}
+fn run()->!usize {
+    mut items=try slab_reserve(Item,3)
+    let zero=try slab_push(mut items,Item{value:1,next:Link.None(),prev:Back.Absent()})
+    let one=try slab_push(mut items,Item{value:2,next:Link.Some(zero),prev:Back.At(zero)})
+    let top=try slab_push(mut items,Item{value:3,next:Link.Some(one),prev:Back.Absent()})
+    mut full:usize=0
+    let extra=slab_push(mut items,Item{value:4,next:Link.None(),prev:Back.Absent()}) catch zero
+    if extra==zero {full=1}
+    items[zero].next=Link.Some(top)
+    items[top].prev=Back.At(top)
+    mut rings=try slab_reserve(Ring,2)
+    let r0=try slab_push(mut rings,Ring.End())
+    let r1=try slab_push(mut rings,Ring.To(r0))
+    let pair=Pair{a:items[zero].next,b:items[top].prev}
+    let arr=[3]Link{Link.Some(zero),Link.None(),pass(pair.a)}
+    let kept=try wrap(arr[2],true)
+    let lost=wrap(arr[0],false) catch Link.None()
+    if score(arr[1])!=7 or full!=1 or id_index(top)+1!=items.len {return 0}
+    return score(items[zero].next)+score(items[top].next)*100+score(items[one].next)*10000
+        +ring(rings[r0])*1000000+ring(rings[r1])*100000000+back(pair.b)*10000000000
+        +back(items[one].prev)*1000000000000+back(items[zero].prev)*100000000000000
+        +score(kept)*10000000000000000+score(lost)*1000000000000000000
+}
+export fn probe()->usize {return run() catch 0}
+'''
+NICHE_EXPECTED = (12 + 11 * 100 + 10 * 10**4 + 7 * 10**6 + 10 * 10**8 + 22 * 10**10
+                  + 20 * 10**12 + 3 * 10**14 + 12 * 10**16 + 7 * 10**18)
+NICHE_EQUAL = '''
+enum Link { None, Some(Id(u32)) }
+fn run()->!usize {
+    mut s=try slab_reserve(u32,2)
+    let a=try slab_push(mut s,1 as u32)
+    let b=try slab_push(mut s,2 as u32)
+    mut n:usize=0
+    if Link.Some(a)==Link.Some(a) {n=n+1}
+    if Link.Some(a)!=Link.Some(b) {n=n+10}
+    if Link.Some(a)!=Link.None() {n=n+100}
+    if Link.None()==Link.None() {n=n+1000}
+    return n
+}
+export fn probe()->usize {return run() catch 0}
+'''
+CAP = '''
+fn fits(n: usize)->!usize { mut s=try slab_reserve(u8,n) return s.len+1 }
+export fn probe()->usize {
+    return (fits(8) catch 0)+(fits(67108865) catch 0)*10+(fits(4294967295) catch 0)*100
+        +(fits(4294967296) catch 0)*1000
+}
+'''
+
+
+class NicheTests(unittest.TestCase):
+    compile = helpers.ArenaDomainTests.compile
+    compare = helpers.ArenaDomainTests.compare
+    execute = helpers.ArenaDomainTests.execute
+    reject = helpers.ArenaDomainTests.reject
+
+    def test_layout_is_one_id_word_only_for_the_niche_shape(self):
+        ir = self.compile(NICHE)
+        layouts = BackendLayouts(ir.records)
+        for target in ('native64', 'wasm32'):
+            with self.subTest(target=target):
+                sizes = {name: layouts.layout(Ty(name), target).size
+                         for name in ('Link', 'Back', 'Ring', 'Wide', 'Count', 'Item')}
+                self.assertEqual(sizes, {'Link': 4, 'Back': 4, 'Ring': 4, 'Wide': 8, 'Count': 8, 'Item': 12})
+        self.assertEqual([niche_tag(ir.records[name]) for name in ('Link', 'Back', 'Wide', 'Count')],
+                         [2, 1, 0, 0])
+
+    def test_round_trips_agree_across_backends(self):
+        # Covers id 0 (the all-zero word is Some), the last id of a full slab,
+        # records, slab and array elements, arguments and results.
+        self.compare(NICHE, NICHE_EXPECTED)
+
+    def test_equality_compares_the_word(self):
+        self.compare(NICHE_EQUAL, 1111)
+
+    def test_match_stays_exhaustive(self):
+        head = 'enum Link { None, Some(Id(u32)) }\nfn f(l: Link)->usize { match l { '
+        self.reject(head + 'Link.None { return 1 } } }', codes=('E192',))
+        self.reject(head + 'Link.Some(id) { return id_index(id) } } }', codes=('E192',))
+
+    def test_no_slab_can_mint_the_reserved_id(self):
+        # Every element occupies at least one byte, so a capacity, and with it
+        # every id, stays below the allocation limit on each backend.
+        self.assertLess(wasm_allocator.CAP, NICHE_EMPTY)
+        header = (Path(helpers.__file__).parent.parent / 'c_runtime.h').read_text()
+        self.assertIn('#define UNI_ALLOCATION_LIMIT (64ULL * 1024ULL * 1024ULL)', header)
+        self.assertEqual(NICHE_EMPTY, 2**32 - 1)
+        self.compare(CAP, 1)
 
 
 if __name__ == '__main__': unittest.main()

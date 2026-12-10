@@ -278,6 +278,25 @@ def id_type(element):
     return Ty("u32", element, "id")
 
 
+# The id value that encodes the payload-less variant of a niche enum. No slab
+# mints it: a capacity is at most the 64 MiB allocation limit in elements.
+NICHE_EMPTY = 0xFFFFFFFF
+
+
+def niche_tag(record):
+    """The 1-based tag of the Id payload variant of a niche enum, else 0.
+
+    A niche enum has exactly one payload-less variant and one Id(T) variant.
+    """
+    if record is None or record.kind != "enum" or len(record.children) != 2:
+        return 0
+    types = [v.attrs["type"] for v in record.children]
+    for tag, (ty, other) in enumerate(zip(types, reversed(types)), 1):
+        if ty.name == "u32" and ty.size == "id" and other == VOID:
+            return tag
+    return 0
+
+
 def is_slab(ty):
     return ty.name == "buffer" and ty.size == "slab"
 
