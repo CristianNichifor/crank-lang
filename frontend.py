@@ -929,18 +929,23 @@ class Checker:
     def display(self, declaration):
         name = declaration.attrs.get("display_name", declaration.value)
         return re.sub(r"\bm\d+__", "", name)
-    def capability_type(self, ty, seen=None):
-        """True if ty holds a core.host token (docs/STDLIB-DESIGN.md section 3)."""
-        if ty.name in {"ref", "slice", "buffer", "array", "error"} and ty.elem is not None:
-            return self.capability_type(ty.elem, seen)
-        declaration = self.records.get(ty.name)
-        if declaration is None or declaration.kind != "type": return False
-        if declaration.attrs.get("capability") and any(f.attrs.get("private") for f in declaration.children):
-            return True
-        seen = set() if seen is None else seen
-        if ty.name in seen: return False
-        seen.add(ty.name)
-        return any(self.capability_type(f.attrs["type"], seen) for f in declaration.children)
+    def capability_type(self, ty):
+        """True if ty holds a core.host token (docs/STDLIB-DESIGN.md section 3).
+
+        The traversal is iterative, so type depth never consumes host stack.
+        """
+        pending, seen = [ty], set()
+        while pending:
+            ty = pending.pop()
+            while ty.name in {"ref", "slice", "buffer", "array", "error"} and ty.elem is not None:
+                ty = ty.elem
+            declaration = self.records.get(ty.name)
+            if declaration is None or declaration.kind != "type" or ty.name in seen: continue
+            if declaration.attrs.get("capability") and any(f.attrs.get("private") for f in declaration.children):
+                return True
+            seen.add(ty.name)
+            pending.extend(f.attrs["type"] for f in declaration.children)
+        return False
     def io_literal(self, n, ty):
         """IO's private Stream fields, which only core.host can fill.
 
