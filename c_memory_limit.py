@@ -74,10 +74,10 @@ EDITS = {'c_arena_runtime.h': [('#else\n    block->state=1; --uni_live_allocatio
                   '    uni_alloc_profile_allocate(0,bytes);\n'
                   '#endif\n'),
                  ('   subtract it; no other build contains this branch. */\n'
-                  'static void *uni_allocate(uni_u64 bytes) {\n'
+                  'static __attribute__((unused)) void *uni_allocate(uni_u64 bytes) {\n'
                   '    if (!bytes || bytes > UNI_ALLOCATION_LIMIT) return 0;\n',
                   '   subtract it; no other build contains this branch. */\n'
-                  'static void *uni_allocate(uni_u64 bytes) {\n'
+                  'static __attribute__((unused)) void *uni_allocate(uni_u64 bytes) {\n'
                   '    if (!bytes || bytes > UNI_ALLOCATION_LIMIT) return 0;\n'
                   '    if (!UNI_MEMORY_FITS((bytes+15)&~15ULL)) return 0;\n'),
                  ('#else\n'
