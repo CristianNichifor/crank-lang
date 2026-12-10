@@ -131,6 +131,54 @@ def loop_slice_bindings(fn):
     return used
 
 
+def bound_facts(node, slice_fields):
+    """(slice, index) binding pairs that `node` being true proves in range.
+
+    Only `i < s.len` (or `s.len > i`) conjuncts count, with `i` a usize and
+    `s` a cached stable view whose length cannot change in the function.
+    """
+    facts = set()
+    pending = [node]
+    while pending:
+        item = pending.pop()
+        if item.kind != "binary":
+            continue
+        if item.value == "and":
+            pending.extend(item.children)
+            continue
+        if item.value == "<":
+            index, length = item.children
+        elif item.value == ">":
+            length, index = item.children
+        else:
+            continue
+        if (index.kind == "name" and "binding" in index.attrs and index.attrs["resolved"].name == "usize"
+                and length.kind == "member" and length.value == "len"
+                and length.children[0].kind == "name"
+                and length.children[0].attrs.get("binding") in slice_fields):
+            facts.add((length.children[0].attrs["binding"], index.attrs["binding"]))
+    return facts
+
+
+def may_write(node, binding):
+    """Whether `binding` appears anywhere other than as a plain read.
+
+    Reads are an index operand or a binary operand; every other use (an
+    assignment target, a call argument, a borrow) may change it.
+    """
+    pending = [(node, None)]
+    while pending:
+        item, parent = pending.pop()
+        if item.kind == "name" and item.attrs.get("binding") == binding:
+            if not (parent is not None and parent.kind in {"index", "binary"}
+                    and (parent.kind != "index" or parent.children[1] is item)):
+                return True
+        pending.extend((child, item) for child in expression_children(item))
+        pending.extend((child, item) for child in item.attrs.get("body", ()))
+        pending.extend((child, item) for child in item.attrs.get("else", ()))
+    return False
+
+
 def stable_view_bindings(fn, address_taken):
     """Find immutable slice bindings whose descriptor storage never changes.
 
@@ -242,9 +290,17 @@ class MemoryEmitter(FunctionEmitter):
         # Both survive the shallow environment snapshot used by deferred calls.
         self.address_taken = address_taken_bindings(fn, backend.ir)
         self.slice_fields = {}
+        # (slice, index) binding pairs whose index is known below the length.
+        self.proven, self.pending_loop_facts = set(), None
         loop_slices = loop_slice_bindings(fn)
         self.stable_views = {binding for binding, ty in stable_view_bindings(fn, self.address_taken).items()
                              if not self.owns(ty)}
+        # Immutable slice parameters: the caller's shared borrow lasts for the
+        # whole call and the checker rejects any aliasing mutable access
+        # (E-copy at the call site), so their elements never change here.
+        self.shared_params = {p.attrs["binding"] for p in self.params
+                              if p.attrs["type"].name == "slice" and not p.attrs["mutable"]
+                              and not p.attrs.get("readonly") and p.attrs["binding"] not in self.address_taken}
         self.frame_size = 0
         self.frame = self.local(Ty("u32"))
         self.setup = b""
@@ -285,6 +341,16 @@ class MemoryEmitter(FunctionEmitter):
                 if self.owns(ty):
                     self.cleanup.current.add_owner(address, ty)
                     self.bindings[p.attrs["binding"]] = address
+
+    def element_alias(self, binding, ty):
+        """An immutable aggregate bound straight from an element of a shared slice parameter."""
+        init = binding.children[0]
+        if (binding.attrs.get("mutable") or not is_aggregate(ty) or self.owns(ty)
+                or binding.attrs.get("arena_backing_storage") or binding.attrs["binding"] in self.address_taken
+                or init.kind != "index" or init.attrs["resolved"] != ty):
+            return False
+        source = init.children[0]
+        return source.kind == "name" and source.attrs.get("binding") in self.shared_params
 
     def can_promote(self, binding, ty):
         return not binding.attrs.get("readonly") and ty.name in SCALARS and binding.attrs["binding"] not in self.address_taken
@@ -459,7 +525,13 @@ class MemoryEmitter(FunctionEmitter):
     def loop_condition(self, node):
         mark = self.cleanup.current.mark()
         code = self.expr(node)
-        return code + self.release_temporaries(mark)
+        code += self.release_temporaries(mark)
+        # The body starts right after the condition held; facts stay until a
+        # statement may write the index (see statement).
+        if self.pending_loop_facts is not None and self.pending_loop_facts[0] is node:
+            self.proven |= self.pending_loop_facts[1]
+            self.pending_loop_facts = None
+        return code
 
     def emit_unwind(self, depth):
         code = b""
@@ -543,6 +615,9 @@ class MemoryEmitter(FunctionEmitter):
             source, index = n.children
             source_type = source.attrs["resolved"]
             fields = self.cached_slice(source)
+            if (fields is not None and index.kind == "name"
+                    and (source.attrs["binding"], index.attrs.get("binding")) in self.proven):
+                return self.cached_element(fields, source_type, self.index_value(index))
             if fields is not None:
                 code, idx = self.tee(self.index_value(index), Ty("i64"))
                 code += trap_if(local_get(fields[1]) + OP["i64.ge_u"])
@@ -620,6 +695,17 @@ class MemoryEmitter(FunctionEmitter):
         return code + result
 
     def expr(self, n):
+        if n.kind == "binary" and n.value == "and":
+            left, right = n.children
+            code = self.expr(left) + OP["if"] + VALTYPE["i32"]
+            self.labels.append(None)
+            saved = self.proven
+            self.proven = saved | {fact for fact in bound_facts(left, self.slice_fields)
+                                   if not may_write(right, fact[1])}
+            code += self.expr(right) + OP["else"] + const(0, "i32")
+            self.proven = saved
+            self.labels.pop()
+            return code + OP["end"]
         ty = n.attrs["resolved"]
         owner = self.owns(ty)
         if owner and n.kind in {"name", "member", "index", "deref"}:
@@ -763,7 +849,9 @@ class MemoryEmitter(FunctionEmitter):
                     else:
                         offset = layout.offset("payload", "v_" + str(n.attrs["tag"]))
                     code += add_offset(destination, offset) + self.expr(operand)
-                code += self.zero(destination, ty)
+                # A record whose fields tile it leaves no padding to zero.
+                if not (k == "record" and sum(self.layout(t).size for t in targets) == layout.size):
+                    code += self.zero(destination, ty)
                 if k == "variant":
                     code += destination + const(n.attrs["tag"], "i32") + store(Ty("u32"))
                 code += b"".join([self.store_value(target) for target in reversed(targets)])
@@ -908,9 +996,21 @@ class MemoryEmitter(FunctionEmitter):
         element = item.attrs["resolved"]
         ty = n.attrs["resolved"]
         code, address = self.reuse(self.place(destination), buffer_ty)
-        part, offered = self.capture(self.expr(item), element)
-        code += part
-        buffer, value = local_get(address), local_get(offered)
+        fields = self.scalar_record_fields(item)
+        if fields is None:
+            part, offered = self.capture(self.expr(item), element)
+            code += part
+            value = local_get(offered)
+        else:
+            # Each field value waits in a local, evaluated in source order, and
+            # is stored straight into the new element: no frame snapshot.
+            captured = []
+            for operand, offset, target in fields:
+                part, local = self.capture(self.expr(operand), target)
+                code += part
+                captured.append((local, offset, target))
+            value = None
+        buffer = local_get(address)
         part, index = self.capture(self.length(buffer, buffer_ty), Ty("usize"))
         code += part
         length = local_get(index)
@@ -920,7 +1020,8 @@ class MemoryEmitter(FunctionEmitter):
         if result is not None:
             code += self.zero(result, ty)
         code += length + capacity + OP["i64.eq"] + OP["if"] + BLOCK_VOID
-        code += self.destroy(value, element) + self.clear(value, element)
+        if value is not None:
+            code += self.destroy(value, element) + self.clear(value, element)
         if propagate:
             target = self.fn.attrs["return"]
             code += self.zero(local_get(0), target)
@@ -929,10 +1030,32 @@ class MemoryEmitter(FunctionEmitter):
         else:
             code += self.write_static_failure(result, ty, "buffer full", n)
         code += OP["else"]
-        code += self.write(self.element(buffer, buffer_ty, length), value, element)
-        code += self.clear(value, element)
+        if value is None:
+            part, slot = self.capture(self.element(buffer, buffer_ty, length), Ty("u32"))
+            code += part
+            for local, offset, target in captured:
+                code += self.write(add_offset(local_get(slot), offset), local_get(local), target)
+        else:
+            code += self.write(self.element(buffer, buffer_ty, length), value, element)
+            code += self.clear(value, element)
         code += buffer + length + const(1, "i64") + OP["i64.add"] + store(Ty("usize"), layout.offset("len"))
         return code + OP["end"] + (b"" if result is None else result)
+
+    def scalar_record_fields(self, n):
+        """(operand, offset, type) per field of a record literal of scalars that tile it, else None."""
+        ty = n.attrs["resolved"]
+        if n.kind != "record" or self.owns(ty):
+            return None
+        fields = {f.value: f.attrs["type"] for f in self.backend.ir.records[ty.name].children}
+        layout, out = self.layout(ty), []
+        for name, operand in n.attrs["fields"].items():
+            target = fields[name]
+            if operand.attrs["resolved"] != target or is_aggregate(target) or self.owns(target):
+                return None
+            out.append((operand, layout.offset("f_" + name), target))
+        if sum(self.layout(target).size for _, _, target in out) != layout.size:
+            return None
+        return out
 
     def pop_buffer(self, n, destination):
         ty, buffer_ty = n.attrs["resolved"], destination.attrs["resolved"]
@@ -1337,6 +1460,16 @@ class MemoryEmitter(FunctionEmitter):
         return self.expr(actual)
 
     def statement(self, n):
+        self.proven = {fact for fact in self.proven if not may_write(n, fact[1])}
+        if n.kind == "while":
+            saved = self.proven
+            self.pending_loop_facts = (n.children[0], bound_facts(n.children[0], self.slice_fields))
+            code = self.statement_body(n)
+            self.proven, self.pending_loop_facts = saved, None
+            return code
+        return self.statement_body(n)
+
+    def statement_body(self, n):
         mark = self.cleanup.current.mark()
         code = self.emit_statement(n)
         if n.kind not in {"return", "break", "continue"}:
@@ -1394,6 +1527,12 @@ class MemoryEmitter(FunctionEmitter):
                 return code
             if self.can_promote(n, ty):
                 return super().statement(n)
+            if self.element_alias(n, ty):
+                # The element cannot change while the binding is in scope, so
+                # bind its address instead of copying it into the frame.
+                code, pointer = self.capture(self.place(n.children[0]), Ty("u32"))
+                self.env[n.value] = local_get(pointer)
+                return code
             address = self.slot(ty, alignment=16 if n.attrs.get("arena_backing_storage") else None)
             code = self.transfer(address, n.children[0], ty)
             # Generate initializer before shadowing its name.
