@@ -144,7 +144,10 @@ python -I -S semantic_session.py /tmp/semantic-client.py examples/numeric.uni
 
 This runs the client in the same interpreter as the compiler and session. The
 first successful request runs full checking and lowering; an unchanged second
-request reuses their complete result. Session counters count successful hits and
+request reuses their complete result. By default an unchanged request skips
+discovery too: the session re-hashes every recorded source and re-runs every
+recorded resolution probe, falling back to fresh discovery on any difference.
+Pass `reuse_verified_discovery=False` to discover on every request. Session counters count successful hits and
 misses only. No timing or CLI speedup is implied: discovery, copying, hashing and
 backend emission still cost work. This helps repeated unchanged requests in a
 persistent client; separate CLI invocations share nothing.

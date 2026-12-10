@@ -101,7 +101,8 @@ class SemanticSessionTests(unittest.TestCase):
             with CompilerProfiler() as warm:
                 second = session.compile(path)
             assert second.dump() == expected
-            assert 'resolution' in {event['phase'] for event in warm.events}
+            assert 'resolution' not in {event['phase'] for event in warm.events}
+            assert 'semantic session manifest verification' in {event['phase'] for event in warm.events}
             assert 'semantic session hit return copy' in {event['phase'] for event in warm.events}
             assert not ({'checking', 'specialization checking', 'ownership', 'origins', 'IR verification'} &
                         {event['phase'] for event in warm.events})
@@ -407,7 +408,7 @@ class SemanticSessionTests(unittest.TestCase):
             from unittest.mock import patch
             from semantic_dependencies import DependencyChanged
             from semantic_session import _Snapshot
-            session = SemanticSession()
+            session = SemanticSession(reuse_verified_discovery=False)
             path = root / 'main.uni'; source = 'fn main()->i32{return 1}'
             path.write_text(source); session.compile(path)
             original = _Snapshot.thaw
@@ -422,6 +423,26 @@ class SemanticSessionTests(unittest.TestCase):
             assert (session.hits, session.misses, session.size) == (0, 1, 1)
             path.write_text(source); session.compile(path)
             assert session.hits == 1
+        ''')
+
+    def test_source_change_during_reused_hit_copy_rediscovers(self):
+        self.client('''
+            from unittest.mock import patch
+            from modules import compile_path
+            from ir import lower
+            from semantic_session import _Snapshot
+            session = SemanticSession()
+            path = root / 'main.uni'
+            path.write_text('fn main()->i32{return 1}'); session.compile(path)
+            original = _Snapshot.thaw
+            def mutate(self):
+                result = original(self)
+                path.write_text('fn main()->i32{return 2}')
+                return result
+            with patch.object(_Snapshot, 'thaw', mutate):
+                result = session.compile(path)
+            assert result.dump() == lower(compile_path(path)[1]).dump()
+            assert (session.hits, session.misses, session.size) == (0, 2, 1)
         ''')
 
     def test_unpicklable_snapshot_falls_back_to_private_tree_and_types_stay_shared(self):
