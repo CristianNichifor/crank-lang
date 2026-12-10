@@ -16,7 +16,8 @@ _ALLOCATION_INTRINSICS = {
     "slab_reserve", "slab_push", "slab_clear",
     "arena", "arena_reserve", "arena_remaining", "arena_reset",
 } | (BUFFER_MUTATION_INTRINSICS - BUFFER_INDEXED_MUTATION_INTRINSICS)
-_HOST_INTRINSICS = {"print", "read_stdin", "write_stdout"}
+_HOST_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file",
+                    "allocator_read_stdin", "allocator_read_host_file"}
 PROFILE_ARTIFACT = "module.profile.json"
 MEMORY_ARTIFACT = "module.memory.json"
 WASM_PAGE_BYTES = 65536
@@ -36,6 +37,67 @@ def validate_wasm_memory_pages(pages, target):
         raise ValueError("--wasm-memory-pages requires --target wasm")
     if type(pages) is not int or not 2 <= pages <= 65536:
         raise ValueError("--wasm-memory-pages must be an integer from 2 to 65536")
+
+
+MEMORY_UNITS = {"": 1, "B": 1, "KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30,
+                "KB": 1000, "MB": 1000 ** 2, "GB": 1000 ** 3}
+
+
+def parse_memory_limit(text):
+    """Parse --memory-limit: a byte count with an optional unit, e.g. 64MiB."""
+    import re
+    match = re.fullmatch(r"\s*(\d+)\s*([A-Za-z]*)\s*", text)
+    if not match or match.group(2) not in MEMORY_UNITS:
+        raise ValueError(f"--memory-limit expects bytes with an optional unit "
+                         f"({', '.join(unit for unit in MEMORY_UNITS if unit)}), got {text!r}")
+    limit = int(match.group(1)) * MEMORY_UNITS[match.group(2)]
+    validate_memory_limit(limit)
+    return limit
+
+
+# --memory-limit on a Wasm target fixes linear memory to
+#   static_pages + ceil(2 * limit / 65536) pages (at most 65536),
+# where static_pages covers the module's own stack and static data as built
+# (everything below the heap base, rounded up to whole pages). The heap
+# reserve doubles the limit because every live block of at least 16 charged
+# bytes also carries a 16-byte allocator header.
+def memory_limit_pages(limit, static_pages):
+    """Wasm linear-memory pages derived from a --memory-limit byte bound."""
+    validate_memory_limit(limit)
+    if type(static_pages) is not int or static_pages < 1:
+        raise ValueError("static_pages must be a positive page count")
+    return min(65536, static_pages + -(-2 * limit // WASM_PAGE_BYTES))
+
+
+def static_pages(heap_base):
+    """Whole pages below a heap base: the stack and static data a module occupies."""
+    return -(-heap_base // WASM_PAGE_BYTES)
+
+
+def resolve_wasm_memory_pages(pages, limit, target):
+    """The page count fixed before emission: --wasm-memory-pages as given.
+
+    --memory-limit pages depend on the built module's static size, so the
+    backend derives them after layout with memory_limit_pages."""
+    if pages is not None and limit is not None:
+        raise ValueError("--wasm-memory-pages and --memory-limit cannot be combined; use --memory-limit")
+    return pages
+
+
+def wasm_initial_pages(binary):
+    """Initial pages of the one local memory a linked module declares."""
+    memory = _Reader(_sections(binary).get(5, b"\0"))
+    if memory.leb() != 1:
+        raise ValueError("expected one local memory")
+    memory.leb()  # Limits flags.
+    return memory.leb()
+
+
+def validate_memory_limit(limit):
+    if limit is None:
+        return
+    if type(limit) is not int or not 1 <= limit < 1 << 63:
+        raise ValueError("--memory-limit must be a positive byte count below 2^63")
 
 
 def has_wasm_evidence(output):
@@ -200,7 +262,7 @@ def _prepare_fixed_regions(ir):
                         if parameter.attrs['type'] in {Ty('Arena'), Ty('Allocator')}: arena_source(argument, node)
                 elif callee not in allowed:
                     reject(node, f"hosted or unproven intrinsic {callee} is unavailable")
-                if callee in {'arena_reserve', 'arena_remaining', 'arena_reset', 'bytebuf_with_capacity_in', 'allocator_reserve', 'allocator_bytebuf_with_capacity'}: arena_source(arguments[0], node)
+                if callee in {'arena_reserve', 'arena_remaining', 'arena_reset', 'bytebuf_with_capacity_in', 'allocator_reserve', 'allocator_bytebuf_with_capacity', 'allocator_read_stdin', 'allocator_read_host_file'}: arena_source(arguments[0], node)
                 if callee == 'arena_from_slice':
                     operand = arguments[0]
                     if operand.kind != 'prefix' or operand.value != 'mut' or operand.children[0].kind != 'name':

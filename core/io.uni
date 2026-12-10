@@ -1,5 +1,7 @@
 module core.io
 
+import core.host.{Stream, can_read, can_write, stream_handle}
+
 export fn read_all() -> !Buffer(u8) using IO {
     return try read_stdin()
 }
@@ -7,4 +9,28 @@ export fn read_all() -> !Buffer(u8) using IO {
 export fn write_all(data: []u8) -> !void using IO {
     try write_stdout(data)
     return
+}
+
+// Stream I/O: the Stream token is the authority, so no IO context is needed.
+// Each call checks the right it uses before touching the host.
+// The caller chooses where the result lives: read_stream reads straight into
+// space, with no temporary copy (SPEC.md, "Reading into an allocator").
+export fn read_stream(input: ref Stream, space: mut Allocator) -> !Buffer(u8) {
+    if !can_read(input) { return fail("stream is not readable") }
+    if stream_handle(input) != 0 { return fail("stream cannot be read") }
+    return allocator_read_stdin(mut space)
+}
+
+export fn write_stream(output: ref Stream, data: []u8) -> !void {
+    if !can_write(output) { return fail("stream is not writable") }
+    let handle = stream_handle(output)
+    if handle == 1 {
+        try write_stdout(data)
+        return
+    }
+    if handle == 2 {
+        try write_stderr(data)
+        return
+    }
+    return fail("stream cannot be written")
 }

@@ -24,7 +24,14 @@ def format_value(value):
     if isinstance(value, Result): return f'error: {value.error}' if value.error is not None else str(value.value)
     return str(value)
 
-def evaluate(source, action="run", name="playground.uni", steps=200_000, compiled=None, input_reader=None):
+def memory_limit_argument(text):
+    from resource_profile import parse_memory_limit
+    try: return parse_memory_limit(text)
+    except ValueError as error: raise argparse.ArgumentTypeError(str(error))
+
+
+def evaluate(source, action="run", name="playground.uni", steps=200_000, compiled=None, input_reader=None,
+             memory_limit=None):
     # The interpreter is only needed to run code; builds skip its import.
     from runtime import Interpreter, Result
     start = time.perf_counter()
@@ -55,6 +62,7 @@ def evaluate(source, action="run", name="playground.uni", steps=200_000, compile
         output.append(text); chunks.append(data)
     result = {"ok": not diagnostics, "output": output, "diagnostics": [d.render(source, name) for d in diagnostics],
               "issues": [{"code": d.code, "message": d.message, "line": d.token.line, "column": d.token.col, "start": d.token.start, "end": d.token.end, "hint": d.hint} for d in diagnostics],
+              "warnings": render_warnings(checker, source, name),
               "tokens": len(parser.lossless) if parser else None, "functions": list(checker.functions), "steps": 0}
     if not diagnostics:
         try:
@@ -68,7 +76,7 @@ def evaluate(source, action="run", name="playground.uni", steps=200_000, compile
                 }
                 output.append(json.dumps(report, indent=2, sort_keys=True))
             else:
-                vm = Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence)
+                vm = Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence, memory_limit=memory_limit)
             if action == "run":
                 value = vm.run()
                 if isinstance(value, Result):
@@ -83,7 +91,7 @@ def evaluate(source, action="run", name="playground.uni", steps=200_000, compile
                 for node in typed.tests:
                     total += 1
                     # Independent runtime state and budget for each test.
-                    vm = Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence)
+                    vm = Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence, memory_limit=memory_limit)
                     try:
                         vm.test(node); passed += 1; output.append(f"PASS {node.attrs['test_name']}")
                     except Fault as e:
@@ -110,12 +118,19 @@ def evaluate(source, action="run", name="playground.uni", steps=200_000, compile
     result["milliseconds"] = round((time.perf_counter() - start) * 1000, 3)
     return result
 
+def render_warnings(checker, source, name):
+    return list(dict.fromkeys(d.render(source, name) for d in getattr(checker, "warnings", ())))
+
+def report_warnings(checker, source, name):
+    for line in render_warnings(checker, source, name): print(line, file=sys.stderr)
+
 def display(result):
     if result.get("action")=="run":
         sys.stdout.buffer.write(base64.b64decode(result.get("stdout_base64","")))
         sys.stdout.buffer.flush()
     else:
         for line in result["output"]: print(line)
+    for line in result.get("warnings", ()): print(line, file=sys.stderr)
     for line in result["diagnostics"]: print(line, file=sys.stderr)
     tokens=f"; {result['tokens']} tokens" if result['tokens'] is not None else ""
     print(f"[{result['milliseconds']:.2f} ms{tokens}; {result['steps']} interpreter steps]", file=sys.stderr)
@@ -206,14 +221,18 @@ def main():
         s.add_argument("--json", action="store_true", help="Emit machine-readable diagnostics and results")
         s.add_argument("--steps", type=int, default=200_000)
         if command in {"run","test"}:
+            s.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES",
+                           help="Bound live heap bytes, e.g. 64MiB; an allocation past it fails through its !T result")
             s.add_argument("--backend",choices=["interpreter","native","wasm","direct-wasm","all"] if command=="test" else ["interpreter","native","wasm","direct-wasm"],default="interpreter")
     s = sub.add_parser("build", help="Compile a complete program and scalar exports through C/Clang")
     s.add_argument("file"); s.add_argument("-o", "--output", default=str(ROOT / "outputs"))
     s.add_argument("--target", choices=["both", "native", "wasm"], default="both")
     s.add_argument("--profile", choices=["hosted", "freestanding"], default="hosted",
                    help="Freestanding requires --target wasm and prohibits host I/O and allocation")
+    s.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES",
+                   help="Bound live heap bytes, e.g. 64MiB; an allocation past it fails through its !T result")
     s.add_argument("--wasm-memory-pages", type=int, metavar="N",
-                   help="Fix initial and maximum Wasm memory to N pages (2–65536), requires --target wasm")
+                   help="Deprecated, use --memory-limit. Fix initial and maximum Wasm memory to N pages (2–65536), requires --target wasm")
     s.add_argument("--native-artifact", choices=["exe", "shared", "both"],
                    help="Select native link products (default: shared library plus executable when main exists)")
     s.add_argument("--foreign-object", action="append", default=[], metavar="PATH",
@@ -285,6 +304,11 @@ def main():
             from resource_profile import validate_profile, validate_wasm_memory_pages
             validate_profile(args.profile, args.target)
             validate_wasm_memory_pages(args.wasm_memory_pages, args.target)
+            if args.wasm_memory_pages is not None:
+                if args.memory_limit is not None:
+                    p.error("--wasm-memory-pages and --memory-limit cannot be combined; use --memory-limit")
+                print("note: --wasm-memory-pages is deprecated; --memory-limit derives the Wasm page count",
+                      file=sys.stderr)
             if args.wasm_fuse_try_push is not None and (args.target != "wasm" or args.wasm_backend != "direct"):
                 raise ValueError("--wasm-fuse-try-push requires --target wasm --wasm-backend direct")
         source = Path(args.file).read_text()
@@ -295,6 +319,7 @@ def main():
             # The build never reads the AST and lowers the checker once.
             from modules import _compile_path_owned
             checker, diagnostics, source_inputs = _compile_path_owned(args.file)
+            report_warnings(checker, source, args.file)
             if diagnostics:
                 for d in diagnostics: print(d.render(source, args.file), file=sys.stderr)
                 return 1
@@ -313,7 +338,7 @@ def main():
                     raise ValueError("--target-cpu requires --release and --target native or both")
                 from direct_wasm import build
                 artifacts, _ = build(checker, args.output, profile=args.profile,
-                                     wasm_memory_pages=args.wasm_memory_pages,
+                                     wasm_memory_pages=args.wasm_memory_pages, memory_limit=args.memory_limit,
                                      fuse_try_push=args.wasm_fuse_try_push is not False,
                                      _owned_lowering=True)
             else:
@@ -323,12 +348,14 @@ def main():
                                      wasm_memory_pages=args.wasm_memory_pages, native_lto=args.native_lto,
                                      foreign_objects=args.foreign_object, source_inputs=source_inputs,
                                      _owned_lowering=True, target_cpu=args.target_cpu,
-                                     foreign_bitcode=args.foreign_bitcode)
+                                     foreign_bitcode=args.foreign_bitcode,
+                                     memory_limit=getattr(args, "memory_limit", None))
             for path in artifacts: print(path)
             return 0
         ast, checker, diagnostics, _ = compile_path(args.file)
         selected=getattr(args,"backend","interpreter")
         if selected!="interpreter" and args.command in {"run","test"}:
+            if not (selected == "all" and args.command == "test"): report_warnings(checker, source, args.file)
             if diagnostics:
                 for d in diagnostics: print(d.render(source,args.file),file=sys.stderr)
                 return 1
@@ -338,9 +365,10 @@ def main():
             if selected == "direct-wasm":
                 from direct_wasm import build as build_direct
                 folder = folder / "direct-wasm"
-                _,manifest=build_direct(checker,folder)
+                _,manifest=build_direct(checker,folder,memory_limit=args.memory_limit)
             else:
-                _,manifest=build(checker,folder,target="both" if selected=="all" else selected)
+                _,manifest=build(checker,folder,target="both" if selected=="all" else selected,
+                                 memory_limit=getattr(args, "memory_limit", None))
             if args.command=="run":
                 cmd=[str(folder/"program")] if selected=="native" else ["node",str(ROOT/"wasm-call.mjs"),str(folder),"__run"]
                 return subprocess.run(cmd,timeout=30,preexec_fn=no_core_dump).returncode
@@ -356,7 +384,8 @@ def main():
                         failures+=1; print(result.stderr.decode(),file=sys.stderr)
                     print(f"{'PASS' if result.returncode==0 else 'FAIL'} [{backend}] {spec['test_name']}")
             return 1 if failures else 0
-        result = evaluate(source, args.command, args.file, args.steps, (ast,checker,diagnostics), sys.stdin.buffer.read)
+        result = evaluate(source, args.command, args.file, args.steps, (ast,checker,diagnostics), sys.stdin.buffer.read,
+                          memory_limit=getattr(args, "memory_limit", None))
         if args.json: print(json.dumps(result)); return 0 if result["ok"] else 1
         return display(result)
     except Fault as e:
