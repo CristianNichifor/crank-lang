@@ -804,13 +804,18 @@ class Brands:
                 entry = self.requirements[name].get(index)
                 slab = entry and function.attrs["params"][entry[0]].attrs["binding"]
                 self.brands[identity] = {("place", slab, entry[1])} if entry else {("param", index)}
+        # Brands reach their fixed point first; only the final walk, over
+        # complete brands, reports errors and marks proofs.
+        enforce, self.enforce = self.enforce, False
         while True:
             self.local_changed = False
             self.stale = set()
             self.deferring = 0
             self.statement_kills = []
             self.block(function.children, scoped=False)
-            if not self.local_changed: break
+            if not self.local_changed:
+                if self.enforce == enforce: break
+                self.enforce = enforce
 
     def run(self):
         functions = self.ir.functions

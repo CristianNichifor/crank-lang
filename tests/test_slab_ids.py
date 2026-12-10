@@ -118,6 +118,13 @@ fn run()->!usize {
     let cycle=evens[first].next
     mut hops:usize=0
     match cycle { Link.None {} Link.Some(id) { hops=(evens[id].value as usize) } }
+    mut late=Link.None()
+    mut round:usize=0
+    while round<2 {
+        match late { Link.None {} Link.Some(id) { hops=hops+(evens[id].value as usize)-41 } }
+        late=cycle
+        round=round+1
+    }
     return total(mut evens,even)+total(mut odds,odd)*1000+hops*100000+dropped*10000000+evens.len*100000000
 }
 export fn probe()->usize {return run() catch 0}
