@@ -449,6 +449,12 @@ class ArenaProvenance:
         return Value()
 
     def call(self, node, constructor=False):
+        if node.attrs.get('indirect'):
+            # A function value takes and returns only scalars and EnvPtr (E711),
+            # and closure_env_read is read-only, so the callee can neither store
+            # nor return rooted storage: the call observes its operands only.
+            for operand in node.children: self.expr(operand)
+            return Value()
         name, args = self.ir.call_parts(node)
         if name in self.ir.foreign_functions:
             for arg in args: self.expr(arg)
