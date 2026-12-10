@@ -240,10 +240,16 @@ window). Compare three builds of the same programs:
   (`DIRECT_LITERALS = 0`).
 - C: this branch as committed.
 
-Programs: `benchmarks/closures-escaping` (one literal per site, the
-devirtualised case), plus two variants to add: a buffer of 8 closures of one
-signature called in a loop (the full dispatcher), and a closure with a
-256-byte environment stored in a record (the value-size case).
+Programs, all in `benchmarks/closures-escaping/` and all accepted by A, B
+and C with the same checksum on the interpreter:
+
+- `main.uni` (`direct`, `through_closure`): one literal reaches the site,
+  the devirtualised case.
+- `dispatch.uni` (`direct_many`, `through_many`): nine literals reach one
+  site, the full dispatcher, against the same bodies behind a branch.
+- `moves.uni` (`moves`): a signature whose largest environment is 256 bytes,
+  moved twice per round; recursion depth equals `rounds`, so profile with
+  `rounds <= 10000`.
 
 Metrics, per backend (native, Clang Wasm, Direct Wasm; interpreter for
 parity only):
