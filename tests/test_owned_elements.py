@@ -208,6 +208,26 @@ export fn probe()->usize {let same=steps() catch 0 return same*10+live_allocatio
             for _ in range(3):
                 self.assertEqual(native_call(directory, 'probe', []), 90)
 
+    def test_fixed_region_field_replacement_returns_blocks(self):
+        raw = '[256]u8{' + ','.join(['0'] * 256) + '}'
+        source = '''type Holder { id: i32, bytes: Buffer(u8) }
+fn run()->!usize {
+    mut raw=BACKING
+    mut a=try arena_from_slice(mut raw)
+    mut h=Holder{id:1,bytes:try allocator_reserve(mut a,u8,4)}
+    let start=live_allocations()
+    mut i:usize=0
+    while i<6 {
+        h.bytes=try allocator_reserve(mut a,u8,i+1)
+        assert_eq(live_allocations(),start)
+        i+=1
+    }
+    return buffer_capacity(h.bytes)
+}
+export fn probe()->usize {let n=run() catch 1 return n*10+(live_allocations() as usize)}
+'''.replace('BACKING', raw)
+        self.compare(source, 60)
+
     def test_arena_field_replacement_records_the_destroyed_roots(self):
         from arena_provenance import ArenaCleanupVerifier, walk
         from frontend import Fault
