@@ -35,6 +35,27 @@ Every job repeats pinned tool setup. This trades more runner work for shorter
 potential elapsed time; queue time and the slowest phase can limit the benefit.
 Do not infer a speedup from the workflow structure alone.
 
+## Docs-only pull requests
+
+A pull request whose merge commit changes only documentation still reports
+every check under its usual name, but skips the heavy steps in seconds.
+`scripts/ci_docs_only.sh` compares the merge commit with its first parent and
+writes `docs-only=true` when every changed path is under `docs/`, ends in
+`.md` (`SPEC.md` included: no test or script reads it), is `LICENSE`, or is
+an issue or pull-request template. Any other path, a push to `dev`, a manual
+dispatch or an unexpected checkout writes `false`, and everything runs.
+
+- `compiler correctness`: a small `detect docs-only change` job passes the
+  result to every phase job (`docs-only` input of `correctness-phase.yml`),
+  which then runs no steps. `correctness (x64)` and `correctness (arm64)`
+  still require the detection and every phase job to succeed, then skip the
+  receipt aggregation.
+- `benchmark changes` and `benchmark cachegrind` run the detection right
+  after checkout and skip every later step.
+
+Workflow-level `paths-ignore` is not used: a required check that never
+reports blocks the merge.
+
 ## Runner and tool contract
 
 

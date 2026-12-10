@@ -46,11 +46,11 @@ fn bytes() -> !void {
     assert(log == 12)
     assert(mark(a[0..2], mut log, 3) != mark(b[0..1], mut log, 4))
     assert(log == 1234)
-    mut data = [3]u8 {1,2,3}
-    let expected = [3]u8 {1,90,3}
+    mut data = [3]u8 {1, 2, 3}
+    let expected = [3]u8 {1, 90, 3}
     assert(redirect_and_check(mut data, expected[1..3]))
     assert(same(data, expected))
-    let periodic = [5]u8 {0,255,0,255,0}
+    let periodic = [5]u8 {0, 255, 0, 255, 0}
     assert(same(periodic[0..3], periodic[2..5]))
     assert(!same(periodic[0..3], periodic[1..4]))
     assert(same(try buffer(u8, 3), try buffer(u8, 3)))

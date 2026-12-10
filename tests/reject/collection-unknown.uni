@@ -1,0 +1,3 @@
+// expect: E291
+import "vendor:simdjson"
+fn main() {}
