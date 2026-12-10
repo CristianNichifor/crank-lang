@@ -69,6 +69,11 @@ export fn emit_module(source: []u8, tokens: []Token, parsed: ref ParseResult, no
                          as_slice(u8, emitted.locals), as_slice(u8, emitted.code))
         let named_main = is_main(source, tokens, nodes[functions[i]].aux_token_index)
         if named_main {
+            // Direct Wasm rejects (W001) a main with parameters or another result.
+            if as_slice(u8, emitted.params).len != 0 or (emitted.result != 0 and emitted.result != 127) or
+               (emitted.result == 127 and nodes[functions[i]].type_code != 1) {
+                return try unsupported()
+            }
             main_index = i
             main_void = emitted.result == 0
         }
