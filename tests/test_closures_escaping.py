@@ -18,7 +18,7 @@ EXAMPLES = {
     'closures-escaping-owned-callbacks.uni': ['live 0', 'total 42', 'after 0'],
 }
 REJECTS = {
-    'closure-escaping-no-allocator.uni': 'E231',
+    'closure-escaping-no-allocator.uni': 'E233',
     'closure-escaping-not-arena.uni': 'E231',
     'closure-escaping-ref-capture.uni': 'E232',
     'closure-escaping-copy-owner.uni': 'E232',
