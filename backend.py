@@ -247,6 +247,8 @@ class CBackend:
                 return f"{raw}[{checked}]"
             value = self.base_place(base)
             idx = self.expr(index)
+            if id(n) in self.repeated_indexes:
+                return f"({value}).data[(uni_u64)(uni_i64){idx}]"
             checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(value, self.ty(base))})")
             return f"({value}).data[{checked}]"
         self.fail(n, "Expression does not denote mutable storage")
@@ -540,6 +542,7 @@ class CBackend:
             return out
         return f"({a} == {b})"
     unchecked_sums = frozenset()
+    repeated_indexes = frozenset()
     wrapping_add = 0
     SUM_BITS = {"u8": 8, "u16": 16, "u32": 32, "u64": 64, "usize": 64}
     def bounded_accumulators(self, loop, value):
@@ -1045,10 +1048,32 @@ class CBackend:
         if entering:
             for node, pointer in getattr(self, "raw_backings", ()):
                 self.line(f"unsigned char *{pointer} = __builtin_alloca_with_align(sizeof({self.ctype(node.attrs['resolved'])}), 128);")
-        for n in body: self.stmt(n)
+        previous = None
+        for n in body:
+            key = self.scalar_element_store(n)
+            self.repeated_indexes = frozenset({key[2]}) if key is not None and key[:2] == previous else frozenset()
+            previous = key and key[:2]
+            self.stmt(n)
+            self.repeated_indexes = frozenset()
         self.cleanup(len(self.scopes)-1)
         self.indent -= 1; self.line("}")
         self.scopes.pop(); self.env = old_env
+    def scalar_element_store(self, n):
+        """(buffer, index, index node id) of `buffer[index].field = scalar`.
+
+        Such a store checks the index and then writes one scalar into the
+        element storage, which holds neither the buffer header nor a plain
+        local index, so the next statement may reuse the proven bound.
+        """
+        if n.kind != "assign" or n.value != "=": return None
+        lhs, rhs = n.children
+        if rhs.kind not in {"name", "literal"} or self.ty(lhs).name not in NUMBERS: return None
+        while lhs.kind == "member": lhs = lhs.children[0]
+        if lhs.kind != "index": return None
+        base, index = lhs.children
+        if base.kind != "name" or index.kind != "name" or self.ty(base).name != "buffer": return None
+        if self.byte_storage(base) is not None or not str(self.env.get(index.value, "*")).isidentifier(): return None
+        return base.value, index.value, id(lhs)
     def release_temporaries(self, scope, start):
         for owner in scope.release_temporaries(start):
             self.destroy(owner.value, owner.ty)
