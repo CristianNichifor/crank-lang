@@ -344,10 +344,13 @@ class CheckedNumericDifferentialTests(unittest.TestCase):
         # gate that silently stopped trapping (or always trapped) is caught.
         trapping = [f'{label} {ty}' for ty in INTEGERS
                     for label in ('add', 'sub', 'mul', 'div', 'rem', 'shl', 'shr', 'neg')]
-        trapping += [f'div {ty}' for ty in FLOATS] + ['sqrt f64', 'sqrt f32']
+        trapping += ['sqrt f64', 'sqrt f32']
         for group in trapping:
             self.assertEqual(groups[group], {'trap', 'value'}, group)
-        # And the counterparts that can never trap do not.
+        # And the counterparts that can never trap do not. Float division is
+        # IEEE 754: a zero divisor gives an infinity or NaN.
+        for ty in FLOATS:
+            self.assertEqual(groups[f'div {ty}'], {'value'}, ty)
         for ty in INTEGERS:
             for label, _ in (('and', ''), ('or', ''), ('xor', '')) + COMPARISONS:
                 self.assertEqual(groups[f'{label} {ty}'], {'value'}, (label, ty))

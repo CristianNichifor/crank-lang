@@ -11,8 +11,9 @@ Integer division truncates toward zero; remainder has the dividend's sign.
 Left shift means checked multiplication by 2**count (including negative left
 operands). Signed right shift is arithmetic; unsigned right shift is logical.
 The shift count must be in [0, operand width), matching the existing C backend.
-Floating arithmetic rounds to the result type and permits non-finite results;
-division by either signed zero still traps. Casts to floats have no trap checks.
+Floating arithmetic rounds to the result type and follows IEEE 754: it never
+traps, so division by either signed zero gives an infinity or NaN. Only integer
+division and remainder check the divisor. Casts to floats have no trap checks.
 
 For float-to-integer casts, truncate toward zero before FLOAT_CAST_RANGE, using
 ordered comparisons so NaN and infinities fail. Bounds remain exact integers;
@@ -128,7 +129,7 @@ def plan_arithmetic(op: str, type_name: str) -> OperationPlan:
         raise ValueError(f"Operator {op!r} requires integer operands")
     checks = []
     special_result = None
-    if op in {"/", "%"}:
+    if op in {"/", "%"} and ty.signed is not None:
         checks.append(Check(CheckKind.DIVISION_ZERO))
         if ty.signed:
             if op == "/":

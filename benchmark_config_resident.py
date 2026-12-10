@@ -132,6 +132,9 @@ def build_variant(snapshot, wrapper, output, lto):
     _, checker, errors, _ = compile_path(wrapper)
     if errors: raise RuntimeError([error.message for error in errors])
     emitter = CBackend(checker)
+    # The adapter replaces the entry unit after generation, so the function it
+    # calls must stay visible outside its own unit.
+    emitter.native_shared_functions = {"resident_evaluate"}
     source, _ = emitter.generate()
     adapter, abi = adapter_source(emitter)
     emitter.native_entry = adapter
@@ -157,7 +160,8 @@ if __name__ == "__main__" and len(sys.argv)>1 and sys.argv[1] == "_build":
     try:
         build_variant(Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]), sys.argv[5])
     except subprocess.CalledProcessError as error:
-        sys.stderr.buffer.write(error.stderr or b"")
+        stderr = error.stderr or b""
+        sys.stderr.buffer.write(stderr.encode() if isinstance(stderr, str) else stderr)
         raise SystemExit(error.returncode)
     raise SystemExit(0)
 
