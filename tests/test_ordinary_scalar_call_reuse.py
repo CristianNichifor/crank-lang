@@ -292,7 +292,7 @@ class OrdinaryScalarCallReuseTests(unittest.TestCase):
             assert warm.body_hits > 0
 
             # Adding unused native-only evidence invalidates earlier hits.
-            path.write_text(source + 'fn native_only()->i32 { unsafe { return 1 } }\n')
+            path.write_text(source + 'fn native_only(a:mut NativeAllocator)->i32 { return 1 }\n')
             native, _, seen = run()
             assert_miss(seen)
             assert not seen['thaw'] and native.body_hits == 0

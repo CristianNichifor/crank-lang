@@ -1,10 +1,8 @@
-import tempfile
 import unittest
 from pathlib import Path
 
 import frontend
-from frontend import Fault, Ty, in_core_collection, plain_pointee, reject_foreign_features
-from modules import ModuleLoader
+from frontend import compile_source, Fault, Ty, in_core_collection, plain_pointee, reject_foreign_features
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,23 +13,22 @@ class Token:
 
 
 def load(source):
-    with tempfile.TemporaryDirectory() as directory:
-        path = Path(directory) / "main.uni"
-        path.write_text(source)
-        return ModuleLoader().load(path)
+    program, _, _, diagnostics = compile_source(source)
+    assert not diagnostics, diagnostics
+    return program
 
 
 class UnsafeScopeTests(unittest.TestCase):
     def test_plain_unsafe_block_is_accepted_by_every_target(self):
         program = load("fn main() -> i32 {\n    unsafe {\n        print(1)\n    }\n    return 0\n}\n")
         for target in ("interpreter", "wasm", "direct-wasm"):
-            reject_foreign_features(program.program if hasattr(program, "program") else program, target)
+            reject_foreign_features(program, target)
 
     def test_extern_stays_native_only(self):
-        source = 'extern "C" fn c_abs(value: i32) -> i32\nfn main() -> i32 {\n    unsafe {\n        return c_abs(-1)\n    }\n}\n'
+        source = 'extern "C" fn c_abs(value: i32) -> i32;\nfn main() -> i32 {\n    unsafe {\n        return c_abs(-1)\n    }\n}\n'
         program = load(source)
         with self.assertRaises(Fault) as caught:
-            reject_foreign_features(program.program if hasattr(program, "program") else program, "wasm")
+            reject_foreign_features(program, "wasm")
         self.assertEqual(caught.exception.diagnostic.code, "E212")
 
     def test_plain_pointees(self):
