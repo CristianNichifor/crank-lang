@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""The crank command: the same main() as uni.py, which stays as an alias.
+
+Compiler-developer commands are also reachable as "crank dev <command>", and
+"crank env" prints the tools and backends a build would use.
+"""
+from pathlib import Path
+import json
+import shutil
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+
+DEV_COMMANDS = ("tokens", "ast", "ir", "effects", "verify", "demo", "play", "playground", "call")
+
+
+def tool_version(name, flag="--version"):
+    path = shutil.which(name)
+    if path is None:
+        return None
+    result = subprocess.run([path, flag], capture_output=True, text=True, timeout=30)
+    return {"path": path, "version": (result.stdout or result.stderr).splitlines()[0].strip()}
+
+
+def env(arguments):
+    if arguments not in ([], ["--json"]):
+        print("usage: crank env [--json]", file=sys.stderr)
+        return 2
+    clang, node = tool_version("clang"), tool_version("node")
+    report = {
+        "compiler_root": str(ROOT),
+        "manifest": None,
+        "profile": "hosted",
+        "memory_limit": None,
+        "python": sys.version.split()[0],
+        "clang": clang,
+        "node": node,
+        "backends": {"interpreter": True, "native": clang is not None,
+                     "wasm": clang is not None and node is not None,
+                     "direct-wasm": node is not None},
+    }
+    if arguments:
+        print(json.dumps(report, indent=2))
+        return 0
+    for key, value in report.items():
+        if isinstance(value, dict):
+            value = value.get("version") or ", ".join(k for k, v in value.items() if v)
+        print(f"{key}: {value if value is not None else 'none'}")
+    return 0
+
+
+def main(arguments):
+    if arguments[:1] == ["env"]:
+        return env(arguments[1:])
+    if arguments[:1] == ["dev"]:
+        if len(arguments) < 2 or arguments[1] not in DEV_COMMANDS:
+            print(f"usage: crank dev {{{','.join(DEV_COMMANDS)}}} ...", file=sys.stderr)
+            return 2
+        arguments = arguments[1:]
+    sys.argv = [str(ROOT / "uni.py"), *arguments]
+    import uni
+    return uni.main()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
