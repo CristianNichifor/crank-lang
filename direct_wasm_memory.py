@@ -19,6 +19,7 @@ from direct_wasm import FunctionEmitter, IO_INTRINSICS
 from backend_cleanup import (CleanupScheduler, Deferred, ReleaseArena, ReleaseBuffer, OnSuccess,
                              ForEach, ForEachBuffer, DestroyField, OnVariant, ClearTag)
 from wasm_allocator import CAP
+from wasm_code import Unsupported, decode, LOCAL_GET, LOCAL_TEE, GLOBAL_GET, GLOBAL_SET
 
 
 def add_offset(address, offset):
@@ -117,9 +118,82 @@ def stable_view_bindings(fn, address_taken):
     return stable
 
 
+def call_cycle_functions(ir):
+    """Functions that can re-enter themselves, and their callers (a superset).
+
+    Every node field is visited, so deferred and nested calls are included.
+    Kahn elimination removes functions whose callees all terminate the graph;
+    what remains reaches a call cycle.
+    """
+    from frontend import Node
+    calls = {}
+    for name, fn in ir.functions.items():
+        targets, pending, seen = set(), [fn], set()
+        while pending:
+            item = pending.pop()
+            if isinstance(item, Node):
+                if id(item) in seen:
+                    continue
+                seen.add(id(item))
+                if item.kind == "call" and item.children and item.children[0].value in ir.functions:
+                    targets.add(item.children[0].value)
+                pending.extend(item.children)
+                pending.extend(item.attrs.values())
+            elif isinstance(item, dict):
+                pending.extend(item.values())
+            elif isinstance(item, (list, tuple)):
+                pending.extend(item)
+        calls[name] = targets
+    callers = {name: set() for name in calls}
+    for caller, targets in calls.items():
+        for target in targets:
+            callers[target].add(caller)
+    remaining = {name: len(targets) for name, targets in calls.items()}
+    finished = [name for name, count in remaining.items() if not count]
+    while finished:
+        for caller in callers[finished.pop()]:
+            remaining[caller] -= 1
+            if not remaining[caller]:
+                finished.append(caller)
+    return {name for name, count in remaining.items() if count}
+
+
+def without_frame(code, saved_sp, frame, stack_global):
+    """Remove every stack-pointer restore, or return None if any other use remains.
+
+    Only called for a body that requested no frame slot. The epilogue is the
+    sole reader of saved_sp and the sole writer of the stack pointer, so after
+    removing each "local.get saved_sp; global.set sp" pair nothing may still
+    name either local or the global; otherwise the frame is kept.
+    """
+    try:
+        instructions = decode(code)
+    except Unsupported:
+        return None
+    out, index = bytearray(), 0
+    while index < len(instructions):
+        op, immediate, raw = instructions[index]
+        if (op == LOCAL_GET and immediate == saved_sp and index + 1 < len(instructions)
+                and instructions[index + 1][0] == GLOBAL_SET and instructions[index + 1][1] == stack_global):
+            index += 2
+            continue
+        if LOCAL_GET <= op <= LOCAL_TEE and immediate in (saved_sp, frame):
+            return None
+        if op in (GLOBAL_GET, GLOBAL_SET) and immediate == stack_global:
+            return None
+        out += raw
+        index += 1
+    return bytes(out)
+
+
 class MemoryEmitter(FunctionEmitter):
     def __init__(self, backend, fn):
         self.backend, self.fn = backend, fn
+        # Set by the backend before generate(): the frame may be dropped when
+        # no slot was requested. frameless reports whether it was.
+        self.elide_frame = False
+        self.frameless = False
+        self.frame_used = False
         self.params = fn.attrs["params"]
         self.param_count = len(signature(fn)[0])
         self.locals, self.labels, self.env = [], [], {}
@@ -184,6 +258,7 @@ class MemoryEmitter(FunctionEmitter):
 
     def slot(self, ty, alignment=None):
         layout = self.layout(ty)
+        self.frame_used = True
         offset = align(self.frame_size, alignment or layout.alignment)
         self.frame_size = offset + layout.size
         if self.frame_size >= 1 << 32:
@@ -279,6 +354,11 @@ class MemoryEmitter(FunctionEmitter):
             body += self.epilogue()
         else:
             body += OP["unreachable"]
+        if self.elide_frame and not self.frame_used:
+            lean = without_frame(self.setup + body, self.saved_sp, self.frame, self.backend.stack_global)
+            if lean is not None:
+                self.frameless = True
+                return lean
         size = align(max(self.frame_size, 1), ALIGNMENT)
         if size >= 1 << 32:
             self.backend.fail(self.fn, "aligned function frame exceeds wasm32 address space")

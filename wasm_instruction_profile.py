@@ -1,0 +1,522 @@
+"""Executed Wasm instruction counts per function and opcode class.
+
+instrument() rewrites a module so every basic block bumps its own exported
+i64 global; run() executes one export under Node and multiplies each block's
+execution count by its static opcode histogram. per_iteration() subtracts two
+round counts, so setup and teardown cancel. Timing is not measured.
+
+Counting rules, identical for every module so two compilers can be compared:
+- A block starts at function entry, after loop/if/else/end and after br_if.
+  Code after br, br_table, return or unreachable is dead until the next
+  else/end and is never counted.
+- Calls and trap guards do not end a block, so counts are exact only for
+  executions that do not trap.
+- else and end are structure, not instructions, and are not counted.
+- A trap guard is "if unreachable end": the if is counted as trap_guard and
+  its body, which never completes, is not counted.
+- When a function starts by reading the stack-pointer global, everything up to
+  and including the first write of that global is frame_setup, including its
+  overflow guards. Later stack-pointer accesses are sp_get and sp_set.
+- Every memory.copy adds its dynamic byte count to copy_bytes.
+v8_summary() runs the unmodified module under default tiering and reports
+which functions reached TurboFan and what --trace-wasm-inlining decided.
+Unknown opcodes (SIMD, GC, exceptions) raise instead of being guessed.
+"""
+import argparse
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from collections import Counter
+from fractions import Fraction
+from pathlib import Path
+
+from wasm_binary import sleb, uleb
+
+ROOT = Path(__file__).resolve().parent
+RUNNER = ROOT / 'wasm_instruction_profile.mjs'
+NODE_FLAGS = ('--no-wasm-lazy-compilation',)
+CLASSES = ('memory_copy', 'memory_fill', 'load', 'store', 'frame_setup', 'sp_get', 'sp_set', 'global',
+           'local', 'const', 'call', 'trap_guard', 'control', 'compare', 'arithmetic',
+           'conversion', 'other')
+COUNTER_PREFIX = '__profile_block_'
+BYTES_PREFIX = '__profile_copy_bytes_'
+
+
+class Reader:
+    def __init__(self, data, position=0, end=None):
+        self.data, self.position = data, position
+        self.end = len(data) if end is None else end
+
+    def byte(self):
+        if self.position >= self.end:
+            raise ValueError('Truncated Wasm module')
+        self.position += 1
+        return self.data[self.position - 1]
+
+    def take(self, count):
+        if count < 0 or self.position + count > self.end:
+            raise ValueError('Truncated Wasm module')
+        self.position += count
+        return self.data[self.position - count:self.position]
+
+    def leb(self):
+        """Skip one LEB128 of either signedness and return its unsigned reading."""
+        value = shift = 0
+        while True:
+            byte = self.byte()
+            value |= (byte & 0x7f) << shift
+            shift += 7
+            if not byte & 0x80:
+                return value
+            if shift > 70:
+                raise ValueError('Overlong LEB128')
+
+    def name(self):
+        return self.take(self.leb()).decode('utf-8')
+
+
+def sections(binary):
+    if binary[:8] != b'\x00asm\x01\x00\x00\x00':
+        raise ValueError('Not a WebAssembly 1.0 binary module')
+    reader, result = Reader(binary, 8), []
+    while reader.position < reader.end:
+        identifier = reader.byte()
+        result.append((identifier, reader.take(reader.leb())))
+    return result
+
+
+def _vector_count(payload):
+    reader = Reader(payload)
+    return reader.leb(), reader
+
+
+def _imports(payload):
+    """Imported function type indices and the imported global count."""
+    count, reader = _vector_count(payload)
+    functions, globals_ = [], 0
+    for _ in range(count):
+        reader.name(); reader.name()
+        kind = reader.byte()
+        if kind == 0:
+            functions.append(reader.leb())
+        elif kind == 1:
+            reader.byte()
+            flags = reader.leb(); reader.leb()
+            if flags & 1: reader.leb()
+        elif kind == 2:
+            flags = reader.leb(); reader.leb()
+            if flags & 1: reader.leb()
+        elif kind == 3:
+            reader.byte(); reader.byte(); globals_ += 1
+        else:
+            raise ValueError(f'Unsupported import kind {kind}')
+    return functions, globals_
+
+
+def _param_counts(payload):
+    count, reader = _vector_count(payload)
+    result = []
+    for _ in range(count):
+        if reader.byte() != 0x60:
+            raise ValueError('Unsupported non-function type')
+        params = reader.leb(); reader.take(params)
+        reader.take(reader.leb())
+        result.append(params)
+    return result
+
+
+def function_names(binary):
+    """Function index to name from the optional custom name section."""
+    names = {}
+    for identifier, payload in sections(binary):
+        if identifier != 0:
+            continue
+        reader = Reader(payload)
+        if reader.name() != 'name':
+            continue
+        while reader.position < reader.end:
+            kind, size = reader.byte(), reader.leb()
+            end = reader.position + size
+            if kind == 1:
+                for _ in range(reader.leb()):
+                    index = reader.leb()
+                    names[index] = reader.name()
+            reader.position = end
+    return names
+
+
+def _blocktype(reader):
+    if reader.data[reader.position] in (0x40, 0x7f, 0x7e, 0x7d, 0x7c, 0x7b, 0x70, 0x6f):
+        reader.byte()
+    else:
+        reader.leb()
+
+
+def _memarg(reader):
+    if reader.leb() & 0x40:
+        reader.leb()
+    reader.leb()
+
+
+def _instruction(reader, stack_global):
+    """Consume one instruction; return (class or None, opcode, immediate)."""
+    op = reader.byte()
+    if op in (0x02, 0x03, 0x04):
+        _blocktype(reader); return 'control', op, None
+    if op in (0x05, 0x0b):
+        return None, op, None
+    if op in (0x0c, 0x0d):
+        reader.leb(); return 'control', op, None
+    if op == 0x0e:
+        for _ in range(reader.leb() + 1): reader.leb()
+        return 'control', op, None
+    if op == 0x0f:
+        return 'control', op, None
+    if op == 0x10:
+        return 'call', op, reader.leb()
+    if op == 0x11:
+        reader.leb(); reader.leb(); return 'call', op, None
+    if op in (0x00, 0x01, 0x1a, 0x1b):
+        return 'other', op, None
+    if op == 0x1c:
+        reader.take(reader.leb()); return 'other', op, None
+    if op in (0x20, 0x21, 0x22):
+        reader.leb(); return 'local', op, None
+    if op in (0x23, 0x24):
+        index = reader.leb()
+        if index != stack_global: return 'global', op, index
+        return ('sp_get' if op == 0x23 else 'sp_set'), op, index
+    if 0x28 <= op <= 0x35:
+        _memarg(reader); return 'load', op, None
+    if 0x36 <= op <= 0x3e:
+        _memarg(reader); return 'store', op, None
+    if op in (0x3f, 0x40):
+        reader.byte(); return 'other', op, None
+    if op in (0x41, 0x42):
+        reader.leb(); return 'const', op, None
+    if op == 0x43:
+        reader.take(4); return 'const', op, None
+    if op == 0x44:
+        reader.take(8); return 'const', op, None
+    if 0x45 <= op <= 0x66:
+        return 'compare', op, None
+    if 0x67 <= op <= 0xa6:
+        return 'arithmetic', op, None
+    if 0xa7 <= op <= 0xc4:
+        return 'conversion', op, None
+    if op == 0xfc:
+        sub = reader.leb()
+        if sub <= 7: return 'conversion', (op, sub), None
+        if sub == 10:
+            reader.take(2); return 'memory_copy', (op, sub), None
+        if sub == 11:
+            reader.take(1); return 'memory_fill', (op, sub), None
+        raise ValueError(f'Unsupported 0xfc instruction {sub}')
+    raise ValueError(f'Unsupported Wasm opcode 0x{op:02x}')
+
+
+def _bump(index):
+    return b'\x23' + uleb(index) + b'\x42\x01\x7c\x24' + uleb(index)
+
+
+def _instrument_body(body, function, params, first_global, bytes_global, stack_global, blocks):
+    reader = Reader(body)
+    local_count = params
+    for _ in range(reader.leb()):
+        local_count += reader.leb(); reader.byte()
+    declarations_end, scratch = reader.position, local_count
+    out, current, depth, copies = bytearray(), None, 0, False
+
+    def start():
+        nonlocal current
+        current = {'function': function, 'classes': Counter(), 'calls': Counter()}
+        blocks.append(current)
+        out.extend(_bump(first_global + len(blocks) - 1))
+
+    start()
+    # Open frames remember whether they are a trap guard, whose end keeps the block.
+    frames, setup = [], None
+    while reader.position < reader.end:
+        begin = reader.position
+        kind, op, immediate = _instruction(reader, stack_global)
+        raw = body[begin:reader.position]
+        if setup is None:
+            setup = kind == 'sp_get'
+        ends_setup = setup and kind == 'sp_set'
+        if op in (0x02, 0x03, 0x04):
+            guard = op == 0x04 and body[reader.position:reader.position + 2] == b'\x00\x0b'
+            frames.append(guard)
+            if guard:
+                kind = 'trap_guard'
+                reader.take(1)
+                raw = body[begin:reader.position]
+            elif setup:
+                setup = False
+            if current is not None: current['classes']['frame_setup' if setup else kind] += 1
+            out.extend(raw)
+            if op != 0x02 and not guard:
+                if current is None: current = None
+                else: start()
+            continue
+        if op == 0x05:
+            out.extend(raw); start(); continue
+        if op == 0x0b:
+            if not frames:
+                out.extend(raw)
+                if reader.position != reader.end: raise ValueError('Code after function end')
+                break
+            out.extend(raw)
+            if not frames.pop(): start()
+            continue
+        if current is not None:
+            current['classes']['frame_setup' if setup else kind] += 1
+            if op == 0x10: current['calls'][immediate] += 1
+        if ends_setup or (setup and op in (0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11)):
+            setup = False
+        if kind == 'memory_copy' and current is not None:
+            copies = True
+            out.extend(b'\x22' + uleb(scratch) + b'\x23' + uleb(bytes_global) + b'\x20' + uleb(scratch)
+                       + b'\xad\x7c\x24' + uleb(bytes_global))
+        out.extend(raw)
+        if op == 0x0d and current is not None:
+            start()
+        elif op in (0x0c, 0x0e, 0x0f, 0x00):
+            current = None
+    else:
+        raise ValueError('Function body has no final end')
+    declarations = bytearray(body[:declarations_end])
+    if copies:
+        reader = Reader(body)
+        groups = reader.leb()
+        declarations = bytearray(uleb(groups + 1) + body[reader.position:declarations_end] + b'\x01\x7f')
+    return bytes(declarations + out)
+
+
+def instrument(binary, stack_global=0):
+    """Return (instrumented module, blocks, defined function indices)."""
+    parts = sections(binary)
+    present = {identifier for identifier, _ in parts}
+    imported, imported_globals, types, declared = [], 0, [], []
+    for identifier, payload in parts:
+        if identifier == 1: types = _param_counts(payload)
+        elif identifier == 2: imported, imported_globals = _imports(payload)
+        elif identifier == 3:
+            count, reader = _vector_count(payload)
+            declared = [reader.leb() for _ in range(count)]
+    globals_payload = next((payload for identifier, payload in parts if identifier == 6), b'\x00')
+    existing, reader = _vector_count(globals_payload)
+    existing_globals = globals_payload[reader.position:]
+    first_global = imported_globals + existing
+    bytes_globals = first_global
+    first_block = first_global + len(declared)
+    blocks, bodies = [], []
+    code = next((payload for identifier, payload in parts if identifier == 10), b'\x00')
+    count, reader = _vector_count(code)
+    if count != len(declared): raise ValueError('Function and code sections disagree')
+    for offset in range(count):
+        body = reader.take(reader.leb())
+        function = len(imported) + offset
+        rewritten = _instrument_body(body, function, types[declared[offset]], first_block,
+                                     bytes_globals + offset, stack_global, blocks)
+        bodies.append(uleb(len(rewritten)) + rewritten)
+    added = len(declared) + len(blocks)
+    new_globals = uleb(existing + added) + existing_globals + b'\x7e\x01\x42\x00\x0b' * added
+    names = [BYTES_PREFIX + str(len(imported) + i) for i in range(len(declared))]
+    names += [COUNTER_PREFIX + str(i) for i in range(len(blocks))]
+    entries = b''.join(uleb(len(name)) + name.encode() + b'\x03' + uleb(first_global + i)
+                       for i, name in enumerate(names))
+    exports_payload = next((payload for identifier, payload in parts if identifier == 7), b'\x00')
+    exported, reader = _vector_count(exports_payload)
+    new_exports = uleb(exported + len(names)) + exports_payload[reader.position:] + entries
+    replacement = {6: new_globals, 7: new_exports, 10: uleb(count) + b''.join(bodies)}
+    out, emitted = bytearray(binary[:8]), set()
+
+    def emit(identifier, payload):
+        out.extend(bytes([identifier]) + uleb(len(payload)) + payload)
+        emitted.add(identifier)
+
+    for identifier, payload in parts:
+        if identifier == 0:
+            continue
+        # Sections are ordered by id; create the global or export section in place.
+        for missing in (6, 7):
+            if missing not in present and missing not in emitted and identifier > missing:
+                emit(missing, replacement[missing])
+        emit(identifier, replacement.get(identifier, payload))
+    return bytes(out), blocks, [len(imported) + i for i in range(len(declared))]
+
+
+def run(binary, symbol, rounds, *, stack_global=0, node=None, names=None):
+    """Execute symbol(rounds...) on one instance; return one profile per call."""
+    node = node or shutil.which('node')
+    if not node: raise RuntimeError('Node.js is required')
+    module, blocks, functions = instrument(binary, stack_global)
+    names = {**function_names(binary), **(names or {})}
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / 'instrumented.wasm'
+        path.write_bytes(module)
+        done = subprocess.run([node, *NODE_FLAGS, str(RUNNER), str(path), symbol, str(len(blocks)),
+                               ','.join(map(str, functions)), *map(str, rounds)],
+                              capture_output=True, text=True, timeout=600)
+    if done.returncode:
+        raise RuntimeError('Instruction profile run failed: ' + done.stderr)
+    profiles = []
+    for record in json.loads(done.stdout):
+        per_function = {}
+        def entry(function):
+            return per_function.setdefault(function, {'name': names.get(function, f'func[{function}]'),
+                'entries': 0, 'copy_bytes': 0, 'classes': Counter(), 'callees': Counter()})
+        opened = set()
+        for block, executed in zip(blocks, map(int, record['blocks'])):
+            item = entry(block['function'])
+            if block['function'] not in opened:
+                opened.add(block['function']); item['entries'] = executed
+            for name, count in block['classes'].items(): item['classes'][name] += count * executed
+            for callee, count in block['calls'].items(): item['callees'][callee] += count * executed
+        for function, copied in zip(functions, map(int, record['copy_bytes'])):
+            entry(function)['copy_bytes'] = copied
+        profiles.append({'rounds': record['rounds'], 'value': record['value'], 'functions': per_function})
+    return profiles
+
+
+def per_iteration(low, high):
+    """Exact per-round difference of two profiles from run()."""
+    span = high['rounds'] - low['rounds']
+    if span <= 0: raise ValueError('Profiles must be ordered by increasing rounds')
+    result = {}
+    for function, item in high['functions'].items():
+        base = low['functions'][function]
+        row = {name: Fraction(item['classes'][name] - base['classes'][name], span) for name in CLASSES}
+        row['total'] = sum(row.values())
+        row['entries'] = Fraction(item['entries'] - base['entries'], span)
+        row['copy_bytes'] = Fraction(item['copy_bytes'] - base['copy_bytes'], span)
+        if any(row.values()): result[function] = {'name': item['name'], **row}
+    return result
+
+
+def totals(rows):
+    keys = (*CLASSES, 'total', 'entries', 'copy_bytes')
+    return {key: sum((row[key] for row in rows.values()), Fraction(0)) for key in keys}
+
+
+def render(title, rows, limit=None):
+    columns = ('total', 'entries', *CLASSES, 'copy_bytes')
+    ordered = sorted(rows.values(), key=lambda row: (-row['total'], row['name']))
+    summary = {'name': 'TOTAL', **totals(rows)}
+    shown = ordered if limit is None else ordered[:limit]
+    width = max([len(row['name']) for row in shown] + [8])
+    lines = [title, ' '.join(['function'.ljust(width), *(column.rjust(11) for column in columns)])]
+    for row in (summary, *shown):
+        lines.append(' '.join([row['name'].ljust(width), *(f'{float(row[c]):11.2f}' for c in columns)]))
+    return '\n'.join(lines)
+
+
+def v8_summary(binary, symbol, rounds=10000, calls=8, *, node=None, names=None):
+    """Tier and inlining decisions for symbol(rounds) repeated under default tiering."""
+    node = node or shutil.which('node')
+    if not node: raise RuntimeError('Node.js is required')
+    names = {**function_names(binary), **(names or {})}
+    label = lambda index: names.get(int(index), f'func[{index}]')
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / 'module.wasm'
+        path.write_bytes(binary)
+        done = subprocess.run([node, *NODE_FLAGS, '--trace-wasm-inlining', '--trace-wasm-compilation-times',
+                               str(RUNNER), str(path), symbol, '0', '', *[str(rounds)] * calls],
+                              capture_output=True, text=True, timeout=600)
+    if done.returncode:
+        raise RuntimeError('V8 trace run failed: ' + done.stderr)
+    optimized, decisions, caps = set(), {}, set()
+    outcomes = {'decided to inline': 'inlined', 'not enough inlining budget': 'no_budget',
+                'not called often enough': 'cold'}
+    for line in done.stdout.splitlines():
+        compiled = re.match(r'Compiled function \S+#(\d+) using TurboFan', line)
+        if compiled:
+            optimized.add(label(compiled[1]))
+            continue
+        considered = re.match(r'\[function (\d+): in function (\d+), considering call #(\d+), case #(\d+), '
+                              r'to function (\d+) .*?(?:budget=min\(\d+, (\d+)\).*?)?'
+                              r'(decided to inline|not enough inlining budget|not called often enough)', line)
+        if considered:
+            top, inner, site, case, callee, cap, outcome = considered.groups()
+            if cap: caps.add(int(cap))
+            # A recompilation repeats its decisions; the last one describes the final code.
+            decisions[(top, inner, site, case)] = (label(top), label(callee), outcomes[outcome])
+    callers = {}
+    for top, callee, outcome in decisions.values():
+        row = callers.setdefault(top, {'inlined': 0, 'no_budget': 0, 'cold': 0, 'not_inlined': []})
+        row[outcome] += 1
+        if outcome != 'inlined': row['not_inlined'].append(callee)
+    return {'turbofan': sorted(optimized), 'budget_caps': sorted(caps), 'callers': callers,
+            'totals': {key: sum(row[key] for row in callers.values()) for key in ('inlined', 'no_budget', 'cold')}}
+
+
+def direct_module(source):
+    """Direct Wasm binary, its function names and its stack-pointer global."""
+    from conformance import checked
+    from direct_wasm import DirectWasmBackend
+    backend = DirectWasmBackend(checked(source))
+    binary, manifest = backend.generate()
+    names = {index: name for name, index in backend.functions.items()}
+    names.update({index: 'helper:' + ':'.join(map(str, key)) for key, index in backend.helpers.items()})
+    names.update({index: 'equality:' + ':'.join(map(str, key)) for key, index in backend.equalities.items()})
+    return binary, manifest, names, getattr(backend, 'stack_global', 0)
+
+
+def clang_module(source, directory):
+    subprocess.run([sys.executable, str(ROOT / 'uni.py'), 'build', str(source), '--target', 'wasm',
+                    '--release', '-o', str(directory)], check=True, capture_output=True, text=True, timeout=300)
+    return (Path(directory) / 'module.wasm').read_bytes(), json.loads((Path(directory) / 'module.json').read_text())
+
+
+def profile_source(source, function, low, high, engines=('direct', 'clang'), v8=False):
+    result = {}
+    for engine in engines:
+        if engine == 'direct':
+            binary, manifest, names, stack_global = direct_module(source)
+        else:
+            with tempfile.TemporaryDirectory() as directory:
+                binary, manifest = clang_module(source, directory)
+            names, stack_global = None, 0
+        first, second = run(binary, manifest[function]['symbol'], (low, high),
+                            stack_global=stack_global, names=names)
+        result[engine] = {'values': [first['value'], second['value']], 'rows': per_iteration(first, second)}
+        if v8:
+            result[engine]['v8'] = v8_summary(binary, manifest[function]['symbol'], names=names)
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('source', nargs='?', default='benchmarks/borrowing/main.uni')
+    parser.add_argument('--function', default='verify')
+    parser.add_argument('--rounds', nargs=2, type=int, default=(0, 1024), metavar=('LOW', 'HIGH'))
+    parser.add_argument('--engine', action='append', choices=('direct', 'clang'))
+    parser.add_argument('--limit', type=int, help='Show only the heaviest N functions')
+    parser.add_argument('--v8', action='store_true',
+                        help='Also report TurboFan tier-up and inlining decisions under default tiering')
+    parser.add_argument('--json', action='store_true')
+    args = parser.parse_args()
+    result = profile_source(Path(args.source), args.function, *args.rounds, args.engine or ('direct', 'clang'), args.v8)
+    if args.json:
+        print(json.dumps({engine: {'values': item['values'], 'v8': item.get('v8'), 'totals': {k: float(v) for k, v in totals(item['rows']).items()},
+            'functions': {str(index): {k: (v if k == 'name' else float(v)) for k, v in row.items()}
+                          for index, row in item['rows'].items()}} for engine, item in result.items()}, indent=2))
+        return
+    for engine, item in result.items():
+        span = f'{args.function}({args.rounds[1]}) - {args.function}({args.rounds[0]})'
+        print(render(f'{engine}: executed instructions per round, {span}', item['rows'], args.limit))
+        if 'v8' in item:
+            v8 = item['v8']
+            print(f"V8 default tiering: TurboFan {len(v8['turbofan'])} functions, inlining {v8['totals']}, "
+                  f"budget caps {v8['budget_caps']}")
+            for caller, row in sorted(v8['callers'].items()):
+                print(f"  {caller}: inlined {row['inlined']}, no budget {row['no_budget']}, cold {row['cold']}"
+                      + (f"; not inlined: {', '.join(sorted(set(row['not_inlined'])))}" if row['not_inlined'] else ''))
+        print()
+
+
+if __name__ == '__main__':
+    main()
