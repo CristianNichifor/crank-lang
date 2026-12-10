@@ -469,6 +469,8 @@ class Interpreter:
                 try: self.block(n.attrs["body"], {n.value: element})
                 except Continue: continue
                 except Break: break
+        elif n.kind == "unsafe":
+            self.block(n.attrs["body"])
         elif n.kind == "with":
             self.capabilities.append((n.value, copy.deepcopy(self.expr(n.children[0]))))
             try: self.block(n.attrs["body"])

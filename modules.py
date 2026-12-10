@@ -8,6 +8,7 @@ from collections import OrderedDict
 import copy
 import hashlib
 import re
+from frontend import RAW_POINTER_TYPES
 from frontend import Parser, Checker, Node, Ty, Fault, Diagnostic, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT
 
 _RESERVED_NAME = re.compile(r"m\d+__")
@@ -226,6 +227,8 @@ class ModuleLoader:
         for n in decls.values():
             if n.attrs.get("export_core") and not in_core:
                 self.error("E002", "export(core) is only allowed in bundled core.* modules", n.token)
+            if n.attrs.get("foreign") and in_core:
+                self.error("E374", "core: modules cannot declare extern functions", n.token)
         self.core_only[path] = {name for name, n in decls.items() if n.attrs.get("export_core")}
         for name, node in decls.items():
             if node.kind == "fn":
@@ -254,7 +257,7 @@ class ModuleLoader:
             if not isinstance(t,Ty): return t
             name = t.name if t.name in parameters else mapping.get(t.name, t.name)
             known = (t.name in parameters or t.name in mapping or t.name in TYPES | {"IO"}
-                     or t.elem is not None)
+                     or t.elem is not None or t.name in RAW_POINTER_TYPES or t.name == "Opaque")
             if not known and (strict or argument or t.args):
                 code = "E130" if argument or t.args else "E102"
                 self.error(code, f"Unknown type {t.name} in this module", context.token)

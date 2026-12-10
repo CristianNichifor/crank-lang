@@ -305,6 +305,32 @@ def is_id(ty):
     return ty.name == "u32" and ty.size == "id"
 
 
+RAW_POINTER_TYPES = frozenset(("Ptr", "MutPtr"))
+_PLAIN_SCALARS = frozenset(("i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
+                            "isize", "usize", "f32", "f64", "bool"))
+
+
+def plain_pointee(ty):
+    """Plain data a raw pointer may address (UNSAFE-MODEL-DESIGN section 5.1)."""
+    if not isinstance(ty, Ty): return False
+    if ty.name in RAW_POINTER_TYPES:
+        return len(ty.args) == 1 and plain_pointee(ty.args[0])
+    if ty.name == "array": return plain_pointee(ty.elem)
+    if ty.args or ty.size is not None: return False
+    return ty.elem is None and (ty.name == "Opaque" or ty.name in _PLAIN_SCALARS)
+
+
+def in_core_collection(token):
+    """True for a source file inside the compiler's core: collection root."""
+    path = getattr(token, "file", None)
+    if not path: return False
+    from pathlib import Path
+    try:
+        return Path(path).resolve().parent == Path(__file__).resolve().parent / "core"
+    except OSError:
+        return False
+
+
 def type_operand(node):
     """Read an explicit named type operand from call-shaped syntax."""
     if node.kind == "name":
@@ -897,6 +923,12 @@ class Checker:
         if ty.name in self.generics:
             return None
         return self.records.get(ty.name)
+    def admitted_pointee(self, ty, node):
+        pointee = ty.args[0] if len(ty.args) == 1 else None
+        if pointee is None or not plain_pointee(pointee):
+            self.fail("E370", f"{ty.name} cannot address {pointee if pointee is not None else 'this type'}", node,
+                      "A raw pointer addresses Opaque or plain data: integers, floats, bool, fixed arrays of plain data, or another pointer.")
+        self.fail("E130", f"{ty.name}({pointee}) has no lowering until base:ptr operations land", node)
     def valid_type(self, ty, node, allow_slice=False):
         if mentions_ref(ty):
             if not allow_slice or not borrowed_type(ty):
@@ -911,6 +943,8 @@ class Checker:
         if ty.name not in ALLOCATOR_TYPES and mentions_arena(ty):
             self.fail("E172", "Arena cannot be embedded in another value type", node)
         if ty.args:
+            if ty.name in RAW_POINTER_TYPES:
+                self.admitted_pointee(ty, node)
             self.resolve_data_type(ty, node)
             return
         if ty.name in {"buffer", "slice", "array", "error"} and ty.elem is None:
@@ -1482,6 +1516,8 @@ class Checker:
             self.loop += 1; self.block(n.attrs["body"]); self.loop -= 1; self.scopes.pop()
             self.active_iteration = old_iteration
         elif n.kind == "unsafe":
+            if in_core_collection(n.token):
+                self.fail("E374", "core: modules cannot contain unsafe blocks", n)
             self.unsafe_depth += 1
             try: self.block(n.attrs["body"])
             finally: self.unsafe_depth -= 1
@@ -2138,7 +2174,6 @@ def native_only_feature_token(program):
     type_keys, nested_keys = _NATIVE_TYPE_KEYS, _NATIVE_NESTED_KEYS
     while pending:
         node = pop()
-        if node.kind == "unsafe": return node.token
         attrs = node.attrs
         nested = False
         for key, value in attrs.items():
@@ -2188,4 +2223,4 @@ def reject_foreign_features(program, target, evidence=None):
             token = (_declared_native_only_token(program) if evidence.certifies(program)
                      else native_only_feature_token(program))
     if token is not None:
-        raise Fault("E212", f"C interop and unsafe scopes require the native target; {target} is unsupported", token)
+        raise Fault("E212", f"C interop and native allocators require the native target; {target} is unsupported", token)

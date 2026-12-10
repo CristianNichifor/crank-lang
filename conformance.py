@@ -51,6 +51,7 @@ DIRECT_REQUIRED = {
     "examples/generic-functions.uni",
     "examples/borrowed-visitor.uni",
     "tests/pass/borrowed-access-exits.uni",
+    "tests/pass/unsafe-plain-block.uni",
     "tests/pass/borrowed-access-origins.uni",
     "tests/pass/borrowed-access-lifetimes.uni",
     "tests/trap/borrowed-access-index.uni",
