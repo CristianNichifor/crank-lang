@@ -141,7 +141,7 @@ diagnostic registry of docs/DESIGN-ORDER.md, branch `docs/design-order`):
   to itself, which breaks the reflexivity KEY-POLICIES.md requires. Float keys
   keep needing an explicit `keypolicy`; float `==` and `<` stay built in.
 - **Operators do not call user code.** `==` stays structural and `<` numeric;
-  user ordering is `a.cmp(b)`. Operator overloading is left open.
+  user ordering is `a.cmp(b)`. No operator overloading (decided, D1-1).
 - **Collections:** `core.key_map.Map(K,V,P)` keeps its policy. A built-in
   policy `TraitKey(K)`, valid when `K: Hash + Eq`, makes
   `key_hash(TraitKey(K), k)` lower to `K`'s `Hash.hash` in
@@ -398,7 +398,15 @@ fn apply(f: fn(i32) -> i32, x: i32) -> i32 { return f(x) }     // plain function
 Slices 1-4 are static only and touch no backend; slice 5 must land on four
 backends at once. Each slice carries its fixtures and benchmark part.
 
-Open: operator overloading (2.4); a `Copy` marker bound and associated
-constants; owning `dyn` and erased closures with an explicit allocator;
-whether shared (dictionary-passing) instances are needed to stay under the
-256-specialisation limit, to be decided from measurements.
+Decided (2026-12-10), from [DESIGN-ORDER.md](DESIGN-ORDER.md) section 5:
+
+- D1-1: no operator overloading; operators keep built-in meaning and user
+  ordering is `a.cmp(b)`.
+- D1-2: a `Copy` marker bound and associated constants wait until a library
+  slice needs one; bounded `T` stays possibly owning.
+- D1-3: owning `dyn` and erased closures are deferred; when added they take an
+  explicit allocator (E231).
+- D1-4: always specialise; dictionary-passing is revisited only if the
+  self-hosted compiler hits E183, with counts.
+- D1-5: `impl Trait` inferring one type argument is a recorded departure,
+  limited to unnameable closure types.
