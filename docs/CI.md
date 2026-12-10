@@ -67,6 +67,38 @@ Wasmtime 51.0.0 is installed using the two Linux wheel SHA-256 hashes in
 `scripts/ci_requirements.txt`; pip must refuse source builds or unmatched wheels.
 [Wasmtime release metadata](https://pypi.org/pypi/wasmtime/51.0.0/json)
 
+## Merge queue
+
+Batching pull requests into one CI run needs a GitHub merge queue on `dev`.
+`correctness.yml`, `benchmark-cachegrind.yml` and `benchmark-changes.yml`
+listen for `merge_group`, so the required checks `correctness (x64)`,
+`correctness (arm64)` and `cachegrind and paired timing (x64)` report on
+queue groups under the same names as on pull requests.
+
+1. Each pull request still runs its own checks; it must pass them before it
+   can join the queue.
+2. Queue it with `gh pr merge <number> --squash` (or the "Merge when ready"
+   button). With a queue enabled this adds the pull request to the queue
+   instead of merging it at once.
+3. GitHub builds a temporary `gh-readonly-queue/dev/...` branch that stacks
+   up to N queued pull requests on `dev` and runs the required checks once on
+   that combined head.
+4. When the group passes, each pull request lands on `dev` as its own squash
+   commit, in queue order.
+5. When a group fails, GitHub removes the failing pull request (bisecting the
+   group when it cannot tell which one failed) and retests the rest.
+
+Benchmark gates compare the queue's base, `github.event.merge_group.base_sha`,
+against the group head, so a group is gated on the combined change of every
+pull request in it. Pull request runs keep comparing against the pull
+request's base.
+
+Owner settings (repository settings, not this repository's files): enable
+"Require merge queue" on `dev` with the squash merge method, choose the
+maximum group size N, and keep the required checks above. The queue replaces
+the "require branches to be up to date" rule. GitHub offers merge queues on
+organization-owned repositories (public, or private with Enterprise Cloud).
+
 ## Local checks
 
 The full serial command remains:
@@ -192,8 +224,8 @@ release build executes more than 0.1% more instructions (`Ir`) than base; the
 failure message and the summary list every offending program. C ports are
 controls and are never gated; simulated D1/LL misses, branch mispredicts and
 the paired timing are report only. It runs on same-repository pull requests to
-`dev` (never forks), on pushes to `dev` and `bench/**`, and by hand. It is
-not a required check unless the owner makes it one in repository settings.
+`dev` (never forks), in the merge queue, on pushes to `dev` and `bench/**`,
+and by hand. It is a required check on `dev`.
 
 ### Reference compiler archive cache
 
