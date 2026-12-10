@@ -21,6 +21,8 @@ fn main() {
     let row: Row = [WIDTH]i32 {1, 2, 3, 4, 5, 6, 7, AREA}
     assert_eq(sum(row), 91)
     assert_eq(widen(2), 1099511627778)
+    let wide = BIG
+    assert_eq(wide + 3000000000, 1102511627776)
     let byte: u8 = SMALL
     assert_eq(byte, 255)
     assert_eq(NEGATIVE, -3)

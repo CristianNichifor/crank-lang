@@ -18,6 +18,7 @@ REJECTS = {
     "const-cycle.uni": "E707",
     "const-capability-type.uni": "E708",
     "type-alias-cycle.uni": "E709",
+    "const-declared-type.uni": "E103",
 }
 
 

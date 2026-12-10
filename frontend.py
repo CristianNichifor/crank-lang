@@ -584,7 +584,11 @@ def resolve_aliases_and_constants(nodes, diagnostics):
         if node.kind == "name" and node.value in values and node.value not in shadowed:
             # A constant reads as its literal value: context-typed like any
             # literal, already range-checked against its declared type.
+            # A constant reads as a literal of its declared type: the
+            # declaration, not the use site, decides the type.
+            ty = declarations[node.value].attrs["type"]
             node.kind, node.value, node.children = "literal", values[node.value], []
+            if ty != BOOL: node.attrs["constant_type"] = ty
             return node
         inner = shadowed
         if node.kind in {"fn", "type", "enum"}:
@@ -1329,13 +1333,13 @@ class Checker:
             self.require_viewable(got, node)
         if want.name == "error" and got.name != "error":
             return self.expect_type(want.elem, got, node)
-        if node.kind == "prefix" and node.value == "-" and node.children[0].kind == "literal" and type(node.children[0].value) in _NUMERIC_LITERAL_TYPES and want.name in NUMBERS and not is_id(want):
+        if node.kind == "prefix" and node.value == "-" and node.children[0].kind == "literal" and type(node.children[0].value) in _NUMERIC_LITERAL_TYPES and want.name in NUMBERS and not is_id(want) and "constant_type" not in node.children[0].attrs:
             literal = Node("literal", node.token, -node.children[0].value)
             self.expect_type(want, got, literal)
             node.attrs["resolved"] = want
             node.children[0].attrs["resolved"] = want
             return
-        if node.kind == "literal" and type(node.value) in _NUMERIC_LITERAL_TYPES and want.name in NUMBERS and not is_id(want):
+        if node.kind == "literal" and type(node.value) in _NUMERIC_LITERAL_TYPES and want.name in NUMBERS and not is_id(want) and "constant_type" not in node.attrs:
             if want.name.startswith("f") or type(node.value) is int:
                 if not want.name.startswith("f"):
                     low, high = _INTEGER_RANGES[want.name]
@@ -1815,6 +1819,8 @@ class Checker:
             n.attrs['borrowed_projection'] = True
             return source.elem
         if k == "literal":
+            if "constant_type" in n.attrs:
+                n.attrs["resolved"] = n.attrs["constant_type"]; return n.attrs["constant_type"]
             return BOOL if type(n.value) is bool else INT if type(n.value) is int else FLOAT if type(n.value) is float else STRING
         if k == "name":
             if n.value in self.active_iteration:
@@ -1951,7 +1957,7 @@ class Checker:
                 self.expect_type(at.elem, bt.elem, b)
                 return BOOL
             # Numeric literal on either side takes its peer's type.
-            if a.kind == "literal" and at.name in NUMBERS and bt.name in NUMBERS: self.expect_type(bt, at, a); at = bt
+            if a.kind == "literal" and "constant_type" not in a.attrs and at.name in NUMBERS and bt.name in NUMBERS: self.expect_type(bt, at, a); at = bt
             self.expect_type(at, bt, b)
             if n.value in {"and", "or"}: self.expect_type(BOOL, at, a); return BOOL
             if n.value in {"==", "!="}: return BOOL
