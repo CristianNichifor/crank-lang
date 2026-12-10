@@ -75,7 +75,7 @@ limits, not language-level memory quotas or async semantics.
 
 ## Scope and future adapters
 
-`using` passes a lexical context pointer; `IO {}` is currently an empty marker.
+`using` passes a lexical context pointer; `IO` has no runtime fields: its private `Stream` fields are checked and erased (SPEC.md, Host capability tokens).
 It does not select an arbitrary runtime, grant an unforgeable permission, or choose
 an allocator. Authority comes from the embedding application's supplied imports.
 No filesystem or network access is exposed by this contract.
