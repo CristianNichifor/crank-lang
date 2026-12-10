@@ -432,18 +432,21 @@ the existing benchmark programs are byte-identical.
 
 S1 progress (2026-12-10, branch `feat/atomics-s1`): `base/atomic.uni` gives
 the single-thread reference semantics of `cell`, `load`, `store`, `swap`,
-`compare_exchange` (all `T`) and `wrapping_add` (`u64` only) with
+`compare_exchange` and `wrapping_add` (all `T`) with
 `Order { relaxed, seq_cst }`; `tests/pass/atomic-cell.uni` agrees on the
 interpreter, native, Clang Wasm and Direct Wasm (exit 9). It is imported
 with today's loader as `import base.atomic.{...}`, which maps onto
 `base:atomic`. Differences from section 3 that the rest of S1 removes:
 mutating operations take `mut` cells (not read-only borrows), unit
 variants are written `Order.relaxed()`, native C uses plain accesses
-rather than `stdatomic.h`, and E760-E768 are not yet checked. The cell's
-field is `private`, so projection, equality and destructuring outside the
-module are already rejected, as E206 rather than E764
-(`tests/reject/atomic-cell-projection.uni`, `atomic-cell-equality.uni`);
-copying a cell (E761) is still accepted. The Wasm
+rather than `stdatomic.h`, and E760, E762, E763, E765, E767 and E768 are
+not yet checked. Projection, equality, printing and destructuring of a cell
+outside the module are E764 (`tests/reject/atomic-cell-projection.uni`,
+`atomic-cell-equality.uni`); binding or assigning a cell, or a record
+holding one, from a place is E761 (`atomic-cell-copy.uni`,
+`atomic-cell-field-copy.uni`). The `wrapping_add` intrinsic now wraps at
+every integer width (`tests/pass/wrapping-add-widths.uni`), and
+`atomic.wrapping_add` reaches it through `base/wrapping.uni`. The Wasm
 modules for that test decode with `llvm-objdump -d` to no atomic opcode
 and have no shared memory flag (Direct Wasm limits `01 01 01`, Clang Wasm
 `00 01`).
