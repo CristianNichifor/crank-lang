@@ -160,6 +160,23 @@ class ClosureTests(unittest.TestCase):
         self.assertEqual([line for line in result.stdout.splitlines() if not line.startswith('[')],
                          ['mod 5', 'mod 10', 'total 3'])
 
+    def test_generic_template_takes_record_and_generic_data_types(self):
+        source = ('type Point { x: i32 }\ntype Box(comptime T: Type) { value: T }\n'
+                  'fn identity(comptime T: Type, value: T) -> T { return value }\n'
+                  'fn each(comptime T: Type, items: []T, f: ref fn(T)) { for x in items { f(identity(T, x)) } }\n'
+                  'fn main() {\n    let ps = [2]Point{Point{x: 1}, Point{x: 2}}\n'
+                  '    let bs = [2]Box(i32){Box(i32){value: 7}, Box(i32){value: 8}}\n    let k: i32 = 3\n'
+                  '    each(Point, ps[0..2], fn [copy k](p: Point) { print("pt", p.x * k) })\n'
+                  '    each(Box(i32), bs[0..2], fn [copy k](b: Box(i32)) { print("box", b.value * k) })\n}\n')
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'main.uni'
+            path.write_text(source)
+            result = subprocess.run([sys.executable, 'uni.py', 'run', str(path)],
+                                    cwd=ROOT, capture_output=True, text=True, check=True)
+        self.assertEqual([line for line in result.stdout.splitlines() if not line.startswith('[')],
+                         ['pt 3', 'pt 6', 'box 21', 'box 24'])
+
     def test_specialised_diagnostics_use_user_names(self):
         _, _, _, diagnostics = compile_source(
             'fn apply(x: i32, f: ref fn(i32) -> i32) -> i32 {\n    let y: bool = f(x)\n    return 0\n}\n'
