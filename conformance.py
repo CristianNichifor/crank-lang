@@ -104,8 +104,6 @@ DIRECT_REQUIRED = {
     "tests/pass/io-order.uni", "tests/pass/raw-bytes.uni",
     "tests/pass/wasm-capability-scopes.uni", "tests/pass/wasm-host-io.uni",
     "tests/trap/bounds.uni", "tests/trap/cast.uni", "tests/trap/comptime-range.uni",
-    "tests/trap/numeric-f32-negative-zero-division.uni",
-    "tests/trap/numeric-f64-negative-zero-division.uni",
     "tests/trap/numeric-float-i64-exclusive-upper.uni",
     "tests/trap/numeric-float-infinity-cast.uni", "tests/trap/numeric-float-nan-cast.uni",
     "tests/trap/numeric-float-u64-exclusive-upper.uni",

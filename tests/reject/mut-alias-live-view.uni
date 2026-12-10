@@ -1,0 +1,8 @@
+// expect: E172
+fn fill(target: mut [4]i32) { target[0] = 9 }
+fn main() {
+    mut data = [4]i32 {1,2,3,4}
+    let seen = data.view()
+    fill(mut data)
+    print(seen)
+}

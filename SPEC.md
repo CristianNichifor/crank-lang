@@ -106,6 +106,17 @@ rejected if one has exclusive access. Mutable iteration blocks the original
 collection root; buffer iteration also blocks root access to keep its storage
 stable. These rules are conservative: disjoint indices are not proven independent.
 
+Mutable parameter exclusivity: for the duration of a call, the storage of a
+`mut` argument is reachable only through that parameter. No other argument of
+the call shares its root (E112, `Checker.call` in `frontend.py`, including roots
+nested in argument expressions and the `using` context), no read-only view of the
+root is live (E172), views cannot be stored in records or mutable bindings (E120,
+E170), and there are no mutable globals. Backends rely on this: Direct Wasm
+keeps a scalar `mut` parameter in a local and writes it back only around calls
+that lend it and before returning; emitted C declares scalar `mut` parameters
+`restrict`. A trap aborts the program, so a value not yet written back is never
+observed; an error return writes it back first.
+
 ### Hash primitives
 
 Four intrinsics exist for hashing and are the only integer operations that
@@ -422,6 +433,72 @@ select exactly the same additions. A selected addition is a 64-bit wrapping
 add on every backend, so even the unreachable overflow is defined and
 identical. No observable result, trap or output changes.
 
+### Proven check elision
+
+A backend may drop a bounds or overflow check only when the check provably
+cannot fail; the program then behaves exactly as with the check. Every proof
+below states the fact it records and the rule that withdraws it. A fact is
+withdrawn when any statement or later operand *may write* the index or local
+it names (`may_write`: assignment, `mut` lending, address capture), so a
+fact never survives a write it cannot see.
+
+Index proofs (Direct Wasm, `direct_wasm_memory.py`) record `(view, i, k)`,
+meaning `i + k < view.len`, for a usize local `i` and a cached stable view
+whose length cannot change in the function; or `(("limit", L), i, 0)`,
+meaning `i < L`.
+
+- Dominating length tests (`bound_facts`): a condition `i < s.len`,
+  `i + k < s.len`, `i + k <= s.len` (with `k >= 1`), or `k < s.len - i`
+  (directly or through a `let` bound to `s.len - i`) proves the fact inside
+  the guarded region: the right operand of `and`, a `while` body, and the
+  code after `if c { ...; return }` with the comparison negated. Operands are
+  checked usize values, so a comparison that evaluated compares exact
+  values. `s[i + k']` is then unchecked for `0 <= k' <= k`, and the
+  addition cannot overflow because it stays below a length. A fact is
+  dropped when another operand of the same condition may write the index.
+- Literal loop bounds for fixed arrays (`proven_array_index`): `i + k < L`
+  with a literal `L` proves `i < L - k`; an index `i + k'` into a fixed
+  array of `n >= limit + k'` elements needs no check. A literal index below
+  the array size needs none either. An index whose address was taken never
+  qualifies. Element addresses computed under such a fact are cached until a
+  statement may write the index.
+- Passed-check reuse (`sure_indexes`): a checked `s[i]` that the statement
+  evaluates on every path (operands that always run, only the left side of
+  `and`/`or`) leaves `(s, i, 0)` behind once the statement completes,
+  provided the statement cannot write `i`.
+- Refuted disjunctions (`refuted_indexes`): a false `a or b or c` evaluated
+  every disjunct, so an index check each disjunct always runs has passed. This
+  holds in the right operand of `or` and after `if a or b { ...; return }`.
+- Condition-undo rule: a fact learned from a condition holds only inside the
+  region the condition guards. The proven set is saved before the region and
+  restored after it (`and`/`or` operands, nested statement bodies, loop
+  bodies), except for facts every path through the statement established
+  and the negated condition of an early-returning `if`. A `while` condition's
+  facts enter the body only after the condition held in that iteration.
+- Exact steps: `i += k` with a fact `i + k' < len`, `0 <= k <= k' + 1`,
+  cannot overflow, because the result is at most a length.
+
+Range proofs (Direct Wasm, `direct_wasm.py`) compute an inclusive
+`(low, high)` per integer expression from types alone.
+
+- Operand type ranges (`value_range`, `exact`): a value lies inside its type,
+  a completed checked cast or operation inside its result type, and a literal
+  is its own range. `+`, `-` and `*` whose mathematical range fits the result
+  type run without overflow checks; a cast whose source range fits the target
+  runs without a check.
+- Immutable locals keep the range of their initializer. A mutable local
+  never has a recorded range, so no write can invalidate one.
+- Guard-narrowed casts (`learn_range`): after `if x < A or x > B { ...;
+  return }` the rest of the block sees `A <= x <= B`, for an immutable local or
+  an immutable scalar parameter; control only continues when every
+  comparison was false, and nothing can write the local.
+- Bounded steps (native, `bounded_accumulators` in `backend.py`): in a slice
+  loop, an unsigned sum whose only uses are `sum += narrow as T` grows by at
+  most the narrow maximum per statement and the trip count is fixed at entry.
+  One entry test `len <= (max - sum) / step` selects an unchecked copy of the
+  loop; when it fails the fully checked loop runs. Any other use of the sum,
+  or a nested loop around the statement, disqualifies it.
+
 ## Errors, capabilities, and allocation
 
 `!T` is either a T or an immutable UTF-8 string error. `fail("reason")` constructs
@@ -489,6 +566,11 @@ one physical sentinel element, and empty records retain one byte.
 Immutable numeric operation plans specify arithmetic and cast checks before C
 emission. Shift counts must be nonnegative and smaller than the operand bit width.
 Integer left shifts use checked multiplication; signed right shifts are arithmetic.
+Integer division and remainder trap on a zero divisor. `f32` and `f64` arithmetic
+follows IEEE 754 and never traps: `x / 0.0` is an infinity with the sign of `x`
+times the sign of the zero, `0.0 / 0.0` is NaN, NaN operands give NaN, and signed
+zeros are preserved. The interpreter, native, Clang Wasm and Direct Wasm agree,
+and all print a NaN as `nan`. Casting a NaN or an infinity to an integer traps.
 Access plans specify ordered index/range guards. Evaluation recipes sequence eager
 operands and constructors, stage owning arguments until all arguments finish,
 capture assignment destinations and original values before the RHS, capture returns
@@ -527,8 +609,9 @@ Supported types include bool, void results, and all numeric scalar types, preser
 64-bit usize. Supported operations include literals, local bindings/assignment,
 function calls and recursion, concrete generic specializations, if/while,
 break/continue, short-circuit and/or, checked arithmetic/casts, scalar comparisons,
-assert/assert_eq, and sqrt. Integer arithmetic never silently wraps; float division
+assert/assert_eq, and sqrt. Integer arithmetic never silently wraps; integer division
 by zero, invalid shifts, and invalid casts trap under the ordinary language rules.
+Float division is IEEE 754 and never traps.
 
 Stage 2 adds fixed arrays, records, non-owning enums, exhaustive matching,
 structural equality, mutable parameters, slice views/ranges, inferred-origin view

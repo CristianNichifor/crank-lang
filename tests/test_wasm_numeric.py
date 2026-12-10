@@ -230,10 +230,14 @@ process.stdout.write(JSON.stringify(results));
                          (1.5, 2.0), (1e30, 1e30), (1e308, 1e308)]:
                 x, y = (f32(a), f32(b)) if ty == "f32" else (a, b)
                 for op in ("+", "-", "*", "/"):
-                    expected = TRAP if op == "/" and y == 0 else {
-                        "+": lambda: x + y, "-": lambda: x - y,
-                        "*": lambda: x * y, "/": lambda: x / y}[op]()
-                    if expected != TRAP and ty == "f32":
+                    if op == "/" and y == 0:
+                        # IEEE 754; Python raises for a zero float divisor.
+                        expected = (math.nan if x != x or x == 0 else
+                                    math.copysign(math.inf, x) * math.copysign(1.0, y))
+                    else:
+                        expected = {"+": lambda: x + y, "-": lambda: x - y,
+                                    "*": lambda: x * y, "/": lambda: x / y}[op]()
+                    if ty == "f32":
                         expected = f32(expected)
                     cases.append((("arithmetic", op, ty), (a, b), expected))
         self.execute(cases)

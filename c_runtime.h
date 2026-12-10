@@ -61,7 +61,11 @@ void *memset(void *dst, int value, __SIZE_TYPE__ n) {
 #include <string.h>
 #include <math.h>
 static void uni_write(uni_str s) { fwrite(s.data, 1, (size_t)s.len, stdout); }
-static void uni_float(double x, int precision) { printf(precision == 32 ? "%.9g" : "%.17g", x); }
+static void uni_float(double x, int precision) {
+    // printf gives a NaN its sign bit; every backend prints a NaN as "nan".
+    if (x != x) { fputs("nan", stdout); return; }
+    printf(precision == 32 ? "%.9g" : "%.17g", x);
+}
 static void uni_integer(uni_i64 x, int is_unsigned) {
     if (is_unsigned) printf("%llu", (uni_u64)x); else printf("%lld", x);
 }
