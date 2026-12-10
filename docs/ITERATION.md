@@ -187,18 +187,22 @@ Code points of a 70-byte mixed-width `Text` (`points_for.uni` against
 
 | engine      | hand loop | for-in |
 |-------------|-----------|--------|
-| Direct Wasm | 3920      | 5020   |
+| Direct Wasm | 3920      | 4459   |
 | Clang Wasm  | 2137      | 2100   |
 
 Native, `verify(1000000)`, same native command: hand 1,200,242,550, for-in
 1,254,242,553 (it was 2.3x before small leaves called from another module
 were defined inline in the shared native header: each module compiles to its
 own object, so the impl methods were real calls). Clang folds the second read
-of the lead byte in `advance`; Direct Wasm does not, which is the remaining
-28%. A cursor that packs the decoded point with the next offset in one `u64`
+of the lead byte in `advance`. Direct Wasm now does too
+(`wasm_code.reuse_checked_byte_loads`): the checked load that opens the
+inlined `item` block still holds the byte when the inlined `advance` block
+starts, so the second length check and load become one `local.get` (5020
+before, 4459 after; the rest of the gap to the hand loop is the per-width
+branch chain that `advance` repeats). A cursor that packs the decoded point with the next offset in one `u64`
 (decode once) is slower on every Wasm engine: Direct Wasm 6368 with shifts,
 6752 with multiplies, 6854 even with the decoder forced inline; Clang Wasm
-2787. Open: Direct Wasm needs to reuse the lead byte load itself.
+2787.
 
 Mutable iteration, `(x + 7) % 97` over 64 `i32` skipping 32
 (`benchmarks/iteration/mut_for.uni` against `mut_hand.uni`, which indexes
