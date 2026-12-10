@@ -55,9 +55,9 @@ COMPOUND_ARGS = {
 COMPOUND = (
     ('sum_product', 'a: i32, b: i32, c: i32, d: i32', 'i32', 'return (a + b) * (c - d)'),
     ('traced_operands', 'a: i32, b: i32, c: i32, d: i32', 'i32',
-     'mut r: i32 = 0 with IO = IO {} { r = (say(1, a) + b) * (say(2, c) - d) } return r'),
+     'mut r: i32 = 0 with IO = stdio(host) { r = (say(1, a) + b) * (say(2, c) - d) } return r'),
     ('traced_arguments', 'a: i32, b: i32', 'i32',
-     'mut r: i32 = 0 with IO = IO {} { r = say(1, a + b) / say(2, a - b) } return r'),
+     'mut r: i32 = 0 with IO = stdio(host) { r = say(1, a + b) / say(2, a - b) } return r'),
     ('mixed_widths', 'a: i32, b: u8, c: i64', 'i64',
      'return (a as i64) * c + (b as i64) - ((b << 1) as i64)'),
     ('cast_inside', 'a: i64, b: i32', 'i32', 'return (a as i32) + b * 2'),
@@ -72,10 +72,10 @@ COMPOUND = (
     ('and_guards_overflow', 'a: i32, b: i32', 'bool', 'return a < 0 and a - b < 0'),
     ('or_guards_overflow', 'a: i32, b: i32', 'bool', 'return a > 0 or a * b > 0'),
     ('traced_and', 'a: i32, b: i32', 'bool',
-     'mut r = false with IO = IO {} { r = say(1, a) > 0 and say(2, a + b) > 0 } return r'),
+     'mut r = false with IO = stdio(host) { r = say(1, a) > 0 and say(2, a + b) > 0 } return r'),
     ('call_arguments', 'a: i64, b: i64', 'i64', 'return add3(a + b, a * b, a - b)'),
     ('traced_call_arguments', 'a: i64, b: i64', 'i64',
-     'mut r: i64 = 0 with IO = IO {} { r = add3(say64(1, a) + b, say64(2, a) * b, say64(3, a) - b) } return r'),
+     'mut r: i64 = 0 with IO = stdio(host) { r = add3(say64(1, a) + b, say64(2, a) * b, say64(3, a) - b) } return r'),
     ('nested_calls', 'a: i64, b: i32', 'i32', 'return narrow(a * 2) + narrow((b as i64) - 1)'),
     ('loop_condition', 'n: i32, step: i32', 'i32',
      'mut i: i32 = 0 mut acc: i32 = 0 while i * step < n { acc += i i += 1 if i > 40 { break } } return acc'),
@@ -116,7 +116,8 @@ def enumerate_compound_program():
     functions, cases = [COMPOUND_PRELUDE], []
 
     def define(name, params, result, body, args):
-        functions.append(f'export fn {name}({params}) -> {result} {{ {body} }}')
+        host = 'host: Host, ' if 'stdio(host)' in body else ''
+        functions.append(f'export fn {name}({host}{params}) -> {result} {{ {body} }}')
         cases.extend((name, name, None, tuple(a)) for a in args)
 
     for ty in INTEGERS:

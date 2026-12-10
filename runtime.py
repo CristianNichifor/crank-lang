@@ -64,6 +64,8 @@ class Arena:
     released: bool = False
     owner: object = None
     bound: bool = False
+    # Bytes charged to --memory-limit while this arena owns heap backing.
+    heap_charge: int = 0
     def __deepcopy__(self, memo): return self
 
 class RegionData:
@@ -130,6 +132,8 @@ class Buffer:
     prefix_length: int | None = None
     # Interpreter-private logical capacity; None means the physical len(data).
     capacity: int | None = None
+    # Bytes charged to --memory-limit for the heap slab this buffer owns.
+    heap_charge: int = 0
     def logical_capacity(self): return len(self.data) if self.capacity is None else self.capacity
     def __deepcopy__(self, memo): return self
     def __len__(self):
@@ -196,7 +200,7 @@ class Continue(Exception): pass
 
 class Interpreter:
     def __init__(self, checker, output=print, limit=200_000, input_reader=None, byte_writer=None,
-                 native_evidence=None):
+                 native_evidence=None, memory_limit=None):
         from frontend import reject_foreign_features
         reject_foreign_features(checker.program if hasattr(checker, "program") and not hasattr(checker, "exports") else checker,
                                 "interpreter", native_evidence)
@@ -218,6 +222,9 @@ class Interpreter:
         self.live = 0
         import time
         self.monotonic_ns = time.monotonic_ns  # the clock hook of time.monotonic; a test may replace it
+        # --memory-limit: live heap bytes, each block rounded to 16 as in the C runtime.
+        self.memory_limit = memory_limit
+        self.heap_bytes = 0
         self.identity_counter = 0
         self.temporaries = {}
         self.arena_slots = [None] * 8
@@ -362,6 +369,38 @@ class Interpreter:
     def region_data(self, arena, capacity, element, stride):
         return RegionData(arena, capacity, element, stride) if arena.backing is not None else [None] * capacity
 
+    def heap_fits(self, nbytes):
+        """Whether a heap block of nbytes fits the --memory-limit live-byte bound."""
+        return self.memory_limit is None or (nbytes + 15) & ~15 <= self.memory_limit - self.heap_bytes
+
+    def input_slab(self, length):
+        """Replay the compiled read_stdin slab schedule under --memory-limit.
+
+        Compiled code reads into a 4096-byte first slab and doubles it whenever
+        it fills, holding the old slab while it copies, and keeps the last
+        slab; this returns that slab's size, or None when a step would pass the
+        bound. Without a limit nothing is charged."""
+        if self.memory_limit is None: return length
+        capacity = used = 0
+        while True:
+            if used == capacity:
+                following = capacity * 2 if capacity else 4096
+                if following > 64 * 1024 * 1024: return capacity
+                if capacity + following > self.memory_limit - self.heap_bytes: return None
+                capacity = following
+            count = min(capacity - used, length - used)
+            if not count: return capacity
+            used += count
+
+    def heap_take(self, owner, nbytes):
+        if self.memory_limit is not None:
+            owner.heap_charge = (nbytes + 15) & ~15
+            self.heap_bytes += owner.heap_charge
+
+    def heap_return(self, owner):
+        self.heap_bytes -= owner.heap_charge
+        owner.heap_charge = 0
+
     def release(self, value, ty=None):
         if ty is not None and not owns(ty, self.checker.records):
             return
@@ -372,7 +411,9 @@ class Interpreter:
                 self.scrub_region(value)
                 value.released = True
                 self.arena_slots[value.slot] = None
-                if value.backing is None: self.live -= 1
+                if value.backing is None:
+                    self.live -= 1
+                    self.heap_return(value)
         elif isinstance(value, Buffer):
             self.temporaries.pop(id(value),None)
             if not value.released:
@@ -385,7 +426,9 @@ class Interpreter:
                     if value.arena.released: raise ValueError("Released arena")
                     value.arena.children -= 1
                     self.live -= 1
-                elif value.data: self.live -= 1
+                elif value.data:
+                    self.live -= 1
+                    self.heap_return(value)
                 value.data.clear()
         elif isinstance(value, (Result, EnumValue)): self.release(value.value)
         elif isinstance(value, dict):
@@ -624,6 +667,7 @@ class Interpreter:
                 if target != capacity and arena is not None:
                     if arena.released: raise ValueError("Released arena")
                     if charge > arena.budget - arena.used: continue
+                if target != capacity and arena is None and not self.heap_fits(target): continue
                 if target != capacity:
                     slab = self.region_data(arena, target, Ty("u8"), 1) if arena is not None and arena.backing is not None else bytearray(target)
                     if length:
@@ -641,6 +685,9 @@ class Interpreter:
                 arena.used += charge
                 if isinstance(slab, RegionData): slab.publish()
             if target != capacity and isinstance(destination.data, RegionData): destination.data.clear()
+            if target != capacity and arena is None:
+                self.heap_return(destination)
+                self.heap_take(destination, target)
             destination.data = slab
             self.live = live
             if source is not None:
@@ -655,6 +702,7 @@ class Interpreter:
         if capacity > (64 * 1024 * 1024) // stride: return Result(error='allocation failed')
         charge = 16 + ((capacity * stride + 15) & ~15)
         if arena is not None and charge > arena.budget - arena.used: return Result(error='allocation failed')
+        if arena is None and capacity and not self.heap_fits(capacity * stride): return Result(error='allocation failed')
         try:
             if arena is not None:
                 data = bytearray(capacity) if bytebuf and arena.backing is None else self.region_data(arena, capacity, element, stride)
@@ -667,8 +715,20 @@ class Interpreter:
             if isinstance(data, RegionData): data.publish()
             arena.children += 1
             self.live += 1
-        elif capacity: self.live += 1
+        elif capacity:
+            self.live += 1
+            self.heap_take(owner, capacity * stride)
         self.transfer(owner, self.resource_scopes[-1])
+        return result
+
+    def read_into(self, target, raw):
+        """Host input placed in the caller's allocator as one exact block."""
+        authority = self.ref(target.children[0]).get()
+        if not isinstance(authority, (Arena, SystemAllocator)): raise ValueError("Invalid allocator authority")
+        result = self.allocate_from(authority, Ty("u8"), len(raw))
+        if result.error is None:
+            for index, byte in enumerate(raw): result.value.data[index] = byte
+            result.value.initialized = len(raw)
         return result
 
     def call(self, n):
@@ -682,14 +742,19 @@ class Interpreter:
             capacity = self.expr(args[1] if bytebuf else args[2])
             return self.allocate_from(authority, element, capacity, bytebuf=bytebuf)
         if name == "view": return view_of(self.expr(args[0]))
-        if name == "read_stdin":
+        if name in {"read_stdin", "allocator_read_stdin"}:
             import sys
             if self.input_reader is None: return Result(error="input read failed")
             try: raw=self.input_reader(64*1024*1024+1)
             except OSError: return Result(error="input read failed")
             if len(raw)>64*1024*1024: return Result(error="allocation failed")
+            if name == "allocator_read_stdin": return self.read_into(args[0], raw)
+            capacity = self.input_slab(len(raw))
+            if capacity is None: return Result(error="allocation failed")
             result=Buffer(list(raw))
-            if raw: self.live+=1
+            if raw:
+                self.live+=1
+                self.heap_take(result, capacity)
             self.transfer(result,self.resource_scopes[-1])
             return Result(result)
         if name == "write_stdout":
@@ -699,18 +764,54 @@ class Interpreter:
             try: self.byte_writer(bytes(data))
             except OSError: return Result(error="output write failed")
             return Result()
+        if name in {"read_host_file", "allocator_read_host_file"}:
+            path = bytes(self.expr(args[-1]))
+            if 0 in path: return Result(error="file open failed")
+            import os
+            # os.open, like fopen and Node openSync, opens a directory; the read
+            # then fails, so every backend reports the same error text.
+            try: handle = os.open(path, os.O_RDONLY)
+            except OSError: return Result(error="file open failed")
+            try:
+                with open(handle, "rb", closefd=True) as source: raw = source.read(64*1024*1024+1)
+            except OSError: return Result(error="input read failed")
+            if len(raw)>64*1024*1024: return Result(error="allocation failed")
+            if name == "allocator_read_host_file": return self.read_into(args[0], raw)
+            result=Buffer(list(raw))
+            if raw: self.live+=1
+            self.transfer(result,self.resource_scopes[-1])
+            return Result(result)
+        if name == "write_host_file":
+            path = bytes(self.expr(args[0])); data = bytes(self.expr(args[1]))
+            if 0 in path: return Result(error="file open failed")
+            try: target = open(path, "wb")
+            except OSError: return Result(error="file open failed")
+            try:
+                with target: target.write(data)
+            except OSError: return Result(error="file write failed")
+            return Result()
+        if name == "write_stderr":
+            import sys
+            data=self.expr(args[0])
+            try:
+                sys.stderr.buffer.write(bytes(data)); sys.stderr.buffer.flush()
+            except OSError: return Result(error="output write failed")
+            return Result()
         if name in {"arena", "arena_from_slice"}:
             backing = self.ref(args[0].children[0]).get() if name == "arena_from_slice" else None
             budget = len(backing) if backing is not None else self.expr(args[0])
             if not budget: return Result(error="invalid arena size")
             if budget > 64 * 1024 * 1024: return Result(error="allocation failed")
+            if backing is None and not self.heap_fits(budget): return Result(error="allocation failed")
             slot = next((i for i in range(8) if self.arena_slots[i] is None
                          and self.arena_generations[i] < 0x7ffffff), None)
             if slot is None: return Result(error="allocation failed")
             self.arena_generations[slot] += 1
             arena = Arena(budget, self.arena_generations[slot], slot, backing=backing)
             self.arena_slots[slot] = arena
-            if backing is None: self.live += 1
+            if backing is None:
+                self.live += 1
+                self.heap_take(arena, budget)
             self.transfer(arena, self.resource_scopes[-1])
             return Result(arena)
         if name in {"arena_remaining", "arena_reset", "arena_reserve"}:
@@ -764,14 +865,16 @@ class Interpreter:
             return Result(buffer)
         if name == "bytebuf_with_capacity":
             capacity = self.expr(args[0])
-            if capacity > 64 * 1024 * 1024:
+            if capacity > 64 * 1024 * 1024 or not self.heap_fits(capacity):
                 return Result(error="allocation failed")
             try:
                 result = Result(Buffer(bytearray(capacity), prefix_length=0))
             except MemoryError:
                 return Result(error="allocation failed")
             self.transfer(result.value, self.resource_scopes[-1])
-            if capacity: self.live += 1
+            if capacity:
+                self.live += 1
+                self.heap_take(result.value, capacity)
             return result
         if name in {"bytebuf_reserve", "bytebuf_append_slice", "bytebuf_clear"}:
             destination = self.ref(args[0].children[0]).get()
@@ -790,7 +893,9 @@ class Interpreter:
             source = self.expr(args[0])
             length = len(source)
             if length or source.arena is not None:
-                result = Buffer(source.data, arena=source.arena, prefix_length=length, capacity=length)
+                result = Buffer(source.data, arena=source.arena, prefix_length=length, capacity=length,
+                                heap_charge=source.heap_charge)
+                source.heap_charge = 0
                 source.arena = None
                 source.data = []
                 source.prefix_length = 0
@@ -819,13 +924,15 @@ class Interpreter:
             element = self.resolve(n.attrs["resolved"].elem.elem)
             capacity = self.expr(args[1])
             stride = self.layouts.layout(element, "native64").size
-            if capacity > (64 * 1024 * 1024) // stride:
+            if capacity > (64 * 1024 * 1024) // stride or not self.heap_fits(capacity * stride):
                 return Result(error="allocation failed")
             try:
                 result = Buffer([None] * capacity, element_type=element)
             except MemoryError:
                 return Result(error="allocation failed")
-            if capacity: self.live += 1
+            if capacity:
+                self.live += 1
+                self.heap_take(result, capacity * stride)
             self.transfer(result, self.resource_scopes[-1])
             return Result(result)
         if name in BUFFER_MUTATION_INTRINSICS:
@@ -893,6 +1000,8 @@ class Interpreter:
             charge = 16 + ((minimum * stride + 15) & ~15)
             if arena is not None and (arena.released or charge > arena.budget - arena.used):
                 return Result(error="allocation failed")
+            if arena is None and not self.heap_fits(minimum * stride):
+                return Result(error="allocation failed")
             try:
                 slots = self.region_data(arena, minimum, destination.element_type, stride) if arena is not None and arena.backing is not None else [None] * minimum
                 for index in range(destination.initialized):
@@ -907,6 +1016,9 @@ class Interpreter:
             if isinstance(destination.data, RegionData): destination.data.clear()
             destination.data = slots
             destination.capacity = minimum
+            if arena is None:
+                self.heap_return(destination)
+                self.heap_take(destination, minimum * stride)
             self.live = live
             return result
         if name in {"buffer", "buffer_fill", "clone"}:
@@ -921,7 +1033,7 @@ class Interpreter:
                 length = self.expr(args[1])
                 seed = self.coerce(0, element, n)
             size = self.layouts.layout(element, "native64").size
-            if length > (64*1024*1024)//size: return Result(error="allocation failed")
+            if length > (64*1024*1024)//size or not self.heap_fits(length * size): return Result(error="allocation failed")
             scalar = element.name in NUMBERS or element.name == "bool"
             try:
                 if name == "clone":
@@ -933,7 +1045,9 @@ class Interpreter:
                     data = [copy.deepcopy(seed) for _ in range(length)]
             except MemoryError: return Result(error="allocation failed")
             result=Buffer(data)
-            if length: self.live+=1
+            if length:
+                self.live+=1
+                self.heap_take(result, length * size)
             self.transfer(result,self.resource_scopes[-1])
             return Result(result)
         if name in {"wrapping_add", "wrapping_mul"}:

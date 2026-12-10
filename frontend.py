@@ -176,7 +176,8 @@ class Diagnostic:
         lines = source.splitlines()
         line = lines[self.token.line - 1] if self.token.line <= len(lines) else ""
         caret = " " * (self.token.col - 1) + "^" * max(1, min(len(self.token.text), 30))
-        return (f"{filename}:{self.token.line}:{self.token.col}: error[{self.code}]: {self.message}\n"
+        severity = "warning" if self.code.startswith("W") else "error"
+        return (f"{filename}:{self.token.line}:{self.token.col}: {severity}[{self.code}]: {self.message}\n"
                 f"  {line}\n  {caret}" + (f"\n  help: {self.hint}" if self.hint else ""))
 
 class Fault(Exception):
@@ -258,7 +259,8 @@ def _integer_range(name):
 _INTEGER_RANGES = {name: _integer_range(name) for name in NUMBERS if not name.startswith("f")}
 TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "slab_reserve": 0, "arena_reserve": 1, "allocator_reserve": 1}
 ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
-ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity"}
+ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity",
+                        "allocator_read_stdin", "allocator_read_host_file"}
 ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_reserve", "arena_remaining", "arena_reset"}
 BUFFER_INDEXED_MUTATION_INTRINSICS = {"buffer_replace", "buffer_swap_remove"}
 BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow"} | BUFFER_INDEXED_MUTATION_INTRINSICS
@@ -270,7 +272,7 @@ BYTEBUF_INTRINSICS = BYTEBUF_MUTATION_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS
 RESERVED_DECLARATIONS = TYPES | {"key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "sqrt", "context",
                                  "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations", "identity_token",
-                                 "buffer_capacity", "Buffer", "read_stdin", "write_stdout", "__time_monotonic_ns",
+                                 "buffer_capacity", "Buffer", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file", "__time_monotonic_ns",
                                  "view", "IO", "Slab", "Id"} | SLAB_INTRINSICS | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
 
 
@@ -872,6 +874,7 @@ class Checker:
         self.functions, self.records, self.contexts = {}, {}, {}
         self.native_providers = {}
         self.diagnostics = []
+        self.warnings = []
         self.scopes = [{}]
         self.caps = []
         self.ret = VOID
@@ -901,7 +904,44 @@ class Checker:
     def display(self, declaration):
         name = declaration.attrs.get("display_name", declaration.value)
         return re.sub(r"\bm\d+__", "", name)
+    def capability_type(self, ty, seen=None):
+        """True if ty holds a core.host token (docs/STDLIB-DESIGN.md section 3)."""
+        if ty.name in {"ref", "slice", "buffer", "array", "error"} and ty.elem is not None:
+            return self.capability_type(ty.elem, seen)
+        declaration = self.records.get(ty.name)
+        if declaration is None or declaration.kind != "type": return False
+        if declaration.attrs.get("capability") and any(f.attrs.get("private") for f in declaration.children):
+            return True
+        seen = set() if seen is None else seen
+        if ty.name in seen: return False
+        seen.add(ty.name)
+        return any(self.capability_type(f.attrs["type"], seen) for f in declaration.children)
+    def io_literal(self, n, ty):
+        """IO's private Stream fields, which only core.host can fill.
+
+        The fields are checked and then erased: stream I/O still goes through
+        the fixed host imports, so IO keeps its empty runtime representation.
+        """
+        stream = next((d for d in self.records.values()
+                       if d.attrs.get("capability") and self.display(d) == "Stream"), None)
+        fields = n.attrs.get("capability_fields", n.attrs["fields"])
+        if stream is None or set(fields) != {"input", "output"}:
+            self.fail("E103", "Expected fields input, output", n)
+        for name in ("input", "output"):
+            self.expect_type(Ty(stream.value), self.expr(fields[name]), fields[name])
+        n.attrs["capability_fields"] = fields
+        n.attrs["fields"] = {}
+        return ty
+    def in_capability_module(self):
+        return self.current is not None and bool(self.current.attrs.get("capability_module"))
     def check_private_construction(self, declaration, node):
+        if declaration.attrs.get("capability") and not self.in_capability_module() \
+                and self.capability_type(Ty(declaration.value)):
+            self.fail("E141", f"{self.display(declaration)} is a host capability and cannot be constructed outside core.host", node,
+                      "Capabilities descend from the Host argument of main.")
+        if declaration.kind == "context" and declaration.attrs.get("intrinsic") and not self.in_capability_module():
+            self.fail("E141", "IO is bound only from a Host: IO = stdio(host)", node,
+                      "Take using IO, or declare fn main(host: Host) and bind with IO = stdio(host).")
         if declaration.kind == "type" and any(f.attrs.get("private") for f in declaration.children) \
                 and not self.same_module(declaration):
             self.fail("E206", f"{self.display(declaration)} has private fields and cannot be constructed here", node,
@@ -979,6 +1019,9 @@ class Checker:
         Strings, views, errors, contexts, ByteBuf and recursive nominal types are not storable.
         The traversal is iterative, so graph depth never consumes host stack.
         """
+        if node is not None and self.capability_type(element):
+            self.fail("E144", "Host capabilities cannot be stored in element storage", node,
+                      "Keep capabilities in locals, parameters and record fields.")
         info = self._storable(element, node)
         if info is None:
             return None
@@ -1302,6 +1345,14 @@ class Checker:
                         self.scopes[0][p.value] = Binding(p.attrs["type"], p.attrs["mutable"],
                             bool(p.attrs.get("readonly") and self.owns_value(p.attrs["type"])))
                     self.valid_type(self.ret, n, allow_slice=True)
+                    if n.attrs.get("export") and n.attrs.get("module_id", 0) == 0 and not self.in_capability_module():
+                        for p in params:
+                            if self.capability_type(p.attrs["type"]):
+                                self.fail("E143", "A host capability cannot be a parameter of a public export", p,
+                                          "Only main receives a Host; export a scalar adapter.")
+                        if self.capability_type(self.ret):
+                            self.fail("E144", "A host capability cannot escape through a public export", n,
+                                      "Keep capabilities in locals, parameters and record fields.")
                     if self.ret.name in ALLOCATOR_TYPES:
                         self.fail("E172", "Arena cannot be returned", n)
                     cap = n.attrs.get("using")
@@ -1609,6 +1660,8 @@ class Checker:
             if decl is not None and decl.kind == "enum": self.fail("E190", "Construct enums with Enum.Variant(payload)",n)
             if decl is None: self.fail("E102", f"Unknown record {n.value}", n)
             self.check_private_construction(decl, n)
+            if decl.kind == "context" and decl.attrs.get("intrinsic") and self.in_capability_module():
+                return self.io_literal(n, ty)
             fields = n.attrs["fields"]
             expected = {f.value for f in decl.children}
             if set(fields) != expected: self.fail("E103", f"Expected fields {', '.join(sorted(expected))}", n)
@@ -1667,6 +1720,8 @@ class Checker:
         if k == "cast":
             source = self.value_expr(n.children[0]); target = n.attrs["type"]
             self.valid_type(target, n)
+            if self.capability_type(source) or self.capability_type(target):
+                self.fail("E141", "Host capabilities cannot be cast", n)
             if is_id(target) or (is_id(source) and not n.attrs.get("id_index")):
                 self.fail("E249", "An Id is not a number: use id_index to read it; only slab_push creates one", n)
             if TASK_CANCEL in (source, target) and source != target and not n.attrs.get("task_internal"):
@@ -1710,6 +1765,8 @@ class Checker:
                 self.expect_type(at.elem, bt, b); return at.elem
             if n.value in {"==", "!="} and any(borrowed_type(t) for t in (at, bt)):
                 self.fail('E172', 'Borrowed descriptors have no equality or identity operation; inspect their pointees', n)
+            if n.value in {"==", "!="} and not self.in_capability_module() and any(self.capability_type(ty) for ty in (at, bt)):
+                self.fail("E141", "Host capabilities cannot be compared outside core.host", n)
             if n.value in {"==", "!="} and any(self.exposes_private(ty) for ty in (at, bt)):
                 self.fail("E206", "Cannot compare values that expose another module's private fields", n)
             if n.value in {"==", "!="} and any(
@@ -1774,7 +1831,12 @@ class Checker:
             if name == "system_allocator":
                 if args: self.fail("E108", "system_allocator expects no arguments", n)
                 return Ty("SystemAllocator")
-            arity = 3 if name == "allocator_reserve" else 2
+            arity = {"allocator_reserve": 3, "allocator_read_stdin": 1}.get(name, 2)
+            in_core = self.current is not None and bool(self.current.attrs.get("core_module"))
+            if name == "allocator_read_host_file" and not in_core:
+                self.fail("E204", f"{name} is reserved to core.* modules", n, "Use core.fs with the host.files capability.")
+            if name == "allocator_read_stdin" and "IO" not in self.caps and not in_core:
+                self.fail("E140", f"{name} requires using IO or a with IO block", n)
             if len(args) != arity: self.fail("E108", f"{name} expects {arity} arguments", n)
             target = args[0]
             if target.kind != "prefix" or target.value != "mut" or target.children[0].kind != "name":
@@ -1785,6 +1847,10 @@ class Checker:
                 self.fail("E172", "Expected SystemAllocator, Arena or borrowed Allocator", source)
             self.mutable(source, owning_ok=True)
             target.attrs["allocator_provider_type"] = provider
+            if name == "allocator_read_stdin": return Ty("error", Ty("buffer", Ty("u8")))
+            if name == "allocator_read_host_file":
+                self.expect_type(Ty("slice", Ty("u8")), self.expr(args[1], readonly_slice=True), args[1])
+                return Ty("error", Ty("buffer", Ty("u8")))
             if name == "allocator_reserve":
                 if args[1].kind != "name": self.fail("E108", "allocator_reserve expects an element type", args[1])
                 element = args[1].attrs.get("comptime_type", Ty(args[1].value))
@@ -1828,12 +1894,23 @@ class Checker:
             return Ty("usize") if name == "arena_remaining" else VOID
         if name in BYTEBUF_INTRINSICS:
             return self.bytebuf_call(name, args, n)
-        if name in {"read_stdin","write_stdout"}:
-            if "IO" not in self.caps: self.fail("E140",f"{name} requires using IO or a with IO block",n)
+        if name in {"read_host_file", "write_host_file"}:
+            if not (self.current is not None and self.current.attrs.get("core_module")):
+                self.fail("E204", f"{name} is reserved to core.* modules", n, "Use core.fs with the host.files capability.")
+            if len(args) != (1 if name == "read_host_file" else 2):
+                self.fail("E108", f"{name} expects a path" + ("" if name == "read_host_file" else " and a byte slice"), n)
+            for arg in args:
+                self.expect_type(Ty("slice", Ty("u8")), self.expr(arg, readonly_slice=True), arg)
+            return Ty("error", Ty("buffer", Ty("u8")) if name == "read_host_file" else VOID)
+        if name in {"read_stdin","write_stdout","write_stderr"}:
+            in_core = self.current is not None and bool(self.current.attrs.get("core_module"))
+            if name == "write_stderr" and not in_core:
+                self.fail("E204", "write_stderr is reserved to core.* modules", n, "Use io.write_stream with the host.stderr Stream.")
+            if "IO" not in self.caps and not in_core: self.fail("E140",f"{name} requires using IO or a with IO block",n)
             if name=="read_stdin":
                 if args: self.fail("E108","read_stdin takes no arguments",n)
                 return Ty("error",Ty("buffer",Ty("u8")))
-            if len(args)!=1: self.fail("E108","write_stdout expects one byte array, slice, or buffer",n)
+            if len(args)!=1: self.fail("E108",f"{name} expects one byte array, slice, or buffer",n)
             self.expect_type(Ty("slice",Ty("u8")),self.expr(args[0], readonly_slice=True),args[0])
             return Ty("error",VOID)
         if name == "view":
@@ -2119,8 +2196,25 @@ def compile_source(source):
         except RecursionError:
             parser.diagnostics.append(Diagnostic("E003", "Source nesting exceeds the prototype limit", parser.t))
             program = Node("program", parser.tokens[0])
-    checker = Checker(program)
     diagnostics = list(parser.diagnostics)
+    if not diagnostics and re.search(r"\b(?:Host|stdio)\b", source) \
+            and not any(node.kind == "import" for node in program.children):
+        # The prelude (Host, stdio) lives in core.host, so such sources go
+        # through the module loader with the source as an in-memory entry.
+        from modules import ModuleLoader
+        loader = ModuleLoader()
+        from pathlib import Path
+        entry = Path(__file__).resolve().parent / "<source>.uni"
+        loader.inline_sources[entry] = source
+        try:
+            with phase("checking"):
+                program, checker, diagnostics, _ = loader.load(entry)
+        except Fault as error:
+            return program, parser, Checker(program), [error.diagnostic]
+        except RecursionError:
+            return program, parser, Checker(program), [Diagnostic("E003", "Type or expression nesting exceeds the prototype limit", parser.t)]
+        return program, parser, checker, diagnostics
+    checker = Checker(program)
     for node in program.children:
         if node.kind=="import": diagnostics.append(Diagnostic("E203","Imports require file-based compilation; use the CLI for modules",node.token))
     if not diagnostics:

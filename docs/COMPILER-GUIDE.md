@@ -467,8 +467,8 @@ fn echo() -> !void using IO {
     return
 }
 
-fn main() -> !i32 {
-    with IO = IO {} {
+fn main(host: Host) -> !i32 {
+    with IO = stdio(host) {
         try echo()
     }
     return 0

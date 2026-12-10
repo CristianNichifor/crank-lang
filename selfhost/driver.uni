@@ -2,6 +2,7 @@ module selfhost.driver
 
 import lexer.{Token,lex}
 import core.owned_list.{List,as_slice}
+import core.host.{Host, stdio}
 
 fn drive() -> !void using IO {
     let source = try read_stdin()
@@ -13,8 +14,8 @@ fn drive() -> !void using IO {
     return
 }
 
-fn main() -> !i32 {
-    with IO = IO {} {
+fn main(host: Host) -> !i32 {
+    with IO = stdio(host) {
         // drive's locals have left scope on either outcome before this check.
         let outcome = drive()
         assert_eq(live_allocations(), 0)

@@ -1,6 +1,7 @@
 module examples.owned_packet_report
 
 import core.owned_list.{List,new,push,pop}
+import core.host.{Host, stdio}
 
 type Frame {
     tag: u8,
@@ -92,8 +93,8 @@ fn read_report() -> !PacketReport using IO {
     return summarize(move frames)
 }
 
-fn main() -> !void {
-    with IO = IO {} {
+fn main(host: Host) -> !void {
+    with IO = stdio(host) {
         let result = read_report()
         assert_eq(live_allocations(), 0)
         let report = try result

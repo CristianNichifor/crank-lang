@@ -579,11 +579,140 @@ one declared context; different contexts may be nested. User contexts cannot own
 buffers yet. Mutable fields require `mut`. `IO` is a built-in empty context.
 
 `read_stdin() -> !Buffer(u8)` and `write_stdout([]u8) -> !void` require `IO`.
+`core.io.read_stream(ref Stream, space: mut Allocator) -> !Buffer(u8)` and
+`core.io.write_stream(ref Stream, []u8) -> !void` need no context: the Stream
+token is the authority. Each checks its right first (`stream is not readable`,
+`stream is not writable`) and then the handle: stdin reads, stdout and stderr
+write. Results that allocate take the allocator explicitly: `read_stream` and
+`read_file` place the returned buffer in `space` (an Arena, a SystemAllocator
+or a forwarded Allocator); there is no implicit allocator. The `write_stderr` intrinsic behind the stderr handle and
+`core.host.stream_handle` are reserved to `core.*` modules (E204).
+`Host.files` is a `Files` token (private rights: 1 read, 2 write; rights only
+shrink through `core.host.files_read_only` / `files_write_only`).
+`core.fs.read_file(ref Files, space: mut Allocator, path: []u8) -> !Buffer(u8)` and
+`core.fs.write_file(ref Files, path: []u8, bytes: []u8) -> !void` check the
+right first (`files are not readable`, `files are not writable`), then fail
+with `file open failed` (missing file, denied by the OS, or a NUL byte in the
+path), `input read failed` (the file opened but a read failed, for example a
+directory) or `file write failed`; the text is the same on all four backends.
+A Wasm host without file access fails with `files are not available`.
+`write_file` creates or truncates. Reads share
+the stdin read-all loop and its 64 MiB ceiling. The `read_host_file`,
+`write_host_file` and `allocator_read_host_file` intrinsics are reserved to
+`core.*` modules (E204).
+
+Reading into an allocator. `read_stream` and `read_file` are
+`allocator_read_stdin(mut space)` and `allocator_read_host_file(mut space,
+path)`: the host writes straight into storage owned by `space`, with no
+temporary buffer and no second copy. Growth follows the allocator:
+
+- Arena: an arena is a fixed bump region and nothing else allocates during
+  the read, so the input is read into the arena's free tail and only the
+  bytes read are committed. A read of `n` bytes charges `16 + n` rounded up
+  to 16, the same as `allocator_reserve(mut space, u8, n)`; an empty input
+  charges the 16-byte header. Nothing is copied and no block is abandoned:
+  the waste is at most 15 padding bytes. If the tail fills before the input
+  ends the read fails with `allocation failed`, the arena's remaining bytes
+  and live count are unchanged, and the bytes written are zeroed.
+- SystemAllocator: the block doubles from 4096 bytes on Wasm and from 1 MiB
+  (lazily mapped) natively; each outgrown block is released before the next
+  read. The result reports `capacity == len`; the block behind it is smaller
+  than `max(first block, 2 * len)`, and growth copies fewer than `2 * len`
+  bytes in total (none natively below 1 MiB).
+- A native provider exposes no free tail: the input is read as for
+  SystemAllocator, copied once into an exact provider block, and the
+  temporary block is released.
+On Wasm, `core.fs` imports `env.file_open`, `file_read`, `file_write` and
+`file_close` (HOST-ABI.md) only when a program calls it.
 `buffer(T, usize)`, `buffer_fill(usize, value)`, `buffer_reserve(Item, usize)`
 and `clone` explicitly allocate; their allocator has
 process/Wasm-instance lifetime. A per-allocation 64 MiB ceiling provides predictable
 failure. Native uses malloc/free; Wasm uses a reusable free list over linear memory.
-There is no user allocator interface or total memory quota yet.
+There is no user allocator interface yet.
+
+### Memory limit
+
+`uni.py run`, `test` and `build` take `--memory-limit <bytes>`, one bound on
+live heap bytes with the same outcome on the interpreter, native, Clang Wasm and
+Direct Wasm. The value is an integer with an optional unit: `B`, `KiB`, `MiB`,
+`GiB` (powers of 1024) or `KB`, `MB`, `GB` (powers of 1000), e.g. `64MiB`.
+
+- Accounting: each live heap block is charged its request rounded up to a
+  multiple of 16 bytes, from allocation until release; a reused larger free
+  block is still charged its request. Heap-backed arena budgets count the same
+  way. `read_stdin` reads into a 4096-byte first slab that doubles whenever it
+  fills, so it is charged its slab schedule, including the old and new slab
+  while it copies, and keeps the last slab.
+- Failure: an allocation that would pass the bound fails with
+  `"allocation failed"` through the `!T` result of the allocating call, so it
+  is handled by `try` or `catch` at that line like any other failure. Nothing
+  traps and no failure is deferred.
+- Wasm pages: on a Wasm target the limit fixes linear memory (initial = maximum)
+  to `static_pages + ceil(2 * limit / 65536)` pages, at most 65536.
+  `static_pages` is the module's own stack and static data as built, everything
+  below its heap base rounded up to whole pages (Direct Wasm: the 64 KiB stack
+  plus its data pool; Clang Wasm: the initial memory wasm-ld lays out for stack
+  and data). The heap reserve doubles the limit because every live block also
+  carries a 16-byte allocator header. The page count is recorded in
+  `module.memory.json`.
+- `--wasm-memory-pages N` is deprecated: it keeps its meaning (fix memory to N
+  pages, with no byte accounting), prints a note pointing to `--memory-limit`,
+  and combining it with `--memory-limit` is a usage error.
+
+## Host capability tokens
+
+`core.host` holds the host capability tokens (stage 1 of
+docs/STDLIB-DESIGN.md, branch `docs/design-stdlib`). A token is an affine value
+of a `core.host` type whose fields are private: `Stream { handle: i32,
+rights: u32 }`, and `Host { stdin, stdout, stderr: Stream }`.
+
+- **One root.** `fn main(host: Host)` (or a root export, below) receives the
+  only `Host`. The entry
+  adapter rewrites it during module resolution to `fn main()` with a local
+  minted by `core.host.mint`, which is `export(core)` (E204 elsewhere). Every
+  backend therefore sees an ordinary record value and behaves identically.
+  `main` takes `()` or `(host: Host)`; any other parameter list is E143.
+- **Not exportable.** A token in a parameter of a public C or Wasm export
+  (an entry-module `export fn`) is E143; a token in its result, including
+  `!Stream`, is E144. The one exception is a leading `host: Host` on an
+  entry-module export: the host enters exports as it enters `main`, so the
+  same adapter mints it and removes it from the exported signature.
+- **Prelude.** `Host` and `stdio` are in scope in every non-core module
+  without an import (an explicit `import core.host.{Host, stdio}` still
+  works). `core.host` is loaded only when a module names one of them, so
+  import-less sources, including the playground and `compile_source`, can
+  declare `fn main(host: Host)`.
+- **Unforgeable.** Outside `core.host` a token cannot be constructed (E141),
+  cast (E141), compared (E141), have its fields read (E206) or be stored in
+  `Buffer`, array or other element storage (E144).
+- **Affine.** A token is moved, never copied: a second use after `move` and an
+  implicit copy are E160, as for owning values. Tokens own no storage, so they
+  add no cleanup. `ref` borrows one; `host.stdin` borrows a leaf.
+- **Rights only shrink.** `read_only` and `write_only` consume a `Stream` and
+  return one with `rights & mask`; `can_read` and `can_write` inspect it.
+  `take_stdin`, `take_stdout` and `take_stderr` consume the `Host` and yield
+  one leaf. No operation widens rights and no function returns a token from
+  nothing.
+- **`IO` migration.** `IO` has two private fields, `input: Stream` and
+  `output: Stream` (the design's `in` and `out`; `in` is a keyword). Only
+  `core.host` can fill them, and `stdio(host)` does so from the read right
+  of `host.stdin` and the write right of `host.stdout`, so
+  `with IO = stdio(host)` is the only way to bind `IO`. The checker type-checks the fields and then erases
+  them: `read_stdin` and `write_stdout` still use the fixed host imports
+  in this slice, so `IO` keeps its empty runtime representation and no
+  backend reads a handle. The literal `IO {}` is E141 everywhere outside
+  `core.host`, including `main`, tests and root exports; a test that needs
+  `IO` calls the code through `main` or an export that takes `Host`.
+  `print` stays capability-free as a diagnostic channel.
+- **Cost.** This slice adds no benchmark program: tokens are plain 8-byte
+  records with no host call of their own, and programs that do not import
+  `core.host` compile as before (`bench_changed.py` count gate against
+  `dev`). A program that takes `Host` runs `mint` and `stdio` once at
+  entry.
+
+Fixtures: `tests/exit/host-capabilities.uni` (the corpus checks its
+`// exit:` and `// output:` header), `tests/reject/host-*.uni`,
+`tests/test_host_capabilities.py`.
 
 ## Modules and target contract
 

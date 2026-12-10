@@ -3,6 +3,7 @@ module selfhost.parser_driver
 import parser.{Node,ParseResult,parse}
 import lexer.{Token,lex}
 import core.owned_list.{len,as_slice}
+import core.host.{Host, stdio}
 
 fn drive() -> !void using IO {
     let source = try read_stdin()
@@ -35,8 +36,8 @@ fn drive() -> !void using IO {
     return
 }
 
-fn main() -> !i32 {
-    with IO = IO {} {
+fn main(host: Host) -> !i32 {
+    with IO = stdio(host) {
         let outcome = drive()
         assert_eq(live_allocations(), 0)
         try outcome

@@ -1,6 +1,7 @@
 module examples.byte_report
 import core.bytes.{inspect}
 import core.io.{read_all}
+import core.host.{Host, stdio}
 
 fn report() -> !void using IO {
     let data = try read_all()
@@ -12,8 +13,8 @@ fn report() -> !void using IO {
     return
 }
 
-fn main() -> !i32 {
-    with IO = IO {} {
+fn main(host: Host) -> !i32 {
+    with IO = stdio(host) {
         try report()
     }
     assert(live_allocations() == 0)
