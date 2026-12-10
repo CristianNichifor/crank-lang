@@ -1,5 +1,5 @@
 module examples.word_count
-import core.map.{new, len, increment}
+import "core:map"
 
 // Counts whitespace-separated ASCII words with core.map. Prints the word
 // total, distinct words, the highest count and the sum of squared counts
@@ -7,7 +7,7 @@ import core.map.{new, len, increment}
 fn space(byte: u8) -> bool { return byte == 32 or byte == 10 or byte == 9 or byte == 13 }
 
 fn count(data: []u8) -> !void {
-    mut counts = try new(u32, 1024)
+    mut counts = try map.new(u32, 1024)
     mut words: u64 = 0
     mut most: u32 = 0
     mut squares: u64 = 0
@@ -21,13 +21,13 @@ fn count(data: []u8) -> !void {
         }
         if pos > start {
             let word = data[start..pos]
-            let seen = try increment(u32, mut counts, word, 1)
+            let seen = try map.increment(u32, mut counts, word, 1)
             words += 1
             squares += 2 * (seen as u64) - 1
             if seen > most { most = seen }
         }
     }
-    print("words", words, "distinct", len(u32, mut counts), "max", most, "squares", squares)
+    print("words", words, "distinct", map.len(u32, mut counts), "max", most, "squares", squares)
     return
 }
 

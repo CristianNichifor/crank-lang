@@ -1,16 +1,16 @@
 module workload.lexer
-import core.text.{Text, from_slice}
-import core.utf8.{validate}
-import core.owned_list.{List, new, push}
+import "core:text"
+import "core:utf8"
+import "core:owned_list"
 
 // kind: name=1, integer=2, '='=3, '+'=4, '*'=5, ';'=6, let=7.
-export type Token { kind: u8, spelling: Text, value: u64 }
+export type Token { kind: u8, spelling: text.Text, value: u64 }
 fn letter(b: u8) -> bool { return b >= 97 and b <= 122 }
 fn digit(b: u8) -> bool { return b >= 48 and b <= 57 }
-export fn tokenize(data: []u8) -> !List(Token) {
+export fn tokenize(data: []u8) -> !owned_list.List(Token) {
     if data.len > 65536 { return fail("source too large") }
-    try validate(data)
-    mut tokens = try new(Token)
+    try utf8.validate(data)
+    mut tokens = try owned_list.new(Token)
     mut i: usize = 0
     while i < data.len {
         let b = data[i]
@@ -38,8 +38,8 @@ export fn tokenize(data: []u8) -> !List(Token) {
             else { return fail("invalid character") }
             i += 1
         }
-        let spelling = try from_slice(data[start..i])
-        try push(Token, mut tokens, Token { kind: kind, spelling: move spelling, value: value })
+        let spelling = try text.from_slice(data[start..i])
+        try owned_list.push(Token, mut tokens, Token { kind: kind, spelling: move spelling, value: value })
     }
     return move tokens
 }
