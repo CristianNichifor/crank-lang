@@ -29,7 +29,7 @@ check it.
 | T8 | A property test is a test block with one `testing.Random` parameter. The generator is specified bit for bit, so all backends see the same inputs. |
 | T9 | `crank fmt` has one layout and no options and never changes the token sequence. `crank fix <rule>` is the only command that rewrites tokens; `fix-imports` becomes `crank fix imports`. |
 | T10 | The frontend is a library, `core:crank/*`, taking an explicit arena and no `IO`. The language server calls the real checker; there is no second analyser. |
-| T11 | Diagnostics take E800, E802, E805 to E814 from the E800-E819 block. |
+| T11 | Diagnostics take E800, E802, E805 to E817 from the E800-E819 block. |
 
 ## Goals, tied to Crank's
 
@@ -234,7 +234,7 @@ Rules:
    never hashed by a build.
 3. No lock, a root or file missing from it, or a digest that differs: E802,
    naming the path and both digests. An unlisted file read from a vendor
-   binding, or a `vendor.toml` file digest mismatch: E808.
+   binding, or a `vendor.toml` file digest mismatch: E811.
 4. `--unlocked` skips rule 3 for one command. The evidence file records
    `"locked": false` and `crank build --release --unlocked` prints a
    warning. There is no manifest key for it: an unpinned build is a choice
@@ -268,7 +268,7 @@ The evidence file `build.json`, next to `module.profile.json` and
 `module.memory.json` (`resource_profile.py:19-20`), records compiler
 identity, Clang version, flags, lock digest, `locked`, and the digest of every
 input and output. `crank build --reproduce-check` builds twice into separate
-directories and compares; a difference is E814 naming the first differing
+directories and compares; a difference is E817 naming the first differing
 artifact.
 
 Compared:
@@ -293,11 +293,11 @@ how one is chosen.
 1. Selection: `--profile`, else `[target.<name>] profile`, else
    `[build] profile`, else `hosted`. Never the environment, matching
    MEMORY-DESIGN ("No profile is read from the environment").
-2. `bounded` requires a memory limit from the flag or the manifest: E807 when
-   absent, and E807 when `--memory-limit` and `--wasm-memory-pages` are both
+2. `bounded` requires a memory limit from the flag or the manifest: E810 when
+   absent, and E810 when `--memory-limit` and `--wasm-memory-pages` are both
    given and disagree. The limit is written with units (`64MiB`); a bare
    number is rejected so nobody guesses bytes or pages.
-3. An invalid combination is E806 before any compilation: `freestanding`
+3. An invalid combination is E809 before any compilation: `freestanding`
    with a non-Wasm backend (today a `ValueError`, `resource_profile.py:27-28`),
    an unknown profile or an unknown target name.
 4. Source never tests the profile. There is no `when PROFILE == ...`. A
@@ -349,16 +349,16 @@ test "reads its input" using IO {
 3. No ambient authority. A test that needs `IO` writes `using IO` after the
    name and the runner supplies it (stdin is empty, stdout is captured).
    Today tests get `"using": None` (`ir.py:388`). A context the runner
-   cannot grant under the selected profile is E811. Allocators are obtained
+   cannot grant under the selected profile is E814. Allocators are obtained
    in the body exactly as in any function; `--memory-limit` applies.
-4. Test names are unique within a module: E810. The stable identity of a
+4. Test names are unique within a module: E813. The stable identity of a
    test is `<module path>::<name>`, not its index `__test_<i>`
    (`ir.py:389`), so adding a test does not rename the others in reports.
 5. **Zero cost when unused.** `crank build` and `crank run` do not lower test
    blocks at all: no `__test_` function, no export, no manifest entry. Today
    they are lowered in every build (`ir.py:383-390`) and exported
    (`backend.py:1470`, `direct_wasm.py:352`). `core:testing` reachable from a
-   non-test entry point is E812.
+   non-test entry point is E815.
 6. `crank test` with no path runs every test under `project:`; with a file
    or directory, those. Tests in named roots and in `core:` run only when
    their path is given. Each module with tests is its own program.
@@ -390,7 +390,7 @@ test "reverse twice is identity" (r: mut testing.Random) {
 ```
 
 1. A test with exactly one parameter of type `mut testing.Random` is a
-   property test. Any other parameter list is E810.
+   property test. Any other parameter list is E813.
 2. `testing.Random` is a plain record in `core:testing`: 256 bits of
    state and a `size` field. It allocates nothing and needs no capability,
    so property tests run under `freestanding`.
@@ -465,10 +465,10 @@ compare; that is the point of Crank's runner.
    the version that removes the old form.
 2. Rules at the start: `imports` (selective `core.*` imports to qualified
    collection imports; today `fix-imports`, `feat/collections:uni.py:261`,
-   warning E297), `visibility` (`export` to `pub`, E298), `method-calls`
-   (`value.method()` to a qualified call, E299), `sort-imports`.
+   warning E806), `visibility` (`export` to `pub`, E807), `method-calls`
+   (`value.method()` to a qualified call, E808), `sort-imports`.
 3. A rule that cannot prove the rewrite keeps meaning at some site leaves
-   that site alone and reports E813 there with the reason; it never guesses.
+   that site alone and reports E816 there with the reason; it never guesses.
 4. `crank fix` output is formatted. `crank fmt` never applies a fix.
 5. `uni.py fix-imports` stays as an alias for `crank fix imports` for as
    long as `uni.py` exists.
@@ -539,7 +539,7 @@ Module list as in `feat/collections:docs/COLLECTIONS.md:225-240`: `token`,
    lock as `crank build`. A lock mismatch is shown as E802 on the import
    line; the server still analyses the file on disk.
 4. Formatting calls `crank fmt`'s function in process. Code actions offer
-   `crank fix` rules for E297 to E299 at the warning's span.
+   `crank fix` rules for E806 to E808 at the warning's span.
 5. Stage 2, after the checker is ported, is the same server built on
    `core:crank`, compiled natively and to Wasm for editors that host Wasm.
 
@@ -572,41 +572,50 @@ Crank follows Go and Odin: parser in the standard library, one checker.
 | Lock verification cost in the artifact | none | none | none | none |
 | `hosted` | default | default | default | default |
 | `bounded` | live-byte counter in the allocation model (MEMORY-DESIGN, to build) | counter in `uni_allocate`, compiled only under `bounded` (to build) | initial pages = maximum pages (exists) | same (exists) |
-| `freestanding` | E806 | E806 today (`resource_profile.py:27`) | supported, artifact verified (`resource_profile.py:325`) | supported |
+| `freestanding` | E809 | E809 today (`resource_profile.py:27`) | supported, artifact verified (`resource_profile.py:325`) | supported |
 | Unit test entry | call the test function in process, fresh interpreter per test | one `tests` executable per module: `tests --run <index> [--seed S --size N]`, one child process per test so a trap ends only that test; replaces one Python `uni.py call` process per test (`uni.py:346`) | one module, one fresh instance per test under the existing Node host (`wasm-call.mjs`) | same host, module from the direct emitter; exports `__test_<i>` as today (`direct_wasm.py:352`) |
 | Property test | runner loops over seeds in Python, calling the test with a fresh `Random` | seed and size passed as two `u64` scalars to an exported adapter that builds the `Random` and calls the test; scalar-only exports are kept (`SPEC.md:328`) | same adapter as a Wasm export | same |
 | Test trap | `Fault` caught by the runner | non-zero exit or signal of the child | Wasm trap caught by the host | same |
 | `using IO` in a test | runner passes an empty reader and a capturing writer (`uni.py:27` `evaluate(..., input_reader=...)`) | child's stdin closed, stdout piped | host `env.write` import captures (`SPEC.md:674`) | same |
-| Vendor C binding | SKIP: the interpreter does not call C | linked from the binding's listed `.a` | linked if a wasm32 archive is listed, else E809 | E809: the direct emitter links no C objects |
+| Vendor C binding | SKIP: the interpreter does not call C | linked from the binding's listed `.a` | linked if a wasm32 archive is listed, else E812 | E812: the direct emitter links no C objects |
 | Non-test build | test blocks not lowered | no `__test_` symbols | no `__test_` exports | no `__test_` exports |
 | Reproducibility | step count | emitted C identical; binary needs `-ffile-prefix-map` | same as native for C; `.wasm` to be measured | `.wasm` identical |
 | `core:crank` | runs, slow; used for oracle tests against `frontend.lex` | primary target | builds freestanding | builds freestanding |
 
 ## Diagnostic codes
 
-`docs/design-order:docs/DESIGN-ORDER.md:146` reserves E800-E819 for packages
-and tooling and lists E801-E805 as allocated to the earlier plan (line 159).
-This design uses the block as follows. **The registry is not edited by this
-branch**; whoever merges should update line 146 and line 159 to match.
+`docs/design-order:docs/DESIGN-ORDER.md` reserves E800-E819 for packages
+and tooling. This design uses the block as follows, and the registry on
+`docs/design-order` records the same allocation.
+
+E296 (invalid `[collections]` table) belongs to the collections block,
+E290-E299, owned by `feat/collections`; this design only refers to it. The
+`crank fix` deprecation warnings move out of that block to E806-E808 so the
+collections block keeps E296 and leaves E297-E299 free. `feat/collections`
+still emits E297-E299 (`modules.py`, `uni.py --deprecations`); it renames
+them when it adopts this table.
 
 | Code | Meaning | Registry today |
 | --- | --- | --- |
 | E800 | invalid `crank.toml` outside `[collections]`: unknown table or key, wrong type | free |
-| E801 | not used: an unknown root is already E291 | allocated "unknown dependency"; to be released |
+| E801 | released: an unknown root is already E291 | was "unknown dependency"; released to the free pool |
 | E802 | lock missing, stale, or a file digest differs | allocated, same meaning |
-| E803 | not used: collection-name conflicts are E293/E296 | allocated; to be released |
-| E804 | not used: two versions cannot be expressed | allocated; to be released |
+| E803 | released: collection-name conflicts are E293/E296 | was "dependency name collision"; released to the free pool |
+| E804 | released: two versions cannot be expressed | was "two versions of a package"; released to the free pool |
 | E805 | `unsafe` or `extern` in a pinned root not listed in `allow-unsafe` | allocated, same meaning |
-| E806 | invalid profile, target name, or profile and backend combination | free |
-| E807 | `bounded` without a memory limit; limit without units; `--memory-limit` and `--wasm-memory-pages` disagree | free |
-| E808 | `vendor.toml` invalid, a listed file's digest differs, or an unlisted file is read | free |
-| E809 | vendor binding has no artifact for this target or backend | free |
-| E810 | invalid test declaration: duplicate name in a module, or a parameter list other than one `mut testing.Random` | free |
-| E811 | test declares a context the runner cannot grant under the selected profile | free |
-| E812 | `core:testing` reachable from a non-test entry point | free |
-| E813 | `crank fix` left a site unchanged because the rewrite is not provably meaning-preserving | free |
-| E814 | `--reproduce-check` found differing artifacts | free |
-| E815-E819 | unassigned | free |
+| E806 | warning: legacy selective import of a bundled `core.*` module; `crank fix imports` | free; was E297 on `feat/collections` |
+| E807 | warning: `export` or `export(core)`; `crank fix visibility` | free; was E298 on `feat/collections` |
+| E808 | warning: `value.method()` call; `crank fix method-calls` | free; was E299 on `feat/collections` |
+| E809 | invalid profile, target name, or profile and backend combination | free |
+| E810 | `bounded` without a memory limit; limit without units; `--memory-limit` and `--wasm-memory-pages` disagree | free |
+| E811 | `vendor.toml` invalid, a listed file's digest differs, or an unlisted file is read | free |
+| E812 | vendor binding has no artifact for this target or backend | free |
+| E813 | invalid test declaration: duplicate name in a module, or a parameter list other than one `mut testing.Random` | free |
+| E814 | test declares a context the runner cannot grant under the selected profile | free |
+| E815 | `core:testing` reachable from a non-test entry point | free |
+| E816 | `crank fix` left a site unchanged because the rewrite is not provably meaning-preserving | free |
+| E817 | `--reproduce-check` found differing artifacts | free |
+| E818-E819 | unassigned | free |
 
 ## Slice plan
 
@@ -619,15 +628,15 @@ reports no increase on the six benchmark programs.
 | --- | --- | --- | --- |
 | T-1 | `crank` launcher; `dev` command group; `--backend all` includes Direct Wasm; `crank env` | none | `crank <c>` and `uni.py <c>` give identical output for every existing command on `examples/semantics.uni`; `crank test --backend all` prints four backend tags per test |
 | T-2 | Baseline measurements this design left unchecked | T-1 | recorded in the PR with commands: (a) are `__test_` symbols present in a `--release` native binary and Direct Wasm module; (b) two Direct Wasm builds from two checkout paths compared with `cmp`; (c) the same for emitted C and the native binary |
-| T-3 | Test blocks not lowered outside `crank test`; test body is `!void`; `using IO` on tests; E810, E811 | T-2 | no `__test_` export in `crank build` output on all three compiled backends; artifact size of `examples/semantics.uni` does not grow; instruction-neutral |
+| T-3 | Test blocks not lowered outside `crank test`; test body is `!void`; `using IO` on tests; E813, E814 | T-2 | no `__test_` export in `crank build` output on all three compiled backends; artifact size of `examples/semantics.uni` does not grow; instruction-neutral |
 | T-4 | One runner module shared with `fuzz_differential.py`; native `tests` executable; DIVERGED and SKIP reporting | T-3 | a fixture with a deliberately backend-dependent test is reported DIVERGED; wall time of `crank test --backend native` on a 20-test file is lower than today's per-test `uni.py call`, both measured with the same command |
-| T-5 | `core:testing` `Random`, property tests, size halving, `testdata/seeds.toml`, E812 | T-4, `feat/collections` merged | the first 1000 draws for seed 0 are byte-identical on four backends; a seeded failing property reports the same `(seed, size)` on all four; a program not importing `core:testing` is instruction-neutral |
-| T-6 | `[build]`, `[target.*]`, `[test]`, `[package]`; E800, E806, E807; session-key fields | `feat/collections`, `feat/memory-limit` merged | rejection fixtures for each code; a build with no manifest performs zero manifest `stat` calls (counted with `strace -c -e trace=newfstatat,openat` filtered on `crank.toml`) |
+| T-5 | `core:testing` `Random`, property tests, size halving, `testdata/seeds.toml`, E815 | T-4, `feat/collections` merged | the first 1000 draws for seed 0 are byte-identical on four backends; a seeded failing property reports the same `(seed, size)` on all four; a program not importing `core:testing` is instruction-neutral |
+| T-6 | `[build]`, `[target.*]`, `[test]`, `[package]`; E800, E809, E810; session-key fields | `feat/collections`, `feat/memory-limit` merged | rejection fixtures for each code; a build with no manifest performs zero manifest `stat` calls (counted with `strace -c -e trace=newfstatat,openat` filtered on `crank.toml`) |
 | T-7 | `crank lock`, verification on read, `--unlocked`, E802, E805 | T-6 | one byte changed in a pinned file gives E802 naming it; compiler phase time for a program with a 50-file pinned root rises by less than the SHA-256 time of those files, measured with `profile --compiler` |
-| T-8 | `build.json`, `-ffile-prefix-map`, `--reproduce-check`, E814; CI grep for network modules | T-2 | `--reproduce-check` passes for the six benchmark programs on native, Clang Wasm and Direct Wasm from two checkout paths; instruction-neutral |
+| T-8 | `build.json`, `-ffile-prefix-map`, `--reproduce-check`, E817; CI grep for network modules | T-2 | `--reproduce-check` passes for the six benchmark programs on native, Clang Wasm and Direct Wasm from two checkout paths; instruction-neutral |
 | T-9 | `crank fmt` with contracts (a), (b), (c) | none | all three contracts hold for every `.uni` file under `examples/`, `tests/pass/`, `core/`, `selfhost/`; formatting the tree itself waits for a quiet point (DESIGN-ORDER D6.2) |
-| T-10 | `crank fix` with rules `imports`, `visibility`, `method-calls`, `sort-imports`; E813 | T-9, `feat/collections` | after each rule, lowered IR of every fixture is unchanged and the matching warning count is zero |
-| T-11 | Vendor verification: `vendor.toml` check, E808, E809, SKIP on other backends | T-7, a first real binding | tamper fixture gives E808; the binding's tests pass native and print SKIP elsewhere |
+| T-10 | `crank fix` with rules `imports`, `visibility`, `method-calls`, `sort-imports`; E816 | T-9, `feat/collections` | after each rule, lowered IR of every fixture is unchanged and the matching warning count is zero |
+| T-11 | Vendor verification: `vendor.toml` check, E811, E812, SKIP on other backends | T-7, a first real binding | tamper fixture gives E811; the binding's tests pass native and print SKIP elsewhere |
 | T-12 | `crank lsp` stage 1 with index sink | T-9 | diagnostics latency on the 10k-line program recorded; build with sink absent is neutral in `profile --compiler` |
 | T-13 | `core:crank/token`, `lexer`, `parser` under the collection names | `feat/collections`, memory D3 | token stream equals `frontend.lex` on every fixture; package builds with `--profile freestanding` |
 
@@ -647,4 +656,4 @@ Each has a recommendation; the design above already assumes it.
 | Q5 | Shrinking by size halving, or integrated shrinking of the draw sequence? | Size halving first: it needs no change to tests or to `Random`, and works identically on four backends. Revisit with data on how large reported failures are. |
 | Q6 | SHA-256 or BLAKE3 for the lock? | SHA-256: already used for foreign objects and source snapshots (`native_build.py:322`, `backend.py:1607`), no new dependency, and hashing is not on a measured hot path. |
 | Q7 | Should `crank build --release` refuse `--unlocked` outright? | Warn in this design; make it an error once T-7 has been in use for one release. |
-| Q8 | Do E801, E803 and E804 return to the free pool? | Yes, in the registry update that follows this design. |
+| Q8 | Do E801, E803 and E804 return to the free pool? | Yes; released here and in the `docs/design-order` registry. |
