@@ -383,7 +383,7 @@ Consequences for tasks:
   fails with the scope's cancellation error: `task cancelled`, or
   `deadline exceeded` when a deadline set the flag. Blocking or suspending library
   operations take the token through a derived capability,
-  `fs.cancellable(files, cancel)`, and fail with the same error. There are
+  `try fs.cancellable(files, cancel)`, and fail with the same error. There are
   no hidden cancellation points: every one is at a `try` in the source.
 - A task that has not started when the flag is set never runs; its handle
   joins as the scope's cancellation error. Moved arguments of never-started
@@ -695,7 +695,7 @@ unchanged semantics.
    in the handle would be deferred failure.
 2. **Token through derived capabilities or an extra parameter on every
    blocking function?** Recommended: derived capabilities
-   (`fs.cancellable(files, cancel)`), so library signatures do not double.
+   (`try fs.cancellable(files, cancel)`), so library signatures do not double.
 3. **Should `fail_fast` be the only policy?** Recommended: keep both and keep
    the argument mandatory; a hidden default contradicts the naming rule.
 4. **Typed errors before phase 4?** Recommended: do not block on it; reserve
