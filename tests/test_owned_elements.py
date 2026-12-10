@@ -92,6 +92,21 @@ fn run()->!usize {
 export fn probe()->usize {return run() catch 0}
 '''
 
+# A mut element argument lets the callee write and replace fields of the element.
+ELEMENT_ARGUMENT = '''type Holder { id: i32, bytes: Buffer(u8) }
+fn fill(n: usize)->!Buffer(u8) { mut b=try buffer_reserve(u8,n) return move b }
+fn regrow(h: mut Holder, n: usize)->!void { h.bytes=try fill(n) return }
+fn bump(h: mut Holder) { h.id+=1 }
+fn run()->!usize {
+    mut rows=try buffer_reserve(Holder,2)
+    try buffer_push(mut rows,Holder{id:2,bytes:try fill(2)})
+    bump(mut rows[0])
+    try regrow(mut rows[0], 5)
+    return (rows[0].id as usize)*100+buffer_capacity(rows[0].bytes)
+}
+export fn probe()->usize {return run() catch 0}
+'''
+
 
 class OwnedElementTests(unittest.TestCase):
     compile = helpers.ArenaDomainTests.compile
@@ -120,6 +135,9 @@ export fn probe()->usize {return keep() catch 0}
 '''
         source = REPLACE_THROUGH[:REPLACE_THROUGH.index('export fn probe')] + keep
         self.compare(source, 37)
+
+    def test_mut_element_argument_replaces_an_owning_field(self):
+        self.compare(ELEMENT_ARGUMENT, 3 * 100 + 5)
 
     def test_owning_field_replacement_requires_a_move(self):
         types = 'type Holder { id: i32, bytes: Buffer(u8) }\n'
