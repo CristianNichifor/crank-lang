@@ -1,6 +1,7 @@
 """Experimental language frontend: lossless tokens, AST, structured diagnostics."""
 from __future__ import annotations
 from dataclasses import dataclass, field, asdict
+import copy
 import difflib
 import re
 import affine
@@ -199,6 +200,7 @@ class Node:
             if isinstance(v, list): return [clean(x) for x in v]
             if isinstance(v, dict): return {k: clean(x) for k, x in v.items()}
             if isinstance(v, (Ty, affine.Affine)): return str(v)
+            if isinstance(v, StaticTable): return v.symbol
             return v
         return {"kind": self.kind, "line": self.token.line, "column": self.token.col, "file": self.token.file, "start": self.token.start, "end": self.token.end, "value": clean(self.value),
                 "children": clean(self.children), **clean(self.attrs)}
@@ -484,6 +486,272 @@ def lex(source, *, symbols=None, file="", _view=None):
     significant_symbols.append(NO_SYMBOL)
     return tokens, diagnostics
 
+
+_MODULE_CONSTANT_KINDS = frozenset({"const", "type_alias"})
+_CONSTANT_OWNING_NAMES = frozenset({"buffer", "ByteBuf", "Slab", "IO"}) | ALLOCATOR_TYPES
+
+
+def _evaluate_constant(node, ty, values, evaluate):
+    """Fold a constant initialiser with checked semantics in type ty."""
+    kind = node.kind
+    if kind == "literal" and type(node.value) in (int, bool):
+        value = node.value
+    elif kind == "name" and node.value in values:
+        value = evaluate(node.value, node)
+    elif kind == "prefix" and node.value == "-" and len(node.children) == 1:
+        value = -_evaluate_constant(node.children[0], ty, values, evaluate)
+    elif kind == "binary" and len(node.children) == 2:
+        left = _evaluate_constant(node.children[0], ty, values, evaluate)
+        right = _evaluate_constant(node.children[1], ty, values, evaluate)
+        op = node.value
+        if type(left) is bool or type(right) is bool:
+            if type(left) is not type(right) or op not in {"and", "or", "==", "!="}:
+                raise Fault("E705", f"Operator {op} is not a constant bool operation", node.token)
+            value = {"and": left and right, "or": left or right, "==": left == right, "!=": left != right}[op]
+            return value
+        if op in {"/", "%"} and right == 0:
+            raise Fault("E706", "Constant evaluation divides by zero", node.token)
+        if op in {"==", "!=", "<", ">", "<=", ">="}:
+            raise Fault("E705", "A comparison does not produce a constant of an integer type", node.token)
+        if op in {"<<", ">>"} and not 0 <= right < (64 if ty.name in {"i64", "u64", "usize"} else 8 if ty.name == "u8" else 32):
+            raise Fault("E706", f"Constant shift by {right} is outside {ty}", node.token)
+        if op == "/": value = abs(left) // abs(right) * (1 if (left < 0) == (right < 0) else -1)
+        elif op == "%": value = left - right * (abs(left) // abs(right) * (1 if (left < 0) == (right < 0) else -1))
+        elif op in {"+", "-", "*", "&", "|", "^", "<<", ">>"}:
+            value = {"+": left + right, "-": left - right, "*": left * right, "&": left & right,
+                     "|": left | right, "^": left ^ right, "<<": left << right, ">>": left >> right}[op]
+        else:
+            raise Fault("E705", f"Operator {op} is not allowed in a constant", node.token)
+    else:
+        raise Fault("E705", "A constant initialiser takes literals, other constants and arithmetic only", node.token)
+    if type(value) is int:
+        if ty == BOOL: raise Fault("E705", "A bool constant needs a bool initialiser", node.token)
+        low, high = _INTEGER_RANGES[ty.name]
+        if not low <= value <= high:
+            raise Fault("E706", f"Constant evaluation gives {value}, outside {ty}", node.token)
+    elif ty != BOOL:
+        raise Fault("E705", f"A {ty} constant needs an integer initialiser", node.token)
+    return value
+
+
+class StaticTable:
+    """Folded elements of a module-level constant array of scalars.
+
+    Every reference to the constant shares this one object, so a backend
+    emits the table once as read-only data and indexing it is a load.
+    symbol is stable across modules: importers of an exported table name the
+    same storage."""
+    __slots__ = ("name", "ty", "values", "symbol")
+    def __init__(self, name, ty, values):
+        import zlib
+        self.name, self.ty, self.values = name, ty, tuple(values)
+        digest = zlib.crc32(repr((name, str(ty), self.values)).encode())
+        self.symbol = f"uni_table_{name}_{digest:08x}"
+    def __deepcopy__(self, memo): return self
+    def __copy__(self): return self
+    def __repr__(self): return f"StaticTable({self.name}: {self.ty})"
+
+
+def static_table_node(node, table):
+    """Turn a reference node into a read of a static table."""
+    node.kind, node.value, node.children = "static_table", table.name, []
+    node.attrs["static_table"] = table
+    node.attrs["type"] = table.ty
+    return node
+
+
+def static_tables(nodes):
+    """Distinct static tables referenced from a node tree, in first-use order."""
+    found, stack = {}, list(nodes)
+    while stack:
+        value = stack.pop()
+        if isinstance(value, (list, tuple)): stack.extend(reversed(value)); continue
+        if isinstance(value, dict): stack.extend(value.values()); continue
+        if not isinstance(value, Node): continue
+        if value.kind == "static_table":
+            table = value.attrs["static_table"]
+            found.setdefault(table.symbol, table)
+        stack.extend(reversed(value.children))
+        stack.extend(v for v in value.attrs.values() if isinstance(v, (Node, list, tuple, dict)))
+    return list(found.values())
+
+
+def _evaluate_table(declaration, ty, values, evaluate):
+    """Fold the initialiser of a constant array of integers or bools."""
+    init = declaration.children[0]
+    if ty.elem is None or (ty.elem != BOOL and ty.elem.name not in _INTEGER_NAMES) or is_id(ty.elem):
+        raise Fault("E705", f"A constant array holds integers or bools, not {ty.elem}", declaration.token)
+    if type(ty.size) is not int:
+        raise Fault("E705", "A constant array needs a constant length", declaration.token)
+    if init.kind != "array":
+        raise Fault("E705", f"A constant array needs an array initialiser such as {ty} {{ ... }}", init.token)
+    if init.attrs["type"] != ty:
+        raise Fault("E103", f"Array initialiser of type {init.attrs['type']} does not match {ty}", init.token)
+    if len(init.children) != ty.size:
+        raise Fault("E103", "Array initializer length does not match its type", init.token)
+    return StaticTable(declaration.value, ty, [_evaluate_constant(item, ty.elem, values, evaluate) for item in init.children])
+
+
+def _statement_bindings(node):
+    """Names a statement binds for the rest of its block."""
+    if node.kind in {"bind", "param"}: return {node.value}
+    if node.kind == "destructure": return {field.value for field in node.attrs["pattern"].values()}
+    return ()
+
+
+def replace_constant_names(value, constants, substitute_type, shadowed=frozenset()):
+    """Rewrite constant references into typed literals under ordinary scoping.
+
+    constants maps a name to (value, declared type). A parameter, let,
+    destructuring, for or match binding of the same name hides the constant
+    for the rest of its scope; substitute_type(ty, shadowed) rewrites types.
+    """
+    if isinstance(value, Ty): return substitute_type(value, shadowed)
+    if isinstance(value, list):
+        scope = shadowed
+        out = []
+        for item in value:
+            out.append(replace_constant_names(item, constants, substitute_type, scope))
+            if isinstance(item, Node):
+                bound = constants.keys() & _statement_bindings(item)
+                if bound: scope = scope | bound
+        return out
+    if isinstance(value, tuple): return tuple(replace_constant_names(v, constants, substitute_type, shadowed) for v in value)
+    if isinstance(value, dict): return {k: replace_constant_names(v, constants, substitute_type, shadowed) for k, v in value.items()}
+    if not isinstance(value, Node): return value
+    node = value
+    if node.kind == "name" and node.value in constants and node.value not in shadowed:
+        # A constant reads as a literal of its declared type: the
+        # declaration, not the use site, decides the type.
+        literal, ty = constants[node.value]
+        if isinstance(literal, StaticTable): return static_table_node(node, literal)
+        node.kind, node.value, node.children = "literal", literal, []
+        if ty != BOOL: node.attrs["constant_type"] = ty
+        return node
+    inner = shadowed
+    if node.kind in {"fn", "type", "enum"}:
+        inner = shadowed | (constants.keys() & {p.value for p in [*node.attrs.get("params", ()), *node.attrs.get("type_params", ())]})
+    if node.attrs.get("payload_name") in constants: inner = inner | {node.attrs["payload_name"]}
+    # A for binding is visible in the body, not in the sequence it walks.
+    node.children = replace_constant_names(node.children, constants, substitute_type, shadowed if node.kind == "for" else inner)
+    if node.kind == "for" and node.value in constants: inner = inner | {node.value}
+    node.attrs = replace_constant_names(node.attrs, constants, substitute_type, inner)
+    return node
+
+
+def substitute_constant_sizes(ty, constants, token, shadowed=frozenset()):
+    """Replace integer constants named in array lengths, recursively."""
+    if not isinstance(ty, Ty): return ty
+    elem = substitute_constant_sizes(ty.elem, constants, token, shadowed) if ty.elem is not None else None
+    args = tuple(substitute_constant_sizes(a, constants, token, shadowed) for a in ty.args)
+    size = ty.size
+    if isinstance(size, affine.Affine) and (size.symbols & constants.keys()) - shadowed:
+        mapping = {}
+        for symbol in (size.symbols & constants.keys()) - shadowed:
+            if constants[symbol][1] == BOOL or isinstance(constants[symbol][0], StaticTable):
+                raise Fault("E705", f"Constant {symbol} is not an integer", token)
+            mapping[symbol] = constants[symbol][0]
+        size = size.substitute(mapping, token)
+        if not size.symbols: size = size.constant
+    if elem is ty.elem and args == ty.args and size is ty.size: return ty
+    return Ty(ty.name, elem, size, args)
+
+
+def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
+    """Replace transparent type aliases and module constants in one module.
+
+    Aliases are substituted into every type; constant references become
+    literals, so no initialiser code reaches a backend.
+    """
+    aliases = {n.value: n for n in nodes if n.kind == "type_alias"}
+    declarations = {n.value: n for n in nodes if n.kind == "const"}
+    resolved_aliases, resolving = {}, []
+
+    def alias(name, token):
+        if name in resolved_aliases: return resolved_aliases[name]
+        if name in resolving:
+            raise Fault("E709", f"Type alias {name} refers to itself", token)
+        resolving.append(name)
+        try: resolved_aliases[name] = substitute_type(aliases[name].attrs["type"], aliases[name].token)
+        finally: resolving.pop()
+        return resolved_aliases[name]
+
+    values, evaluating, tables = {}, [], {}
+
+    def evaluate(name, site):
+        if name in values: return values[name]
+        if name in evaluating:
+            raise Fault("E707", f"Constant {name} depends on itself", site.token)
+        declaration = declarations[name]
+        if declaration.attrs["type"].name == "array":
+            raise Fault("E705", f"Constant array {name} is not a scalar; index it inside a function", site.token)
+        evaluating.append(name)
+        try:
+            values[name] = _evaluate_constant(declaration.children[0], declaration.attrs["type"], declarations, evaluate)
+        finally: evaluating.pop()
+        return values[name]
+
+    def substitute_type(ty, token, shadowed=frozenset()):
+        if not isinstance(ty, Ty): return ty
+        if ty.name in aliases and ty.elem is None and ty.size is None and not ty.args:
+            return alias(ty.name, token)
+        elem = substitute_type(ty.elem, token, shadowed) if ty.elem is not None else None
+        args = tuple(substitute_type(a, token, shadowed) for a in ty.args)
+        size = ty.size
+        if isinstance(size, affine.Affine) and (size.symbols & declarations.keys()) - shadowed:
+            mapping = {}
+            for symbol in (size.symbols & declarations.keys()) - shadowed:
+                if declarations[symbol].attrs["type"] == BOOL or declarations[symbol].attrs["type"].name == "array":
+                    raise Fault("E705", f"Constant {symbol} is not an integer", token)
+                mapping[symbol] = evaluate(symbol, declarations[symbol])
+            size = size.substitute(mapping, token)
+            if not size.symbols: size = size.constant
+        if elem is ty.elem and args == ty.args and size is ty.size: return ty
+        return Ty(ty.name, elem, size, args)
+
+    for name, declaration in aliases.items():
+        try:
+            if name in TYPES or name in declarations: raise Fault("E709", f"Type alias {name} redeclares a name", declaration.token)
+            alias(name, declaration.token)
+        except Fault as e: diagnostics.append(e.diagnostic)
+    for name, declaration in declarations.items():
+        try:
+            ty = substitute_type(declaration.attrs["type"], declaration.token)
+            declaration.attrs["type"] = ty
+            if ty.name in _CONSTANT_OWNING_NAMES or ty.name in {"slice", "ref"}:
+                raise Fault("E708", f"A constant cannot hold the owning or capability type {ty}", declaration.token)
+            if ty.name == "array":
+                declaration.children[0].attrs["type"] = substitute_type(declaration.children[0].attrs.get("type"), declaration.token)
+                tables[name] = _evaluate_table(declaration, ty, declarations, evaluate)
+                continue
+            if ty != BOOL and ty.name not in _INTEGER_NAMES or is_id(ty):
+                raise Fault("E705", f"Constants of type {ty} are not supported; use an integer or bool", declaration.token)
+            evaluate(name, declaration)
+        except Fault as e: diagnostics.append(e.diagnostic)
+
+    constants = {name: (values[name], declarations[name].attrs["type"]) for name in values}
+    constants.update({name: (table, table.ty) for name, table in tables.items()})
+    def rewrite(value, shadowed):
+        return replace_constant_names(value, constants, lambda ty, hidden: substitute_type(ty, None, hidden), shadowed)
+
+    kept = [n for n in nodes if n.kind not in _MODULE_CONSTANT_KINDS]
+    for node in kept:
+        try: rewrite(node, frozenset())
+        except Fault as e: diagnostics.append(e.diagnostic)
+    if exports is not None:
+        # Importers read exported constants as typed literals and exported
+        # aliases as their target type; nothing reaches a backend.
+        constants = {name: (values[name], declarations[name].attrs["type"]) for name, node in declarations.items()
+                     if node.attrs.get("export") and name in values}
+        constants.update({name: (table, table.ty) for name, table in tables.items()
+                          if declarations[name].attrs.get("export")})
+        aliases = {name: resolved_aliases[name] for name, node in aliases.items()
+                   if node.attrs.get("export") and name in resolved_aliases}
+        if constants: exports["exported_constants"] = constants
+        if aliases: exports["exported_aliases"] = aliases
+    return kept
+
+
 class Parser:
     PRECEDENCE = {"catch": 1, "or": 2, "and": 3, "|": 4, "^": 5, "&": 6,
                   "==": 7, "!=": 7, "<": 8, ">": 8, "<=": 8, ">=": 8,
@@ -571,8 +839,13 @@ class Parser:
                 self.diagnostics.append(e.diagnostic)
                 nodes.append(Node("error", e.diagnostic.token))
                 if self.pos == start: self.take()
-                while self.t.kind != "eof" and self.t.text not in {"fn", "extern", "export", "type", "enum", "context", "test", "module", "import", "keypolicy"}: self.take()
-        return Node("program", self.tokens[0], children=nodes)
+                while self.t.kind != "eof" and self.t.text not in {"fn", "extern", "export", "type", "enum", "context", "test", "module", "import", "keypolicy", "const"}: self.take()
+        exports = {}
+        if any(n.kind in _MODULE_CONSTANT_KINDS for n in nodes):
+            nodes = resolve_aliases_and_constants(nodes, self.diagnostics, exports)
+        program = Node("program", self.tokens[0], children=nodes)
+        if exports: program.attrs.update(exports)
+        return program
     def decl(self):
         t = self.take()
         if t.text == "keypolicy":
@@ -590,7 +863,7 @@ class Parser:
                 if scope.text != "core": raise Fault("E002", "The only export scope is export(core)", scope)
                 self.expect(")")
             n = self.decl()
-            if n.kind not in {"fn", "foreign_allocator", "type", "context", "enum"}: raise Fault("E002", "Only functions, allocator descriptors, types, enums, and contexts can be exported", t)
+            if n.kind not in {"fn", "foreign_allocator", "type", "context", "enum", "const", "type_alias"}: raise Fault("E002", "Only functions, allocator descriptors, types, enums, contexts, constants and type aliases can be exported", t)
             n.attrs["export"] = True
             if scope is not None:
                 if n.kind != "fn": raise Fault("E002", "Only functions can use export(core)", t)
@@ -611,8 +884,16 @@ class Parser:
                 self.accept(","); self.accept(";")
             self.expect("}")
             return Node("enum",t,name,variants,attrs)
+        if t.text == "const":
+            name = self.ident()
+            self.expect(":"); ty = self.typ(); self.expect("=")
+            value = self.expr(); self.accept(";")
+            return Node("const", name, name.text, [value], {"type": ty})
         if t.text in {"type", "context"}:
             name = self.ident().text
+            if t.text == "type" and self.accept("="):
+                target = self.typ(); self.accept(";")
+                return Node("type_alias", t, name, attrs={"type": target})
             attrs = self.type_parameters() if t.text == "type" else {}
             self.expect("{")
             fields = []
@@ -723,20 +1004,38 @@ class Parser:
             borrowed = self.t.text == "borrow" and self.tokens[self.pos + 1].kind == "id"
             if borrowed: self.take()
             value = self.expr(record=False); self.expect("{"); arms = []
+            wildcard = None
+            if self.t.kind == "number" or self.t.text in {"-", "true", "false"} or (self.t.text == "_" and self.tokens[self.pos + 1].text == "{"):
+                if borrowed: raise Fault("E704", "match borrow requires an enum value", t)
+                return self.literal_match(t, value)
             while self.t.text != "}" and self.t.kind != "eof":
                 owner = self.t
+                if owner.text == "_" and self.tokens[self.pos + 1].text == "{":
+                    self.take(); wildcard = self.block(); self.accept(",")
+                    if self.t.text != "}": raise Fault("E700", "The wildcard arm _ must be the single last arm", owner)
+                    break
+                if owner.kind == "number" or owner.text in {"-", "true", "false"}:
+                    raise Fault("E701", "Literal arms cannot be mixed with variant arms", owner)
                 enum_type = self.typ()
                 self.expect("."); variant = self.ident()
-                binding = None
+                binding = None; nested = None
                 if self.accept("("):
-                    binding = self.ident().text; self.expect(")")
+                    if self.t.kind == "id" and self.tokens[self.pos + 1].text == ".":
+                        nested = self.nested_pattern()
+                    else: binding = self.ident().text
+                    self.expect(")")
                 attrs = {"enum": owner.text, "payload_name": binding}
                 if enum_type != Ty(owner.text):
                     attrs["enum_type"] = enum_type
-                arms.append(Node("arm", variant, variant.text, self.block(), attrs))
+                arm = Node("arm", variant, variant.text, self.block(), attrs)
+                if nested is not None: arm.attrs["nested"] = nested
+                arms.append(arm)
                 self.accept(",")
             self.expect("}")
+            if any("nested" in arm.attrs for arm in arms):
+                arms = self.group_nested_arms(arms, wildcard, borrowed)
             n = Node("match",t,children=[value],attrs={"arms":arms})
+            if wildcard is not None: n.attrs.update({"wildcard": True, "else": wildcard})
             if borrowed: n.attrs["borrowed"] = True
         elif text == "if":
             self.take()
@@ -787,6 +1086,85 @@ class Parser:
         if instance is not None:
             attrs["instance_type"] = instance
         return Node("record", token, token.text, attrs=attrs)
+    def nested_pattern(self):
+        """Parse the inner variant of a one-level nested arm (Expr.Unary(Op.Neg))."""
+        owner = self.t; inner_type = self.typ()
+        self.expect("."); variant = self.ident(); binding = None
+        if self.accept("("):
+            if self.t.kind == "id" and self.tokens[self.pos + 1].text == ".":
+                raise Fault("E703", "A match pattern may nest one level only", self.t)
+            binding = self.ident().text; self.expect(")")
+        attrs = {"enum": owner.text, "payload_name": binding}
+        if inner_type != Ty(owner.text): attrs["enum_type"] = inner_type
+        return Node("arm", variant, variant.text, [], attrs)
+    def group_nested_arms(self, arms, wildcard, borrowed):
+        """Fold the nested arms of one outer variant into one arm holding an inner match.
+
+        Each nesting level stays a visible tag test; a variant the inner arms
+        leave out runs the outer wildcard body, copied into the inner match.
+        """
+        grouped = []; inner_matches = {}
+        for arm in arms:
+            nested = arm.attrs.pop("nested", None)
+            if nested is None: grouped.append(arm); continue
+            nested.children = arm.children
+            key = (arm.attrs["enum"], arm.value)
+            if key not in inner_matches:
+                payload = f"@nested_{arm.token.start}"
+                inner = Node("match", arm.token, children=[Node("name", arm.token, payload)], attrs={"arms": []})
+                if wildcard is not None: inner.attrs.update({"wildcard": True, "else": copy.deepcopy(wildcard)})
+                if borrowed: inner.attrs["borrowed"] = True
+                inner_matches[key] = inner
+                arm.attrs["payload_name"] = payload; arm.children = [inner]
+                grouped.append(arm)
+            inner_matches[key].attrs["arms"].append(nested)
+        return grouped
+    def literal_match(self, t, value):
+        """Parse literal and range arms into one scrutinee binding and an if chain.
+
+        The checker validates the recorded arm ranges against the scrutinee type.
+        """
+        def bound():
+            token = self.take(); negative = token.text == "-"
+            number = self.take() if negative else token
+            if number.kind != "number" or not number.text.isdigit():
+                raise Fault("E701", "Match arms take integer or bool literals", number)
+            literal = Node("literal", number, int(number.text))
+            return (-literal.value, Node("prefix", token, "-", [literal])) if negative else (literal.value, literal)
+        name = f"@match_literal_{t.start}"
+        def scrutinee(token): return Node("name", token, name)
+        arms = []; ranges = []; wildcard = None
+        while self.t.text != "}" and self.t.kind != "eof":
+            token = self.t
+            if token.text == "_" and self.tokens[self.pos + 1].text == "{":
+                self.take(); wildcard = self.block(); self.accept(",")
+                if self.t.text != "}": raise Fault("E700", "The wildcard arm _ must be the single last arm", token)
+                break
+            if token.text in {"true", "false"}:
+                self.take(); low = high = int(token.text == "true"); kind = "bool"
+                condition = Node("binary", token, "==", [scrutinee(token), Node("literal", token, token.text == "true")])
+            elif token.kind == "number" or token.text == "-":
+                kind = "int"; low, low_node = bound(); high = low
+                if self.t.text == "..":
+                    self.take(); self.expect("=")
+                    high, high_node = bound()
+                    condition = Node("binary", token, "and", [Node("binary", token, ">=", [scrutinee(token), low_node]),
+                                                              Node("binary", token, "<=", [scrutinee(token), high_node])])
+                else:
+                    condition = Node("binary", token, "==", [scrutinee(token), low_node])
+            else:
+                raise Fault("E701", "Literal arms cannot be mixed with variant arms", token)
+            ranges.append([low, high, kind]); arms.append((token, condition, self.block()))
+            self.accept(",")
+        self.expect("}")
+        chain = wildcard or []
+        for token, condition, body in reversed(arms):
+            chain = [Node("if", token, children=[condition], attrs={"body": body, "else": chain, "literal_arm": True})]
+        binding = Node("bind", t, name, [value], {"mutable": False, "type": None})
+        return Node("if", t, children=[Node("literal", t, True)],
+                    attrs={"body": [binding, *chain], "else": [], "match_scope": True,
+                           "literal_match": {"arms": ranges, "wildcard": wildcard is not None}})
+
     def expr(self, minimum=0, record=True, applied_record=True):
         tokens = self.tokens
         t = self.take()
@@ -1189,13 +1567,13 @@ class Checker:
             self.require_viewable(got, node)
         if want.name == "error" and got.name != "error":
             return self.expect_type(want.elem, got, node)
-        if node.kind == "prefix" and node.value == "-" and node.children[0].kind == "literal" and type(node.children[0].value) in _NUMERIC_LITERAL_TYPES and want.name in NUMBERS and not is_id(want):
+        if node.kind == "prefix" and node.value == "-" and node.children[0].kind == "literal" and type(node.children[0].value) in _NUMERIC_LITERAL_TYPES and want.name in NUMBERS and not is_id(want) and "constant_type" not in node.children[0].attrs:
             literal = Node("literal", node.token, -node.children[0].value)
             self.expect_type(want, got, literal)
             node.attrs["resolved"] = want
             node.children[0].attrs["resolved"] = want
             return
-        if node.kind == "literal" and type(node.value) in _NUMERIC_LITERAL_TYPES and want.name in NUMBERS and not is_id(want):
+        if node.kind == "literal" and type(node.value) in _NUMERIC_LITERAL_TYPES and want.name in NUMBERS and not is_id(want) and "constant_type" not in node.attrs:
             if want.name.startswith("f") or type(node.value) is int:
                 if not want.name.startswith("f"):
                     low, high = _INTEGER_RANGES[want.name]
@@ -1358,12 +1736,69 @@ class Checker:
                             self.fail("E105", f"Function {n.value} may finish without returning {self.ret}", n)
                 except Fault as e: self.diagnostics.append(e.diagnostic)
         return self.diagnostics
+    def check_literal_match(self, n):
+        info = n.attrs["literal_match"]; body = n.attrs["body"]; arms = info["arms"]
+        self.expect_type(BOOL, self.expr(n.children[0]), n.children[0])
+        self.scopes.append({})
+        try:
+            direct = info.get("scrutinee")
+            if direct is None and arms and body[0].children[0].kind == "name":
+                # A plain scalar local is read by each arm test directly: no
+                # arm body runs between the tests, so no copy is needed.
+                candidate = body[0].children[0].value; hidden = body[0].value
+                found = next((scope[candidate] for scope in reversed(self.scopes) if candidate in scope), None)
+                if found is not None and (found.ty == BOOL or found.ty.name in _INTEGER_NAMES):
+                    def rename(e):
+                        if e.kind == "name" and e.value == hidden: e.value = candidate
+                        for child in e.children: rename(child)
+                    arm = body[1]
+                    while True:
+                        rename(arm.children[0])
+                        if not arm.attrs["else"] or len(arm.attrs["else"]) != 1 or not arm.attrs["else"][0].attrs.get("literal_arm"): break
+                        arm = arm.attrs["else"][0]
+                    del body[0]; info["scrutinee"] = direct = candidate
+            first = 0 if direct is not None else 1
+            if direct is None: self.stmt(body[0]); ty = self.lookup(body[0].value, n).ty
+            else: ty = self.lookup(direct, n).ty
+            if ty == STRING or (arms and ty != BOOL and ty.name not in _INTEGER_NAMES):
+                self.fail("E704", f"match cannot take a scrutinee of type {ty}", n, "Literal arms match integers, bytes and bool.")
+            if arms:
+                want = "bool" if ty == BOOL else "int"
+                low_bound, high_bound = (0, 1) if ty == BOOL else _INTEGER_RANGES[ty.name]
+                covered = []
+                for low, high, kind in arms:
+                    if kind != want: self.fail("E701", f"Match arm literal does not have type {ty}", n)
+                    if low > high or low < low_bound or high > high_bound:
+                        self.fail("E701", f"Match arm {low}..={high} is empty or outside {ty}", n)
+                    if any(low <= other_high and other_low <= high for other_low, other_high in covered):
+                        self.fail("E701", f"Match arm {low}..={high} overlaps an earlier arm", n)
+                    covered.append((low, high))
+                expected = low_bound
+                for low, high in sorted(covered):
+                    if low != expected: break
+                    expected = high + 1
+                exhaustive = expected == high_bound + 1
+                if not exhaustive and not info["wildcard"]:
+                    self.fail("E702", f"Non-exhaustive match on {ty}; add a wildcard arm _", n)
+                if exhaustive and not info["wildcard"] and not info.get("final_arm_untested"):
+                    # The last arm of a covering match needs no test, like the last variant arm.
+                    info["final_arm_untested"] = True
+                    parent = None; last = body[first]
+                    while last.attrs["else"]: parent, last = last, last.attrs["else"][0]
+                    if parent is None: body[first:] = [Node("if", last.token, children=[Node("literal", last.token, True)], attrs={"body": last.attrs["body"], "else": []})]
+                    else: parent.attrs["else"] = last.attrs["body"]
+            for statement in body[first:]:
+                try: self.stmt(statement)
+                except Fault as e: self.diagnostics.append(e.diagnostic)
+        finally: self.scopes.pop()
     def returns(self, body):
         for n in body:
             if n.kind == "return": return True
             if n.kind == "if" and self.returns(n.attrs["body"]) and self.returns(n.attrs["else"]): return True
             if n.kind in {"with", "unsafe"} and self.returns(n.attrs["body"]): return True
-            if n.kind == "match" and n.attrs["arms"] and all(self.returns(a.children) for a in n.attrs["arms"]): return True
+            if n.kind == "if" and n.attrs.get("literal_match") and self.returns(n.attrs["body"]): return True
+            if n.kind == "match" and (n.attrs["arms"] or n.attrs.get("wildcard")) and all(self.returns(a.children) for a in n.attrs["arms"]) \
+                    and (not n.attrs.get("wildcard") or self.returns(n.attrs["else"])): return True
         return False
     def block(self, body):
         self.scopes.append({})
@@ -1521,8 +1956,11 @@ class Checker:
                 arm.attrs.update({"tag":tag,"type":payload})
                 scope = {} if binding in {None,"_"} else {binding:Binding(payload,False,borrowed)}
                 self.scopes.append(scope); self.block(arm.children); self.scopes.pop()
-            missing = set(variants)-seen
+            if n.attrs.get("wildcard"): self.block(n.attrs["else"])
+            missing = set() if n.attrs.get("wildcard") else set(variants)-seen
             if missing: self.fail("E192", "Non-exhaustive match; missing " + ", ".join(sorted(missing)),n)
+        elif n.kind == "if" and n.attrs.get("literal_match"):
+            self.check_literal_match(n)
         elif n.kind in {"if", "while"}:
             self.expect_type(BOOL, self.expr(n.children[0]), n.children[0])
             if n.kind == "while": self.loop += 1
@@ -1615,7 +2053,11 @@ class Checker:
             if source.name != 'ref': self.fail('E172', 'Internal borrowed projection requires a reference', n)
             n.attrs['borrowed_projection'] = True
             return source.elem
+        if k == "static_table":
+            return n.attrs["static_table"].ty
         if k == "literal":
+            if "constant_type" in n.attrs:
+                n.attrs["resolved"] = n.attrs["constant_type"]; return n.attrs["constant_type"]
             return BOOL if type(n.value) is bool else INT if type(n.value) is int else FLOAT if type(n.value) is float else STRING
         if k == "name":
             if n.value in self.active_iteration:
@@ -1752,7 +2194,7 @@ class Checker:
                 self.expect_type(at.elem, bt.elem, b)
                 return BOOL
             # Numeric literal on either side takes its peer's type.
-            if a.kind == "literal" and at.name in NUMBERS and bt.name in NUMBERS: self.expect_type(bt, at, a); at = bt
+            if a.kind == "literal" and "constant_type" not in a.attrs and at.name in NUMBERS and bt.name in NUMBERS: self.expect_type(bt, at, a); at = bt
             self.expect_type(at, bt, b)
             if n.value in {"and", "or"}: self.expect_type(BOOL, at, a); return BOOL
             if n.value in {"==", "!="}: return BOOL

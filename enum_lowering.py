@@ -22,6 +22,9 @@ def lower_matches(ir):
                 binding = Node("bind",node.token,name,[value],{"resolved":ty,"type":ty,"mutable":False})
                 if borrowed: binding.attrs["borrow_alias"] = True
                 branches = []
+                if node.attrs.get("wildcard"):
+                    # The wildcard arm is the rest branch; every variant arm keeps its test.
+                    branches = block(node.attrs["else"]) or [Node("if",node.token,children=[Node("literal",node.token,True,attrs={"resolved":BOOL})],attrs={"body":[],"else":[]})]
                 for arm in reversed(node.attrs["arms"]):
                     arm_body = block(arm.children)
                     payload_name = arm.attrs["payload_name"]

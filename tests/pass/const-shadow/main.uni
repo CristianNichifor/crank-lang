@@ -1,0 +1,63 @@
+import limits.{LIMIT, COUNT}
+
+const LOCAL: i32 = 50
+
+type Pair { LIMIT: i32, LOCAL: i32 }
+enum Box { Full(i32), Empty }
+
+fn by_param(LIMIT: i32, LOCAL: i32) -> i32 { return LIMIT + LOCAL }
+
+fn by_let() -> i32 {
+    let before = LIMIT + LOCAL
+    let LIMIT = 1
+    let LOCAL = 2
+    return before + LIMIT + LOCAL
+}
+
+fn by_block() -> i32 {
+    mut total = 0
+    if true {
+        let LIMIT = 7
+        total = total + LIMIT
+    }
+    return total + LIMIT
+}
+
+fn by_for() -> i32 {
+    mut total = 0
+    let items = [COUNT]i32 {0, 1, 2}
+    for LIMIT in items { total = total + LIMIT }
+    for LOCAL in items { total = total + LOCAL }
+    return total
+}
+
+fn by_match(full: bool) -> i32 {
+    mut box = Box.Empty()
+    if full { box = Box.Full(9) }
+    match box {
+        Box.Full(LIMIT) { return LIMIT }
+        Box.Empty { return LIMIT }
+    }
+}
+
+fn by_destructure() -> i32 {
+    let Pair { LIMIT: LOCAL, LOCAL: LIMIT } = Pair { LIMIT: 4, LOCAL: 5 }
+    return LIMIT * 10 + LOCAL
+}
+
+fn sized() -> i32 {
+    let values: [COUNT]i32 = [COUNT]i32 {1, 2, 3}
+    return values[0] + values[1] + values[2]
+}
+
+fn main() {
+    assert_eq(by_param(1, 2), 3)
+    assert_eq(by_let(), 153)
+    assert_eq(by_block(), 107)
+    assert_eq(by_for(), 6)
+    assert_eq(by_match(true), 9)
+    assert_eq(by_match(false), 100)
+    assert_eq(by_destructure(), 54)
+    assert_eq(sized(), 6)
+    print(by_param(1, 2) + by_let() + by_block() + by_for() + by_match(true) + by_destructure() + sized())
+}

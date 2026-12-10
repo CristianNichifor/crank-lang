@@ -1,0 +1,81 @@
+enum Op { Add, Sub, Neg(i32), Halt }
+
+fn weight(op: Op) -> i32 {
+    match op {
+        Op.Add { return 1 }
+        Op.Neg(n) { return n }
+        _ { return 7 }
+    }
+}
+
+fn classify(byte: u8) -> i32 {
+    mut kind: i32 = 0
+    match byte {
+        48..=57 { kind = 1 }
+        65..=90 { kind = 2 }
+        97..=122 { kind = 2 }
+        95 { kind = 2 }
+        _ { kind = 3 }
+    }
+    return kind
+}
+
+fn sign(value: i32) -> i32 {
+    match value {
+        -2147483648..=-1 { return -1 }
+        0 { return 0 }
+        1..=2147483647 { return 1 }
+    }
+}
+
+fn pick(flag: bool) -> i32 {
+    match flag {
+        true { return 10 }
+        false { return 20 }
+    }
+}
+
+fn doubled(value: i32) -> i32 {
+    match value * 2 {
+        0..=9 { return 1 }
+        _ { return 2 }
+    }
+}
+
+fn countdown(start: i32) -> i32 {
+    mut left = start
+    mut steps: i32 = 0
+    while left > 0 {
+        match left {
+            1 { left = 0 }
+            2..=10 { left = left - 2 }
+            _ { left = left - 10 }
+        }
+        steps = steps + 1
+    }
+    return steps
+}
+
+fn main() {
+    assert_eq(doubled(4), 1)
+    assert_eq(doubled(5), 2)
+    assert_eq(countdown(25), 5)
+    assert_eq(weight(Op.Add()), 1)
+    assert_eq(weight(Op.Sub()), 7)
+    assert_eq(weight(Op.Neg(5)), 5)
+    assert_eq(weight(Op.Halt()), 7)
+    assert_eq(classify(48), 1)
+    assert_eq(classify(57), 1)
+    assert_eq(classify(58), 3)
+    assert_eq(classify(65), 2)
+    assert_eq(classify(95), 2)
+    assert_eq(classify(122), 2)
+    assert_eq(classify(0), 3)
+    assert_eq(classify(255), 3)
+    assert_eq(sign(-9), -1)
+    assert_eq(sign(0), 0)
+    assert_eq(sign(4), 1)
+    assert_eq(pick(true), 10)
+    assert_eq(pick(false), 20)
+    print(weight(Op.Halt()) + classify(66) * 10 + sign(-3) + pick(true) * 100)
+}

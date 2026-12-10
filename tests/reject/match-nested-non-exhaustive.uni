@@ -1,0 +1,9 @@
+enum Op { Neg, Not }
+enum Token { Operator(Op), End }
+
+fn main() {
+    match Token.End() {
+        Token.Operator(Op.Neg) { print(1) }
+        Token.End { print(0) }
+    }
+}

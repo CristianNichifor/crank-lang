@@ -97,6 +97,7 @@ class DirectWasmBackend:
         self.memory = False
         self.equalities = {}
         self.strings = {}
+        self.tables = {}
         self.pool_end = STACK_TOP
         self.needs_allocator = False
         self.identity_global = None
@@ -128,6 +129,23 @@ class DirectWasmBackend:
             self.strings[data] = self.pool_end
             self.pool_end += len(data)
         return self.strings[data], len(data)
+
+    def intern_table(self, table, node):
+        """Place a static table in the data pool, aligned like its type."""
+        if table.symbol not in self.tables:
+            layout = self.layouts.layout(table.ty, "wasm32")
+            stride = self.layouts.layout(table.ty.elem, "wasm32").size
+            if layout.size != stride * len(table.values):
+                self.fail(node, f"unexpected layout for static table {table.ty}")
+            elem = table.ty.elem
+            signed = elem.name.startswith("i")
+            data = b"".join(int(v).to_bytes(stride, "little", signed=signed) for v in table.values)
+            start = -(-self.pool_end // layout.alignment) * layout.alignment
+            if start + len(data) > 1 << 32:
+                self.fail(node, "static data exceeds wasm32 address space")
+            self.tables[table.symbol] = (start, data)
+            self.pool_end = start + len(data)
+        return self.tables[table.symbol][0]
 
     def fail(self, node, message):
         raise Fault("W001", "Direct Wasm: " + message, node.token)
@@ -180,7 +198,7 @@ class DirectWasmBackend:
         statements = {"bind", "destructure", "assign", "return", "expr", "with", "defer", "drop", "if", "while", "for", "break", "continue"}
         expressions = {"literal", "name", "binary", "prefix", "cast", "call",
                        "array", "record", "variant", "member", "index", "slice",
-                       "enum_is", "enum_take", "enum_borrow", "deref"}
+                       "enum_is", "enum_take", "enum_borrow", "deref", "static_table"}
         allocation_calls = {"buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
                             "arena", "arena_from_slice", "arena_reserve", "arena_remaining", "arena_reset",
                             "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity",
@@ -196,6 +214,8 @@ class DirectWasmBackend:
             self.type(n.attrs["resolved"], n, allow_void=True)
             if n.kind == "literal" and n.attrs["resolved"].name == "str":
                 self.intern_string(n.value, n)
+            if n.kind == "static_table":
+                self.intern_table(n.attrs["static_table"], n)
             if n.kind == "prefix" and n.value not in {"-", "!", "mut", "try", "move", "ref"}:
                 self.fail(n, f"unsupported prefix {n.value}")
             if n.kind == "call":
@@ -325,6 +345,9 @@ class DirectWasmBackend:
                 self.result_globals = {ty: self.module.declare_global(ty, 0) for ty in ("i32", "i64")}
                 self.failure_globals = (self.module.declare_global("i32", 0), self.module.declare_global("i64", 0))
             for data, offset in self.strings.items():
+                if data:
+                    self.module.add_data(offset, data)
+            for offset, data in self.tables.values():
                 if data:
                     self.module.add_data(offset, data)
             if self.needs_allocator:

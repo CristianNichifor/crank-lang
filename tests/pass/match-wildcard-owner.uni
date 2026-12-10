@@ -1,0 +1,26 @@
+enum Packet { Empty, Bytes(Buffer(u8)), Count(i32) }
+
+fn size(packet: Packet) -> i32 {
+    match move packet {
+        Packet.Count(n) { return n }
+        _ { return -1 }
+    }
+}
+
+fn only_rest(value: i32) -> i32 {
+    match value {
+        _ { return value + 1 }
+    }
+}
+
+fn owned() -> !i32 {
+    let bytes = try buffer_fill(2, 7 as u8)
+    return size(Packet.Bytes(move bytes))
+}
+
+fn main() {
+    assert_eq(owned() catch 0, -1)
+    assert_eq(size(Packet.Empty()), -1)
+    assert_eq(size(Packet.Count(4)), 4)
+    print(only_rest(41))
+}
