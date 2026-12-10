@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from frontend import Fault, Ty, VOID, BOOL, NUMBERS
 from ir import lower, _lower_owned_fresh
 from ownership import owns
-from backend_arena import uses_arena, uses_fixed_regions, uses_allocator_authority, uses_native_providers
+from backend_arena import uses_arena, uses_regions_and_authority, uses_native_providers
 from backend_layouts import BackendLayouts, Scalar, Pointer, Reference, Array, Struct, Union, SCALARS
 from backend_cleanup import (DestructionPlans, ReleaseArena, ReleaseNativeProvider, ReleaseBuffer, OnSuccess, ForEach, ForEachBuffer,
                              DestroyField, OnVariant, ClearTag, CleanupScheduler, Deferred)
@@ -61,8 +61,7 @@ class CBackend:
             # authority/fixed-region call the narrower walks would recognize.
             self.authority_enabled = self.region_enabled = False
         else:
-            self.authority_enabled = uses_allocator_authority(self.ir)
-            self.region_enabled = uses_fixed_regions(self.ir)
+            self.region_enabled, self.authority_enabled = uses_regions_and_authority(self.ir)
         self.region_only = profile == "freestanding" and self.region_enabled
         external = set(self.ir.exports.values()) | {fn.value for fn in self.ir.tests}
         self.external_functions = external
