@@ -1,4 +1,4 @@
-module examples.binary_trees
+module benchmarks.programs.binary_trees
 
 // Benchmarks Game binary-trees over an index arena: each tree is one
 // buffer of nodes built in preorder; child index 0 means no child.

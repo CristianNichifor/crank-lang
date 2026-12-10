@@ -1,4 +1,4 @@
-module examples.nbody
+module benchmarks.programs.nbody
 
 // Five-body Jovian planet simulation (Benchmarks Game n-body). The step
 // count arrives on stdin; energy is printed in units of 1e-9, truncated.

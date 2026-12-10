@@ -28,6 +28,15 @@ SOURCES = {'expressions': 'expression-evaluator', 'packets': 'packet-report'}
 # experiments (scalar locals, error results) iterate.
 STANDARD = {'nbody': 'nbody', 'binary-trees': 'binary-trees', 'word-count': 'word-count'}
 WORKLOADS = {**SOURCES, **STANDARD}
+# Workloads that reject empty stdin live beside their ports, outside the
+# examples corpus, which runs every example without input.
+PORT_SOURCES = {'nbody', 'binary-trees'}
+
+
+def source_path(workload: str) -> Path:
+    if workload in PORT_SOURCES:
+        return ROOT / 'benchmarks' / 'programs' / workload / 'main.uni'
+    return ROOT / 'examples' / (WORKLOADS[workload] + '.uni')
 WASM = ('clang-wasm', 'direct-wasm')
 NATIVE = ('unified-release', 'c', 'rust', 'go')
 SIZES = ('small', 'medium', 'large')
@@ -259,7 +268,7 @@ def frontend(source):
 
 
 def build_commands(workload, dest, tools):
-    source = ROOT / 'examples' / (WORKLOADS[workload] + '.uni')
+    source = source_path(workload)
     port = ROOT / 'benchmarks/programs' / workload
     uni = [sys.executable, str(ROOT / 'uni.py'), 'build', str(source)]
     commands = {
@@ -350,7 +359,7 @@ def runtimes(dest, cases, tools, samples):
 
 
 def build_times(workload, dest, tools, env, samples):
-    source = ROOT / 'examples' / (WORKLOADS[workload] + '.uni')
+    source = source_path(workload)
     typed = frontend(source)
     # This tree is separate from the correctness-checked launch artifacts.
     dest.mkdir(parents=True, exist_ok=True)
@@ -400,7 +409,7 @@ def run(phase, dest, samples, workloads=tuple(WORKLOADS)):
            'ZIG_LOCAL_CACHE_DIR': str(dest / 'zig-local-cache')}
     dest.mkdir(parents=True, exist_ok=True)
     inputs = {k: GENERATORS[k]() for k in workloads}
-    sources = [ROOT / 'examples' / (WORKLOADS[k] + '.uni') for k in workloads]
+    sources = [source_path(k) for k in workloads]
     sources += [ROOT / 'benchmarks/programs' / k / ('main.' + ext)
                 for k in workloads for ext in ('c', 'rs', 'go')]
     if tools['zig']:
@@ -428,7 +437,7 @@ def run(phase, dest, samples, workloads=tuple(WORKLOADS)):
             checks = {case.name: {key: execute(base, key, case, tools)[0] for key in commands}
                       for case in cases}
             interpreted = {}
-            source = ROOT / 'examples' / (WORKLOADS[workload] + '.uni')
+            source = source_path(workload)
             for case in cases:
                 if interpreted(workload, case):
                     result = command([sys.executable, ROOT / 'uni.py', 'run', source, '--steps', '200000'],
