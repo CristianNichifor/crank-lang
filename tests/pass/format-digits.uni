@@ -1,0 +1,155 @@
+import core.format_digits.{decimal_u64,decimal_i64,hex_lower_u64,hex_upper_u64,octal_u64,binary_u64,scalar_utf8,u64_decimal_max,u64_binary_max}
+
+// Reference: digits by repeated division into a reversed scratch.
+fn reference(out: mut []u8, value: u64, radix: u64, upper: bool) -> usize {
+    mut reversed = [64]u8{0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}
+    mut count: usize = 0
+    mut rest = value
+    while true {
+        let digit = (rest % radix) as u8
+        if digit < 10 { reversed[count] = 48 + digit }
+        else if upper { reversed[count] = 55 + digit }
+        else { reversed[count] = 87 + digit }
+        count += 1
+        rest = rest / radix
+        if rest == 0 { break }
+    }
+    mut index: usize = 0
+    while index < count {
+        out[index] = reversed[count - 1 - index]
+        index += 1
+    }
+    return count
+}
+
+fn same(left: []u8, right: []u8, count: usize) -> bool {
+    mut index: usize = 0
+    while index < count {
+        if left[index] != right[index] { return false }
+        index += 1
+    }
+    return true
+}
+
+fn check(value: u64) -> !u64 {
+    mut got = [64]u8{0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}
+    mut want = [64]u8{0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}
+    mut sum: u64 = 0
+    let d = try decimal_u64(mut got, 0, value)
+    assert_eq(d, reference(mut want, value, 10, false))
+    assert(same(got, want, d))
+    sum += got[d - 1] as u64
+    let h = try hex_lower_u64(mut got, 0, value)
+    assert_eq(h, reference(mut want, value, 16, false))
+    assert(same(got, want, h))
+    let u = try hex_upper_u64(mut got, 0, value)
+    assert_eq(u, reference(mut want, value, 16, true))
+    assert(same(got, want, u))
+    let o = try octal_u64(mut got, 0, value)
+    assert_eq(o, reference(mut want, value, 8, false))
+    assert(same(got, want, o))
+    let b = try binary_u64(mut got, 0, value)
+    assert_eq(b, reference(mut want, value, 2, false))
+    assert(same(got, want, b))
+    return sum + (d + h + o + b) as u64
+}
+
+fn sweep() -> !u64 {
+    mut total: u64 = 0
+    total += try check(0)
+    total += try check(9)
+    total += try check(10)
+    total += try check(99)
+    total += try check(100)
+    total += try check(18446744073709551615)
+    mut power: u64 = 1
+    mut step: usize = 0
+    while step < 19 {
+        power = power * 10
+        total += try check(power - 1)
+        total += try check(power)
+        step += 1
+    }
+    mut state: u64 = 88172645463325252
+    mut round: usize = 0
+    while round < 200 {
+        state = state ^ ((state & 2251799813685247) << 13)
+        state = state ^ (state >> 7)
+        state = state ^ ((state & 140737488355327) << 17)
+        total += try check(state >> ((round % 64) as u64))
+        round += 1
+    }
+    return total
+}
+
+fn signed_limits() -> !usize {
+    mut out = [24]u8{0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}
+    let low: i64 = -9223372036854775807
+    let n = try decimal_i64(mut out, 0, low - 1)
+    let want = [20]u8{45,57,50,50,51,51,55,50,48,51,54,56,53,52,55,55,53,56,48,56}
+    assert_eq(n, 20)
+    assert(same(out, want, 20))
+    let high: i64 = 9223372036854775807
+    let m = try decimal_i64(mut out, 0, high)
+    assert_eq(m, 19)
+    assert(same(out, want[1..20], 18))
+    let one: i64 = -1
+    let k = try decimal_i64(mut out, 0, one)
+    assert_eq(k, 2)
+    assert(out[0] == 45 and out[1] == 49)
+    return n + m + k
+}
+
+fn full_buffer_writes_nothing() -> !usize {
+    mut small = [4]u8{7,7,7,7}
+    let failed = decimal_u64(mut small, 0, 12345) catch 99
+    assert_eq(failed, 99)
+    assert(small[0] == 7 and small[3] == 7)
+    let fits = try decimal_u64(mut small, 0, 1234)
+    assert_eq(fits, 4)
+    let negative: i64 = -123
+    let edge = decimal_i64(mut small, 0, negative * 10) catch 98
+    assert_eq(edge, 98)
+    assert(small[0] == 49)
+    mut wide = [6]u8{0,0,0,0,0,0}
+    assert_eq(try decimal_u64(mut wide, 3, 987), 3)
+    assert(wide[2] == 0 and wide[3] == 57 and wide[5] == 55)
+    assert_eq(decimal_u64(mut wide, 4, 987) catch 97, 97)
+    assert_eq(decimal_u64(mut wide, 7, 1) catch 96, 96)
+    assert_eq(try hex_upper_u64(mut wide, 4, 171), 2)
+    assert(wide[4] == 65 and wide[5] == 66)
+    assert_eq(try scalar_utf8(mut wide, 4, 233), 2)
+    assert_eq(scalar_utf8(mut wide, 5, 233) catch 95, 95)
+    return fits + u64_decimal_max() + u64_binary_max()
+}
+
+fn scalars() -> !usize {
+    mut out = [4]u8{0,0,0,0}
+    assert_eq(try scalar_utf8(mut out, 0, 65), 1)
+    assert_eq(out[0], 65)
+    assert_eq(try scalar_utf8(mut out, 0, 233), 2)
+    assert(out[0] == 195 and out[1] == 169)
+    assert_eq(try scalar_utf8(mut out, 0, 8364), 3)
+    assert(out[0] == 226 and out[1] == 130 and out[2] == 172)
+    assert_eq(try scalar_utf8(mut out, 0, 128512), 4)
+    assert(out[0] == 240 and out[1] == 159 and out[2] == 152 and out[3] == 128)
+    assert_eq(try scalar_utf8(mut out, 0, 1114111), 4)
+    assert_eq(scalar_utf8(mut out, 0, 55296) catch 9, 9)
+    assert_eq(scalar_utf8(mut out, 0, 57343) catch 9, 9)
+    assert_eq(scalar_utf8(mut out, 0, 1114112) catch 9, 9)
+    mut tiny = [1]u8{0}
+    assert_eq(scalar_utf8(mut tiny, 0, 233) catch 8, 8)
+    return 1
+}
+
+fn main() {
+    print(sweep() catch 0)
+    print(signed_limits() catch 0)
+    print(full_buffer_writes_nothing() catch 0)
+    print(scalars() catch 0)
+}
+
+test "integer kernels match the division reference in every radix" { assert((sweep() catch 0) > 0) }
+test "signed limits" { assert_eq(signed_limits() catch 0, 41) }
+test "a full buffer fails and writes nothing" { assert_eq(full_buffer_writes_nothing() catch 0, 88) }
+test "scalar utf8 encodes and rejects" { assert_eq(scalars() catch 0, 1) }
