@@ -10,9 +10,21 @@ static int uni_ryu_pow5_factor(uni_u64 value) {
     while (value % 5 == 0) { value /= 5; ++count; }
     return count;
 }
+/* 64x64 -> 128 on 32-bit halves: Wasm has no compiler-rt for unsigned __int128. */
+static uni_u64 uni_ryu_mul128(uni_u64 a, uni_u64 b, uni_u64 *high) {
+    uni_u64 a_low = a & 0xffffffffu, a_high = a >> 32, b_low = b & 0xffffffffu, b_high = b >> 32;
+    uni_u64 low_low = a_low * b_low, mid1 = a_high * b_low + (low_low >> 32);
+    uni_u64 mid2 = a_low * b_high + (mid1 & 0xffffffffu);
+    *high = a_high * b_high + (mid1 >> 32) + (mid2 >> 32);
+    return (mid2 << 32) | (low_low & 0xffffffffu);
+}
+/* (m * (power[1] << 64 | power[0])) >> shift for 64 < shift < 128, which every Ryu call meets. */
 static uni_u64 uni_ryu_mul_shift64(uni_u64 m, const uni_u64 *power, int shift) {
-    unsigned __int128 low = (unsigned __int128)m * power[0], high = (unsigned __int128)m * power[1];
-    return (uni_u64)(((low >> 64) + high) >> (shift - 64));
+    uni_u64 high0, high1, low1 = uni_ryu_mul128(m, power[1], &high1);
+    uni_ryu_mul128(m, power[0], &high0);
+    uni_u64 sum = high0 + low1;
+    if (sum < high0) ++high1;
+    return (high1 << (128 - shift)) | (sum >> (shift - 64));
 }
 static uni_u64 uni_ryu_mul_shift32(uni_u64 m, uni_u64 factor, int shift) {
     uni_u64 low = m * (factor & 0xffffffffu), high = m * (factor >> 32);
