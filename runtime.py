@@ -681,6 +681,10 @@ class Interpreter:
         raw = values[0] & mask
         signed = type_name.startswith("i")
         low, high = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if signed else (0, mask)
+        if name in {"int.checked_add", "int.checked_sub", "int.checked_mul"}:
+            a, b = values
+            exact = a + b if name == "int.checked_add" else a - b if name == "int.checked_sub" else a * b
+            return Result(exact) if low <= exact <= high else Result(error="integer overflow")
         if name in {"int.saturating_add", "int.saturating_sub", "int.saturating_mul"}:
             a, b = values
             exact = a + b if name == "int.saturating_add" else a - b if name == "int.saturating_sub" else a * b

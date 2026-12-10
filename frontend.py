@@ -264,7 +264,20 @@ BYTEBUF_INTRINSICS = BYTEBUF_MUTATION_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS
 # base:int and base:float operations, spelled qualified at the call site.
 INT_BINARY_INTRINSICS = frozenset({"int.wrapping_add", "int.wrapping_sub", "int.wrapping_mul", "int.rotate_left", "int.rotate_right",
                                    "int.wrapping_shift_left", "int.saturating_add", "int.saturating_sub", "int.saturating_mul",
-                                   "int.floor_div", "int.floor_rem"})
+                                   "int.floor_div", "int.floor_rem", "int.checked_add", "int.checked_sub", "int.checked_mul"})
+def constant_integer(n):
+    """The exact value of an integer literal expression built from + - * and negation, else None."""
+    if n.kind == "literal": return n.value if type(n.value) is int else None
+    if n.kind == "prefix" and n.value == "-":
+        value = constant_integer(n.children[0])
+        return None if value is None else -value
+    if n.kind == "binary" and n.value in {"+", "-", "*"}:
+        a, b = (constant_integer(child) for child in n.children)
+        if a is None or b is None: return None
+        return a + b if n.value == "+" else a - b if n.value == "-" else a * b
+    return None
+# Return !T, failing with "integer overflow" where the exact result leaves the type.
+INT_CHECKED_INTRINSICS = frozenset({"int.checked_add", "int.checked_sub", "int.checked_mul"})
 INT_UNARY_INTRINSICS = frozenset({"int.count_ones", "int.leading_zeros", "int.trailing_zeros", "int.byte_swap"})
 # Take a type operand and fold to a constant in the checker, so no backend sees them.
 INT_TYPE_INTRINSICS = frozenset({"int.min_value", "int.max_value"})
@@ -1702,6 +1715,13 @@ class Checker:
             if at.name not in NUMBERS and at.name not in self.generics: self.fail("E103", "Arithmetic requires numeric operands", n)
             if n.value in {"&", "|", "^", "<<", ">>", "%"} and at.name.startswith("f"):
                 self.fail("E103", "Operator requires integer operands", n)
+            if n.value in {"+", "-", "*"} and re.fullmatch(r"[iu](8|16|32|64)", at.name):
+                exact = constant_integer(n)
+                bits = int(at.name[1:])
+                low, high = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if at.name[0] == "i" else (0, (1 << bits) - 1)
+                if exact is not None and not low <= exact <= high:
+                    self.fail("E382", f"Constant {n.value} overflows {at} and always traps", n,
+                              f"The exact result {exact} is outside {low}..{high}; use int.wrapping_{ {'+': 'add', '-': 'sub', '*': 'mul'}[n.value]} for modular arithmetic.")
             return at
         self.fail("E199", f"Unsupported expression {k}", n)
     def call_parts(self, n):
@@ -1958,6 +1978,7 @@ class Checker:
                     self.fail("E382", f"{name} with count {constant} always traps", operand, f"The count must be in 0..{bits - 1}.")
                 if constant == 0 and name in INT_DIVISION_INTRINSICS:
                     self.fail("E382", f"{name} by zero always traps", operand)
+            if name in INT_CHECKED_INTRINSICS: return Ty("error", ty)
             return ty
         if name in {"wrapping_add", "wrapping_mul"}:
             # Modular u64 arithmetic for hashing; every other integer operator traps on overflow.

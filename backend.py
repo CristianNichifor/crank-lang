@@ -28,6 +28,9 @@ from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES
                               write_profile_evidence)
 
 CTYPES = {name: scalar.ctype for name, scalar in SCALARS.items()} | {"str": "uni_str"}
+# Marks a helper set whose bodies need __multi3 on wasm32. It lives in the
+# helper set so a reused cached body brings it along with its other helpers.
+WIDE_MULTIPLY = ("__multi3", "")
 WASM_MULTI3 = r"""#ifdef __wasm__
 /* Clang folds the checked 64-bit product test into a 128-bit multiply that
    wasm32 lowers to compiler-rt's __multi3, which this freestanding link lacks. */
@@ -693,6 +696,14 @@ class CBackend:
         if name == "float.sqrt":
             # The elementwise form has no errno, so glibc's sqrt is never called for a negative input.
             return self.temporary(ty, f"__builtin_elementwise_sqrt({values[0]})")
+        if name.startswith("int.checked_"):
+            # The overflow flag feeds the error result directly: one jo/jc branch, no call.
+            operation = name.removeprefix("int.checked_")
+            if operation == "mul" and ty.elem.name in {"i64", "u64"}: self.helpers.add(WIDE_MULTIPLY)
+            result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+            self.line(f"if (__builtin_{operation}_overflow({values[0]}, {values[1]}, &{result}.value)) "
+                      f"{{ {result}.failed=1; {result}.error={self.text('integer overflow')}; }}")
+            return result
         bits = int(ty.name[1:])
         ctype, unsigned = self.ctype(ty), f"uni_u{bits}"
         a = f"({unsigned})({values[0]})"
@@ -711,7 +722,7 @@ class CBackend:
             else:
                 negative = f"({x} < 0) != ({y} < 0)" if operation == "mul" else f"{x} < 0"
                 clamp = f"({negative}) ? ({ctype})(-{maximum} - 1) : {maximum}"
-            if operation == "mul" and bits == 64: self.wide_multiply = True
+            if operation == "mul" and bits == 64: self.helpers.add(WIDE_MULTIPLY)
             result = self.temporary(ty, "0")
             self.line(f"if (__builtin_{operation}_overflow({x}, {y}, &{result})) {result} = {clamp};")
             return result
@@ -1371,9 +1382,10 @@ class CBackend:
         return "\n".join(lines)
     def helper_source(self):
         lines = []
-        if getattr(self, "wide_multiply", False) or any(operator == "*" and plan_arithmetic(operator, ty).result.bits == 64 for ty, operator in self.helpers):
+        arithmetic = sorted(helper for helper in self.helpers if helper != WIDE_MULTIPLY)
+        if WIDE_MULTIPLY in self.helpers or any(operator == "*" and plan_arithmetic(operator, ty).result.bits == 64 for ty, operator in arithmetic):
             lines.append(WASM_MULTI3)
-        for ty, operator in sorted(self.helpers):
+        for ty, operator in arithmetic:
             plan = plan_arithmetic(operator, ty)
             op, c = plan.kind.value, CTYPES[ty]
             checks = {check.kind: check for check in plan.checks}

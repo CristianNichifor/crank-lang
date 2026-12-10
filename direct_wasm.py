@@ -8,7 +8,7 @@ import json
 import math
 import struct
 from tempfile import TemporaryDirectory
-from frontend import BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS
+from frontend import BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, INT_CHECKED_INTRINSICS
 from ir import lower, _lower_owned_fresh
 from backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
 from wasm_binary import memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call
@@ -200,6 +200,8 @@ class DirectWasmBackend:
                     self.intern_string("slab full", n)
                 elif name == "buffer_pop":
                     self.intern_string("buffer empty", n)
+                elif name in INT_CHECKED_INTRINSICS:
+                    self.intern_string("integer overflow", n)
                 runtime_args = ([args[0], args[2]] if name in {"arena_reserve", "allocator_reserve"} else
                                 args[1:] if name in BUFFER_TYPE_OPERANDS else args)
                 for arg in runtime_args: expression(arg)
@@ -541,12 +543,50 @@ class FunctionEmitter:
         bounds = wasm_numeric.numeric_type(ty.name).bounds
         return bounds.lower <= result[0] and result[1] < bounds.upper
 
+    def checked_arithmetic(self, name, args, ty):
+        """The wrapped result in a local and an i32 overflow flag, for int.checked_*."""
+        signed = ty.name.startswith("i")
+        bits = 64 if ty.name in {"i64", "u64"} else 32
+        carrier = f"i{bits}"
+        op = lambda suffix: OP[f"{carrier}.{suffix}"]
+        c = lambda value: const(value, carrier)
+        operation = name.removeprefix("int.checked_")
+        code, (a, b) = self.eager_slots(args)
+        r = self.numeric_local("checked", 0, carrier)
+        if operation in {"add", "sub"}:
+            code += local_get(a) + local_get(b) + op(operation) + local_set(r)
+            if not signed:
+                overflow = (local_get(r) + local_get(a) + op("lt_u")) if operation == "add" else (local_get(a) + local_get(b) + op("lt_u"))
+            else:
+                if operation == "add": overflow = local_get(a) + local_get(r) + op("xor") + local_get(b) + local_get(r) + op("xor")
+                else: overflow = local_get(a) + local_get(b) + op("xor") + local_get(a) + local_get(r) + op("xor")
+                overflow += op("and") + c(0) + op("lt_s")
+            return code, r, overflow
+        if bits == 32:
+            # The exact 32-bit product fits in i64; it overflowed when it differs from its own narrowing.
+            extend = OP["i64.extend_i32_s" if signed else "i64.extend_i32_u"]
+            p = self.numeric_local("checked", 1, "i64")
+            code += local_get(a) + extend + local_get(b) + extend + OP["i64.mul"] + local_set(p)
+            code += local_get(p) + OP["i32.wrap_i64"] + local_set(r)
+            return code, r, local_get(p) + local_get(r) + extend + OP["i64.ne"]
+        # 64-bit: the wrapped product overflowed exactly when dividing it back by a misses b.
+        code += local_get(a) + local_get(b) + OP["i64.mul"] + local_set(r)
+        if not signed:
+            divisor = local_get(a) + local_get(a) + OP["i64.eqz"] + OP["i64.extend_i32_u"] + OP["i64.or"]
+            return code, r, local_get(r) + divisor + OP["i64.div_u"] + local_get(b) + OP["i64.ne"] + local_get(a) + OP["i64.eqz"] + OP["i32.eqz"] + OP["i32.and"]
+        minimum = -(1 << 63)
+        divisor = c(1) + local_get(a) + local_get(a) + c(1) + OP["i64.add"] + c(1) + OP["i64.le_u"] + OP["select"]
+        general = local_get(r) + divisor + OP["i64.div_s"] + local_get(b) + OP["i64.ne"] + local_get(a) + OP["i64.eqz"] + OP["i32.eqz"] + OP["i32.and"]
+        return code, r, local_get(b) + c(minimum) + OP["i64.eq"] + general + local_get(a) + c(-1) + OP["i64.eq"] + OP["select"]
+
     def numeric_intrinsic(self, name, args, ty):
         """base:int and base:float operations as single Wasm instructions.
 
         Wasm clz/ctz already give the width for zero, and a 32-bit add, sub or
         mul keeps the low 32 bits, so only rotates need code around the opcode."""
         if name == "float.sqrt": return self.eager(args) + OP[f"{ty.name}.sqrt"]
+        if name in INT_CHECKED_INTRINSICS:
+            self.backend.fail(args[0], f"{name} must be the direct operand of try in an error-returning function")
         carrier = "i64" if ty.name in {"i64", "u64"} else "i32"
         unary = {"int.count_ones": "popcnt", "int.leading_zeros": "clz", "int.trailing_zeros": "ctz"}
         if name in unary: return self.eager(args) + OP[f"{carrier}.{unary[name]}"]
