@@ -11,7 +11,11 @@ unsupported fixtures. No performance samples are established by those checks.
 
 All variants must implement the same byte grammar, diagnostic ordering/spans,
 owned decoded fields, source-order digest and chained duplicate index. The index
-starts at eight buckets, doubles at two entries per active bucket, uses
+is pre-sized from an upper bound on pair lines (lines starting with a name
+byte, space or tab): half that count, at least 8 and at most 1,048,576
+buckets, rounded up to a power of two. If that reservation fails, its carves
+are released and the parser falls back to eight buckets. The index doubles at
+two entries per active bucket, uses
 `h = (31*h + byte) % 1000000007` from seven, and resolves full-byte collisions.
 The shared independent oracle/collision/workload corpus is imported from
 `benchmark_config_hashed.py`; it is not regenerated with a changed seed.

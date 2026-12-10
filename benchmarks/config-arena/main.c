@@ -316,6 +316,47 @@ static void release_index(struct hindex *index) {
     arena_release(index->buckets);
 }
 
+/* Upper bound on Pair lines, as core.config_arena's pair_candidates counts them. */
+static size_t pair_candidates(struct bytes input) {
+    size_t count = 0;
+    bool at_line_start = true;
+    for (size_t i = 0; i < input.len; ++i) {
+        uint8_t byte = input.data[i];
+        if (at_line_start && (name_start(byte) || byte == ' ' || byte == '\t')) ++count;
+        at_line_start = byte == '\n' || byte == '\r';
+    }
+    return count;
+}
+
+/* Unified's pre-sized request (half the candidates, 8..2^20), rounded up to a
+ * power of two as Map.new_in does. */
+static size_t index_buckets(size_t pairs) {
+    size_t needed = pairs / 2 + pairs % 2, size = 1;
+    if (needed < INITIAL_BUCKETS) needed = INITIAL_BUCKETS;
+    if (needed > MAX_BUCKETS) needed = MAX_BUCKETS;
+    while (size < needed) size *= 2;
+    return size;
+}
+
+/* Map.new_in: on failure every carve made so far is released. */
+static bool init_index(struct hindex *index, size_t size) {
+    *index = (struct hindex){0};
+    index->buckets = arena_calloc(size, sizeof(*index->buckets));
+    if (!index->buckets) return false;
+    index->capacity = size;
+    while (index->len < size) {
+        struct slot *empty = arena_alloc(0);
+        if (!empty) {
+            release_index(index);
+            *index = (struct hindex){0};
+            return false;
+        }
+        index->buckets[index->len++] = (struct bucket){.data=empty};
+    }
+    index->active = size;
+    return true;
+}
+
 static const char *parse(struct bytes input, struct entries *items, struct hindex *index,
                          struct diagnostic *diagnostic) {
     const uint8_t *data = input.data;
@@ -324,15 +365,10 @@ static const char *parse(struct bytes input, struct entries *items, struct hinde
         return NULL;
     }
     items->data = arena_alloc(0);
-    index->buckets = arena_calloc(INITIAL_BUCKETS, sizeof(*index->buckets));
-    if (!items->data || !index->buckets) return "allocation failed";
-    index->capacity = INITIAL_BUCKETS;
-    while (index->len < INITIAL_BUCKETS) {
-        struct slot *empty = arena_alloc(0);
-        if (!empty) return "allocation failed";
-        index->buckets[index->len++] = (struct bucket){.data=empty};
-    }
-    index->active = INITIAL_BUCKETS;
+    if (!items->data) return "allocation failed";
+    /* Pre-sized so parsing does not rehash; falls back to eight buckets. */
+    if (!init_index(index, index_buckets(pair_candidates(input))) && !init_index(index, INITIAL_BUCKETS))
+        return "allocation failed";
     struct span section = {0, 0};
     for (size_t offset = 0; offset < input.len;) {
         size_t start = offset;

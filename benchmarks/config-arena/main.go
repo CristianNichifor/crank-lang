@@ -433,6 +433,51 @@ func scanLine(data []byte, start, end int) line {
 	return scanValue(data, name, quote+1, end)
 }
 
+// Upper bound on Pair lines, as core.config_arena's pair_candidates counts them.
+func pairCandidates(data []byte) int {
+	count := 0
+	atLineStart := true
+	for _, b := range data {
+		if atLineStart && (nameStart(b) || b == ' ' || b == '\t') {
+			count++
+		}
+		atLineStart = b == '\n' || b == '\r'
+	}
+	return count
+}
+
+// Unified's pre-sized request (half the candidates, 8..2^20), rounded up to a
+// power of two as Map.new_in does.
+func indexBuckets(pairs int) int {
+	needed := min(max(pairs/2+pairs%2, initialBuckets), maxBuckets)
+	size := 1
+	for size < needed {
+		size *= 2
+	}
+	return size
+}
+
+// Map.new_in: on failure every carve made so far is released.
+func newIndex(a *arena, size int) (hindex, error) {
+	var index hindex
+	var err error
+	index.buckets, err = reserve[bucket](a, size)
+	if err != nil {
+		return hindex{}, err
+	}
+	for index.buckets.length < size {
+		empty, e := reserve[slot](a, 0)
+		if e != nil {
+			cleanup(a, buffer{}, index)
+			return hindex{}, e
+		}
+		index.buckets.length++
+		slab[bucket](a, index.buckets)[index.buckets.length-1] = bucket{empty}
+	}
+	index.active = size
+	return index, nil
+}
+
 func parse(a *arena, data []byte) (report, diagnostic, error) {
 	var items buffer
 	var index hindex
@@ -445,19 +490,14 @@ func parse(a *arena, data []byte) (report, diagnostic, error) {
 	if err != nil {
 		return report{}, diagnostic{}, err
 	}
-	index.buckets, err = reserve[bucket](a, initialBuckets)
+	// Pre-sized so parsing does not rehash; falls back to eight buckets.
+	index, err = newIndex(a, indexBuckets(pairCandidates(data)))
 	if err != nil {
-		return report{}, diagnostic{}, err
-	}
-	for index.buckets.length < initialBuckets {
-		empty, e := reserve[slot](a, 0)
-		if e != nil {
-			return report{}, diagnostic{}, e
+		index, err = newIndex(a, initialBuckets)
+		if err != nil {
+			return report{}, diagnostic{}, err
 		}
-		index.buckets.length++
-		slab[bucket](a, index.buckets)[index.buckets.length-1] = bucket{empty}
 	}
-	index.active = initialBuckets
 	var section span
 	for offset := 0; offset < len(data); {
 		start := offset

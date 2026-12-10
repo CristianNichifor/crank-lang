@@ -180,11 +180,12 @@ const Index = struct {
     count: usize,
     initialized: usize,
 
-    fn init(allocator: *Bump) Allocator.Error!Index {
-        const buckets = try allocator.alloc(Bucket, initial_buckets);
-        var index: Index = .{ .buckets=buckets, .active=initial_buckets, .count=0, .initialized=0 };
+    // Map.new_in: on failure every carve made so far is released.
+    fn init(allocator: *Bump, size: usize) Allocator.Error!Index {
+        const buckets = try allocator.alloc(Bucket, size);
+        var index: Index = .{ .buckets=buckets, .active=size, .count=0, .initialized=0 };
         errdefer index.deinit(allocator);
-        while (index.initialized < initial_buckets) {
+        while (index.initialized < size) {
             const empty = try allocator.alloc(Slot, 0);
             index.buckets[index.initialized] = .{ .slots=empty };
             index.initialized += 1;
@@ -377,6 +378,24 @@ fn decodeValue(source: []const u8, dest: []u8) void {
     }
 }
 
+// Upper bound on Pair lines, as core.config_arena's pair_candidates counts them.
+fn pairCandidates(data: []const u8) usize {
+    var count: usize = 0;
+    var at_line_start = true;
+    for (data) |b| {
+        if (at_line_start and (nameStart(b) or b == ' ' or b == '\t')) count += 1;
+        at_line_start = b == '\n' or b == '\r';
+    }
+    return count;
+}
+
+// Unified's pre-sized request (half the candidates, 8..2^20), rounded up to a
+// power of two as Map.new_in does.
+fn indexBuckets(pairs: usize) usize {
+    const needed = std.math.clamp(pairs / 2 + pairs % 2, initial_buckets, max_buckets);
+    return std.math.ceilPowerOfTwoAssert(usize, needed);
+}
+
 fn parse(data: []const u8, allocator: *Bump) Allocator.Error!Result {
     if (!std.unicode.utf8ValidateSlice(data)) return .{ .invalid = .{
         .kind = "invalid-utf8",
@@ -384,7 +403,8 @@ fn parse(data: []const u8, allocator: *Bump) Allocator.Error!Result {
     } };
     var entries: Entries = .{ .storage=try allocator.alloc(Entry,0) };
     defer entries.deinit(allocator);
-    var index = try Index.init(allocator);
+    // Pre-sized so parsing does not rehash; falls back to eight buckets.
+    var index = Index.init(allocator, indexBuckets(pairCandidates(data))) catch try Index.init(allocator, initial_buckets);
     defer index.deinit(allocator);
     var section: []const u8 = &.{};
     var offset: usize = 0;
