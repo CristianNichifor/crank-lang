@@ -223,7 +223,8 @@ These codes sit in E300-E309 because every E2xx block is owned: E210-E219 C
 interop, E220-E239 traits, E240-E249 handles, E270-E279 context sets,
 E290-E299 collection imports. E250-E269 and R020-R029 belonged to the
 superseded D4 design; they stay unassigned so that no old fixture or note
-changes meaning. E308 is reserved for the error-path rule of section 2.5.
+changes meaning. The unsafe model's raw access traps take R030-R039
+instead. E308 is reserved for the error-path rule of section 2.5.
 
 Every `spawn` argument is classified. This is the only new static analysis;
 it reuses binding origins and root exclusivity.
