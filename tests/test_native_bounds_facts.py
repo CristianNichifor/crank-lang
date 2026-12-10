@@ -1,0 +1,98 @@
+"""Guards that prove index < len drop the native element check; others keep it."""
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+SOURCE = """module tests.native_bounds_facts
+
+fn count_spaces(source: []u8) -> usize {
+    mut pos: usize = 0
+    mut count: usize = 0
+    while pos < source.len {
+        if source[pos] == 32 { count += 1 }
+        pos += 1
+    }
+    return count
+}
+
+fn skip_digits(source: []u8, from: usize) -> usize {
+    mut pos = from
+    while pos < source.len and source[pos] >= 48 and source[pos] <= 57 { pos += 1 }
+    return pos
+}
+
+fn byte_or_zero(source: []u8, at: usize) -> u8 {
+    if at >= source.len { return 0 }
+    return source[at]
+}
+
+fn pair_sum(source: []u8, at: usize) -> u8 {
+    if at + 1 < source.len { return source[at] + source[at + 1] }
+    return 0
+}
+
+fn stepped(source: []u8) -> u8 {
+    mut pos: usize = 0
+    mut last: u8 = 0
+    while pos < source.len {
+        pos += 1
+        if pos < 3 { last = source[pos] }
+    }
+    return last
+}
+
+fn unproven(source: []u8, at: usize) -> u8 {
+    return source[at]
+}
+
+fn main() -> !i32 {
+    let text = [6]u8 {49, 50, 32, 51, 32, 52}
+    print(count_spaces(text), skip_digits(text, 0), byte_or_zero(text, 9), pair_sum(text, 0), stepped(text))
+    print(unproven(text, 7))
+    return 0
+}
+"""
+
+PROVEN = ('count_spaces', 'skip_digits', 'byte_or_zero', 'pair_sum')
+CHECKED = ('stepped', 'unproven')
+
+
+def function_bodies(emitted, names):
+    """Map each source function, in declaration order, to its C body."""
+    bodies = re.findall(r'u_function_(\d+)\([^;{]*\)\n\{(.*?)\n\}\n', emitted, re.S)
+    by_index = {int(index): body for index, body in bodies}
+    return {name: by_index[i] for i, name in enumerate(names)}
+
+
+@unittest.skipUnless(shutil.which('clang'), 'Clang is required')
+class NativeBoundsFactsTests(unittest.TestCase):
+    def test_guarded_reads_skip_the_check_and_unproven_reads_trap(self):
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp, 'bounds.uni')
+            source.write_text(SOURCE)
+            out = Path(tmp, 'out')
+            subprocess.run([sys.executable, str(ROOT / 'uni.py'), 'build', '--target', 'native',
+                            '--native-artifact', 'exe', '-o', str(out), str(source)],
+                           check=True, capture_output=True, timeout=120)
+            emitted = (out / 'module.c').read_text()
+            bodies = function_bodies(emitted, PROVEN + CHECKED)
+            for name in PROVEN:
+                with self.subTest(name=name):
+                    self.assertNotIn('uni_index(', bodies[name])
+                    self.assertIn('.data[(uni_u64)', bodies[name])
+            for name in CHECKED:
+                with self.subTest(name=name):
+                    self.assertIn('uni_index(', bodies[name])
+            run = subprocess.run([str(out / 'program')], capture_output=True, timeout=60)
+            self.assertEqual(run.stdout, b'2 2 0 99 32\n')
+            self.assertNotEqual(run.returncode, 0)
+
+
+if __name__ == '__main__':
+    unittest.main()
