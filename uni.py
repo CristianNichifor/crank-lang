@@ -336,15 +336,27 @@ def main():
                 _,manifest=build_direct(checker,folder)
             else:
                 _,manifest=build(checker,folder,target="both" if selected=="all" else selected)
+            # "all" means the four backends; the direct emitter writes its own folder.
+            folders={"native":folder,"wasm":folder,"direct-wasm":folder}
+            if selected=="all":
+                from direct_wasm import build as build_direct
+                folders["direct-wasm"]=folder/"direct-wasm"
+                _,direct_manifest=build_direct(checker,folders["direct-wasm"])
+                if {n for n in direct_manifest if n.startswith("__test_")}!={n for n in manifest if n.startswith("__test_")}:
+                    raise ValueError("direct Wasm and Clang test exports differ")
             if args.command=="run":
                 cmd=[str(folder/"program")] if selected=="native" else ["node",str(ROOT/"wasm-call.mjs"),str(folder),"__run"]
                 return subprocess.run(cmd,timeout=30,preexec_fn=no_core_dump).returncode
             failures=0
-            if selected=="all": failures+=display(evaluate(source,"test",args.file,args.steps,(ast,checker,diagnostics)))
-            for backend in (["native","wasm"] if selected=="all" else [selected]):
+            if selected=="all":
+                interpreted=evaluate(source,"test",args.file,args.steps,(ast,checker,diagnostics))
+                interpreted["output"]=[line[:5]+"[interpreter] "+line[5:] if line[:5] in {"PASS ","FAIL "} else line
+                                       for line in interpreted["output"]]
+                failures+=display(interpreted)
+            for backend in (["native","wasm","direct-wasm"] if selected=="all" else [selected]):
                 for name,spec in manifest.items():
                     if not name.startswith("__test_"): continue
-                    cmd=[sys.executable,ROOT/"uni.py","call",folder,name] if backend=="native" else ["node",ROOT/"wasm-call.mjs",folder,name]
+                    cmd=[sys.executable,ROOT/"uni.py","call",folders[backend],name] if backend=="native" else ["node",ROOT/"wasm-call.mjs",folders[backend],name]
                     result=command(cmd)
                     print(result.stdout.decode(),end="")
                     if result.returncode:
