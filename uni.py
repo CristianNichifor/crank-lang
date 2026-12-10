@@ -225,6 +225,8 @@ def main():
                    help="Optional native link-time optimization through LLD (default: none)")
     s.add_argument("--wasm-fuse-try-push", action=argparse.BooleanOptionalAction, default=None,
                    help="Immediate try-push fusion; direct Wasm only, default on")
+    s.add_argument("--wasi", action="store_true",
+                   help="Wasm: emit a WASI preview 1 command module (wasi_snapshot_preview1, _start)")
     s.add_argument("--wasm-backend", choices=["clang", "direct"], default="clang",
                    help="Experimental direct emitter requires --target wasm and no --release")
     s = sub.add_parser("call", help="Call a compiled native export; run this in a separate process")
@@ -311,14 +313,14 @@ def main():
                 artifacts, _ = build(checker, args.output, profile=args.profile,
                                      wasm_memory_pages=args.wasm_memory_pages,
                                      fuse_try_push=args.wasm_fuse_try_push is not False,
-                                     _owned_lowering=True)
+                                     _owned_lowering=True, wasi=args.wasi)
             else:
                 from backend import build
                 artifacts, _ = build(checker, args.output, args.target, args.release,
                                      native_artifact=args.native_artifact, profile=args.profile,
                                      wasm_memory_pages=args.wasm_memory_pages, native_lto=args.native_lto,
                                      foreign_objects=args.foreign_object, source_inputs=source_inputs,
-                                     _owned_lowering=True, target_cpu=args.target_cpu)
+                                     _owned_lowering=True, target_cpu=args.target_cpu, wasi=args.wasi)
             for path in artifacts: print(path)
             return 0
         ast, checker, diagnostics, _ = compile_path(args.file)

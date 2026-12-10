@@ -1597,9 +1597,11 @@ NATIVE_ALLOC_PROFILE = False
 
 def build(checker, output, target="both", optimize=False, *, native_artifact=None,
           profile="hosted", wasm_memory_pages=None, native_lto="none",
-          foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None):
+          foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None, wasi=False):
     if target not in {"both", "native", "wasm"}:
         raise ValueError(f"Unknown build target: {target}")
+    from wasi_target import validate_wasi
+    validate_wasi(wasi, target, profile)
     target_cpu_option(target_cpu, target, optimize)
     validate_profile(profile, target)
     validate_wasm_memory_pages(wasm_memory_pages, target)
@@ -1648,6 +1650,9 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     emitter=CBackend(checker, profile=profile, _owned_lowering=_owned_lowering)
     with phase("emission"):
         source,manifest=emitter.generate()
+    if wasi:
+        from wasi_target import wasi_c_source
+        source = wasi_c_source(source, manifest)
     if native_artifact in {"exe", "both"} and "__run" not in manifest:
         raise ValueError(f"--native-artifact {native_artifact} requires a main entry point")
     output = Path(output).resolve()
@@ -1677,14 +1682,14 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
             staged = _build_artifacts(emitter, source, manifest, compiler, Path(staging),
                                       target, optimize, native_artifact, debug_dir=output,
                                       wasm_memory_pages=wasm_memory_pages, native_lto=native_lto,
-                                      target_cpu=target_cpu)
+                                      target_cpu=target_cpu, wasi=wasi)
             from native_build import publish_cache
             publish_cache(staging, output)
             artifacts = [artifact.replace(output / artifact.name) for artifact in staged]
     else:
         artifacts = _build_artifacts(emitter, source, manifest, compiler, output,
                                      target, optimize, native_artifact, native_lto=native_lto,
-                                     target_cpu=target_cpu)
+                                     target_cpu=target_cpu, wasi=wasi)
     if target in {"wasm", "both"}:
         if profile == "hosted":
             (output / PROFILE_ARTIFACT).unlink(missing_ok=True)
@@ -1757,7 +1762,7 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
 
 def _build_artifacts(emitter, source, manifest, compiler, output, target, optimize,
                      native_artifact, *, debug_dir=None, wasm_memory_pages=None, native_lto="none",
-                     foreign_objects=(), foreign_inputs=(), target_cpu=None):
+                     foreign_objects=(), foreign_inputs=(), target_cpu=None, wasi=False):
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
     (output/"module.ir.json").write_text(json.dumps(emitter.ir.dump(),indent=2)+"\n")
@@ -1862,6 +1867,9 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
                 raise ValueError(f"Wasm memory budget of {wasm_memory_pages} pages cannot fit static data "
                                  f"and the reserved stack.\n{detail.strip()}") from error
             raise
+        if wasi:
+            from wasi_target import verify_wasi_imports
+            verify_wasi_imports(dest.read_bytes())
         artifacts.append(dest)
         if emitter.profile == "freestanding" or wasm_memory_pages is not None:
             binary = dest.read_bytes()

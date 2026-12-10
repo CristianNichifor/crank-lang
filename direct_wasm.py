@@ -30,7 +30,9 @@ IO_INTRINSICS = {"print", "read_stdin", "write_stdout"}
 
 class DirectWasmBackend:
     def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None, fuse_try_push=True,
-                 inline_numeric=True, elide_frames=True, inline_calls=True, _owned_lowering=False):
+                 inline_numeric=True, elide_frames=True, inline_calls=True, _owned_lowering=False,
+                 wasi=False):
+        self.wasi = wasi
         from frontend import reject_foreign_features
         reject_foreign_features(checker.program if not hasattr(checker, "exports") else checker, "Direct Wasm")
         if type(fuse_try_push) is not bool:
@@ -268,6 +270,11 @@ class DirectWasmBackend:
 
     def generate(self):
         self.validate()
+        if self.wasi:
+            from wasi_target import install_wasi_imports
+            if "main" not in self.ir.functions:
+                raise ValueError("E216 --wasi requires a main function")
+            install_wasi_imports(self)
         if self.arena_enabled:
             self.arena_table = align(self.pool_end)
             self.pool_end = self.arena_table + 256
@@ -281,7 +288,8 @@ class DirectWasmBackend:
             # Intern formatting data and declare imports before fixing the heap base
             # and reserving indices for allocator, I/O and language functions.
             install_io_imports(self)
-        if self.memory or self.wasm_memory_pages is not None:
+        # WASI preview 1 hosts read and write through the exported "memory".
+        if self.memory or self.wasm_memory_pages is not None or self.wasi:
             pages = max(MEMORY_PAGES, (self.pool_end + WASM_PAGE_BYTES - 1) // WASM_PAGE_BYTES)
             maximum = None if self.needs_allocator and not self.region_only else pages
             if self.wasm_memory_pages is not None:
@@ -369,6 +377,9 @@ class DirectWasmBackend:
                 if main.attrs["return"] == VOID: code += const(0, "i32")
             self.module.define_function(index, locals_, code)
             self.manifest["__run"] = {"symbol": "uni_run", "params": [], "return": "i32"}
+            if self.wasi:
+                from wasi_target import define_wasi_start
+                define_wasi_start(self, index)
         if unreferenced:
             self.drop_functions(unreferenced)
         return self.module.encode(), self.manifest
@@ -806,14 +817,19 @@ class FunctionEmitter:
 
 
 def build(checker, output, *, profile="hosted", wasm_memory_pages=None, fuse_try_push=True,
-          _owned_lowering=False):
+          _owned_lowering=False, wasi=False):
     validate_profile(profile, "wasm")
+    from wasi_target import validate_wasi
+    validate_wasi(wasi, "wasm", profile)
     validate_wasm_memory_pages(wasm_memory_pages, "wasm")
     emitter = DirectWasmBackend(checker, profile=profile, wasm_memory_pages=wasm_memory_pages,
-                                fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering)
+                                fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering, wasi=wasi)
     from compiler_profile import phase
     with phase("Direct Wasm emission"):
         binary, manifest = emitter.generate()
+    if wasi:
+        from wasi_target import verify_wasi_imports
+        verify_wasi_imports(binary)
     if profile == "freestanding":
         profile_verified = verify_freestanding_wasm(binary, fixed_memory=emitter.region_only)
     if wasm_memory_pages is not None:

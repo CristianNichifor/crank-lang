@@ -54,8 +54,12 @@ def install_io_imports(backend):
             needed.add("write_bytes")
             backend.intern_string("output write failed", node)
 
-    backend.io_imports = {name: backend.module.import_function("env", name, *signature)
-                          for name, signature in IMPORTS.items() if name in needed}
+    if getattr(backend, "wasi", False):
+        from wasi_target import install_wasi_io
+        backend.io_imports = install_wasi_io(backend, needed, main or backend.io_calls[0][1])
+    else:
+        backend.io_imports = {name: backend.module.import_function("env", name, *signature)
+                              for name, signature in IMPORTS.items() if name in needed}
     if "write" in needed:
         backend.write_import = backend.io_imports["write"]
 
