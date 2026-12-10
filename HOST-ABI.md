@@ -73,6 +73,30 @@ The browser worker supplies preloaded UTF-8 input, accumulates output bytes up t
 text. The playground terminates execution after five seconds. These are playground
 limits, not language-level memory quotas or async semantics.
 
+## WASI preview 1 command modules
+
+`uni.py build FILE --target wasm --wasi` (either `--wasm-backend`) emits a WASI
+0.1 command module instead of a module for the private `env` host above. The
+hosted intrinsics map onto `wasi_snapshot_preview1` with no copy: `print` and
+`write_stdout` call `fd_write(1, ...)` until every byte is accepted, `read_stdin`
+calls `fd_read(0, ...)`, and the exported `_start` calls `uni_run` and passes its
+status to `proc_exit`. The module exports `memory`. Builds without `--wasi` are
+byte-identical to before.
+
+| Code | Meaning |
+| --- | --- |
+| E213 | `--wasi` with floating-point `print` (no WASI float formatter yet) |
+| E214 | `--wasi` without `--target wasm`, or with `--profile freestanding` |
+| E215 | a `--wasi` module still imports a non-WASI function |
+| E216 | `--wasi` without `main` |
+
+`python3 scripts/check_wasi.py` builds every `examples/*.uni` natively and with
+`--wasi` on both Wasm backends, runs each under Wasmtime (the pinned Python
+package, else the `wasmtime` CLI, else Node's `node:wasi` through
+`tools/wasi-run.mjs`) with the same stdin, and compares stdout and exit status.
+Program arguments and environment (`args_get`, `environ_get`) are not wired:
+the language has no intrinsic for them yet.
+
 ## Scope and future adapters
 
 `using` passes a lexical context pointer; `IO {}` is currently an empty marker.

@@ -1,0 +1,57 @@
+"""--wasi builds: WASI preview 1 imports only, _start, and native-equal output."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from check_wasi import STDIN, wasi_command  # noqa: E402
+from wasi_target import WASI_MODULE, wasm_imports  # noqa: E402
+
+
+def build(source, out, *extra):
+    return subprocess.run([sys.executable, str(ROOT / "uni.py"), "build", str(source), "-o", str(out), *extra],
+                          capture_output=True, text=True, timeout=180)
+
+
+class WasiTarget(unittest.TestCase):
+    def test_word_count_matches_native_on_both_wasm_backends(self):
+        example = ROOT / "examples" / "word-count.uni"
+        with tempfile.TemporaryDirectory() as scratch:
+            scratch = Path(scratch)
+            self.assertEqual(build(example, scratch / "native", "--target", "native").returncode, 0)
+            native = subprocess.run([str(scratch / "native" / "program")], input=STDIN, capture_output=True)
+            for backend in ("clang", "direct"):
+                with self.subTest(backend=backend):
+                    out = scratch / backend
+                    result = build(example, out, "--target", "wasm", "--wasi", "--wasm-backend", backend)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    binary = (out / "module.wasm").read_bytes()
+                    self.assertTrue(wasm_imports(binary))
+                    self.assertEqual({module for module, _ in wasm_imports(binary)}, {WASI_MODULE})
+                    self.assertIn(b"_start", binary)
+                    run = subprocess.run(wasi_command(out / "module.wasm"), input=STDIN, capture_output=True)
+                    self.assertEqual((run.returncode, run.stdout), (native.returncode, native.stdout))
+
+    def test_float_output_is_rejected(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            source = Path(scratch) / "f.uni"
+            source.write_text("fn main() {\n    print(1.5)\n}\n")
+            for backend in ("clang", "direct"):
+                result = build(source, Path(scratch) / backend, "--target", "wasm", "--wasi", "--wasm-backend", backend)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("E213", result.stderr)
+
+    def test_wasi_requires_wasm_target(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            result = build(ROOT / "examples" / "word-count.uni", Path(scratch), "--wasi")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("E214", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
