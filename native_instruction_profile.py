@@ -13,6 +13,16 @@ the machine and are informational.
 --functions adds a per-function breakdown from perf record -e instructions:u
 and perf report, when the perf tool is installed.
 
+Without perf, function_shares() samples instruction pointers itself
+(tools/isample.c: perf_event_open, sample every ~4M user-space instructions or
+a tenth of a short run, re-run up to SAMPLE_MAX_RUNS times for about
+SAMPLE_TARGET samples) and attributes them through the ELF symbol tables
+(nm). gap_rows() maps Crank functions to the C port's (GAP_FUNCTIONS) and
+scales each group's share by the exact instruction count. A share's
+binomial standard error is sqrt(p(1-p)/samples): about 1.5 points at 1000
+samples. "throttled" counts kernel throttling (perf_event_max_sample_rate);
+where it is non-zero, some samples were dropped.
+
 perf_event_open needs a hardware PMU and kernel.perf_event_paranoid <= 2
 (user-space counting of one's own child). Containers and many virtual machines
 refuse it; available() then reports the reason instead of raising.
@@ -134,6 +144,236 @@ def functions(program, data=b'', args=(), top=20):
         report = subprocess.run([perf, 'report', '-i', str(record), '--stdio', '--sort', 'symbol'],
                                 capture_output=True, text=True, check=True, timeout=600)
     return parse_report(report.stdout, top)
+
+
+SAMPLER = ROOT / 'tools' / 'isample.c'
+SAMPLE_PERIOD = 4000037
+SAMPLE_TARGET = 1000
+SAMPLE_MAX_RUNS = 50
+
+
+def sampler():
+    """Path of the compiled IP sampler (tools/isample.c), built on demand."""
+    source = SAMPLER.read_bytes()
+    binary = CACHE / f'isample-{hashlib.sha256(source).hexdigest()[:16]}'
+    if binary.exists():
+        return binary
+    compiler = shutil.which('cc') or shutil.which('clang') or shutil.which('gcc')
+    if not compiler:
+        raise Unavailable('no C compiler to build tools/isample.c')
+    CACHE.mkdir(parents=True, exist_ok=True)
+    partial = binary.with_suffix('.tmp')
+    done = subprocess.run([compiler, '-O2', '-o', str(partial), str(SAMPLER)], capture_output=True, text=True)
+    if done.returncode:
+        raise Unavailable(f'cannot build tools/isample.c: {done.stderr.strip()[-300:]}')
+    partial.replace(binary)
+    return binary
+
+
+def parse_samples(text):
+    """Sampler output -> (maps [(start, length, pgoff, path)], ips [int], lost, throttled)."""
+    maps, ips, lost, throttled = [], [], 0, 0
+    for line in text.splitlines():
+        kind, _, rest = line.partition(' ')
+        if kind == 'ip':
+            ips.append(int(rest, 16))
+        elif kind == 'map':
+            start, length, pgoff, path = rest.split(' ', 3)
+            maps.append((int(start, 16), int(length, 16), int(pgoff, 16), path))
+        elif kind == 'lost':
+            lost = int(rest)
+        elif kind == 'throttled':
+            throttled = int(rest)
+        elif kind == 'error':
+            raise Unavailable(rest)
+    return maps, ips, lost, throttled
+
+
+def _load_segments(path):
+    """PT_LOAD (offset, vaddr, filesz) of a 64-bit little-endian ELF file, or []."""
+    import struct
+    try:
+        with open(path, 'rb') as handle:
+            header = handle.read(64)
+            if header[:4] != b'\x7fELF' or header[4] != 2 or header[5] != 1:
+                return []
+            phoff, = struct.unpack_from('<Q', header, 32)
+            phentsize, phnum = struct.unpack_from('<HH', header, 54)
+            handle.seek(phoff)
+            table = handle.read(phentsize * phnum)
+    except OSError:
+        return []
+    segments = []
+    for index in range(phnum):
+        kind, _, offset, vaddr, _, filesz = struct.unpack_from('<IIQQQQ', table, index * phentsize)
+        if kind == 1:
+            segments.append((offset, vaddr, filesz))
+    return segments
+
+
+def parse_nm(text):
+    """nm -n -S output -> sorted [(address, size, name)] of code symbols (size 0 when unknown)."""
+    symbols = {}
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) == 4 and fields[2] in 'tTwWiI':
+            address, size, name = int(fields[0], 16), int(fields[1], 16), fields[3]
+        elif len(fields) == 3 and fields[1] in 'tTwWiI':
+            address, size, name = int(fields[0], 16), 0, fields[2]
+        else:
+            continue
+        name = name.split('@')[0]
+        symbols[(address, name)] = max(size, symbols.get((address, name), 0))
+    return sorted((address, size, name) for (address, name), size in symbols.items())
+
+
+def _symbols(path):
+    nm = shutil.which('nm')
+    if not nm:
+        return []
+    text = ''
+    for flags in (['-n', '-S', '--defined-only'], ['-nD', '-S', '--defined-only']):
+        text += subprocess.run([nm, *flags, path], capture_output=True, text=True).stdout
+    return parse_nm(text)
+
+
+def attribute(maps, ips, symbols_of=_symbols, segments_of=_load_segments):
+    """Sample IPs -> Counter {symbol: samples}.
+
+    The first mapping is the program. Samples in shared objects become
+    "symbol@object" when they fall inside a sized symbol and "[object]"
+    otherwise (libc and the loader ship without a full symbol table, so the
+    nearest exported name would often be wrong)."""
+    import bisect
+    from collections import Counter
+    main = maps[0][3] if maps else ''
+    tables = {}
+    counts = Counter()
+    for ip in ips:
+        mapping = next((m for m in maps if m[0] <= ip < m[0] + m[1]), None)
+        if mapping is None:
+            counts['[unknown]'] += 1
+            continue
+        start, _, pgoff, path = mapping
+        if path not in tables:
+            symbols = symbols_of(path) if path.startswith('/') else []
+            tables[path] = ([entry[0] for entry in symbols], symbols, segments_of(path))
+        addresses, symbols, segments = tables[path]
+        offset = ip - start + pgoff
+        vaddr = next((offset - seg_offset + seg_vaddr for seg_offset, seg_vaddr, size in segments
+                      if seg_offset <= offset < seg_offset + size), offset)
+        index = bisect.bisect_right(addresses, vaddr) - 1
+        address, size, name = symbols[index] if index >= 0 else (0, 0, '')
+        if path != main:
+            name = f'{name}@{Path(path).name}' if name and vaddr < address + size else f'[{Path(path).name}]'
+        counts[name or '[unknown]'] += 1
+    return counts
+
+
+def sample(program, data=b'', args=(), period=SAMPLE_PERIOD, timeout=300):
+    """Sample one run of PROGRAM: {'status', 'stdout', 'samples': Counter, 'lost', 'throttled', 'period'}."""
+    binary = sampler()
+    with tempfile.TemporaryDirectory(prefix='isample-') as tmp:
+        out = Path(tmp) / 'samples'
+        run = subprocess.run([str(binary), str(out), str(period), str(Path(program).resolve()), *map(str, args)],
+                             input=data, capture_output=True, timeout=timeout)
+        text = out.read_text() if out.exists() else ''
+    maps, ips, lost, throttled = parse_samples(text)
+    return {'status': run.returncode, 'stdout': run.stdout, 'samples': attribute(maps, ips), 'lost': lost,
+            'throttled': throttled, 'period': period}
+
+
+def sample_runs(program, data, instructions, target=SAMPLE_TARGET, max_runs=SAMPLE_MAX_RUNS):
+    """Pool samples of repeated runs until about TARGET samples: (Counter, note).
+
+    The period (SAMPLE_PERIOD, or a tenth of the run for short programs) is
+    large enough to stay under the kernel's sample-rate throttle
+    (kernel.perf_event_max_sample_rate, often 4000/s); programs are run again
+    with a slightly different period each time, so the sample points do not
+    land on the same instructions run after run."""
+    from collections import Counter
+    period = max(10007, min(SAMPLE_PERIOD, instructions // 10))
+    runs = max(1, min(max_runs, -(-target * period // max(instructions, 1))))
+    pooled, lost, throttled = Counter(), 0, 0
+    for run in range(runs):
+        result = sample(program, data, period=period + 2 * run)
+        pooled.update(result['samples'])
+        lost += result['lost']
+        throttled += result['throttled']
+    total = sum(pooled.values())
+    note = (f'perf_event_open IP sampling, period ~{period}, {runs} run(s), {total} samples, '
+            f'lost {lost}, throttled {throttled}')
+    return pooled, note
+
+
+def function_shares(program, data=b'', instructions=0):
+    """({symbol: share of user-space instructions}, samples, method); perf when installed, else the sampler."""
+    rows = functions(program, data, top=200)
+    if rows is not None:
+        return {symbol: percent / 100 for percent, symbol in rows}, 0, 'perf record -e instructions:u'
+    pooled, note = sample_runs(program, data, instructions)
+    total = sum(pooled.values())
+    return {symbol: count / total for symbol, count in pooled.items()} if total else {}, total, note
+
+
+
+def crank_symbols(ir_json):
+    """Emitted C symbol -> Crank function name, from a native build's module.ir.json."""
+    functions = json.loads(Path(ir_json).read_text())['functions']
+    names = {}
+    for index, function in enumerate(functions):
+        names[f'u_function_{index}'] = function['value']
+        names[f'uni_{function["value"]}'] = function['value']
+    return names
+
+
+# Per program: (label, C port symbols, Crank function names), fnmatch patterns,
+# first match wins. Samples in shared objects are "libraries"; program
+# symbols no group claims are "other program code". The -O3 C ports inline
+# most helpers into main, so most programs compare the whole program.
+GAP_FUNCTIONS = {
+    'binary-trees': (('build', ('build',), ('build', 'bottom_up', 'make')),
+                     ('check', ('check',), ('check', 'tree_check'))),
+}
+DEFAULT_GAP = (('program', ('*',), ('*',)),)
+OTHER, LIBRARIES = 'other program code', 'libraries'
+
+
+def group_shares(shares, groups, side, rename=None):
+    """{symbol: share} -> {label: share} with the mapping table (side 1: C port, 2: Crank)."""
+    import fnmatch
+    totals = {}
+    for symbol, share in shares.items():
+        name = (rename or {}).get(symbol, symbol)
+        if name.startswith('[') or '@' in name:
+            label = LIBRARIES
+        else:
+            label = next((group[0] for group in groups
+                          if any(fnmatch.fnmatchcase(name, pattern) for pattern in group[side])), OTHER)
+        totals[label] = totals.get(label, 0.0) + share
+    return totals
+
+
+def gap_rows(workload, native, c_port, rename=None):
+    """Compare per-function instruction estimates of a native run and its C port.
+
+    native and c_port are (shares, samples, total instructions). Returns rows
+    (label, native estimate, C estimate, ratio or None, standard error of the
+    native share): estimate = share * exact total."""
+    import math
+    groups = GAP_FUNCTIONS.get(workload, DEFAULT_GAP)
+    ours = group_shares(native[0], groups, 2, rename)
+    theirs = group_shares(c_port[0], groups, 1)
+    labels = [group[0] for group in groups] + [OTHER, LIBRARIES]
+    rows = []
+    for label in labels:
+        share, c_share = ours.get(label, 0.0), theirs.get(label, 0.0)
+        if not share and not c_share:
+            continue
+        estimate, c_estimate = round(share * native[2]), round(c_share * c_port[2])
+        error = math.sqrt(share * (1 - share) / native[1]) if native[1] else 0.0
+        rows.append((label, estimate, c_estimate, round(estimate / c_estimate, 3) if c_estimate else None, error))
+    return rows
 
 
 def main(argv=None):
