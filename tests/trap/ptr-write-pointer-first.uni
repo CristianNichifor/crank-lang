@@ -1,4 +1,5 @@
-// expect: 1 2 R030
+// expect: R030
+// prints: 1 2
 import "base:ptr"
 
 fn target() -> MutPtr(i32) {

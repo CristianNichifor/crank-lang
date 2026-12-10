@@ -1,4 +1,5 @@
-// expect: 1 R030
+// expect: R030
+// prints: 1
 import "base:ptr"
 
 fn noisy() -> i32 {

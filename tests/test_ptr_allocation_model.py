@@ -1,8 +1,9 @@
 """Interpreter allocation model for base:ptr (UNSAFE-MODEL-DESIGN sections 5.3 and 7).
 
-ptr.of and ptr.of_mut have no compiled lowering yet, so these fixtures live
-outside tests/pass and tests/trap and run on the interpreter only. The first
-line of each names the printed values, then the trap code if it traps.
+Fixtures that behave the same on all four backends live in tests/pass and
+tests/trap; those whose trap only the interpreter can detect (bounds,
+liveness, loans) stay in tests/unsafe_interpreter. The first line of each
+names the printed values, then the trap code if it traps.
 """
 import re
 import subprocess
@@ -12,6 +13,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "unsafe_interpreter"
+FOUR_BACKEND_FIXTURES = ("ptr-of-local", "ptr-of-elements", "ptr-of-slice-parameter",
+                         "ptr-write-pointer-first-live", "ptr-of-through-loan")
+
+
+def fixture(name):
+    path = FIXTURES / f"{name}.uni"
+    return path if path.exists() else ROOT / "tests" / "pass" / f"{name}.uni"
 
 
 def run(path):
@@ -25,7 +33,7 @@ def run(path):
 
 class PointerAllocationModelTests(unittest.TestCase):
     def test_fixtures(self):
-        fixtures = sorted(FIXTURES.glob("*.uni"))
+        fixtures = sorted(FIXTURES.glob("*.uni")) + [fixture(name) for name in FOUR_BACKEND_FIXTURES]
         self.assertTrue(fixtures)
         for path in fixtures:
             expected = path.read_text().splitlines()[0].removeprefix("// expect: ").split()
@@ -43,16 +51,16 @@ class PointerAllocationModelTests(unittest.TestCase):
         return done, ran
 
     def test_native_matches_the_interpreter(self):
-        for name in ("ptr-of-local", "ptr-of-elements", "ptr-of-slice-parameter", "ptr-size-of-pointer"):
-            source = FIXTURES / f"{name}.uni"
+        for name in (*FOUR_BACKEND_FIXTURES, "ptr-size-of-pointer"):
+            source = fixture(name)
             with self.subTest(fixture=name):
                 done, ran = self.build(source, "--target", "native")
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 self.assertEqual(ran.stdout.split(), run(source))
 
     def test_direct_wasm_matches_the_interpreter(self):
-        for name in ("ptr-of-local", "ptr-of-elements", "ptr-of-slice-parameter", "ptr-write-pointer-first-live"):
-            source = FIXTURES / f"{name}.uni"
+        for name in FOUR_BACKEND_FIXTURES:
+            source = fixture(name)
             with self.subTest(fixture=name):
                 done = subprocess.run([sys.executable, str(ROOT / "uni.py"), "run", "--backend", "direct-wasm", str(source)],
                                       capture_output=True, text=True, cwd=ROOT, timeout=120)
