@@ -22,6 +22,7 @@ from backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constr
 from backend_access import plan_index, plan_range
 from backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast
 from compiler_profile import phase
+from c_memory_limit import apply_memory_limit
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
                               has_wasm_evidence, prepare_freestanding, validate_profile, validate_wasm_memory_pages,
                               validate_memory_limit, resolve_wasm_memory_pages,
@@ -46,6 +47,9 @@ __int128 __multi3(__int128 a, __int128 b) {
 PYCTYPES = {"i32": ctypes.c_int32, "u32": ctypes.c_uint32, "i64": ctypes.c_int64, "u64": ctypes.c_uint64, "usize": ctypes.c_uint64, "u8": ctypes.c_uint8, "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
 
 class CBackend:
+    # --memory-limit in bytes; build() sets it before generate().
+    memory_limit = None
+
     def __init__(self, checker, *, profile="hosted", _function_emission_reuse=None,
                  _owned_lowering=False):
         if _function_emission_reuse is not None:
@@ -1470,8 +1474,12 @@ class CBackend:
         for i,fn in enumerate(self.ir.tests):
             manifest[f"__test_{i}"]={"symbol":"uni_"+fn.value,"params":[],"return":"void","test_name":fn.attrs["test_name"]}
         header=(Path(__file__).parent/"c_runtime.h").read_text()
+        if self.memory_limit is not None:
+            header = apply_memory_limit("c_runtime.h", header)
         if self.arena_enabled:
             arena_runtime = (Path(__file__).parent / "c_arena_runtime.h").read_text()
+            if self.memory_limit is not None:
+                arena_runtime = apply_memory_limit("c_arena_runtime.h", arena_runtime)
             if self.provider_enabled:
                 for name in ("uni_release", "uni_allocate_from", "uni_allocate_like"):
                     arena_runtime = arena_runtime.replace(name + "(", "uni_builtin_" + name[4:] + "(")
@@ -1616,6 +1624,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     compiler=shutil.which("clang")
     if not compiler: raise ValueError("clang is required for compilation")
     emitter=CBackend(checker, profile=profile, _owned_lowering=_owned_lowering)
+    emitter.memory_limit = memory_limit
     with phase("emission"):
         source,manifest=emitter.generate()
     if memory_limit is not None:

@@ -118,26 +118,6 @@ static int uni_str_eq(uni_str a, uni_str b) {
 #ifndef UNI_FREESTANDING
 #define UNI_ALLOCATION_LIMIT (64ULL * 1024ULL * 1024ULL)
 UNI_RUNTIME_STORAGE uni_u64 uni_live_allocations UNI_RUNTIME_INIT(= 0);
-#ifndef UNI_MEMORY_FITS
-/* --memory-limit: live heap bytes, each block rounded to 16, bounded at
-   allocation. Without the define these expand to nothing. */
-#ifdef UNI_MEMORY_LIMIT
-UNI_RUNTIME_STORAGE uni_u64 uni_live_bytes UNI_RUNTIME_INIT(= 0);
-#define UNI_MEMORY_FITS(n) ((n)<=UNI_MEMORY_LIMIT-uni_live_bytes)
-#define UNI_MEMORY_CHARGE(n) (uni_live_bytes+=(n))
-#define UNI_MEMORY_REFUND(n) (uni_live_bytes-=(n))
-/* A reused block may exceed its request, so a live block notes the bytes it
-   was charged in its otherwise unused next field. */
-#define UNI_MEMORY_NOTE(block,n) ((block)->next=(void *)(unsigned long)(n))
-#define UNI_MEMORY_NOTED(block) ((uni_u64)(unsigned long)(block)->next)
-#else
-#define UNI_MEMORY_FITS(n) 1
-#define UNI_MEMORY_CHARGE(n) ((void)0)
-#define UNI_MEMORY_REFUND(n) ((void)0)
-#define UNI_MEMORY_NOTE(block,n) ((void)0)
-#define UNI_MEMORY_NOTED(block) 0
-#endif
-#endif
 #ifdef __wasm__
 extern unsigned char __heap_base;
 typedef struct uni_block { uni_u64 size; struct uni_block *next; int free; } uni_block;
@@ -150,9 +130,8 @@ static void *uni_allocate(uni_u64 bytes) {
     bytes = (bytes + 15) & ~15ULL;
     for (uni_block **link=&uni_free_blocks; *link; link=&(*link)->next) {
         uni_block *b=*link;
-        if (b->size >= bytes && UNI_MEMORY_FITS(bytes)) { *link=b->next; b->next=0; b->free=0; ++uni_live_allocations; UNI_MEMORY_CHARGE(bytes); UNI_MEMORY_NOTE(b,bytes); return b+1; }
+        if (b->size >= bytes) { *link=b->next; b->next=0; b->free=0; ++uni_live_allocations; return b+1; }
     }
-    if (!UNI_MEMORY_FITS(bytes)) return 0;
     if (!uni_heap_end) uni_heap_end = ((uni_u64)(unsigned long)&__heap_base + 15) & ~15ULL;
     uni_u64 end = uni_heap_end + sizeof(uni_block) + bytes;
     if (end > 0xffffffffULL) return 0;
@@ -160,38 +139,31 @@ static void *uni_allocate(uni_u64 bytes) {
     if (end > current && __builtin_wasm_memory_grow(0, (end-current+65535)/65536) == (__SIZE_TYPE__)-1) return 0;
     uni_block *block = (uni_block *)(unsigned long)uni_heap_end;
     block->size=bytes; block->free=0; block->next=0;
-    uni_heap_end=end; ++uni_live_allocations; UNI_MEMORY_CHARGE(bytes); UNI_MEMORY_NOTE(block,bytes);
+    uni_heap_end=end; ++uni_live_allocations;
     return block+1;
 }
 static void uni_release(void *ptr) {
     if (!ptr) return;
     uni_block *block = ((uni_block *)ptr)-1;
     if (block->free) uni_trap();
-    block->free=1; --uni_live_allocations; UNI_MEMORY_REFUND(UNI_MEMORY_NOTED(block));
+    block->free=1; --uni_live_allocations;
     block->next=uni_free_blocks; uni_free_blocks=block;
 }
 #else
-#if defined(UNI_ALLOC_PROFILE) || defined(UNI_MEMORY_LIMIT)
-/* Profiled and memory-limited builds keep the size in a 16-byte header so a
-   release can subtract it; no other build contains this branch. */
+#ifdef UNI_ALLOC_PROFILE
+/* The profiled build keeps the size in a 16-byte header so a release can
+   subtract it; no other build contains this branch. */
 static void *uni_allocate(uni_u64 bytes) {
     if (!bytes || bytes > UNI_ALLOCATION_LIMIT) return 0;
-    if (!UNI_MEMORY_FITS((bytes+15)&~15ULL)) return 0;
     uni_u64 *p=malloc((size_t)bytes+16);
     if (!p) return 0;
-    p[0]=bytes; ++uni_live_allocations; UNI_MEMORY_CHARGE((bytes+15)&~15ULL);
-#ifdef UNI_ALLOC_PROFILE
-    uni_alloc_profile_allocate(0,bytes);
-#endif
+    p[0]=bytes; ++uni_live_allocations; uni_alloc_profile_allocate(0,bytes);
     return p+2;
 }
 static void uni_release(void *ptr) {
     if (!ptr) return;
     uni_u64 *p=((uni_u64 *)ptr)-2;
-#ifdef UNI_ALLOC_PROFILE
-    uni_alloc_profile_release(0,p[0]);
-#endif
-    UNI_MEMORY_REFUND((p[0]+15)&~15ULL); free(p); --uni_live_allocations;
+    uni_alloc_profile_release(0,p[0]); free(p); --uni_live_allocations;
 }
 #else
 static void *uni_allocate(uni_u64 bytes) {
@@ -226,9 +198,8 @@ static int uni_output(const uni_u8 *data, uni_u32 count) {
 #endif
 /* Native first slab covers typical inputs in one lazily mapped block, so
    growth neither copies nor faults in pages the input never reaches. Wasm
-   memory only grows, so it keeps the small first slab, and so does a
-   --memory-limit build so every backend charges the same slab schedule. */
-#if defined(__wasm__) || defined(UNI_MEMORY_LIMIT)
+   memory only grows, so it keeps the small first slab. */
+#ifdef __wasm__
 #define UNI_INPUT_FIRST_SLAB 4096ULL
 #else
 #define UNI_INPUT_FIRST_SLAB (1024ULL * 1024ULL)
