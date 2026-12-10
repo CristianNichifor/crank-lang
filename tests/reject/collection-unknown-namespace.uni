@@ -1,0 +1,3 @@
+// expect: E212
+fn size(t: mut text.Text) -> usize { return 0 }
+fn main() {}

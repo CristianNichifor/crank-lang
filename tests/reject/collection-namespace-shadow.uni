@@ -1,0 +1,4 @@
+// expect: E211
+import "core:text"
+fn main() { let text = 1
+ print(text) }

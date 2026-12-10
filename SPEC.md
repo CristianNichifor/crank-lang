@@ -535,7 +535,17 @@ shadowing are rejected. Imports are resolved before type checking.
 
 Imported code resolves declaration names only in its defining module, explicit
 imports and builtins. It cannot reach entry-module declarations through the merged
-program. Source identifiers beginning with `m` followed by digits and `__` are
+program.
+
+Collection imports are qualified: `import "core:text"` binds the namespace
+`text` (or the name after `as`), functions are called as `text.from_bytes(b)`
+and types written `text.Text`. `core:` and `base:` resolve only in the bundled
+library, never beside the importer; `base:` admits only the freestanding
+modules. Both import forms may appear in one file and name the same module.
+Malformed imports are E208, unknown collections E209, non-base modules E210,
+namespace conflicts and shadowing E211, and a namespace used as a value or an
+unbound namespace E212. See [collections](docs/COLLECTIONS.md) for the design,
+the migration from selective imports and the slices not yet implemented. Source identifiers beginning with `m` followed by digits and `__` are
 reserved for compiler-generated names (E207); this closes forged private-symbol
 access and is a source-compatibility restriction.
 

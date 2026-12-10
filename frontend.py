@@ -449,7 +449,7 @@ class Parser:
     def ident(self):
         if self.t.kind != "id": raise Fault("E002", "Expected an identifier", self.t)
         return self.take()
-    def typ(self):
+    def typ(self, qualified=True):
         if self.accept("!"): return Ty("error", self.typ())
         if self.accept("ref"): return Ty("ref", self.typ())
         if self.accept("["):
@@ -459,6 +459,9 @@ class Parser:
             self.expect("]")
             return Ty("array", self.typ(), length if length.symbols else length.constant)
         name = self.ident().text
+        if qualified and self.t.text == "." and name != "Buffer":
+            # namespace.Type, bound by a collection import (docs/COLLECTIONS.md).
+            self.take(); name = f"{name}.{self.ident().text}"
         if name == "Buffer":
             self.expect("("); element = self.typ(); self.expect(")")
             return Ty("buffer", element)
@@ -643,7 +646,7 @@ class Parser:
             value = self.expr(record=False); self.expect("{"); arms = []
             while self.t.text != "}" and self.t.kind != "eof":
                 owner = self.t
-                enum_type = self.typ()
+                enum_type = self.typ(qualified=False)  # Enum.Variant follows
                 self.expect("."); variant = self.ident()
                 binding = None
                 if self.accept("("):

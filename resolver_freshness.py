@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 
 from frontend import Fault
-from modules import _parse_module, resolve_import
+from modules import _parse_module, parse_import, resolve_import
 
 FORMAT = "unified.resolver-observations.v1"
 POLICY = "local-selective-core-fallback.v1"
@@ -131,10 +131,7 @@ def _discover(entry_path, context):
         for node in program.children:
             if node.kind != "import":
                 continue
-            match = re.fullmatch(r"([A-Za-z_][\w.]*)\.\{([A-Za-z_][\w,]*)\};?", node.value)
-            if not match:
-                raise Fault("E203", "Use selective imports: import math.{sum,average}", node.token)
-            module_name, names = match.groups()
+            module_name, names, _ = parse_import(node)
             probes = []
             def observe(candidate, is_file):
                 probes.append(SearchProbe(str(candidate.absolute()), is_file))
@@ -147,7 +144,7 @@ def _discover(entry_path, context):
                 raise ResolutionChanged(f"Import path changed during discovery: {target}")
             token = node.token
             imports[index] = ImportObservation(ordinal, str(path), module_name,
-                tuple(names.split(',')), token.file, token.start, token.end,
+names, token.file, token.start, token.end,
                 token.line, token.col, tuple(probes), str(target.absolute()),
                 str(resolved), selected_ordinal)
         active.pop()

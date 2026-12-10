@@ -1,0 +1,119 @@
+"""Collection imports, slice 1 (docs/COLLECTIONS.md)."""
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+from conformance import checked
+from frontend import Fault
+import modules
+import resolver_freshness as freshness
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = ROOT / 'tests/pass/collection-imports.uni'
+EXPECTED = ['2', '105', 'true', '63', '42', '1', '1', '0']
+REJECTED = {
+    'collection-malformed': 'E208', 'collection-selective': 'E208',
+    'collection-unknown': 'E209', 'collection-base-membership': 'E210',
+    'collection-namespace-conflict': 'E211', 'collection-namespace-shadow': 'E211',
+    'collection-namespace-value': 'E212', 'collection-unknown-namespace': 'E212',
+    'collection-unknown-member': 'E204', 'collection-core-only-member': 'E204',
+    'collection-missing-module': 'E202',
+}
+
+QUALIFIED = """import "core:bytebuf" as bytes
+import "base:views"
+fn main() -> !void {
+    mut out = try bytes.with_capacity(4)
+    try bytes.append_slice(mut out, views.take(u8, [3]u8 {7, 8, 9}, 2))
+    print(bytes.len(mut out))
+    return
+}
+"""
+SELECTIVE = """import core.bytebuf.{with_capacity,append_slice,len}
+import core.views.{take}
+fn main() -> !void {
+    mut out = try with_capacity(4)
+    try append_slice(mut out, take(u8, [3]u8 {7, 8, 9}, 2))
+    print(len(mut out))
+    return
+}
+"""
+
+
+class CollectionImportTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.folder = Path(temporary.name)
+
+    def write(self, name, source):
+        path = self.folder / name
+        path.write_text(source)
+        return path
+
+    def test_four_backends_agree_on_the_fixture(self):
+        for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+            run = subprocess.run(
+                [sys.executable, ROOT / 'uni.py', 'run', FIXTURE, '--backend', backend],
+                capture_output=True, text=True, timeout=300)
+            self.assertEqual((run.returncode, run.stdout.splitlines()[:len(EXPECTED)]),
+                             (0, EXPECTED), (backend, run.stderr))
+
+    def test_reject_fixtures_report_their_stable_codes(self):
+        for name, code in REJECTED.items():
+            path = ROOT / 'tests/reject' / f'{name}.uni'
+            self.assertEqual(path.read_text().splitlines()[0], f'// expect: {code}')
+            with self.assertRaises(Fault, msg=name) as caught:
+                checked(path)
+            self.assertEqual(caught.exception.diagnostic.code, code, name)
+
+    def test_qualified_and_selective_imports_lower_to_the_same_program(self):
+        from backend import CBackend
+        from direct_wasm import DirectWasmBackend
+        def emitted(source):
+            ir = checked(self.write('main.uni', source))
+            return CBackend(ir).generate(), DirectWasmBackend(ir).generate()
+        self.assertEqual(emitted(QUALIFIED), emitted(SELECTIVE))
+
+    def test_base_and_core_name_one_module(self):
+        path = self.write('main.uni', 'import "base:pool"\nimport "core:pool" as hosted\nfn main() {}\n')
+        loader = modules.ModuleLoader()
+        loader.discover(path)
+        self.assertEqual([p.name for p in loader.modules], ['main.uni', 'pool.uni'])
+
+    def test_collection_import_ignores_a_local_file_and_records_no_probe(self):
+        (self.folder / 'core').mkdir()
+        self.write('core/bytebuf.uni', 'export fn with_capacity(n: usize) -> i32 { return 0 }\n')
+        entry = self.write('main.uni', QUALIFIED)
+        record = freshness.capture_resolution(entry)
+        self.assertEqual([(i.module, i.symbols, i.probes) for i in record.imports],
+                         [('core:bytebuf', (), ()), ('base:views', (), ())])
+        self.assertEqual(Path(record.imports[0].resolved_path),
+                         (modules.BUNDLED_CORE / 'bytebuf.uni').resolve())
+        record.revalidate()
+        checked(entry)
+
+    def test_semantic_session_reuses_a_collection_import_program(self):
+        self.write('main.uni', QUALIFIED)
+        client = self.write('client.py', textwrap.dedent('''
+            from pathlib import Path
+            from semantic_session import SemanticSession
+            from benchmark_semantic_session import canonical_ir_sha256
+            from conformance import checked
+            entry = Path(__file__).parent / 'main.uni'
+            session = SemanticSession(max_entries=2)
+            fresh = canonical_ir_sha256(checked(entry))
+            assert canonical_ir_sha256(session.compile(entry)) == fresh
+            assert canonical_ir_sha256(session.compile(entry)) == fresh
+            assert (session.hits, session.misses) == (1, 1), (session.hits, session.misses)
+        '''))
+        run = subprocess.run([sys.executable, '-I', '-S', str(ROOT / 'semantic_session.py'), str(client)],
+                             capture_output=True, text=True, timeout=120)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()
