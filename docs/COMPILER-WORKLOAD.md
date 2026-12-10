@@ -29,10 +29,11 @@ All literals and intermediate values must be in `0..2147483647`. Literal
 accumulation, addition, and multiplication check their limits before arithmetic;
 violations return a diagnostic status rather than trapping or wrapping. Values
 are stored as `u32`, while the bounded digest uses `u64`. This also avoids the
-observed Clang Wasm link failure (`undefined symbol: __multi3`) for checked
-variable `u64` multiplication. That minimal reproduction identifies an unresolved
-compiler-runtime helper; the precise optimizer/lowering cause is not established
-by this workload, and no compiler change is included. Declarations become visible after their initializer evaluates;
+Clang Wasm link failure (`undefined symbol: __multi3`) once observed for checked
+variable `u64` multiplication: optimized Clang lowered the overflow test to a
+128-bit multiply that needs compiler-rt's `__multi3`. The backend now defines
+`__multi3` locally when a checked 64-bit multiply is emitted
+(`tests/test_checked_mul64_differential.py`). Declarations become visible after their initializer evaluates;
 duplicates, unknown names, forward references, and self references fail.
 
 The separate imported modules implement these stages:
