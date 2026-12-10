@@ -1,0 +1,340 @@
+module selfhost.wasm_numeric
+
+import wasm_binary.{uleb,sleb,local_get,local_set,local_tee,i64_const,f32_const,f64_const}
+import core.owned_list.{List,with_capacity,push}
+
+// Checked scalar Wasm helpers, ported from wasm_numeric.py for the scalar
+// subset: arithmetic (+ - * / %) and comparisons on the eight numeric types.
+// The bytes must equal the Python helpers', since the Direct Wasm emitter
+// either calls these as functions or inlines their bodies.
+//
+// Type codes are the checker's: 1 i32, 2 i64, 3 u8, 4 u32, 5 u64, 6 usize,
+// 7 f32, 8 f64. Arithmetic operators: 1 +, 2 -, 3 *, 4 /, 5 %.
+// Comparison operators: 1 ==, 2 !=, 3 <, 4 <=, 5 >, 6 >=.
+
+export type Helper {
+    // Both arithmetic and comparison helpers take two operands of this type.
+    param_type: u8
+    result: u8
+    locals: List(u8)
+    // Body without the function's final end.
+    code: List(u8)
+    // True when 'code' is local.get 0, local.get 1 and then unchecked
+    // instructions, so a caller may apply them to stacked operands.
+    stack_ops: bool
+}
+
+fn signed(code: u8) -> bool { return code == 1 or code == 2 }
+fn floating(code: u8) -> bool { return code == 7 or code == 8 }
+fn bits(code: u8) -> u32 {
+    if code == 1 or code == 4 { return 32 }
+    if code == 3 { return 8 }
+    if code == 7 { return 32 }
+    return 64
+}
+
+export fn wasm_type(code: u8) -> u8 {
+    if code == 7 { return 125 }
+    if code == 8 { return 124 }
+    if bits(code) == 64 { return 126 }
+    return 127
+}
+
+fn wide(w: u8) -> bool { return w == 126 }
+
+fn byte(out: mut List(u8), value: u8) -> !void {
+    try push(u8, mut out, value)
+    return
+}
+
+// Typed integer constant; i32 values arrive already inside -2**31..2**32.
+fn int_const(out: mut List(u8), w: u8, value: i64) -> !void {
+    if wide(w) {
+        try i64_const(mut out, value)
+        return
+    }
+    try byte(mut out, 65)
+    mut folded = value
+    if folded >= 2147483648 { folded -= 4294967296 }
+    try sleb(mut out, folded)
+    return
+}
+
+fn get(out: mut List(u8), index: u32) -> !void {
+    try local_get(mut out, index)
+    return
+}
+
+fn binary(out: mut List(u8), opcode: u8, a: u32, b: u32) -> !void {
+    try local_get(mut out, a)
+    try local_get(mut out, b)
+    try byte(mut out, opcode)
+    return
+}
+
+// Opcode for an integer instruction at width w: i32 and i64 forms differ by
+// a fixed table, so each call names both.
+fn pick(w: u8, narrow: u8, wide_code: u8) -> u8 {
+    if wide(w) { return wide_code }
+    return narrow
+}
+
+fn begin_if(out: mut List(u8), block_type: u8) -> !void {
+    try byte(mut out, 4)
+    try byte(mut out, block_type)
+    return
+}
+
+fn trap_end(out: mut List(u8)) -> !void {
+    // if (void) unreachable end, after the condition is on the stack.
+    try begin_if(mut out, 64)
+    try byte(mut out, 0)
+    try byte(mut out, 11)
+    return
+}
+
+fn compare_const(out: mut List(u8), w: u8, narrow: u8, wide_code: u8, index: u32, value: i64) -> !void {
+    try get(mut out, index)
+    try int_const(mut out, w, value)
+    try byte(mut out, pick(w, narrow, wide_code))
+    return
+}
+
+fn plain(param_type: u8, result: u8, opcode: u8) -> !Helper {
+    mut code = try with_capacity(u8, 5)
+    try binary(mut code, opcode, 0, 1)
+    return Helper { param_type: param_type, result: result, locals: try with_capacity(u8, 0),
+        code: move code, stack_ops: true }
+}
+
+fn helper(param_type: u8, locals: List(u8), code: List(u8)) -> Helper {
+    return Helper { param_type: param_type, result: param_type, locals: move locals,
+        code: move code, stack_ops: false }
+}
+
+fn locals_of(w: u8, count: usize) -> !List(u8) {
+    mut out = try with_capacity(u8, count)
+    mut i: usize = 0
+    while i < count { try push(u8, mut out, w); i += 1 }
+    return move out
+}
+
+// Largest value of an integer type, as an i64 bit pattern.
+fn type_max(code: u8) -> i64 {
+    if code == 1 { return 2147483647 }
+    if code == 2 { return 9223372036854775807 }
+    if code == 3 { return 255 }
+    if code == 4 { return 4294967295 }
+    return -1
+}
+
+fn wide_arithmetic(op: u8, code: u8) -> !Helper {
+    let w = wasm_type(code)
+    // i64 opcodes are used throughout, as in the Python helper, for the
+    // multiplication path that is 64-bit only.
+    if op == 3 {
+        if signed(code) {
+            mut body = try with_capacity(u8, 96)
+            // Fast path: both operands fit in i32, so i64 cannot overflow.
+            mut i: u32 = 0
+            while i < 2 {
+                try get(mut body, i)
+                try get(mut body, i)
+                try byte(mut body, 167)
+                try byte(mut body, 172)
+                try byte(mut body, 81)
+                i += 1
+            }
+            try byte(mut body, 113)
+            try begin_if(mut body, w)
+            try binary(mut body, 126, 0, 1)
+            try byte(mut body, 5)
+            // Magnitudes: abs(MIN) is unsigned 2**63, never signed abs.
+            i = 0
+            while i < 2 {
+                try compare_const(mut body, w, 72, 83, i, 0)
+                try begin_if(mut body, w)
+                try int_const(mut body, w, 0)
+                try get(mut body, i)
+                try byte(mut body, 125)
+                try byte(mut body, 5)
+                try get(mut body, i)
+                try byte(mut body, 11)
+                try local_set(mut body, i + 2)
+                i += 1
+            }
+            try binary(mut body, 133, 0, 1)
+            try int_const(mut body, w, 0)
+            try byte(mut body, 83)
+            try begin_if(mut body, w)
+            // bounds.upper wraps to MIN as an i64 constant.
+            let above_min: i64 = -9223372036854775807
+            try int_const(mut body, w, above_min - 1)
+            try byte(mut body, 5)
+            try int_const(mut body, w, 9223372036854775807)
+            try byte(mut body, 11)
+            try local_set(mut body, 4)
+            try compare_const(mut body, w, 71, 82, 3, 0)
+            try begin_if(mut body, 64)
+            try get(mut body, 2)
+            try get(mut body, 4)
+            try get(mut body, 3)
+            try byte(mut body, 128)
+            try byte(mut body, 86)
+            try trap_end(mut body)
+            try byte(mut body, 11)
+            try binary(mut body, 126, 0, 1)
+            try byte(mut body, 11)
+            return helper(w, try locals_of(w, 3), move body)
+        }
+        mut body = try with_capacity(u8, 32)
+        try compare_const(mut body, w, 71, 82, 1, 0)
+        try begin_if(mut body, 64)
+        try get(mut body, 0)
+        try int_const(mut body, w, type_max(code))
+        try get(mut body, 1)
+        try byte(mut body, 128)
+        try byte(mut body, 86)
+        try trap_end(mut body)
+        try byte(mut body, 11)
+        try binary(mut body, 126, 0, 1)
+        return helper(w, try locals_of(w, 0), move body)
+    }
+    let add = op == 1
+    if !signed(code) and !add {
+        // Underflow is decided by the operands alone.
+        mut under = try with_capacity(u8, 16)
+        try binary(mut under, pick(w, 73, 84), 0, 1)
+        try trap_end(mut under)
+        try binary(mut under, pick(w, 107, 125), 0, 1)
+        return helper(w, try locals_of(w, 0), move under)
+    }
+    if !signed(code) {
+        mut body = try with_capacity(u8, 24)
+        try binary(mut body, pick(w, 106, 124), 0, 1)
+        try local_tee(mut body, 2)
+        try get(mut body, 0)
+        try byte(mut body, pick(w, 73, 84))
+        try trap_end(mut body)
+        try get(mut body, 2)
+        return helper(w, try locals_of(w, 1), move body)
+    }
+    mut body = try with_capacity(u8, 32)
+    if add { try binary(mut body, pick(w, 106, 124), 0, 1) }
+    else { try binary(mut body, pick(w, 107, 125), 0, 1) }
+    try local_set(mut body, 2)
+    // add: (a^r)&(b^r); sub: (a^b)&(a^r). Negative means overflow.
+    let xor = pick(w, 115, 133)
+    if add {
+        try binary(mut body, xor, 0, 2)
+        try binary(mut body, xor, 1, 2)
+    } else {
+        try binary(mut body, xor, 0, 1)
+        try binary(mut body, xor, 0, 2)
+    }
+    try byte(mut body, pick(w, 113, 131))
+    try int_const(mut body, w, 0)
+    try byte(mut body, pick(w, 72, 83))
+    try trap_end(mut body)
+    try get(mut body, 2)
+    return helper(w, try locals_of(w, 1), move body)
+}
+
+export fn arithmetic(op: u8, code: u8) -> !Helper {
+    let w = wasm_type(code)
+    if floating(code) {
+        // IEEE arithmetic needs no checks; % on floats never reaches here.
+        mut opcode: u8 = 0
+        if code == 7 {
+            if op == 1 { opcode = 146 } else if op == 2 { opcode = 147 }
+            else if op == 3 { opcode = 148 } else { opcode = 149 }
+        } else {
+            if op == 1 { opcode = 160 } else if op == 2 { opcode = 161 }
+            else if op == 3 { opcode = 162 } else { opcode = 163 }
+        }
+        return try plain(w, w, opcode)
+    }
+    if op == 4 or op == 5 {
+        // Wasm div/rem trap on a zero divisor as the language requires; div_s
+        // also traps on MIN / -1 and rem_s yields 0 there, matching the plan.
+        mut opcode: u8 = 0
+        if op == 4 {
+            if signed(code) { opcode = pick(w, 109, 127) } else { opcode = pick(w, 110, 128) }
+        } else {
+            if signed(code) { opcode = pick(w, 111, 129) } else { opcode = pick(w, 112, 130) }
+        }
+        return try plain(w, w, opcode)
+    }
+    if bits(code) == 64 or (bits(code) == 32 and op != 3) { return try wide_arithmetic(op, code) }
+    mut instruction: u8 = 108
+    if op == 1 { instruction = 106 } else if op == 2 { instruction = 107 }
+    if code == 3 {
+        // Operands are at most 255: i32 holds the exact result and a negative
+        // difference wraps far above the bound.
+        mut body = try with_capacity(u8, 20)
+        try binary(mut body, instruction, 0, 1)
+        try local_tee(mut body, 2)
+        try int_const(mut body, w, 255)
+        try byte(mut body, 75)
+        try trap_end(mut body)
+        try get(mut body, 2)
+        return helper(w, try locals_of(w, 1), move body)
+    }
+    // 32-bit multiplication through i64.
+    mut extend: u8 = 173
+    if signed(code) { extend = 172 }
+    mut body = try with_capacity(u8, 40)
+    try get(mut body, 0)
+    try byte(mut body, extend)
+    try get(mut body, 1)
+    try byte(mut body, extend)
+    if op == 1 { try byte(mut body, 124) } else if op == 2 { try byte(mut body, 125) } else { try byte(mut body, 126) }
+    try local_tee(mut body, 2)
+    if signed(code) {
+        try i64_const(mut body, -2147483648)
+        try byte(mut body, 83)
+        try trap_end(mut body)
+        try get(mut body, 2)
+    }
+    try i64_const(mut body, type_max(code))
+    if signed(code) { try byte(mut body, 85) } else { try byte(mut body, 86) }
+    try trap_end(mut body)
+    try get(mut body, 2)
+    try byte(mut body, 167)
+    mut locals = try with_capacity(u8, 1)
+    try push(u8, mut locals, 126)
+    return helper(w, move locals, move body)
+}
+
+export fn comparison(op: u8, code: u8) -> !Helper {
+    let w = wasm_type(code)
+    // Rows: eq ne lt le gt ge; unsigned integer orderings use the _u forms.
+    mut opcode: u8 = 0
+    if code == 7 {
+        if op == 1 { opcode = 91 } else if op == 2 { opcode = 92 } else if op == 3 { opcode = 93 }
+        else if op == 4 { opcode = 95 } else if op == 5 { opcode = 94 } else { opcode = 96 }
+    } else if code == 8 {
+        if op == 1 { opcode = 97 } else if op == 2 { opcode = 98 } else if op == 3 { opcode = 99 }
+        else if op == 4 { opcode = 101 } else if op == 5 { opcode = 100 } else { opcode = 102 }
+    } else {
+        mut base: u8 = 70
+        if wide(w) { base = 81 }
+        mut unsigned_step: u8 = 0
+        if !signed(code) { unsigned_step = 1 }
+        if op == 1 { opcode = base } else if op == 2 { opcode = base + 1 }
+        else if op == 3 { opcode = base + 2 + unsigned_step }
+        else if op == 5 { opcode = base + 4 + unsigned_step }
+        else if op == 4 { opcode = base + 6 + unsigned_step }
+        else { opcode = base + 8 + unsigned_step }
+    }
+    return try plain(w, 127, opcode)
+}
+
+export fn negate(code: u8) -> !Helper {
+    let w = wasm_type(code)
+    mut body = try with_capacity(u8, 3)
+    try get(mut body, 0)
+    if code == 7 { try byte(mut body, 140) } else { try byte(mut body, 154) }
+    return Helper { param_type: w, result: w, locals: try with_capacity(u8, 0), code: move body,
+        stack_ops: true }
+}
