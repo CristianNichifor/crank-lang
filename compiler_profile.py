@@ -6,6 +6,7 @@ be attributed without changing compiler results or normal CLI output.
 """
 from __future__ import annotations
 
+import gc
 import json
 import os
 import threading
@@ -126,6 +127,23 @@ def phase(name):
     else:
         with profiler.scope(name):
             yield
+
+
+@contextmanager
+def collector_paused():
+    """Suspend cyclic collection for the duration of one compile request.
+
+    A request builds a tree that stays reachable until it ends, so collections
+    in between only re-traverse live objects. Cycles dropped meanwhile are
+    reclaimed by the first collection after the caller's setting is restored.
+    """
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if enabled:
+            gc.enable()
 
 
 def active():
