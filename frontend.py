@@ -472,7 +472,7 @@ class Parser:
             self.expect("]")
             return Ty("array", self.typ(), length if length.symbols else length.constant)
         name = self.ident().text
-        if qualified and self.t.text == "." and name != "Buffer":
+        if qualified and self.tokens[self.pos].text == "." and name != "Buffer":
             # namespace.Type, bound by a collection import (docs/COLLECTIONS.md).
             self.take(); name = f"{name}.{self.ident().text}"
         if name == "Buffer":
@@ -791,8 +791,8 @@ class Parser:
                 continue
             if text == "." and 14 >= minimum:
                 self.take(); name = self.ident()
-                if (record and n.kind == "name" and name.text[:1].isupper()
-                        and tokens[self.pos].text == "{"):
+                if (tokens[self.pos].text == "{" and record and n.kind == "name"
+                        and name.text[:1].isupper()):
                     # namespace.Record { ... }
                     n = self.record_literal(name, name=f"{n.value}.{name.text}"); continue
                 n = Node("member", name, name.text, [n]); continue
