@@ -1,0 +1,468 @@
+module selfhost.wasm_inline
+
+import wasm_binary.{append,uleb}
+import wasm_passes.{Instruction,decode}
+import core.owned_list.{List,with_capacity,push,pop,replace,len,as_slice}
+
+// Call inlining, ported from wasm_inline.py for loop-free scalar code. A
+// callee with a single call site that nothing outside the module refers to is
+// expanded with fresh locals; a call-free leaf of at most 256 code bytes is
+// expanded with locals pooled per caller and value type. Rounds repeat until
+// nothing changes (at most 64). Functions holding a loop are never chosen:
+// the Python "hot loop leaf" rule only expands inside loops, which this
+// subset has none of.
+//
+// Code is never rewritten in place: a rewritten caller's code and locals are
+// appended to the shared buffers and its entry moves to them, so a callee
+// chosen at the start of a round keeps the body it had then, as in Python.
+
+export type Entry {
+    params_start: usize
+    params_count: usize
+    result: u8
+    locals_start: usize
+    locals_count: usize
+    code_start: usize
+    code_count: usize
+}
+
+export type Functions {
+    params: List(u8)
+    locals: List(u8)
+    code: List(u8)
+    entries: List(Entry)
+}
+
+export fn new_functions() -> !Functions {
+    return Functions { params: try with_capacity(u8, 16), locals: try with_capacity(u8, 32),
+        code: try with_capacity(u8, 256), entries: try with_capacity(Entry, 8) }
+}
+
+export fn add_function(table: mut Functions, params: []u8, result: u8, locals: []u8, code: []u8) -> !void {
+    let added = Entry { params_start: len(u8, mut table.params), params_count: params.len, result: result,
+        locals_start: len(u8, mut table.locals), locals_count: locals.len,
+        code_start: len(u8, mut table.code), code_count: code.len }
+    try append(mut table.params, params)
+    try append(mut table.locals, locals)
+    try append(mut table.code, code)
+    try push(Entry, mut table.entries, added)
+    return
+}
+
+fn entry(table: ref Functions, index: usize) -> Entry { return as_slice(Entry, table.entries)[index] }
+
+// A decoded function: what an expansion needs, plus its calls.
+type Body {
+    ok: bool
+    entry: Entry
+    instructions: List(Instruction)
+    calls: List(u64)
+    loops: bool
+    // Locals a read may see before any write: cleared on expansion, ascending.
+    unset: List(u64)
+    // Per local: 1 when written, and the read count.
+    written: List(u8)
+    reads: List(u32)
+}
+
+fn contains(values: []u64, value: u64) -> bool {
+    for item in values { if item == value { return true } }
+    return false
+}
+
+type RegionWrite {
+    depth: usize
+    local: u64
+}
+
+fn body(table: ref Functions, index: usize) -> !Body { return try body_of(table, entry(table, index)) }
+
+fn body_of(table: ref Functions, e: Entry) -> !Body {
+    let code = as_slice(u8, table.code)[e.code_start..e.code_start + e.code_count]
+    let instructions = try decode(code)
+    let total = e.params_count + e.locals_count
+    mut written = try with_capacity(u8, total)
+    mut reads = try with_capacity(u32, total)
+    mut i: usize = 0
+    while i < total { try push(u8, mut written, 0); try push(u32, mut reads, 0); i += 1 }
+    mut calls = try with_capacity(u64, 4)
+    mut unset = try with_capacity(u64, 4)
+    mut regions = try with_capacity(RegionWrite, 8)
+    i = 0
+    while i < e.params_count { try push(RegionWrite, mut regions, RegionWrite { depth: 0, local: i as u64 }); i += 1 }
+    mut depth: usize = 0
+    mut loops = false
+    mut ok = true
+    for item in as_slice(Instruction, instructions) {
+        let op = item.opcode
+        if op == 17 { ok = false; break }
+        if op == 16 {
+            try push(u64, mut calls, item.immediate)
+        } else if op == 2 or op == 3 or op == 4 {
+            if op == 3 { loops = true }
+            depth += 1
+        } else if op == 5 or op == 11 {
+            if op == 11 and depth == 0 { ok = false; break }
+            // Drop this region's writes: else starts a fresh arm, end leaves it.
+            // Writes are pushed in nondecreasing depth, so this region's are last.
+            mut remaining = len(RegionWrite, mut regions)
+            while remaining > 0 and as_slice(RegionWrite, regions)[remaining - 1].depth == depth {
+                let dropped = try pop(RegionWrite, mut regions)
+                remaining -= 1
+            }
+            if op == 11 { depth -= 1 }
+        } else if op == 33 or op == 34 {
+            try push(RegionWrite, mut regions, RegionWrite { depth: depth, local: item.immediate })
+            let previous = replace(u8, mut written, item.immediate as usize, 1)
+        } else if op == 32 {
+            let at = item.immediate as usize
+            let bumped = as_slice(u32, reads)[at] + 1
+            let previous = replace(u32, mut reads, at, bumped)
+            mut seen = false
+            for write in as_slice(RegionWrite, regions) { if write.local == item.immediate { seen = true } }
+            if !seen and !contains(as_slice(u64, unset), item.immediate) { try push(u64, mut unset, item.immediate) }
+        }
+    }
+    if depth != 0 { ok = false }
+    // Ascending, as Python's sorted(unset).
+    mut sorted = try with_capacity(u64, len(u64, mut unset))
+    mut local: usize = 0
+    while local < total {
+        if contains(as_slice(u64, unset), local as u64) { try push(u64, mut sorted, local as u64) }
+        local += 1
+    }
+    return Body { ok: ok, entry: e, instructions: move instructions, calls: move calls, loops: loops,
+        unset: move sorted, written: move written, reads: move reads }
+}
+
+// Functions reachable through calls from 'keep'.
+fn reachable(table: ref Functions, keep: []bool) -> !List(bool) {
+    let count = keep.len
+    mut alive = try with_capacity(bool, count)
+    mut work = try with_capacity(usize, count)
+    mut i: usize = 0
+    while i < count {
+        try push(bool, mut alive, keep[i])
+        if keep[i] { try push(usize, mut work, i) }
+        i += 1
+    }
+    mut next: usize = 0
+    while next < len(usize, mut work) {
+        let current = as_slice(usize, work)[next]
+        next += 1
+        let decoded = try body(table, current)
+        if !decoded.ok {
+            // Undecodable code may call anything.
+            mut all = try with_capacity(bool, count)
+            i = 0
+            while i < count { try push(bool, mut all, true); i += 1 }
+            return move all
+        }
+        for callee in as_slice(u64, decoded.calls) {
+            let target = callee as usize
+            if target < count and !as_slice(bool, alive)[target] {
+                let previous = replace(bool, mut alive, target, true)
+                try push(usize, mut work, target)
+            }
+        }
+    }
+    return move alive
+}
+
+type PoolSlot {
+    caller: usize
+    valtype: u8
+    slot: u32
+}
+
+type Choice {
+    // 0 not chosen, 1 single call site (fresh locals), 2 leaf (pooled locals).
+    kind: u8
+    entry: Entry
+}
+
+fn const_zero(out: mut List(u8), valtype: u8) -> !void {
+    if valtype == 127 { try push(u8, mut out, 65); try push(u8, mut out, 0); return }
+    if valtype == 126 { try push(u8, mut out, 66); try push(u8, mut out, 0); return }
+    if valtype == 125 { try push(u8, mut out, 67) } else { try push(u8, mut out, 68) }
+    mut n: usize = 4
+    if valtype == 124 { n = 8 }
+    mut i: usize = 0
+    while i < n { try push(u8, mut out, 0); i += 1 }
+    return
+}
+
+fn local_op(out: mut List(u8), op: u8, index: u32) -> !void {
+    try push(u8, mut out, op)
+    try uleb(mut out, index as u64)
+    return
+}
+
+// Callee value type at index: parameters, then locals.
+fn callee_type(table: ref Functions, e: Entry, index: usize) -> u8 {
+    if index < e.params_count { return as_slice(u8, table.params)[e.params_start + index] }
+    return as_slice(u8, table.locals)[e.locals_start + index - e.params_count]
+}
+
+// Caller locals for the callee's parameters and locals (_slots). Appends
+// new caller locals to 'caller_locals'.
+fn slots(table: ref Functions, callee: Entry, caller: usize, caller_params: usize, pooled: bool,
+         pool: mut List(PoolSlot), caller_locals: mut List(u8)) -> !List(u32) {
+    let total = callee.params_count + callee.locals_count
+    mut mapping = try with_capacity(u32, total)
+    mut used = try with_capacity(u8, total)
+    mut i: usize = 0
+    while i < total {
+        let valtype = callee_type(table, callee, i)
+        if !pooled {
+            try push(u32, mut mapping, (caller_params + len(u8, mut caller_locals)) as u32)
+            try push(u8, mut caller_locals, valtype)
+        } else {
+            mut position: usize = 0
+            for earlier in as_slice(u8, used) { if earlier == valtype { position += 1 } }
+            try push(u8, mut used, valtype)
+            mut seen: usize = 0
+            mut found = false
+            mut slot: u32 = 0
+            for entry_slot in as_slice(PoolSlot, pool) {
+                if entry_slot.caller == caller and entry_slot.valtype == valtype {
+                    if seen == position { found = true; slot = entry_slot.slot }
+                    seen += 1
+                }
+            }
+            if !found {
+                slot = (caller_params + len(u8, mut caller_locals)) as u32
+                try push(u8, mut caller_locals, valtype)
+                try push(PoolSlot, mut pool, PoolSlot { caller: caller, valtype: valtype, slot: slot })
+            }
+            try push(u32, mut mapping, slot)
+        }
+        i += 1
+    }
+    return move mapping
+}
+
+// Forwarded argument per parameter: the start and size of the instruction
+// in the caller code that replaces its reads, size 0 when not forwarded.
+type Forward {
+    start: usize
+    size: usize
+}
+
+fn bare(items: []Instruction, count: usize) -> bool {
+    mut depth: u64 = 0
+    mut position: usize = 0
+    while position < count {
+        let item = items[position]
+        let op = item.opcode
+        if op == 2 or op == 3 or op == 4 { depth += 1 }
+        else if op == 11 { depth -= 1 }
+        else if op == 14 or (op == 15 and position != count - 1) { return false }
+        else if (op == 12 or op == 13) and item.immediate >= depth { return false }
+        position += 1
+    }
+    return true
+}
+
+// _expansion: code replacing one call of 'callee'.
+fn expansion(table: ref Functions, callee: ref Body, mapping: []u32, forwards: []Forward,
+             caller_code: []u8, out: mut List(u8)) -> !void {
+    let e = callee.entry
+    let code = as_slice(u8, table.code)[e.code_start..e.code_start + e.code_count]
+    mut p = e.params_count
+    while p > 0 {
+        p -= 1
+        if forwards[p].size == 0 { try local_op(mut out, 33, mapping[p]) }
+    }
+    for local in as_slice(u64, callee.unset) {
+        try const_zero(mut out, callee_type(table, e, local as usize))
+        try local_op(mut out, 33, mapping[local as usize])
+    }
+    let items = as_slice(Instruction, callee.instructions)
+    mut count = items.len
+    if count > 1 and items[count - 1].opcode == 0 and items[count - 2].opcode == 15 { count -= 1 }
+    let is_bare = bare(items, count)
+    if is_bare {
+        if count > 0 and items[count - 1].opcode == 15 { count -= 1 }
+    } else {
+        try push(u8, mut out, 2)
+        if e.result == 0 { try push(u8, mut out, 64) } else { try push(u8, mut out, e.result) }
+    }
+    mut depth: u64 = 0
+    mut position: usize = 0
+    while position < count {
+        let item = items[position]
+        let op = item.opcode
+        if op == 32 and item.immediate < forwards.len as u64 and forwards[item.immediate as usize].size != 0 {
+            let f = forwards[item.immediate as usize]
+            try append(mut out, caller_code[f.start..f.start + f.size])
+        } else if op == 32 or op == 33 or op == 34 {
+            try local_op(mut out, op, mapping[item.immediate as usize])
+        } else if op == 15 {
+            try push(u8, mut out, 12)
+            try uleb(mut out, depth)
+        } else {
+            if op == 2 or op == 3 or op == 4 { depth += 1 }
+            else if op == 11 { depth -= 1 }
+            try append(mut out, code[item.start..item.start + item.size])
+        }
+        position += 1
+    }
+    if !is_bare { try push(u8, mut out, 11) }
+    return
+}
+
+// A piece of the rewritten caller: bytes in 'pieces' from start, size long.
+type Part {
+    start: usize
+    size: usize
+}
+
+// inline_calls: expand calls in place; returns the functions 'keep' still
+// reaches, which the caller keeps in the module.
+export fn inline_calls(table: mut Functions, keep: []bool) -> !List(bool) {
+    let count = keep.len
+    mut pool = try with_capacity(PoolSlot, 8)
+    mut round: usize = 0
+    while round < 64 {
+        round += 1
+        let alive = try reachable(ref table, keep)
+        let alive_view = as_slice(bool, alive)
+        mut sites = try with_capacity(u32, count)
+        mut i: usize = 0
+        while i < count { try push(u32, mut sites, 0); i += 1 }
+        i = 0
+        while i < count {
+            if alive_view[i] {
+                let decoded = try body(ref table, i)
+                if decoded.ok {
+                    for callee in as_slice(u64, decoded.calls) {
+                        let target = callee as usize
+                        if target < count and alive_view[target] {
+                            let bumped = as_slice(u32, sites)[target] + 1
+                            let previous = replace(u32, mut sites, target, bumped)
+                        }
+                    }
+                }
+            }
+            i += 1
+        }
+        mut chosen = try with_capacity(Choice, count)
+        i = 0
+        while i < count {
+            mut kind: u8 = 0
+            let e = entry(ref table, i)
+            if alive_view[i] {
+                let decoded = try body(ref table, i)
+                if decoded.ok and !contains(as_slice(u64, decoded.calls), i as u64) and !decoded.loops {
+                    let call_free = as_slice(u64, decoded.calls).len == 0
+                    if as_slice(u32, sites)[i] == 1 and !keep[i] { kind = 1 }
+                    else if call_free and e.code_count <= 256 { kind = 2 }
+                }
+            }
+            try push(Choice, mut chosen, Choice { kind: kind, entry: e })
+            i += 1
+        }
+        let choices = as_slice(Choice, chosen)
+        mut changed = false
+        mut index: usize = 0
+        while index < count {
+            if !alive_view[index] { index += 1; continue }
+            let caller = try body(ref table, index)
+            mut any = false
+            for callee in as_slice(u64, caller.calls) {
+                let target = callee as usize
+                if target < count and target != index and choices[target].kind != 0 { any = true }
+            }
+            if !caller.ok or !any { index += 1; continue }
+            let ce = caller.entry
+            let caller_code_view = as_slice(u8, table.code)
+            // Copy the caller's code so expansions can name its argument bytes
+            // while the shared buffer grows.
+            mut caller_code = try with_capacity(u8, ce.code_count)
+            try append(mut caller_code, caller_code_view[ce.code_start..ce.code_start + ce.code_count])
+            let code_view = as_slice(u8, caller_code)
+            mut caller_locals = try with_capacity(u8, ce.locals_count + 8)
+            try append(mut caller_locals, as_slice(u8, table.locals)[ce.locals_start..ce.locals_start + ce.locals_count])
+            mut pieces = try with_capacity(u8, ce.code_count * 2)
+            mut parts = try with_capacity(Part, 32)
+            let items = as_slice(Instruction, caller.instructions)
+            mut position: usize = 0
+            while position < items.len {
+                let item = items[position]
+                let target = item.immediate as usize
+                if item.opcode == 16 and target < count and target != index and choices[target].kind != 0 {
+                    let callee = try body_of(ref table, choices[target].entry)
+                    // The body chosen at the start of the round.
+                    let params = choices[target].entry.params_count
+                    mut forwards = try with_capacity(Forward, params)
+                    mut slot: usize = 0
+                    while slot < params {
+                        mut forward = Forward { start: 0, size: 0 }
+                        if position >= params - slot {
+                            let start = position - params + slot
+                            mut simple = true
+                            mut at = start
+                            while at < position {
+                                let o = items[at].opcode
+                                if o != 32 and o != 65 and o != 66 { simple = false }
+                                at += 1
+                            }
+                            let written = as_slice(u8, callee.written)[slot] == 1
+                            if simple and !written {
+                                let argument = items[start]
+                                if argument.opcode == 32 or as_slice(u32, callee.reads)[slot] <= 1 {
+                                    forward = Forward { start: argument.start, size: argument.size }
+                                }
+                            }
+                        }
+                        try push(Forward, mut forwards, forward)
+                        slot += 1
+                    }
+                    let forward_view = as_slice(Forward, forwards)
+                    mut forwarded_any = false
+                    for f in forward_view { if f.size != 0 { forwarded_any = true } }
+                    if forwarded_any and params > 0 {
+                        // Drop the forwarded pushes from the end, keep the others in order.
+                        let total_parts = len(Part, mut parts)
+                        mut tail = try with_capacity(Part, params)
+                        let part_view = as_slice(Part, parts)
+                        mut t: usize = 0
+                        while t < params { try push(Part, mut tail, part_view[total_parts - params + t]); t += 1 }
+                        t = 0
+                        while t < params { let dropped = try pop(Part, mut parts); t += 1 }
+                        t = 0
+                        for part in as_slice(Part, tail) {
+                            if forward_view[t].size == 0 { try push(Part, mut parts, part) }
+                            t += 1
+                        }
+                    }
+                    let mapping = try slots(ref table, choices[target].entry, index, ce.params_count,
+                                            choices[target].kind == 2, mut pool, mut caller_locals)
+                    let start = len(u8, mut pieces)
+                    try expansion(ref table, ref callee, as_slice(u32, mapping), forward_view, code_view, mut pieces)
+                    try push(Part, mut parts, Part { start: start, size: len(u8, mut pieces) - start })
+                } else {
+                    let start = len(u8, mut pieces)
+                    try append(mut pieces, code_view[item.start..item.start + item.size])
+                    try push(Part, mut parts, Part { start: start, size: item.size })
+                }
+                position += 1
+            }
+            let piece_view = as_slice(u8, pieces)
+            let code_start = len(u8, mut table.code)
+            for part in as_slice(Part, parts) { try append(mut table.code, piece_view[part.start..part.start + part.size]) }
+            let locals_start = len(u8, mut table.locals)
+            try append(mut table.locals, as_slice(u8, caller_locals))
+            let code_count = len(u8, mut table.code) - code_start
+            let locals_count = len(u8, mut caller_locals)
+            let previous = replace(Entry, mut table.entries, index, Entry { params_start: ce.params_start,
+                params_count: ce.params_count, result: ce.result, locals_start: locals_start,
+                locals_count: locals_count, code_start: code_start, code_count: code_count })
+            changed = true
+            index += 1
+        }
+        if !changed { break }
+    }
+    return try reachable(ref table, keep)
+}
