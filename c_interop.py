@@ -294,6 +294,10 @@ def check_c_operation(checker, n, operation, args):
             checker.fail("E103", f"c.non_null expects a pointer, found {ty}", args[0])
         if not checker.unsafe_depth and not checker.c_boundary:
             pass  # the null test reads no memory (INTEROP-DESIGN section 1.1)
-        n.attrs["c_non_null"] = True
-        return Ty("error", Ty(non_null_form(ty.name), args=ty.args))
+        result = Ty("error", Ty(non_null_form(ty.name), args=ty.args))
+        # A cast node keeps every pass walking the operand; the backend lowers
+        # it to one compare (backend.expr, c_non_null).
+        n.kind, n.value, n.children = "cast", None, [args[0]]
+        n.attrs = {"type": result, "c_non_null": True}
+        return result
     checker.fail("E101", f"Unknown base:c operation {operation}", n)

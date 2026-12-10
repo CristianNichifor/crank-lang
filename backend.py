@@ -446,6 +446,11 @@ class CBackend:
     def expr(self, n):
         k, ty = n.kind, n.attrs.get("resolved", VOID)
         if k == "c_null": return "NULL"
+        if k == "cast" and n.attrs.get("c_non_null"):
+            # try c.non_null(p): one compare; null fails with a fixed message.
+            pointer = self.expr(n.children[0])
+            return self.temporary(ty, f"({self.ctype(ty)}){{.failed = ({pointer}) == NULL, "
+                                      f".error = {self.text('c.non_null: null pointer')}, .value = {pointer}}}")
         if k == "c_function": return n.value
         if k == "deref":
             raw = self.byte_storage(n)
