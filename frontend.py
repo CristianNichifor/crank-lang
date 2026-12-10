@@ -2648,7 +2648,11 @@ class Checker:
             self.check_destructure(n)
         elif n.kind == "assign":
             left, right = n.children
-            ty = self.expr(left); self.mutable(left)
+            ty = self.expr(left)
+            # A plain field reached through an owning element is written in place:
+            # no owner is created, dropped or duplicated by the store.
+            plain_field = left.kind == "member" and self.plain_value(ty)
+            self.mutable(left, owning_ok=plain_field)
             if left.kind == "member" and ty.name == "slice" and self.view_record(left.children[0].attrs.get("resolved")):
                 self.fail("E245", f"View field {left.value} is fixed at construction", left)
             if left.kind == "name" and self.view_record(ty):
