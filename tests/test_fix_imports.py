@@ -57,6 +57,19 @@ class FixImportsTests(unittest.TestCase):
         path.write_text(text)
         return path
 
+    def test_calls_rewrites_local_method_calls_to_the_same_ir(self):
+        path = self.write('calls.uni', 'fn twice(v: i32) -> i32 { return v * 2 }\n'
+                          'fn main() -> !void {\n    let x: i32 = 3\n'
+                          '    print(x.twice())\n    print([2]i32 {1, 2}.view().len)\n    return\n}\n')
+        before = fix_imports.ir_sha256(path)
+        self.assertEqual(fix_imports.fix_file(path, check=True, calls=True), 'would rewrite')
+        self.assertEqual(fix_imports.fix_file(path, calls=True), 'rewritten')
+        text = path.read_text()
+        self.assertIn('print(twice(x))', text)
+        self.assertIn('view([2]i32 {1, 2}).len', text)
+        self.assertEqual(fix_imports.ir_sha256(path), before)
+        self.assertEqual(fix_imports.fix_file(path, calls=True), 'unchanged')
+
     def test_rewrites_imports_types_calls_and_method_calls(self):
         self.assertEqual(fix_imports.rewrite_source(LEGACY, self.write('legacy.uni', LEGACY)), QUALIFIED)
 

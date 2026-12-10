@@ -50,6 +50,37 @@ def _receiver_start(tokens, index):
         return index
 
 
+def receiver_start(tokens, index):
+    """Like _receiver_start, but a receiver may also end in a literal: T {...} or [N]T {...}."""
+    if tokens[index].text != "}":
+        return _receiver_start(tokens, index)
+    depth = 0
+    while index >= 0:
+        if tokens[index].text == "}": depth += 1
+        elif tokens[index].text == "{":
+            depth -= 1
+            if depth == 0: break
+        index -= 1
+    index -= 1  # the literal's type: Name, Name(args), pkg.Name or [N]T
+    if index < 0: return None
+    if tokens[index].text == ")":
+        return _receiver_start(tokens, index)
+    if tokens[index].kind != "id": return None
+    while index >= 2 and tokens[index - 1].text == "." and tokens[index - 2].kind == "id":
+        index -= 2
+    while index >= 1 and tokens[index - 1].text == "]":
+        depth = 0
+        while index >= 1:
+            index -= 1
+            if tokens[index].text == "]": depth += 1
+            elif tokens[index].text == "[":
+                depth -= 1
+                if depth == 0: break
+    if index >= 1 and (tokens[index - 1].text in {")", "]", "}"} or tokens[index - 1].kind == "id"):
+        return None  # a statement boundary that only the parser can see
+    return index
+
+
 def rewrite_source(source, path):
     """Return the rewritten text of one file (the same text when nothing is selective)."""
     path = Path(path).resolve()
@@ -142,6 +173,48 @@ def rewrite_source(source, path):
     return "".join(out)
 
 
+def method_call_tokens(path):
+    """(start, method) of every value.method(...) call the resolver records in path itself."""
+    from modules import ModuleLoader
+    loader = ModuleLoader()
+    loader.record_method_calls = True
+    try:
+        loader.discover(path)
+    except Fault as fault:
+        raise Refusal(f"does not compile ({fault.diagnostic.code}: {fault.diagnostic.message})") from None
+    here = str(Path(path).resolve())
+    return {token.start for token, _ in loader.method_calls if str(Path(token.file).resolve()) == here}
+
+
+def rewrite_method_calls(source, path):
+    """method(value, ...) for each recorded value.method(...) call (E808) in this file."""
+    starts = method_call_tokens(path)
+    if not starts:
+        return source
+    parser = Parser(source, file=str(Path(path).resolve()))
+    parser.program()
+    tokens = _significant(parser.lossless)
+    edits = []
+    for index, token in enumerate(tokens):
+        if token.start not in starts: continue
+        if index < 2 or tokens[index - 1].text != "." or index + 1 >= len(tokens) or tokens[index + 1].text != "(":
+            raise Refusal(f"line {token.line}: unexpected shape around .{token.text}(...)")
+        start = receiver_start(tokens, index - 2)
+        if start is None:
+            raise Refusal(f"line {token.line}: cannot find the receiver of .{token.text}(...)")
+        empty = tokens[index + 2].text == ")"
+        edits.append((tokens[start].start, tokens[start].start, f"{token.text}(", -index))
+        edits.append((tokens[index - 1].start, tokens[index + 1].end, "" if empty else ", ", 0))
+    edits.sort(key=lambda edit: (edit[0], edit[1] != edit[0], edit[3]))
+    out, cursor = [], 0
+    for start, end, text, _ in edits:
+        if start < cursor: raise Refusal("overlapping rewrites")
+        out.append(source[cursor:start]); out.append(text)
+        cursor = end
+    out.append(source[cursor:])
+    return "".join(out)
+
+
 def _without_offsets(value):
     """The IR dump minus byte offsets and columns, which a rewrite moves; lines stay."""
     if isinstance(value, dict):
@@ -167,16 +240,27 @@ def ir_sha256(path):
     return hashlib.sha256(json.dumps(_without_offsets(dump), sort_keys=True, default=str).encode()).hexdigest()
 
 
-def fix_file(path, *, check=False):
-    """Rewrite one file. Returns "unchanged", "would rewrite" or "rewritten"; raises Refusal."""
+def fix_file(path, *, check=False, calls=False):
+    """Rewrite one file. Returns "unchanged", "would rewrite" or "rewritten"; raises Refusal.
+
+    With calls, every remaining value.method(...) call (E808) also becomes
+    method(value, ...); the resolver, not a lexical guess, names the calls.
+    """
     path = Path(path)
     source = path.read_text()
     rewritten = rewrite_source(source, path)
-    if rewritten == source: return "unchanged"
-    if check: return "would rewrite"
+    if check and rewritten != source: return "would rewrite"
+    if check and calls: return "would rewrite" if method_call_tokens(path) else "unchanged"
+    if rewritten == source and not calls: return "unchanged"
     before = ir_sha256(path)
     path.write_text(rewritten)
     try:
+        if calls:
+            qualified = rewrite_method_calls(rewritten, path)
+            if qualified != rewritten:
+                rewritten = qualified
+                path.write_text(rewritten)
+        if rewritten == source: return "unchanged"
         after = ir_sha256(path)
         if after != before: raise Refusal("the rewritten program lowers to different IR")
         if rewrite_source(rewritten, path) != rewritten: raise Refusal("the rewrite is not idempotent")
@@ -189,7 +273,7 @@ def fix_file(path, *, check=False):
     return "rewritten"
 
 
-def fix_imports(paths, *, check=False, out=print):
+def fix_imports(paths, *, check=False, calls=False, out=print):
     """Rewrite every .uni file under paths. Exit status: 0 clean, 1 pending (--check), 2 refused."""
     files = []
     for item in paths or ["."]:
@@ -198,7 +282,7 @@ def fix_imports(paths, *, check=False, out=print):
     pending = refused = 0
     for file in files:
         try:
-            status = fix_file(file, check=check)
+            status = fix_file(file, check=check, calls=calls)
         except Refusal as refusal:
             refused += 1
             out(f"refused: {file}: {refusal}")
