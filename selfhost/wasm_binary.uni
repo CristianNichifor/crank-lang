@@ -1,0 +1,381 @@
+module selfhost.wasm_binary
+
+import core.owned_list.{List,with_capacity,push,replace,len,as_slice}
+
+// Core WebAssembly binary encoding, ported from wasm_binary.py so the
+// self-hosted Direct Wasm emitter produces the same bytes: minimal LEB128,
+// signatures deduplicated in first-use order, adjacent equal locals grouped,
+// sections in id order. Like the Python encoder it does not validate code.
+// Value types are their binary codes: 127 i32, 126 i64, 125 f32, 124 f64;
+// 0 as a result means "no result".
+
+export fn append(out: mut List(u8), bytes: []u8) -> !void {
+    for byte in bytes { try push(u8, mut out, byte) }
+    return
+}
+
+export fn uleb(out: mut List(u8), value: u64) -> !void {
+    mut rest = value
+    while true {
+        let byte = (rest % 128) as u8
+        rest = rest / 128
+        if rest == 0 {
+            try push(u8, mut out, byte)
+            return
+        }
+        try push(u8, mut out, byte + 128)
+    }
+    return
+}
+
+// Minimal signed LEB128 of a value already inside the target width.
+export fn sleb(out: mut List(u8), value: i64) -> !void {
+    mut rest = value
+    while true {
+        // Low seven bits of the two's-complement value, for either sign.
+        mut low = rest % 128
+        if low < 0 { low += 128 }
+        // Floor division keeps the arithmetic-shift meaning of Python's >>= 7.
+        rest = (rest - low) / 128
+        let sign_bit = low >= 64
+        let done = (rest == 0 and !sign_bit) or (rest == -1 and sign_bit)
+        if done {
+            try push(u8, mut out, low as u8)
+            return
+        }
+        try push(u8, mut out, (low + 128) as u8)
+    }
+    return
+}
+
+export fn op(out: mut List(u8), code: u8) -> !void {
+    try push(u8, mut out, code)
+    return
+}
+
+export fn local_get(out: mut List(u8), index: u32) -> !void {
+    try push(u8, mut out, 32)
+    try uleb(mut out, index as u64)
+    return
+}
+
+export fn local_set(out: mut List(u8), index: u32) -> !void {
+    try push(u8, mut out, 33)
+    try uleb(mut out, index as u64)
+    return
+}
+
+export fn local_tee(out: mut List(u8), index: u32) -> !void {
+    try push(u8, mut out, 34)
+    try uleb(mut out, index as u64)
+    return
+}
+
+export fn call(out: mut List(u8), index: u32) -> !void {
+    try push(u8, mut out, 16)
+    try uleb(mut out, index as u64)
+    return
+}
+
+// i32.const of a signed value or an unsigned 32-bit pattern, as const(v, 'i32').
+export fn i32_const(out: mut List(u8), bits: u64) -> !void {
+    try push(u8, mut out, 65)
+    mut value = (bits % 4294967296) as i64
+    if value >= 2147483648 { value -= 4294967296 }
+    try sleb(mut out, value)
+    return
+}
+
+export fn i64_const(out: mut List(u8), value: i64) -> !void {
+    try push(u8, mut out, 66)
+    try sleb(mut out, value)
+    return
+}
+
+// Floating constants take their IEEE little-endian bit pattern.
+export fn f32_const(out: mut List(u8), bits: u32) -> !void {
+    try push(u8, mut out, 67)
+    mut rest = bits
+    mut i: usize = 0
+    while i < 4 { try push(u8, mut out, (rest % 256) as u8); rest = rest / 256; i += 1 }
+    return
+}
+
+export fn f64_const(out: mut List(u8), bits: u64) -> !void {
+    try push(u8, mut out, 68)
+    mut rest = bits
+    mut i: usize = 0
+    while i < 8 { try push(u8, mut out, (rest % 256) as u8); rest = rest / 256; i += 1 }
+    return
+}
+
+type Signature {
+    first_param: usize
+    param_count: usize
+    result: u8
+}
+
+type Span {
+    start: usize
+    size: usize
+    defined: bool
+}
+
+export type Module {
+    signatures: List(Signature)
+    signature_types: List(u8)
+    // Signature index of every function, imports first.
+    functions: List(usize)
+    import_count: usize
+    imports: List(u8)
+    bodies: List(u8)
+    body_spans: List(Span)
+    export_count: usize
+    exports: List(u8)
+    has_memory: bool
+    memory_min: u32
+    memory_max: u32
+    memory_has_max: bool
+    global_count: usize
+    globals: List(u8)
+    data_count: usize
+    data: List(u8)
+    // Largest offset + size over data segments, checked against memory_min.
+    data_end: u64
+}
+
+export fn new_module() -> !Module {
+    return Module { signatures: try with_capacity(Signature, 8),
+        signature_types: try with_capacity(u8, 32), functions: try with_capacity(usize, 16),
+        import_count: 0, imports: try with_capacity(u8, 0), bodies: try with_capacity(u8, 256),
+        body_spans: try with_capacity(Span, 16), export_count: 0, exports: try with_capacity(u8, 32),
+        has_memory: false, memory_min: 0, memory_max: 0, memory_has_max: false,
+        global_count: 0, globals: try with_capacity(u8, 0), data_count: 0,
+        data: try with_capacity(u8, 0), data_end: 0 }
+}
+
+fn same_signature(module: mut Module, index: usize, params: []u8, result: u8) -> bool {
+    let signature = as_slice(Signature, module.signatures)[index]
+    if signature.param_count != params.len or signature.result != result { return false }
+    let types = as_slice(u8, module.signature_types)
+    mut i: usize = 0
+    while i < params.len {
+        if types[signature.first_param + i] != params[i] { return false }
+        i += 1
+    }
+    return true
+}
+
+fn signature_index(module: mut Module, params: []u8, result: u8) -> !usize {
+    mut i: usize = 0
+    while i < len(Signature, mut module.signatures) {
+        if same_signature(mut module, i, params, result) { return i }
+        i += 1
+    }
+    let first = len(u8, mut module.signature_types)
+    try append(mut module.signature_types, params)
+    try push(Signature, mut module.signatures,
+        Signature { first_param: first, param_count: params.len, result: result })
+    return i
+}
+
+fn add_export(module: mut Module, name: []u8, kind: u8, index: usize) -> !void {
+    try uleb(mut module.exports, name.len as u64)
+    try append(mut module.exports, name)
+    try push(u8, mut module.exports, kind)
+    try uleb(mut module.exports, index as u64)
+    module.export_count += 1
+    return
+}
+
+export fn declare_function(module: mut Module, params: []u8, result: u8) -> !usize {
+    let signature = try signature_index(mut module, params, result)
+    let index = len(usize, mut module.functions)
+    try push(usize, mut module.functions, signature)
+    try push(Span, mut module.body_spans, Span { start: 0, size: 0, defined: false })
+    return index
+}
+
+export fn export_function(module: mut Module, name: []u8, index: usize) -> !void {
+    try add_export(mut module, name, 0, index)
+    return
+}
+
+// Imports must precede defined-function declarations, as in Python.
+export fn import_function(module: mut Module, module_name: []u8, name: []u8,
+                          params: []u8, result: u8) -> !usize {
+    if len(usize, mut module.functions) != module.import_count {
+        return fail("function imports must precede defined function declarations")
+    }
+    let index = try declare_function(mut module, params, result)
+    try uleb(mut module.imports, module_name.len as u64)
+    try append(mut module.imports, module_name)
+    try uleb(mut module.imports, name.len as u64)
+    try append(mut module.imports, name)
+    try push(u8, mut module.imports, 0)
+    let signature = as_slice(usize, module.functions)[index]
+    try uleb(mut module.imports, signature as u64)
+    module.import_count += 1
+    return index
+}
+
+// 'code' excludes the function's final end; locals are grouped only when
+// adjacent types are equal, since reordering would renumber them.
+export fn define_function(module: mut Module, index: usize, locals: []u8, code: []u8) -> !void {
+    if index < module.import_count { return fail("cannot define an imported function") }
+    if as_slice(Span, module.body_spans)[index].defined { return fail("function is already defined") }
+    let start = len(u8, mut module.bodies)
+    mut groups: usize = 0
+    mut i: usize = 0
+    while i < locals.len {
+        if i == 0 or locals[i] != locals[i - 1] { groups += 1 }
+        i += 1
+    }
+    try uleb(mut module.bodies, groups as u64)
+    i = 0
+    while i < locals.len {
+        mut run: usize = 1
+        while i + run < locals.len and locals[i + run] == locals[i] { run += 1 }
+        try uleb(mut module.bodies, run as u64)
+        try push(u8, mut module.bodies, locals[i])
+        i += run
+    }
+    try append(mut module.bodies, code)
+    try push(u8, mut module.bodies, 11)
+    let size = len(u8, mut module.bodies) - start
+    let previous = replace(Span, mut module.body_spans, index, Span { start: start, size: size, defined: true })
+    return
+}
+
+export fn declare_memory(module: mut Module, min_pages: u32, has_max: bool, max_pages: u32) -> !void {
+    if module.has_memory { return fail("only one memory is supported") }
+    if min_pages > 65536 or (has_max and (max_pages > 65536 or max_pages < min_pages)) {
+        return fail("memory32 limits must be between 0 and 65536 pages")
+    }
+    module.has_memory = true
+    module.memory_min = min_pages
+    module.memory_max = max_pages
+    module.memory_has_max = has_max
+    return
+}
+
+export fn export_memory(module: mut Module, name: []u8) -> !void {
+    try add_export(mut module, name, 2, 0)
+    return
+}
+
+// A global's initializer is a typed constant the caller encoded with
+// i32_const/i64_const/f32_const/f64_const; this appends its end.
+export fn declare_global(module: mut Module, value_type: u8, mutable: bool, initializer: []u8) -> !usize {
+    try push(u8, mut module.globals, value_type)
+    mut flag: u8 = 0
+    if mutable { flag = 1 }
+    try push(u8, mut module.globals, flag)
+    try append(mut module.globals, initializer)
+    try push(u8, mut module.globals, 11)
+    let index = module.global_count
+    module.global_count += 1
+    return index
+}
+
+export fn export_global(module: mut Module, name: []u8, index: usize) -> !void {
+    try add_export(mut module, name, 3, index)
+    return
+}
+
+export fn add_data(module: mut Module, offset: u32, contents: []u8) -> !void {
+    try push(u8, mut module.data, 0)
+    try i32_const(mut module.data, offset as u64)
+    try push(u8, mut module.data, 11)
+    try uleb(mut module.data, contents.len as u64)
+    try append(mut module.data, contents)
+    let end = offset as u64 + contents.len as u64
+    if end > module.data_end { module.data_end = end }
+    module.data_count += 1
+    return
+}
+
+fn section(out: mut List(u8), identifier: u8, count: usize, payload: []u8) -> !void {
+    try push(u8, mut out, identifier)
+    mut prefix = try with_capacity(u8, 5)
+    try uleb(mut prefix, count as u64)
+    try uleb(mut out, (len(u8, mut prefix) + payload.len) as u64)
+    try append(mut out, as_slice(u8, prefix))
+    try append(mut out, payload)
+    return
+}
+
+export fn encode(module: mut Module) -> !List(u8) {
+    let function_count = len(usize, mut module.functions)
+    mut i = module.import_count
+    while i < function_count {
+        if !as_slice(Span, module.body_spans)[i].defined { return fail("undefined function bodies") }
+        i += 1
+    }
+    if module.data_count > 0 and !module.has_memory { return fail("active data segments require declared memory 0") }
+    if module.data_end > module.memory_min as u64 * 65536 and module.data_count > 0 {
+        return fail("data segment exceeds declared initial memory")
+    }
+    mut out = try with_capacity(u8, 64 + len(u8, mut module.bodies))
+    try append(mut out, [8]u8{0, 97, 115, 109, 1, 0, 0, 0})
+    let signature_count = len(Signature, mut module.signatures)
+    if signature_count > 0 {
+        mut payload = try with_capacity(u8, 16)
+        let types = as_slice(u8, module.signature_types)
+        for signature in as_slice(Signature, module.signatures) {
+            try push(u8, mut payload, 96)
+            try uleb(mut payload, signature.param_count as u64)
+            mut p: usize = 0
+            while p < signature.param_count { try push(u8, mut payload, types[signature.first_param + p]); p += 1 }
+            if signature.result == 0 { try push(u8, mut payload, 0) }
+            else { try push(u8, mut payload, 1); try push(u8, mut payload, signature.result) }
+        }
+        try section(mut out, 1, signature_count, as_slice(u8, payload))
+    }
+    if module.import_count > 0 {
+        try section(mut out, 2, module.import_count, as_slice(u8, module.imports))
+    }
+    if function_count > module.import_count {
+        mut payload = try with_capacity(u8, function_count)
+        let signatures = as_slice(usize, module.functions)
+        i = module.import_count
+        while i < function_count { try uleb(mut payload, signatures[i] as u64); i += 1 }
+        try section(mut out, 3, function_count - module.import_count, as_slice(u8, payload))
+    }
+    if module.has_memory {
+        mut payload = try with_capacity(u8, 8)
+        if module.memory_has_max {
+            try push(u8, mut payload, 1)
+            try uleb(mut payload, module.memory_min as u64)
+            try uleb(mut payload, module.memory_max as u64)
+        } else {
+            try push(u8, mut payload, 0)
+            try uleb(mut payload, module.memory_min as u64)
+        }
+        try section(mut out, 5, 1, as_slice(u8, payload))
+    }
+    if module.global_count > 0 {
+        try section(mut out, 6, module.global_count, as_slice(u8, module.globals))
+    }
+    if module.export_count > 0 {
+        try section(mut out, 7, module.export_count, as_slice(u8, module.exports))
+    }
+    if function_count > module.import_count {
+        mut payload = try with_capacity(u8, len(u8, mut module.bodies) + function_count * 2)
+        let bodies = as_slice(u8, module.bodies)
+        let spans = as_slice(Span, module.body_spans)
+        i = module.import_count
+        while i < function_count {
+            let span = spans[i]
+            try uleb(mut payload, span.size as u64)
+            mut b: usize = 0
+            while b < span.size { try push(u8, mut payload, bodies[span.start + b]); b += 1 }
+            i += 1
+        }
+        try section(mut out, 10, function_count - module.import_count, as_slice(u8, payload))
+    }
+    if module.data_count > 0 {
+        try section(mut out, 11, module.data_count, as_slice(u8, module.data))
+    }
+    return move out
+}
