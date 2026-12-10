@@ -51,7 +51,7 @@ fn item_error() -> !i32 { return fail("offered item failed") }
 fn fail_leaf() -> !Buffer(u8) { return fail("missing leaf") }
 fn partial_offer(rows: mut Buffer(Item)) -> !void {
     try buffer_push(mut rows, Item {number: 7, parts: Parts {
-        chunks: [2]Buffer(u8) {try buffer(u8, 3), try fail_leaf()}
+                chunks: [2]Buffer(u8) {try buffer(u8, 3), try fail_leaf()}
     }})
     return
 }

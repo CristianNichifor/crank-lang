@@ -1,8 +1,8 @@
 module selfhost.parser_driver
 
-import parser.{Node,ParseResult,parse}
-import lexer.{Token,lex}
-import core.owned_list.{len,as_slice}
+import parser.{Node, ParseResult, parse}
+import lexer.{Token, lex}
+import core.owned_list.{len, as_slice}
 
 fn drive() -> !void using IO {
     let source = try read_stdin()
@@ -14,7 +14,7 @@ fn drive() -> !void using IO {
         print("OK", root, node_count, edge_count)
         for node in as_slice(Node, result.nodes) {
             print("N", node.kind, node.token_index, node.aux_token_index, node.value_code,
-                  node.type_code, node.first_child, node.child_count)
+                node.type_code, node.first_child, node.child_count)
         }
         for child in as_slice(usize, result.edges) { print("E", child) }
     } else {
@@ -25,7 +25,7 @@ fn drive() -> !void using IO {
         else if result.error_code == 9 { code_name = "E900" }
         if result.error_span_direct {
             print("ERR", code_name, result.error_token, result.error_start, result.error_end,
-                  result.error_line, result.error_col)
+                result.error_line, result.error_col)
         } else {
             let tokens = try lex(source.view())
             let token = as_slice(Token, tokens)[result.error_token]
