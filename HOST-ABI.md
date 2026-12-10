@@ -29,6 +29,7 @@ themselves; the low-level instance facade does not have manifest type informatio
 | `number` | `(f64 value, i32 precision) -> void` | Append the existing f32/f64 print representation; precision is 32 or 64. |
 | `read` | `(i32 pointer, i32 capacity) -> i32` | Fill at most capacity bytes; return a count, zero for EOF, or a negative status for failure. |
 | `write_bytes` | `(i32 pointer, i32 length) -> i32` | Write all supplied bytes; return zero for success or nonzero for failure. |
+| `write_error` | `(i32 pointer, i32 length) -> i32` | As `write_bytes`, for standard error. Imported only by `core.io.write_stream` on the `stderr` Stream. |
 
 `write_bytes` does not return a partial-write count. Adapters backed by partial-write
 APIs must complete the write or report failure. Binary output must not pass through
@@ -39,7 +40,7 @@ program order. `print` retains its existing capability-free diagnostic behavior;
 ## JavaScript integration
 
 `instantiate(bytes, write, io)` in `wasm-runtime.mjs` accepts a text callback and
-optional `io.read(view)` / `io.write(view)` callbacks. It returns an instance facade
+optional `io.read(view)` / `io.write(view)` / `io.error(view)` callbacks. It returns an instance facade
 whose exports guard against synchronous same-instance reentry. Every entry releases
 the guard in `finally`, including after traps and host exceptions. Custom hosts
 that instantiate modules themselves must enforce the same no-reentry rule: public

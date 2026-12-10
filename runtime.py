@@ -697,6 +697,13 @@ class Interpreter:
             try: self.byte_writer(bytes(data))
             except OSError: return Result(error="output write failed")
             return Result()
+        if name == "write_stderr":
+            import sys
+            data=self.expr(args[0])
+            try:
+                sys.stderr.buffer.write(bytes(data)); sys.stderr.buffer.flush()
+            except OSError: return Result(error="output write failed")
+            return Result()
         if name in {"arena", "arena_from_slice"}:
             backing = self.ref(args[0].children[0]).get() if name == "arena_from_slice" else None
             budget = len(backing) if backing is not None else self.expr(args[0])

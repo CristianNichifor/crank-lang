@@ -669,9 +669,10 @@ class CBackend:
             self.line(f"{result}.value.capacity={result}.value.len;")
             self.line(f"{result}.failed={result}.error.len != 0;")
             return result
-        if name == "write_stdout":
+        if name in {"write_stdout", "write_stderr"}:
+            writer = "uni_output" if name == "write_stdout" else "uni_error_output"
             value=self.expr(args[0]); result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
-            self.line(f"if (uni_output({value}.data,(uni_u32){self.length(value,self.ty(args[0]))})) {{ {result}.failed=1; {result}.error={self.text('output write failed')}; }}")
+            self.line(f"if ({writer}({value}.data,(uni_u32){self.length(value,self.ty(args[0]))})) {{ {result}.failed=1; {result}.error={self.text('output write failed')}; }}")
             return result
         if name == "native_allocator":
             symbol = n.attrs["native_provider_symbol"]

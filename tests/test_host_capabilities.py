@@ -24,7 +24,12 @@ REJECTED = {
     'host-export-parameter': 'E143',
     'host-export-result': 'E144',
     'host-io-fields-forged': 'E103',
+    'host-stderr-direct': 'E204',
+    'host-stream-handle-private': 'E204',
 }
+STREAMS = ROOT / 'tests/fixtures/host-streams.uni'
+DENIED = ROOT / 'tests/exit/host-stream-denied.uni'
+BACKENDS = ('interpreter', 'native', 'wasm', 'direct-wasm')
 
 
 class HostCapabilityTests(unittest.TestCase):
@@ -36,6 +41,23 @@ class HostCapabilityTests(unittest.TestCase):
                 self.assertEqual(run.returncode, 0, run.stderr.decode())
                 self.assertEqual(run.stdout, b'rw 1 0 0 1\nhost io\n')
                 self.assertNotIn(b'W140', run.stderr)
+
+    def test_streams_read_and_write_on_all_backends(self):
+        for backend in BACKENDS:
+            with self.subTest(backend=backend):
+                run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', '--backend', backend, STREAMS],
+                                     input=b'a\x00b', capture_output=True, timeout=300)
+                self.assertEqual(run.returncode, 0, run.stderr.decode())
+                self.assertEqual(run.stdout, b'a\x00bout\n')
+                self.assertTrue(run.stderr.startswith(b'err\n'), run.stderr)
+
+    def test_missing_write_right_fails_on_all_backends(self):
+        for backend in BACKENDS:
+            with self.subTest(backend=backend):
+                run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', '--backend', backend, DENIED],
+                                     capture_output=True, timeout=300)
+                self.assertEqual(run.returncode, 1, run.stderr.decode())
+                self.assertEqual(run.stdout, b'stream is not writable\n')
 
     def test_forging_and_duplication_are_rejected(self):
         for name, code in REJECTED.items():

@@ -263,7 +263,7 @@ BYTEBUF_INTRINSICS = BYTEBUF_MUTATION_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS
 RESERVED_DECLARATIONS = TYPES | {"key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "sqrt", "context",
                                  "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations", "identity_token",
-                                 "buffer_capacity", "Buffer", "read_stdin", "write_stdout",
+                                 "buffer_capacity", "Buffer", "read_stdin", "write_stdout", "write_stderr",
                                  "view", "IO"} | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
 
 
@@ -1772,12 +1772,15 @@ class Checker:
             return Ty("usize") if name == "arena_remaining" else VOID
         if name in BYTEBUF_INTRINSICS:
             return self.bytebuf_call(name, args, n)
-        if name in {"read_stdin","write_stdout"}:
-            if "IO" not in self.caps: self.fail("E140",f"{name} requires using IO or a with IO block",n)
+        if name in {"read_stdin","write_stdout","write_stderr"}:
+            in_core = self.current is not None and bool(self.current.attrs.get("core_module"))
+            if name == "write_stderr" and not in_core:
+                self.fail("E204", "write_stderr is reserved to core.* modules", n, "Use io.write_stream with the host.stderr Stream.")
+            if "IO" not in self.caps and not in_core: self.fail("E140",f"{name} requires using IO or a with IO block",n)
             if name=="read_stdin":
                 if args: self.fail("E108","read_stdin takes no arguments",n)
                 return Ty("error",Ty("buffer",Ty("u8")))
-            if len(args)!=1: self.fail("E108","write_stdout expects one byte array, slice, or buffer",n)
+            if len(args)!=1: self.fail("E108",f"{name} expects one byte array, slice, or buffer",n)
             self.expect_type(Ty("slice",Ty("u8")),self.expr(args[0], readonly_slice=True),args[0])
             return Ty("error",VOID)
         if name == "view":

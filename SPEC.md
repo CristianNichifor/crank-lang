@@ -517,6 +517,12 @@ one declared context; different contexts may be nested. User contexts cannot own
 buffers yet. Mutable fields require `mut`. `IO` is a built-in empty context.
 
 `read_stdin() -> !Buffer(u8)` and `write_stdout([]u8) -> !void` require `IO`.
+`core.io.read_stream(ref Stream) -> !Buffer(u8)` and
+`core.io.write_stream(ref Stream, []u8) -> !void` need no context: the Stream
+token is the authority. Each checks its right first (`stream is not readable`,
+`stream is not writable`) and then the handle: stdin reads, stdout and stderr
+write. The `write_stderr` intrinsic behind the stderr handle and
+`core.host.stream_handle` are reserved to `core.*` modules (E204).
 `buffer(T, usize)`, `buffer_fill(usize, value)`, `buffer_reserve(Item, usize)`
 and `clone` explicitly allocate; their allocator has
 process/Wasm-instance lifetime. A per-allocation 64 MiB ceiling provides predictable

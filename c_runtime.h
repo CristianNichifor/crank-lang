@@ -185,6 +185,9 @@ __attribute__((import_module("env"), import_name("write_bytes")))
 extern int uni_host_write_bytes(const uni_u8 *, uni_u32);
 static int uni_input(uni_u8 *data, uni_u32 capacity) { return uni_host_read(data,capacity); }
 static int uni_output(const uni_u8 *data, uni_u32 count) { return uni_host_write_bytes(data,count); }
+__attribute__((import_module("env"), import_name("write_error")))
+extern int uni_host_write_error(const uni_u8 *, uni_u32);
+static int uni_error_output(const uni_u8 *data, uni_u32 count) { return uni_host_write_error(data,count); }
 #else
 static int uni_input(uni_u8 *data, uni_u32 capacity) {
     size_t n=fread(data,1,capacity,stdin);
@@ -193,6 +196,10 @@ static int uni_input(uni_u8 *data, uni_u32 capacity) {
 }
 static int uni_output(const uni_u8 *data, uni_u32 count) {
     if (fwrite(data,1,count,stdout)!=count || fflush(stdout)) return -1;
+    return 0;
+}
+static int uni_error_output(const uni_u8 *data, uni_u32 count) {
+    if (fwrite(data,1,count,stderr)!=count || fflush(stderr)) return -1;
     return 0;
 }
 #endif

@@ -25,7 +25,7 @@ from wasm_code import fold_offsets, forward_loads, tee_pairs
 import wasm_inline
 from call_count_sums import module_call_count_additions
 
-IO_INTRINSICS = {"print", "read_stdin", "write_stdout"}
+IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr"}
 
 
 class DirectWasmBackend:

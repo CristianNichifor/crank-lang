@@ -1,0 +1,4 @@
+// expect: E204
+import core.host.{Host, stream_handle}
+
+fn main(host: Host) -> i32 { return stream_handle(host.stdout) }

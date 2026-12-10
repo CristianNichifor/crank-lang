@@ -78,6 +78,9 @@ export async function instantiate(bytes, write = text => console.log(text), io =
     write_bytes(ptr, length) {
       return io.write ? status(io.write(view(ptr, length))) : -1;
     },
+    write_error(ptr, length) {
+      return io.error ? status(io.error(view(ptr, length))) : -1;
+    },
     write(ptr, len) { synchronous(write(decodeOutput(view(ptr, len)))); },
     number(value, precision) { synchronous(write(formatFloat(value, precision === 32 ? 9 : 17))); },
     integer(value, unsigned) { synchronous(write(String(unsigned ? BigInt.asUintN(64, value) : value))); },

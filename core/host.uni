@@ -33,6 +33,8 @@ export fn read_only(s: Stream) -> Stream { return attenuate(move s, 1) }
 export fn write_only(s: Stream) -> Stream { return attenuate(move s, 2) }
 export fn can_read(s: ref Stream) -> bool { return (s.rights & 1) != 0 }
 export fn can_write(s: ref Stream) -> bool { return (s.rights & 2) != 0 }
+// core.io dispatches on the handle; user code never sees it.
+export(core) fn stream_handle(s: ref Stream) -> i32 { return s.handle }
 
 // Splitting consumes the Host: the other leaves are dropped, never copied.
 export fn take_stdin(host: Host) -> Stream {

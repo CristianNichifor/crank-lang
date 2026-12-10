@@ -30,13 +30,14 @@ async function load(directory) {
 }
 async function run(program, name) {
   let offset = 0;
-  const output = [];
+  const output = [], errors = [];
   const instance = await instantiate(program.binary, text => output.push(Buffer.from(text)), {
     read(destination) {
       const count = Math.min(destination.length, input.length - offset);
       destination.set(input.subarray(offset, offset + count)); offset += count; return count;
     },
     write(bytes) { output.push(Buffer.from(bytes)); return 0; },
+    error(bytes) { errors.push(Buffer.from(bytes)); return 0; },
   });
   const spec = program.manifest[name];
   let result;
@@ -45,7 +46,7 @@ async function run(program, name) {
     if (!(error instanceof WebAssembly.RuntimeError)) throw error;
     result = {trap: true};
   }
-  return {...result, consumed: offset, output: Buffer.concat(output).toString('base64')};
+  return {...result, consumed: offset, output: Buffer.concat(output).toString('base64'), errors: Buffer.concat(errors).toString('base64')};
 }
 const reference = await load(referenceDirectory), direct = await load(directDirectory);
 assert.deepStrictEqual(reference.manifest, direct.manifest, 'Export manifests differ');

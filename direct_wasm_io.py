@@ -12,6 +12,7 @@ IMPORTS = {
     "integer": (("i64", "i32"), None),
     "read": (("i32", "i32"), "i32"),
     "write_bytes": (("i32", "i32"), "i32"),
+    "write_error": (("i32", "i32"), "i32"),
 }
 
 
@@ -49,8 +50,8 @@ def install_io_imports(backend):
             needed.add("read")
             backend.intern_string("input read failed", node)
             backend.intern_string("allocation failed", node)
-        elif name == "write_stdout":
-            needed.add("write_bytes")
+        elif name in {"write_stdout", "write_stderr"}:
+            needed.add("write_bytes" if name == "write_stdout" else "write_error")
             backend.intern_string("output write failed", node)
 
     backend.io_imports = {name: backend.module.import_function("env", name, *signature)
@@ -212,5 +213,6 @@ def emit_io(emitter, node):
     source = args[0].attrs["resolved"]
     code, value = emitter.capture(emitter.expr(args[0]), source)
     code += emitter.zero(result, ty) + emitter.data(local_get(value), source)
-    code += emitter.length(local_get(value), source) + OP["i32.wrap_i64"] + call(backend.io_imports["write_bytes"])
+    code += emitter.length(local_get(value), source) + OP["i32.wrap_i64"]
+    code += call(backend.io_imports["write_bytes" if name == "write_stdout" else "write_error"])
     return code + OP["if"] + BLOCK_VOID + set_error(backend, result, ty, "output write failed") + OP["end"] + result
