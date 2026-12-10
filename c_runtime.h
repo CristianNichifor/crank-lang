@@ -38,10 +38,15 @@ __attribute__((weak, visibility("hidden"))) UNI_THREAD_LOCAL uni_str uni_ires_er
 #include <pthread.h>
 typedef struct uni_task { void (*run)(struct uni_task *); int state; } uni_task;
 #define UNI_TASK_QUEUE 256
-static struct {
+/* One pool per program: every C unit includes this header, so the state is a
+   weak hidden definition the linker merges into one, and only the first submit
+   anywhere starts the workers. The functions stay static; they reach the
+   same state from any unit. */
+struct uni_pool_state {
     pthread_mutex_t lock; pthread_cond_t work, done;
     uni_task *queue[UNI_TASK_QUEUE]; unsigned head, count; int started;
-} uni_pool = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER};
+};
+__attribute__((weak, visibility("hidden"))) struct uni_pool_state uni_pool = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER};
 static void *uni_pool_worker(void *unused) {
     (void)unused;
     pthread_mutex_lock(&uni_pool.lock);
