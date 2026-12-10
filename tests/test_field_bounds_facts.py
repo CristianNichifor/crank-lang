@@ -51,6 +51,10 @@ fn clamped(source: []u8, state: mut Cursor) -> u8 {
     return source[at]
 }
 
+fn clamped_direct(source: []u8, state: mut Cursor) -> u8 {
+    return source[clamp_index(source, mut state)]
+}
+
 fn unclamped(source: []u8, state: mut Cursor) -> usize {
     if state.pos > 100 { return 0 }
     return state.pos
@@ -67,7 +71,7 @@ fn main() -> !i32 {
     print(guarded_field(text, mut cursor), stepped_field(text, mut cursor), cursor.pos)
     cursor.pos = 9
     print(guarded_field(text, mut cursor))
-    print(clamped(text, mut cursor))
+    print(clamped(text, mut cursor), clamped_direct(text, mut cursor))
     cursor.pos = 3
     print(unclamped_read(text, mut cursor))
     cursor.pos = 0
@@ -76,8 +80,8 @@ fn main() -> !i32 {
 }
 """
 
-EXPECTED = b'32 135 5\n0\n52\n51\n'
-NAMES = ('guarded_field', 'stepped_field', 'bump', 'lent_field', 'clamp_index', 'clamped', 'unclamped',
+EXPECTED = b'32 135 5\n0\n52 52\n51\n'
+NAMES = ('guarded_field', 'stepped_field', 'bump', 'lent_field', 'clamp_index', 'clamped', 'clamped_direct', 'unclamped',
          'unclamped_read')
 
 
@@ -111,6 +115,7 @@ class FieldBoundsFactsTests(unittest.TestCase):
             # A result every return keeps below the slice argument's length
             # proves the read; a result only below 100 does not.
             self.assertNotIn('uni_index(', bodies['clamped'])
+            self.assertNotIn('uni_index(', bodies['clamped_direct'])
             self.assertIn('uni_index(', bodies['unclamped_read'])
             run = subprocess.run([str(out / 'program')], capture_output=True, timeout=60)
             self.assertEqual(run.stdout, EXPECTED)
