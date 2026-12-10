@@ -16,7 +16,7 @@ _KNOWN_NODES = frozenset({
     'member', 'index', 'slice', 'deref', 'cast', 'enum_is', 'enum_take',
     'enum_borrow', 'param',
 })
-_IO = frozenset({'print', 'write_stdout', 'write_stderr', 'read_host_file', 'write_host_file',
+_IO = frozenset({'print', 'write_stdout', 'write_stderr', 'write_host_file',
                  'allocator_read_stdin', 'allocator_read_host_file', 'os.args', 'os.env', 'IO'})
 _STATE_OBSERVATION = frozenset({'identity_token', 'live_allocations', '__time_monotonic_ns'})
 _ALLOCATE = frozenset({'slab_reserve', 'slab_push', 'buffer', 'arena', 'arena_from_slice', 'arena_from_address', 'native_allocator',

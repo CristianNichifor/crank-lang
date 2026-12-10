@@ -62,7 +62,7 @@ def install_io_imports(backend):
             backend.intern_string("allocation failed", node)
         elif name == "__time_monotonic_ns":
             needed.add("monotonic_ns")
-        elif name in {"read_host_file", "allocator_read_host_file"}:
+        elif name == "allocator_read_host_file":
             needed.update({"file_open", "file_read", "file_close"})
             for text in ("files are not available", "file open failed", "input read failed", "allocation failed"):
                 backend.intern_string(text, node)
@@ -448,9 +448,6 @@ def emit_file(emitter, name, args, result, ty):
         code += result + emitter.slot(Ty("u8")) + local_get(handle) + call(backend.read_all_file) + OP["else"]
         code += result + emitter.slot(Ty("u8")) + local_get(handle) + local_get(token) + call(backend.read_all_file_arena)
         code += OP["end"] + local_get(handle) + call(imports["file_close"]) + OP["drop"]
-    elif name == "read_host_file":
-        code += result + emitter.slot(Ty("u8")) + local_get(handle) + call(backend.read_all_file)
-        code += local_get(handle) + call(imports["file_close"]) + OP["drop"]
     else:
         code += local_get(handle) + emitter.data(local_get(data), data_ty)
         code += emitter.length(local_get(data), data_ty) + OP["i32.wrap_i64"] + call(imports["file_write"])
@@ -482,7 +479,7 @@ def emit_io(emitter, node):
         code += result + emitter.slot(Ty("u8")) + call(backend.read_all) + OP["else"]
         code += result + emitter.slot(Ty("u8")) + local_get(token) + call(backend.read_all_arena) + OP["end"]
         return code + result
-    if name in {"read_host_file", "write_host_file", "allocator_read_host_file"}:
+    if name in {"write_host_file", "allocator_read_host_file"}:
         return emit_file(emitter, name, args, result, ty)
     if name in OS_QUERIES:
         collect = call(backend.os_collect[OS_QUERIES[name]])

@@ -1272,13 +1272,6 @@ class CBackend(NativeBoundsFacts):
             self.line(f"{result}.value.capacity={result}.value.len;")
             self.line(f"{result}.failed={result}.error.len != 0;")
             return result
-        if name == "read_host_file":
-            self.uses_files = True
-            path=self.expr(args[0]); result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
-            self.line(f"{result}.error=uni_read_file({path}.data,{self.length(path,self.ty(args[0]))},&{result}.value.data,&{result}.value.len);")
-            self.line(f"{result}.value.capacity={result}.value.len;")
-            self.line(f"{result}.failed={result}.error.len != 0;")
-            return result
         if name == "write_host_file":
             self.uses_files = True
             path=self.expr(args[0]); data=self.expr(args[1]); result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
