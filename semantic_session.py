@@ -135,7 +135,8 @@ class SemanticSession:
     This API returns fully checked target-independent IR. Backend validation is
     still mandatory. Callers must not monkeypatch compiler modules or globals.
     """
-    def __init__(self, max_entries=8, *, verify_executable_hash=False):
+    def __init__(self, max_entries=8, *, verify_executable_hash=False,
+                 reuse_verified_discovery=False):
         global _CREATED
         if not _BOOTSTRAPPED:
             raise CompilerDrift('Use the strict source bootstrap before compiler imports')
@@ -143,7 +144,15 @@ class SemanticSession:
             raise RuntimeError('Only one semantic session is supported per interpreter')
         if type(max_entries) is not int or max_entries < 1:
             raise ValueError('max_entries must be a positive integer')
+        if type(reuse_verified_discovery) is not bool:
+            raise TypeError('reuse_verified_discovery must be a boolean')
         self._runtime = _RUNTIME
+        # When set, a hit re-hashes every recorded source and re-runs every
+        # recorded resolution probe instead of rediscovering, so each request
+        # still gets exactly the result a fresh discovery would produce.
+        self._reuse_verified_discovery = reuse_verified_discovery
+        # invocation path -> manifest of its newest published snapshot.
+        self._manifests = {}
         # Strict sessions hash the Python executable in full on every check.
         self._verify_executable_hash = bool(verify_executable_hash)
         self._runtime.validate(verify_executable_hash=self._verify_executable_hash)
@@ -166,6 +175,7 @@ class SemanticSession:
     def clear(self):
         self._entries.clear()
         self._entry_invocations.clear()
+        self._manifests.clear()
 
     def close(self):
         self.clear()
@@ -190,6 +200,10 @@ class SemanticSession:
         dep = self._runtime.dependencies
         invocation = str(Path(entry).absolute())
         resolved = str(Path(invocation).resolve())
+        if self._reuse_verified_discovery:
+            result = self._verified_reuse(invocation, resolved)
+            if result is not None:
+                return result
         loader = dep._RecordingLoader()
         try:
             with phase('semantic session discovery'):
@@ -244,11 +258,15 @@ class SemanticSession:
                         entry_invocations.pop(previous_key, None)
                 entries[key] = snapshot
                 entry_invocations[key] = invocation
+                manifests = {k: v for k, v in self._manifests.items()
+                             if v.key in entries and k != invocation}
+                manifests[invocation] = after
                 while len(entries) > self.max_entries:
                     evicted, _ = entries.popitem(last=False)
                     entry_invocations.pop(evicted, None)
                 self._entries = entries
                 self._entry_invocations = entry_invocations
+                self._manifests = {k: v for k, v in manifests.items() if v.key in entries}
                 self.misses += 1
             return result
         except CompilerDrift:
@@ -258,6 +276,30 @@ class SemanticSession:
             # Even a failed compilation cannot hide implementation drift.
             self._validate()
             raise
+
+    def _verified_reuse(self, invocation, resolved):
+        """Return the stored IR when the recorded manifest still holds, else None."""
+        from compiler_profile import phase
+        manifest = self._manifests.get(invocation)
+        if manifest is None:
+            return None
+        key = manifest.key
+        if key not in self._entries:
+            return None
+        dep = self._runtime.dependencies
+        with phase('semantic session manifest verification'):
+            if not dep.manifest_still_holds(manifest, resolved):
+                return None
+        with phase('semantic session hit return copy'):
+            result = self._entries[key].thaw()
+        self._validate()
+        with phase('semantic session manifest verification'):
+            if not dep.manifest_still_holds(manifest, resolved):
+                return None  # Changed while copying: fall back to discovery.
+        with phase('semantic session publication'):
+            self._entries.move_to_end(key)
+            self.hits += 1
+        return result
 
 
 def _main():

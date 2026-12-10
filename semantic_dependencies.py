@@ -246,6 +246,36 @@ class _RecordingLoader(ModuleLoader):
         return super().visit(path, entry=entry, import_token=import_token)
 
 
+def manifest_still_holds(manifest, resolved_entry):
+    """True when fresh discovery would observe exactly this manifest.
+
+    Resolution reads the file system only through the recorded probes (each a
+    regular-file test, so a negative lookup is a probe with is_file False) and
+    the sources it then reads; there are no directory listings. Every source
+    is re-read and re-hashed; no timestamp is trusted.
+    """
+    try:
+        if (manifest.resolved_entry != resolved_entry
+                or str(Path(manifest.entry_path).resolve()) != resolved_entry):
+            return False
+        for probe in manifest.resolution_probes:
+            if Path(probe.path).is_file() != probe.is_file:
+                return False
+        for edge in manifest.imports:
+            if str(Path(edge.requested_path).resolve()) != edge.resolved_path:
+                return False
+        for source in manifest.sources:
+            raw = Path(source.path).read_bytes()
+            if _digest(raw) != source.bytes_sha256:
+                return False
+            with TextIOWrapper(BytesIO(raw)) as stream:
+                if _digest(stream.read().encode("utf-8")) != source.text_sha256:
+                    return False
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def capture_manifest(entry, *, parse_cache=None, verify_executable_hash=False):
     """Capture a fully checked closure. Failure publishes no semantic result.
 
