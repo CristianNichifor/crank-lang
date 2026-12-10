@@ -579,9 +579,9 @@ class FunctionReuseSession:
     scalar hits can also skip their source body check. Final snapshots can be
     reused after dependency validation. No speedup is implied.
     """
-    def __init__(self):
+    def __init__(self, *, verify_executable_hash=False):
         from semantic_session import SemanticSession
-        self._guard = SemanticSession(max_entries=1)
+        self._guard = SemanticSession(max_entries=1, verify_executable_hash=verify_executable_hash)
         self._entries = {}
 
     def clear(self):
@@ -624,7 +624,8 @@ class FunctionReuseSession:
             program = loader.discover(invocation)
             before = dep._manifest_for_loader(loader, invocation, resolved,
                                               self._guard._runtime.identity,
-                                             _check_compiler=not _defer_compiler_validation)
+                                             _check_compiler=not _defer_compiler_validation,
+                                             _verify_executable_hash=self._guard._verify_executable_hash)
             # Generic data checking can remove source declarations. Detect
             # native-only features before those templates can disappear.
             disabled = ('type_spellings' in program.attrs

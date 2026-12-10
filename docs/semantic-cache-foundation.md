@@ -81,6 +81,13 @@ every call, including warm parse-cache calls, and discards all mutable results.
   timestamps were at least two seconds old when hashing started, so a same-size
   rewrite within one timestamp tick cannot reuse it. Root Python sources are
   still read and hashed on every check.
+- Strict mode hashes the executable in full on every check and neither reads
+  nor stores the reusable digest. Enable it per session with
+  `CEmissionSession(verify_executable_hash=True)` (also accepted by
+  `FunctionReuseSession`, `SemanticSession` and `capture_manifest`), or for
+  a whole process with `UNI_STRICT_REHASH=1`. Use it for certification and
+  release verification and in compiler drift tests; the metadata reuse above is
+  the default for interactive and benchmark sessions.
 - A persistent session checks compiler identity at each request's entry and
   again before it publishes. Where a dependency manifest is followed directly
   by a full runtime validation, only the validation checks compiler identity;

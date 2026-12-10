@@ -266,8 +266,10 @@ class DependencyManifestTests(unittest.TestCase):
 
     def test_compiler_executable_digest_matches_full_content_hash(self):
         executable = Path(sys.executable).resolve(strict=True)
-        with patch('semantic_dependencies.sys.executable', str(executable)):
-            identity = dependencies._compiler_identity()
+        for strict in (True, False):
+            with self.subTest(strict=strict), \
+                 patch('semantic_dependencies.sys.executable', str(executable)):
+                identity = dependencies._compiler_identity(verify_executable_hash=strict)
         self.assertEqual(identity.executable, str(executable))
         self.assertEqual(identity.executable_sha256,
                          sha256(executable.read_bytes()).hexdigest())
@@ -277,12 +279,12 @@ class DependencyManifestTests(unittest.TestCase):
         executable.write_bytes(b'a' * 600_000)
         original_stat = executable.stat()
         with patch('semantic_dependencies.sys.executable', str(executable)):
-            before = dependencies._compiler_identity()
+            before = dependencies._compiler_identity(verify_executable_hash=True)
             with executable.open('r+b') as stream:
                 stream.seek(262_144 + 37)
                 stream.write(b'b')
             os.utime(executable, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
-            after = dependencies._compiler_identity()
+            after = dependencies._compiler_identity(verify_executable_hash=True)
         self.assertEqual(before.executable, after.executable)
         self.assertEqual(executable.stat().st_size, original_stat.st_size)
         self.assertEqual(executable.stat().st_mtime_ns, original_stat.st_mtime_ns)
@@ -291,6 +293,10 @@ class DependencyManifestTests(unittest.TestCase):
                          sha256(executable.read_bytes()).hexdigest())
 
     def executable_image(self):
+        environment = patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop(dependencies.STRICT_REHASH_ENV, None)
         executable = self.root / 'python-image'
         executable.write_bytes(b'interpreter image')
         previous = dependencies._EXECUTABLE_DIGEST
@@ -298,7 +304,7 @@ class DependencyManifestTests(unittest.TestCase):
         self.addCleanup(setattr, dependencies, '_EXECUTABLE_DIGEST', previous)
         return executable
 
-    def hashes(self, executable, *, now=None):
+    def hashes(self, executable, *, now=None, strict=False):
         """Return (executable digests, full hashes) for one identity check."""
         if now is None:
             status = Path(executable).resolve().lstat()
@@ -306,7 +312,7 @@ class DependencyManifestTests(unittest.TestCase):
         with patch('semantic_dependencies.sys.executable', str(executable)), \
              patch('semantic_dependencies.time_ns', lambda: now), \
              patch('semantic_dependencies.file_digest', wraps=dependencies.file_digest) as digest:
-            identity = dependencies._compiler_identity()
+            identity = dependencies._compiler_identity(verify_executable_hash=strict)
         self.assertEqual(identity.executable_sha256, sha256(executable.read_bytes()).hexdigest())
         return identity.executable_sha256, digest.call_count
 
@@ -316,6 +322,20 @@ class DependencyManifestTests(unittest.TestCase):
         self.assertEqual(hashed, 1)
         self.assertEqual(self.hashes(executable), (first, 0))
         self.assertEqual(self.hashes(executable), (first, 0))
+
+    def test_strict_mode_always_rehashes_and_leaves_reuse_untouched(self):
+        executable = self.executable_image()
+        self.assertEqual(self.hashes(executable)[1], 1)
+        cached = dependencies._EXECUTABLE_DIGEST
+        self.assertEqual(self.hashes(executable, strict=True)[1], 1)
+        self.assertEqual(self.hashes(executable, strict=True)[1], 1)
+        with patch.dict(os.environ, {dependencies.STRICT_REHASH_ENV: '1'}):
+            self.assertEqual(self.hashes(executable)[1], 1)
+            self.assertEqual(self.hashes(executable)[1], 1)
+        for value in ('0', ''):
+            with patch.dict(os.environ, {dependencies.STRICT_REHASH_ENV: value}):
+                self.assertEqual(self.hashes(executable)[1], 0)
+        self.assertIs(dependencies._EXECUTABLE_DIGEST, cached)
 
     def test_executable_digest_rehashes_on_each_metadata_field_change(self):
         executable = self.executable_image()

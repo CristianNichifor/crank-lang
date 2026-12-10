@@ -68,14 +68,15 @@ class _PinnedRuntime(importlib.abc.MetaPathFinder):
             return importlib.util.spec_from_file_location(fullname, self.sources[fullname][0], loader=loader)
         return None
 
-    def validate(self, *, _check_compiler=True):
+    def validate(self, *, _check_compiler=True, verify_executable_hash=False):
         from compiler_profile import phase
         with phase('semantic session runtime identity'):
             try:
                 valid = (sys.meta_path[0] is self
                          and sys.modules.get('semantic_session') is self.bootstrap
                          and (not _check_compiler or
-                              self.dependencies._compiler_identity() == self.identity)
+                              self.dependencies._compiler_identity(
+                                  verify_executable_hash=verify_executable_hash) == self.identity)
                          and all(sys.modules.get(name) is module and
                                  isinstance(module.__loader__, _PinnedLoader) and
                                  module.__loader__.runtime is self
@@ -92,7 +93,7 @@ class SemanticSession:
     This API returns fully checked target-independent IR. Backend validation is
     still mandatory. Callers must not monkeypatch compiler modules or globals.
     """
-    def __init__(self, max_entries=8):
+    def __init__(self, max_entries=8, *, verify_executable_hash=False):
         global _CREATED
         if not _BOOTSTRAPPED:
             raise CompilerDrift('Use the strict source bootstrap before compiler imports')
@@ -101,7 +102,9 @@ class SemanticSession:
         if type(max_entries) is not int or max_entries < 1:
             raise ValueError('max_entries must be a positive integer')
         self._runtime = _RUNTIME
-        self._runtime.validate()
+        # Strict sessions hash the Python executable in full on every check.
+        self._verify_executable_hash = bool(verify_executable_hash)
+        self._runtime.validate(verify_executable_hash=self._verify_executable_hash)
         _CREATED = True
         self.max_entries = max_entries
         self._entries = collections.OrderedDict()
@@ -132,7 +135,8 @@ class SemanticSession:
         if threading.get_ident() != self._thread:
             raise RuntimeError('Semantic session must remain on its creating thread')
         try:
-            self._runtime.validate(_check_compiler=_check_compiler)
+            self._runtime.validate(_check_compiler=_check_compiler,
+                                   verify_executable_hash=self._verify_executable_hash)
         except CompilerDrift:
             self.close()
             raise
