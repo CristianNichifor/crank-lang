@@ -204,9 +204,14 @@ fn find(comptime V: Type, map: mut Map(V), b: usize, h: u64, key: []u8) -> usize
     return at
 }
 
-// Inserts a key known to be absent. Every error leaves the logical map unchanged
-// and drops the value once; a failed growth attempt is not an insert failure.
+// Validates and inserts a key known to be absent. Every error leaves the logical
+// map unchanged and drops the value once; a failed growth attempt is not an
+// insert failure. Validation lives here, in the out-of-line growth path, so the
+// callers' lookup loops do not carry the UTF-8 decoder. An invalid key never
+// equals a stored (valid) key, so validating after the lookup reports the same
+// error.
 fn append(comptime V: Type, map: mut Map(V), h: u64, key: []u8, value: V) -> !void {
+    try validate(key)
     if map.count == 18446744073709551615 { return fail("map too large") }
     if compaction_due(V, mut map) { try compact_keys(V, mut map) }
     if map.count >= map.active * 4 and map.active < 1048576 {
@@ -237,7 +242,6 @@ fn append(comptime V: Type, map: mut Map(V), h: u64, key: []u8, value: V) -> !vo
 
 // Insert only: an existing key is an error and the value is dropped once.
 export fn add(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> !void {
-    try validate(key)
     let h = hash_bytes_unstable(key)
     let b = slot(map.active, h)
     if find(V, mut map, b, h, key) < map.buckets[b].items.len { return fail("duplicate key") }
@@ -246,7 +250,6 @@ export fn add(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> !void {
 
 // Insert or overwrite, copyable V only.
 export fn set(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> !void {
-    try validate(key)
     let h = hash_bytes_unstable(key)
     let b = slot(map.active, h)
     for mut entry in map.buckets[b].items {
@@ -270,7 +273,6 @@ export fn increment(comptime V: Type, map: mut Map(V), key: []u8, by: V) -> !V {
             return entry.value
         }
     }
-    try validate(key)
     try append(V, mut map, h, key, by)
     return by
 }
