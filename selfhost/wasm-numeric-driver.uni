@@ -1,0 +1,44 @@
+module selfhost.wasm_numeric_driver
+
+import wasm_numeric.{Helper,arithmetic,comparison}
+import core.owned_list.{as_slice}
+
+// Prints every arithmetic and comparison helper as
+// "A|C <op> <type> <result> <locals...> | <code bytes...>" for comparison with
+// wasm_numeric.py; % on floats is skipped as the checker rejects it.
+fn show(kind: str, op: u8, code: u8, helper: ref Helper) using IO {
+    print(kind, op, code, helper.result)
+    for local in as_slice(u8, helper.locals) { print("L", local) }
+    for byte in as_slice(u8, helper.code) { print("B", byte) }
+}
+
+fn drive() -> !void using IO {
+    mut code: u8 = 1
+    while code <= 8 {
+        mut op: u8 = 1
+        while op <= 5 {
+            if !(op == 5 and code >= 7) {
+                let helper = try arithmetic(op, code)
+                show("A", op, code, ref helper)
+            }
+            op += 1
+        }
+        op = 1
+        while op <= 6 {
+            let helper = try comparison(op, code)
+            show("C", op, code, ref helper)
+            op += 1
+        }
+        code += 1
+    }
+    return
+}
+
+fn main() -> !i32 {
+    with IO = IO {} {
+        let outcome = drive()
+        assert_eq(live_allocations(), 0)
+        try outcome
+    }
+    return 0
+}
