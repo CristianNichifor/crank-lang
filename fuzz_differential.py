@@ -498,7 +498,11 @@ class ElisionGen:
         self.calls.append((traps, f'    print({name}({array}[{lo}..{length}]))'))
 
     def accumulator(self):
-        """for b in s { sum += b as u64 }: the entry test len <= (max - sum) / 255."""
+        """for b in s[0..s.len] { sum += b as T }: the entry test len <= (max - sum) / 255.
+
+        Native drops the add checks only for a slice-expression loop; the plain
+        `for b in s` shape stays checked and serves as the control.
+        """
         r = self.rng
         wide, narrow = r.choice((('u64', 'u8'), ('u32', 'u8')))
         top = (1 << (64 if wide == 'u64' else 32)) - 1
@@ -506,7 +510,8 @@ class ElisionGen:
         values = [r.choice((255, 255, 254, 0, 1)) for _ in range(length)]
         name = self.fresh('ac')
         self.helpers += [f'fn {name}(s: []u8, start: {wide}) -> {wide} {{', f'    mut sum: {wide} = start',
-                         f'    for b in s {{ sum += b as {wide} }}', '    return sum', '}']
+                         f'    for b in {r.choice(("s[0..s.len]", "s[0..s.len]", "s"))} {{ sum += b as {wide} }}',
+                         '    return sum', '}']
         array = self.fresh('aa')
         self.lets.append(f'    let {array} = [{length}]u8 {{{", ".join(map(str, values))}}}')
         exact = top - sum(values)
