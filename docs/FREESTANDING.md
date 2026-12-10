@@ -47,17 +47,26 @@ and no `main`. The build checks the artifact and writes
   otherwise);
 - `trap_instructions` counts `ud2`/`brk`/`udf` in `objdump -d`.
 
-`--no-trap` (Clang backends) makes every operation whose emitted check could
-trap a compile error, E720, unless the compiler proves it safe. Proven today:
-an operation the backend already emits without a check, a right shift by an
-integer literal below the width, and a division or remainder by a positive
-integer literal (not `-1` for signed types). A no-trap native object must
-then hold zero trap instructions; the build fails otherwise.
-`examples/freestanding-mix-checksum.uni` builds this way; the shifting
-checksum `examples/freestanding-kernel.uni` is rejected at its unproven `<<`.
-Not yet: the direct Wasm backend under `--no-trap`, and the
-`math.checked_*`/`saturating_*`/`slices.at` spellings, which belong to the
-numerics design.
+`--no-trap` (every backend) makes every operation whose emitted check could
+trap a compile error, E720, reported at the operator, unless the compiler
+proves it safe. Proven today: an operation the backend already emits without
+a check, a right shift by an integer literal below the width, a division or
+remainder by a positive integer literal (not `-1` for signed types), and an
+`int.wrapping_shift_left`/`rotate_*` count given as a literal. A shift left
+that may lose bits is spelled `int.wrapping_shift_left`. A no-trap native
+object must then hold zero trap instructions; the build fails otherwise.
+Direct Wasm applies the same rule (the C emitter decides what is proven, so
+both backends accept the same programs) and writes `module.no-trap.json`
+with its remaining `unreachable` and integer division instruction counts;
+the `unreachable` directly after a `return` is a stack-typing filler no path
+executes and is counted apart. `examples/freestanding-mix-checksum.uni` and
+`examples/freestanding-kernel.uni` both build this way.
+
+`python3 kernel_k0_checks.py ubsan` compiles the emitted C of every positive
+differential-corpus fixture with GCC `-fsanitize=undefined
+-fno-sanitize-recover=undefined`, runs it and requires the Clang executable's
+exit status and stdout. `python3 kernel_k0_checks.py reproducible` builds
+the same fixtures from two checkout paths and requires byte-identical C.
 
 ## What the boundary does not promise
 
