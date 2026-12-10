@@ -114,6 +114,12 @@ RUNS_ONCE = {
         ["3","5","5","9"]),
     "nested_owner_field": ("type Holder { h: Handle, n: i32 }\nfn main() {\n    let x = Holder { h: Handle { fd: 6 }, n: 1 }\n    print(x.n)\n    let y = Holder { h: Handle { fd: 7 }, n: 2 }\n    let z = move y\n    print(z.n)\n}\n",
         ["1","6","2","7"]),
+    'return_and_try_temporaries_after_defers': ('fn make(v: i32) -> Handle {\n    let h = Handle { fd: v }\n    return move h\n}\nfn note(v: i32) { print(v) }\nfn r1() -> i32 {\n    defer note(100)\n    return make(5).fd\n}\nfn r2(v: i32) -> !i32 {\n    defer note(200)\n    let x = try checked(make(v).fd)\n    return x\n}\nfn r3(v: i32) -> !i32 {\n    defer note(300)\n    return checked(make(v).fd)\n}\nfn main() { print(r1()) print(r2(6) catch 50) print(r2(-7) catch 60) print(r3(8) catch 70) print(r3(-9) catch 80) }\n',
+        ['100', '5', '5', '6', '200', '6', '200', '-7', '60', '300', '8', '8', '300', '-9', '80']),
+    'return_temporary_ends_with_its_block': ('fn make(v: i32) -> Handle {\n    let h = Handle { fd: v }\n    return move h\n}\nfn note(v: i32) { print(v) }\nfn r1() -> i32 {\n    defer note(100)\n    return make(5).fd\n}\nfn r2(v: i32) -> !i32 {\n    defer note(200)\n    let x = try checked(make(v).fd)\n    return x\n}\nfn r3(v: i32) -> !i32 {\n    defer note(300)\n    return checked(make(v).fd)\n}\nfn r4(v: i32) -> !i32 {\n    defer note(400)\n    mut i = 0\n    while i < 3 {\n        defer note(410 + i)\n        i = i + 1\n        if i == 2 { return checked(make(v + i).fd) }\n    }\n    return 0\n}\nfn main() { print(r4(1) catch 1) print(r4(-9) catch 2) }\n',
+        ['411', '3', '412', '400', '3', '411', '-7', '412', '400', '2']),
+    'return_temporary_before_live_owners': ('fn make(v: i32) -> Handle {\n    let h = Handle { fd: v }\n    return move h\n}\nfn note(v: i32) { print(v) }\nfn r1() -> i32 {\n    defer note(100)\n    return make(5).fd\n}\nfn r2(v: i32) -> !i32 {\n    defer note(200)\n    let x = try checked(make(v).fd)\n    return x\n}\nfn r3(v: i32) -> !i32 {\n    defer note(300)\n    return checked(make(v).fd)\n}\nfn r5(v: i32) -> !i32 {\n    let h = Handle { fd: 1 }\n    let g = Handle { fd: 2 }\n    defer note(h.fd + 500)\n    print(g.fd)\n    return checked(make(v).fd)\n}\nfn main() { print(r5(3) catch 1) print(r5(-4) catch 2) }\n',
+        ['2', '2', '501', '3', '1', '3', '2', '2', '501', '-4', '1', '2']),
 }
 
 

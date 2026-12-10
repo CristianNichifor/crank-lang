@@ -326,6 +326,7 @@ class Interpreter:
         resources = ResourceScope()
         self.resource_scopes.append(resources)
         cleanup = False
+        exit_mark = len(self.drop_temporaries)
         try:
             for value in owned_values:
                 self.transfer(value,resources)
@@ -352,6 +353,8 @@ class Interpreter:
                             self.expr(expr)
                         finally:
                             self.scopes, self.capabilities = previous_scopes, previous_capabilities
+                    # Temporaries of a return or try that left from this block end after its defers.
+                    self.release_drop_temporaries(exit_mark)
                     # Drop owners still live here (not moved, not dropped at last use) end now.
                     for cell, ty in reversed(self.drop_owners[-1]):
                         if cell.get() is not None:
@@ -434,8 +437,10 @@ class Interpreter:
         else:
             mark = len(self.drop_temporaries)
             try: self.execute_statement(n)
-            except (Return, Propagate, Break, Continue):
+            except (Break, Continue):
                 self.release_drop_temporaries(mark); raise
+            # A return or try exit leaves its temporaries to the enclosing block,
+            # which ends them after its defers, as on the compiled backends.
             self.release_drop_temporaries(mark)
         # Control-flow exits unwind through block(), whose defers must execute
         # before automatic destruction of pending owning temporaries.
@@ -1067,9 +1072,11 @@ class Interpreter:
             result = None
             owned_values=[self.scopes[0][p.value].get() for p in fn.attrs.get("params",[]) if not p.attrs["mutable"] and not p.attrs.get("readonly") and owns(p.attrs["type"],self.checker.records)]
             drop_cells=[(self.scopes[0][p.value], p.attrs["type"]) for p in fn.attrs.get("params",[]) if not p.attrs["mutable"] and not p.attrs.get("readonly") and self.calls_drop(p.attrs["type"])]
+            exit_mark = len(self.drop_temporaries)
             try: self.block(fn.children,owned_values=owned_values,drop_cells=drop_cells)
             except Return as r: result = r.value
             except Propagate as p: result = p.result
+            self.release_drop_temporaries(exit_mark)
             return self.coerce(copy.deepcopy(result), fn.attrs.get("return", VOID), fn)
         finally:
             self.scopes = old_scopes
