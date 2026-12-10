@@ -394,12 +394,16 @@ extern int clock_gettime(int, struct timespec *);
 #elif defined(__linux__)
 #define CLOCK_MONOTONIC 1
 #else
-#error "uni_monotonic_ns: no CLOCK_MONOTONIC value known for this platform"
+#define UNI_CLOCK_C11 /* unknown platform: C11 wall time, not monotonic */
 #endif
 #endif
 static inline uni_i64 uni_monotonic_ns(void) {
     struct timespec ts;
+#ifdef UNI_CLOCK_C11
+    timespec_get(&ts, TIME_UTC);
+#else
     clock_gettime(CLOCK_MONOTONIC, &ts);
+#endif
     return (uni_i64)ts.tv_sec * 1000000000 + (uni_i64)ts.tv_nsec;
 }
 #endif
