@@ -12,6 +12,18 @@ executed Wasm instruction counts, IR fingerprints) and warms caches. Timed
 probes then alternate base/candidate (ABBA) for --samples pairs. The table
 reports medians and the median of per-pair candidate/base ratios.
 
+--max-count-increase gates the executed cost, not the raw instruction count:
+
+    cost = executed instructions + op_weight + (copy_bytes + fill_bytes) / 8
+
+op_weight is the extra cost of the instructions a processor runs far slower
+than an add: integer division and remainder (20 for i64, 12 for i32), f64
+division and square root (8), the f32 forms (6), call_indirect (4) and
+memory.grow (100). Everything else weighs 1. The table and its sources are
+wasm_instruction_profile.OP_WEIGHTS. This checkout's profiler counts both
+trees, so both are priced alike. The raw total stays in the report beside the
+cost. Native instruction counts (perf_event_open) are not weighted.
+
 Base trees are exported once per commit and base deterministic results are
 cached per commit under outputs/bench-changed/. --cached-base reuses the last
 timed base samples instead of re-running base (faster, but unpaired). This is a
@@ -144,20 +156,42 @@ def probe_edit_reuse(tree, work):
 
 
 BORROWING = 'benchmarks/borrowing/main.uni'
-INSN_KEYS = ('total', 'call', 'frame_setup', 'load', 'store', 'local', 'trap_guard', 'copy_bytes', 'fill_bytes')
+INSN_KEYS = ('total', 'op_weight', 'call', 'frame_setup', 'load', 'store', 'local', 'trap_guard', 'copy_bytes', 'fill_bytes')
 # memory.copy and memory.fill count as one instruction whatever their size, so
 # the raw total rewards replacing inline loads and stores with bulk calls and
 # punishes the reverse. The gated cost charges every 8 bytes they move as one
 # more instruction: one i64 load/store pair, the widest scalar access, moves 8
 # bytes, so the weight prices a bulk operation like the inline code it stands for.
 BYTES_PER_INSTRUCTION = 8
+# The raw total also counts a division like an add. op_weight is the extra cost
+# of the dear instructions (wasm_instruction_profile.OP_WEIGHTS), so the gate
+# does not read "two shifts replaced by one division" as a win. Both arms are
+# counted by this checkout's profiler, so one weight table prices both.
+PROFILER = ROOT / 'wasm_instruction_profile.py'
 
 
-def executed_cost(total, copy_bytes, fill_bytes):
-    """Executed instructions plus bulk-memory bytes at BYTES_PER_INSTRUCTION; None if a part is missing."""
-    if None in (total, copy_bytes, fill_bytes):
+def executed_cost(total, op_weight, copy_bytes, fill_bytes):
+    """Weighted instructions plus bulk-memory bytes at BYTES_PER_INSTRUCTION; None if a part is missing."""
+    if None in (total, op_weight, copy_bytes, fill_bytes):
         return None
-    return round(total + (copy_bytes + fill_bytes) / BYTES_PER_INSTRUCTION, 3)
+    return round(total + op_weight + (copy_bytes + fill_bytes) / BYTES_PER_INSTRUCTION, 3)
+
+
+# Builds with the measured tree's compiler and runs its runner and runtime;
+# only the instrumenter and its counting rules come from this checkout.
+INSN_HELPER = r'''
+import importlib.util, json, sys
+from pathlib import Path
+tree, gate_path, source, engine = Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+sys.path.insert(0, str(tree))
+import wasm_instruction_profile as profile
+spec = importlib.util.spec_from_file_location('gate_profile', gate_path)
+gate = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gate)
+gate.direct_module, gate.clang_module, gate.RUNNER = profile.direct_module, profile.clang_module, profile.RUNNER
+rows = gate.profile_source(Path(source), 'verify', 0, 1024, (engine,))[engine]['rows']
+print(json.dumps({key: float(value) for key, value in gate.totals(rows).items()}))
+'''
 NODE_RUNNER = r"""
 import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
@@ -180,12 +214,12 @@ console.log(JSON.stringify({value, guest_ms: times[times.length >> 1]}));
 """
 
 
-def _instructions(tree, engine):
-    result = _run([sys.executable, 'wasm_instruction_profile.py', BORROWING, '--engine', engine, '--json'], tree)
-    totals = json.loads(result.stdout)[engine]['totals']
-    # An older tree's profiler may not count fill bytes; then no cost is reported.
+def _instructions(tree, work, engine):
+    helper = work / 'instructions_helper.py'
+    helper.write_text(INSN_HELPER)
+    totals = json.loads(_run([sys.executable, helper, tree, PROFILER, BORROWING, engine], tree).stdout)
     found = {f'{engine} executed {key}': round(totals[key], 3) for key in INSN_KEYS if key in totals}
-    cost = executed_cost(totals.get('total'), totals.get('copy_bytes'), totals.get('fill_bytes'))
+    cost = executed_cost(*(totals.get(key) for key in ('total', 'op_weight', 'copy_bytes', 'fill_bytes')))
     if cost is not None:
         found[f'{engine} executed cost'] = cost
     return found
@@ -211,7 +245,7 @@ def probe_direct_wasm(tree, work):
     guest, value, digest = _guest_time(tree, work, 'direct', ('--wasm-backend', 'direct'))
     timed['direct borrowing guest ms'] = guest
     static.update({'direct module.wasm': digest, 'direct borrowing result': value})
-    static.update(_instructions(tree, 'direct'))
+    static.update(_instructions(tree, work, 'direct'))
     return timed, static
 
 
@@ -220,22 +254,24 @@ def probe_clang_wasm(tree, work):
     guest, value, digest = _guest_time(tree, work, 'clang', ())
     timed['clang borrowing guest ms'] = guest
     static.update({'clang module.c': digest, 'clang borrowing result': value})
-    static.update(_instructions(tree, 'clang'))
+    static.update(_instructions(tree, work, 'clang'))
     return timed, static
 
 
 PROGRAM_WORKLOADS = ('expressions', 'packets', 'nbody', 'binary-trees', 'word-count')
 PROGRAM_SIZES = ('small', 'medium')
 PROGRAM_ENGINES = {'direct': ('--wasm-backend', 'direct'), 'clang': ('--release',)}
-# Runs inside the measured tree, so each arm uses its own inputs, oracle and
-# instrumenter; only the shared counting rules make the two comparable.
+# Runs inside the measured tree, so each arm uses its own inputs, oracle,
+# compiler and runtime; this checkout's instrumenter counts both arms.
 PROGRAM_HELPER = r'''
-import base64, json, subprocess, sys
+import base64, importlib.util, json, subprocess, sys
 from pathlib import Path
 tree, work, runner, sizes, engines = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4].split(','), json.loads(sys.argv[5])
 sys.path.insert(0, str(tree))
 import benchmark_programs as programs
-import wasm_instruction_profile as profile
+spec = importlib.util.spec_from_file_location('gate_profile', sys.argv[7])
+profile = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(profile)
 result = {}
 for workload in sys.argv[6].split(','):
     cases = {case.name: case for case in programs.GENERATORS[workload]()}
@@ -261,14 +297,13 @@ for workload in sys.argv[6].split(','):
             if (record['status'], stdout) != (case.status, case.stdout) or record['consumed'] != len(case.data):
                 raise SystemExit(f'{workload}/{size}/{engine}: output differs from the oracle')
             total = sum(sum(block['classes'].values()) * int(count) for block, count in zip(blocks, record['blocks']))
+            weight = sum(block['op_weight'] * int(count) for block, count in zip(blocks, record['blocks']))
             result[f'{workload} {size} {engine} executed total'] = total
-            # Byte counters are null when this tree's profiler does not export them.
-            moved = [record[key] for key in ('copy_bytes', 'fill_bytes')]
-            if None not in moved:
-                copied, filled = (sum(map(int, values)) for values in moved)
-                result[f'{workload} {size} {engine} executed copy_bytes'] = copied
-                result[f'{workload} {size} {engine} executed fill_bytes'] = filled
-                result[f'{workload} {size} {engine} executed cost'] = round(total + (copied + filled) / BYTES_PER_INSTRUCTION, 3)
+            result[f'{workload} {size} {engine} executed op_weight'] = weight
+            copied, filled = (sum(map(int, record[key])) for key in ('copy_bytes', 'fill_bytes'))
+            result[f'{workload} {size} {engine} executed copy_bytes'] = copied
+            result[f'{workload} {size} {engine} executed fill_bytes'] = filled
+            result[f'{workload} {size} {engine} executed cost'] = round(total + weight + (copied + filled) / BYTES_PER_INSTRUCTION, 3)
             result[f'{workload} {size} {engine} result'] = f"{record['status']} {stdout.decode()[:24].strip()}"
 print(json.dumps(result))
 '''
@@ -300,7 +335,7 @@ def probe_programs(tree, work, workloads=PROGRAM_WORKLOADS, sizes=PROGRAM_SIZES)
     helper.write_text(PROGRAM_HELPER.replace('BYTES_PER_INSTRUCTION', str(BYTES_PER_INSTRUCTION)))
     runner.write_text(PROGRAM_RUNNER)
     result = _run([sys.executable, helper, tree, work, runner, ','.join(sizes), json.dumps(PROGRAM_ENGINES),
-                   ','.join(workloads)], tree, timeout=3600)
+                   ','.join(workloads), PROFILER], tree, timeout=3600)
     return {}, json.loads(result.stdout)
 
 
@@ -558,10 +593,11 @@ def _number(value):
 def count_regressions(evidence, limit):
     """Executed counts do not depend on machine load, so they can gate a change.
 
-    The gated metric is the executed cost (see BYTES_PER_INSTRUCTION), so
-    moving bytes inline instead of through memory.copy/fill is not penalized.
-    The raw total is gated only where an arm has no cost, as when the base
-    tree's profiler predates byte counting. Per-class counts (stores,
+    The gated metric is the executed cost (see BYTES_PER_INSTRUCTION and
+    wasm_instruction_profile.OP_WEIGHTS), so moving bytes inline instead of
+    through memory.copy/fill is not penalized and a division is not priced
+    like an add. The raw total is reported beside it and gated only where an
+    arm has no cost. Per-class counts (stores,
     locals, ...) are reported but not gated: a change may trade one class for
     another while the total falls.
     """
@@ -589,7 +625,8 @@ def render_markdown(report, regressions):
              f"suites: {', '.join(report['suites'])}, {report['samples']} alternating pairs, "
              f"load {report['loadavg_before'][0]:.1f} -> {report['loadavg_after'][0]:.1f}.", '',
              '### Deterministic evidence (gates the check)', '',
-             f'Gated: executed cost = executed instructions + (copy_bytes + fill_bytes) / {BYTES_PER_INSTRUCTION}, '
+             f'Gated: executed cost = executed instructions + op_weight + (copy_bytes + fill_bytes) / {BYTES_PER_INSTRUCTION}, '
+             'where op_weight is the extra cost of divisions, square roots, indirect calls and memory.grow, '
              'or the raw total where an arm has no cost.', '',
              '| suite | metric | base | candidate | |', '| --- | --- | ---: | ---: | --- |']
     flagged = {(item['suite'], item['key']) for item in regressions}
