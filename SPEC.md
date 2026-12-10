@@ -477,6 +477,11 @@ one physical sentinel element, and empty records retain one byte.
 Immutable numeric operation plans specify arithmetic and cast checks before C
 emission. Shift counts must be nonnegative and smaller than the operand bit width.
 Integer left shifts use checked multiplication; signed right shifts are arithmetic.
+Integer division and remainder trap on a zero divisor. `f32` and `f64` arithmetic
+follows IEEE 754 and never traps: `x / 0.0` is an infinity with the sign of `x`
+times the sign of the zero, `0.0 / 0.0` is NaN, NaN operands give NaN, and signed
+zeros are preserved. The interpreter, native, Clang Wasm and Direct Wasm agree,
+and all print a NaN as `nan`. Casting a NaN or an infinity to an integer traps.
 Access plans specify ordered index/range guards. Evaluation recipes sequence eager
 operands and constructors, stage owning arguments until all arguments finish,
 capture assignment destinations and original values before the RHS, capture returns
@@ -515,8 +520,9 @@ Supported types include bool, void results, and all numeric scalar types, preser
 64-bit usize. Supported operations include literals, local bindings/assignment,
 function calls and recursion, concrete generic specializations, if/while,
 break/continue, short-circuit and/or, checked arithmetic/casts, scalar comparisons,
-assert/assert_eq, and sqrt. Integer arithmetic never silently wraps; float division
+assert/assert_eq, and sqrt. Integer arithmetic never silently wraps; integer division
 by zero, invalid shifts, and invalid casts trap under the ordinary language rules.
+Float division is IEEE 754 and never traps.
 
 Stage 2 adds fixed arrays, records, non-owning enums, exhaustive matching,
 structural equality, mutable parameters, slice views/ranges, inferred-origin view
