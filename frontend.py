@@ -239,6 +239,11 @@ SLAB_INTRINSICS = {"slab_reserve", "slab_push", "slab_clear", "id_index"}
 # Checker membership tests on hot paths; spelled once instead of per call.
 _SCALAR_NAMES = frozenset(NUMBERS | {"bool"})
 WRAPPING_INTEGERS = frozenset({"i32", "i64", "u8", "u32", "usize"})
+ATOMIC_CELL_TYPES = WRAPPING_INTEGERS | {"bool", "u64"}
+ATOMIC_ORDERS = frozenset({"relaxed", "seq_cst", "acquire", "release", "acq_rel"})
+ATOMIC_SAFE_ORDERS = frozenset({"relaxed", "seq_cst"})
+_ATOMIC_OPERATION_NAME = re.compile(r"(load|store|swap|compare_exchange|wrapping_add)$")
+_ATOMIC_ORDER_TYPE = re.compile(r"(^|_)Order$")
 _PRINTABLE_SCALARS = frozenset(NUMBERS | {"bool", "str"})
 _INTEGER_NAMES = frozenset(NUMBERS - {"f32", "f64"})
 _NUMERIC_LITERAL_TYPES = frozenset({int, float})
@@ -900,6 +905,22 @@ class Checker:
         if hidden.attrs.get("base_atomic"):
             self.fail("E761", f"{self.display(hidden)} cannot be copied", source,
                       "Move it with move, or borrow it as a call argument.")
+    def check_atomic_orders(self, fn, params, args):
+        """Orderings are compile-time Order members valid for the operation (E762, E763)."""
+        operation = _ATOMIC_OPERATION_NAME.search(fn.value)
+        for p, arg in zip(params, args):
+            if not _ATOMIC_ORDER_TYPE.search(p.attrs["type"].name) or arg.kind == "variant": continue  # variant: already checked
+            member = arg.children[0] if arg.kind == "call" and len(arg.children) == 1 else None
+            if member is None or member.kind != "member" or member.children[0].kind != "name":
+                self.fail("E762", "An ordering must be written as a constant Order member, such as Order.seq_cst()", arg)
+            order = member.value
+            if order not in ATOMIC_ORDERS: continue  # the enum check reports an unknown member
+            if order not in ATOMIC_SAFE_ORDERS and not self.unsafe_depth:
+                self.fail("E763", f"Order.{order} requires unsafe; safe code uses Order.relaxed() or Order.seq_cst()", arg)
+            invalid = {"load": {"release", "acq_rel"}, "store": {"acquire", "acq_rel"}}.get(operation and operation.group(1), set())
+            if operation and operation.group(1) == "compare_exchange" and p.value == "failure": invalid = {"release", "acq_rel"}
+            if order in invalid:
+                self.fail("E763", f"Order.{order} is not valid for {operation.group(1)}", arg)
     def exposes_private(self, ty):
         """The declaration whose private fields comparing or printing ty would reveal, else None."""
         seen, pending = set(), [ty]
@@ -1264,6 +1285,10 @@ class Checker:
                 self.assumptions = []
                 try:
                     if n.attrs.get("foreign"):
+                        for typed in (*params, n):
+                            hidden = self.exposes_private(typed.attrs["type" if typed is not n else "return"])
+                            if hidden is not None and hidden.attrs.get("base_atomic"):
+                                self.fail("E768", "An atomic cell cannot cross the C ABI", typed)
                         validate_foreign_declaration(n)
                         continue
                     if n.attrs.get("trait_dispatch"): continue
@@ -2001,6 +2026,7 @@ class Checker:
             self.fail("E112", "Capability call overlaps mutable iteration of a context field", n)
         params = fn.attrs["params"]
         if len(params) != len(args): self.fail("E108", f"{name} expects {len(params)} arguments, found {len(args)}", n)
+        if fn.attrs.get("base_atomic") and not self.same_module(fn): self.check_atomic_orders(fn, params, args)
         mapping, accesses = {}, []
         for p, arg in zip(params, args):
             if p.attrs["comptime"]:
@@ -2016,6 +2042,10 @@ class Checker:
                 self.data.check_argument(argument_type, self.generics, arg)
                 argument_type = self.resolve_data_type(argument_type, arg)
                 self.valid_type(argument_type, arg)
+                if fn.attrs.get("base_atomic") and not self.same_module(fn) \
+                        and argument_type.name not in ATOMIC_CELL_TYPES and argument_type.name not in self.generics:
+                    self.fail("E760", f"atomic.Cell({argument_type}) is not allowed", arg,
+                              "A cell holds bool or an integer of at most 64 bits.")
                 arg.attrs["comptime_type"] = argument_type
                 mapping[p.value] = argument_type
                 if fn.attrs.get("bounds"):

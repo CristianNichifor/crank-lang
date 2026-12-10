@@ -6,7 +6,9 @@ import base.wrapping.{sum}
 // threads, every ordering is equivalent to a plain access, so these bodies
 // are the reference semantics for all four backends.
 
-export enum Order { relaxed, seq_cst }
+// acquire, release and acq_rel need unsafe (E763); natively each one
+// lowers to seq_cst, which is at least as strong.
+export enum Order { relaxed, seq_cst, acquire, release, acq_rel }
 
 // The value is private: only this module's operations may touch it (E764).
 export type Cell(comptime T: Type) {
