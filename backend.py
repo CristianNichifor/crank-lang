@@ -22,7 +22,8 @@ from backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constr
 from backend_access import plan_index, plan_range
 from backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast
 from compiler_profile import phase
-from native_freestanding import build_freestanding_native, literal_count, proven_operator, reject_trap_site, reject_kernel_atomics
+from native_freestanding import (build_freestanding_native, literal_count, proven_operator, reject_trap_site,
+                                 reject_kernel_atomics, reject_kernel_providers)
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
                               has_wasm_evidence, prepare_freestanding, validate_profile, validate_wasm_memory_pages,
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
@@ -1781,6 +1782,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         pending.extend(expression_children(node))
         pending.extend(node.attrs.get("body", ()))
         pending.extend(node.attrs.get("else", ()))
+    if profile == "freestanding" and target == "native" and no_trap:
+        reject_kernel_providers(program, getattr(checker, "native_providers", None))
     if target != "native":
         reject_foreign_features(program, target)
     foreign_objects = tuple(foreign_objects)

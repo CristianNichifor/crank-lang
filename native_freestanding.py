@@ -173,3 +173,28 @@ def reject_kernel_atomics(ir):
     first = functions[sorted(atomic)[0]]
     raise Fault("E767", "base:atomic is not available in the kernel target "
                 "(--profile freestanding --no-trap)", first.token)
+
+
+KERNEL_PROVIDER_MESSAGE = ("native allocator providers are hosted and not available in the kernel target "
+                           "(--profile freestanding --no-trap): their runtime needs libc and traps on misuse; "
+                           "take memory from the embedder with arena_from_address instead")
+
+
+def reject_kernel_providers(program, providers=None):
+    """Raise E721 when a native allocator provider is reachable in the kernel target.
+
+    The provider runtime (c_provider_runtime.h, c_provider_domains.h) includes
+    <stdlib.h> and calls abort() on a broken contract, so it is a hosted
+    operation (KERNEL-SUITABILITY.md E721) and cannot meet the no-trap rule.
+    The freestanding profile already filters every native-only feature
+    (E212); this check runs first so the kernel target names the real reason.
+    """
+    from frontend import Fault, native_only_feature_token
+    providers = providers or getattr(program, "native_providers", {}) or {}
+    if providers:
+        raise Fault("E721", KERNEL_PROVIDER_MESSAGE, next(iter(providers.values())).token)
+    if getattr(program, "foreign_functions", {}):
+        return  # C functions without a provider: the C interop rules decide (E212).
+    token = native_only_feature_token(program)
+    if token is not None:
+        raise Fault("E721", KERNEL_PROVIDER_MESSAGE, token)
