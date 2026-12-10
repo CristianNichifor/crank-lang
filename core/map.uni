@@ -149,7 +149,7 @@ fn find(comptime V: Type, map: mut Map(V), b: usize, h: u64, key: []u8) -> usize
 // growth attempt is not an insert failure.
 fn prepare(comptime V: Type, map: mut Map(V)) -> !void {
     if map.count == 18446744073709551615 { return fail("map too large") }
-    if map.count >= map.active * 2 and map.active < 1048576 {
+    if map.count >= map.active and map.active < 1048576 {
         rehash(V, mut map) catch assert(true)
     }
     return

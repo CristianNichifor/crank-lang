@@ -22,7 +22,7 @@ may be larger. All calls except `create` take the set as `mut`, an exclusive
 borrow.
 
 Hash, growth and cost are those of the map: an unstable, non-cryptographic hash,
-growth at `count >= 2 * buckets`, and O(chain) per call with no worst-case or
+growth at `count >= buckets`, and O(chain) per call with no worst-case or
 adversarial guarantee. A duplicate is found before any allocation.
 
 [Indexed collection changes](INDEXED-COLLECTIONS.md) includes a removal example.

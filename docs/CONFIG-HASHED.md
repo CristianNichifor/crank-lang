@@ -42,7 +42,7 @@ Honest differences from the linear parser, none visible in a successful result:
   the entry's own allocations. A failure after the map insert simply drops
   everything.
 - **Cost.** Expected O(1) per entry with an unstable, non-cryptographic hash and
-  growth at `count >= 2 * buckets`; a bucket-sharing input can still be O(n) per
+  growth at `count >= buckets`; a bucket-sharing input can still be O(n) per
   line and O(n^2) in total, as documented for the map. Each pair also pays an
   extra UTF-8 validation of the composite.
 
