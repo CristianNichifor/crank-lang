@@ -20,6 +20,7 @@ REJECTS = {
     "iteration-for-mut-item-not-mut.uni": "E397",
     "mut-return-value-comptime.uni": "E394", "mut-return-generic-type-mismatch.uni": "E103",
     "iteration-for-mut-map-reads-map.uni": "E172", "iteration-for-mut-map-without-iter-mut.uni": "E391",
+    "iteration-for-mut-generic-bound.uni": "E391",
 }
 
 
@@ -62,7 +63,8 @@ class MutReturnTests(unittest.TestCase):
     def test_generic_iter_mut_impls_agree_on_four_backends(self):
         import fuzz_differential as fuzz
         expected = {"mut-returns-generic.uni": ["1", "42"], "iteration-for-mut-generic.uni": ["11", "21", "31"],
-                    "iteration-map-mut.uni": ["55", "9"], "iteration-buffer-iter.uni": ["3", "15"]}
+                    "iteration-map-mut.uni": ["55", "9"], "iteration-buffer-iter.uni": ["3", "15"],
+                    "iteration-iter-mut-bound.uni": ["7"]}
         for name, output in expected.items():
             with self.subTest(fixture=name), tempfile.TemporaryDirectory() as folder:
                 results = fuzz.execute((ROOT / "pass" / name).read_text(), folder)
