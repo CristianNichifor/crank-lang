@@ -102,6 +102,21 @@ fn main() -> i32 {
     return 0
 }
 """,
+    'call_count_sum': """
+fn spin(n: i64) -> i64 {
+    return spin(n - 1) + spin(n - 2) + 1
+}
+
+fn other(n: i64) -> i64 {
+    return n + 1
+}
+
+fn main() -> i32 {
+    let a = other(4)
+    let s = spin(3)
+    return 0
+}
+""",
     'no_main': """
 fn twice(x: i32) -> i32 {
     return x + x
