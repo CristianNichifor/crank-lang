@@ -12,6 +12,39 @@ executed Wasm instruction counts, IR fingerprints) and warms caches. Timed
 probes then alternate base/candidate (ABBA) for --samples pairs. The table
 reports medians and the median of per-pair candidate/base ratios.
 
+--max-count-increase gates the executed cost, not the raw instruction count:
+
+    cost = executed instructions + op_weight + (copy_bytes + fill_bytes) / 8
+
+op_weight is the extra cost of the instructions a processor runs far slower
+than an add: integer division and remainder (20 for i64, 12 for i32), f64
+division and square root (8), the f32 forms (6), call_indirect (4) and
+memory.grow (100). Everything else weighs 1. The table and its sources are
+wasm_instruction_profile.OP_WEIGHTS. This checkout's profiler counts both
+trees, so both are priced alike. The raw total stays in the report beside the
+cost.
+
+The programs suite also counts user-space instructions of the native release
+build of each program on its medium input ("<workload> medium native executed
+total"), with native_instruction_profile.py (perf_event_open, tools/icount.c).
+These are raw counts, not weighted, gated by the same --max-count-increase;
+run-to-run jitter is about 0.01%. Branches, branch-misses and minor page faults
+are reported but not gated. The C port of each program, built at -O3 as in
+benchmark_programs.py, is counted too and shown as "native/c-port
+instructions"; it is not gated. Where perf_event_open is refused
+(kernel.perf_event_paranoid > 2, containers, VMs without a virtual PMU) the
+native rows are skipped with a "native counts unavailable: <reason>" line and
+the gate does not fail.
+
+Beside the totals, each native run and its C port are split per function
+("<workload> medium gap <label> ..."), report only: the share of each function
+group (native_instruction_profile.GAP_FUNCTIONS maps C port functions to
+Crank functions) times the exact total. Shares come from perf record -e
+instructions:u when perf is installed, else from perf_event_open IP sampling
+(tools/isample.c, period ~4M instructions or a tenth of a short run, re-run
+up to 50 times for about 1000 samples); the "native share" row states the
+binomial standard error, about 1.5 percentage points at 1000 samples.
+
 Base trees are exported once per commit and base deterministic results are
 cached per commit under outputs/bench-changed/. --cached-base reuses the last
 timed base samples instead of re-running base (faster, but unpaired). This is a
@@ -53,7 +86,8 @@ CORE = ('core/*.uni',)
 CONFIG = ('benchmark_config_arena*.py', 'config_arena_counters.py', 'benchmarks/config-arena/*',
           'examples/config-arena*')
 PROGRAMS = ('direct_wasm*.py', 'backend*.py', 'core/*', 'examples/*', 'benchmarks/programs/*',
-            'benchmark_programs*.py', 'benchmark_programs_wasm.mjs', 'wasm_instruction_profile.py')
+            'benchmark_programs*.py', 'benchmark_programs_wasm.mjs', 'wasm_instruction_profile.py',
+            'native_instruction_profile.py', 'tools/icount.c', 'tools/isample.c')
 
 
 def _git(*args, cwd=ROOT):
@@ -144,20 +178,42 @@ def probe_edit_reuse(tree, work):
 
 
 BORROWING = 'benchmarks/borrowing/main.uni'
-INSN_KEYS = ('total', 'call', 'frame_setup', 'load', 'store', 'local', 'trap_guard', 'copy_bytes', 'fill_bytes')
+INSN_KEYS = ('total', 'op_weight', 'call', 'frame_setup', 'load', 'store', 'local', 'trap_guard', 'copy_bytes', 'fill_bytes')
 # memory.copy and memory.fill count as one instruction whatever their size, so
 # the raw total rewards replacing inline loads and stores with bulk calls and
 # punishes the reverse. The gated cost charges every 8 bytes they move as one
 # more instruction: one i64 load/store pair, the widest scalar access, moves 8
 # bytes, so the weight prices a bulk operation like the inline code it stands for.
 BYTES_PER_INSTRUCTION = 8
+# The raw total also counts a division like an add. op_weight is the extra cost
+# of the dear instructions (wasm_instruction_profile.OP_WEIGHTS), so the gate
+# does not read "two shifts replaced by one division" as a win. Both arms are
+# counted by this checkout's profiler, so one weight table prices both.
+PROFILER = ROOT / 'wasm_instruction_profile.py'
 
 
-def executed_cost(total, copy_bytes, fill_bytes):
-    """Executed instructions plus bulk-memory bytes at BYTES_PER_INSTRUCTION; None if a part is missing."""
-    if None in (total, copy_bytes, fill_bytes):
+def executed_cost(total, op_weight, copy_bytes, fill_bytes):
+    """Weighted instructions plus bulk-memory bytes at BYTES_PER_INSTRUCTION; None if a part is missing."""
+    if None in (total, op_weight, copy_bytes, fill_bytes):
         return None
-    return round(total + (copy_bytes + fill_bytes) / BYTES_PER_INSTRUCTION, 3)
+    return round(total + op_weight + (copy_bytes + fill_bytes) / BYTES_PER_INSTRUCTION, 3)
+
+
+# Builds with the measured tree's compiler and runs its runner and runtime;
+# only the instrumenter and its counting rules come from this checkout.
+INSN_HELPER = r'''
+import importlib.util, json, sys
+from pathlib import Path
+tree, gate_path, source, engine = Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+sys.path.insert(0, str(tree))
+import wasm_instruction_profile as profile
+spec = importlib.util.spec_from_file_location('gate_profile', gate_path)
+gate = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gate)
+gate.direct_module, gate.clang_module, gate.RUNNER = profile.direct_module, profile.clang_module, profile.RUNNER
+rows = gate.profile_source(Path(source), 'verify', 0, 1024, (engine,))[engine]['rows']
+print(json.dumps({key: float(value) for key, value in gate.totals(rows).items()}))
+'''
 NODE_RUNNER = r"""
 import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
@@ -180,12 +236,12 @@ console.log(JSON.stringify({value, guest_ms: times[times.length >> 1]}));
 """
 
 
-def _instructions(tree, engine):
-    result = _run([sys.executable, 'wasm_instruction_profile.py', BORROWING, '--engine', engine, '--json'], tree)
-    totals = json.loads(result.stdout)[engine]['totals']
-    # An older tree's profiler may not count fill bytes; then no cost is reported.
+def _instructions(tree, work, engine):
+    helper = work / 'instructions_helper.py'
+    helper.write_text(INSN_HELPER)
+    totals = json.loads(_run([sys.executable, helper, tree, PROFILER, BORROWING, engine], tree).stdout)
     found = {f'{engine} executed {key}': round(totals[key], 3) for key in INSN_KEYS if key in totals}
-    cost = executed_cost(totals.get('total'), totals.get('copy_bytes'), totals.get('fill_bytes'))
+    cost = executed_cost(*(totals.get(key) for key in ('total', 'op_weight', 'copy_bytes', 'fill_bytes')))
     if cost is not None:
         found[f'{engine} executed cost'] = cost
     return found
@@ -211,7 +267,7 @@ def probe_direct_wasm(tree, work):
     guest, value, digest = _guest_time(tree, work, 'direct', ('--wasm-backend', 'direct'))
     timed['direct borrowing guest ms'] = guest
     static.update({'direct module.wasm': digest, 'direct borrowing result': value})
-    static.update(_instructions(tree, 'direct'))
+    static.update(_instructions(tree, work, 'direct'))
     return timed, static
 
 
@@ -220,22 +276,24 @@ def probe_clang_wasm(tree, work):
     guest, value, digest = _guest_time(tree, work, 'clang', ())
     timed['clang borrowing guest ms'] = guest
     static.update({'clang module.c': digest, 'clang borrowing result': value})
-    static.update(_instructions(tree, 'clang'))
+    static.update(_instructions(tree, work, 'clang'))
     return timed, static
 
 
 PROGRAM_WORKLOADS = ('expressions', 'packets', 'nbody', 'binary-trees', 'word-count')
 PROGRAM_SIZES = ('small', 'medium')
 PROGRAM_ENGINES = {'direct': ('--wasm-backend', 'direct'), 'clang': ('--release',)}
-# Runs inside the measured tree, so each arm uses its own inputs, oracle and
-# instrumenter; only the shared counting rules make the two comparable.
+# Runs inside the measured tree, so each arm uses its own inputs, oracle,
+# compiler and runtime; this checkout's instrumenter counts both arms.
 PROGRAM_HELPER = r'''
-import base64, json, subprocess, sys
+import base64, importlib.util, json, subprocess, sys
 from pathlib import Path
 tree, work, runner, sizes, engines = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4].split(','), json.loads(sys.argv[5])
 sys.path.insert(0, str(tree))
 import benchmark_programs as programs
-import wasm_instruction_profile as profile
+spec = importlib.util.spec_from_file_location('gate_profile', sys.argv[7])
+profile = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(profile)
 result = {}
 for workload in sys.argv[6].split(','):
     cases = {case.name: case for case in programs.GENERATORS[workload]()}
@@ -261,14 +319,13 @@ for workload in sys.argv[6].split(','):
             if (record['status'], stdout) != (case.status, case.stdout) or record['consumed'] != len(case.data):
                 raise SystemExit(f'{workload}/{size}/{engine}: output differs from the oracle')
             total = sum(sum(block['classes'].values()) * int(count) for block, count in zip(blocks, record['blocks']))
+            weight = sum(block['op_weight'] * int(count) for block, count in zip(blocks, record['blocks']))
             result[f'{workload} {size} {engine} executed total'] = total
-            # Byte counters are null when this tree's profiler does not export them.
-            moved = [record[key] for key in ('copy_bytes', 'fill_bytes')]
-            if None not in moved:
-                copied, filled = (sum(map(int, values)) for values in moved)
-                result[f'{workload} {size} {engine} executed copy_bytes'] = copied
-                result[f'{workload} {size} {engine} executed fill_bytes'] = filled
-                result[f'{workload} {size} {engine} executed cost'] = round(total + (copied + filled) / BYTES_PER_INSTRUCTION, 3)
+            result[f'{workload} {size} {engine} executed op_weight'] = weight
+            copied, filled = (sum(map(int, record[key])) for key in ('copy_bytes', 'fill_bytes'))
+            result[f'{workload} {size} {engine} executed copy_bytes'] = copied
+            result[f'{workload} {size} {engine} executed fill_bytes'] = filled
+            result[f'{workload} {size} {engine} executed cost'] = round(total + weight + (copied + filled) / BYTES_PER_INSTRUCTION, 3)
             result[f'{workload} {size} {engine} result'] = f"{record['status']} {stdout.decode()[:24].strip()}"
 print(json.dumps(result))
 '''
@@ -294,14 +351,112 @@ console.log(JSON.stringify({status, stdout: Buffer.concat(output).toString('base
 """
 
 
+NATIVE_PROGRAM_SIZES = ('medium',)
+# Native release builds and the -O3 C ports, counted with this checkout's
+# native_instruction_profile (perf_event_open), run inside the measured tree.
+NATIVE_PROFILER = ROOT / 'native_instruction_profile.py'
+NATIVE_HELPER = r'''
+import importlib.util, json, shutil, subprocess, sys
+from pathlib import Path
+tree, work, sizes = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3].split(',')
+sys.path.insert(0, str(tree))
+import benchmark_programs as programs
+spec = importlib.util.spec_from_file_location('gate_native_profile', sys.argv[5])
+profile = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(profile)
+clang = shutil.which('clang')
+result = {}
+
+
+def gap(workload, size, case, out, c_program):
+    """Per-function estimates of the native run against the C port; report only."""
+    try:
+        sides, methods = [], []
+        for program in (out / 'program', c_program):
+            total = profile.count(program, case.data)['instructions']
+            shares, samples, method = profile.function_shares(program, case.data, total)
+            sides.append((shares, samples, total))
+            methods.append(method)
+        rows = profile.gap_rows(workload, sides[0], sides[1], profile.crank_symbols(out / 'module.ir.json'))
+    except Exception as error:
+        return {f'{workload} {size} gap': f'unavailable: {error}'}
+    found = {f'{workload} {size} gap sampling': f'native: {methods[0]}; C port: {methods[1]}'}
+    for label, estimate, c_estimate, ratio, error in rows:
+        prefix = f'{workload} {size} gap {label}'
+        found[f'{prefix} native estimate'] = estimate
+        found[f'{prefix} c-port estimate'] = c_estimate
+        found[f'{prefix} native/c-port'] = ratio
+        found[f'{prefix} native share'] = f'{estimate / sides[0][2]:.1%} +-{error:.1%}'
+    return found
+
+for workload in sys.argv[4].split(','):
+    cases = {case.name: case for case in programs.GENERATORS[workload]()}
+    out = work / f'{workload}-native'
+    if not (out / 'program').exists():
+        subprocess.run([sys.executable, 'uni.py', 'build', str(programs.source_path(workload)), '--target', 'native',
+                        '--release', '-o', str(out)], cwd=tree, check=True, capture_output=True, timeout=600)
+    port = tree / 'benchmarks/programs' / workload / 'main.c'
+    c_program = work / f'{workload}-c' / 'program'
+    if clang and port.exists() and not c_program.exists():
+        c_program.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run([clang, '-std=c11', '-O3', '-g', str(port), '-o', str(c_program), '-lm'],
+                       check=True, capture_output=True, timeout=600)
+    for size in sizes:
+        case = cases[size]
+        arms = [('native', out / 'program')] + ([('c-port', c_program)] if c_program.exists() else [])
+        for arm, program in arms:
+            counted = profile.count(program, case.data)
+            if (counted['status'], counted['stdout']) != (case.status, case.stdout):
+                raise SystemExit(f'{workload}/{size}/{arm}: output differs from the oracle')
+            if arm == 'native':
+                result[f'{workload} {size} native executed total'] = counted['instructions']
+                for event in ('branches', 'branch-misses', 'minor-faults'):
+                    if event in counted:
+                        result[f'{workload} {size} native {event}'] = counted[event]
+                result[f'{workload} {size} native result'] = f"{counted['status']} {counted['stdout'].decode()[:24].strip()}"
+            else:
+                result[f'{workload} {size} c-port instructions'] = counted['instructions']
+                native = result[f'{workload} {size} native executed total']
+                result[f'{workload} {size} native/c-port instructions'] = round(native / counted['instructions'], 3)
+        if len(arms) == 2:
+            result.update(gap(workload, size, case, out, c_program))
+print(json.dumps(result))
+'''
+
+
+def native_availability():
+    """(True, '') when native instruction counts work on this machine, else (False, reason)."""
+    sys.path.insert(0, str(ROOT))
+    try:
+        import native_instruction_profile
+    finally:
+        sys.path.pop(0)
+    return native_instruction_profile.available()
+
+
+def probe_native_programs(tree, work, workloads=PROGRAM_WORKLOADS, sizes=NATIVE_PROGRAM_SIZES):
+    """User-space instructions of native release runs (gated) and of the C ports (not gated)."""
+    ok, reason = native_availability()
+    if not ok:
+        print(f'native counts unavailable: {reason}', flush=True)
+        return {'native counts': f'unavailable: {reason}'}
+    helper = work / 'native_helper.py'
+    helper.write_text(NATIVE_HELPER)
+    result = _run([sys.executable, helper, tree, work, ','.join(sizes), ','.join(workloads), NATIVE_PROFILER],
+                  tree, timeout=3600)
+    return json.loads(result.stdout)
+
+
 def probe_programs(tree, work, workloads=PROGRAM_WORKLOADS, sizes=PROGRAM_SIZES):
     """Executed Wasm instructions for one whole run of each program on fixed inputs (no timing)."""
     helper, runner = work / 'programs_helper.py', work / 'programs_runner.mjs'
     helper.write_text(PROGRAM_HELPER.replace('BYTES_PER_INSTRUCTION', str(BYTES_PER_INSTRUCTION)))
     runner.write_text(PROGRAM_RUNNER)
     result = _run([sys.executable, helper, tree, work, runner, ','.join(sizes), json.dumps(PROGRAM_ENGINES),
-                   ','.join(workloads)], tree, timeout=3600)
-    return {}, json.loads(result.stdout)
+                   ','.join(workloads), PROFILER], tree, timeout=3600)
+    static = json.loads(result.stdout)
+    static.update(probe_native_programs(tree, work, workloads))
+    return {}, static
 
 
 @dataclass(frozen=True)
@@ -558,10 +713,11 @@ def _number(value):
 def count_regressions(evidence, limit):
     """Executed counts do not depend on machine load, so they can gate a change.
 
-    The gated metric is the executed cost (see BYTES_PER_INSTRUCTION), so
-    moving bytes inline instead of through memory.copy/fill is not penalized.
-    The raw total is gated only where an arm has no cost, as when the base
-    tree's profiler predates byte counting. Per-class counts (stores,
+    The gated metric is the executed cost (see BYTES_PER_INSTRUCTION and
+    wasm_instruction_profile.OP_WEIGHTS), so moving bytes inline instead of
+    through memory.copy/fill is not penalized and a division is not priced
+    like an add. The raw total is reported beside it and gated only where an
+    arm has no cost. Per-class counts (stores,
     locals, ...) are reported but not gated: a change may trade one class for
     another while the total falls.
     """
@@ -589,8 +745,9 @@ def render_markdown(report, regressions):
              f"suites: {', '.join(report['suites'])}, {report['samples']} alternating pairs, "
              f"load {report['loadavg_before'][0]:.1f} -> {report['loadavg_after'][0]:.1f}.", '',
              '### Deterministic evidence (gates the check)', '',
-             f'Gated: executed cost = executed instructions + (copy_bytes + fill_bytes) / {BYTES_PER_INSTRUCTION}, '
-             'or the raw total where an arm has no cost.', '',
+             f'Gated: executed cost = executed instructions + op_weight + (copy_bytes + fill_bytes) / {BYTES_PER_INSTRUCTION}, '
+             'where op_weight is the extra cost of divisions, square roots, indirect calls and memory.grow, '
+             'or the raw total where an arm has no cost (native release runs: user-space instructions from perf_event_open).', '',
              '| suite | metric | base | candidate | |', '| --- | --- | ---: | ---: | --- |']
     flagged = {(item['suite'], item['key']) for item in regressions}
     for item in report['evidence']:

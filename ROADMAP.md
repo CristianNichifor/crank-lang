@@ -31,8 +31,9 @@ baseline only.
 ## Decisions (2026-12-10)
 
 - **Stack protector stays on** in native builds.
-- **Count gate** weighs copy bytes; weighing expensive Wasm operations
-  (div/rem and similar) is pending merge.
+- **Count gate** weighs copy bytes and expensive Wasm instructions
+  (i64 div/rem 20, i32 12, f64 div/sqrt 8, f32 6, `call_indirect` 4,
+  `memory.grow` 100).
 - **Discovery reuse:** a verified `SemanticSession` hit reuses discovery.
 - **Native release** builds at `-O3` (pending merge); `--target-cpu` is
   opt-in only.

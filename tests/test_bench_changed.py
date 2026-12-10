@@ -116,8 +116,12 @@ class CountGateTests(unittest.TestCase):
                          ['direct executed total'])
 
     def test_cost_charges_one_instruction_per_eight_bytes(self):
-        self.assertEqual(bench_changed.executed_cost(100, 64, 16), 110)
-        self.assertIsNone(bench_changed.executed_cost(100, 64, None))
+        self.assertEqual(bench_changed.executed_cost(100, 0, 64, 16), 110)
+        self.assertIsNone(bench_changed.executed_cost(100, 0, 64, None))
+
+    def test_cost_adds_the_weight_of_dear_instructions(self):
+        self.assertEqual(bench_changed.executed_cost(100, 19, 0, 0), 119)
+        self.assertIsNone(bench_changed.executed_cost(100, None, 0, 0))
 
     def test_markdown_marks_the_regression(self):
         evidence = self.evidence(1000, 1100)
