@@ -1,3 +1,4 @@
+import core.host.{Host, stdio}
 import core.bytebuf.{new,with_capacity,reserve,append_byte,append_slice,clear,into_bytes,len,capacity}
 
 type Owned { header: ByteBuf, body: [2]ByteBuf }
@@ -90,15 +91,14 @@ fn read_at(i:usize)->!i32 {
     return bytes[i] as i32
 }
 export fn read_end(i:usize)->i32 {return read_at(i) catch -1}
-fn write_finished() -> !void {
-    with IO = IO {} {
-        let bytes = try finish_dirty()
-        try write_stdout(bytes)
-    }
+fn write_finished() -> !void using IO {
+    let bytes = try finish_dirty()
+    try write_stdout(bytes)
     return
 }
-fn main() -> !void {
-    let result = write_finished()
+fn main(host: Host) -> !void {
+    mut result: !void = fail("unreached")
+    with IO = stdio(host) { result = write_finished() }
     assert_eq(live_allocations(), 0)
     return result
 }

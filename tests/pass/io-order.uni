@@ -1,5 +1,6 @@
-fn main() -> !void {
-    with IO = IO {} {
+import core.host.{Host, stdio}
+fn main(host: Host) -> !void {
+    with IO = stdio(host) {
         print("before")
         try write_stdout([4]u8 { 114, 97, 119, 10 })
         print("after")
