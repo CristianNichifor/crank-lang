@@ -2005,13 +2005,23 @@ class MemoryEmitter(FunctionEmitter):
     def proven_array_index(self, index, size):
         """The unchecked i64 index into a fixed array of `size` elements, else None.
 
-        A literal index below the size, or a usize `i` or `i + k` that a
-        fact `i < limit` keeps below it.
+        A literal index below the size, an unsigned `x & K` (possibly
+        widened to usize) with a literal K below the size, or a usize `i` or
+        `i + k` that a fact `i < limit` keeps below it.
         """
         if index.kind == "literal":
             if isinstance(index.value, int) and not isinstance(index.value, bool) and 0 <= index.value < size:
                 return self.index_value(index)
             return None
+        masked = index.children[0] if index.kind == "cast" and len(index.children) == 1 else index
+        if (masked.kind == "binary" and masked.value == "&" and index.attrs["resolved"].name == "usize"
+                and masked.attrs["resolved"].name in {"u8", "u16", "u32", "u64", "usize"}):
+            # An unsigned `x & K` is at most K, so a literal mask below the
+            # array size proves the index; the widening cast cannot change it.
+            masks = [side.value for side in masked.children if side.kind == "literal"
+                     and isinstance(side.value, int) and not isinstance(side.value, bool)]
+            if masks and 0 <= min(masks) < size:
+                return self.index_value(index)
         if index.kind == "name":
             name, offset = index, 0
         elif (index.kind == "binary" and index.value == "+" and index.children[0].kind == "name"
