@@ -374,15 +374,14 @@ still cheaper than today's `try`) or testing the value before the push.
   slab sentinel stores; verify error text equals today's `try` text.
 - Migration: every existing `try push` fixture compiles with W280 and gives
   identical output; `uni.py fix` output compiles clean.
-- Fuzz: seeded programs with injected allocation failure at the nth request,
-  comparing results and traps across backends.
+- Fuzz: seeded programs with allocation failure injected at the nth request.
 
 ## Implementation plan
 
 | Slice | Content | Files | Size |
 |---|---|---|---|
 | 1 | Typestate analysis behind a flag, no semantic change: states, joins, loops, defer, summaries; E280-E284; registry row | origins.py, ownership.py, frontend.py, tests | 400 lines |
-| 2 | Sticky `buffer_push` and `verify` on the interpreter; SPEC text and the relaxed-store argument; differential fixtures | benchmark_programs.py, frontend.py, SPEC.md | 300 lines |
+| 2 | Sticky `buffer_push` and `verify` on the interpreter; SPEC text and the relaxed-store argument; differential fixtures | runtime.py, frontend.py, SPEC.md | 300 lines |
 | 3 | Native C, Clang Wasm and Direct Wasm lowering for Buffer; header word vs tag bit decided by the gate; binary-trees migrated | backend.py, backend_ops.py, direct_wasm.py | 400 lines |
 | 4 | W280 and `uni.py fix`; migrate in-tree programs | frontend.py, uni.py | 300 lines |
 | 5 | ByteBuf and text builder appends, map and set | backend_sequence.py, library | 300 lines |
@@ -395,9 +394,6 @@ still cheaper than today's `try`) or testing the value before the push.
    CLI has `uni.py verify`. A builtin of that name collides with user
    declarations (E104). Options: resolve `verify` as the builtin only when the
    argument is a container; or spell it `checked(c)` / `buffer_verify`.
-2. Should dropping an unverified container that was written warn (W281)? This
-   design says no: nothing read it.
-3. Sticky constructors (`mut b = buffer_reserve(T, n)` born failed instead of
+2. Sticky constructors (`mut b = buffer_reserve(T, n)` born failed instead of
    `!Buffer`) would remove the remaining `try` in builders. Deferred: it makes
    every container start life possibly unverified.
-4. Header word or capacity tag bit: decided by counts in slice 3.
