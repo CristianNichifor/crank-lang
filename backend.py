@@ -214,10 +214,30 @@ class CBackend:
         cap = fn.attrs.get("using")
         if cap: params.append(f"{self.ctype(Ty(cap))} *u_context")
         linkage = "" if fn.value in self.external_functions else "static inline "
+        if linkage and self.small_fallible_leaf(fn):
+            # Inlined, the caller's try tests the callee's own failure
+            # condition, and no status word or error slot is written.
+            linkage = "static inline __attribute__((always_inline)) "
         result = self.ctype(fn.attrs['return'])
         if fn.value in self.internal_results:
             result = "uni_istatus" if fn.attrs['return'].elem == VOID else f"UNI_IRES({result})"
         return f"{linkage}{result} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
+    SMALL_LEAF_NODES = 32
+    def small_fallible_leaf(self, fn):
+        """A fallible function calling no program function, with a small body."""
+        if fn.attrs["return"].name != "error": return False
+        count, pending = 0, list(fn.children)
+        while pending:
+            node = pending.pop()
+            if not hasattr(node, "kind"): continue
+            count += 1
+            if count > self.SMALL_LEAF_NODES: return False
+            if node.kind == "call" and self.ir.call_parts(node)[0] in self.ir.functions: return False
+            pending.extend(node.children)
+            for value in node.attrs.values():
+                if isinstance(value, (list, tuple)): pending.extend(value)
+                elif hasattr(value, "kind") and hasattr(value, "children"): pending.append(value)
+        return True
     def internal_call(self, name, call):
         if name not in self.internal_results: return call
         ty = self.ir.functions[name].attrs["return"]
