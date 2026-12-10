@@ -64,6 +64,8 @@ class _Scope:
         self.spawn_sites = {}  # handle name -> its spawn token, where the closing-brace join reports
         self.joined_as_value = set()  # handles whose explicit join is used as a value, so a void handle keeps !void
         self.observed = False  # a cancel token reads the flag, so the last spawn updates it too
+        self.parallel = []  # handles a native threaded build may run on a pool worker, not yet waited for
+        self.last_parallel = False
 
     def updaters(self):
         """Indices of the spawns whose failure can cancel a later spawn or a token read: they set the scope flag."""
@@ -94,6 +96,10 @@ class _Rewriter:
     def statements(self, body, scope, top):
         after = {}
         for index, statement in enumerate(body):
+            spawn_bind = statement.kind == "bind" and _try_of(statement.children[0], "spawn")
+            if top and scope is not None and scope.parallel and not spawn_bind:
+                statement.attrs["task_wait"] = scope.parallel  # every pending task ends before any later statement can exit
+                scope.parallel = []
             if statement.kind == "bind" and _task_call(statement.children[0], "cancel_token", 1):
                 self.cancel_token(statement, scope, top)
                 continue
@@ -110,6 +116,9 @@ class _Rewriter:
                 call = spawn.children[0]
                 call.children[1:] = [self.expression(argument, scope, top) for argument in call.children[1:]]
                 statement.children[0], probe = self.spawn(spawn, scope, statement.value)
+                if scope.last_parallel and probe is None:
+                    statement.attrs["task_parallel"] = True
+                    scope.parallel = [*scope.parallel, statement.value]
                 scope.handles[statement.value] = False
                 scope.spawn_sites[statement.value] = spawn.token
                 follow = [self.probe(statement, scope, probe)] if probe is not None else []
@@ -244,6 +253,9 @@ class _Rewriter:
         joins = [Node("expr", site[name], children=[Node("prefix", site[name], "try", [Node("prefix", site[name], "move", [Node("name", site[name], name)])])],
                       attrs={"task_follow_up": True})
                  for name, joined in scope.handles.items() if not joined]
+        if scope.parallel:
+            if not joins: raise AssertionError("a pending parallel task has no join")
+            joins[0].attrs["task_wait"] = scope.parallel
         flag = [Node("bind", token, scope.flag, [Node("literal", token, False)], {"mutable": True, "type": None})] if scope.updaters() and not scope.probed_first else []
         return Node("if", token, children=[Node("literal", token, True)], attrs={"body": [*flag, *body, *joins], "else": [], "match_scope": True})
 
@@ -307,6 +319,7 @@ class _Rewriter:
         elif probed: mode = "checked" if checked else "plain"
         else: mode = ("tracked_checked" if checked else "tracked") if updates else "checked" if checked else "plain"
         token = call.token
+        scope.last_parallel = mode == "plain" and not updates and self.pure(callee, set())
         if mode == "plain" and fallible: target = call
         else:
             key = (callee.value, mode)
@@ -317,6 +330,36 @@ class _Rewriter:
             target = Node("call", token, children=[Node("name", token, self.wrappers[key].value), *flag, *call.children[1:]])
         if not probed: return target, None
         return target, (False, True) if value_type.name == "bool" or signalled else (0, 1)
+
+    def pure(self, function, seen):
+        """Whether a task may run on another thread with a result identical to the sequential executor:
+        scalar parameters by value, a scalar result, and a body that calls only such functions and
+        fail, sqrt or assert, so it writes no output and touches no shared state."""
+        if function.value in seen: return True
+        seen.add(function.value)
+        scalar = _PROBED | {"f32", "f64"}
+        result = function.attrs["return"]
+        value = result.elem if result.name == "error" else result
+        if value.name not in scalar or function.attrs.get("using"): return False
+        if any(p.attrs["mutable"] or p.attrs["comptime"] or p.attrs["type"].name not in scalar for p in function.attrs["params"]):
+            return False
+        pending = list(function.children)
+        while pending:
+            node = pending.pop()
+            if not isinstance(node, Node): continue
+            if node.kind in {"spawn", "task_scope", "with", "unsafe"}: return False
+            if node.kind == "call":
+                target = node.children[0]
+                if target.kind != "name": return False
+                if target.value not in {"fail", "sqrt", "assert", "assert_eq"}:
+                    callee = self.functions.get(target.value)
+                    if callee is None or not self.pure(callee, seen): return False
+            pending.extend(node.children)
+            for key in ("body", "else"):
+                pending.extend(node.attrs.get(key) or [])
+            for arm in node.attrs.get("arms") or []: pending.extend(arm.children)
+            pending.extend((node.attrs.get("fields") or {}).values())
+        return True
 
     def wrapper(self, callee, mode, fallible):
         """The spawn of section 5.1: test the scope flag, call; tracked keeps a mut flag set after a failure."""

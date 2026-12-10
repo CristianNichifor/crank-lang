@@ -18,7 +18,85 @@ typedef struct { const char *data; uni_u64 len; } uni_str;
    that pair through memory, so it returns one i64: a payload of at most 32
    bits carries the flag in bit 32, a wider one raises a flag the caller
    clears. A successful return stores nothing either way. */
-__attribute__((weak, visibility("hidden"))) uni_str uni_ires_error;
+#if !defined(UNI_THREADS) || defined(__wasm__)
+#undef UNI_THREADS
+#define UNI_THREADS 0
+#endif
+#if UNI_THREADS
+#define UNI_THREAD_LOCAL _Thread_local
+#else
+#define UNI_THREAD_LOCAL
+#endif
+__attribute__((weak, visibility("hidden"))) UNI_THREAD_LOCAL uni_str uni_ires_error;
+#if UNI_THREADS
+/* Strategy B of docs/CONCURRENCY-DESIGN.md for effect-free scalar tasks: a
+   fixed pool of UNI_THREADS - 1 workers plus the caller, one bounded FIFO run
+   queue, caller-runs when the queue is full. A waiter takes its own task back
+   if no worker has started it, so nested scopes cannot deadlock. The task
+   state is read and written only under the lock, so a frame is never touched
+   after its waiter returns. */
+#include <pthread.h>
+typedef struct uni_task { void (*run)(struct uni_task *); int state; } uni_task;
+#define UNI_TASK_QUEUE 256
+static struct {
+    pthread_mutex_t lock; pthread_cond_t work, done;
+    uni_task *queue[UNI_TASK_QUEUE]; unsigned head, count; int started;
+} uni_pool = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER};
+static void *uni_pool_worker(void *unused) {
+    (void)unused;
+    pthread_mutex_lock(&uni_pool.lock);
+    for (;;) {
+        while (!uni_pool.count) pthread_cond_wait(&uni_pool.work, &uni_pool.lock);
+        uni_task *task = uni_pool.queue[uni_pool.head];
+        uni_pool.head = (uni_pool.head + 1) % UNI_TASK_QUEUE; uni_pool.count--;
+        if (!task) continue;
+        task->state = 1;
+        pthread_mutex_unlock(&uni_pool.lock);
+        task->run(task);
+        pthread_mutex_lock(&uni_pool.lock);
+        task->state = 2;
+        pthread_cond_broadcast(&uni_pool.done);
+    }
+    return 0;
+}
+static void uni_task_submit(uni_task *task) {
+    if (UNI_THREADS < 2) { task->run(task); task->state = 2; return; }
+    pthread_mutex_lock(&uni_pool.lock);
+    if (!uni_pool.started) {
+        uni_pool.started = 1;
+        for (int i = 0; i < UNI_THREADS - 1; i++) {
+            pthread_t thread;
+            if (!pthread_create(&thread, 0, uni_pool_worker, 0)) pthread_detach(thread);
+        }
+    }
+    if (uni_pool.count == UNI_TASK_QUEUE) {
+        pthread_mutex_unlock(&uni_pool.lock);
+        task->run(task); task->state = 2;
+        return;
+    }
+    uni_pool.queue[(uni_pool.head + uni_pool.count) % UNI_TASK_QUEUE] = task;
+    uni_pool.count++;
+    pthread_cond_signal(&uni_pool.work);
+    pthread_mutex_unlock(&uni_pool.lock);
+}
+static void uni_task_wait(uni_task *task) {
+    if (UNI_THREADS < 2) return;
+    pthread_mutex_lock(&uni_pool.lock);
+    if (task->state == 0) {
+        for (unsigned i = 0; i < uni_pool.count; i++) {
+            unsigned slot = (uni_pool.head + i) % UNI_TASK_QUEUE;
+            if (uni_pool.queue[slot] == task) { uni_pool.queue[slot] = 0; break; }
+        }
+        task->state = 1;
+        pthread_mutex_unlock(&uni_pool.lock);
+        task->run(task);
+        task->state = 2;
+        return;
+    }
+    while (task->state != 2) pthread_cond_wait(&uni_pool.done, &uni_pool.lock);
+    pthread_mutex_unlock(&uni_pool.lock);
+}
+#endif
 #ifndef __wasm__
 typedef struct { uni_u64 value; uni_u64 failed; } uni_ires;
 #define UNI_IRES(T) uni_ires

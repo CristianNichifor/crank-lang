@@ -1,0 +1,65 @@
+// Effect-free scalar spawns: a native build with --threads N runs them on a
+// pool; every other build runs them at the spawn. Results are identical.
+fn mix(seed: i64, rounds: i64) -> i64 {
+    mut x: i64 = seed
+    mut acc: i64 = 0
+    mut i: i64 = 0
+    while i < rounds {
+        x = (x * 48271) % 2147483647
+        acc = (acc + (x ^ (x >> 7))) % 1000000007
+        i += 1
+    }
+    return acc
+}
+
+fn checked(seed: i64, rounds: i64) -> !i64 {
+    if seed < 0 { return fail("negative seed") }
+    return mix(seed, rounds)
+}
+
+fn fan(rounds: i64) -> !i64 {
+    mut total: i64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, mix(1, rounds)
+        let b = try spawn tasks, mix(2, rounds)
+        let c = try spawn tasks, mix(3, rounds)
+        let d = try spawn tasks, mix(4, rounds)
+        let e = try spawn tasks, mix(5, rounds)
+        let f = try spawn tasks, mix(6, rounds)
+        let g = try spawn tasks, mix(7, rounds)
+        let h = try spawn tasks, mix(8, rounds)
+        total = try task.join(move a)
+        total += try task.join(move b)
+        total += try task.join(move c)
+        total += try task.join(move d)
+        total += try task.join(move e)
+        total += try task.join(move f)
+        total += try task.join(move g)
+        total += try task.join(move h)
+    }
+    return total
+}
+
+// The lowest failing spawn index is selected after the closing brace.
+fn failing(rounds: i64) -> !i64 {
+    mut total: i64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, checked(1, rounds)
+        let b = try spawn tasks, checked(-2, rounds)
+        let c = try spawn tasks, checked(-3, rounds)
+        total = 5
+    }
+    return total
+}
+
+fn main() {
+    print("fan", fan(300) catch -1)
+    print("failing", failing(300) catch -1)
+    mut index: i64 = 0
+    mut sum: i64 = 0
+    while index < 20 {
+        sum += fan(10 + index) catch -1
+        index += 1
+    }
+    print("many", sum)
+}

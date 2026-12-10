@@ -1163,6 +1163,48 @@ class CBackend:
         for owner in scope.release_temporaries(start):
             self.destroy(owner.value, owner.ty)
 
+    def task_spawn(self, n):
+        """A spawn a threaded native build (UNI_THREADS) submits to the pool; elsewhere a direct call.
+
+        Its callee takes and returns scalars only and has no effects (task_forms.pure), so the
+        result is the same on any thread. The frame lives in the caller's block, which waits for
+        the task before any statement that can leave it (the task_wait attribute)."""
+        call = n.children[0]
+        name, args = self.ir.call_parts(call)
+        fn = self.ir.functions[name]
+        ty = n.attrs["resolved"]
+        params = [p.attrs["type"] for p in fn.attrs["params"]]
+        values = [self.adapt(self.expr(arg), self.ty(arg), param) for arg, param in zip(args, params)]
+        local = self.fresh(n.value)
+        frame = self.fresh("task_frame")
+        key = sha256(f"{self.lines[0]}|{frame}".encode()).hexdigest()[:12]
+        symbol = self.function_symbols[name]
+        fields = "".join(f" {self.ctype(param)} a{i};" for i, param in enumerate(params))
+        forwarded = ", ".join(f"f->a{i}" for i in range(len(params)))
+        self.lines.insert(0, "\n".join([
+            "#if UNI_THREADS",
+            f"typedef struct {{ uni_task task;{fields} {self.ctype(ty)} result; }} uni_task_frame_{key};",
+            f"static void uni_task_run_{key}(uni_task *t) {{ uni_task_frame_{key} *f = (uni_task_frame_{key} *)t; "
+            f"f->result = {self.internal_call(name, f'{symbol}({forwarded})')}; }}",
+            TASK_THUNK_END]))
+        self.line(f"{self.ctype(ty)} {local};")
+        self.line("#if UNI_THREADS")
+        initial = "".join(f", .a{i}={value}" for i, value in enumerate(values))
+        self.line(f"uni_task_frame_{key} {frame} = {{.task={{uni_task_run_{key}, 0}}{initial}}};")
+        self.line(f"uni_task_submit(&{frame}.task);")
+        self.line("#else")
+        self.line(f"{local} = {self.internal_call(name, f'{symbol}({chr(44).join(values)})')};")
+        self.line("#endif")
+        self.env[n.value] = local
+        self.__dict__.setdefault("task_frames", {})[n.value] = (frame, local)
+
+    def task_wait(self, handles):
+        self.line("#if UNI_THREADS")
+        for handle in handles:
+            frame, local = self.task_frames.pop(handle)
+            self.line(f"uni_task_wait(&{frame}.task); {local} = {frame}.result;")
+        self.line("#endif")
+
     def stmt(self, n):
         scope = self.scopes.current
         start = scope.mark()
@@ -1172,6 +1214,11 @@ class CBackend:
 
     def emit_statement(self, n):
         k = n.kind
+        if n.attrs.get("task_wait"):
+            self.task_wait(n.attrs["task_wait"])
+        if k == "bind" and n.attrs.get("task_parallel"):
+            self.task_spawn(n)
+            return
         if k == "bind":
             ty = n.attrs["resolved"]
             if n.attrs.get("borrow_alias"):
@@ -1551,6 +1598,9 @@ class CBackend:
                     for _, body, _ in other_parts:
                         shared |= referenced(body) & owned
         def native_linkage(fn, text):
+            thunks, end, text = text.rpartition(TASK_THUNK_END + "\n")
+            return thunks + end + function_linkage(fn, text)
+        def function_linkage(fn, text):
             text = text.removeprefix("static inline ").removeprefix("static ")
             if fn.value in self.external_functions:
                 return text
@@ -1587,6 +1637,10 @@ def target_cpu_option(target_cpu, target, optimize):
 
 # Set only by uni.py profile --alloc; the define selects the runtime hook.
 NATIVE_ALLOC_PROFILE = False
+# Native pool threads for spawns (uni build --threads N); 0 keeps the sequential executor.
+NATIVE_THREADS = 0
+# Ends the task thunks a function body carries ahead of its signature.
+TASK_THUNK_END = "#endif /* uni task thunks */"
 
 
 def build(checker, output, target="both", optimize=False, *, native_artifact=None,
@@ -1787,6 +1841,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         # every object cache key; the default stays a portable build.
         native_common += target_cpu_option(target_cpu, target, optimize)
         if NATIVE_ALLOC_PROFILE: native_common.append("-DUNI_ALLOC_PROFILE")
+        if NATIVE_THREADS: native_common += [f"-DUNI_THREADS={NATIVE_THREADS}", "-pthread"]
         link_options = lto_link_options(native_lto)
         if native_lto != "none":
             native_common.append("-flto=" + native_lto)
