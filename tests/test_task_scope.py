@@ -10,6 +10,7 @@ sys.path.insert(0, str(ROOT))
 FIXTURE = ROOT / "tests" / "pass" / "task-scope.uni"
 SELECTED = ROOT / "tests" / "exit" / "task-scope-selected-error.uni"
 CANCEL = ROOT / "tests" / "pass" / "task-cancel.uni"
+SHADOW = ROOT / "tests" / "pass" / "task-cancel-shadow.uni"
 ARGUMENTS = ROOT / "tests" / "pass" / "task-spawn-arguments.uni"
 SPAWN_ERRORS = {"spawn-argument-type.uni": ("E103", ":10:40:"), "spawn-argument-count.uni": ("E108", ":10:39:")}
 REJECTS = sorted((ROOT / "tests" / "reject").glob("task-*.uni"))
@@ -38,6 +39,9 @@ class TaskScopeTest(unittest.TestCase):
 
     def test_cancellation_agrees_on_four_backends(self):
         self.agree(CANCEL, ["21", "103", "-1", "18"])
+
+    def test_shadowed_token_name_agrees_on_four_backends(self):
+        self.agree(SHADOW, ["55", "-1"])
 
     def test_owned_view_ref_and_mut_arguments_agree(self):
         self.agree(ARGUMENTS, ["arguments 1071", "arguments -1"])
