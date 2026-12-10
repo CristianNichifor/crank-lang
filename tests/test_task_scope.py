@@ -14,6 +14,7 @@ SHADOW = ROOT / "tests" / "pass" / "task-cancel-shadow.uni"
 ARGUMENTS = ROOT / "tests" / "pass" / "task-spawn-arguments.uni"
 PARALLEL = ROOT / "tests" / "pass" / "task-parallel.uni"
 ALLOCATING = ROOT / "tests" / "pass" / "task-parallel-alloc.uni"
+QUALIFIED = ROOT / "tests" / "pass" / "task-parallel-qualified.uni"
 SPAWN_ERRORS = {"spawn-argument-type.uni": ("E103", ":10:40:"), "spawn-argument-count.uni": ("E108", ":10:39:")}
 REJECTS = sorted((ROOT / "tests" / "reject").glob("task-*.uni"))
 PLAIN = ROOT / "examples" / "errors.uni"
@@ -253,6 +254,18 @@ fn main() {
                                   env={"TSAN_OPTIONS": "halt_on_error=1"})
             self.assertNotIn("ThreadSanitizer", done.stderr)
             self.assertEqual(done.stdout.splitlines(), ["owned 308", "moved 4494", "closures 567590"])
+
+    def test_qualified_calls_in_spawned_tasks(self):
+        """x.name(...) checks like name(x, ...): safe builtins and task-safe user functions pool,
+        a qualified call to an effect stays on the caller, a loop behind one counts in the cutoff."""
+        expected = ["qualified 2215894185378308076", "shout 5", "shout 6", "effects 11", "reached 1000000"]
+        self.agree(QUALIFIED, expected)
+        with tempfile.TemporaryDirectory() as folder:
+            native = build(QUALIFIED, Path(folder) / "threaded", "--target", "native", "--threads", "4")
+            text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
+            self.assertEqual(text.count("uni_task_group(u_task_group"), 2, "the builtin fan-out and the reached loop, not the effect")
+            self.assertEqual(text.count("typedef struct { uni_task task;"), 5, "three builtin spawns and two reached loops")
+            self.assertEqual(run(native / "program").stdout.splitlines(), expected)
 
     def test_static_cost_weighs_division_and_allocation(self):
         import task_forms
