@@ -393,7 +393,7 @@ class _Rewriter:
                                 "using": None, "constraints": [], "closure": True}))
         fields = "\n".join(f"    {name}: {_spell(self.rename(cty))}" for name, _, cty in captures)
         self.decls.extend(_parse(f"type {env} {{\n{fields}\n}}\n"))
-        size = max(1, len(captures)) * 8
+        size = _environment_bytes([cty for _, _, cty in captures])
         capture_params = "".join(f", {name}: {_spell(self.rename(cty))}" for name, _, cty in captures)
         values = ", ".join(f"{name}: {'move ' if mode == 'move' else ''}{name}" for name, mode, _ in captures)
         self.decls.extend(_parse(
@@ -442,6 +442,22 @@ class _Rewriter:
                 f"fn closure_call_{index}(f: ref {enum}{params}){result} {{\n"
                 f"    match borrow f {{\n" + "\n".join(arms) + "\n    }\n"
                 + ("" if ty.elem == VOID else "") + "}\n"))
+
+
+_SCALAR_BYTES = {"bool": 1, "u8": 1, "i32": 4, "u32": 4, "f32": 4,
+                 "i64": 8, "u64": 8, "usize": 8, "f64": 8}
+
+
+def _environment_bytes(types):
+    """Bytes charged to the arena: each capture at its scalar width, owners and
+    descriptors at three words, aligned to 8; at least one word so an empty
+    environment still has a distinct charge."""
+    total = 0
+    for ty in types:
+        width = _SCALAR_BYTES.get(ty.name, 24)
+        align = min(width, 8)
+        total = (total + align - 1) // align * align + width
+    return max(8, (total + 7) // 8 * 8)
 
 
 def _param_attrs(ty, readonly):
