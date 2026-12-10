@@ -3,6 +3,8 @@ from pathlib import Path
 from hashlib import sha256
 import ctypes
 import json
+import platform
+import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
@@ -1413,11 +1415,28 @@ class CBackend:
         source="/* Generated from unified.typed-ir.v2. */\n"+prelude+"\n".join(signatures+bodies)+"\n"
         return source,manifest
 
+def target_cpu_option(target_cpu, target, optimize):
+    """Clang flag selecting an opt-in native CPU for release builds, or none."""
+    if target_cpu is None:
+        return []
+    if not isinstance(target_cpu, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]*", target_cpu):
+        raise ValueError(f"Invalid --target-cpu name: {target_cpu!r}")
+    if target == "wasm" or not optimize:
+        raise ValueError("--target-cpu requires --release and --target native or both")
+    machine = platform.machine().lower()
+    if machine in {"x86_64", "amd64", "i386", "i686"}:
+        return ["-march=" + target_cpu]
+    if machine in {"aarch64", "arm64"}:
+        return ["-mcpu=" + target_cpu]
+    raise ValueError(f"--target-cpu is not supported on host architecture {machine}")
+
+
 def build(checker, output, target="both", optimize=False, *, native_artifact=None,
           profile="hosted", wasm_memory_pages=None, native_lto="none",
-          foreign_objects=(), source_inputs=None, _owned_lowering=False):
+          foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None):
     if target not in {"both", "native", "wasm"}:
         raise ValueError(f"Unknown build target: {target}")
+    target_cpu_option(target_cpu, target, optimize)
     validate_profile(profile, target)
     validate_wasm_memory_pages(wasm_memory_pages, target)
     if native_artifact not in {None, "exe", "shared", "both"}:
@@ -1477,7 +1496,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
             staged = _build_artifacts(emitter, source, manifest, compiler, Path(staging),
                                       target, optimize, native_artifact, debug_dir=output,
                                       native_lto=native_lto, foreign_objects=staged_inputs,
-                                      foreign_inputs=foreign_inputs)
+                                      foreign_inputs=foreign_inputs, target_cpu=target_cpu)
             verify_foreign_inputs(foreign_inputs)
             for path, digest in snapshots.items():
                 if digest_file(path) != digest:
@@ -1493,13 +1512,15 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         with TemporaryDirectory(dir=output, prefix=".wasm-build-") as staging:
             staged = _build_artifacts(emitter, source, manifest, compiler, Path(staging),
                                       target, optimize, native_artifact, debug_dir=output,
-                                      wasm_memory_pages=wasm_memory_pages, native_lto=native_lto)
+                                      wasm_memory_pages=wasm_memory_pages, native_lto=native_lto,
+                                      target_cpu=target_cpu)
             from native_build import publish_cache
             publish_cache(staging, output)
             artifacts = [artifact.replace(output / artifact.name) for artifact in staged]
     else:
         artifacts = _build_artifacts(emitter, source, manifest, compiler, output,
-                                     target, optimize, native_artifact, native_lto=native_lto)
+                                     target, optimize, native_artifact, native_lto=native_lto,
+                                     target_cpu=target_cpu)
     if target in {"wasm", "both"}:
         if profile == "hosted":
             (output / PROFILE_ARTIFACT).unlink(missing_ok=True)
@@ -1570,7 +1591,7 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
 
 def _build_artifacts(emitter, source, manifest, compiler, output, target, optimize,
                      native_artifact, *, debug_dir=None, wasm_memory_pages=None, native_lto="none",
-                     foreign_objects=(), foreign_inputs=()):
+                     foreign_objects=(), foreign_inputs=(), target_cpu=None):
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
     (output/"module.ir.json").write_text(json.dumps(emitter.ir.dump(),indent=2)+"\n")
@@ -1602,6 +1623,9 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
             # -O3 fully unrolls short fixed-count loops (n-body pairs); IEEE results
             # are unchanged because fast-math and contraction stay off.
             native_common[native_common.index("-O2")] = "-O3"
+        # The flag is part of every object's compile command, so it is part of
+        # every object cache key; the default stays a portable build.
+        native_common += target_cpu_option(target_cpu, target, optimize)
         link_options = lto_link_options(native_lto)
         if native_lto != "none":
             native_common.append("-flto=" + native_lto)
