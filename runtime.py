@@ -213,6 +213,12 @@ class Interpreter:
         self.limit = limit
         self.depth = 0
         self.resource_scopes = []
+        self.drop_owners = []
+        self.drop_temporaries = []
+        # Only programs with a Drop impl pay for tracking Drop owners.
+        from backend_cleanup import DestructionPlans
+        self.drop_plans = (DestructionPlans(self.checker.records)
+                           if any(isinstance(r.attrs.get("drop"), str) for r in self.checker.records.values()) else None)
         self.return_scopes = []
         self.return_types = []
         self.live = 0
@@ -304,8 +310,18 @@ class Interpreter:
             for v in value.values(): self.transfer(v,owner)
         elif isinstance(value, list):
             for v in value: self.transfer(v,owner)
-    def block(self, body, initial=None, owned_values=()):
+    def release_drop_temporaries(self, mark):
+        while len(self.drop_temporaries) > mark:
+            value, ty = self.drop_temporaries.pop()
+            self.release(value, ty)
+
+    def calls_drop(self, ty):
+        if self.drop_plans is None: return False
+        return self.drop_plans.calls_drop(ty)
+
+    def block(self, body, initial=None, owned_values=(), drop_cells=()):
         self.scopes.append(initial or {})
+        self.drop_owners.append(list(drop_cells))
         deferred = []
         resources = ResourceScope()
         self.resource_scopes.append(resources)
@@ -336,9 +352,14 @@ class Interpreter:
                             self.expr(expr)
                         finally:
                             self.scopes, self.capabilities = previous_scopes, previous_capabilities
+                    # Drop owners still live here (not moved, not dropped at last use) end now.
+                    for cell, ty in reversed(self.drop_owners[-1]):
+                        if cell.get() is not None:
+                            value = cell.get(); cell.set(None); self.release(value, ty)
                     for value in reversed(resources):
                         if value.owner is resources: self.release(value)
             finally:
+                self.drop_owners.pop()
                 self.resource_scopes.pop()
                 self.scopes.pop()
     def mark_bound(self, value, bound):
@@ -409,7 +430,13 @@ class Interpreter:
 
     def stmt(self, n):
         scope = self.resource_scopes[-1]
-        self.execute_statement(n)
+        if self.drop_plans is None: self.execute_statement(n)
+        else:
+            mark = len(self.drop_temporaries)
+            try: self.execute_statement(n)
+            except (Return, Propagate, Break, Continue):
+                self.release_drop_temporaries(mark); raise
+            self.release_drop_temporaries(mark)
         # Control-flow exits unwind through block(), whose defers must execute
         # before automatic destruction of pending owning temporaries.
         for value in list(self.temporaries.values()):
@@ -436,6 +463,7 @@ class Interpreter:
             value = copy.deepcopy(self.adapt(self.expr(child), child.attrs["resolved"], n.attrs["resolved"], n))
             self.scopes[-1][n.value] = Cell(value)
             if owns(n.attrs["resolved"], self.checker.records): self.mark_bound(value,True)
+            if self.calls_drop(n.attrs["resolved"]): self.drop_owners[-1].append((self.scopes[-1][n.value], n.attrs["resolved"]))
         elif n.kind == "destructure":
             child = n.children[0]
             record = self.adapt(self.expr(child), child.attrs["resolved"], n.attrs["resolved"], n)
@@ -449,7 +477,8 @@ class Interpreter:
                 self.scopes[-1][binding.value] = Cell(value)
         elif n.kind == "drop":
             cell = self.cell(n.value, n)
-            self.release(cell.get())
+            # A moved binding holds None: its Drop body ran where it was moved to.
+            if cell.get() is not None: self.release(cell.get(), n.attrs["type"] if self.calls_drop(n.attrs["type"]) else None)
             cell.set(None)
         elif n.kind == "assign":
             dest = self.ref(n.children[0]); before = copy.deepcopy(dest.get())
@@ -460,10 +489,13 @@ class Interpreter:
             value = self.expr(n.children[0]) if n.children else None
             source = n.children[0].attrs["resolved"] if n.children else VOID
             value = copy.deepcopy(self.adapt(value, source, self.return_types[-1], n))
+            if n.children and n.children[0].kind == "name" and self.calls_drop(source): self.cell(n.children[0].value, n).set(None)
             self.transfer(value,self.return_scopes[-1] if self.return_scopes else None)
             self.mark_bound(value,False)
             raise Return(value)
-        elif n.kind == "expr": self.expr(n.children[0])
+        elif n.kind == "expr":
+            value = self.expr(n.children[0])
+            if self.calls_drop(n.children[0].attrs["resolved"]): self.drop_temporaries.append((value, n.children[0].attrs["resolved"]))
         elif n.kind == "if": self.block(n.attrs["body"] if self.expr(n.children[0]) else n.attrs["else"])
         elif n.kind == "while":
             while self.loop_condition(n.children[0]):
@@ -532,6 +564,9 @@ class Interpreter:
                     for k, v in n.attrs["fields"].items()}
         if k == "member":
             obj = self.expr(n.children[0])
+            if n.children[0].kind in {"call", "record"} and self.calls_drop(n.children[0].attrs["resolved"]):
+                # An unbound Drop temporary ends with its statement, as on the compiled backends.
+                self.drop_temporaries.append((obj, n.children[0].attrs["resolved"]))
             if n.value == "len" and isinstance(obj, (list, str, Buffer, Slice)): return len(obj.encode("utf-8")) if isinstance(obj,str) else len(obj)
             return obj[n.value]
         if k == "slice":
@@ -1019,7 +1054,8 @@ class Interpreter:
             else: self.capabilities = []
             result = None
             owned_values=[self.scopes[0][p.value].get() for p in fn.attrs.get("params",[]) if not p.attrs["mutable"] and not p.attrs.get("readonly") and owns(p.attrs["type"],self.checker.records)]
-            try: self.block(fn.children,owned_values=owned_values)
+            drop_cells=[(self.scopes[0][p.value], p.attrs["type"]) for p in fn.attrs.get("params",[]) if not p.attrs["mutable"] and not p.attrs.get("readonly") and self.calls_drop(p.attrs["type"])]
+            try: self.block(fn.children,owned_values=owned_values,drop_cells=drop_cells)
             except Return as r: result = r.value
             except Propagate as p: result = p.result
             return self.coerce(copy.deepcopy(result), fn.attrs.get("return", VOID), fn)

@@ -453,6 +453,7 @@ class MemoryEmitter(FunctionEmitter):
         self.frame = self.local(Ty("u32"))
         self.setup = b""
         self.cleanup = CleanupScheduler()
+        self.owner_aliases = {}
         self.cleanup.push()
         self.loop_depths = []
         self.bindings = {}
@@ -729,7 +730,20 @@ class MemoryEmitter(FunctionEmitter):
 
     def capture(self, code, ty):
         index = self.local(ty)
+        self.note_owner_alias(code, index)
         return code + local_set(index), index
+
+    def note_owner_alias(self, code, index):
+        """Remember that local index holds a Drop owner's address, so clearing it forgets that owner.
+
+        A moved-from value is cleared through such a copy; the owner it names is
+        known only by the code that produced the address."""
+        if not self.cleanup.scopes: return
+        for scope in self.cleanup.scopes:
+            for owner in scope.owners:
+                if isinstance(owner.value, bytes) and self.backend.destruction.calls_drop(owner.ty):
+                    if code == owner.value or (owner.value[:1] == bytes([LOCAL_GET]) and code.endswith(local_tee(owner.value[1]) if len(owner.value) == 2 else b"\xff\xff")):
+                        self.owner_aliases[local_get(index)] = owner.value
 
     def reuse(self, code, ty):
         """capture(), except that a bare local read is used where it lies.
@@ -744,12 +758,15 @@ class MemoryEmitter(FunctionEmitter):
     def tee(self, code, ty):
         """Capture a value its first reader consumes straight from the stack."""
         index = self.local(ty)
+        self.note_owner_alias(code, index)
         return code + local_tee(index), index
 
     def owns(self, ty):
         return self.backend.destruction.plan(ty).owns
 
     def clear(self, address, ty):
+        if self.owns(ty) and self.backend.destruction.calls_drop(ty):
+            self.cleanup.forget(self.owner_aliases.get(address, address))
         return self.zero(address, ty) if self.owns(ty) else b""
 
     def release_temporaries(self, mark):
@@ -1916,7 +1933,12 @@ class MemoryEmitter(FunctionEmitter):
     def emit_statement(self, n):
         k = n.kind
         if k == "drop":
-            return self.destroy(self.bindings[n.attrs["binding"]], n.attrs["type"])
+            if not self.backend.destruction.calls_drop(n.attrs["type"]):
+                return self.destroy(self.bindings[n.attrs["binding"]], n.attrs["type"])
+            address = self.bindings[n.attrs["binding"]]
+            if self.cleanup.forgotten(address): return b""  # moved before its last use
+            code = self.destroy(address, n.attrs["type"]); self.cleanup.forget(address)
+            return code
         if k in {"break", "continue"}:
             return self.emit_unwind(self.loop_depths[-1]) + super().statement(n)
         if k in {"while", "for"}:

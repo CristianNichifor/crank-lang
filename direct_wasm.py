@@ -10,6 +10,7 @@ import struct
 from tempfile import TemporaryDirectory
 from frontend import BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL
 from ir import lower, _lower_owned_fresh
+from backend_cleanup import join_owners
 from backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
 from wasm_binary import memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call
 from backend_arena import uses_arena, uses_fixed_regions
@@ -743,8 +744,13 @@ class FunctionEmitter:
         if k == "if":
             code = self.expr(n.children[0]) + OP["if"] + BLOCK_VOID
             self.labels.append(None)
+            scheduler = getattr(self, "cleanup", None)
+            before = scheduler.snapshot() if scheduler is not None else None
             code += self.block(n.attrs["body"])
+            if scheduler is not None:
+                after_body = scheduler.snapshot(); scheduler.restore(before)
             if n.attrs["else"]: code += OP["else"] + self.block(n.attrs["else"])
+            if scheduler is not None: scheduler.restore(join_owners(after_body, scheduler.snapshot()))
             self.labels.pop()
             return code + OP["end"]
         if k == "while":
