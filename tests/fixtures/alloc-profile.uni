@@ -1,0 +1,10 @@
+module demo.alloc_profile
+
+fn main() -> !void {
+    mut a = try buffer_reserve(i32, 4)
+    try buffer_push(mut a, 1)
+    let b = try buffer_fill(10, 7 as u8)
+    try buffer_grow(mut a, 8)
+    print(a.len, b.len)
+    return
+}
