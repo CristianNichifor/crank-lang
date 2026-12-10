@@ -1980,18 +1980,32 @@ def native_only_feature_token(program):
     roots = program.functions.values() if hasattr(program, "functions") else [program]
     pending = list(roots)
     pop, extend = pending.pop, pending.extend
+    # Every hit reports node.token, so attribute order within a node is free;
+    # the push order below fixes which node is found first. Most nodes carry
+    # only "resolved", so one pass over attrs replaces seven lookups.
+    type_keys, nested_keys = _NATIVE_TYPE_KEYS, _NATIVE_NESTED_KEYS
     while pending:
         node = pop()
+        if node.kind == "unsafe": return node.token
         attrs = node.attrs
-        for key in ("type", "resolved", "return"):
-            ty = attrs.get(key)
-            if isinstance(ty, Ty) and (ty.name == "NativeAllocator" or (
-                    (ty.elem is not None or ty.args) and _mentions_native_allocator(ty))):
-                return node.token
-        if node.kind == "unsafe" or attrs.get("foreign"): return node.token
+        nested = False
+        for key, value in attrs.items():
+            if key in type_keys:
+                if isinstance(value, Ty) and (value.name == "NativeAllocator" or (
+                        (value.elem is not None or value.args) and _mentions_native_allocator(value))):
+                    return node.token
+            elif key == "foreign":
+                if value: return node.token
+            elif key in nested_keys:
+                nested = True
         extend(node.children)
-        for key in ("body", "else", "arms", "params"): extend(attrs.get(key, ()))
+        if nested:
+            for key in ("body", "else", "arms", "params"): extend(attrs.get(key, ()))
     return None
+
+
+_NATIVE_TYPE_KEYS = frozenset(("type", "resolved", "return"))
+_NATIVE_NESTED_KEYS = frozenset(("body", "else", "arms", "params"))
 
 
 def _mentions_native_allocator(ty):

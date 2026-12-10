@@ -114,6 +114,48 @@ class NativeScanOnceTests(unittest.TestCase):
         _, _, _, diagnostics = compile_source(source)
         self.assertIn('E172', [d.code for d in diagnostics])
 
+    def test_walk_finds_the_same_first_evidence_as_the_reference(self):
+        from frontend import Ty, _mentions_native_allocator, native_only_feature_token
+
+        def reference(program):
+            pending = list(program.functions.values() if hasattr(program, 'functions') else [program])
+            while pending:
+                node = pending.pop()
+                attrs = node.attrs
+                for key in ('type', 'resolved', 'return'):
+                    ty = attrs.get(key)
+                    if isinstance(ty, Ty) and (ty.name == 'NativeAllocator' or (
+                            (ty.elem is not None or ty.args) and _mentions_native_allocator(ty))):
+                        return node.token
+                if node.kind == 'unsafe' or attrs.get('foreign'): return node.token
+                pending.extend(node.children)
+                for key in ('body', 'else', 'arms', 'params'): pending.extend(attrs.get(key, ()))
+            return None
+
+        pieces = ('fn hidden(comptime T:Type,x:T)->T { unsafe { return x } }\n',
+                  'extern "C" fn external(x:i32)->i32;\n',
+                  'fn take(a:mut NativeAllocator)->i32 { return 0 }\n',
+                  'fn branch(x:i32)->i32 { if x > 0 { unsafe { return 1 } } else { return 2 } }\n')
+        seen = set()
+        for first in range(len(pieces)):
+            for second in range(len(pieces)):
+                if first == second:
+                    continue
+                source = pieces[first] + pieces[second] + PLAIN
+                program, _, checker, diagnostics = compile_source(source)
+                self.assertFalse(diagnostics, source)
+                typed = lower(checked(source))
+                typed.source_native_only_token = None
+                typed.foreign_functions = {}
+                for root in (program, checker.program, typed):
+                    token = native_only_feature_token(root)
+                    self.assertIs(token, reference(root), source)
+                    if token is not None:
+                        seen.add((token.line, token.col))
+        self.assertGreater(len(seen), 3)
+        for root in (checked(PLAIN).program, lower(checked(PLAIN))):
+            self.assertIsNone(native_only_feature_token(root))
+
     def test_evidence_cannot_be_forged(self):
         typed = lower(checked(PLAIN))
         with self.assertRaises(TypeError):
