@@ -721,7 +721,7 @@ class Interpreter:
             try: self.byte_writer(bytes(data))
             except OSError: return Result(error="output write failed")
             return Result()
-        if name in {"read_host_file", "allocator_read_host_file"}:
+        if name == "allocator_read_host_file":
             path = bytes(self.expr(args[-1]))
             if 0 in path: return Result(error="file open failed")
             import os
@@ -733,11 +733,7 @@ class Interpreter:
                 with open(handle, "rb", closefd=True) as source: raw = source.read(64*1024*1024+1)
             except OSError: return Result(error="input read failed")
             if len(raw)>64*1024*1024: return Result(error="allocation failed")
-            if name == "allocator_read_host_file": return self.read_into(args[0], raw)
-            result=Buffer(list(raw))
-            if raw: self.live+=1
-            self.transfer(result,self.resource_scopes[-1])
-            return Result(result)
+            return self.read_into(args[0], raw)
         if name == "write_host_file":
             path = bytes(self.expr(args[0])); data = bytes(self.expr(args[1]))
             if 0 in path: return Result(error="file open failed")
