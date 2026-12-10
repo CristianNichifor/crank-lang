@@ -447,7 +447,8 @@ release native build of `tests/pass/atomic-cell.uni` disassembles
 (`objdump -d`) to `xchg` for a `seq_cst` store or swap, `mov` for a
 `relaxed` store, `mov` for every load, `lock xadd` for `wrapping_add` and `lock cmpxchg` for
 `compare_exchange`. `Order` also names `acquire`, `release` and
-`acq_rel`, which need `unsafe` and lower to `seq_cst`. E760
+`acq_rel`, which need `unsafe`; see the S2 follow-up below for how they
+lower. E760
 (`atomic-cell-float.uni`), E762 (`atomic-order-runtime.uni`), E763
 (`atomic-order-unsafe.uni`, `atomic-order-load-release.uni`) and E768
 (`atomic-cell-foreign.uni`) are checked; E765 and E767 wait for a pointer
@@ -461,6 +462,27 @@ every integer width (`tests/pass/wrapping-add-widths.uni`), and
 modules for that test decode with `llvm-objdump -d` to no atomic opcode
 and have no shared memory flag (Direct Wasm limits `01 01 01`, Clang Wasm
 `00 01`).
+
+S1 follow-up (2026-12-10, branch `feat/atomics-s2`): native C maps each
+`Order` member to the C11 memory order of the same name by variant name, so
+reordering the enum cannot change the emitted ordering. `acquire`,
+`release` and `acq_rel` keep their own order instead of being raised to
+`seq_cst`; an ordering C11 forbids for an operation (a `release` load, an
+`acquire` store, a `release` compare-exchange failure) is already E763 and
+would fall back to `seq_cst`. E760 now also covers written types: a field,
+local or parameter typed `Cell(f32)` or `Cell(Point)` is rejected wherever
+the concrete cell type is formed (`atomic-cell-field-float.uni`,
+`atomic-cell-param-record.uni`); a generic `Cell(T)` waits for its
+argument. `tests/native-atomics/orderings.uni` (native only, since `unsafe`
+is E212 elsewhere) cross-compiles with `clang --target=aarch64-linux-gnu
+-O2 -fno-inline` and disassembles with `llvm-objdump -d` to `ldar`/`stlr`
+for the acquire load and release store, `ldaxr`/`stlxr` for the `acq_rel`
+`wrapping_add` and `compare_exchange`, and `ldxrb`/`stlxrb` for the
+`release` swap on `armv8-a`; on `armv8.1-a` (LSE) the same calls are
+`ldaddal`, `casal` and `swplb`. `tests/test_atomics.py` checks these
+sequences when Clang and llvm-objdump are present. The x86-64 glibc
+headers need `-D__float128='long double'` for this cross-compile, because
+there is no AArch64 sysroot on the build host.
 
 ## 10. Open questions, with a recommendation each
 
