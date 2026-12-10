@@ -65,10 +65,23 @@ def run(args, *, data=None, cwd=None, check=True, timeout=600):
     return result
 
 
+def _work_tree_root(path):
+    found = run(['git', '-C', str(path), 'rev-parse', '--show-toplevel'], check=False)
+    return found.returncode == 0 and Path(found.stdout.decode().strip()).resolve() == path.resolve()
+
+
 def snapshot(spec, target):
     """Copy a committed ref (git archive) or a directory's tracked and untracked files."""
     target.mkdir(parents=True)
     path = Path(spec)
+    if path.is_dir() and not _work_tree_root(path):
+        # An exported tree (git archive) has no repository of its own; inside an
+        # ignored directory git would list nothing and report the outer HEAD.
+        for source in sorted(path.rglob('*')):
+            if source.is_file() and '__pycache__' not in source.parts:
+                (target / source.relative_to(path)).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, target / source.relative_to(path))
+        return {'spec': spec, 'kind': 'export', 'head': None, 'dirty': '', 'sources': control.pins(target)}
     if path.is_dir():
         listed = run(['git', '-C', str(path), 'ls-files', '--cached', '--others',
                       '--exclude-standard', '-z']).stdout.decode().split('\0')
