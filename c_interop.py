@@ -15,7 +15,7 @@ C_FUNCTION_TYPE = "CFn"
 POINTER_LAYOUT = (8, 8)
 # base:c operations; the import binds the c namespace to these symbols.
 C_INTRINSIC_PREFIX = "@c."
-C_OPERATIONS = ("function_of", "non_null", "null")
+C_OPERATIONS = ("function_of", "non_null", "null", "size_of", "align_of")
 _C_FIELD_SCALARS = frozenset(_SCALAR_LAYOUT) - {"isize", "usize"}
 _C_SCALAR_NAMES = {"i8": "int8_t", "i16": "int16_t", "i32": "int32_t", "i64": "int64_t",
                    "u8": "uint8_t", "u16": "uint16_t", "u32": "uint32_t", "u64": "uint64_t",
@@ -290,6 +290,16 @@ def check_c_operation(checker, n, operation, args):
         n.kind, n.value, n.children = "c_null", None, []
         n.attrs = {"type": Ty("NullableMutPtr", args=(ty,))}
         return n.attrs["type"]
+    if operation in ("size_of", "align_of"):
+        # Layout constants of a C type on the native target (section 1.1).
+        ty = type_operand(args[0])
+        layout = c_field_layout(ty, c_records) if not (c_records.get(ty.name) and c_records[ty.name].attrs.get("c_opaque")) else None
+        if layout is None:
+            checker.fail("E213", f"c.{operation}({ty}): {ty} has no C layout", args[0])
+        value = layout[0 if operation == "size_of" else 1]
+        n.kind, n.value, n.children = "cast", None, [Node("literal", n.token, value)]
+        n.attrs = {"type": Ty("usize")}
+        return checker.expr(n)
     if operation == "function_of":
         target = args[0]
         fn = checker.functions.get(target.value) if target.kind == "name" else None
