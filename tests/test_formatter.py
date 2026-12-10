@@ -76,6 +76,7 @@ class FormatterTests(unittest.TestCase):
             self.assertEqual(run("--check").returncode, 0)
             path.write_text("fn main( {\n")
             self.assertEqual(run().returncode, 1)
+            self.assertEqual(run("--check", "--skip-invalid").returncode, 0)
             self.assertEqual(path.read_text(), "fn main( {\n")
 
 

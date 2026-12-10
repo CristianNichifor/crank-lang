@@ -219,11 +219,12 @@ def main():
     s = sub.add_parser("fmt", help="Rewrite files in the canonical layout")
     s.add_argument("files", nargs="+")
     s.add_argument("--check", action="store_true", help="Change nothing; exit 1 when a file is not formatted")
+    s.add_argument("--skip-invalid", action="store_true", help="Leave files with lexical or parse errors alone")
     args = p.parse_args()
     try:
         if args.command == "fmt":
             from source_formatter import format_file
-            return max(format_file(f, check=args.check) for f in args.files)
+            return max(format_file(f, check=args.check, skip_invalid=args.skip_invalid) for f in args.files)
         if args.command == "verify":
             if args.parallel:
                 if args.shard_index is not None or args.shard_count is not None or args.output_dir:

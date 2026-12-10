@@ -97,8 +97,12 @@ def format_source(source):
     return "\n".join(out) + "\n" if out else ""
 
 
-def format_file(path, *, check=False):
-    """Format one file in place, or with `check` only report it; return the exit status."""
+def format_file(path, *, check=False, skip_invalid=False):
+    """Format one file in place, or with `check` only report it; return the exit status.
+
+    With `skip_invalid`, a file that does not lex or parse (a syntax-rejection
+    fixture) is left alone and counts as formatted.
+    """
     import sys
     from pathlib import Path
     from frontend import compile_source
@@ -106,6 +110,7 @@ def format_file(path, *, check=False):
     source = p.read_text()
     formatted = format_source(source)
     if formatted is None:
+        if skip_invalid: return 0
         _, _, _, diagnostics = compile_source(source)
         for d in diagnostics[:1]: print(d.render(source, path), file=sys.stderr)
         print(f"{path}: not formatted (lexical or parse error)", file=sys.stderr)
