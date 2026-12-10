@@ -556,6 +556,45 @@ cannot use `try`, and cannot transfer an existing owner. Runtime traps and proce
 A trap during a defer stops the remaining cleanup. Use a fresh instance when complete reclamation after a trap is required;
 stack reset on reentry does not reclaim abandoned owners.
 
+### Destruction order
+
+This is the one statement of the order; `tests/test_backend_cleanup.py` checks
+each row and `tests/pass/cleanup-exit-order.crk` checks the exit kinds on the
+four backends.
+
+1. Within a statement: temporaries, in reverse creation order, at the end of the
+   full statement.
+2. Locals dying at the same statement: reverse declaration order.
+3. Scope exit (fall-through, `return`, `break`, `continue`, `try` propagation),
+   per scope from inner to outer: deferred calls last in, first out, then the
+   remaining owners in reverse registration order.
+4. Record: owning fields in reverse declaration order.
+5. Enum: the active variant's payload, then the tag is cleared.
+6. Fixed array and buffer: elements by ascending index; a buffer then releases
+   its backing to its original domain.
+7. Error union: the payload, only on success. A `try` that propagates destroys
+   pending arguments first, then applies rule 3.
+8. Return: the value is captured first, then rule 3.
+9. `Arena`, `ByteBuf` and `NativeAllocator` are one release action. `ref`,
+   slices, scalars, `str` and `Allocator` own nothing and emit nothing.
+10. Traps: nothing runs.
+
+### Values that must be consumed
+
+`base/drop.uni` declares the marker `trait MustConsume {}`, imported as
+`import base.drop.{MustConsume}`. Cleanup that can fail is an ordinary consuming
+function, `fn close(file: File) -> !void`, called as `try close(move f)`; it
+ends the value by destructuring it. For a type with `impl MustConsume for T {}`,
+or a record or enum that contains one, an implicit destruction on a normal exit
+is E331: reaching the end of its scope or function, `return`, `break`,
+`continue`, an ignored result, an assignment over it, or a move on only one
+path to a join. The value must be moved: into its consuming function, to the
+caller or into a container. On a `try` propagation path, and on `return
+fail(...)`, it is destroyed by its ordinary plan and no second error is
+produced. The check is static and emits no code. A marker on a type with no
+owning field is E334, because such a value is copied and the move analysis does
+not track it. Not provided yet: the `Drop` trait (E330, E333, W330) and E332.
+
 ### Additions bounded by call count
 
 Integer addition is checked: a result outside its type traps. One shape of
