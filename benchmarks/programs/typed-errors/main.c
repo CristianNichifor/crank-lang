@@ -25,9 +25,30 @@ static int number(uint32_t seed, uint32_t index, uint32_t *out) {
     return 0;
 }
 
+// Decimal round count of 1 to 7 digits, optional trailing LF.
+static int rounds(uint32_t *out) {
+    char text[10];
+    size_t size = fread(text, 1, sizeof text, stdin);
+    if (size > 0 && text[size - 1] == '\n') size--;
+    if (size == 0 || size > 7) return EMPTY;
+    uint32_t n = 0;
+    for (size_t i = 0; i < size; i++) {
+        uint32_t d;
+        int error = digit((unsigned char)text[i], &d);
+        if (error) return error;
+        n = n * 10 + d;
+    }
+    *out = n;
+    return 0;
+}
+
 int main(void) {
-    uint32_t seed = 1, total = 0, failures = 0;
-    for (uint32_t i = 0; i < 20000; i++) {
+    uint32_t seed = 1, total = 0, failures = 0, count = 0;
+    if (rounds(&count) || count == 0) {
+        puts("error");
+        return 1;
+    }
+    for (uint32_t i = 0; i < count; i++) {
         seed = (seed * 75 + 74) % 65537;
         uint32_t n;
         if (number(seed, i, &n)) n = 100000;

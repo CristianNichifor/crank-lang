@@ -34,7 +34,7 @@ PORT_SOURCES = {'nbody', 'binary-trees'}
 
 
 # Error-result twins: the same parser with typed (E!T) and string (!T) errors.
-# They take no input, so every size names the same run.
+# The input is the number of rounds.
 TWINS = {'typed-errors': 'main.uni', 'typed-errors-string': 'string.uni'}
 
 
@@ -251,9 +251,9 @@ def word_count():
     return cases
 
 
-def typed_errors():
+def typed_errors_output(rounds):
     seed, total, failures = 1, 0, 0
-    for index in range(20000):
+    for index in range(rounds):
         seed = (seed * 75 + 74) % 65537
         rest, value, failed = seed, 0, seed == 0
         for k in range(5):
@@ -262,7 +262,15 @@ def typed_errors():
             rest //= 10
         if failed or value == 100000: failures += 1
         else: total = (total + value) % 1000003
-    return [Case(name, b'', f'{total}\n{failures}\n'.encode()) for name in SIZES]
+    return f'{total}\n{failures}\n'.encode()
+
+
+def typed_errors():
+    cases = [Case(name, f'{rounds}\n'.encode(), typed_errors_output(rounds))
+             for name, rounds in [*zip(SIZES, (2000, 20000, 200000)), ('tiny', 9)]]
+    cases.append(Case('no-newline', b'0000016', typed_errors_output(16)))
+    return cases + [Case(name, wire, b'error\n', 1) for name, wire in {
+        'empty-input': b'', 'zero': b'0', 'sign': b'+5', 'too-many-digits': b'10000000'}.items()]
 
 
 GENERATORS = {'expressions': expressions, 'packets': packets, 'nbody': nbody,

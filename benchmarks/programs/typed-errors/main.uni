@@ -25,12 +25,28 @@ fn number(seed: u32, index: u32) -> ParseError!u32 {
     return value
 }
 
-fn main() -> i32 {
+// Decimal round count of 1 to 7 digits, optional trailing LF.
+fn rounds(data: []u8) -> ParseError!u32 {
+    mut end = data.len
+    if end > 0 and data[end - 1] == 10 { end -= 1 }
+    if end == 0 or end > 7 { return fail(ParseError.Empty()) }
+    mut n: u32 = 0
+    for byte in data[0..end] {
+        let d = try digit(byte as u32)
+        n = n * 10 + d
+    }
+    return n
+}
+
+fn run() -> !i32 using IO {
+    let input = try read_stdin()
+    let count = rounds(input) catch 0
+    if count == 0 { return fail("error") }
     mut seed: u32 = 1
     mut total: u32 = 0
     mut failures: u32 = 0
     mut i: u32 = 0
-    while i < 20000 {
+    while i < count {
         seed = (seed * 75 + 74) % 65537
         let n = number(seed, i) catch 100000
         if n == 100000 { failures += 1 } else { total = (total + n) % 1000003 }
@@ -39,4 +55,10 @@ fn main() -> i32 {
     print(total)
     print(failures)
     return 0
+}
+
+fn main() -> !i32 {
+    with IO = IO {} {
+        return try run()
+    }
 }
