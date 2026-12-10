@@ -177,6 +177,21 @@ export fn probe()->usize {return keep() catch 0}
     def test_arena_backed_field_replacement_destroys_the_old_owner_once(self):
         self.compare(ARENA_FIELD_REPLACE, (3 + 4 + 5 + 6) * 1000 + 4 * 100 + 3 * 10)
 
+    def test_arena_field_replacement_records_the_destroyed_roots(self):
+        from arena_provenance import ArenaCleanupVerifier, walk
+        from frontend import Fault
+        ir = self.compile(ARENA_FIELD_REPLACE)
+        arena = next(identity for identity, info in ir.binding_info.items()
+                     if info['kind'] == 'local' and info['type'].name == 'Arena')
+        replaced = [n for n in walk(ir.functions['run']) if n.kind == 'assign' and n.attrs.get('replaces_owner')]
+        self.assertTrue(replaced)
+        for node in replaced:
+            self.assertIn(arena, node.attrs.get('replaced_arena_roots', ()))
+        # A replacement after its Arena was invalidated is refused.
+        with self.assertRaises(Fault) as caught:
+            ArenaCleanupVerifier(ir).replace(replaced[0], set())
+        self.assertEqual(caught.exception.diagnostic.code, 'E172')
+
     def test_mut_element_argument_replaces_an_owning_field(self):
         self.compare(ELEMENT_ARGUMENT, 3 * 100 + 5)
 
