@@ -429,6 +429,7 @@ def mask_tests(code):
 
 # local.get C; local.tee X; local.get P; i64.load; i64.ge_u; if unreachable end;
 # local.get P; i32.load; local.get X; i32.wrap_i64; i32.add; i32.load8_u; local.tee V
+# (or local.set V when the byte is not used at once)
 _CHECKED_BYTE = (LOCAL_GET, LOCAL_TEE, LOCAL_GET, 0x29, 0x5a, IF, UNREACHABLE, END,
                  LOCAL_GET, 0x28, LOCAL_GET, 0xa7, 0x6a, 0x2d, LOCAL_TEE)
 _MEMORY_WRITES = frozenset(range(0x36, 0x3f)) | {CALL, _CALL_INDIRECT, MEMORY_COPY, MEMORY_FILL, 0x40}
@@ -443,9 +444,11 @@ def _checked_byte(instructions, index):
     if index + span > len(instructions):
         return None
     window = instructions[index:index + span]
-    if any(item[0] != op for item, op in zip(window, _CHECKED_BYTE)):
+    if any(item[0] != op for item, op in zip(window[:-1], _CHECKED_BYTE[:-1])):
         return None
     c, x, p = window[0][1], window[1][1], window[2][1]
+    if window[-1][0] not in (LOCAL_TEE, LOCAL_SET):
+        return None
     if window[5][1] != 0x40 or window[8][1] != p or window[10][1] != x or window[14][1] in (c, x, p):
         return None
     key = (c, p, window[3][2], window[9][2], window[13][2])
@@ -512,3 +515,4 @@ def reuse_checked_byte_loads(code):
         elif op in _MEMORY_WRITES or op == 0xfc00 | 0x0f or (op >> 8) == 0xfc and op not in (0xfc00 | 0x00, 0xfc00 | 0x01):
             facts.clear()
     return bytes(out) if changed else code
+
