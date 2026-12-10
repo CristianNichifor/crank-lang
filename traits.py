@@ -496,10 +496,11 @@ def lower_for(checker, n, ty):
     if n.attrs["mutable"] and not found:
         checker.fail("E391", f"for mut requires the IterMut trait in scope for {show(checker, ty)}", n)
     if n.attrs["mutable"] and ty.name in checker.generics:
-        # item is a place function: it is expanded at a concrete call, and a
-        # generic body is checked once, before any instance names its impl.
-        checker.fail("E391", f"for mut over the type parameter {ty.name} is not provided yet", n,
-                     "Loop in a function over the concrete collection type.")
+        # Only a for mut whose root is a parameter of type C marks its function
+        # for per-instance checking (mark_instance_checked); any other root
+        # reaches here in the once-checked generic body.
+        checker.fail("E391", f"for mut over the type parameter {ty.name} walks a parameter of that type", n,
+                     f"Take the collection as a parameter c: mut {ty.name} and loop over c.")
     if not found or any((found[0], name) not in checker.trait_dispatch for name in ITER_METHODS):
         checker.fail("E103", f"for requires an array, slice, buffer or a type that implements Iter, not {show(checker, ty)}", n)
     if not implements(checker, found[0], ty):

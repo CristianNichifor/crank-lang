@@ -20,7 +20,7 @@ REJECTS = {
     "iteration-for-mut-item-not-mut.uni": "E397",
     "mut-return-value-comptime.uni": "E394", "mut-return-generic-type-mismatch.uni": "E103",
     "iteration-for-mut-map-reads-map.uni": "E172", "iteration-for-mut-map-without-iter-mut.uni": "E391",
-    "iteration-for-mut-generic-caller.uni": "E391",
+    "iteration-for-mut-generic-caller.uni": "E391", "iteration-for-mut-generic-local.uni": "E391",
 }
 
 
