@@ -28,6 +28,15 @@ class ClosureTests(unittest.TestCase):
                 lines = [line for line in result.stdout.splitlines() if not line.startswith('[')]
                 self.assertEqual(lines, EXPECTED)
 
+    def test_aggregate_and_error_signatures(self):
+        for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+            with self.subTest(backend=backend):
+                result = subprocess.run([sys.executable, 'uni.py', 'run', '--backend', backend,
+                                         str(ROOT / 'examples' / 'closures-values.uni')],
+                                        cwd=ROOT, capture_output=True, text=True, check=True)
+                lines = [line for line in result.stdout.splitlines() if not line.startswith('[')]
+                self.assertEqual(lines, ['rich 46', 'bad -1'])
+
     def test_rejections(self):
         for name, code in REJECTS.items():
             with self.subTest(name=name):

@@ -1302,7 +1302,12 @@ class Checker:
                             if p.attrs["mutable"]: self.fail("E180", "Compile-time parameters are immutable", p)
                         else: seen_runtime = True
                         if p.value in self.scopes[0]: self.fail("E104", f"Duplicate parameter {p.value}", p)
-                        self.valid_type(p.attrs["type"], p, True)
+                        if p.attrs.get("readonly") and is_function_type(p.attrs["type"]):
+                            # A ref fn is specialised to direct calls, so the scalar-only
+                            # rule of thin function values (E711) does not apply.
+                            for part in (*p.attrs["type"].args, p.attrs["type"].elem):
+                                if part != VOID: self.valid_type(part, p, True)
+                        else: self.valid_type(p.attrs["type"], p, True)
                         if p.attrs['type'].name == 'slice' and p.attrs['mutable'] and self.owning_element(p.attrs['type'].elem):
                             self.fail('E172', 'Views of owning elements are read-only', p)
                         if borrowed_type(p.attrs["type"]) and p.attrs["mutable"]:
