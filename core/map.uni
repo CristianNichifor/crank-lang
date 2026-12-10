@@ -459,36 +459,65 @@ export fn add_bytes_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key:
 
 // Insert-only like add_in for the key first ++ [separator] ++ second, built
 // straight in the key buffer so the caller needs no joined copy. The separator
-// must be ASCII. A duplicate or a failed growth leaves the joined bytes as
-// removed key bytes for compaction (the logical map is unchanged) and drops the
-// value. Unlike add_in, table growth may happen before the duplicate check.
+// must be ASCII. Like add_in, the duplicate check precedes table growth: a
+// duplicate or any failure truncates the pending joined bytes off the key
+// buffer (the logical map is unchanged) and drops the value. Compaction, which
+// only reclaims removed key bytes, runs before the joined key is pending,
+// because it drops key bytes no entry names.
 export fn add_joined_in(comptime V: Type, a: mut Allocator, map: mut Map(V), first: []u8, separator: u8, second: []u8, value: V) -> !void {
     try validate(first)
     try validate(second)
     if separator > 127 { return fail("invalid UTF-8") }
-    // Growth and compaction first: compaction drops key bytes no entry names,
-    // so it must not run while the joined key is pending.
-    try prepare_in(V, mut a, mut map)
+    if map.count == 18446744073709551615 { return fail("map too large") }
+    if compaction_due(V, mut map) {
+        let scratch = try allocator_reserve(mut a, u8, map.keys.len - map.dead_key_bytes)
+        pack_live_keys(V, mut map, move scratch)
+    }
     let start = map.keys.len
+    let appended = append_joined_key(V, mut map, first, separator, second)
+    if appended != reserved_ok() { drop_pending_key(V, mut map, start) }
+    try appended
+    let end = map.keys.len
+    let h = hash_bytes_unstable(map.keys[start..end])
+    let probe = slot(map.active, h)
+    mut duplicate = false
+    for entry in map.buckets[probe].items {
+        if entry.hash == h and entry.key_length == end - start and map.keys[entry.key_start..entry.key_start + entry.key_length] == map.keys[start..end] {
+            duplicate = true
+        }
+    }
+    if duplicate {
+        drop_pending_key(V, mut map, start)
+        return fail("duplicate key")
+    }
+    // Table growth leaves the key buffer alone, so the pending key survives it.
+    if map.count >= map.active * 2 and map.active < 1048576 {
+        rehash_in(V, mut a, mut map) catch assert(true)
+    }
+    let b = slot(map.active, h)
+    let reserved = reserve_slot(V, mut map, b)
+    if reserved != reserved_ok() { drop_pending_key(V, mut map, start) }
+    try reserved
+    buffer_push(mut map.buckets[b].items, Entry(V) { key_start: start, key_length: end - start, hash: h, value: move value }) catch assert(false)
+    map.count += 1
+    return
+}
+
+// Appends first ++ [separator] ++ second to the key buffer. On failure the
+// caller truncates whatever part was appended.
+fn append_joined_key(comptime V: Type, map: mut Map(V), first: []u8, separator: u8, second: []u8) -> !void {
     try buffer_append(mut map.keys, first)
     let joint = [1]u8{separator}
     try buffer_append(mut map.keys, joint)
     try buffer_append(mut map.keys, second)
-    let end = map.keys.len
-    let h = hash_bytes_unstable(map.keys[start..end])
-    let probe = slot(map.active, h)
-    for entry in map.buckets[probe].items {
-        if entry.hash == h and entry.key_length == end - start and map.keys[entry.key_start..entry.key_start + entry.key_length] == map.keys[start..end] {
-            map.dead_key_bytes += end - start
-            return fail("duplicate key")
-        }
+    return
+}
+
+// Truncates the key buffer to start, dropping pending bytes no entry names.
+fn drop_pending_key(comptime V: Type, map: mut Map(V), start: usize) -> void {
+    while map.keys.len > start {
+        let dropped = buffer_pop(mut map.keys) catch 0 as u8
     }
-    let b = slot(map.active, h)
-    let reserved = reserve_slot(V, mut map, b)
-    if reserved != reserved_ok() { map.dead_key_bytes += end - start }
-    try reserved
-    buffer_push(mut map.buckets[b].items, Entry(V) { key_start: start, key_length: end - start, hash: h, value: move value }) catch assert(false)
-    map.count += 1
     return
 }
 
