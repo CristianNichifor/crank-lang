@@ -199,6 +199,10 @@ def bound_facts(node, slice_fields, aliases=None, holds=True):
         index = offset_index(low)
         if index is not None and view_length(high) and index[1] >= slack:
             return {(high.children[0].attrs["binding"], index[0], index[1] - slack)}
+        if index is not None and literal(high) is not None and literal(high) + slack > index[1]:
+            # `i + k < L` bounds `i` itself: a fixed array of at least that
+            # many elements needs no check (see proven_array_index).
+            return {(("limit", literal(high) + slack - index[1]), index[0], 0)}
         span = remaining(high)
         if span is not None and literal(low) is not None and literal(low) >= slack:
             return {(span[0], span[1], literal(low) - slack)}
@@ -730,6 +734,9 @@ class MemoryEmitter(FunctionEmitter):
                 code, idx = self.tee(self.index_value(index), Ty("i64"))
                 code += trap_if(local_get(fields[1]) + OP["i64.ge_u"])
                 return code + self.cached_element(fields, source_type, local_get(idx))
+            proven = self.proven_array_index(index, source_type.size) if source_type.name == "array" else None
+            if proven is not None:
+                return self.element(self.base_place(source), source_type, proven)
             code, base = self.reuse(self.base_place(source), source_type)
             evaluated, idx = self.tee(self.index_value(index), Ty("i64"))
             code += evaluated
@@ -1617,6 +1624,31 @@ class MemoryEmitter(FunctionEmitter):
                 for fact in self.proven):
             return None
         # `index + offset < len` holds, so the checked addition cannot overflow.
+        code = self.index_value(name)
+        return code + const(offset, "i64") + OP["i64.add"] if offset else code
+
+    def proven_array_index(self, index, size):
+        """The unchecked i64 index into a fixed array of `size` elements, else None.
+
+        A literal index below the size, or a usize `i` or `i + k` that a
+        fact `i < limit` keeps below it.
+        """
+        if index.kind == "literal":
+            if isinstance(index.value, int) and not isinstance(index.value, bool) and 0 <= index.value < size:
+                return self.index_value(index)
+            return None
+        if index.kind == "name":
+            name, offset = index, 0
+        elif (index.kind == "binary" and index.value == "+" and index.children[0].kind == "name"
+              and index.children[1].kind == "literal" and isinstance(index.children[1].value, int)):
+            name, offset = index.children[0], index.children[1].value
+        else:
+            return None
+        if name.attrs["resolved"].name != "usize" or offset < 0 or not any(
+                isinstance(fact[0], tuple) and fact[0][0] == "limit" and fact[1] == name.attrs.get("binding")
+                and fact[0][1] + offset <= size for fact in self.proven):
+            return None
+        # `index + offset < size` holds, so the checked addition cannot overflow.
         code = self.index_value(name)
         return code + const(offset, "i64") + OP["i64.add"] if offset else code
 
