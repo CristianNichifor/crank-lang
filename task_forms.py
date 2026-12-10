@@ -50,6 +50,28 @@ def _time_call(node, member, count):
             and callee.children[0].kind == "name" and callee.children[0].value == "time")
 
 
+def _sets_deadline(program):
+    """Whether any call in the program is time.cancel_after(scope, clock, ns): only then can a token hold a live deadline."""
+    stack = [program]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack.extend(node)
+            continue
+        if not isinstance(node, Node): continue
+        if _time_call(node, "cancel_after", 3): return True
+        stack.extend(node.children)
+        for value in node.attrs.values():
+            if isinstance(value, (list, Node)): stack.append(value)
+            elif isinstance(value, dict): stack.extend(value.values())
+    return False
+
+
+# A live deadline is (deadline + 2) * 2 + clock; the cap keeps it inside i64
+# (2**61 ns is 73 years past the clock's origin).
+_LIVE_DEADLINE_CAP = 2 ** 61
+
+
 def _try_of(node, kind):
     return node.kind == "prefix" and node.value == "try" and node.children[0].kind == kind
 
@@ -81,7 +103,7 @@ class _Scope:
         self.observed = False  # a cancel token reads the flag, so the last spawn updates it too
         self.requests = False  # the body calls task.request_cancel(this scope), so the flag exists from the first line
         self.first_requested = None  # ordinal of the first spawn after a request: it and later spawns test the flag
-        self.deadline = None  # (clock, deadline, expired) local names once time.cancel_after(this scope, ...) ran
+        self.deadline = None  # (clock, deadline, expired, live) local names once time.cancel_after(this scope, ...) ran
 
     def updaters(self):
         """Indices of the spawns whose failure can cancel a later spawn or a token read: they set the scope flag."""
@@ -108,6 +130,7 @@ class _Rewriter:
         self.wrappers = {}
         self.count = 0
         self.helpers = {}
+        self.live_deadlines = _sets_deadline(program)  # task.check reads the clock only when some scope can arm a deadline
 
     def run(self):
         for declaration in list(self.program.children):
@@ -250,12 +273,13 @@ class _Rewriter:
         """The live state a token of scope reads: cancelled once a fail_fast failure set the flag."""
         flagged = scope.requests or any(i < scope.spawned for i in scope.updaters())
         if scope.deadline is not None:
-            name = self.helper("__task_deadline_state", [("flag", BOOL), ("expired", BOOL)], TASK_CANCEL, lambda t: [
+            name = self.helper("__task_deadline_state", [("flag", BOOL), ("expired", BOOL), ("live", TASK_CANCEL)], TASK_CANCEL, lambda t: [
                 Node("if", t, children=[Node("name", t, "expired")], attrs={"else": [], "body": [Node("return", t, children=[_state(t, 2)])]}),
                 Node("if", t, children=[Node("name", t, "flag")], attrs={"else": [], "body": [Node("return", t, children=[_state(t, 1)])]}),
-                Node("return", t, children=[_state(t, 0)])])
+                Node("return", t, children=[Node("name", t, "live")])])
             flag = Node("name", token, scope.flag) if flagged else Node("literal", token, False)
-            return Node("call", token, children=[Node("name", token, name), flag, Node("name", token, scope.deadline[2])])
+            return Node("call", token, children=[Node("name", token, name), flag, Node("name", token, scope.deadline[2]),
+                                                 Node("name", token, scope.deadline[3])])
         if not flagged: return self.never_cancelled(token)
         name = self.helper("__task_cancel_state", [("flag", BOOL)], TASK_CANCEL, lambda t: [
             Node("if", t, children=[Node("name", t, "flag")], attrs={"else": [], "body": [Node("return", t, children=[_state(t, 1)])]}),
@@ -263,14 +287,56 @@ class _Rewriter:
         return Node("call", token, children=[Node("name", token, name), Node("name", token, scope.flag)])
 
     def check(self, node):
-        """task.check(cancel) -> !void: an explicit cancellation point (section 4)."""
+        """task.check(cancel) -> !void: an explicit cancellation point (section 4).
+
+        When the program arms a deadline somewhere, a token can hold one that is
+        still running, and the check reads that token's clock against it, so a
+        long task notices the deadline passing. Tokens without a deadline (0)
+        return before any clock read; programs without time.cancel_after keep
+        the plain state test."""
         def body(t):
-            raw = Node("cast", t, None, [Node("name", t, "cancel")], {"type": Ty("u8"), "task_internal": True})
-            state = lambda value, message: Node("if", t, children=[Node("binary", t, "==", [raw, Node("literal", t, value)])],
-                                                attrs={"else": [], "body": [Node("return", t, children=[Node("call", t, children=[Node("name", t, "fail"), Node("literal", t, message)])])]})
-            return [state(1, CANCELLED), state(2, DEADLINE), Node("return", t)]
-        name = self.helper("__task_check", [("cancel", TASK_CANCEL)], Ty("error", Ty("void")), body)
+            raw = lambda: Node("cast", t, None, [Node("name", t, "cancel")], {"type": Ty("i64"), "task_internal": True})
+            name = lambda text: Node("name", t, text)
+            literal = lambda value: Node("literal", t, value)
+            fail = lambda message: Node("return", t, children=[Node("call", t, children=[name("fail"), literal(message)])])
+            when = lambda condition, then: Node("if", t, children=[condition], attrs={"else": [], "body": then})
+            state = lambda value, message: when(Node("binary", t, "==", [raw(), literal(value)]), [fail(message)])
+            if not self.live_deadlines:
+                return [state(1, CANCELLED), state(2, DEADLINE), Node("return", t)]
+            bind = lambda text, value: Node("bind", t, text, [value], {"mutable": False, "type": None})
+            binary = lambda op, left, right: Node("binary", t, op, [left, right])
+            clock_now = Node("call", t, children=[name("__time_monotonic_ns")])
+            return [
+                when(binary("==", raw(), literal(0)), [Node("return", t)]),
+                state(1, CANCELLED), state(2, DEADLINE),
+                bind("half", binary("/", raw(), literal(2))),
+                bind("deadline", binary("-", name("half"), literal(2))),
+                when(binary("==", binary("-", raw(), binary("*", name("half"), literal(2))), literal(1)), [
+                    when(binary(">=", clock_now, name("deadline")), [fail(DEADLINE)]),
+                    Node("return", t)]),
+                when(binary("<=", name("deadline"), literal(0)), [fail(DEADLINE)]),  # the test clock always reads 0
+                Node("return", t)]
+        helper = "__task_check_live" if self.live_deadlines else "__task_check"
+        name = self.helper(helper, [("cancel", TASK_CANCEL)], Ty("error", Ty("void")), body)
         return Node("call", node.token, children=[Node("name", node.token, name), node.children[1]])
+
+    def live_deadline(self, token, clock, deadline):
+        """The token state of a deadline still running: (deadline + 2) * 2 + the raw clock, deadline clamped to [0, cap]."""
+        def body(t):
+            to_i64 = Node("cast", t, None, [Node("cast", t, None, [Node("name", t, "clock")], {"type": Ty("u8"), "task_internal": True})],
+                          {"type": Ty("i64"), "task_internal": True})
+            encode = lambda value: Node("return", t, children=[Node("cast", t, None, [Node("binary", t, "+", [value, Node("name", t, "raw")])],
+                                                                    {"type": TASK_CANCEL, "task_internal": True})])
+            when = lambda condition, then: Node("if", t, children=[condition], attrs={"else": [], "body": [then]})
+            deadline_name = Node("name", t, "deadline")
+            return [
+                Node("bind", t, "raw", [to_i64], {"mutable": False, "type": None}),
+                when(Node("binary", t, "<", [Node("name", t, "deadline"), Node("literal", t, 0)]), encode(Node("literal", t, 4))),
+                when(Node("binary", t, ">", [Node("name", t, "deadline"), Node("literal", t, _LIVE_DEADLINE_CAP)]),
+                     encode(Node("literal", t, (_LIVE_DEADLINE_CAP + 2) * 2))),
+                encode(Node("binary", t, "*", [Node("binary", t, "+", [deadline_name, Node("literal", t, 2)]), Node("literal", t, 2)]))]
+        name = self.helper("__task_live_deadline", [("clock", TIME_CLOCK), ("deadline", Ty("i64"))], TASK_CANCEL, body)
+        return Node("call", token, children=[Node("name", token, name), clock, deadline])
 
     def expression(self, node, scope, top):
         if _task_call(node, "never_cancelled", 0): return self.never_cancelled(node.token)
@@ -395,13 +461,14 @@ class _Rewriter:
         if scope.deadline is not None:
             raise Fault("E309", "This slice sets one deadline per task scope", token)
         self.count += 1
-        names = (f"__task_clock_{self.count}", f"__task_deadline_{self.count}", f"__task_expired_{self.count}")
+        names = (f"__task_clock_{self.count}", f"__task_deadline_{self.count}", f"__task_expired_{self.count}", f"__task_live_{self.count}")
         clock = self.expression(call.children[2], scope, top)
         span = self.expression(call.children[3], scope, top)
         bind = lambda name, value, mutable=False: Node("bind", token, name, [value], {"mutable": mutable, "type": None, "task_follow_up": True})
         start = Node("binary", token, "+", [self.now(token, Node("name", token, names[0])), span])
         first = bind(names[0], clock)
-        follow = [bind(names[1], start), bind(names[2], self.expired(scope, token, names), True)]
+        live = self.live_deadline(token, Node("name", token, names[0]), Node("name", token, names[1]))
+        follow = [bind(names[1], start), bind(names[3], live), bind(names[2], self.expired(scope, token, names), True)]
         scope.deadline = names
         for name, token_bind in scope.tokens:
             token_bind.attrs["mutable"] = True
@@ -409,7 +476,7 @@ class _Rewriter:
         return first, follow
 
     def expired(self, scope, token, names=None):
-        clock, deadline, _ = names or scope.deadline
+        clock, deadline, _, _ = names or scope.deadline
         return Node("binary", token, ">=", [self.now(token, Node("name", token, clock)), Node("name", token, deadline)])
 
     def refresh_deadline(self, scope, token):
