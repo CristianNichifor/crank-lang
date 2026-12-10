@@ -439,7 +439,11 @@ with today's loader as `import base.atomic.{...}`, which maps onto
 `base:atomic`. Differences from section 3 that the rest of S1 removes:
 mutating operations take `mut` cells (not read-only borrows), unit
 variants are written `Order.relaxed()`, native C uses plain accesses
-rather than `stdatomic.h`, and E760-E768 are not yet checked. The Wasm
+rather than `stdatomic.h`, and E760-E768 are not yet checked. The cell's
+field is `private`, so projection, equality and destructuring outside the
+module are already rejected, as E206 rather than E764
+(`tests/reject/atomic-cell-projection.uni`, `atomic-cell-equality.uni`);
+copying a cell (E761) is still accepted. The Wasm
 modules for that test decode with `llvm-objdump -d` to no atomic opcode
 and have no shared memory flag (Direct Wasm limits `01 01 01`, Clang Wasm
 `00 01`).
