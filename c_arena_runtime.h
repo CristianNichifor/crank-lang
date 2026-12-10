@@ -1,6 +1,13 @@
 /* Explicit allocation-domain runtime. Tags route live blocks; static lifetime
    checks, not generations, establish validity after storage reuse. */
 #define UNI_ALLOCATION_LIMIT (64ULL * 1024ULL * 1024ULL)
+#if defined(UNI_ALLOC_PROFILE) && !defined(__wasm__) && !defined(UNI_FREESTANDING)
+#define UNI_ALLOC_PROFILE_ALLOCATE(domain,bytes) uni_alloc_profile_allocate(domain,bytes)
+#define UNI_ALLOC_PROFILE_RELEASE(domain,bytes) uni_alloc_profile_release(domain,bytes)
+#else
+#define UNI_ALLOC_PROFILE_ALLOCATE(domain,bytes) ((void)0)
+#define UNI_ALLOC_PROFILE_RELEASE(domain,bytes) ((void)0)
+#endif
 #define UNI_ARENA_GENERATION_MAX 0x7ffffffU
 #define UNI_ARENA_OWNED_BACKING 0x80000000U
 UNI_RUNTIME_STORAGE uni_u64 uni_live_allocations UNI_RUNTIME_INIT(= 0);
@@ -48,6 +55,7 @@ static void *uni_allocate(uni_u64 bytes) {
     block->next=0;
 #endif
     block->size=bytes; block->state=0; ++uni_live_allocations;
+    UNI_ALLOC_PROFILE_ALLOCATE(0,bytes);
     return block+1;
 }
 #endif
@@ -60,12 +68,14 @@ static void uni_release(void *pointer) {
         uni_arena_slot *slot=uni_arena_lookup(token);
         if (!slot->live) uni_trap();
         --slot->live; block->state|=1; --uni_live_allocations;
+        UNI_ALLOC_PROFILE_RELEASE(1,block->size);
         return;
     }
 #ifdef UNI_REGION_ONLY
     uni_trap();
 #else
     block->state=1; --uni_live_allocations;
+    UNI_ALLOC_PROFILE_RELEASE(0,block->size);
 #ifdef __wasm__
     block->next=uni_domain_free; uni_domain_free=(uni_u32)(unsigned long)block;
 #else
@@ -110,6 +120,7 @@ static void *uni_arena_allocate(uni_u64 token, uni_u64 bytes) {
     uni_domain_block *block=(uni_domain_block *)(slot->backing+slot->used);
     block->size=payload; block->next=0; block->state=(uni_u32)token<<1;
     slot->used+=charge; ++slot->live; ++uni_live_allocations;
+    UNI_ALLOC_PROFILE_ALLOCATE(1,payload);
     return block+1;
 }
 static uni_u32 uni_allocation_domain(void *original) {

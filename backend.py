@@ -521,8 +521,26 @@ class CBackend:
             if byte_slices:
                 self.line("#ifndef __wasm__")
                 self.line('_Static_assert(sizeof(size_t) >= sizeof(uni_u64), "slice length does not fit size_t");')
-                self.line(f"{out} = {out} && ({length} == 0 || "
-                          f"memcmp(({a}).data, ({b}).data, (size_t){length}) == 0);")
+                # Keys are mostly short: up to 16 bytes compare as two
+                # overlapping words inline instead of calling libc.
+                self.line(f"if ({out} && {length} != 0) {{")
+                self.line(f"    const uni_u8 *uni_p = ({a}).data, *uni_q = ({b}).data; size_t uni_n = (size_t){length};")
+                self.line("    if (uni_n > 16) {")
+                self.line(f"        {out} = memcmp(uni_p, uni_q, uni_n) == 0;")
+                self.line("    } else if (uni_n >= 8) {")
+                self.line("        uni_u64 uni_a, uni_b, uni_c, uni_d;")
+                self.line("        __builtin_memcpy(&uni_a, uni_p, 8); __builtin_memcpy(&uni_b, uni_q, 8);")
+                self.line("        __builtin_memcpy(&uni_c, uni_p + uni_n - 8, 8); __builtin_memcpy(&uni_d, uni_q + uni_n - 8, 8);")
+                self.line(f"        {out} = ((uni_a ^ uni_b) | (uni_c ^ uni_d)) == 0;")
+                self.line("    } else if (uni_n >= 4) {")
+                self.line("        uni_u32 uni_a, uni_b, uni_c, uni_d;")
+                self.line("        __builtin_memcpy(&uni_a, uni_p, 4); __builtin_memcpy(&uni_b, uni_q, 4);")
+                self.line("        __builtin_memcpy(&uni_c, uni_p + uni_n - 4, 4); __builtin_memcpy(&uni_d, uni_q + uni_n - 4, 4);")
+                self.line(f"        {out} = ((uni_a ^ uni_b) | (uni_c ^ uni_d)) == 0;")
+                self.line("    } else {")
+                self.line(f"        {out} = uni_p[0] == uni_q[0] && uni_p[uni_n >> 1] == uni_q[uni_n >> 1] && uni_p[uni_n - 1] == uni_q[uni_n - 1];")
+                self.line("    }")
+                self.line("}")
                 self.line("#else")
             index = self.fresh("eq")
             self.line(f"for (uni_u64 {index}=0; {out} && {index}<{length}; ++{index}) {{")
@@ -1296,7 +1314,22 @@ class CBackend:
                     if plan.result.signed:
                         low = self.numeric_literal(plan.result.bounds.lower // 2, Ty(ty))
                         bad += f" || a < {low}"
-                    body += f"for ({c} i=0; i<b; ++i) {{ if ({bad}) uni_trap(); a *= 2; }} return a;"
+                    if bounds.lower >= 0 and bounds.upper <= plan.result.bits:
+                        # a * 2**b fits exactly when a lies within the type's
+                        # bounds shifted right by b; no doubling loop needed.
+                        top = self.numeric_literal(plan.result.bounds.upper - 1, Ty(ty))
+                        overflows = f"a > ({top} >> b)"
+                        if plan.result.signed:
+                            overflows += f" || a < -({top} >> b) - 1"
+                        # Clang Wasm keeps the loop: the shorter body shifts
+                        # its inlining of callers and costs more there.
+                        body += ("\n#ifdef __wasm__\n"
+                                 f"for ({c} i=0; i<b; ++i) {{ if ({bad}) uni_trap(); a *= 2; }} return a;"
+                                 "\n#else\n"
+                                 f"if ({overflows}) uni_trap(); return ({c})((unsigned long long)a << b);"
+                                 "\n#endif\n")
+                    else:
+                        body += f"for ({c} i=0; i<b; ++i) {{ if ({bad}) uni_trap(); a *= 2; }} return a;"
                 else:
                     body += "return a >> b;"
             elif CheckKind.DIVISION_ZERO in checks:
@@ -1524,6 +1557,10 @@ def target_cpu_option(target_cpu, target, optimize):
     raise ValueError(f"--target-cpu is not supported on host architecture {machine}")
 
 
+# Set only by uni.py profile --alloc; the define selects the runtime hook.
+NATIVE_ALLOC_PROFILE = False
+
+
 def build(checker, output, target="both", optimize=False, *, native_artifact=None,
           profile="hosted", wasm_memory_pages=None, native_lto="none",
           foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None):
@@ -1721,6 +1758,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         # The flag is part of every object's compile command, so it is part of
         # every object cache key; the default stays a portable build.
         native_common += target_cpu_option(target_cpu, target, optimize)
+        if NATIVE_ALLOC_PROFILE: native_common.append("-DUNI_ALLOC_PROFILE")
         link_options = lto_link_options(native_lto)
         if native_lto != "none":
             native_common.append("-flto=" + native_lto)
