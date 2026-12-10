@@ -2,7 +2,8 @@ import core.host.{Host}
 import core.io.{read_stream, write_stream}
 
 fn main(host: Host) -> !void {
-    let input = try read_stream(host.stdin)
+    mut space = system_allocator()
+    let input = try read_stream(host.stdin, mut space)
     try write_stream(host.stdout, input)
     try write_stream(host.stdout, [4]u8 { 111, 117, 116, 10 })
     try write_stream(host.stderr, [4]u8 { 101, 114, 114, 10 })
