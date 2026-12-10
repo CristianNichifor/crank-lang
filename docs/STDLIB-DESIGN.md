@@ -95,7 +95,8 @@ fn main(host: Host) -> !void {
 | Revocable by scope | Affine owners: the handle closes at last use through the existing cleanup plans (`backend_cleanup.py`). Borrowed `ref` access cannot outlive the owner (`origins.py`). |
 
 Types: `Host` has public fields `args: Args`, `env: Env`, `stdin`, `stdout`,
-`stderr: Stream`, `fs: Dir`, `clock: Clock`, `exit: Exit`, each of a
+`stderr: Stream`, `fs: Dir`, `clock: Clock`, `exit: Exit`, and `threads: Threads`
+(the authority behind D4's `spawn_pool(host.threads, n)`), each of a
 private-field type. Every leaf is `{ handle: i32, rights: u32 }`: 8 bytes,
 passed like any small record.
 
@@ -409,10 +410,20 @@ experimental flag and are enabled together, so no backend disagrees on
    records its counts beside the benchmark programs and its status in
    ROADMAP.md, negative results included.
 
-## 12. Open questions
+## 12. Decided (2026-12-10)
 
-- Typed error codes instead of strings (module resolution wants to match
-  `not found`); depends on the error design.
-- Rights as comptime type parameters (`Dir(ReadOnly)`), making
-  `capability denied` a compile error; deferred until traits settle.
-- Windows handles, seek and memory-mapped files are not designed here.
+From [DESIGN-ORDER.md](DESIGN-ORDER.md) section 5:
+
+- D3-1: typed error codes replace strings, as one error-enum design shared
+  with D5 `result<T, E>` and the D6 resolver, decided before D3.2 fixes the
+  error table.
+- D3-2: rights as comptime type parameters (`Dir(ReadOnly)`) wait until D1
+  lands; the run-time mask stays, measured by `file-index`.
+- D3-3: Windows handles, seek and memory-mapped files are out of scope and
+  recorded as not designed.
+- D3-4: WASI 0.2 is the interface; preview 1 imports are an interim lowering
+  removed at D5.8.
+- D3-5: `print` stays capability-free as a diagnostic channel only;
+  freestanding keeps rejecting it (recorded exception to principle 5).
+- D3-6: D3.1 starts after the performance close-out, as ROADMAP says.
+- X-2: one `core.option.Option(T)` lands in stage 1.
