@@ -57,13 +57,14 @@ class AttributionTests(unittest.TestCase):
         self.assertEqual(dict(counts), {'u_function_0': 2, 'u_function_1': 1, 'malloc@libc.so.6': 1,
                                         '[libc.so.6]': 1, '[unknown]': 1})
 
-    def test_crank_symbols_follow_ir_order(self):
+    def test_crank_symbols_follow_function_names(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'module.ir.json'
             path.write_text('{"functions": [{"value": "build"}, {"value": "check"}]}')
             names = profile.crank_symbols(path)
-        self.assertEqual(names['u_function_0'], 'build')
-        self.assertEqual(names['u_function_1'], 'check')
+        from native_build import internal_function_symbol
+        self.assertEqual(names[internal_function_symbol('build')], 'build')
+        self.assertEqual(names[internal_function_symbol('check')], 'check')
         self.assertEqual(names['uni_check'], 'check')
 
     def test_binary_trees_mapping(self):

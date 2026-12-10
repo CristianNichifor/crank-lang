@@ -78,6 +78,95 @@ class NativeLTOTests(unittest.TestCase):
         self.assertEqual(len(self.compile(target="both", native_lto="thin")), 4)
         self.assertEqual(self.compile(native_lto="thin"), [])
 
+    def test_thin_link_reuses_cached_backends_of_unchanged_modules(self):
+        self.main.write_text('import dep.{twice}\nfn main()->i32 {return twice(11)}')
+        self.dep.write_text('export fn twice(n:i32)->i32 {return n * 2}\nexport fn other(n:i32)->i32 {return n + 1}')
+        self.compile(optimize=True, native_lto="thin")
+        first = native_build.thinlto_cache_entries(self.output)
+        self.assertTrue(first)
+        self.execute(22)
+        self.compile(optimize=True, native_lto="thin")
+        self.assertEqual(native_build.thinlto_cache_entries(self.output), first)
+        # Editing a function nothing imports rebuilds its module's backend
+        # only; the runtime, entry and importing modules keep their entries.
+        self.dep.write_text('export fn twice(n:i32)->i32 {return n * 2}\nexport fn other(n:i32)->i32 {return n + 2}')
+        self.compile(optimize=True, native_lto="thin")
+        added = native_build.thinlto_cache_entries(self.output) - first
+        self.assertTrue(added)
+        self.assertLess(len(added), len(first))
+        self.execute(22)
+
+    def test_profile_counts_backend_jobs_not_reused(self):
+        from compiler_profile import CompilerProfiler
+        with CompilerProfiler() as profile:
+            self.compile(optimize=True, native_lto="thin")
+        self.assertGreater(profile.counters["native_thinlto_backends_compiled"], 0)
+        with CompilerProfiler() as profile:
+            self.compile(optimize=True, native_lto="thin")
+        self.assertEqual(profile.counters["native_thinlto_backends_compiled"], 0)
+        with CompilerProfiler() as profile:
+            self.compile(optimize=True)
+        self.assertNotIn("native_thinlto_backends_compiled", profile.counters)
+
+    def test_staged_thin_link_publishes_cache_entries_only_on_success(self):
+        self.compile(optimize=True, native_lto="thin")
+        before = native_build.thinlto_cache_entries(self.output)
+        build(self.checker(), self.output, target="wasm", wasm_memory_pages=3)
+        self.dep.write_text('export fn twice(n:i32)->i32 {return n * 3}')
+        real_run = subprocess.run
+        def fail_link(command, **kwargs):
+            if "-shared" in command:
+                raise subprocess.CalledProcessError(1, command, stderr="injected LTO link failure")
+            return real_run(command, **kwargs)
+        with patch("backend.subprocess.run", side_effect=fail_link):
+            with self.assertRaises(subprocess.CalledProcessError):
+                build(self.checker(), self.output, target="both", optimize=True, native_lto="thin")
+        self.assertEqual(native_build.thinlto_cache_entries(self.output), before)
+        self.compile(target="both", optimize=True, native_lto="thin")
+        self.assertLess(before, native_build.thinlto_cache_entries(self.output))
+        self.execute(33)
+
+    def test_single_call_shared_functions_are_marked_for_inlining(self):
+        self.dep.write_text('export fn once(n:i32)->i32 {return n * 2}\n'
+                            'export fn twice(n:i32)->i32 {return n + 1}')
+        self.main.write_text('import dep.{once,twice}\n'
+                             'fn main()->i32 {return once(twice(10)) - twice(0) + 1}')
+        emitter = CBackend(self.checker())
+        emitter.generate()
+        marked = [line for body in emitter.native_modules.values()
+                  for line in body.splitlines() if "UNI_SINGLE_CALL" in line]
+        once = emitter.function_symbols[next(name for name in emitter.ir.functions if name.endswith("once"))]
+        twice = emitter.function_symbols[next(name for name in emitter.ir.functions if name.endswith("twice"))]
+        self.assertTrue(any(once + "(" in line for line in marked))
+        self.assertFalse(any(twice + "(" in line for line in marked))
+        self.compile(optimize=True, native_lto="thin")
+        self.execute(22)
+        self.compile()
+        self.execute(22)
+
+    def test_new_shared_function_recompiles_only_units_that_use_it(self):
+        other = self.root / "other.uni"
+        other.write_text('export fn three()->i32 {return 3}')
+        self.main.write_text('import dep.{twice}\nimport other.{three}\n'
+                             'fn main()->i32 {return twice(11) + three() - 3}')
+        self.compile()
+        self.execute(22)
+        self.dep.write_text('export fn twice(n:i32)->i32 {return n * 2}\n'
+                            'export fn plus(n:i32)->i32 {return n + 1}')
+        self.main.write_text('import dep.{twice,plus}\nimport other.{three}\n'
+                             'fn main()->i32 {return plus(twice(11)) - 1 + three() - 3}')
+        # dep defines the new shared function and main calls it; the runtime,
+        # other and the entry keep their objects.
+        self.assertEqual(len(self.compile()), 2)
+        self.execute(22)
+
+    def test_thin_cache_options_stay_out_of_object_keys(self):
+        self.compile(optimize=True, native_lto="thin")
+        self.assertFalse(any("thinlto-cache" in option for option in self.report["link"]["options"]))
+        self.assertFalse(any("thinlto-cache" in option for option in self.report["command"]))
+        self.assertEqual(native_build.thinlto_cache_options("full", self.output), [])
+        self.assertEqual(native_build.thinlto_cache_options("none", self.output), [])
+
     def test_invalid_selection_fails_before_creating_output(self):
         for target, mode in (("native", "bad"), ("wasm", "thin")):
             with self.assertRaises(ValueError):

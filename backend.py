@@ -85,8 +85,13 @@ class CBackend:
         # Internal functions a caller-supplied native entry references; they
         # keep hidden external linkage instead of unit-local static linkage.
         self.native_shared_functions = set()
-        self.function_symbols = {name: "uni_" + name if name in external else f"u_function_{i}"
-                                 for i, name in enumerate(self.ir.functions)}
+        from native_build import internal_function_symbol
+        self.function_symbols = {
+            name: "uni_" + name if name in external
+            else internal_function_symbol(name, fn.attrs.get("specialization_identity"))
+            for name, fn in self.ir.functions.items()}
+        if len(set(self.function_symbols.values())) != len(self.function_symbols):
+            raise ValueError("Two functions map to one C symbol")
         integers = {"bool", "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize"}
         self.internal_results = {
             name for name, fn in self.ir.functions.items()
@@ -218,6 +223,28 @@ class CBackend:
         result = self.ctype(fn.attrs['return'])
         if fn.value in self.internal_results: result = f"UNI_IRES({result})"
         return f"{linkage}{result} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
+    def single_call_functions(self):
+        # Functions with exactly one call site in the IR, not calling
+        # themselves and not kept out of line as growth paths. One unit
+        # inlines them through Clang's single-use static bonus; split units
+        # mark them UNI_SINGLE_CALL to keep that inlining under ThinLTO.
+        if "_single_call" not in self.__dict__:
+            from arena_provenance import walk
+            counts, recursive = {}, set()
+            for caller in self.ir.functions.values():
+                for node in walk(caller):
+                    if node.kind != "call":
+                        continue
+                    callee = self.ir.call_parts(node)[0]
+                    if callee not in self.ir.functions:
+                        continue
+                    counts[callee] = counts.get(callee, 0) + 1
+                    if callee == caller.value:
+                        recursive.add(callee)
+            self._single_call = {name for name, count in counts.items()
+                                 if count == 1 and name not in recursive
+                                 and not self.grows_storage(self.ir.functions[name])}
+        return self._single_call
     def grows_storage(self, fn):
         # A function that calls buffer_grow is a growth slow path (map insert,
         # rehash). Inlined, it swells every caller past Clang's inline budget,
@@ -1607,17 +1634,28 @@ class CBackend:
             if fn.value in self.external_functions:
                 return text
             if fn.value in shared:
-                return '__attribute__((visibility("hidden"))) ' + text
+                single = "UNI_SINGLE_CALL " if fn.value in self.single_call_functions() else ""
+                return single + '__attribute__((visibility("hidden"))) ' + text
             return "static " + text
-        native_signatures = [native_linkage(fn, signature)
+        # The common header declares only the shared functions the prelude
+        # itself names. Every unit declares the shared functions it defines or
+        # calls, so adding or changing a shared function's signature changes
+        # only the units that use it, not every object key.
+        shared_signatures = {fn.value: native_linkage(fn, signature) + ";"
                              for fn, signature in zip(self.ir.functions.values(), signatures)
-                             if fn.value in shared]
-        self.native_header = prelude + "\n".join(native_signatures) + "\n"
+                             if fn.value in shared}
+        def declarations(names):
+            return [text for name, text in shared_signatures.items() if name in names]
+        self.native_header = prelude + "\n".join(declarations(referenced(prelude))) + "\n"
         self.native_modules = {}
         for name, parts in native_modules.items():
+            used = {fn.value for fn, _, _ in parts}
+            for _, body, _ in parts:
+                used |= referenced(body)
             local = [native_linkage(fn, signature) + ";" for fn, _, signature in parts if fn.value not in shared]
-            self.native_modules[name] = "\n".join(local + [native_linkage(fn, body) for fn, body, _ in parts]) + "\n"
-        self.native_entry = native_entry
+            self.native_modules[name] = "\n".join(declarations(used) + local
+                                                  + [native_linkage(fn, body) for fn, body, _ in parts]) + "\n"
+        self.native_entry = "\n".join(declarations(referenced(native_entry))) + "\n" + native_entry
         source="/* Generated from unified.typed-ir.v2. */\n"+prelude+"\n".join(signatures+bodies)+"\n"
         return source,manifest
 
@@ -1854,6 +1892,22 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
                                     link_options=link_options)
         links = []
         objects = [*objects, *foreign_objects]
+        # ThinLTO keeps per-module objects and still inlines across modules at
+        # link time; LLD's persistent backend cache then skips optimizing and
+        # code-generating modules whose bitcode and imports are unchanged.
+        # Staged builds link against a seeded copy and publish new entries
+        # with the object cache.
+        from native_build import thinlto_cache_options, thinlto_cache_entries, seed_thinlto_cache
+        from compiler_profile import active as active_profile
+        if native_lto == "thin" and debug_dir is not None:
+            seed_thinlto_cache(debug_dir, output)
+        cache_options = thinlto_cache_options(native_lto, output)
+        if cache_options:
+            # Backend jobs honour the same bound as object compiles.
+            from native_build import native_jobs
+            cache_options.append(f"-Wl,--thinlto-jobs={native_jobs()}")
+        cached_before = thinlto_cache_entries(output) if cache_options else set()
+        link_options = [*link_options, *cache_options]
         if native_artifact != "exe":
             dest=output/"module.so"
             links.append([*native_common,*link_options,*map(str,objects),"-shared","-fPIC",*(["-Wl,--no-undefined"] if foreign_inputs else []),"-lm","-o",str(dest)])
@@ -1876,6 +1930,9 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
             else:
                 for command in links:
                     link(command)
+        if cache_options:
+            added = len(thinlto_cache_entries(output) - cached_before)
+            if active_profile(): active_profile().add_counter("native_thinlto_backends_compiled", added)
         if foreign_inputs:
             from native_build import tool_identity, link_tool_identity, content_key, digest_file
             receipt = {"format": "unified.native-foreign.v1", "foreign_objects": list(foreign_inputs),

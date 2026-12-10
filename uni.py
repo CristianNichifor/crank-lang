@@ -222,7 +222,8 @@ def main():
     s.add_argument("--target-cpu", metavar="NAME",
                    help="Native release only: tune for a CPU (Clang -march/-mcpu, e.g. native, x86-64-v3); default portable")
     s.add_argument("--native-lto", choices=["none", "thin", "full"], default="none",
-                   help="Optional native link-time optimization through LLD (default: none)")
+                   help="Optional native link-time optimization through LLD (default: none); "
+                        "thin keeps per-module reuse through a persistent ThinLTO backend cache")
     s.add_argument("--wasm-fuse-try-push", action=argparse.BooleanOptionalAction, default=None,
                    help="Immediate try-push fusion; direct Wasm only, default on")
     s.add_argument("--wasm-backend", choices=["clang", "direct"], default="clang",
