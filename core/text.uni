@@ -97,7 +97,10 @@ export fn hash_bytes_unstable(bytes: []u8) -> u64 {
         h = (h * 31 + bytes[i] as u64) % 1000000007
         i += 1
     }
-    for byte in bytes[i..n] { h = h * 31 + byte as u64 }
+    while i < n {
+        h = h * 31 + bytes[i] as u64
+        i += 1
+    }
     return h % 1000000007
 }
 
