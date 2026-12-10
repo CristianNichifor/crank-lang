@@ -857,6 +857,11 @@ class MemoryEmitter(FunctionEmitter):
             source, index = n.children
             source_type = source.attrs["resolved"]
             fields = self.cached_slice(source)
+            if n.attrs.get("proof") == "slab-brand":
+                # The brand proof gives id < len (SPEC "Proven check elision").
+                if fields is not None:
+                    return self.cached_element(fields, source_type, self.index_value(index))
+                return self.element(self.base_place(source), source_type, self.index_value(index))
             proven = self.proven_index(source, index) if fields is not None else None
             if proven is not None:
                 return self.cached_element(fields, source_type, proven)
