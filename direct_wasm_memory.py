@@ -8,7 +8,7 @@ pointer. Export wrappers in direct_wasm reset it after traps. Internal calls nev
 reset it. Host I/O can run with active guest frames. The supplied host adapter
 guards against synchronous reentry into the same instance.
 """
-from frontend import Ty, VOID, BOOL
+from frontend import Ty, VOID, BOOL, INT_CHECKED_INTRINSICS
 from liveness import expression_children
 from backend_sequence import plan_call, Parameter, StepKind
 from wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_BOTTOM, STACK_TOP, ALIGNMENT
@@ -1133,6 +1133,20 @@ class MemoryEmitter(FunctionEmitter):
                     # The full slab propagates straight from the push, so no
                     # result is built for the id to be read back from.
                     return self.push_buffer(source, args[0].children[0], args[1], propagate=True, full="slab full")
+            if (source.kind == "call" and self.fn.attrs["return"].name == "error"
+                    and self.backend.ir.call_parts(source)[0] in INT_CHECKED_INTRINSICS):
+                # The overflow flag branches straight to the propagated failure; no result is built.
+                name, args = self.backend.ir.call_parts(source)
+                code, value, overflow = self.checked_arithmetic(name, args, ty)
+                code += overflow + OP["if"] + BLOCK_VOID
+                target = self.fn.attrs["return"]
+                if self.ires:
+                    code += self.ires_finish(self.ires_static("integer overflow", source), const(1, "i32"))
+                else:
+                    code += self.zero(local_get(0), target)
+                    code += self.write_static_failure(local_get(0), target, "integer overflow", source)
+                    code += self.emit_unwind(0) + self.epilogue() + OP["return"]
+                return code + OP["end"] + local_get(value)
             if (self.backend.fuse_try_push and ty == VOID and source_type == Ty("error", VOID) and source.kind == "call"
                     and self.fn.attrs["return"].name == "error"):
                 name, args = self.backend.ir.call_parts(source)

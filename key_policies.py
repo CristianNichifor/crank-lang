@@ -1,8 +1,8 @@
 """Nominal, statically bound key policies; no runtime function values."""
-from frontend import BOOL, VOID, Fault, Node, Ty, expression_children, type_operand
+from frontend import BOOL, VOID, Fault, Node, Ty, expression_children, type_operand, NUMERIC_INTRINSICS
 
 INTRINSICS = frozenset({'key_hash', 'key_equal', 'key_policy_check'})
-PURE_INTRINSICS = frozenset({'assert', 'assert_eq', 'fail', 'sqrt', 'wrapping_add', 'wrapping_mul', 'load_u64_le', 'load_u32_le', 'view'})
+PURE_INTRINSICS = frozenset({'assert', 'assert_eq', 'fail', 'sqrt', 'wrapping_add', 'wrapping_mul', 'load_u64_le', 'load_u32_le', 'f64_to_bits', 'f32_to_bits', 'view'}) | NUMERIC_INTRINSICS
 
 
 def parse_declaration(parser, token):

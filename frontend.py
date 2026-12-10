@@ -263,8 +263,39 @@ BYTEBUF_INSPECTION_INTRINSICS = {"bytebuf_len", "bytebuf_capacity"}
 BYTEBUF_INTRINSICS = BYTEBUF_MUTATION_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS | {
     "bytebuf_with_capacity", "bytebuf_with_capacity_in", "bytebuf_into_bytes",
 }
+# base:int and base:float operations, spelled qualified at the call site.
+INT_BINARY_INTRINSICS = frozenset({"int.wrapping_add", "int.wrapping_sub", "int.wrapping_mul", "int.rotate_left", "int.rotate_right",
+                                   "int.wrapping_shift_left", "int.saturating_add", "int.saturating_sub", "int.saturating_mul",
+                                   "int.floor_div", "int.floor_rem", "int.checked_add", "int.checked_sub", "int.checked_mul"})
+def constant_integer(n):
+    """The exact value of an integer literal expression built from + - * and negation, else None."""
+    if n.kind == "literal": return n.value if type(n.value) is int else None
+    if n.kind == "prefix" and n.value == "-":
+        value = constant_integer(n.children[0])
+        return None if value is None else -value
+    if n.kind == "binary" and n.value in {"+", "-", "*"}:
+        a, b = (constant_integer(child) for child in n.children)
+        if a is None or b is None: return None
+        return a + b if n.value == "+" else a - b if n.value == "-" else a * b
+    return None
+# Return !T, failing with "integer overflow" where the exact result leaves the type.
+INT_CHECKED_INTRINSICS = frozenset({"int.checked_add", "int.checked_sub", "int.checked_mul"})
+# Return a checker-owned record per unsigned type: int.Carry(T) {value, carry}, int.Wide(T) {low, high}.
+INT_WIDE_INTRINSICS = frozenset({"int.add_carry", "int.mul_wide"})
+INT_WIDE_RECORDS = {"Carry": (("value", None), ("carry", "bool")), "Wide": (("low", None), ("high", None))}
+INT_WIDE_RECORD_NAME = re.compile(r"int\.(Carry|Wide)\((u32|u64)\)")
+INT_UNARY_INTRINSICS = frozenset({"int.count_ones", "int.leading_zeros", "int.trailing_zeros", "int.byte_swap"})
+# Take a type operand and fold to a constant in the checker, so no backend sees them.
+INT_TYPE_INTRINSICS = frozenset({"int.min_value", "int.max_value"})
+# The second operand is a count that must be in 0..width-1, or a divisor that must be nonzero.
+INT_COUNT_INTRINSICS = frozenset({"int.rotate_left", "int.rotate_right", "int.wrapping_shift_left"})
+INT_DIVISION_INTRINSICS = frozenset({"int.floor_div", "int.floor_rem"})
+TRAPPING_NUMERIC_INTRINSICS = INT_COUNT_INTRINSICS | INT_DIVISION_INTRINSICS
+FLOAT_INTRINSICS = frozenset({"float.sqrt"})
+NUMERIC_INTRINSICS = INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS | INT_TYPE_INTRINSICS | FLOAT_INTRINSICS | INT_WIDE_INTRINSICS
+NUMERIC_INTRINSIC_INTEGERS = frozenset({"i32", "i64", "u32", "u64"})
 RESERVED_DECLARATIONS = TYPES | {"key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "sqrt", "context",
-                                 "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le",
+                                 "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "f64_to_bits", "f32_to_bits",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations", "identity_token",
                                  "buffer_capacity", "Buffer", "read_stdin", "write_stdout",
                                  "view", "IO", "Slab", "Id"} | SLAB_INTRINSICS | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
@@ -770,6 +801,11 @@ class Parser:
             self.expect("]")
             return Ty("array", self.typ(), length if length.symbols else length.constant)
         name = self.ident().text
+        if name == "int" and self.t.text == ".":
+            # A checker-owned base:int record, spelled qualified: int.Carry(u64), int.Wide(u32).
+            self.take(); kind = self.ident().text
+            self.expect("("); element = self.typ(); self.expect(")")
+            return Ty(f"int.{kind}({element})")
         if name == "Buffer":
             self.expect("("); element = self.typ(); self.expect(")")
             return Ty("buffer", element)
@@ -1176,6 +1212,9 @@ class Parser:
                 continue
             if text == "." and 14 >= minimum:
                 self.take(); name = self.ident()
+                qualified = f"{n.value}.{name.text}" if n.kind == "name" else ""
+                if qualified in NUMERIC_INTRINSICS and tokens[self.pos].text == "(":
+                    n = Node("name", name, qualified); continue
                 n = Node("member", name, name.text, [n]); continue
             if text == "[" and 14 >= minimum:
                 self.take(); idx = self.expr()
@@ -1310,7 +1349,18 @@ class Checker:
                 if not size.terms: affine.concrete(size,node.token,affine.MAX_ARRAY)
             self.valid_type(ty.elem, node)
         elif ty.name not in TYPES and ty.name not in self.records and ty.name not in self.generics:
-            self.fail("E102", f"Unknown type {ty}", node)
+            match = INT_WIDE_RECORD_NAME.fullmatch(ty.name)
+            if match is None: self.fail("E102", f"Unknown type {ty}", node)
+            self.wide_record(match[1], Ty(match[2]))
+    def wide_record(self, kind, element):
+        """Inject int.Carry(T) or int.Wide(T) the first time it is used, so other programs are unchanged."""
+        name = f"int.{kind}({element})"
+        if name not in self.records:
+            token = self.program.token
+            fields = [Node("field", token, field, attrs={"type": Ty(ty) if ty else element, "mutable": False, "private": False})
+                      for field, ty in INT_WIDE_RECORDS[kind]]
+            self.records[name] = Node("type", token, name, fields, {"display_name": name, "module_id": 0})
+        return Ty(name)
 
     STORAGE_LEVELS = 64
 
@@ -1483,6 +1533,32 @@ class Checker:
         return all((declaration.kind == "enum" and field.attrs["type"] == VOID)
                    or self.printable(field.attrs["type"], visiting)
                    for field in declaration.children)
+    def typed_constant(self, n, want):
+        """Type a + - * expression over integer literals by its context, else None.
+
+        Without this the literals default to i32, so an i64 or u64 constant
+        expression fails as an i32 literal range error instead of E382."""
+        if (want is None or want.name not in _INTEGER_RANGES or is_id(want) or want.elem is not None
+                or n.kind != "binary" or n.value not in {"+", "-", "*"}):
+            return None
+        exact = constant_integer(n)
+        if exact is None: return None
+        low, high = _INTEGER_RANGES[want.name]
+        if not low <= exact <= high:
+            self.fail("E382", f"Constant {n.value} overflows {want} and always traps", n,
+                      f"The exact result {exact} is outside {low}..{high}; use int.wrapping_{ {'+': 'add', '-': 'sub', '*': 'mul'}[n.value]} for modular arithmetic.")
+        def resolve(node):
+            if node.kind == "prefix" and node.children[0].kind == "literal":
+                node.attrs["resolved"] = node.children[0].attrs["resolved"] = want
+                return
+            # Every intermediate is a sub-range of the checked operands only if it fits too.
+            value = constant_integer(node)
+            if not low <= value <= high:
+                self.fail("E382", f"Constant {node.value} overflows {want} and always traps", node)
+            node.attrs["resolved"] = want
+            for child in node.children: resolve(child)
+        resolve(n)
+        return want
     def expect_type(self, want, got, node):
         if got.name == 'ref' and want.name in _SCALAR_NAMES:
             got = self.read_through(node, got)
@@ -1830,7 +1906,7 @@ class Checker:
             if (init.kind == "prefix" and init.value == "mut") or n.attrs.get("alias_mutable"):
                 self.check_alias_bind(n, init)
                 return
-            ty = self.expr(n.children[0], readonly_slice=declared is not None and declared.name == "slice")
+            ty = self.typed_constant(n.children[0], declared) or self.expr(n.children[0], readonly_slice=declared is not None and declared.name == "slice")
             want = declared or ty
             self.valid_type(want, n, allow_slice=True)
             if (want.name == "slice" or borrowed_type(want)) and n.attrs["mutable"]:
@@ -1845,10 +1921,11 @@ class Checker:
         elif n.kind == "assign":
             left, right = n.children
             ty = self.expr(left); self.mutable(left)
-            self.expect_type(ty, self.expr(right), right)
+            self.expect_type(ty, self.typed_constant(right, ty) or self.expr(right), right)
             if n.value != "=" and ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Compound assignment requires numeric operands", n)
         elif n.kind == "return":
-            got = self.expr(n.children[0], readonly_slice=self.ret.name == "slice") if n.children else VOID
+            got = (self.typed_constant(n.children[0], self.ret.elem if self.ret.name == "error" else self.ret)
+                   or self.expr(n.children[0], readonly_slice=self.ret.name == "slice")) if n.children else VOID
             if n.children: self.expect_type(self.ret, got, n.children[0])
             elif self.ret not in {VOID, Ty("error", VOID)}: self.fail("E103", f"Expected a return value of type {self.ret}", n)
         elif n.kind in {"expr", "defer"}:
@@ -2127,6 +2204,13 @@ class Checker:
             if at.name not in NUMBERS and at.name not in self.generics: self.fail("E103", "Arithmetic requires numeric operands", n)
             if n.value in {"&", "|", "^", "<<", ">>", "%"} and at.name.startswith("f"):
                 self.fail("E103", "Operator requires integer operands", n)
+            if n.value in {"+", "-", "*"} and re.fullmatch(r"[iu](8|16|32|64)", at.name):
+                exact = constant_integer(n)
+                bits = int(at.name[1:])
+                low, high = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if at.name[0] == "i" else (0, (1 << bits) - 1)
+                if exact is not None and not low <= exact <= high:
+                    self.fail("E382", f"Constant {n.value} overflows {at} and always traps", n,
+                              f"The exact result {exact} is outside {low}..{high}; use int.wrapping_{ {'+': 'add', '-': 'sub', '*': 'mul'}[n.value]} for modular arithmetic.")
             return at
         self.fail("E199", f"Unsupported expression {k}", n)
     def call_parts(self, n):
@@ -2347,11 +2431,64 @@ class Checker:
         if name == "live_allocations":
             if args: self.fail("E108", "live_allocations takes no arguments", n)
             return Ty("usize")
+        if name in INT_TYPE_INTRINSICS:
+            operand = args[0] if len(args) == 1 else None
+            if operand is None or operand.kind != "name" or operand.value not in NUMERIC_INTRINSIC_INTEGERS:
+                self.fail("E380", f"{name} expects one integer type", operand or n,
+                          f"It accepts {', '.join(sorted(NUMERIC_INTRINSIC_INTEGERS))}.")
+            ty = Ty(operand.value)
+            bits = int(ty.name[1:])
+            signed = ty.name.startswith("i")
+            if name == "int.max_value":
+                n.kind, n.value, n.children = "literal", (1 << (bits - (1 if signed else 0))) - 1, []
+            elif signed:
+                literal = Node("literal", n.token, 1 << (bits - 1)); literal.attrs["resolved"] = ty
+                n.kind, n.value, n.children = "prefix", "-", [literal]
+            else:
+                n.kind, n.value, n.children = "literal", 0, []
+            n.attrs["resolved"] = ty
+            return ty
+        if name in INT_WIDE_INTRINSICS:
+            arity = 3 if name == "int.add_carry" else 2
+            if len(args) != arity: self.fail("E108", f"{name} expects {arity} operands", n)
+            ty = self.value_expr(args[0])
+            if ty.name not in {"u32", "u64"}:
+                self.fail("E380", f"{name} is not defined for {ty}", args[0], "It accepts u32, u64.")
+            self.expect_type(ty, self.value_expr(args[1]), args[1])
+            if name == "int.add_carry": self.expect_type(BOOL, self.value_expr(args[2]), args[2])
+            return self.wide_record("Carry" if name == "int.add_carry" else "Wide", ty)
+        if name in NUMERIC_INTRINSICS:
+            arity = 2 if name in INT_BINARY_INTRINSICS else 1
+            if len(args) != arity: self.fail("E108", f"{name} expects {arity} operand{'s' if arity > 1 else ''}", n)
+            ty = self.value_expr(args[0])
+            domain = {"f32", "f64"} if name in FLOAT_INTRINSICS else NUMERIC_INTRINSIC_INTEGERS
+            if ty.name not in domain:
+                self.fail("E380", f"{name} is not defined for {ty}", args[0],
+                          f"It accepts {', '.join(sorted(domain))}.")
+            for arg in args[1:]: self.expect_type(ty, self.value_expr(arg), arg)
+            if name in TRAPPING_NUMERIC_INTRINSICS:
+                operand = args[1]
+                constant = operand.value if operand.kind == "literal" and type(operand.value) is int else (
+                    -operand.children[0].value if operand.kind == "prefix" and operand.value == "-"
+                    and operand.children[0].kind == "literal" and type(operand.children[0].value) is int else None)
+                bits = int(ty.name[1:])
+                if constant is not None and name in INT_COUNT_INTRINSICS and not 0 <= constant < bits:
+                    self.fail("E382", f"{name} with count {constant} always traps", operand, f"The count must be in 0..{bits - 1}.")
+                if constant == 0 and name in INT_DIVISION_INTRINSICS:
+                    self.fail("E382", f"{name} by zero always traps", operand)
+            if name in INT_CHECKED_INTRINSICS: return Ty("error", ty)
+            return ty
         if name in {"wrapping_add", "wrapping_mul"}:
             # Modular u64 arithmetic for hashing; every other integer operator traps on overflow.
             if len(args) != 2: self.fail("E108", f"{name} expects two u64 operands", n)
             for arg in args: self.expect_type(Ty("u64"), self.value_expr(arg), arg)
             return Ty("u64")
+        if name in {"f64_to_bits", "f32_to_bits"}:
+            # The IEEE 754 bit pattern, unchanged; NaN payloads are kept.
+            source, bits = ("f64", "u64") if name == "f64_to_bits" else ("f32", "u32")
+            if len(args) != 1: self.fail("E108", f"{name} expects one {source} operand", n)
+            self.expect_type(Ty(source), self.value_expr(args[0]), args[0])
+            return Ty(bits)
         if name in {"load_u64_le", "load_u32_le"}:
             # An unaligned little-endian read; traps unless at + width <= bytes.len.
             if len(args) != 2: self.fail("E108", f"{name} expects a []u8 slice and a usize offset", n)
@@ -2431,7 +2568,7 @@ class Checker:
                 got = self.expr(actual, projection_base=True)
                 self.check_projection(actual, got, owning_ok=True)
             else:
-                got = self.expr(actual, readonly_slice=want.name == "slice")
+                got = self.typed_constant(actual, want) or self.expr(actual, readonly_slice=want.name == "slice")
             injected = explicit and want == Ty("Allocator") and got.name in ALLOCATOR_TYPES
             if injected:
                 if actual.kind != "name": self.fail("E172", "Allocator injection requires a direct mutable provider name", actual)
