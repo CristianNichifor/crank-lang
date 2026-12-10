@@ -10,7 +10,7 @@ type Node { left: u32, right: u32 }
 type Pair { items: Buffer(u32), count: usize }
 fn note(n: usize) {}
 fn fill(out: mut Buffer(u32), n: u32) { mut i:u32=0 while i<n { buffer_push(mut out, i) i=i+1 } }
-fn fill_checked(out: mut Buffer(u32), n: u32)->!void { fill(mut out, n) try buffer_verify(out) return }
+fn fill_checked(out: mut Buffer(u32), n: u32)->!void { fill(mut out, n) try out.verify() return }
 fn first(items: mut Buffer(u32))->u32 { return items[0] }
 fn store(items: mut Buffer(u32)) { items[0]=1 as u32 }
 fn fill_pair(p: mut Pair) { buffer_push(mut p.items, 1 as u32) }
@@ -39,40 +39,41 @@ export fn probe()->usize {return run() catch 0}
 '''
 
 ACCEPT = {
-    'verify before read': 'buffer_push(mut b,1 as u32) try buffer_verify(b) return b[0] as usize',
-    'header and store unverified': 'buffer_push(mut b,1 as u32) let n=b.len+buffer_capacity(b) b[0]=2 as u32 try buffer_verify(b) return n',
+    'verify before read': 'buffer_push(mut b,1 as u32) try b.verify() return b[0] as usize',
+    'header and store unverified': 'buffer_push(mut b,1 as u32) let n=b.len+buffer_capacity(b) b[0]=2 as u32 try b.verify() return n',
     'callee leaves verified': 'try fill_checked(mut b,3) return b[0] as usize',
     'callee keeps state': 'store(mut b) return b[0] as usize',
-    'branch join verified': 'if b.len==0 { buffer_push(mut b,1 as u32) try buffer_verify(b) } return b[0] as usize',
-    'loop verifies in body': 'mut i:u32=0 while i<3 { buffer_push(mut b,i) try buffer_verify(b) i=i+b[0]+1 } return b.len',
-    'move carries state': 'buffer_push(mut b,1 as u32) mut d=move b try buffer_verify(d) return d[0] as usize',
+    'branch join verified': 'if b.len==0 { buffer_push(mut b,1 as u32) try b.verify() } return b[0] as usize',
+    'loop verifies in body': 'mut i:u32=0 while i<3 { buffer_push(mut b,i) try b.verify() i=i+b[0]+1 } return b.len',
+    'move carries state': 'buffer_push(mut b,1 as u32) mut d=move b try Verify.verify(d) return d[0] as usize',
     'error return while unverified': 'buffer_push(mut b,1 as u32) let c=try buffer_reserve(u32,1) return c.len',
     'drop unverified': 'buffer_push(mut b,1 as u32) return 0',
     'defer header read': 'defer note(b.len) buffer_push(mut b,1 as u32) return 0',
-    'recursion summary': 'mut t=try buffer_reserve(Node,8) let root=build(mut t,2) try buffer_verify(t) return t[root].left as usize',
-    'field path': 'mut p=Pair{items: move b, count: 0} buffer_push(mut p.items,1 as u32) let n=p.count try buffer_verify(p.items) return n+(p.items[0] as usize)',
-    'record passed mut': 'mut p=Pair{items: move b, count: 0} fill_pair(mut p) try buffer_verify(p.items) return p.items[0] as usize',
-    'slab store then verify': 'mut s=try slab_reserve(Node,2) let id=slab_push(mut s,Node{left:1,right:2}) s[id].left=3 try slab_verify(s) return s[id].left as usize',
+    'recursion summary': 'mut t=try buffer_reserve(Node,8) let root=build(mut t,2) try t.verify() return t[root].left as usize',
+    'field path': 'mut p=Pair{items: move b, count: 0} buffer_push(mut p.items,1 as u32) let n=p.count try p.items.verify() return n+(p.items[0] as usize)',
+    'record passed mut': 'mut p=Pair{items: move b, count: 0} fill_pair(mut p) try p.items.verify() return p.items[0] as usize',
+    'slab store then verify': 'mut s=try slab_reserve(Node,2) let id=slab_push(mut s,Node{left:1,right:2}) s[id].left=3 try s.verify() return s[id].left as usize',
     'reset verifies': 'mut s=try slab_reserve(Node,2) let a=slab_push(mut s,Node{left:1,right:2}) slab_clear(mut s) let c=try slab_push(mut s,Node{left:1,right:2}) return s[c].left as usize',
-    'poisoned then reset': 'mut s=try slab_reserve(Node,2) let a=slab_push(mut s,Node{left:1,right:2}) slab_verify(s) catch note(0) slab_clear(mut s) let c=try slab_push(mut s,Node{left:1,right:2}) return s[c].left as usize',
+    'poisoned then reset': 'mut s=try slab_reserve(Node,2) let a=slab_push(mut s,Node{left:1,right:2}) s.verify() catch note(0) slab_clear(mut s) let c=try slab_push(mut s,Node{left:1,right:2}) return s[c].left as usize',
 }
 REJECT = {
     'read after push': ('buffer_push(mut b,1 as u32) return b[0] as usize', 'E280'),
     'read after call': ('fill(mut b,3) return b[0] as usize', 'E280'),
     'branch join': ('if b.len==0 { buffer_push(mut b,1 as u32) } return b[0] as usize', 'E280'),
-    'match-free else join': ('if b.len==0 { buffer_push(mut b,1 as u32) try buffer_verify(b) } else { buffer_push(mut b,2 as u32) } return b[0] as usize', 'E280'),
+    'match-free else join': ('if b.len==0 { buffer_push(mut b,1 as u32) try b.verify() } else { buffer_push(mut b,2 as u32) } return b[0] as usize', 'E280'),
     'loop fixpoint': ('mut i:u32=0 mut x:u32=0 while i<3 { if b.len>0 {x=b[0]} buffer_push(mut b,i) i=i+1 } return x as usize', 'E280'),
-    'break keeps unverified': ('mut i:u32=0 while i<3 { buffer_push(mut b,i) if i==1 {break} try buffer_verify(b) i=i+1 } return b[0] as usize', 'E280'),
+    'break keeps unverified': ('mut i:u32=0 while i<3 { buffer_push(mut b,i) if i==1 {break} try b.verify() i=i+1 } return b[0] as usize', 'E280'),
     'compound store': ('try buffer_push(mut b,1 as u32) buffer_push(mut b,2 as u32) b[0]+=1 as u32 return 0', 'E280'),
     'pop': ('buffer_push(mut b,1 as u32) let x=try buffer_pop(mut b) return x as usize', 'E280'),
     'iteration': ('buffer_push(mut b,1 as u32) mut n:usize=0 for x in b { n=n+1 } return n', 'E280'),
     'view': ('buffer_push(mut b,1 as u32) let v=b[0..1] return v.len', 'E280'),
     'defer read': ('defer note(b[0] as usize) buffer_push(mut b,1 as u32) return 0', 'E280'),
-    'defer read on error return': ('try buffer_push(mut b,0 as u32) defer note(b[0] as usize) buffer_push(mut b,1 as u32) let c=try buffer_reserve(u32,1) try buffer_verify(b) return c.len', 'E280'),
+    'defer read on error return': ('try buffer_push(mut b,0 as u32) defer note(b[0] as usize) buffer_push(mut b,1 as u32) let c=try buffer_reserve(u32,1) try b.verify() return c.len', 'E280'),
     'recursion summary': ('mut t=try buffer_reserve(Node,8) let root=build(mut t,2) return t[root].left as usize', 'E280'),
     'field path': ('mut p=Pair{items: move b, count: 0} buffer_push(mut p.items,1 as u32) return p.items[0] as usize', 'E280'),
     'record passed mut': ('mut p=Pair{items: move b, count: 0} fill_pair(mut p) return p.items[0] as usize', 'E280'),
-    'verify names its container': ('try slab_verify(b) return 0', 'E247'),
+    'old spelling is gone': ('try buffer_verify(b) return 0', 'E101'),
+    'verify needs a container': ('try Verify.verify(b.len) return 0', 'E223'),
     'write into an element': ('mut outer=try buffer_reserve(Pair,1) try buffer_push(mut outer, Pair{items: move b, count: 0}) buffer_push(mut outer[0].items,1 as u32) return 0', 'E282'),
     'write through an iteration': ('mut outer=try buffer_reserve(Pair,1) try buffer_push(mut outer, Pair{items: move b, count: 0}) for mut x in outer { buffer_push(mut x.items,1 as u32) } return 0', 'E282'),
     'slab read': ('mut s=try slab_reserve(Node,2) let id=slab_push(mut s,Node{left:1,right:2}) return s[id].left as usize', 'E280'),
@@ -80,9 +81,9 @@ REJECT = {
     'callee reads first': ('buffer_push(mut b,1 as u32) return first(mut b) as usize', 'E281'),
     'callee reads first in defer': ('defer store(mut b) buffer_push(mut b,1 as u32) return first(mut b) as usize', 'E281'),
     'stored in a record': ('buffer_push(mut b,1 as u32) let p=Pair{items: move b, count: 0} return p.count', 'E282'),
-    'poisoned read': ('buffer_push(mut b,1 as u32) buffer_verify(b) catch note(0) return b[0] as usize', 'E284'),
-    'poisoned header': ('buffer_push(mut b,1 as u32) buffer_verify(b) catch note(0) return b.len', 'E284'),
-    'poisoned write': ('buffer_push(mut b,1 as u32) buffer_verify(b) catch note(0) buffer_push(mut b,2 as u32) return 0', 'E284'),
+    'poisoned read': ('buffer_push(mut b,1 as u32) b.verify() catch note(0) return b[0] as usize', 'E284'),
+    'poisoned header': ('buffer_push(mut b,1 as u32) b.verify() catch note(0) return b.len', 'E284'),
+    'poisoned write': ('buffer_push(mut b,1 as u32) b.verify() catch note(0) buffer_push(mut b,2 as u32) return 0', 'E284'),
 }
 TREE = '''
 enum Child { None, Some(Id(Node)) }
@@ -126,9 +127,9 @@ export fn probe() -> i64 { return tree_check(3) catch 0 }
 '''
 PROGRAMS = {
     'tree read before verify': (TREE % 'return check(mut nodes, root)', 'E281'),
-    'match arm join': (TREE % 'try slab_verify(nodes) let n = extend(mut nodes, Child.None()) return check(mut nodes, root)', 'E281'),
-    'tree verified': (TREE % 'try slab_verify(nodes) return check(mut nodes, root)', 'E289'),
-    'export verifies': (PREFIX + 'export fn grow(out: mut Buffer(u32))->!void { buffer_push(mut out,1 as u32) try buffer_verify(out) return }', None),
+    'match arm join': (TREE % 'try nodes.verify() let n = extend(mut nodes, Child.None()) return check(mut nodes, root)', 'E281'),
+    'tree verified': (TREE % 'try nodes.verify() return check(mut nodes, root)', 'E289'),
+    'export verifies': (PREFIX + 'export fn grow(out: mut Buffer(u32))->!void { buffer_push(mut out,1 as u32) try out.verify() return }', None),
     'returned unverified': (PREFIX + 'fn make()->!Buffer(u32) { mut b=try buffer_reserve(u32,1) buffer_push(mut b,1 as u32) return move b }\n'
                             'fn use()->!usize { let b=try make() return b.len }\nexport fn probe()->usize { return use() catch 0 }', 'E282'),
     'export leaves unverified': (PREFIX + 'export fn grow(out: mut Buffer(u32)) { buffer_push(mut out,1 as u32) }', 'E283'),
@@ -168,8 +169,8 @@ class StickyVerify(unittest.TestCase):
 
     def test_sticky_forms_need_the_flag(self):
         self.assertEqual(codes(LEGACY % 'buffer_push(mut b,1 as u32) return 0', sticky=False), ['E151'])
-        self.assertEqual(codes(LEGACY % 'try buffer_verify(b) return 0', sticky=False), ['E101'])
-        self.assertEqual(codes(LEGACY % 'try buffer_verify(b) return 0'), [])
+        self.assertEqual(codes(LEGACY % 'try b.verify() return 0', sticky=False), ['E101'])
+        self.assertEqual(codes(LEGACY % 'try b.verify() return 0'), [])
 
     def test_existing_programs_pass_under_the_flag(self):
         root = Path(__file__).resolve().parent.parent

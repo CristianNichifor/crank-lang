@@ -1757,6 +1757,21 @@ class Checker:
                 if args: self.expect_type(payload,self.expr(args[0]),args[0])
                 n.attrs.update({"enum_constructor":owner_type if owner_type.args else owner,"tag":tag})
                 return owner_type
+        if (self.sticky_verify and callee.kind == "member" and callee.value == "verify"
+                and not any(trait == "Verify" for trait, _ in self.trait_dispatch)):
+            # The core Verify trait of STICKY-ALLOC-DESIGN. Buffer and Slab implement it in the
+            # compiler (traits slice 1 has no generic impls), so c.verify() and Verify.verify(c)
+            # resolve here to the container's intrinsic.
+            owner = callee.children[0]
+            qualified = owner.kind == "name" and owner.value == "Verify" and not any("Verify" in s for s in self.scopes)
+            operands = n.children[1:] if qualified else [owner, *n.children[1:]]
+            actual = self.expr(operands[0], projection_base=True) if operands else None
+            if actual is not None and actual.name == "buffer" and len(operands) == 1:
+                n.children = [Node("name", callee.token, "slab_verify" if is_slab(actual) else "buffer_verify"), operands[0]]
+                n.attrs["core_verify"] = True
+                callee = n.children[0]
+            elif qualified:
+                self.fail("E223", f"{actual} does not implement Verify" if len(operands) == 1 else "Verify.verify expects one container", n)
         if self.trait_dispatch and callee.kind == "member":
             from traits import resolve_call
             resolve_call(self, n)
@@ -1882,7 +1897,7 @@ class Checker:
                 n.attrs["sticky"] = True
                 return id_type(ty.elem)
             return Ty("error", id_type(ty.elem))
-        if name in {"buffer_verify", "slab_verify"} and self.sticky_verify and name not in self.functions:
+        if name in {"buffer_verify", "slab_verify"} and self.sticky_verify and n.attrs.get("core_verify"):
             # The verify of STICKY-ALLOC-DESIGN, named by its container like every other
             # intrinsic: a bare verify would collide with the programs that declare one.
             if len(args) != 1:

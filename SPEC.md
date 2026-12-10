@@ -898,18 +898,18 @@ a trap.
 Slices 1 and 2 of docs/STICKY-ALLOC-DESIGN.md (branch `docs/design-sticky-alloc`):
 the static analysis, and the run-time forms for `Buffer` on all four backends.
 Everything runs only when `UNI_STICKY_VERIFY=1` is set and changes no program
-that compiles without it. A sticky `slab_push` or `slab_verify` is checked and
+that compiles without it. A sticky `slab_push` or a slab `verify` is checked and
 then stopped with E289: it needs the slab scratch element.
 
 **Forms.** With the flag, a `buffer_push` that is a whole statement, and a
 `slab_push` that is the whole value of a `let`, `mut` or assignment, is a
 *sticky write*: its type is `void` or `Id(T)`, not an error union. Under
 `try`, `catch` or any other use of the error value the call keeps today's
-meaning. `buffer_verify(b)` and `slab_verify(s)` return `!void`. The
-design's open question on the name is settled this way: a builtin `verify`
-would collide with the `verify` functions programs declare, and resolving
-it by argument type would give one spelling two meanings, so the verify is
-named by its container like every other intrinsic (E247 on the wrong one).
+meaning. `c.verify()` returns `!void`: the one method of the core trait `Verify`, which `Buffer` and `Slab` implement; `Verify.verify(c)` is the qualified form and `catch` works as on any error value. The design's open question on the name is settled by the owner: a method does
+not collide with the `verify` functions programs declare. Traits slice 1 has
+no generic impls, so the compiler provides the two impls itself; a program
+that declares its own trait `Verify` keeps the ordinary trait rules, and
+`Verify.verify` of any other type is E223.
 
 **States.** Each container place (an owning local, a parameter, or a record
 field path of one) is verified, may be unverified, or poisoned; a join takes
@@ -922,7 +922,7 @@ the worst. A constructor result and a read-only parameter are verified.
 - `c.len` and `buffer_capacity(c)` are allowed on an unverified place.
   A plain indexed store `c[i] = v`, `c[i].f = v` is allowed and keeps the
   state: it cannot record a failure.
-- `try buffer_verify(c)` leaves `c` verified. With `catch` the fallback
+- `try c.verify()` leaves `c` verified. With `catch` the fallback
   and everything after it see `c` poisoned: any use but a drop or
   `slab_clear` is E284. `slab_clear` leaves the slab verified.
 - Branches and lowered matches join their arms. A loop is solved to a fixed
@@ -965,7 +965,7 @@ is one bit, because "buffer full" is the only error a push can record.
   the capacity (removals and `buffer_grow` are reads), so a failed buffer stays
   full and every later push is the same no-op. A `try buffer_push` on it
   returns "buffer full" as before.
-- `buffer_verify(b)` returns "buffer full" if `b` is failed, else success.
+- `b.verify()` returns "buffer full" if `b` is failed, else success.
 - `buffer_capacity` reports the reserved capacity in either state.
 - **Relaxed store.** A plain store `c[i] = v` or `c[i].f = v` into a failed
   `Buffer` whose elements own nothing does not trap when `i` is outside
@@ -980,7 +980,7 @@ that does not exist. (1) Nothing is written outside the buffer: the store is
 discarded, not redirected into it. (2) A store neither changes the typestate
 nor clears the failed bit, so the buffer is still possibly unverified
 afterwards, and every read of it is rejected (E280) until a
-`buffer_verify`. (3) That verify fails, because the bit is set, and the
+`verify`. (3) That verify fails, because the bit is set, and the
 buffer is then poisoned (E284): the program never observes contents that
 miss the discarded store. (4) The same store on a buffer that is not failed
 still traps, so a wrong index in a program whose pushes all succeeded is

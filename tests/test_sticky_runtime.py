@@ -1,4 +1,4 @@
-"""Sticky buffer_push and buffer_verify at run time, on every backend."""
+"""Sticky buffer_push and verify at run time, on every backend."""
 import unittest
 
 from frontend import Checker
@@ -11,7 +11,7 @@ fn fill(out: mut Buffer(u32), n: u32) { mut i:u32=0 while i<n { buffer_push(mut 
 fn sum(n: u32, cap: usize)->!usize {
     mut b=try buffer_reserve(u32,cap)
     fill(mut b,n)
-    try buffer_verify(b)
+    try b.verify()
     mut total:usize=0
     mut i:usize=0
     while i<b.len { total=total+(b[i] as usize) i=i+1 }
@@ -21,14 +21,14 @@ fn header(n: u32, cap: usize)->!usize {
     mut b=try buffer_reserve(u32,cap)
     fill(mut b,n)
     let seen=b.len*10+buffer_capacity(b)
-    buffer_verify(b) catch note(0)
+    b.verify() catch note(0)
     return seen
 }
 fn mixed(n: u32, cap: usize)->!usize {
     mut b=try buffer_reserve(u32,cap)
     fill(mut b,n)
     try buffer_push(mut b,9 as u32)
-    try buffer_verify(b)
+    try b.verify()
     return b.len
 }
 fn nested(n: usize, cap: usize)->!usize {
@@ -37,7 +37,7 @@ fn nested(n: usize, cap: usize)->!usize {
     while i<n {
         mut inner=try buffer_reserve(u32,2)
         buffer_push(mut inner,7 as u32)
-        try buffer_verify(inner)
+        try Verify.verify(inner)
         buffer_push(mut outer,Box{items:move inner})
         i=i+1
     }
@@ -59,7 +59,7 @@ fn tree(depth: u32, cap: usize)->!usize {
     mut nodes=try buffer_reserve(Node,cap)
     let root=build(mut nodes,depth)
     let seen=nodes.len
-    try buffer_verify(nodes)
+    try nodes.verify()
     return seen*100+(nodes[root].left as usize)*10+(nodes[root].right as usize)
 }
 fn run()-> !usize {

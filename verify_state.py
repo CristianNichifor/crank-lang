@@ -81,7 +81,7 @@ class VerifyStates:
         ty = self.info[place[0]]["type"]
         for name in place[1]:
             ty = next((f.attrs["type"] for f in self.ir.records[ty.name].children if f.value == name), None) if ty is not None and ty.name in self.ir.records else None
-        return f"{'slab_verify' if ty is not None and ty.size == 'slab' else 'buffer_verify'}({self.label(place)})"
+        return f"{self.label(place)}.verify()"
 
     def error_exit(self):
         """A try may leave here: defers run, and mut parameters keep this state."""
