@@ -52,7 +52,7 @@ def block_end(source, start):
 
 
 def function_region(source, symbol):
-    header = matches(source, rf"^static (?:\w+|UNI_IRES\(\w+\)) {re.escape(symbol)}\([^()\n]*\)\n\{{",
+    header = matches(source, rf"^static (?:inline )?(?:\w+|UNI_IRES\(\w+\)) {re.escape(symbol)}\([^()\n]*\)\n\{{",
                      1, f"definition of {symbol}")[0]
     return header.end(), block_end(source, header.end() - 1) - 1
 

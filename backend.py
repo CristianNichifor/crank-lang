@@ -189,7 +189,7 @@ class CBackend:
                 params.append(f"{self.ctype(ty)}{pointer}arg_{p.value}")
         cap = fn.attrs.get("using")
         if cap: params.append(f"{self.ctype(Ty(cap))} *u_context")
-        linkage = "" if fn.value in self.external_functions else "static "
+        linkage = "" if fn.value in self.external_functions else "static inline "
         result = self.ctype(fn.attrs['return'])
         if fn.value in self.internal_results: result = f"UNI_IRES({result})"
         return f"{linkage}{result} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
@@ -1361,7 +1361,7 @@ class CBackend:
                 self.helpers = helper_accumulator | emitted_helpers
             bodies.append(body)
             module = str(fn.token.file or "<memory>")
-            native_body = body.removeprefix("static ")
+            native_body = body.removeprefix("static inline ").removeprefix("static ")
             if fn.value not in self.external_functions:
                 native_body = '__attribute__((visibility("hidden"))) ' + native_body
             native_modules.setdefault(module, []).append(native_body)
@@ -1430,7 +1430,7 @@ class CBackend:
             header += "\n" + "\n".join(f"extern const uni_allocator_provider_v1 {n.attrs['c_symbol']};" for n in self.native_providers.values()) + "\n"
         prelude=header+"\n"+"\n".join(v[1] for v in self.types.values())+"\n"+self.layout_assertions()+"\n"+self.access_helpers()+"\n"+self.helper_source()+"\n"
         native_signatures = [('__attribute__((visibility("hidden"))) ' if fn.value not in self.external_functions else '')
-                             + signature.removeprefix("static ")
+                             + signature.removeprefix("static inline ").removeprefix("static ")
                              for fn, signature in zip(self.ir.functions.values(), signatures)]
         self.native_header = prelude + "\n".join(native_signatures) + "\n"
         self.native_modules = {name: "\n".join(parts) + "\n" for name, parts in native_modules.items()}
