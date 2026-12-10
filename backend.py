@@ -1140,7 +1140,10 @@ class CBackend:
             previous = key and key[:2]
             self.stmt(n)
             self.repeated_indexes = frozenset()
-        self.cleanup(len(self.scopes)-1)
+        # A block ending in return/break/continue already ran its cleanup on
+        # that exit; cleanup emitted after it could never execute.
+        if not body or body[-1].kind not in {"return", "break", "continue"}:
+            self.cleanup(len(self.scopes)-1)
         self.indent -= 1; self.line("}")
         self.scopes.pop(); self.env = old_env
     def scalar_element_store(self, n):
