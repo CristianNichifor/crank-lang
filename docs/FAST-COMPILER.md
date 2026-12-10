@@ -287,10 +287,10 @@ could narrow) and the inliner's hot loop leaf rule (any caller of a call-free
 loop of at most 192 bytes). `tests/selfhost_emit_fuzz.py --loops` adds mut
 counters, `while` with `if`/`else`, compound assignment and `break`; the
 parser oracle in `tests/test_selfhost_parser.py` covers the new nodes.
-Evidence: three smoke programs (a fuzz program with `--loops`, seed 7; a
+Evidence: two smoke programs (a fuzz program with `--loops`, seed 7; a
 program with `branch_range` narrowing on a let and a parameter plus
-`continue`) gave byte-identical modules (`cmp`); one with an `as` cast fell
-back (exit 3) as expected. The fuzz script, the unit tests and the parser
+`continue`) gave byte-identical modules (`cmp`, 738 bytes for the first); a
+third with an `as` cast fell back (exit 3) as expected. The fuzz script, the unit tests and the parser
 oracle have not run on this branch.
 
 The remaining native cost is partly Crank's own code generation, not the
