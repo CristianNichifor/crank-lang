@@ -25,6 +25,7 @@ def lower_matches(ir):
                 for arm in reversed(node.attrs["arms"]):
                     arm_body = block(arm.children)
                     payload_name = arm.attrs["payload_name"]
+                    access = None
                     if payload_name not in {None,"_"}:
                         payload = arm.attrs["type"]
                         access = Node("enum_borrow" if borrowed else "enum_take", arm.token,
@@ -33,6 +34,10 @@ def lower_matches(ir):
                                                {"type": payload, "resolved": payload, "mutable": False})
                         if borrowed: payload_binding.attrs["borrow_alias"] = True
                         arm_body.insert(0, payload_binding)
+                    if access is not None:
+                        # The arm's own test proves the tag; the last arm has
+                        # only the failed tests of the arms before it.
+                        access.attrs["tag_known"] = "tested" if branches else "rest"
                     if not branches:
                         branches = arm_body
                         # Keep an explicit branch even for an empty final arm.

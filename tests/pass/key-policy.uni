@@ -1,19 +1,19 @@
-import core.key_map.{new,add,get,take,update,remove,len}
+import core.key_map.{new, add, get, take, update, remove, len}
 
-fn hash_key(k:i32)->u64 { return (k as u64) % 4 }
-fn equal_key(a:i32,b:i32)->bool { return a == b }
+fn hash_key(k: i32) -> u64 { return (k as u64) % 4 }
+fn equal_key(a: i32, b: i32) -> bool { return a == b }
 keypolicy IntKey(i32) { hash: hash_key, equal: equal_key }
 
-fn work()->!i32 {
-    mut table=try new(i32,i32,IntKey,1)
-    mut i:i32=0
-    while i<40 { try add(i32,i32,IntKey,mut table,i,i*3) i+=1 }
-    assert(try get(i32,i32,IntKey,mut table,17)==51)
-    assert(try update(i32,i32,IntKey,mut table,17,99)==51)
-    assert(try take(i32,i32,IntKey,mut table,17)==99)
-    assert(remove(i32,i32,IntKey,mut table,18))
-    return len(i32,i32,IntKey,mut table) as i32
+fn work() -> !i32 {
+    mut table = try new(i32, i32, IntKey, 1)
+    mut i: i32 = 0
+    while i < 40 { try add(i32, i32, IntKey, mut table, i, i * 3) i += 1 }
+    assert(try get(i32, i32, IntKey, mut table, 17) == 51)
+    assert(try update(i32, i32, IntKey, mut table, 17, 99) == 51)
+    assert(try take(i32, i32, IntKey, mut table, 17) == 99)
+    assert(remove(i32, i32, IntKey, mut table, 18))
+    return len(i32, i32, IntKey, mut table) as i32
 }
-export fn probe()->i32 { let n=work() catch -1 assert(live_allocations()==0) return n }
-fn main(){print(probe())}
-test "policy collisions grow and transfer without leaks" {assert(probe()==38)}
+export fn probe() -> i32 { let n = work() catch -1 assert(live_allocations() == 0) return n }
+fn main() {print(probe())}
+test "policy collisions grow and transfer without leaks" {assert(probe() == 38)}
