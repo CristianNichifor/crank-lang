@@ -295,7 +295,7 @@ class Lowerer:
             value = mapping[n.value]
             n.kind = "cast"; n.value = None
             n.children = [Node("literal",n.token,value)]
-            n.attrs = {"type":Ty("usize")}
+            n.attrs = {"type": Ty("usize"), "comptime_value": True}
             return
         n.attrs = self.subst(n.attrs, mapping)
         if n.kind == "call" and "key_policy_operation" in n.attrs:

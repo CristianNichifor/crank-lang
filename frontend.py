@@ -1677,6 +1677,9 @@ class Checker:
             return base.elem
         if k == "cast":
             source = self.value_expr(n.children[0]); target = n.attrs["type"]
+            if n.attrs.get("comptime_value"):
+                # A specialized `comptime N: usize` is a usize constant, as a written `8` in a usize context.
+                self.expect_type(target, source, n.children[0]); source = target
             self.valid_type(target, n)
             if is_id(target) or (is_id(source) and not n.attrs.get("id_index")):
                 self.fail("E249", "An Id is not a number: use id_index to read it; only slab_push creates one", n)
