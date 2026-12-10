@@ -45,9 +45,16 @@ static void uni_write(uni_str s) { uni_host_write(s.data, (uni_u32)s.len); }
 static void uni_float(double x, int precision) { uni_host_number(x, precision); }
 static void uni_integer(uni_i64 x, int is_unsigned) { uni_host_integer(x, is_unsigned); }
 #endif
+// Whole words first: slab growth copies entries through this, and a byte loop
+// costs about five instructions per byte.
 void *memcpy(void *dst, const void *src, __SIZE_TYPE__ n) {
     unsigned char *d = dst; const unsigned char *s = src;
-    for (__SIZE_TYPE__ i = 0; i < n; ++i) d[i] = s[i];
+    while (n >= 8) {
+        unsigned long long word;
+        __builtin_memcpy(&word, s, 8); __builtin_memcpy(d, &word, 8);
+        d += 8; s += 8; n -= 8;
+    }
+    while (n) { *d++ = *s++; --n; }
     return dst;
 }
 void *memset(void *dst, int value, __SIZE_TYPE__ n) {
