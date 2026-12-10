@@ -232,9 +232,11 @@ class Ty:
 
 VOID = Ty("void")
 BOOL = Ty("bool")
-# task.Cancel: a u8 at run time (0 running, 1 cancelled, 2 deadline), nominal
-# in the checker, so no integer passes where a token is expected.
-TASK_CANCEL = Ty("u8", None, "task.Cancel")
+# task.Cancel: an i64 at run time, nominal in the checker, so no integer passes
+# where a token is expected. 0 running, 1 cancelled, 2 deadline exceeded; from 4
+# up a deadline still running, read live by task.check: (deadline + 2) * 2 + the
+# raw time.Clock (see task_forms.live_deadline).
+TASK_CANCEL = Ty("i64", None, "task.Cancel")
 # time.Clock: a u8 at run time (0 test clock reading 0, 1 host monotonic), nominal.
 TIME_CLOCK = Ty("u8", None, "time.Clock")
 INT = Ty("i32")
