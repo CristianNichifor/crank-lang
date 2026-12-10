@@ -33,7 +33,14 @@ WORKLOADS = {**SOURCES, **STANDARD}
 PORT_SOURCES = {'nbody', 'binary-trees'}
 
 
+# Error-result twins: the same parser with typed (E!T) and string (!T) errors.
+# They take no input, so every size names the same run.
+TWINS = {'typed-errors': 'main.uni', 'typed-errors-string': 'string.uni'}
+
+
 def source_path(workload: str) -> Path:
+    if workload in TWINS:
+        return ROOT / 'benchmarks' / 'programs' / 'typed-errors' / TWINS[workload]
     if workload in PORT_SOURCES:
         return ROOT / 'benchmarks' / 'programs' / workload / 'main.uni'
     return ROOT / 'examples' / (WORKLOADS[workload] + '.uni')
@@ -244,8 +251,23 @@ def word_count():
     return cases
 
 
+def typed_errors():
+    seed, total, failures = 1, 0, 0
+    for index in range(20000):
+        seed = (seed * 75 + 74) % 65537
+        rest, value, failed = seed, 0, seed == 0
+        for k in range(5):
+            failed = failed or (index % 8 == 7 and k == 3)
+            value = value * 10 + rest % 10
+            rest //= 10
+        if failed or value == 100000: failures += 1
+        else: total = (total + value) % 1000003
+    return [Case(name, b'', f'{total}\n{failures}\n'.encode()) for name in SIZES]
+
+
 GENERATORS = {'expressions': expressions, 'packets': packets, 'nbody': nbody,
-              'binary-trees': binary_trees, 'word-count': word_count}
+              'binary-trees': binary_trees, 'word-count': word_count,
+              'typed-errors': typed_errors, 'typed-errors-string': typed_errors}
 
 
 def interpreted(workload, case):
