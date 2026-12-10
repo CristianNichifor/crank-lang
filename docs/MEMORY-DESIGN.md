@@ -144,8 +144,11 @@ implemented):
   `import module.path.{name}` (`SPEC.md:53`).
 - Calls are qualified: `mem.system_allocator()`, `slab.push(...)`. There is
   no `value.method()` call syntax.
-- Names are private by default and published with the existing explicit
-  `export` (`modules.py:224`); `export(core)` (`SPEC.md:530`) stays.
+- Names are private by default. The visibility keyword becomes `pub`; today
+  it is `export` (`modules.py:224`), kept as a temporary synonym during the
+  migration (`origin/feat/collections:docs/COLLECTIONS.md:68`).
+  `pub(package)` makes a name visible to its package, the directory, and
+  generalizes today's `export(core)` (`SPEC.md:530`).
 - Collection roots (`base:`, `core:`, `vendor:`, and any named root) are
   set on the command line or in the build configuration. There is no
   package registry.
