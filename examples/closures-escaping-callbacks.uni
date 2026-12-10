@@ -1,0 +1,26 @@
+// A buffer of escaping closures: callbacks stored through a record element.
+type Handler {
+    run: own fn(i32) -> i32
+}
+
+fn exercise() -> !i32 {
+    mut space = try arena(256)
+    mut handlers = try buffer_reserve(Handler, 2)
+    let a: i32 = 10
+    let b: i32 = 20
+    let f = try closure_in(mut space, fn [copy a](x: i32) -> i32 { return x + a })
+    let g = try closure_in(mut space, fn [copy b](x: i32) -> i32 { return x * b })
+    try buffer_push(mut handlers, Handler{run: move f})
+    try buffer_push(mut handlers, Handler{run: move g})
+    mut total = 0
+    for h in handlers {
+        let run = ref h.run
+        total += run(2)
+    }
+    return total
+}
+
+fn main() -> !void {
+    print("total", try exercise())
+    return
+}

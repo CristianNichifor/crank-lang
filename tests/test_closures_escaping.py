@@ -14,6 +14,7 @@ EXAMPLES = {
     'closures-escaping-nested.uni': ['say 9 1', 'ok 8', 'live 0'],
     'closures-escaping-views.uni': ['total 9'],
     'closures-escaping-exhausted.uni': ['small -1 large 3'],
+    'closures-escaping-callbacks.uni': ['total 52'],
 }
 REJECTS = {
     'closure-escaping-no-allocator.uni': 'E231',
