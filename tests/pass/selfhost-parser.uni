@@ -1,6 +1,6 @@
-import selfhost.parser. {Node, parse}
-import selfhost.lexer. {Token, lex}
-import core.owned_list. {as_slice, len_readonly}
+import selfhost.parser.{Node, parse}
+import selfhost.lexer.{Token, lex}
+import core.owned_list.{as_slice, len_readonly}
 
 fn parse_valid() -> !void {
     let bytes = [28]u8 {102, 110, 32, 118, 97, 108, 117, 101, 40, 41, 45, 62, 105, 51, 50, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 55, 32, 125}

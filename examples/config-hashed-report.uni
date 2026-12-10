@@ -1,7 +1,7 @@
 module examples.config_hashed_report
 
-import core.config_hashed. {parse, ParseResult, Entry, Diagnostic, DiagnosticKind}
-import core.owned_list. {List}
+import core.config_hashed.{parse, ParseResult, Entry, Diagnostic, DiagnosticKind}
+import core.owned_list.{List}
 
 type Summary {
     entries: usize,

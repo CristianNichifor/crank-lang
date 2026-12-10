@@ -1,4 +1,4 @@
-import core.views. {take, trim_ascii}
+import core.views.{take, trim_ascii}
 
 fn recursive_a(values: []i32, depth: i32) -> []i32 {
     if depth == 0 { return values }

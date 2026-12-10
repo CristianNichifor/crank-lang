@@ -1,6 +1,6 @@
 module core.key_set
 
-import core.key_map. {Map, new, new_in, len, contains, add, add_in, take, get_key_ref}
+import core.key_map.{Map, new, new_in, len, contains, add, add_in, take, get_key_ref}
 
 export type Set(comptime K: Type, comptime P: Type) {
     private members: Map(K, bool, P)

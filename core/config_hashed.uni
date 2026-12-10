@@ -1,9 +1,9 @@
 module core.config_hashed
 
-import core.bytebuf. {append_slice, append_byte, into_bytes}
-import core.map. {new, add}
-import core.owned_list. {List, push}
-import core.utf8. {validate}
+import core.bytebuf.{append_slice, append_byte, into_bytes}
+import core.map.{new, add}
+import core.owned_list.{List, push}
+import core.utf8.{validate}
 
 export type Entry {
     section: Buffer(u8),

@@ -1,5 +1,5 @@
-import model. {Record, State, inspect}
-import scalar. {identity}
+import model.{Record, State, inspect}
+import scalar.{identity}
 
 export fn make(seed: i32) -> Record {
     return Record {

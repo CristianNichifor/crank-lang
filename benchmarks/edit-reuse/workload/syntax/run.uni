@@ -1,6 +1,6 @@
 module workload.syntax.run
-import parser. {Node, parse}
-import core.owned_list. {len}
+import parser.{Node, parse}
+import core.owned_list.{len}
 
 // b'fn main() -> i32 { return 1 + 2 }\n'
 export fn syntax_digest() -> !u64 {

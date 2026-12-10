@@ -1,4 +1,4 @@
-import core.set. {Set, create, insert, remove, has, size}
+import core.set.{Set, create, insert, remove, has, size}
 
 fn work() -> !i32 {
     mut words = try create(1)

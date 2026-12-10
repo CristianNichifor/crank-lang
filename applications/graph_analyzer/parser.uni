@@ -1,5 +1,5 @@
 module applications.graph_analyzer.parser
-import model. {Graph, empty, intern, add_edge}
+import model.{Graph, empty, intern, add_edge}
 fn alpha(byte: u8) -> bool { return (byte >= 65 and byte <= 90) or (byte >= 97 and byte <= 122) or byte == 95 }
 fn digit(byte: u8) -> bool { return byte >= 48 and byte <= 57 }
 fn id_tail(byte: u8) -> bool { return alpha(byte) or digit(byte) }

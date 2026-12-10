@@ -1,4 +1,4 @@
-import core.pool. {Pool, Handle, new, insert, contains, get_ref, remove, replace, len}
+import core.pool.{Pool, Handle, new, insert, contains, get_ref, remove, replace, len}
 
 fn missing() -> !void { return fail("invalid handle") }
 fn bytes(value: u8) -> !Buffer(u8) {

@@ -1,4 +1,4 @@
-import support.events. {Signal, Ready}
+import support.events.{Signal, Ready}
 
 enum Mode { Off, On }
 enum Value { Nothing, Number(i32), Text(str), List([3]i32) }

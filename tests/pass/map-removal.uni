@@ -1,4 +1,4 @@
-import core.map. {Map, new, len, contains, add, update, take, remove}
+import core.map.{Map, new, len, contains, add, update, take, remove}
 
 fn bytes(value: u8) -> !Buffer(u8) {
     mut result = try buffer(u8, 1)

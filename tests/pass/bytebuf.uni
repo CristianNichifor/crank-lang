@@ -1,4 +1,4 @@
-import core.bytebuf. {new, with_capacity, reserve, append_byte, append_slice, clear, into_bytes, len, capacity}
+import core.bytebuf.{new, with_capacity, reserve, append_byte, append_slice, clear, into_bytes, len, capacity}
 
 type Owned { header: ByteBuf, body: [2]ByteBuf }
 enum Choice { None, Some(Owned) }

@@ -1,5 +1,5 @@
 module demo.generic_functions
-import core.fixed_buffers. {filled, get}
+import core.fixed_buffers.{filled, get}
 
 type Sample(comptime T: Type) { value: T }
 

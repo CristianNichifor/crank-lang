@@ -1,7 +1,7 @@
 module examples.owning_slices
 
-import core.text. {Text, from_slice, as_bytes}
-import core.owned_list. {List, new, push, as_slice}
+import core.text.{Text, from_slice, as_bytes}
+import core.owned_list.{List, new, push, as_slice}
 
 enum Parcel { Empty, Label(Text) }
 

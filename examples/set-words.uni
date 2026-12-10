@@ -1,5 +1,5 @@
 // Insert-only Set of UTF-8 keys: duplicates allocate nothing, invalid keys fail.
-import core.set. {Set, create, insert, has, size}
+import core.set.{Set, create, insert, has, size}
 
 fn word(id: usize) -> [4]u8 {
     return [4]u8 { 119, (48 + (id / 100) % 10) as u8, (48 + (id / 10) % 10) as u8, (48 + id % 10) as u8 }

@@ -1,3 +1,3 @@
 // expect: E206
-import core.text. {Text, from_slice, len}
+import core.text.{Text, from_slice, len}
 fn main() -> !void { let s = [1]u8 {65} let t = try from_slice(s) let Text {bytes: raw} = move t print(raw.len) return }

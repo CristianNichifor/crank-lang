@@ -1,6 +1,6 @@
 module workload.graph.model
-import core.map. {Map, new, contains, get, add}
-import core.text. {Text, from_slice}
+import core.map.{Map, new, contains, get, add}
+import core.text.{Text, from_slice}
 
 // Outgoing adjacency is a forward-star list. Each edge occupies one slot in
 // targets/next_edge; heads[node] points at that node's first edge.

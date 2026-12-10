@@ -1,6 +1,6 @@
-import core.text. {Text, from_slice, hash_readonly, eq_readonly}
-import core.key_map. {new, add, contains, take, update, remove, len}
-import core.key_set. {create, insert, has, size}
+import core.text.{Text, from_slice, hash_readonly, eq_readonly}
+import core.key_map.{new, add, contains, take, update, remove, len}
+import core.key_set.{create, insert, has, size}
 
 // Deliberate collisions exercise equality, bucket growth and rehashing.
 fn hash_key(key: ref Text) -> u64 { return hash_readonly(key) % 4 }

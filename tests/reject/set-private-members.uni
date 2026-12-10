@@ -1,5 +1,5 @@
 // expect: E206
-import core.set. {Set, create, size}
+import core.set.{Set, create, size}
 
 fn main() -> !void {
     mut s = try create(1)

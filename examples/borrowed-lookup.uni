@@ -1,7 +1,7 @@
 module examples.borrowed_lookup
 
-import core.text. {Text, from_slice, as_bytes}
-import core.map. {Map, new, add, get_ref, get_key_ref}
+import core.text.{Text, from_slice, as_bytes}
+import core.map.{Map, new, add, get_ref, get_key_ref}
 
 fn missing_error() -> !void { return fail("key not found") }
 

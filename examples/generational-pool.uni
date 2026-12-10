@@ -1,4 +1,4 @@
-import core.pool. {new, insert, contains, get_ref, remove, len}
+import core.pool.{new, insert, contains, get_ref, remove, len}
 
 fn exercise() -> !i32 {
     mut left = try new(Buffer(u8))

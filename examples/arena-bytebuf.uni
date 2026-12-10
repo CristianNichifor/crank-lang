@@ -1,5 +1,5 @@
-import core.arena_bytebuf. {with_capacity}
-import core.bytebuf. {append_slice, clear, into_bytes}
+import core.arena_bytebuf.{with_capacity}
+import core.bytebuf.{append_slice, clear, into_bytes}
 
 fn exercise() -> !i32 {
     mut space = try arena(128)

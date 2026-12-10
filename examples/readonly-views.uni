@@ -1,8 +1,8 @@
 module examples.readonly_views
 
-import core.text. {Text, from_bytes, as_bytes, into_bytes}
-import core.arena_text. {from_slice}
-import core.owned_list. {with_capacity, push, len_readonly}
+import core.text.{Text, from_bytes, as_bytes, into_bytes}
+import core.arena_text.{from_slice}
+import core.owned_list.{with_capacity, push, len_readonly}
 
 type Entry { bytes: Buffer(u8) }
 

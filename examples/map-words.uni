@@ -1,7 +1,7 @@
 // Staged Map: UTF-8 keys stored as Text, chained buckets, automatic growth.
 // Collisions are generated from the library's own (unstable) hash, not assumed.
-import core.map. {Map, new, len, contains, get, add, set}
-import core.text. {from_slice, hash_unstable, hash_bytes_unstable}
+import core.map.{Map, new, len, contains, get, add, set}
+import core.text.{from_slice, hash_unstable, hash_bytes_unstable}
 
 fn key(id: usize) -> [5]u8 {
     return [5]u8 { 107, (48 + (id / 1000) % 10) as u8, (48 + (id / 100) % 10) as u8,

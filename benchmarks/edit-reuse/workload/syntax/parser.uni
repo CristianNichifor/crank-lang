@@ -1,7 +1,7 @@
 module workload.syntax.parser
 
-import lexer. {Token, lex}
-import core.owned_list. {List, with_capacity, push, len, as_slice}
+import lexer.{Token, lex}
+import core.owned_list.{List, with_capacity, push, len, as_slice}
 
 export type Node {
     kind: u8

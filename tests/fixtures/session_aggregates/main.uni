@@ -1,4 +1,4 @@
-import worker. {make, score}
+import worker.{make, score}
 
 export fn scalar_adjust(value: i32) -> i32 {
     return value + 1

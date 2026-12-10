@@ -1,8 +1,8 @@
 module core.config
 
-import core.bytebuf. {with_capacity, append_slice, append_byte, into_bytes}
-import core.owned_list. {List, new, push}
-import core.utf8. {validate}
+import core.bytebuf.{with_capacity, append_slice, append_byte, into_bytes}
+import core.owned_list.{List, new, push}
+import core.utf8.{validate}
 
 export type Entry {
     section: Buffer(u8),

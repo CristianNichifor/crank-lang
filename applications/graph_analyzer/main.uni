@@ -1,8 +1,8 @@
 module applications.graph_analyzer.main
 
-import parser. {parse, check}
-import analysis. {has_cycle}
-import model. {node_count, edge_count}
+import parser.{parse, check}
+import analysis.{has_cycle}
+import model.{node_count, edge_count}
 
 fn run() -> !i32 using IO {
     let input = try read_stdin()

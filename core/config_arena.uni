@@ -1,8 +1,8 @@
 module core.config_arena
 
-import core.map. {new_in, add_bytes_in}
-import core.owned_list. {List, push, with_capacity_in}
-import core.utf8. {validate}
+import core.map.{new_in, add_bytes_in}
+import core.owned_list.{List, push, with_capacity_in}
+import core.utf8.{validate}
 
 export type Entry {
     section: Buffer(u8),

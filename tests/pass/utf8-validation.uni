@@ -1,4 +1,4 @@
-import core.utf8. {validate}
+import core.utf8.{validate}
 
 fn invalid() -> !void { return fail("invalid UTF-8") }
 fn success() -> !void { return }

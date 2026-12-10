@@ -1,8 +1,8 @@
-import core.owned_list. {with_capacity_in, push, replace, pop}
-import core.map. {new_in, add_in, add_bytes_in, update, take, len}
-import core.set. {create_in, insert_in, has, remove, size}
-import core.arena_text. {from_slice}
-import core.text. {into_bytes}
+import core.owned_list.{with_capacity_in, push, replace, pop}
+import core.map.{new_in, add_in, add_bytes_in, update, take, len}
+import core.set.{create_in, insert_in, has, remove, size}
+import core.arena_text.{from_slice}
+import core.text.{into_bytes}
 
 fn duplicate_key() -> !void { return fail("duplicate key") }
 fn invalid_utf8() -> !void { return fail("invalid UTF-8") }

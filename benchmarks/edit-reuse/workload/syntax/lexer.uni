@@ -1,6 +1,6 @@
 module workload.syntax.lexer
 
-import core.owned_list. {List, with_capacity, push}
+import core.owned_list.{List, with_capacity, push}
 
 // Kinds match frontend.lex's lossless token categories. Spelling remains in the
 // caller's source; Token deliberately stores only scalar byte offsets/position.

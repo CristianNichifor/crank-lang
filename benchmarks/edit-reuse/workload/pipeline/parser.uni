@@ -1,7 +1,7 @@
 module workload.pipeline.parser
-import lexer. {Token}
-import core.text. {Text, from_slice, as_bytes}
-import core.owned_list. {List, new, push}
+import lexer.{Token}
+import core.text.{Text, from_slice, as_bytes}
+import core.owned_list.{List, new, push}
 
 // Postorder flat AST: literal=1, reference=2, add=3, multiply=4, bind=5.
 // Every node owns a Text (empty except references and bindings).

@@ -1,4 +1,4 @@
-import core.shapes. {array_sum}
+import core.shapes.{array_sum}
 
 fn identity(comptime T: Type, comptime N: usize, data: [N]T) -> [N]T {
     return data

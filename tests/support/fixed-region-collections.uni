@@ -1,8 +1,8 @@
-import core.map. {new_in, add_in, get, len}
-import core.owned_list. {with_capacity_in, push, pop}
-import core.set. {create_in, insert_in, has, size}
-import core.arena_text. {from_slice}
-import core.text. {into_bytes}
+import core.map.{new_in, add_in, get, len}
+import core.owned_list.{with_capacity_in, push, pop}
+import core.set.{create_in, insert_in, has, size}
+import core.arena_text.{from_slice}
+import core.text.{into_bytes}
 
 fn work() -> !i32 {
 

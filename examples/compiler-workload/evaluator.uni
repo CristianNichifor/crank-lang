@@ -1,7 +1,7 @@
 module workload.evaluator
-import parser. {Node}
-import core.text. {as_bytes}
-import core.map. {Map, new, add, get_ref, contains}
+import parser.{Node}
+import core.text.{as_bytes}
+import core.map.{Map, new, add, get_ref, contains}
 
 export fn evaluate(nodes: []Node) -> !u64 {
     mut symbols = try new(u32, 8)

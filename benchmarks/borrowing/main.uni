@@ -1,9 +1,9 @@
 module benchmarks.borrowing
 
-import core.map. {Map, new_in, add_in, get_ref, get_key_ref}
-import core.owned_list. {List, with_capacity_in, push, as_slice}
-import core.text. {Text, as_bytes}
-import core.arena_text. {from_slice}
+import core.map.{Map, new_in, add_in, get_ref, get_key_ref}
+import core.owned_list.{List, with_capacity_in, push, as_slice}
+import core.text.{Text, as_bytes}
+import core.arena_text.{from_slice}
 
 // Fixed input: 64 four-byte keys and two separately owned copies of each Parcel.
 // Construction happens once per exported call. Read loops contain no mutation,

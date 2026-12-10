@@ -1,4 +1,4 @@
-import core.config. {parse, ParseResult, DiagnosticKind}
+import core.config.{parse, ParseResult, DiagnosticKind}
 
 fn inspect() -> !i32 {
     // [s] LF k="A\n" with no final LF.

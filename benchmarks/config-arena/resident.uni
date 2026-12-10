@@ -1,7 +1,7 @@
 // Benchmark-only evaluator: resident input acquisition and report formatting
 // belong to the host. A fresh parser Arena and all cleanup remain in each call.
-import core.config_arena. {parse, ParseResult, Entry, DiagnosticKind}
-import core.owned_list. {List}
+import core.config_arena.{parse, ParseResult, Entry, DiagnosticKind}
+import core.owned_list.{List}
 
 type ResidentReport {
     status: i32, diagnostic: i32, start: usize, end: usize,

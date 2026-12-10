@@ -1,6 +1,6 @@
 module core.text
 
-import core.utf8. {validate}
+import core.utf8.{validate}
 
 // Valid UTF-8 owned by this module. The field is private and every constructor
 // validates, so an imported Text always holds valid bytes. There is no mutation,

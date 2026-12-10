@@ -1,4 +1,4 @@
-import core.key_map. {new, add, get, take, update, remove, len}
+import core.key_map.{new, add, get, take, update, remove, len}
 
 fn hash_key(k: i32) -> u64 { return (k as u64) % 4 }
 fn equal_key(a: i32, b: i32) -> bool { return a == b }

@@ -1,4 +1,4 @@
-import core.owned_list. {List, new, push, pop, len}
+import core.owned_list.{List, new, push, pop, len}
 
 type Item { code: u8, bytes: Buffer(u8) }
 

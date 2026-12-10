@@ -1,8 +1,8 @@
 module workload.main
-import lexer. {Token, tokenize}
-import parser. {Node, parse}
-import evaluator. {evaluate}
-import core.owned_list. {List, as_slice}
+import lexer.{Token, tokenize}
+import parser.{Node, parse}
+import evaluator.{evaluate}
+import core.owned_list.{List, as_slice}
 
 // Stage status: 1=lexical/UTF-8/bound, 2=syntax, 3=symbol/arithmetic.
 // Successful digest is offset by 4, keeping errors disjoint.

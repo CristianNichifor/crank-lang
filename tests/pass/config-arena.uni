@@ -1,4 +1,4 @@
-import core.config_arena. {parse, ParseResult, DiagnosticKind}
+import core.config_arena.{parse, ParseResult, DiagnosticKind}
 fn inspect(space: mut Arena, input: []u8) -> !usize {
     let parsed = try parse(mut space, input)
     match move parsed {

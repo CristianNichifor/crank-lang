@@ -1,7 +1,7 @@
 module examples.config_report
 
-import core.config. {parse, ParseResult, Entry, Diagnostic, DiagnosticKind}
-import core.owned_list. {List}
+import core.config.{parse, ParseResult, Entry, Diagnostic, DiagnosticKind}
+import core.owned_list.{List}
 
 type Summary {
     entries: usize,

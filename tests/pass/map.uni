@@ -1,6 +1,6 @@
 // Staged core.map: owning and copyable values, duplicate and missing keys,
 // growth through several rehashes, and cleanup of every key and value.
-import core.map. {Map, new, len, contains, get, add, set}
+import core.map.{Map, new, len, contains, get, add, set}
 
 fn dup() -> !void { return fail("duplicate key") }
 fn missing() -> !i32 { return fail("key not found") }

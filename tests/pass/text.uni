@@ -1,6 +1,6 @@
 // Owned validated Text: constructors validate, the consumed buffer is dropped
 // exactly once on failure, accessors never expose the private bytes.
-import core.text. {Text, from_bytes, from_slice, len, eq_slice, byte_at, into_bytes}
+import core.text.{Text, from_bytes, from_slice, len, eq_slice, byte_at, into_bytes}
 
 fn invalid() -> !void { return fail("invalid UTF-8") }
 fn status(r: !Text) -> !void {

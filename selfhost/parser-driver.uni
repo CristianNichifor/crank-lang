@@ -1,8 +1,8 @@
 module selfhost.parser_driver
 
-import parser. {Node, ParseResult, parse}
-import lexer. {Token, lex}
-import core.owned_list. {len, as_slice}
+import parser.{Node, ParseResult, parse}
+import lexer.{Token, lex}
+import core.owned_list.{len, as_slice}
 
 fn drive() -> !void using IO {
     let source = try read_stdin()
