@@ -21,9 +21,6 @@ import core.owned_list.{List,with_capacity,push,len,as_slice}
 //   answers false for it.
 // - Float literals are converted only when they reduce to p / 10**k with
 //   p < 2**64 and k <= 18 (see float_literal); others are unsupported.
-// - call_count_sums (SPEC "Additions bounded by call count") is not
-//   ported: a function whose every return is a sum of self-calls and
-//   literals keeps its checked additions here.
 
 // Node kinds (parser.uni): 1 program, 2 fn, 3 param, 4 let, 5 return,
 // 6 number, 7 bool, 8 name, 9 call, 10 prefix, 11 binary.
@@ -70,6 +67,8 @@ export type Emitter {
     env: List(Binding)
     ranges: List(SlotRange)
     numeric_locals: List(NumericLocal)
+    // '+' nodes that only count completed calls (call_count_additions).
+    count_sums: List(usize)
     unsupported: bool
 }
 
@@ -229,7 +228,8 @@ fn child(nodes: []Node, edges: []usize, index: usize, position: usize) -> usize 
 fn new_emitter(param_count: u32) -> !Emitter {
     return Emitter { param_count: param_count, locals: try with_capacity(u8, 8),
         env: try with_capacity(Binding, 8), ranges: try with_capacity(SlotRange, 4),
-        numeric_locals: try with_capacity(NumericLocal, 4), unsupported: false }
+        numeric_locals: try with_capacity(NumericLocal, 4), count_sums: try with_capacity(usize, 0),
+        unsupported: false }
 }
 
 fn new_local(em: mut Emitter, valtype_code: u8) -> !u32 {
@@ -654,6 +654,13 @@ fn expr(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u
             return
         }
         if operator == 0 { em.unsupported = true; return }
+        if operator == 1 and counts_calls(mut em, index) {
+            // Counts completed calls (SPEC "Additions bounded by call count").
+            try expr(source, tokens, nodes, edges, types, functions, mut em, left, mut out)
+            try expr(source, tokens, nodes, edges, types, functions, mut em, right, mut out)
+            try push(u8, mut out, 124)
+            return
+        }
         if operator <= 3 and exact(source, tokens, nodes, edges, types, mut em, index, operator) {
             try expr(source, tokens, nodes, edges, types, functions, mut em, left, mut out)
             try expr(source, tokens, nodes, edges, types, functions, mut em, right, mut out)
@@ -728,7 +735,8 @@ export type EmittedFunction {
 // One function's body as the Python emitter leaves it before inlining:
 // statements, then unreachable for a non-void function.
 export fn emit_function(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u8,
-                        functions: []usize, fn_node: usize) -> !EmittedFunction {
+                        functions: []usize, self_index: usize) -> !EmittedFunction {
+    let fn_node = functions[self_index]
     let f = nodes[fn_node]
     let param_count = f.value_code
     mut em = try new_emitter(param_count as u32)
@@ -740,6 +748,7 @@ export fn emit_function(source: []u8, tokens: []Token, nodes: []Node, edges: []u
         try push(Binding, mut em.env, Binding { name_token: p.token_index, slot: i as u32 })
         i += 1
     }
+    try call_count_additions(source, tokens, nodes, edges, types, functions, self_index, mut em.count_sums)
     mut code = try with_capacity(u8, 64)
     while i < f.child_count {
         try statement(source, tokens, nodes, edges, types, functions, mut em, child(nodes, edges, fn_node, i), mut code)
@@ -929,4 +938,61 @@ fn float_literal(source: []u8, tokens: []Token, index: usize, code: u8, negated:
     if negated { bits += 2147483648 }
     try f32_const(mut out, bits)
     return
+}
+
+// call_count_sums.call_count_additions: the '+' nodes of a function returning
+// i64, u64 or usize whose every return is a sum of direct self-calls and
+// non-negative literals totalling at most one. Such a sum counts completed
+// calls, so it is emitted as a wrapping i64.add. -1 means "not a count".
+fn count_weight(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u8,
+                functions: []usize, self_index: usize, ret: u8, index: usize, sums: mut List(usize)) -> !i64 {
+    if types[index] != ret { return -1 }
+    let n = nodes[index]
+    if n.kind == 6 {
+        let value = literal_value(source, tokens, n.token_index)
+        if value.ok and value.magnitude <= 1 { return value.magnitude as i64 }
+        return -1
+    }
+    if n.kind == 9 {
+        let callee = child(nodes, edges, index, 0)
+        if nodes[callee].kind != 8 { return -1 }
+        let target = function_index(source, tokens, nodes, functions, nodes[callee].token_index)
+        if target >= 0 and target as usize == self_index { return 0 }
+        return -1
+    }
+    if n.kind == 11 and binary_operator(source, tokens, n.token_index) == 1 {
+        let a = try count_weight(source, tokens, nodes, edges, types, functions, self_index, ret, child(nodes, edges, index, 0), mut sums)
+        let b = try count_weight(source, tokens, nodes, edges, types, functions, self_index, ret, child(nodes, edges, index, 1), mut sums)
+        if a < 0 or b < 0 { return -1 }
+        try push(usize, mut sums, index)
+        return a + b
+    }
+    return -1
+}
+
+fn call_count_additions(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u8,
+                        functions: []usize, self_index: usize, sums: mut List(usize)) -> !void {
+    let fn_node = functions[self_index]
+    let f = nodes[fn_node]
+    let ret = f.type_code
+    if ret != 2 and ret != 5 and ret != 6 { return }
+    mut found = try with_capacity(usize, 4)
+    mut i = f.value_code
+    while i < f.child_count {
+        let statement_node = child(nodes, edges, fn_node, i)
+        if nodes[statement_node].kind == 5 {
+            if nodes[statement_node].child_count != 1 { return }
+            let total = try count_weight(source, tokens, nodes, edges, types, functions, self_index, ret,
+                                         child(nodes, edges, statement_node, 0), mut found)
+            if total < 0 or total > 1 { return }
+        }
+        i += 1
+    }
+    for node in as_slice(usize, found) { try push(usize, mut sums, node) }
+    return
+}
+
+fn counts_calls(em: mut Emitter, index: usize) -> bool {
+    for node in as_slice(usize, em.count_sums) { if node == index { return true } }
+    return false
 }

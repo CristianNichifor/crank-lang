@@ -63,7 +63,7 @@ export fn emit_module(source: []u8, tokens: []Token, parsed: ref ParseResult, no
     mut main_void = false
     i = 0
     while i < functions.len {
-        let emitted = try emit_function(source, tokens, nodes, edges, types, functions, functions[i])
+        let emitted = try emit_function(source, tokens, nodes, edges, types, functions, i)
         if emitted.unsupported { return try unsupported() }
         try add_function(mut table, as_slice(u8, emitted.params), emitted.result,
                          as_slice(u8, emitted.locals), as_slice(u8, emitted.code))
