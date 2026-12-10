@@ -5,7 +5,7 @@ import parser.{Node,ParseResult}
 import checker.{CheckResult}
 import wasm_binary.{Module,new_module,append,uleb,local_get,local_set,local_tee,call,i32_const,i64_const,f32_const,f64_const,declare_function,export_function,define_function,encode}
 import wasm_numeric.{Helper,arithmetic,comparison,negate,wasm_type}
-import core.owned_list.{List,with_capacity,push,len,as_slice}
+import core.owned_list.{List,with_capacity,push,pop,len,as_slice}
 
 // Direct Wasm function emitter for the scalar subset the self-hosted checker
 // accepts, ported from direct_wasm.FunctionEmitter (memory-free path). The
@@ -22,7 +22,8 @@ import core.owned_list.{List,with_capacity,push,len,as_slice}
 //   p < 2**64 and k <= 18 (see float_literal); others are unsupported.
 
 // Node kinds (parser.uni): 1 program, 2 fn, 3 param, 4 let, 5 return,
-// 6 number, 7 bool, 8 name, 9 call, 10 prefix, 11 binary.
+// 6 number, 7 bool, 8 name, 9 call, 10 prefix, 11 binary, 12 assign, 13 if,
+// 14 while, 15 block, 16 for, 17 break.
 // Type codes (checker.uni): 1 i32 2 i64 3 u8 4 u32 5 u64 6 usize 7 f32
 // 8 f64 9 bool 11 void.
 
@@ -78,6 +79,10 @@ export type Emitter {
     numeric_locals: List(NumericLocal)
     // '+' nodes that only count completed calls (call_count_additions).
     count_sums: List(usize)
+    // Enclosing structured-control labels, innermost last, as
+    // direct_wasm.FunctionEmitter.labels: 0 an if, 1 a loop's break target,
+    // 2 its continue target.
+    labels: List(u8)
     unsupported: bool
 }
 
@@ -265,7 +270,7 @@ fn new_emitter(param_count: u32) -> !Emitter {
     return Emitter { param_count: param_count, locals: try with_capacity(u8, 8),
         env: try with_capacity(Binding, 8), ranges: try with_capacity(SlotRange, 4),
         numeric_locals: try with_capacity(NumericLocal, 4), count_sums: try with_capacity(usize, 0),
-        unsupported: false }
+        labels: try with_capacity(u8, 4), unsupported: false }
 }
 
 fn new_local(em: mut Emitter, valtype_code: u8) -> !u32 {
@@ -710,9 +715,9 @@ fn statement(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types
         try expr(source, tokens, nodes, edges, types, functions, mut em, value, mut out)
         mut code = n.type_code
         if code == 0 { code = types[value] }
-        // Lets are immutable in this subset, so the local keeps the range of
-        // its initializer.
-        let has_range = integer(code)
+        // An immutable let keeps the range of its initializer; a mut local
+        // has none, as in direct_wasm.
+        let has_range = integer(code) and n.value_code == 0
         mut found = type_range(1)
         if has_range { found = value_range(source, tokens, nodes, edges, types, mut em, value) }
         let slot = try new_local(mut em, valtype(code))
@@ -728,7 +733,145 @@ fn statement(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types
         try push(u8, mut out, 15)
         return
     }
+    if n.kind == 12 { try assignment(source, tokens, nodes, edges, types, functions, mut em, index, mut out); return }
+    if n.kind == 13 { try if_statement(source, tokens, nodes, edges, types, functions, mut em, index, mut out); return }
+    if n.kind == 14 { try while_statement(source, tokens, nodes, edges, types, functions, mut em, index, mut out); return }
+    if n.kind == 17 {
+        // br to the innermost loop's break label, counting every label inside it.
+        let labels = as_slice(u8, em.labels)
+        mut depth: u64 = 0
+        mut i = labels.len
+        while i > 0 {
+            i -= 1
+            if labels[i] == 1 {
+                try push(u8, mut out, 12)
+                try uleb(mut out, depth)
+                return
+            }
+            depth += 1
+        }
+    }
+    // for over a range has no case in direct_wasm.FunctionEmitter.statement.
     em.unsupported = true
+    return
+}
+
+// direct_wasm.FunctionEmitter.block: bindings and ranges learned inside end
+// at the closing brace.
+fn block(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u8, functions: []usize,
+         em: mut Emitter, index: usize, out: mut List(u8)) -> !void {
+    let n = nodes[index]
+    let saved_env = len(Binding, mut em.env)
+    let saved_ranges = len(SlotRange, mut em.ranges)
+    mut i: usize = 0
+    while i < n.child_count and !em.unsupported {
+        try statement(source, tokens, nodes, edges, types, functions, mut em, child(nodes, edges, index, i), mut out)
+        i += 1
+    }
+    while len(Binding, mut em.env) > saved_env { let dropped = try pop(Binding, mut em.env) }
+    while len(SlotRange, mut em.ranges) > saved_ranges { let dropped_range = try pop(SlotRange, mut em.ranges) }
+    return
+}
+
+// True when a comparison term could narrow a range in direct_wasm's
+// branch_range or learn_range: an ordering of a name whose slot has a known
+// range or is a parameter. Those are not ported yet, so the caller falls back
+// rather than emit code that ignores the narrowed range.
+fn may_narrow(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+              em: mut Emitter, index: usize) -> bool {
+    let n = nodes[index]
+    if n.kind != 11 { return false }
+    let operator = binary_operator(source, tokens, n.token_index)
+    if operator == 22 {
+        return may_narrow(source, tokens, nodes, edges, mut em, child(nodes, edges, index, 0)) or
+            may_narrow(source, tokens, nodes, edges, mut em, child(nodes, edges, index, 1))
+    }
+    if operator < 13 or operator > 16 { return false }
+    let name = child(nodes, edges, index, 0)
+    if nodes[name].kind != 8 { return false }
+    let slot = lookup(source, tokens, mut em, nodes[name].token_index)
+    if slot < 0 { return false }
+    if (slot as u32) < em.param_count { return true }
+    return slot_range(mut em, slot as u32).found
+}
+
+// name = value stores the value; name op= value combines a snapshot of the
+// local with the value through the arithmetic helper (plan_assignment's
+// SNAPSHOT, EVALUATE, COMBINE, STORE).
+fn assignment(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u8, functions: []usize,
+              em: mut Emitter, index: usize, out: mut List(u8)) -> !void {
+    let n = nodes[index]
+    let target = child(nodes, edges, index, 0)
+    let value = child(nodes, edges, index, 1)
+    let found = lookup(source, tokens, mut em, nodes[target].token_index)
+    if found < 0 { em.unsupported = true; return }
+    let slot = found as u32
+    if n.value_code == 1 {
+        try expr(source, tokens, nodes, edges, types, functions, mut em, value, mut out)
+        try local_set(mut out, slot)
+        return
+    }
+    mut snapshot = try with_capacity(u8, 4)
+    try local_get(mut snapshot, slot)
+    mut evaluated = try with_capacity(u8, 16)
+    try expr(source, tokens, nodes, edges, types, functions, mut em, value, mut evaluated)
+    let form = try arithmetic((n.value_code - 1) as u8, types[target])
+    try numeric_operands(mut em, ref form, as_slice(u8, snapshot), as_slice(u8, evaluated), mut out)
+    try local_set(mut out, slot)
+    return
+}
+
+fn if_statement(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u8, functions: []usize,
+                em: mut Emitter, index: usize, out: mut List(u8)) -> !void {
+    let n = nodes[index]
+    let condition = child(nodes, edges, index, 0)
+    if may_narrow(source, tokens, nodes, edges, mut em, condition) { em.unsupported = true; return }
+    try expr(source, tokens, nodes, edges, types, functions, mut em, condition, mut out)
+    // if with an empty block type (0x40).
+    try push(u8, mut out, 4)
+    try push(u8, mut out, 64)
+    try push(u8, mut em.labels, 0)
+    try block(source, tokens, nodes, edges, types, functions, mut em, child(nodes, edges, index, 1), mut out)
+    if n.child_count == 3 {
+        let other = child(nodes, edges, index, 2)
+        // An empty else block emits nothing, as Python's empty else list.
+        if nodes[other].child_count > 0 {
+            try push(u8, mut out, 5)
+            try block(source, tokens, nodes, edges, types, functions, mut em, other, mut out)
+        }
+    }
+    let label = try pop(u8, mut em.labels)
+    try push(u8, mut out, 11)
+    return
+}
+
+// block { loop { <condition> i32.eqz br_if 1 <body> br 0 } }; a constant
+// true condition leaves out the exit test.
+fn while_statement(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u8, functions: []usize,
+                   em: mut Emitter, index: usize, out: mut List(u8)) -> !void {
+    try push(u8, mut out, 2)
+    try push(u8, mut out, 64)
+    try push(u8, mut out, 3)
+    try push(u8, mut out, 64)
+    try push(u8, mut em.labels, 1)
+    try push(u8, mut em.labels, 2)
+    mut condition = try with_capacity(u8, 16)
+    try expr(source, tokens, nodes, edges, types, functions, mut em, child(nodes, edges, index, 0), mut condition)
+    let test = as_slice(u8, condition)
+    let constant_true = test.len == 2 and test[0] == 65 and test[1] == 1
+    if !constant_true {
+        try append(mut out, test)
+        try push(u8, mut out, 69)
+        try push(u8, mut out, 13)
+        try push(u8, mut out, 1)
+    }
+    try block(source, tokens, nodes, edges, types, functions, mut em, child(nodes, edges, index, 1), mut out)
+    try push(u8, mut out, 12)
+    try push(u8, mut out, 0)
+    try push(u8, mut out, 11)
+    try push(u8, mut out, 11)
+    let continue_label = try pop(u8, mut em.labels)
+    let break_label = try pop(u8, mut em.labels)
     return
 }
 
