@@ -10,6 +10,7 @@ from backend_ops import numeric_type
 from direct_wasm import DirectWasmBackend
 import test_direct_wasm as scalar
 from wasm_binary import OP, local_get
+from wasm_code import decode
 import wasm_numeric as numeric
 
 
@@ -17,10 +18,9 @@ TYPES = ("i32", "u32", "u8", "i64", "u64", "usize", "f32", "f64")
 INTEGERS = TYPES[:-2]
 ARITHMETIC = ("+", "-", "*", "/", "%", "<<", ">>", "&", "|", "^")
 COMPARISONS = ("==", "!=", "<", "<=", ">", ">=")
-# SHA-256 of every helper request below. Inline lowering must leave the
-# out-of-line helpers byte-identical (one source of semantics), so this
-# changes only with a deliberate change to the helpers themselves.
-HELPER_DIGEST = "3a8da9893ea53610cb82206b9b6c893c6d412a749c6e34c95fb062b58fe116a5"
+# SHA-256 of every helper request below. A helper body is the one source of
+# its check, inline or called, so it changes only on purpose.
+HELPER_DIGEST = "01744d0f2b608352db26941143a45d5832829ab1a34a7b6e94ee5aaee1d4524e"
 
 
 def helper_requests():
@@ -85,6 +85,15 @@ class InlineNumericTests(unittest.TestCase):
                 count += 1
             digest.update(line.encode() + b"\n")
         self.assertEqual((count, digest.hexdigest()), (184, HELPER_DIGEST))
+
+    def test_narrow_overflow_checks_do_not_widen(self):
+        requests = [(op, "u8") for op in "+-*"] + [(op, ty) for op in "+-" for ty in ("i32", "u32")]
+        for op, ty in requests:
+            with self.subTest(op=op, ty=ty):
+                helper = numeric.arithmetic(op, ty)
+                self.assertIn(helper.locals, ((), ("i32",)))
+                self.assertFalse(any(instruction[0] in (0xa7, 0xac, 0xad)
+                                     for instruction in decode(helper.code)))
 
     def test_stack_ops_are_the_whole_helper_body(self):
         for key in helper_requests():

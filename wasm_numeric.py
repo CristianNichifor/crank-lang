@@ -136,8 +136,10 @@ def literal_shift(op, type_name, count, new_local):
 
 
 def _wide_arithmetic(op, ty):
-    """64-bit overflow without a wider native integer or floating estimates."""
-    w = "i64"
+    """Overflow at the type's own width, without a wider integer or floating estimates.
+
+    Multiplication is 64-bit only; addition and subtraction also serve 32 bits."""
+    w = _type(ty)
     if op == "*":
         if ty.signed:
             code = b""
@@ -166,13 +168,13 @@ def _wide_arithmetic(op, ty):
         if op == "-":
             # Underflow is decided by the operands alone.
             return Helper((w, w), w, (), _trap(_binary(w, "lt_u")) + _binary(w, "sub"))
-        code = _binary(w, "add") + local_tee(2) + local_get(0) + _op("i64.lt_u")
+        code = _binary(w, "add") + local_tee(2) + local_get(0) + _op(f"{w}.lt_u")
         return Helper((w, w), w, (w,), _trap(code) + local_get(2))
     code = _binary(w, instruction) + local_set(2)
     # add: (a^r)&(b^r); sub: (a^b)&(a^r). Negative means overflow.
     first = _binary(w, "xor", 0, 2 if op == "+" else 1)
     second = _binary(w, "xor", 1 if op == "+" else 0, 2)
-    bad = first + second + _op("i64.and") + _c(0, w) + _op("i64.lt_s")
+    bad = first + second + _op(f"{w}.and") + _c(0, w) + _op(f"{w}.lt_s")
     return Helper((w, w), w, (w,), code + _trap(bad) + local_get(2))
 
 
@@ -197,13 +199,19 @@ def arithmetic(op: str, type_name: str) -> Helper:
         code += local_get(0) + _checked_left_shift(ty, local_get(1), 0, 2)
         return Helper((w, w), w, (w,), code)
     if C.OVERFLOW in checks:
-        if ty.bits == 64:
-            return _wide_arithmetic(op, ty)
-        extend = _op(f"i64.extend_i32_{suffix}")
         instruction = {"+": "add", "-": "sub", "*": "mul"}[op]
+        bounds = checks[C.OVERFLOW].bounds
+        if ty.bits == 64 or (ty.bits == 32 and op != "*"):
+            return _wide_arithmetic(op, ty)
+        if ty.bits == 8 and not ty.signed:
+            # Operands are at most 255, so i32 holds the exact result and a
+            # negative difference wraps far above the bound.
+            bad = (_binary(w, instruction) + local_tee(2)
+                   + _c(bounds.upper - 1, w) + _op("i32.gt_u"))
+            return Helper((w, w), w, (w,), _trap(bad) + local_get(2))
+        extend = _op(f"i64.extend_i32_{suffix}")
         code = (local_get(0) + extend + local_get(1) + extend
                 + _op(f"i64.{instruction}") + local_tee(2))
-        bounds = checks[C.OVERFLOW].bounds
         if ty.signed:
             code = _trap(code + _c(bounds.lower, "i64") + _op("i64.lt_s")) + local_get(2)
         # Unsigned comparison also catches unsigned subtraction underflow and
