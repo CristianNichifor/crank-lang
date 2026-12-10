@@ -109,6 +109,18 @@ class OwnedElementTests(unittest.TestCase):
     def test_owning_fields_are_replaced_through_parameters_and_elements(self):
         self.compare(REPLACE_THROUGH, 4 * 100 + 5 * 10 + 6)
 
+    def test_failed_replacement_keeps_the_old_owner(self):
+        keep = '''fn attempt(h: mut Holder)->!usize { try regrow(mut h, 1152921504606846976) return 0 }
+fn keep()->!usize {
+    mut h=Holder{id:1,bytes:try fill(3)}
+    let failed=attempt(mut h) catch 7
+    return h.bytes.len*10+failed
+}
+export fn probe()->usize {return keep() catch 0}
+'''
+        source = REPLACE_THROUGH[:REPLACE_THROUGH.index('export fn probe')] + keep
+        self.compare(source, 37)
+
     def test_owning_field_replacement_requires_a_move(self):
         types = 'type Holder { id: i32, bytes: Buffer(u8) }\n'
         self.reject(types + 'fn f(h: mut Holder, b: Buffer(u8)) { h.bytes=b }', ('E160',))
