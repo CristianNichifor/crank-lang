@@ -170,6 +170,33 @@ def play():
         elif command == "s": state = {"output": files[selected].read_text().splitlines(), "diagnostics": [], "ok": True}
         elif command in {"r", "t", "c"}: state = evaluate(files[selected].read_text(), {"r": "run", "t": "test", "c": "check"}[command], str(files[selected]))
 
+def profile(args):
+    if args.alloc + args.compiler + args.functions != 1:
+        raise ValueError("profile needs exactly one of --alloc, --functions or --compiler")
+    reports = []
+    if args.functions:
+        import function_profile
+        data = sys.stdin.buffer.read() if not sys.stdin.isatty() else b""
+        folder = ROOT / "outputs" / "profile" / (Path(args.file).stem + "-functions")
+        reports.append(function_profile.profile_native(args.file, folder, data))
+        render = function_profile.render
+    elif args.alloc:
+        import alloc_profile
+        data = sys.stdin.buffer.read() if not sys.stdin.isatty() else b""
+        if args.backend in {"interpreter", "both"}:
+            reports.append(alloc_profile.profile_interpreter(args.file, args.steps, lambda *size: data)[0])
+        if args.backend in {"native", "both"}:
+            folder = ROOT / "outputs" / "profile" / Path(args.file).stem
+            reports.append(alloc_profile.profile_native(args.file, folder, data))
+        render = alloc_profile.render
+    else:
+        import compiler_phase_report
+        reports.append(compiler_phase_report.profile_compiler(args.file, memory=args.memory))
+        render = compiler_phase_report.render
+    if args.json: print(json.dumps(reports[0] if len(reports) == 1 else reports, indent=2))
+    else: print("\n\n".join(render(report) for report in reports))
+    return 0
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
@@ -212,6 +239,16 @@ def main():
     s.add_argument("--parallel", action="store_true",
                    help="Run every units and corpus shard concurrently and validate their union")
     s.add_argument("--jobs", type=int, help="Concurrent shard processes for --parallel (default: all)")
+    s = sub.add_parser("profile", help="Measure a program's allocations or the compiler's phases")
+    s.add_argument("file")
+    s.add_argument("--alloc", action="store_true", help="Allocations per call site and domain")
+    s.add_argument("--functions", action="store_true",
+                   help="Native release run: instructions, branches, faults, peak RSS, per-function share via perf")
+    s.add_argument("--compiler", action="store_true", help="Compiler phase times for a native build of FILE")
+    s.add_argument("--memory", action="store_true", help="With --compiler: tracemalloc peak (slows the compile)")
+    s.add_argument("--backend", choices=["interpreter", "native", "both"], default="interpreter")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--steps", type=int, default=50_000_000)
     sub.add_parser("demo", help="Run all examples, rejection cases, and cross-backend smoke checks")
     sub.add_parser("play", help="Interactive terminal explorer")
     s = sub.add_parser("playground", help="Serve an editor on localhost")
@@ -228,6 +265,7 @@ def main():
                 raise ValueError("--jobs requires --parallel")
             from conformance import verify
             return verify(args.phase, args.shard_index, args.shard_count, args.output_dir)
+        if args.command == "profile": return profile(args)
         if args.command == "demo": return demo()
         if args.command == "play": return play()
         if args.command == "playground":
