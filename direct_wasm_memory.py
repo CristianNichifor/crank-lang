@@ -211,16 +211,25 @@ def bound_facts(node, slice_fields, aliases=None, holds=True):
         # `low < high` (strict) or `low <= high`.
         slack = 0 if strict else 1
         index = offset_index(low)
-        if index is not None and view_length(high) and index[1] >= slack:
+        if index is not None and view_length(high):
+            # `i <= s.len` gives k = -1: `s[i - 1]` is below the length.
             return {(high.children[0].attrs["binding"], index[0], index[1] - slack)}
+        found = set()
+        if usize_name(high):
+            # `L < i` with L unsigned: i is at least L + 1.
+            floor = literal(low)
+            if floor is None and low.attrs.get("resolved") is not None and low.attrs["resolved"].name == "usize":
+                floor = 0
+            if floor is not None and floor + (1 if strict else 0) > 0:
+                found.add((("lower", floor + (1 if strict else 0)), high.attrs["binding"], 0))
         if index is not None and literal(high) is not None and literal(high) + slack > index[1]:
             # `i + k < L` bounds `i` itself: a fixed array of at least that
             # many elements needs no check (see proven_array_index).
-            return {(("limit", literal(high) + slack - index[1]), index[0], 0)}
+            return found | {(("limit", literal(high) + slack - index[1]), index[0], 0)}
         span = remaining(high)
         if span is not None and literal(low) is not None and literal(low) >= slack:
-            return {(span[0], span[1], literal(low) - slack)}
-        return set()
+            return found | {(span[0], span[1], literal(low) - slack)}
+        return found
 
     facts = set()
     pending = [node]
@@ -243,6 +252,21 @@ def bound_facts(node, slice_fields, aliases=None, holds=True):
             facts |= compare(right, left, False)
     # A later operand of the same condition may still move the index.
     return {fact for fact in facts if not may_write(node, fact[1])}
+
+
+def length_bind(node, slice_fields):
+    """(slice, index, -1) when `node` is `mut i = s.len` over a stable view: i <= s.len."""
+    if node.kind == "bind" and node.children and "binding" in node.attrs:
+        target, value = node.attrs["binding"], node.children[0]
+    elif (node.kind == "assign" and node.value == "=" and node.children[0].kind == "name"
+          and "binding" in node.children[0].attrs):
+        target, value = node.children[0].attrs["binding"], node.children[1]
+    else:
+        return None
+    if (value.kind == "member" and value.value == "len" and value.children[0].kind == "name"
+            and value.children[0].attrs.get("binding") in slice_fields):
+        return value.children[0].attrs["binding"], target, -1
+    return None
 
 
 def remaining_alias(node, slice_fields):
@@ -330,6 +354,47 @@ def may_write(node, binding):
         pending.extend((child, item) for child in item.attrs.get("body", ()))
         pending.extend((child, item) for child in item.attrs.get("else", ()))
     return False
+
+
+def only_decreases(node, binding):
+    """Whether every use of `binding` in `node` is a plain read or `binding -= x`.
+
+    A usize subtraction is checked, so it either lowers the value or traps:
+    an upper bound `binding + k < len` survives it.
+    """
+    pending = [(node, None)]
+    while pending:
+        item, parent = pending.pop()
+        if item.kind == "name" and item.attrs.get("binding") == binding:
+            decrement = (parent is not None and parent.kind == "assign" and parent.value == "-="
+                         and parent.children[0] is item and item.attrs["resolved"].name == "usize")
+            if not decrement and not (parent is not None and parent.kind in {"index", "binary"}
+                                      and (parent.kind != "index" or parent.children[1] is item)):
+                return False
+        pending.extend((child, item) for child in expression_children(item))
+        pending.extend((child, item) for child in item.attrs.get("body", ()))
+        pending.extend((child, item) for child in item.attrs.get("else", ()))
+    return True
+
+
+def descriptor_untouched(fn, binding):
+    """Whether every use of slice `binding` is an element access or `.len`."""
+    pending = [(node, None) for node in fn.children]
+    while pending:
+        item, parent = pending.pop()
+        if item.kind == "name" and item.attrs.get("binding") == binding:
+            if not (parent is not None and parent.children and parent.children[0] is item
+                    and (parent.kind == "index" or (parent.kind == "member" and parent.value == "len"))):
+                return False
+        pending.extend((child, item) for child in expression_children(item))
+        pending.extend((child, item) for child in item.attrs.get("body", ()))
+        pending.extend((child, item) for child in item.attrs.get("else", ()))
+    return True
+
+
+def upper_fact(fact):
+    """A fact `index + k < bound`, which a decreasing index keeps."""
+    return not (isinstance(fact[0], tuple) and fact[0][0] == "lower")
 
 
 def stable_view_bindings(fn, address_taken):
@@ -514,6 +579,15 @@ class MemoryEmitter(FunctionEmitter):
                 address = self.slot(ty)
                 self.env[p.value] = address
                 self.setup += self.write(address, local_get(i), ty)
+                if (ty.name == "slice" and not p.attrs.get("readonly") and not self.owns(ty)
+                        and p.attrs["binding"] in loop_slices and p.attrs["binding"] not in self.address_taken
+                        and descriptor_untouched(fn, p.attrs["binding"])):
+                    # Only element accesses and `.len` use the binding, so the
+                    # copied descriptor never changes: hold its fields in locals.
+                    data, length = self.local(Ty("u32")), self.local(Ty("usize"))
+                    self.setup += local_get(i) + memory_op("i32.load", offset=self.layout(ty).offset("data")) + local_set(data)
+                    self.setup += local_get(i) + load(Ty("usize"), self.layout(ty).offset("len")) + local_set(length)
+                    self.slice_fields[p.attrs["binding"]] = (data, length)
                 if self.owns(ty):
                     self.cleanup.current.add_owner(address, ty)
                     self.bindings[p.attrs["binding"]] = address
@@ -1914,13 +1988,14 @@ class MemoryEmitter(FunctionEmitter):
                 and n.children[0].attrs["resolved"].name == "usize"
                 and n.children[1].kind == "literal" and type(n.children[1].value) is int
                 and any(fact[1] == n.children[0].attrs.get("binding") and 0 <= n.children[1].value <= fact[2] + 1
-                        for fact in self.proven)):
+                        and upper_fact(fact) for fact in self.proven)):
             # `i + k < len` holds and a length fits its type, so the step
             # cannot overflow.
             self.exact_step = n
         self.sure_indexes = sure_indexes(n)
         self.learned = set()
-        self.proven = {fact for fact in self.proven if not may_write(n, fact[1])}
+        self.proven = {fact for fact in self.proven if not may_write(n, fact[1])
+                       or (upper_fact(fact) and only_decreases(n, fact[1]))}
         self.remaining = {key: span for key, span in self.remaining.items() if not may_write(n, span[1])}
         self.element_addresses = {key: local for key, local in self.element_addresses.items()
                                   if not may_write(n, key[1])}
@@ -1940,6 +2015,9 @@ class MemoryEmitter(FunctionEmitter):
             # Past `if c { ...; return }` the condition was false.
             self.proven = (saved | learned | refuted_indexes(n.children[0], n, self.slice_fields)
                            | bound_facts(n.children[0], self.slice_fields, self.remaining, holds=False))
+        length = length_bind(n, self.slice_fields)
+        if length is not None:
+            self.proven = self.proven | {length}
         alias = remaining_alias(n, self.slice_fields)
         if alias is not None:
             self.remaining[n.attrs["binding"]] = alias
@@ -1953,6 +2031,20 @@ class MemoryEmitter(FunctionEmitter):
         elif (index.kind == "binary" and index.value == "+" and index.children[0].kind == "name"
               and index.children[1].kind == "literal" and isinstance(index.children[1].value, int)):
             name, offset = index.children[0], index.children[1].value
+        elif (index.kind == "binary" and index.value == "-" and index.children[0].kind == "name"
+              and index.children[1].kind == "literal" and type(index.children[1].value) is int
+              and index.children[1].value > 0):
+            # `s[i - c]`: i >= c rules out the underflow and i - c < len the
+            # bounds failure, so both checks go.
+            name, drop = index.children[0], index.children[1].value
+            binding = name.attrs.get("binding")
+            if (name.attrs["resolved"].name != "usize"
+                    or not any(fact[0][0] == "lower" and fact[0][1] >= drop and fact[1] == binding
+                               for fact in self.proven if isinstance(fact[0], tuple))
+                    or not any(fact[0] == slice_binding and fact[1] == binding and fact[2] >= -drop
+                               for fact in self.proven)):
+                return None
+            return self.index_value(name) + const(drop, "i64") + OP["i64.sub"]
         else:
             return None
         if name.attrs["resolved"].name != "usize" or not any(
