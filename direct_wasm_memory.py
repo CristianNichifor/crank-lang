@@ -1638,7 +1638,14 @@ class MemoryEmitter(FunctionEmitter):
         code, address = self.reuse(self.place(destination), buffer_ty)
         fields = self.scalar_record_fields(item)
         if fields is None:
-            part, offered = self.capture(self.expr(item), element)
+            moved = self.moved_place(item)
+            if moved is not None:
+                # The moved binding holds the value until the element is
+                # written or the value destroyed, and either clears it: no
+                # snapshot is taken in between.
+                part, offered = self.capture(moved, Ty("u32"))
+            else:
+                part, offered = self.capture(self.expr(item), element)
             code += part
             value = local_get(offered)
         else:
