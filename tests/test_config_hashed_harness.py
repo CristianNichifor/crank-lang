@@ -40,10 +40,7 @@ class HashedHarnessTests(unittest.TestCase):
         self.assertEqual(len(lines), 240)
         for line in lines:
             key = line.split(b'=', 1)[0]
-            value = 7
-            for byte in b'collision\0' + key:
-                value = (31 * value + byte) % 1000000007
-            self.assertEqual(value % 1024, 0)
+            self.assertEqual(hashed.text_hash(b'collision\0' + key) % 1024, 0)
         self.assertTrue(all(hashed.oracle(wire) == expected for wire, expected in cases))
 
     def test_verify_checks_fourth_calls_without_publishing_timings(self):
