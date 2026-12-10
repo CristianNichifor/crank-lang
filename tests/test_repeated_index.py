@@ -1,0 +1,58 @@
+"""Back-to-back scalar stores through one buffer index check it once."""
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+SOURCE = """module tests.repeated_index
+
+type Node {
+    left: usize
+    right: usize
+}
+
+fn store(nodes: mut Buffer(Node), a: usize, b: usize) -> usize {
+    nodes[a].left = 1
+    nodes[a].right = 2
+    nodes[b].left = 3
+    return a
+}
+
+fn main() -> !i32 {
+    mut nodes = try buffer_reserve(Node, 2)
+    try buffer_push(mut nodes, Node {left: 0, right: 0})
+    let first = store(mut nodes, 0, 0)
+    print(nodes[first].left, nodes[first].right)
+    let second = store(mut nodes, 1, 0)
+    print(second)
+    return 0
+}
+"""
+
+
+@unittest.skipUnless(shutil.which('clang'), 'Clang is required')
+class RepeatedIndexTests(unittest.TestCase):
+    def test_second_store_reuses_the_first_check_and_still_traps(self):
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp, 'repeated.uni')
+            source.write_text(SOURCE)
+            out = Path(tmp, 'out')
+            subprocess.run([sys.executable, str(ROOT / 'uni.py'), 'build', '--target', 'native',
+                            '--native-artifact', 'exe', '-o', str(out), str(source)],
+                           check=True, capture_output=True, timeout=120)
+            emitted = (out / 'module.c').read_text()
+            body = re.search(r'u_function_0\([^;{]*\)\n\{(.*?)\n\}\n', emitted, re.S).group(1)
+            self.assertEqual(body.count('uni_index('), 2)
+            self.assertEqual(body.count('.data[(uni_u64)(uni_i64)'), 1)
+            run = subprocess.run([str(out / 'program')], capture_output=True, timeout=60)
+            self.assertEqual(run.stdout, b'3 2\n')
+            self.assertNotEqual(run.returncode, 0)
+
+
+if __name__ == '__main__':
+    unittest.main()
