@@ -388,6 +388,8 @@ def resolve_call(checker, n):
         checker.fail("E228", f"A trait method is called through its trait: {named}", n,
                      "value.method() is not a trait call form.")
     dispatcher = dispatch[owner.value]
+    if dispatcher.attrs.get("trait_module") == "base.drop" and method == "drop":
+        checker.fail("E333", "Drop.drop is called by the compiler only; end the value by its last use or move it into a consuming function", n)
     if dispatcher.attrs.get("trait_associated"):
         # The type is the first operand; the generic call proves the bound and
         # lowering picks the impl.

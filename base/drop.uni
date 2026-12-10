@@ -5,3 +5,7 @@
 module base.drop
 
 export trait MustConsume {}
+
+// Infallible destruction written by the type's own module. The compiler calls
+// drop exactly once when the value ends; source never calls it (E333).
+export trait Drop { fn drop(self: mut Self) }

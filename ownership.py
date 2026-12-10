@@ -10,8 +10,58 @@ def owns(ty, records):
     if ty.name in {"ref", "slice"}: return False
     if ty.name in {"buffer", "ByteBuf", "Arena", "NativeAllocator"}: return True
     if ty.elem: return owns(ty.elem,records)
-    if ty.name in records: return any(owns(f.attrs["type"],records) for f in records[ty.name].children)
+    if ty.name in records:
+        return bool(records[ty.name].attrs.get("drop")) or any(owns(f.attrs["type"],records) for f in records[ty.name].children)
     return False
+
+def cleanup_trait(checker, name):
+    """A trait of base/drop.uni, found by the module that declares it and never by spelling alone."""
+    from traits import source_name
+    for (trait, method), fn in getattr(checker, "trait_dispatch", {}).items():
+        if method == "" and fn.attrs.get("trait_module") == "base.drop" and source_name(trait) == name: return trait
+    return None
+
+def _has_try(node):
+    if node.kind == "prefix" and node.value == "try": return True
+    nested = [*node.children, *node.attrs.get("body", ()), *node.attrs.get("else", ())]
+    fields = node.attrs.get("fields")
+    if isinstance(fields, dict): nested += fields.values()
+    return any(_has_try(child) for child in nested if hasattr(child, "kind"))
+
+def drop_predicate(checker, records):
+    """The Drop test for one checked program, or None when no type has a Drop impl.
+
+    Marks each record that has an impl as an owner, so its moves are tracked like
+    any other owner's. The predicate is true for such a type and for any value
+    that holds one: those may not be moved on only some paths (E332), which is
+    what lets every backend know statically whether a value is still live.
+    """
+    from traits import implements, impl_self_type, show
+    trait = cleanup_trait(checker, "Drop")
+    impls = [fn for fn in getattr(checker, "trait_methods", {}).get("drop", [])
+             if trait is not None and fn.attrs["trait_impl"][0] == trait]
+    if not impls: return None
+    for fn in impls:
+        head = impl_self_type(fn)
+        if head.name not in checker.records:
+            raise Fault("E330", f"Drop is implemented for a named record or enum, not {show(checker, head)}", fn.token)
+        if any(_has_try(statement) for statement in fn.children):
+            raise Fault("E330", "A Drop body cannot use try: destruction is infallible, so catch the failure here", fn.token)
+    direct = {}
+    for name, record in records.items():
+        direct[name] = implements(checker, trait, Ty(name))
+        if direct[name]: record.attrs["drop"] = True
+    known = {}
+    def has_drop(ty):
+        if ty not in known:
+            known[ty] = False  # a recursive type is decided by its other fields
+            known[ty] = (ty.name not in {"ref", "slice"} and (
+                direct.get(ty.name, False)
+                or (ty.elem is not None and has_drop(ty.elem))
+                or (ty.name in records and any(has_drop(f.attrs["type"]) for f in records[ty.name].children))))
+        return known[ty]
+    has_drop.direct = lambda ty: direct.get(ty.name, False)
+    return has_drop
 
 def must_consume_predicate(checker, records):
     """The MustConsume test for one checked program, or None when no type opts in.
@@ -20,9 +70,10 @@ def must_consume_predicate(checker, records):
     (base/drop.uni) or contains such a value. None keeps the ownership pass
     free of any extra work for programs that never name the marker.
     """
-    from traits import implements, impl_self_type, show, source_name
+    from traits import implements, impl_self_type, show
+    marker = cleanup_trait(checker, "MustConsume")
     markers = [fn for fn in getattr(checker, "trait_methods", {}).get("", [])
-               if source_name(fn.attrs["trait_impl"][0]) == "MustConsume"]
+               if marker is not None and fn.attrs["trait_impl"][0] == marker]
     if not markers: return None
     traits = {fn.attrs["trait_impl"][0] for fn in markers}
     for fn in markers:
@@ -42,8 +93,9 @@ def must_consume_predicate(checker, records):
     return must_consume
 
 class Ownership:
-    def __init__(self, ir, analysis_reuse=None, must_consume=None):
+    def __init__(self, ir, analysis_reuse=None, must_consume=None, has_drop=None):
         self.must_consume=must_consume
+        self.has_drop=has_drop
         self.declared={}
         self.ir=ir
         self.analysis_reuse=analysis_reuse
@@ -150,6 +202,12 @@ class Ownership:
                 if name in b and live!=b[name][1] and not borrowed and self.must_consume(ty):
                     raise Fault("E331",f"{name!r} must be consumed, but only one path moves it; the other destroys it implicitly",
                                 self.declared.get(name,next(iter(self.declared.values()))).token)
+        if self.has_drop is not None:
+            # E332: with no conditional move, each Drop value is statically live or moved at every point.
+            for name,(ty,live,borrowed) in a.items():
+                if name in b and live!=b[name][1] and not borrowed and self.has_drop(ty):
+                    raise Fault("E332",f"{name!r} has a Drop impl and is moved on only one path; move it on every path or on none",
+                                self.declared.get(name,next(iter(self.declared.values()))).token)
         self.env={name:(ty,live and b.get(name,(ty,False,borrowed))[1],borrowed) for name,(ty,live,borrowed) in a.items()}
     def block(self,body):
         initial=dict(self.env); before=set(self.env); old_deferred=set(self.deferred)
@@ -164,6 +222,8 @@ class Ownership:
                 self.declared[n.value]=n
             elif n.kind=="destructure":
                 # The whole owner is consumed once; its fields become independent bindings.
+                if self.has_drop is not None and self.has_drop.direct(n.children[0].attrs.get("resolved",Ty("void"))):
+                    raise Fault("E332","Fields cannot be moved out of a value whose type has a Drop impl; it is destroyed whole",n.token)
                 self.expr(n.children[0], n.attrs["owning"])
                 for binding in n.attrs["bindings"]:
                     if binding.value in self.env and owns(self.env[binding.value][0],self.ir.records): self.fail(binding,"Shadowing an owning binding is not supported")
@@ -234,9 +294,9 @@ class Ownership:
             if self.must_consume is not None and not (fn.children and fn.children[-1].kind=="return"):
                 self.implicit(fn,self.env,"the end of the function")
 
-def check_ownership(ir, *, _analysis_reuse=None, must_consume=None):
+def check_ownership(ir, *, _analysis_reuse=None, must_consume=None, has_drop=None):
     if _analysis_reuse is not None:
         from incremental_functions import _Transaction
         if type(_analysis_reuse) is not _Transaction:
             raise TypeError("Analysis reuse requires the compiler's private transaction")
-    Ownership(ir, _analysis_reuse, must_consume).check()
+    Ownership(ir, _analysis_reuse, must_consume, has_drop).check()
