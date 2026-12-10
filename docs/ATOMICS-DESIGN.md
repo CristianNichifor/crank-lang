@@ -438,9 +438,20 @@ interpreter, native, Clang Wasm and Direct Wasm (exit 9). It is imported
 with today's loader as `import base.atomic.{...}`, which maps onto
 `base:atomic`. Differences from section 3 that the rest of S1 removes:
 mutating operations take `mut` cells (not read-only borrows), unit
-variants are written `Order.relaxed()`, native C uses plain accesses
-rather than `stdatomic.h`, and E760, E762, E763, E765, E767 and E768 are
-not yet checked. Projection, equality, printing and destructuring of a cell
+variants are written `Order.relaxed()`, and `load` takes the cell by
+value, so its native atomic load reads the callee's copy. Native C lowers
+each operation to C11 `stdatomic.h` (`atomic_*_explicit` on the cell's
+storage, header included only when `base:atomic` is used); Clang Wasm keeps
+the plain body under `#ifdef __wasm__` while memory is not shared. A
+release native build of `tests/pass/atomic-cell.uni` disassembles
+(`objdump -d`) to `xchg` for a `seq_cst` store or swap, `mov` for a
+`relaxed` store, `lock xadd` for `wrapping_add` and `lock cmpxchg` for
+`compare_exchange`. `Order` also names `acquire`, `release` and
+`acq_rel`, which need `unsafe` and lower to `seq_cst`. E760
+(`atomic-cell-float.uni`), E762 (`atomic-order-runtime.uni`), E763
+(`atomic-order-unsafe.uni`, `atomic-order-load-release.uni`) and E768
+(`atomic-cell-foreign.uni`) are checked; E765 and E767 wait for a pointer
+type and a kernel target, neither of which the language has yet. Projection, equality, printing and destructuring of a cell
 outside the module are E764 (`tests/reject/atomic-cell-projection.uni`,
 `atomic-cell-equality.uni`); binding or assigning a cell, or a record
 holding one, from a place is E761 (`atomic-cell-copy.uni`,
