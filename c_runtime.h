@@ -233,10 +233,19 @@ static uni_str uni_read_all(uni_u8 **out, uni_u64 *length) {
                 uni_release(data);
                 return count<0 ? (uni_str){"input read failed",17} : (uni_str){"allocation failed",17};
             }
+#if !defined(__wasm__) && !defined(UNI_ALLOC_PROFILE)
+            /* realloc can extend in place or remap, where a fresh block
+               copies every byte read so far on each doubling. */
+            uni_u8 *fresh=realloc(data,(size_t)next);
+            if (!fresh) { uni_release(data); return (uni_str){"allocation failed",17}; }
+            if (!data) ++uni_live_allocations;
+#else
             uni_u8 *fresh=uni_allocate(next);
             if (!fresh) { uni_release(data); return (uni_str){"allocation failed",17}; }
             for (uni_u64 i=0;i<used;++i) fresh[i]=data[i];
-            uni_release(data); data=fresh; capacity=next;
+            uni_release(data);
+#endif
+            data=fresh; capacity=next;
         }
         int count=uni_input(data+used,(uni_u32)(capacity-used));
         if (count<0) { uni_release(data); return (uni_str){"input read failed",17}; }
