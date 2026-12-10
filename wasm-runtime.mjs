@@ -1,50 +1,165 @@
 // Host boundary for core Wasm: no JS representation of language objects.
-// value rounded to precision significant digits, ties to even, as printf %e
-// rounds the exact binary value; JS toExponential rounds ties upward.
-function roundDigits(value, precision) {
-  const bits = new DataView(new ArrayBuffer(8));
-  bits.setFloat64(0, value);
-  const raw = bits.getBigUint64(0);
-  const biased = Number(raw >> 52n);
-  let significand = raw & ((1n << 52n) - 1n);
-  if (biased) significand += 1n << 52n;
-  const power = (biased || 1) - 1023 - 52;
-  // Convert m * 2^-k to (m * 5^k) * 10^-k without losing any bits.
-  const exact = power < 0 ? significand * 5n ** BigInt(-power) : significand << BigInt(power);
-  let digits = String(exact);
-  let exponent = digits.length - 1 + Math.min(power, 0);
-  if (digits.length > precision) {
-    const divisor = 10n ** BigInt(digits.length - precision);
-    let rounded = exact / divisor;
-    const twiceRemainder = (exact % divisor) * 2n;
-    if (twiceRemainder > divisor || (twiceRemainder === divisor && rounded % 2n === 1n)) ++rounded;
-    digits = String(rounded);
-    if (digits.length > precision) { ++exponent; digits = digits.slice(0, precision); }
+// formatFloat mirrors core/format_float (Ryu) function for function, as
+// float_text.py does for the interpreter. Its power-of-five tables follow the
+// formula of tools/gen_pow5_tables.py, built on first use; tests compare the
+// three against each other.
+let pow5Tables = null;
+function pow5() {
+  if (pow5Tables) return pow5Tables;
+  const bitLength = value => value.toString(2).length;
+  const inverse = [], split = [];
+  for (let q = 0n; q < 342n; ++q) {
+    const p = 5n ** q;
+    inverse.push((1n << BigInt(bitLength(p) - 1 + 125)) / p + 1n);
   }
-  return [digits.replace(/0+$/, '') || '0', exponent];
+  for (let i = 0n; i < 326n; ++i) {
+    const p = 5n ** i, n = BigInt(bitLength(p));
+    split.push(n >= 125n ? p >> (n - 125n) : p << (125n - n));
+  }
+  return (pow5Tables = {inverse, split});
 }
-function formatFloat(value, width) {
-  // The shortest digits that read back to value, laid out as core/format_float
-  // prints them, so every backend writes the same text.
-  if (Number.isNaN(value)) return 'nan';
-  const sign = value < 0 || Object.is(value, -0) ? '-' : '';
-  value = Math.abs(value);
-  if (!Number.isFinite(value)) return sign + 'inf';
-  if (value === 0) return sign + '0.0';
-  let digits, exponent;
-  for (let precision = 1; precision <= 17; ++precision) {
-    [digits, exponent] = roundDigits(value, precision);
-    const back = Number(digits[0] + '.' + digits.slice(1) + 'e' + exponent);
-    if (width === 32 ? Math.fround(back) === value : back === value) break;
+const MASK64 = (1n << 64n) - 1n;
+const pow5Bits = e => ((e * 1217359) >> 19) + 1;
+const log10Pow2 = e => Math.floor((e * 78913) / 2 ** 18);
+const log10Pow5 = e => Math.floor((e * 732923) / 2 ** 20);
+function pow5Factor(value) {
+  let count = 0;
+  while (value % 5n === 0n) { value /= 5n; ++count; }
+  return count;
+}
+const mulShift64 = (m, multiplier, shift) => ((m * multiplier) >> BigInt(shift)) & MASK64;
+function mulShift32(m, factor, shift) {
+  const low = m * (factor & 0xFFFFFFFFn), high = m * (factor >> 32n);
+  return (((low >> 32n) + high) & MASK64) >> BigInt(shift - 32);
+}
+function shortestDigits(vr, vp, vm, acceptBounds, vmZeros, vrZeros, lastRemoved) {
+  let removed = 0;
+  if (vmZeros || vrZeros) {
+    while (vp / 10n > vm / 10n) {
+      vmZeros = vmZeros && vm % 10n === 0n;
+      vrZeros = vrZeros && lastRemoved === 0n;
+      lastRemoved = vr % 10n; vr /= 10n; vp /= 10n; vm /= 10n; ++removed;
+    }
+    if (vmZeros) {
+      while (vm % 10n === 0n) {
+        vrZeros = vrZeros && lastRemoved === 0n;
+        lastRemoved = vr % 10n; vr /= 10n; vp /= 10n; vm /= 10n; ++removed;
+      }
+    }
+    if (vrZeros && lastRemoved === 5n && vr % 2n === 0n) lastRemoved = 4n;
+    let value = vr;
+    if ((vr === vm && (!acceptBounds || !vmZeros)) || lastRemoved >= 5n) ++value;
+    return [value, removed];
   }
-  const point = exponent + 1;
-  if (point < -3 || point > 16) {
-    const lead = digits.length > 1 ? digits[0] + '.' + digits.slice(1) : digits;
-    return sign + lead + 'e' + (exponent < 0 ? '-' : '+') + String(Math.abs(exponent)).padStart(2, '0');
+  while (vp / 10n > vm / 10n) { lastRemoved = vr % 10n; vr /= 10n; vp /= 10n; vm /= 10n; ++removed; }
+  let value = vr;
+  if (vr === vm || lastRemoved >= 5n) ++value;
+  return [value, removed];
+}
+function decimalText(value, exponent) {
+  const digits = String(value), count = digits.length, k = exponent + count;
+  if (k > -4 && k <= 16) {
+    if (k <= 0) return '0.' + '0'.repeat(-k) + digits;
+    if (k >= count) return digits + '0'.repeat(k - count) + '.0';
+    return digits.slice(0, k) + '.' + digits.slice(k);
   }
-  if (point <= 0) return sign + '0.' + '0'.repeat(-point) + digits;
-  if (point >= digits.length) return sign + digits.padEnd(point, '0') + '.0';
-  return sign + digits.slice(0, point) + '.' + digits.slice(point);
+  const lead = count > 1 ? digits[0] + '.' + digits.slice(1) : digits;
+  const e = k - 1;
+  return lead + 'e' + (e < 0 ? '-' : '+') + String(Math.abs(e)).padStart(2, '0');
+}
+function f64Finite(m2, e2, narrowLow) {
+  const e = e2 + 2;
+  if (e <= 0 && e >= -52) {
+    const shift = BigInt(-e);
+    if ((m2 & ((1n << shift) - 1n)) === 0n) return String(m2 >> shift) + '.0';
+  }
+  const {inverse, split} = pow5();
+  const even = (m2 & 1n) === 0n, mv = 4n * m2, mmShift = narrowLow ? 1n : 0n;
+  let vr, vp, vm, e10, vmZeros = false, vrZeros = false;
+  if (e2 >= 0) {
+    let q = log10Pow2(e2);
+    if (e2 > 3) --q;
+    e10 = q;
+    const i = -e2 + q + 125 + pow5Bits(q) - 1, power = inverse[q];
+    vr = mulShift64(mv, power, i); vp = mulShift64(mv + 2n, power, i); vm = mulShift64(mv - 1n - mmShift, power, i);
+    if (q <= 21) {
+      if (mv % 5n === 0n) vrZeros = pow5Factor(mv) >= q;
+      else if (even) vmZeros = pow5Factor(mv - 1n - mmShift) >= q;
+      else if (pow5Factor(mv + 2n) >= q) --vp;
+    }
+  } else {
+    let q = log10Pow5(-e2);
+    if (-e2 > 1) --q;
+    e10 = q + e2;
+    const i = -e2 - q, j = q - (pow5Bits(i) - 125), power = split[i];
+    vr = mulShift64(mv, power, j); vp = mulShift64(mv + 2n, power, j); vm = mulShift64(mv - 1n - mmShift, power, j);
+    if (q <= 1) {
+      vrZeros = true;
+      if (even) vmZeros = mmShift === 1n; else --vp;
+    } else if (q < 63) {
+      vrZeros = (mv & ((1n << BigInt(q)) - 1n)) === 0n;
+    }
+  }
+  const [value, removed] = shortestDigits(vr, vp, vm, even, vmZeros, vrZeros, 0n);
+  return decimalText(value, e10 + removed);
+}
+function f32Finite(m2, e2, narrowLow) {
+  const {inverse, split} = pow5();
+  const even = (m2 & 1n) === 0n, mv = 4n * m2, mmShift = narrowLow ? 1n : 0n;
+  let vr, vp, vm, e10, vmZeros = false, vrZeros = false, lastRemoved = 0n;
+  if (e2 >= 0) {
+    const q = log10Pow2(e2);
+    e10 = q;
+    const i = -e2 + q + 61 + pow5Bits(q) - 1, factor = (inverse[q] >> 64n) + 1n;
+    vr = mulShift32(mv, factor, i); vp = mulShift32(mv + 2n, factor, i); vm = mulShift32(mv - 1n - mmShift, factor, i);
+    if (q !== 0 && (vp - 1n) / 10n <= vm / 10n) {
+      const l = 61 + pow5Bits(q - 1) - 1;
+      lastRemoved = mulShift32(mv, (inverse[q - 1] >> 64n) + 1n, -e2 + q - 1 + l) % 10n;
+    }
+    if (q <= 9) {
+      if (mv % 5n === 0n) vrZeros = pow5Factor(mv) >= q;
+      else if (even) vmZeros = pow5Factor(mv - 1n - mmShift) >= q;
+      else if (pow5Factor(mv + 2n) >= q) --vp;
+    }
+  } else {
+    const q = log10Pow5(-e2);
+    e10 = q + e2;
+    const i = -e2 - q, j = q - (pow5Bits(i) - 61), factor = split[i] >> 64n;
+    vr = mulShift32(mv, factor, j); vp = mulShift32(mv + 2n, factor, j); vm = mulShift32(mv - 1n - mmShift, factor, j);
+    if (q !== 0 && (vp - 1n) / 10n <= vm / 10n) {
+      const j1 = q - 1 - (pow5Bits(i + 1) - 61);
+      lastRemoved = mulShift32(mv, split[i + 1] >> 64n, j1) % 10n;
+    }
+    if (q <= 1) {
+      vrZeros = true;
+      if (even) vmZeros = mmShift === 1n; else --vp;
+    } else if (q < 31) {
+      vrZeros = (mv & ((1n << BigInt(q - 1)) - 1n)) === 0n;
+    }
+  }
+  const [value, removed] = shortestDigits(vr, vp, vm, even, vmZeros, vrZeros, lastRemoved);
+  return decimalText(value, e10 + removed);
+}
+export function formatFloat(value, width) {
+  const view = new DataView(new ArrayBuffer(8));
+  let negative, biased, mantissa, top, hidden, bias, subnormal;
+  if (width === 32) {
+    view.setFloat32(0, value);
+    const bits = view.getUint32(0);
+    negative = bits >>> 31; biased = (bits >>> 23) & 255; mantissa = BigInt(bits & 8388607);
+    [top, hidden, bias, subnormal] = [255, 8388608n, 152, -151];
+  } else {
+    view.setFloat64(0, value);
+    const bits = view.getBigUint64(0);
+    negative = Number(bits >> 63n); biased = Number((bits >> 52n) & 2047n); mantissa = bits & 4503599627370495n;
+    [top, hidden, bias, subnormal] = [2047, 4503599627370496n, 1077, -1076];
+  }
+  if (biased === top) return mantissa ? 'nan' : (negative ? '-inf' : 'inf');
+  const sign = negative ? '-' : '';
+  if (biased === 0 && mantissa === 0n) return sign + '0.0';
+  const finite = width === 32 ? f32Finite : f64Finite;
+  if (biased === 0) return sign + finite(mantissa, subnormal, true);
+  return sign + finite(mantissa + hidden, biased - bias, mantissa !== 0n || biased <= 1);
 }
 // IO callbacks borrow their byte view only for the synchronous call. The next
 // growth can detach its buffer. Copy bytes to keep them beyond the callback.

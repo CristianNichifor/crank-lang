@@ -1,4 +1,4 @@
-import math, random, struct, subprocess, sys, unittest
+import json, math, random, struct, subprocess, sys, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,6 +61,26 @@ class FloatTextMirrorTests(unittest.TestCase):
         for bits in [rng.getrandbits(32) for _ in range(500)] + [0x7f7fffff, 0x00000001, 0x80000000]:
             value = struct.unpack("<f", struct.pack("<I", bits))[0]
             self.assertEqual(float_text(value, 32), shortest_f32(bits))
+
+
+    def test_js_host_mirror_matches_python_mirror(self):
+        sys.path.insert(0, str(ROOT))
+        from float_text import float_text
+        rng = random.Random(17)
+        cases = [(64, rng.getrandbits(64)) for _ in range(400)] + [(32, rng.getrandbits(32)) for _ in range(400)]
+        cases += [(64, struct.unpack("<Q", struct.pack("<d", v))[0]) for v in sample_values()]
+        script = ("const {formatFloat} = await import(process.argv[1]);"
+                  "const v = new DataView(new ArrayBuffer(8)); const out = [];"
+                  "for (const [w, h] of JSON.parse(process.argv[2])) {"
+                  " if (w === 32) { v.setUint32(0, Number(h)); out.push(formatFloat(v.getFloat32(0), 32)); }"
+                  " else { v.setBigUint64(0, BigInt(h)); out.push(formatFloat(v.getFloat64(0), 64)); } }"
+                  "console.log(out.join('\\n'));")
+        result = subprocess.run(["node", "--input-type=module", "-e", script, (ROOT / "wasm-runtime.mjs").as_uri(),
+                                 json.dumps([[w, str(b)] for w, b in cases])],
+                                capture_output=True, text=True, check=True, timeout=120)
+        expected = [float_text(struct.unpack("<f" if w == 32 else "<d",
+                                             struct.pack("<I" if w == 32 else "<Q", b))[0], w) for w, b in cases]
+        self.assertEqual(result.stdout.splitlines(), expected)
 
 
 class FormatFloat32Tests(unittest.TestCase):
