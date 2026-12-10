@@ -32,6 +32,7 @@ REJECTS = {
     'closure-escaping-self-signature.uni': 'E232',
     'closure-escaping-returned-after-reset.uni': 'E230',
     'closure-escaping-reset-in-loop.uni': 'E172',
+    'closure-env-pointer-type.uni': 'E236',
 }
 
 
@@ -92,6 +93,24 @@ class EscapingClosureTests(unittest.TestCase):
                     and m.children[0].value == 'arena_reserve']
         self.assertEqual(len(reserves), 1)
         self.assertTrue(reserves[0].children[2].value.startswith('ClosureEnv_'))
+
+    def test_scalar_signature_is_code_and_environment_words(self):
+        _, _, checker, diagnostics = compile_source(
+            (ROOT / 'benchmarks' / 'closures-escaping' / 'dispatch.uni').read_text())
+        self.assertEqual(diagnostics, [])
+        declarations = {n.value: n for n in checker.program.children}
+        self.assertNotEqual(declarations['ClosureFn_0'].kind, 'enum')
+        self.assertIn('closure_entry_0', declarations)
+        indirect = [m for m in _nodes([declarations['closure_call_0']])
+                    if m.kind == 'call' and m.attrs.get('indirect')]
+        self.assertEqual(len(indirect), 1)
+
+    def test_owning_capture_keeps_the_enum(self):
+        _, _, checker, diagnostics = compile_source(
+            (ROOT / 'examples' / 'closures-escaping-move.uni').read_text())
+        self.assertEqual(diagnostics, [])
+        declarations = {n.value: n for n in checker.program.children}
+        self.assertEqual(declarations['ClosureFn_0'].kind, 'enum')
 
     def test_programs_without_closures_check_once(self):
         _, _, checker, diagnostics = compile_source('fn main() { print(1) }\n')
