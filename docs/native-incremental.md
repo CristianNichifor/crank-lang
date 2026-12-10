@@ -89,15 +89,12 @@ After an edit, therefore:
   a function from it; every other module's native code comes from the cache.
 
 Cross-module inlining comes from function import: a callee in another module
-is copied into the caller's backend job as `available_externally` and inlined
-by the normal `-O3` inliner, as in one unit. The import limit
+is copied into the caller's backend job as `available_externally` and offered
+to the normal `-O3` inliner. Two things differ from one unit: the import limit
 (`-import-instr-limit`, 100 IR instructions by default, decaying through call
-chains) is the one difference from one unit: a cross-module callee larger than
-that is not imported. Callees the `-O3` inliner would accept are well under
-it (its threshold is about 50 instructions), so the expected result is the same
-inlining for hot library calls (core.map increment, core.text hashing,
-code point cursors) that motivated the one-unit build. It can be raised with
-`-Wl,-mllvm,-import-instr-limit=N` if a measurement shows a missed import.
+chains), and the inline cost, since an imported function is not static and gets
+no single-use bonus. The second one mattered for word-count; see single-call
+functions below.
 
 The cache options are not part of object cache keys: the path differs between
 direct and staged builds and changes no object. Staged builds (mixed native and
@@ -131,13 +128,52 @@ python3 scripts/release_incremental_compare.py examples/compiler-workload/main.u
 |-------------|------------:|------------------:|------------------:|-------------:|
 | one unit    | 2.488 s | 0.642 s | 2.413 s | 385,900 |
 | thin cached | 1.305 s | 0.597 s | 0.824 s | 389,401 |
+| one unit, after single-call marking    | 1.917 s | 0.488 s | 1.851 s | 385,899 |
+| thin cached, after single-call marking | 1.309 s | 0.512 s | 1.175 s | 389,044 |
 
-After the body edit LLD reran 1 of the 10 backend jobs. The clean ThinLTO
+Before single-call marking (below) LLD reran 1 of the 10 backend jobs after
+the body edit; after it, 2 of 11, because `evaluate` has one call site and is
+now inlined into `main`, whose backend job imports it. Wall times of the two
+runs of the same mode differ by up to 25 %, so only the ordering is a result. The clean ThinLTO
 build is faster because module objects and backend jobs run in parallel while
 the one unit compiles serially. The 0.9 % instruction difference is on a
 start-up dominated run and needs the hot-loop programs before any conclusion.
 An edit that adds a function changes the common header and so rebuilds every
 module and every backend job, as for debug builds.
+
+### Single-call functions across units (implemented)
+
+The first ThinLTO word-count build ran more instructions than one unit.
+`-Rpass=inline` on the one-unit source shows why: every function there is
+`static inline` and core.map `increment` has a single call site, so Clang
+adds its last-call-to-static bonus (cost about -13,600 against threshold 325)
+and inlines it whatever its size. In split units `increment` is external;
+ThinLTO imports it as `available_externally`, which gets no such bonus, and
+the remark is "too costly to inline (cost=1000, threshold=45)". Raising the
+import limit (`-import-instr-limit` 100 to 3000) changed nothing; raising
+`-inline-threshold` and `-inline-cold-callsite-threshold` globally to 1100
+did close the gap, but for every call in the program.
+
+The emitter therefore marks the shared functions that have exactly one call
+site in the IR (not self-recursive, not a `noinline` growth path) with
+`UNI_SINGLE_CALL`, which is `__attribute__((always_inline))` when the
+compiler optimizes (`__OPTIMIZE__`) and empty at `-O0`. Only split units use
+it; the one-unit source keeps `static inline` and is unchanged.
+
+word-count, 400,000 words of 1,500 distinct (`examples/word-count.uni`, input
+of 100 lines of 4,000 generated words), user-space instructions from
+`python3 native_instruction_profile.py --json --input FILE PROGRAM`, one run
+each:
+
+| build                                         | instructions |
+|-----------------------------------------------|-------------:|
+| `--release` (one unit)                        | 69,682,899 |
+| `--release --native-lto full`                 | 68,819,975 |
+| `--release --native-lto thin`, before marking | 71,801,044 |
+| `--release --native-lto thin`, after marking  | 67,523,512 |
+
+This is one program and one run per build; the code point and fmt-ints
+programs and the benchmark gate are still to run (untested).
 
 ### Call-graph-driven `available_externally` bodies (not implemented)
 
