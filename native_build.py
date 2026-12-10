@@ -7,6 +7,7 @@ published after successful compilation; linking remains the caller's job.
 from compiler_profile import phase
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import ExitStack
+import functools
 from hashlib import sha256
 import json
 import os
@@ -120,6 +121,37 @@ def _compile_now(*args):
     except Exception as error:
         future.set_exception(error)
     return future
+
+
+NATIVE_LTO_MODES = ("auto", "none", "thin", "full")
+
+
+@functools.cache
+def release_thinlto_linker():
+    """The ld.lld path a default release build links ThinLTO with, or None.
+
+    Detected once per process: every release build asks, and the answer does
+    not change while the compiler runs. Tests that patch PATH call
+    `release_thinlto_linker.cache_clear()`.
+    """
+    return shutil.which("ld.lld")
+
+
+def resolve_native_lto(mode, *, optimize, target):
+    """Turn the requested LTO mode into the one a build uses.
+
+    `auto` is the default: a native release build uses ThinLTO with the
+    persistent backend cache when ld.lld is available, and otherwise compiles
+    the whole program as one C unit (`none`). Debug builds and Wasm-only
+    builds resolve to `none`. Explicit modes are returned unchanged.
+    """
+    if mode not in NATIVE_LTO_MODES:
+        raise ValueError("native_lto must be auto, none, thin, or full")
+    if mode != "auto":
+        return mode
+    if not optimize or target == "wasm":
+        return "none"
+    return "thin" if release_thinlto_linker() is not None else "none"
 
 
 def lto_link_options(mode):

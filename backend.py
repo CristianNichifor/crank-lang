@@ -1651,6 +1651,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         raise ValueError("native_artifact must be exe, shared, or both")
     if native_artifact is not None and target == "wasm":
         raise ValueError("--native-artifact requires --target native or both")
+    from native_build import resolve_native_lto
+    native_lto = resolve_native_lto(native_lto, optimize=optimize, target=target)
     if native_lto != "none" and target == "wasm":
         raise ValueError("--native-lto requires --target native or both")
     from native_build import (lto_link_options, foreign_object_inputs, stage_foreign_objects,
@@ -1758,7 +1760,8 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
     if native_artifact in {"exe", "both"} and "__run" not in manifest:
         raise ValueError(f"--native-artifact {native_artifact} requires a main entry point")
 
-    from native_build import lto_link_options, publish_cache
+    from native_build import lto_link_options, publish_cache, resolve_native_lto
+    native_lto = resolve_native_lto(native_lto, optimize=optimize, target="native")
 
     def verify_sources():
         for path, text in source_inputs.items():
