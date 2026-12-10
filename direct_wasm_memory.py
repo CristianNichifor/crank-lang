@@ -53,12 +53,12 @@ WORD_COPIES = {1: ("i32.load8_u", "i32.store8"), 2: ("i32.load16_u", "i32.store1
                4: ("i32.load", "i32.store"), 8: ("i64.load", "i64.store")}
 
 
-def zero_stores(address, size):
+def zero_stores(address, size, limit=INLINE_ZERO_BYTES):
     """Stores clearing `size` bytes at a local plus constant offsets, or None.
 
     Only an address that is one local.get followed by constant additions is
     accepted: it is free of effects, so it can be repeated for every store."""
-    if size > INLINE_ZERO_BYTES:
+    if size > limit:
         return None
     try:
         instructions = decode(address)
@@ -657,6 +657,24 @@ class MemoryEmitter(FunctionEmitter):
             if part is None:
                 return self.zero(address, ty, stores=True)
             code += part
+        return code
+
+    def zero_except(self, address, ty, written):
+        """Stores clearing every byte of `ty` at `address` outside `written`, or None.
+
+        `written` lists (start, length) ranges the caller stores in full on
+        the same path, so together the stores define every byte of the value
+        and no memory.fill is needed, whatever the value's size."""
+        size, cursor, code = self.layout(ty).size, 0, b""
+        for start, length in sorted(written) + [(size, 0)]:
+            if start < cursor:
+                return None
+            if start > cursor:
+                part = zero_stores(add_offset(address, cursor), start - cursor, limit=size)
+                if part is None:
+                    return None
+                code += part
+            cursor = start + length
         return code
 
     def write_success(self, result, ty, payload):
@@ -1686,6 +1704,18 @@ class MemoryEmitter(FunctionEmitter):
             code += capacity + const(width, "i64") + OP["i64.mul"] + call(self.backend.allocator.allocate)
         return code + OP["else"] + const(0, "i32") + OP["end"]
 
+    def fresh_buffer_clear(self, result, ty, buffer_ty):
+        """Stores clearing a reserved buffer result around its data and capacity.
+
+        The success path stores data and capacity, so these stores leave every
+        other byte (the failed flag, the length, padding) zero and the result is
+        fully written without a memory.fill; the failure path still clears the
+        whole result before writing its error. None when the address is not a
+        plain frame slot."""
+        value, buffer = self.layout(ty).offset("value"), self.layout(buffer_ty)
+        return self.zero_except(result, ty, [(value + buffer.offset("data"), 4),
+                                             (value + buffer.offset("capacity"), self.layout(Ty("usize")).size)])
+
     def write_static_failure(self, result, ty, text, n):
         message, length_bytes = self.backend.intern_string(text, n)
         error = add_offset(result, self.layout(ty).offset("error"))
@@ -2049,7 +2079,9 @@ class MemoryEmitter(FunctionEmitter):
             code += part
             result = self.slot(ty)
             payload = add_offset(result, self.layout(ty).offset("value"))
-            code += self.zero(result, ty)
+            clear = self.fresh_buffer_clear(result, ty, buffer_ty)
+            if clear is None:
+                code += self.zero(result, ty)
             code += local_get(count) + const(CAP // width, "i64") + OP["i64.le_u"] + OP["if"] + VALTYPE["i32"]
             code += local_get(token) + local_get(count) + const(width, "i64") + OP["i64.mul"] + call(self.backend.allocator.allocate_from if name.startswith("allocator_") else self.backend.allocator.arena_allocate)
             code += OP["else"] + const(0, "i32") + OP["end"]
@@ -2057,10 +2089,11 @@ class MemoryEmitter(FunctionEmitter):
             code += local_set(pointer) + local_get(pointer)
             if name.startswith("allocator_"):
                 code += local_get(token) + OP["i64.eqz"] + local_get(count) + OP["i64.eqz"] + OP["i32.and"] + OP["i32.or"]
-            code += OP["if"] + BLOCK_VOID
+            code += OP["if"] + BLOCK_VOID + (clear or b"")
             code += payload + local_get(pointer) + store(Ty("u32"), self.layout(buffer_ty).offset("data"))
             code += payload + local_get(count) + store(Ty("usize"), self.layout(buffer_ty).offset("capacity"))
-            code += OP["else"] + self.write_static_failure(result, ty, "allocation failed", n) + OP["end"]
+            code += OP["else"] + (b"" if clear is None else self.zero(result, ty))
+            code += self.write_static_failure(result, ty, "allocation failed", n) + OP["end"]
             return code + result
         if name == "identity_token":
             return self.backend.emit_identity_token()
