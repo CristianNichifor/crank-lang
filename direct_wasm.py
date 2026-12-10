@@ -105,6 +105,20 @@ class DirectWasmBackend:
         self.allocator = None
 
     internal_results = internal_result_ids = frozenset()
+    # Source file of the compiled-in core/format_float, once generate() knows it.
+    formatter_source = None
+
+    def formatter_function_indices(self):
+        """Indices of core/format_float functions: printing a float waits on output,
+        so the formatter keeps one copy of each helper rather than one per call site."""
+        if self.float_formatter is None:
+            return frozenset()
+        entries = [name for name in self.float_formatter.values() if name in self.ir.functions]
+        if not entries:
+            return frozenset()
+        source = self.ir.functions[entries[0]].token.file
+        return frozenset(self.functions[name] for name, fn in self.ir.functions.items()
+                         if fn.token.file == source and name in self.functions)
 
     def drop_unreached_formatter_functions(self):
         """Keep only the core/format_float functions a printed float width calls.
@@ -118,7 +132,7 @@ class DirectWasmBackend:
         entries = [name for name in self.float_formatter.values() if name in functions]
         if not entries:
             return
-        source = functions[entries[0]].token.file
+        source = self.formatter_source = functions[entries[0]].token.file
         owned = {name for name, fn in functions.items() if fn.token.file == source}
         pending = [self.float_formatter[f"append_f{width}_bits"] for width in self.float_writers]
         reached = set()
@@ -432,7 +446,7 @@ class DirectWasmBackend:
             # Float writers are defined outside language code and call these.
             keep.update(self.functions[name] for name in self.float_writer_callees())
             names = {index: name for name, index in self.functions.items()}
-            inlined, unreferenced = wasm_inline.inline_calls(emitted, keep)
+            inlined, unreferenced = wasm_inline.inline_calls(emitted, keep, compact=self.formatter_function_indices())
             self.inlined = {names[index] for index in inlined}
             self.removed = {names[index] for index in unreferenced}
         for index, function in emitted.items():
@@ -515,6 +529,15 @@ class FunctionEmitter:
         self.env = {p.value: i for i, p in enumerate(self.params)}
         self.labels = []
 
+    def numeric_in_place(self):
+        """Whether checked numeric operations expand here rather than call a shared helper.
+
+        core/format_float calls the helpers: its code is in every module that
+        prints a float, and the time to print one is the host write."""
+        backend = self.backend
+        return backend.inline_numeric and (backend.formatter_source is None
+                                           or self.fn.token.file != backend.formatter_source)
+
     def local(self, ty):
         index = len(self.params) + len(self.locals)
         self.locals.append(self.backend.type(ty, self.fn))
@@ -537,7 +560,7 @@ class FunctionEmitter:
         The operands are on the stack, or in the locals `operands` when given."""
         form = self.backend.numeric_form(category, *args, node=node)
         pushes = b"".join(local_get(i) for i in operands or ())
-        if not self.backend.inline_numeric:
+        if not self.numeric_in_place():
             return pushes + call(self.backend.helper(category, *args, node=node))
         if form.stack_ops is not None:
             return pushes + form.stack_ops
@@ -577,7 +600,7 @@ class FunctionEmitter:
         kinds = [None] * stacked + [self.rereadable(code) for code in codes]
         direct = [kind == "const" or (kind == "local" and None not in kinds[i + 1:])
                   for i, kind in enumerate(kinds)]
-        if (not self.backend.inline_numeric or form.stack_ops is not None
+        if (not self.numeric_in_place() or form.stack_ops is not None
                 or len(kinds) != len(form.params) or True not in direct):
             return b"".join(codes) + self.numeric(category, args, node)
         code, sets, operands = b"", [], []
