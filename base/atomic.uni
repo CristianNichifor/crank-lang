@@ -6,8 +6,9 @@ module base.atomic
 
 export enum Order { relaxed, seq_cst }
 
+// The value is private: only this module's operations may touch it (E764).
 export type Cell(comptime T: Type) {
-    value: T
+    private value: T
 }
 
 export type Exchanged(comptime T: Type) {
