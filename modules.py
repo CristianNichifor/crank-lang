@@ -329,7 +329,8 @@ class ModuleLoader:
         return [Diagnostic(
             "E806", f"Selective import of {module_name} is deprecated", token,
             f'Write import "core:{module_name.removeprefix("core.").replace(".", "/")}" and qualify the names: '
-            + ", ".join(f'{module_name.rsplit(".", 1)[-1]}.{name}' for name in names))
+            + ", ".join(f'{module_name.rsplit(".", 1)[-1]}.{name}' for name in names)
+            + "; uni.py fix-imports rewrites the file")
             for token, module_name, names in self.selective_core_imports]
     def error(self, code, message, token, hint=""):
         raise Fault(code, message, token, hint)
