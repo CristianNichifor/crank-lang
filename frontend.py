@@ -1344,7 +1344,7 @@ class Checker:
                         self.block(n.children)
                         if self.ret != VOID and not self.returns(n.children):
                             self.fail("E105", f"Function {n.value} may finish without returning {self.ret}", n)
-                except Fault as e: self.diagnostics.append(e.diagnostic)
+                except Fault as e: closures.report(self, e.diagnostic)
         closures.drop_templates(self)
         return self.diagnostics
     def returns(self, body):
@@ -1359,7 +1359,9 @@ class Checker:
         try:
             for n in body:
                 try: self.stmt(n)
-                except Fault as e: self.diagnostics.append(e.diagnostic)
+                except Fault as e:
+                    import closures
+                    closures.report(self, e.diagnostic)
         finally: self.scopes.pop()
     def root(self, n):
         if n.kind == "prefix" and n.value == "mut": return self.root(n.children[0])

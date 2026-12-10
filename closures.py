@@ -7,6 +7,8 @@ those captures, and every `f(x)` in the clone becomes a direct call. The
 environment is therefore the call's own arguments: no allocation, no
 indirect call, and every backend sees only plain functions.
 """
+import re
+
 from frontend import FUNCTION_VALUE_SCALARS, VOID, Node, Ty, clone_ast, is_function_type, type_operand
 
 CAPTURE_MODES = frozenset({"ref", "copy", "mut", "move"})
@@ -183,6 +185,32 @@ def _check_in_template(checker, template, n):
 
 
 _TYPE_KEYS = ("type", "resolved", "return", "enum_type", "instance_type", "key_policy_type")
+_IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+
+
+def display(checker, message):
+    """Speak of a specialised copy by the user's function name: `each__closure3`
+    reads as `each`, a lifted literal as `closure in main`."""
+    names = getattr(checker, "display_names", None)
+    if not names:
+        return message
+    return _IDENTIFIER.sub(lambda m: names.get(m.group(0), m.group(0)), message)
+
+
+def report(checker, diagnostic):
+    """Record a body diagnostic under user names; a specialised copy repeats
+    its template's mistakes at the same place, which is reported once."""
+    if getattr(checker, "display_names", None):
+        diagnostic = type(diagnostic)(diagnostic.code, display(checker, diagnostic.message),
+                                      diagnostic.token, display(checker, diagnostic.hint))
+        where = (diagnostic.code, diagnostic.message, diagnostic.token.file, diagnostic.token.line, diagnostic.token.col)
+        if any((d.code, d.message, d.token.file, d.token.line, d.token.col) == where for d in checker.diagnostics):
+            return
+    checker.diagnostics.append(diagnostic)
+
+
+def _display_name(checker, name):
+    return getattr(checker, "display_names", {}).get(name, name)
 
 
 def _type_arguments(checker, params, args):
@@ -275,6 +303,8 @@ def specialise_call(checker, n):
         elif arg.kind == "closure":
             key = None
             lifted, captures = _lift(checker, arg, want, number)
+            checker.__dict__.setdefault("display_names", {})[lifted.value] = (
+                f"closure in {_display_name(checker, checker.current.value)}")
             checker.program.children.append(lifted)
             checker.functions[lifted.value] = lifted
             names = []
@@ -307,6 +337,7 @@ def specialise_call(checker, n):
     spec.value = f"{callee.value}__closure{number}"
     if key is not None: specs[key] = spec.value
     spec.attrs.pop("export", None)
+    checker.__dict__.setdefault("display_names", {})[spec.value] = _display_name(checker, callee.value)
     spec.attrs["params"] = [q for q in spec.attrs["params"]
                             if q.value not in targets and not q.attrs["comptime"]] + extra_params
     if mapping:

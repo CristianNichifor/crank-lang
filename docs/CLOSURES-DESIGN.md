@@ -167,6 +167,8 @@ belong to the D1 range E220-E239, where E229-E231 already name them.
   monomorphic. A generic caller that passes its own type parameters along
   with a closure, and templates with comptime `usize` parameters, are
   rejected with E233 for now.
+- Diagnostics: an error inside a copy is reported once, under the user's
+  function name (`each`, `closure in main`), never a generated name.
 
 ## 7. Benchmark and gate
 

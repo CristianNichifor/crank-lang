@@ -119,6 +119,17 @@ class ClosureTests(unittest.TestCase):
         self.assertEqual([line for line in result.stdout.splitlines() if not line.startswith('[')],
                          ['g 2', 'g 4', 'g 6', 'w 20', 'w 40', 'p 1', 'p 2'])
 
+    def test_specialised_diagnostics_use_user_names(self):
+        _, _, _, diagnostics = compile_source(
+            'fn apply(x: i32, f: ref fn(i32) -> i32) -> i32 {\n    let y: bool = f(x)\n    return 0\n}\n'
+            'fn main() {\n    let k: i32 = 2\n    print(apply(1, fn [copy k](x: i32) -> i32 { return x * k }))\n}\n')
+        self.assertEqual([d.code for d in diagnostics], ['E103'])
+        _, _, _, diagnostics = compile_source(
+            'fn apply(x: i32, f: ref fn(i32) -> i32) -> i32 { return f(x) }\n'
+            'fn main() {\n    let k: i32 = 2\n    print(apply(1, fn [copy k](x: i32) -> i32 { if x > 0 { return x * k } }))\n}\n')
+        self.assertEqual([d.message for d in diagnostics], ['Function closure in main may finish without returning i32'])
+        self.assertFalse(any('__' in d.message for d in diagnostics))
+
     def test_ref_capture_keeps_overlap_rule(self):
         _, _, _, diagnostics = compile_source(
             'fn bump(n: mut i32, f: ref fn() -> i32) { n = f() }\n'
