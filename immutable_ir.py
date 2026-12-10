@@ -336,10 +336,11 @@ _GRAPH_TAGS = {kind: index for index, kind in enumerate(_GRAPH_CLASSES)}
 class _ImageBuilder(_Builder):
     @classmethod
     def capture(cls, *values):
-        builder = cls()
+        # The inherited encode defines the format; _encode_image is its
+        # specialized equivalent for this hot producer-local path.
         try:
-            roots = tuple(builder.encode(value) for value in values)
-            return marshal.dumps((roots, builder.graph))
+            roots, graph = _encode_image(values)
+            return marshal.dumps((roots, graph))
         except RecursionError as error:
             raise SnapshotError('Function snapshot exceeds the traversal depth limit') from error
 
@@ -350,6 +351,57 @@ class _ImageBuilder(_Builder):
     @staticmethod
     def _record(record_type, *fields):
         return (_GRAPH_TAGS[record_type], *fields)
+
+
+def _encode_image(values):
+    """Encode records exactly as _ImageBuilder.encode would, in one closure.
+
+    Records and indexes follow the same preorder. A slot that is still None
+    belongs to an object on the active path, so revisiting it is a cycle.
+    """
+    graph = []
+    seen = {}
+    atoms = _ATOM_TYPES
+    supported = _CAPTURE_TYPES
+    record_tags = {kind: _GRAPH_TAGS[frozen] for kind, frozen in _RECORD_CLASSES.items()}
+    mapping_tag = _GRAPH_TAGS[FrozenOrderedMapping]
+    sequence_tag = _GRAPH_TAGS[FrozenSequence]
+    set_tag = _GRAPH_TAGS[FrozenSet]
+
+    def encode(value):
+        kind = type(value)
+        if kind in atoms:
+            return value
+        if kind not in supported:
+            raise TypeError('Unsupported function snapshot value: ' + kind.__name__)
+        identity = id(value)
+        handle = seen.get(identity)
+        if handle is not None:
+            if graph[handle[0]] is None:
+                raise SnapshotError('Cyclic function snapshot graph')
+            return handle
+        index = len(graph)
+        handle = (index,)
+        seen[identity] = handle
+        graph.append(None)
+        tag = record_tags.get(kind)
+        if tag is not None:
+            record = (tag, encode(vars(value)))
+        elif kind is dict:
+            record = (mapping_tag, tuple([
+                (key if type(key) in atoms else encode(key),
+                 item if type(item) in atoms else encode(item))
+                for key, item in value.items()]))
+        elif kind is list or kind is tuple:
+            record = (sequence_tag, kind.__name__, tuple([
+                item if type(item) in atoms else encode(item) for item in value]))
+        else:
+            record = (set_tag, kind.__name__, frozenset([encode(item) for item in value]))
+        graph[index] = record
+        return handle
+
+    roots = tuple([encode(value) for value in values])
+    return roots, graph
 
 
 def _thaw_lowered_body(image, *, _validate_node=None):
