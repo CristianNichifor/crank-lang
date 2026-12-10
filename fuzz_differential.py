@@ -13,6 +13,7 @@ Trap text and exit signals are not compared.
 import argparse
 import base64
 import json
+import time
 import random
 import shutil
 import subprocess
@@ -730,6 +731,7 @@ def main(argv=None):
             print(json.dumps(entry, indent=2))
         return 0
     seeds = parse_seeds(args.seeds)
+    started = time.monotonic()
     with ProcessPoolExecutor(max_workers=args.jobs) as pool:
         entries = list(pool.map(check_seed, seeds, [args.release] * len(seeds), [None] * len(seeds),
                                 [args.profile] * len(seeds)))
@@ -744,8 +746,10 @@ def main(argv=None):
     print(json.dumps(counts, sort_keys=True))
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)
-        args.report.write_text(json.dumps({'release': args.release, 'counts': counts,
-                                           'entries': entries}, indent=2) + '\n')
+        args.report.write_text(json.dumps({'release': args.release, 'profile': args.profile,
+                                           'seeds': args.seeds, 'seed_count': len(seeds),
+                                           'seconds': round(time.monotonic() - started, 1),
+                                           'counts': counts, 'entries': entries}, indent=2) + '\n')
     return 1 if counts.get('diverged') else 0
 
 
