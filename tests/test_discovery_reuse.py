@@ -19,6 +19,21 @@ from modules import compile_path
 root = Path(__file__).parent
 main = root / 'main.uni'
 session = SemanticSession(max_entries=2, reuse_verified_discovery=REUSE)
+builds = 0
+
+def artifacts(ir, tag):
+    """Native, Clang Wasm and Direct Wasm artifacts, keyed by relative path."""
+    import backend
+    import direct_wasm
+    import shutil
+    # One output path for both builds, so path-dependent bytes agree.
+    out = root / 'out'
+    shutil.rmtree(out, ignore_errors=True)
+    backend.build(ir, out / 'native', target='native', native_artifact='exe')
+    backend.build(ir, out / 'clang-wasm', target='wasm')
+    direct_wasm.build(ir, out / 'direct-wasm')
+    return {str(p.relative_to(out)): p.read_bytes()
+            for p in sorted(out.rglob('*')) if p.is_file()}
 
 def outcome(compute):
     try:
@@ -39,8 +54,23 @@ seen = {}
 def step(label):
     expected = seen[label] = outcome(fresh)
     for _ in range(2):  # The second request is the reuse candidate.
-        got = outcome(lambda: session.compile(main))
+        ir = None
+        def request():
+            nonlocal ir
+            ir = session.compile(main)
+            return ir
+        got = outcome(request)
         assert got == expected, (label, got[:2], expected[:2])
+    if BUILD and expected[0] == 'ir':
+        global builds
+        # Build from the reuse candidate and from fresh discovery; every
+        # backend must emit byte-identical artifacts.
+        reused = artifacts(ir, 'reused')
+        rebuilt = artifacts(fresh(), 'fresh')
+        assert reused == rebuilt, (
+            label, sorted(k for k in reused.keys() | rebuilt.keys()
+                          if reused.get(k) != rebuilt.get(k)))
+        builds += 1
 
 (root / 'util.uni').write_text('export fn val()->i32{return 1}')
 main.write_text('import util.{val}\nimport core.utf8.{validate}\nfn main()->i32{return val()}')
@@ -72,15 +102,16 @@ assert seen['body change'] != seen['initial']
 assert seen['renamed module, stale import'][0] == 'fault'
 assert seen['renamed module'][0] == 'ir'
 assert session.hits >= (5 if REUSE else 0), session.hits
+assert builds == (8 if BUILD else 0), builds
 print(session.hits, session.misses)
 '''
 
 
 class DiscoveryReuseTests(unittest.TestCase):
-    def run_client(self, reuse):
+    def run_client(self, reuse, build=False):
         with tempfile.TemporaryDirectory() as directory:
             script = Path(directory) / 'client.py'
-            script.write_text(CLIENT.replace('REUSE', repr(reuse)))
+            script.write_text(CLIENT.replace('REUSE', repr(reuse)).replace('BUILD', repr(build)))
             result = subprocess.run(
                 [sys.executable, '-I', '-S', str(ROOT / 'semantic_session.py'), str(script)],
                 capture_output=True, text=True, timeout=120)
@@ -89,6 +120,9 @@ class DiscoveryReuseTests(unittest.TestCase):
 
     def test_reused_results_match_fresh_discovery(self):
         self.run_client(True)
+
+    def test_reused_builds_match_fresh_artifacts(self):
+        self.run_client(True, build=True)
 
     def test_reuse_off_matches_fresh_discovery(self):
         self.run_client(False)
