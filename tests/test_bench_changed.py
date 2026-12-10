@@ -14,9 +14,11 @@ class SelectionTests(unittest.TestCase):
     def test_paths_select_covering_suites(self):
         cases = {
             ('semantic_session.py',): {'compile', 'edit-reuse'},
-            ('direct_wasm_memory.py',): {'compile', 'direct-wasm', 'config-arena'},
-            ('core/map.uni',): {'compile', 'direct-wasm', 'clang-wasm', 'config-arena'},
-            ('backend_ops.py',): {'compile', 'clang-wasm', 'config-arena'},
+            ('direct_wasm_memory.py',): {'compile', 'direct-wasm', 'config-arena', 'programs'},
+            ('core/map.uni',): {'compile', 'direct-wasm', 'clang-wasm', 'config-arena', 'programs'},
+            ('backend_ops.py',): {'compile', 'clang-wasm', 'config-arena', 'programs'},
+            ('examples/word-count.uni',): {'programs'},
+            ('benchmarks/programs/nbody/main.uni',): {'programs'},
             ('frontend.py',): {'compile', 'edit-reuse', 'direct-wasm', 'clang-wasm'},
             ('docs/CI.md', 'tests/test_map.py'): set(),
         }
@@ -64,6 +66,27 @@ class ConfigCountTests(unittest.TestCase):
         self.assertFalse(evidence['small key_hashes']['same'])
         self.assertTrue(evidence['small entries']['same'])
         self.assertEqual(bench_changed.config_counts_evidence({}), [])
+
+
+class ProgramsSuiteTests(unittest.TestCase):
+    def test_untimed_suite_probes_each_arm_once_and_gates_totals(self):
+        calls = []
+
+        def probe(tree, work):
+            calls.append(tree)
+            total = 100 if tree == 'base' else 120
+            return {}, {'nbody small direct executed total': total, 'nbody small direct result': '0 x'}
+
+        suite = bench_changed.Suite(('x',), probe, 'test', timed=False)
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.dict(bench_changed.SUITES, {'programs-test': suite}), \
+                mock.patch.object(bench_changed, 'CACHE', Path(directory)):
+            rows, evidence = bench_changed.run_suite('programs-test', 'base', 'candidate', 'c' * 40, 3, False,
+                                                     Path(directory) / 'work', {})
+        self.assertEqual(calls, ['base', 'candidate'])
+        self.assertEqual(rows, [])
+        self.assertEqual(len(bench_changed.count_regressions(evidence, 1)), 1)
+        self.assertTrue(all(item['same'] for item in evidence if 'result' in item['key']))
 
 
 class CountGateTests(unittest.TestCase):
