@@ -62,6 +62,11 @@ def verify_ir(ir):
             concrete_types.add(ty)
             concrete_objects[id(ty)] = ty
             return
+        if ty.name in ('Ptr', 'MutPtr', 'NullablePtr', 'NullableMutPtr', 'CFn') and ty.args:
+            # A raw or C function pointer is one machine word at the C boundary.
+            concrete_types.add(ty)
+            concrete_objects[id(ty)] = ty
+            return
         if ty.args or ty.name == 'Type':
             fail('unlowered compile-time type ' + str(ty), node)
         if ty.name in {'array', 'slice', 'buffer', 'error', 'ref'}:
@@ -79,9 +84,10 @@ def verify_ir(ir):
             concrete(field.attrs.get('type'), field)
 
     foreign_symbols = {}
+    c_records = {name: record for name, record in ir.records.items() if record.attrs.get("c_layout")}
     for name, fn in ir.foreign_functions.items():
         try:
-            validate_foreign_declaration(fn)
+            validate_foreign_declaration(fn, c_records)
         except Fault:
             fail('invalid foreign declaration', fn)
         if name != fn.value or name in ir.functions or name in ir.exports.values():
