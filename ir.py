@@ -338,7 +338,7 @@ class Lowerer:
                 if dispatch:
                     # Static trait dispatch: the bounded call becomes a direct call to the impl.
                     from traits import impl_for
-                    name, bindings = impl_for(self.checker, dispatch, bindings["Self"], self.active_instantiation or n.token), {}
+                    name, bindings = impl_for(self.checker, dispatch, bindings["Self"], self.active_instantiation or n.token)
                 name = self.specialize(name, bindings, self.active_instantiation or n.token)
                 injections = n.attrs.get("allocator_injections", {})
                 if injections:

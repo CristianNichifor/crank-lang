@@ -217,7 +217,7 @@ class ModuleLoader:
                 name = method.attrs.pop("trait_pending")
                 if name not in required: self.error("E222", f"Trait {trait} has no method {name}", method.token)
                 method.attrs["trait_impl"] = (resolved, name)
-                checks.append((method, required[name], trait, Ty(renamed[self_type.name])))
+                checks.append((method, required[name], trait))
             provided = {method.attrs["trait_impl"][1] for method in methods}
             missing = [name for name in required if name not in provided]
             if missing:
@@ -429,9 +429,10 @@ class ModuleLoader:
                 if entry and n.attrs.get("export"): n.attrs["public_name"]=original
                 if not entry: n.attrs["export"]=False
             if n.kind not in {"module","import"}: self.units.append(n)
-        from traits import _shape
-        for method, dispatcher, trait, self_type in trait_checks:
-            if _shape(method, self_type) != _shape(dispatcher, self_type, 1):
+        from traits import _shape, impl_parameters, impl_self_type
+        for method, dispatcher, trait in trait_checks:
+            self_type = impl_self_type(method)
+            if _shape(method, self_type, len(impl_parameters(method))) != _shape(dispatcher, self_type, 1):
                 self.error("E221", f"{method.attrs['trait_impl'][1]} does not match the signature in trait {trait}", method.token)
         self.active.pop()
         return public
