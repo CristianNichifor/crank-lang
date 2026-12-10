@@ -164,9 +164,10 @@ belong to the D1 range E220-E239, where E229-E231 already name them.
   identity.
 - Generic functions: a template with comptime `Type` parameters is
   specialised per literal and per concrete type, so every copy is
-  monomorphic. A generic caller that passes its own type parameters along
-  with a closure, and templates with comptime `usize` parameters, are
-  rejected with E233 for now.
+  monomorphic. A generic function that passes a literal on, or calls such
+  a template, is copied per concrete type in the same way, so a named
+  function given for `fn(T)` is checked in each copy. Templates with
+  comptime `usize` parameters are rejected with E233 for now.
 - Diagnostics: an error inside a copy is reported once, under the user's
   function name (`each`, `closure in main`), never a generated name.
 

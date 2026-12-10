@@ -119,6 +119,29 @@ class ClosureTests(unittest.TestCase):
         self.assertEqual([line for line in result.stdout.splitlines() if not line.startswith('[')],
                          ['g 2', 'g 4', 'g 6', 'w 20', 'w 40', 'p 1', 'p 2'])
 
+    def test_generic_host_is_copied_per_type(self):
+        source = ('fn each(comptime T: Type, items: []T, f: ref fn(T)) { for x in items { f(x) } }\n'
+                  'fn sum(comptime T: Type, items: []T, init: T) -> T {\n    mut acc: T = init\n'
+                  '    each(T, items, fn [mut acc](x: T) { acc = acc + x })\n    return acc\n}\n'
+                  'fn show(x: i32) { print("s", x) }\n'
+                  'fn show_all(comptime T: Type, items: []T) { each(T, items, show) }\n'
+                  'fn outer(comptime T: Type, items: []T) { show_all(T, items) }\n'
+                  'fn main() {\n    let items = [2]i32{4, 5}\n    print("sum", sum(i32, items[0..2], 0))\n'
+                  '    outer(i32, items[0..2])\n}\n')
+        _, _, _, diagnostics = compile_source(source)
+        self.assertEqual(diagnostics, [])
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'main.uni'
+            path.write_text(source)
+            result = subprocess.run([sys.executable, 'uni.py', 'run', str(path)],
+                                    cwd=ROOT, capture_output=True, text=True, check=True)
+        self.assertEqual([line for line in result.stdout.splitlines() if not line.startswith('[')],
+                         ['sum 9', 's 4', 's 5'])
+        _, _, _, diagnostics = compile_source(source.replace('[2]i32{4, 5}', '[2]i64{4, 5}').replace('(i32,', '(i64,')
+                                              .replace('items[0..2], 0)', 'items[0..2], 0 as i64)'))
+        self.assertEqual([(d.code, d.message) for d in diagnostics], [('E234', 'show has type fn(i32), expected fn(i64)')])
+
     def test_specialised_diagnostics_use_user_names(self):
         _, _, _, diagnostics = compile_source(
             'fn apply(x: i32, f: ref fn(i32) -> i32) -> i32 {\n    let y: bool = f(x)\n    return 0\n}\n'

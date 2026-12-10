@@ -18,12 +18,32 @@ def is_ref_fn_param(param):
     return bool(param.attrs.get("readonly")) and is_function_type(param.attrs["type"])
 
 
+def _generic_closure_host(fn, templates):
+    """A generic function whose body passes a literal on or calls a template:
+    it is copied per concrete type like a template, so the literal is lifted
+    and the template specialised with real types."""
+    params = fn.attrs["params"]
+    return (any(p.attrs["comptime"] for p in params)
+            and all(p.attrs["type"] == Ty("Type") for p in params if p.attrs["comptime"])
+            and any(node.kind == "closure" or (node.kind == "call" and node.children[0].kind == "name"
+                                               and node.children[0].value in templates)
+                    for node in _nodes(fn.children)))
+
+
 def collect_templates(checker):
-    """Pristine copies of every function with a `ref fn` parameter."""
+    """Pristine copies of every function with a `ref fn` parameter, and of
+    generic functions that pass a closure literal on."""
     checker.closure_templates = {}
     checker.closure_count = 0
-    for n in checker.program.children:
-        if n.kind == "fn" and not n.attrs.get("foreign") and any(is_ref_fn_param(p) for p in n.attrs["params"]):
+    functions = [n for n in checker.program.children if n.kind == "fn" and not n.attrs.get("foreign")]
+    templates = {n.value for n in functions if any(is_ref_fn_param(p) for p in n.attrs["params"])}
+    grown = True
+    while grown:
+        hosts = {n.value for n in functions if n.value not in templates and _generic_closure_host(n, templates)}
+        grown = bool(hosts)
+        templates |= hosts
+    for n in functions:
+        if n.value in templates:
             checker.closure_templates[n.value] = clone_ast(n)
 
 
@@ -174,7 +194,9 @@ def _check_in_template(checker, template, n):
                     checker.fail("E234", f"{arg.value} has type {got}, expected {want}", arg)
             elif arg.kind == "name" and arg.value in checker.functions:
                 got = checker.function_value(Node("name", arg.token, arg.value))
-                if got != want:
+                # Against abstract type parameters a named function is checked
+                # per concrete copy, where the types are known.
+                if got != want and not _mentions(want, checker.generics):
                     checker.fail("E234", f"{arg.value} has type {got}, expected {want}", arg)
             else:
                 checker.fail("E233", f"Parameter {p.value} takes a closure literal or a named function", arg)
@@ -270,7 +292,7 @@ def specialise_call(checker, n):
         return _check_in_template(checker, template, n)
     mapping = _type_arguments(checker, params, args)
     if any(_mentions(ty, checker.generics) for ty in mapping.values()):
-        checker.fail("E233", f"A generic function cannot pass its own type parameters to {callee.value} with a closure yet", n,
+        checker.fail("E233", f"A generic function cannot pass its own type parameters to {callee.value} yet", n,
                      "Call it with a concrete element type.")
     checker.closure_count += 1
     number = checker.closure_count

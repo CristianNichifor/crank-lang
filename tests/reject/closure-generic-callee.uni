@@ -1,11 +1,7 @@
 // expect: E233
-fn each(comptime T: Type, items: []T, f: ref fn(T)) { for x in items { f(x) } }
-fn total(comptime T: Type, items: []T, init: T) -> T {
-    mut acc: T = init
-    each(T, items, fn [mut acc](x: T) { acc = acc + x })
-    return acc
-}
+fn each(comptime N: usize, items: [N]i32, f: ref fn(i32)) { for x in items { f(x) } }
 fn main() {
     let items = [2]i32{1, 2}
-    print(total(i32, items[0..2], 0))
+    let k: i32 = 3
+    each(2, items, fn [copy k](x: i32) { print("g", x * k) })
 }
