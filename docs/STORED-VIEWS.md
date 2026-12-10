@@ -57,9 +57,11 @@ pinned by `origins.py` (slice 2, below).
   record whose views all borrow read-only slice parameters; the result's
   origins are those arguments at the call site, as for ref- and
   slice-returning functions. A record built over a local is E713 when
-  returned, and a record type with a `mut []T` field is never a return type
-  (E713): a caller-side writable alias would need exclusivity across the
-  call boundary that is not modelled yet.
+  returned. A record type with a `mut []T` field is a return type only of a
+  function with exactly one `mut` parameter, a `mut []T` (slice 3): the
+  caller's exclusive argument becomes the record's writable source, pinned
+  (E715) and aliased (E112) at the call site like a local source. Read-only
+  view fields may still borrow read-only slice parameters.
 
 ## Slice 3: disjoint subslices
 
