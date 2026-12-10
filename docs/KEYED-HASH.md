@@ -58,6 +58,20 @@ config-arena and map suites before landing; if short keys regress
 measurably, keep the keyed finalizer over a faster unkeyed fold (option 4
 applied to all keys) and accept weaker guarantees, documented as such.
 
+## Measured so far
+
+Tables now pick a bucket with `hash & (buckets - 1)`; bucket counts were
+already powers of two, so layouts and stored hashes are unchanged.
+
+A seeded multiply-mix written in today's checked language was tried and
+rejected. Without a wrapping multiply or a word load it packs seven bytes per
+word and mixes two 32x32 products, which costs more than the fold on short
+keys: the borrowing workload rose from 1292 to 2504 executed instructions on
+Clang Wasm and from 4408 to 4588 on Direct Wasm, and medium word-count rose
+12% on Clang Wasm. A faster keyed hash therefore needs `core`-only wrapping
+`u64` arithmetic and an unaligned little-endian word load in every backend
+first, plus the host seed import above.
+
 ## Not in scope
 
 No change to `hash_bytes_unstable`, table layout or `KEY-POLICIES` in
