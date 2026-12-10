@@ -43,8 +43,8 @@ from frontend import Node, Parser, Ty, VOID, clone_ast
 
 INTRINSIC = "closure_in"
 # A site reached by at most this many literals gets a dispatcher that calls
-# those bodies directly; above it the full dispatcher (a match on the code
-# word, a jump table in C and Direct Wasm) is used.
+# those bodies directly; above it the full dispatcher is used: a match on the
+# enum tag, or for two-word signatures an indirect call through the code word.
 DIRECT_LITERALS = 4
 
 # Scalars a two-word own fn may pass and capture. The code word is a function
@@ -55,6 +55,8 @@ _TWO_WORD_SCALARS = frozenset({"i32", "i64", "u8", "u32", "u64", "usize", "f32",
 
 def _scalar(ty):
     return isinstance(ty, Ty) and ty.name in _TWO_WORD_SCALARS and ty.elem is None and not ty.args
+
+
 ESCAPING_MODES = frozenset({"copy", "move"})
 
 
@@ -681,7 +683,6 @@ class _Rewriter:
                     f"fn {name}(f: ref {enum}{params}){result} {{\n"
                     f"    match borrow f {{\n" + "\n".join(partial_arms) + "\n    }\n}\n"))
 
-
     def emit_two_word(self, ty, enum, variants):
         """The {code, env} record, its indirect dispatcher and the devirtualised ones.
 
@@ -693,9 +694,9 @@ class _Rewriter:
         other code word falls back to the indirect call.
         """
         index = enum[len("ClosureFn_"):]
-        scalars = ", ".join(["EnvPtr"] + [_spell(self.rename(p)) for p in ty.args])
+        code_params = ", ".join(["EnvPtr"] + [_spell(self.rename(p)) for p in ty.args])
         returns = "" if ty.elem == VOID else f" -> {_spell(self.rename(ty.elem))}"
-        self.decls.extend(_parse(f"type {enum} {{\n    code: fn({scalars}){returns}\n    env: EnvPtr\n}}\n"))
+        self.decls.extend(_parse(f"type {enum} {{\n    code: fn({code_params}){returns}\n    env: EnvPtr\n}}\n"))
         params = "".join(f", a{i}: {_spell(self.rename(p))}" for i, p in enumerate(ty.args))
         forwarded = "".join(f", a{i}" for i in range(len(ty.args)))
         keyword = "return " if ty.elem != VOID else ""
