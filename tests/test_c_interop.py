@@ -1,0 +1,107 @@
+"""base:c native contract: C-layout records, nullable pointers and callbacks.
+
+The C side declares its own struct with different field names: the C ABI
+fixes layout, not names, so a by-value call proves the asserted layout.
+"""
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from c_interop import c_record_layout, pointer_converts, nullability_violation
+from frontend import Node, Ty
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CLANG = shutil.which('clang')
+
+C_SOURCE = r'''
+#include <stdint.h>
+struct P { double x, y; };
+int32_t call_twice(int32_t (*f)(int32_t), int32_t x) { return f(f(x)); }
+double point_norm2(struct P p) { return p.x * p.x + p.y * p.y; }
+int32_t is_null(const void *p) { return p == 0; }
+'''
+
+PROGRAM = '''import "base:c"
+
+extern "C" type Point { x: f64, y: f64 }
+extern "C" type Handle;
+
+extern "C" fn call_twice(f: CFn(fn(i32) -> i32), x: i32) -> i32;
+extern "C" fn point_norm2(p: Point) -> f64;
+extern "C" fn is_null(p: NullablePtr(Handle)) -> i32;
+
+extern "C" fn increment(x: i32) -> i32 {
+    return x + 1
+}
+
+fn main() {
+    unsafe {
+        print(call_twice(c.function_of(increment), 40))
+        print(point_norm2(Point { x: 3.0, y: 4.0 }))
+        print(is_null(c.null(Handle)))
+    }
+}
+'''
+
+CALLBACK_OUTSIDE_FOREIGN_CALL = r'''
+#include <stdint.h>
+extern int32_t increment(int32_t);
+int32_t call_twice(int32_t (*f)(int32_t), int32_t x) { return f(f(x)); }
+double point_norm2(void) { return 0; }
+int32_t is_null(const void *p) { return p == 0; }
+__attribute__((constructor)) static void early(void) { increment(1); }
+'''
+
+
+def field(name, ty):
+    return Node('field', None, name, attrs={'type': ty})
+
+
+class LayoutTest(unittest.TestCase):
+    def test_c_layout_pads_and_never_reorders(self):
+        header = Node('type', None, 'Header', [field('tag', Ty('u32')), field('flags', Ty('u8')),
+                                               field('len', Ty('u64'))], {'c_layout': True})
+        self.assertEqual(c_record_layout(header, {'Header': header}), (16, 8, [0, 4, 8]))
+
+    def test_pointer_conversions_only_widen(self):
+        point = (Ty('u8'),)
+        self.assertTrue(pointer_converts(Ty('NullablePtr', args=point), Ty('MutPtr', args=point)))
+        self.assertFalse(pointer_converts(Ty('MutPtr', args=point), Ty('Ptr', args=point)))
+        self.assertTrue(nullability_violation(Ty('Ptr', args=point), Ty('NullablePtr', args=point)))
+
+
+@unittest.skipUnless(CLANG, 'Clang required for native C interop')
+class NativeCallbackTest(unittest.TestCase):
+    def build(self, c_source):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        (root / 'foreign.c').write_text(c_source)
+        (root / 'main.uni').write_text(PROGRAM)
+        subprocess.run([CLANG, '-std=c11', '-fPIC', '-c', root / 'foreign.c', '-o', root / 'foreign.o'], check=True)
+        subprocess.run([sys.executable, ROOT / 'uni.py', 'build', '--target', 'native',
+                        '--foreign-object', root / 'foreign.o', '-o', root / 'out', root / 'main.uni'],
+                       check=True, capture_output=True, text=True)
+        return root / 'out'
+
+    def test_callback_struct_and_null_cross_the_boundary(self):
+        out = self.build(C_SOURCE)
+        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.split(), ['42', '25', '1'])
+        header = (out / 'module.imports.h').read_text()
+        self.assertIn('_Static_assert(sizeof(struct Point) == 16', header)
+        self.assertIn('struct Handle;', header)
+
+    def test_callback_entered_outside_a_foreign_call_traps(self):
+        out = self.build(CALLBACK_OUTSIDE_FOREIGN_CALL)
+        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+
+
+if __name__ == '__main__':
+    unittest.main()
