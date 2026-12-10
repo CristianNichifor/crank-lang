@@ -36,12 +36,13 @@ class SessionNativeEvidenceTests(unittest.TestCase):
                     assert cold.source == warm.source == artifact.source
                     assert checked.call_count == 3
                     raw.assert_not_called()
-            # Generic data retains the conservative raw-source observation.
+            # Generic data retains the conservative raw-source observation,
+            # made by the loader during rewriting instead of a second walk.
             path.write_text('type Box(comptime T:Type) { value:T }\\nfn main()->i32 { return 7 }')
             with patch('incremental_functions.native_only_feature_token', wraps=native_only_feature_token) as raw:
                 with patch('ir.native_only_feature_token', wraps=native_only_feature_token) as checked:
                     session.compile(path)
-                    raw.assert_called_once()
+                    raw.assert_not_called()
                     checked.assert_called_once()
             session.close()
         ''')
@@ -90,6 +91,39 @@ class SessionNativeEvidenceTests(unittest.TestCase):
                         raise AssertionError('native-only generic or declaration was lost')
             session.close()
         ''')
+
+    def test_raw_evidence_requires_a_native_only_spelling(self):
+        from frontend import native_only_feature_token
+        from incremental_functions import _may_have_raw_native_only
+        from modules import ModuleLoader
+        sources = (
+            'type Box(comptime T:Type) { value:T }\nfn main()->i32 { return 7 }',
+            'fn hidden(comptime T:Type,x:T)->T { unsafe { return x } }\nfn main()->i32 { return 7 }',
+            'extern "C" fn external(x:i32)->i32;\nfn main()->i32 { return 7 }',
+            'extern "C" allocator pool;\nfn main()->i32 { return 7 }',
+            'type Box(comptime T:Type) { value:T }\n'
+            'fn take(comptime T:Type, a:NativeAllocator)->i32 { return 1 }\nfn main()->i32 { return 7 }',
+            'type Box(comptime T:Type) { value:T, a:NativeAllocator }\nfn main()->i32 { return 7 }',
+        )
+        paths = [ROOT / 'examples' / 'compiler-workload' / 'main.uni',
+                 ROOT / 'applications' / 'graph_analyzer' / 'main.uni',
+                 *sorted((ROOT / 'examples').glob('*.uni'))]
+        found = []
+        with tempfile.TemporaryDirectory() as directory:
+            for index, source in enumerate(sources):
+                path = Path(directory) / f'case{index}.uni'
+                path.write_text(source)
+                paths.append(path)
+            for path in paths:
+                loader = ModuleLoader(stable_identities=True)
+                program = loader.discover(path)
+                evidence = native_only_feature_token(program) is not None
+                # The text filter may overapproximate but must never hide evidence.
+                if evidence:
+                    self.assertTrue(_may_have_raw_native_only(loader.sources.values()), path)
+                found.append(evidence)
+        self.assertIn(True, found)
+        self.assertIn(False, found)
 
     def test_public_mutable_source_does_not_cache_negative_feature_result(self):
         from frontend import Parser, native_only_feature_token

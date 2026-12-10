@@ -31,6 +31,18 @@ _SOURCE_KINDS = frozenset({'fn', 'param', 'bind', 'name', 'literal', 'binary',
                            'break', 'continue', 'expr'})
 
 
+# Raw parsed evidence comes only from these spellings: an extern declaration
+# sets "foreign", an unsafe scope is its own node, and module rewriting never
+# maps another name to NativeAllocator. Absence from every source proves that
+# native_only_feature_token(raw program) is None without walking the AST.
+_RAW_NATIVE_ONLY_SPELLINGS = ('extern', 'unsafe', 'NativeAllocator')
+
+
+def _may_have_raw_native_only(sources):
+    return any(spelling in source for source in sources
+               for spelling in _RAW_NATIVE_ONLY_SPELLINGS)
+
+
 def _scalar(ty):
     return (type(ty) is Ty and ty.name in _SCALARS and ty.elem is None
             and ty.size is None and not ty.args)
@@ -208,7 +220,7 @@ class _Transaction:
         # operands, including the only intrinsic that produces NativeAllocator.
         # Overreject even comments/strings to avoid a second AST or token walk.
         if any(spelling in source for source in sources for spelling in (
-                'extern', 'unsafe', 'NativeAllocator', 'native_allocator')):
+                *_RAW_NATIVE_ONLY_SPELLINGS, 'native_allocator')):
             return False
         self._source_program = program
         self._source_candidates = candidates
@@ -616,6 +628,7 @@ class FunctionReuseSession:
             # Generic data checking can remove source declarations. Detect
             # native-only features before those templates can disappear.
             disabled = ('type_spellings' in program.attrs
+                        and _may_have_raw_native_only(loader.sources.values())
                         and native_only_feature_token(program) is not None)
             transaction = _Transaction(self._entries, disabled,
                                        _allow_parser_replay=_allow_parser_replay)
