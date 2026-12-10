@@ -1935,9 +1935,20 @@ class Checker:
         zero = Node("cast", token, None, [Node("literal", token, 0)], {"type": Ty("usize")})
         access = Node("binary", token, "/", [one, address], {"raw_access_trap": "R030"})
         if operation == "write":
+            # The value is evaluated first, then the pointer, then the access
+            # check: "and" sequences its operands on every backend, and the
+            # "or true" keeps the value's evaluation from deciding anything.
+            value = Node("cast", token, None, [args[1]], {"type": pointee})
+            if pointee == BOOL:
+                value = args[1]
+            else:
+                kept = Node("cast", token, None, [Node("literal", token, 0)], {"type": pointee})
+                value = Node("binary", token, "==", [value, kept], {"raw_value": True})
+            evaluated = Node("binary", token, "or", [value, Node("literal", token, True)], {})
+            checked = Node("binary", token, "and", [evaluated, Node("binary", token, "==", [access, zero], {})], {})
             n.kind, n.value = "call", None
-            n.children = [Node("name", token, "assert"), Node("binary", token, "==", [access, zero])]
-            n.attrs = {}
+            n.children = [Node("name", token, "assert"), checked]
+            n.attrs = {"raw_write": True}
         elif pointee == BOOL:
             n.kind, n.value, n.children, n.attrs = "binary", "!=", [access, zero], {}
         else:
