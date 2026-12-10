@@ -8,7 +8,7 @@ from collections import OrderedDict
 import copy
 import hashlib
 import re
-from frontend import BOOL, Parser, Checker, Node, Ty, Fault, Diagnostic, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT
+from frontend import BOOL, Parser, Checker, Node, Ty, Fault, Diagnostic, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes
 
 _RESERVED_NAME = re.compile(r"m\d+__")
 
@@ -307,10 +307,6 @@ class ModuleLoader:
                     n.value not in mapping and n.value != "IO"):
                 self.error("E102", f"Unknown record {n.value} in this module", n.token)
             if n.kind in {"fn","foreign_allocator","type","context","enum","record"}: n.value=mapping.get(n.value,n.value)
-            if n.kind == "name" and n.value in constant_imports and n.value not in mapping:
-                value, constant_type = constant_imports[n.value]
-                n.kind, n.value, n.children = "literal", value, []
-                if constant_type != BOOL: n.attrs["constant_type"] = constant_type
             if n.kind == "name": n.value=mapping.get(n.value,n.value)
             if strict and not entry and n.kind == "arm" and n.attrs["enum"] not in mapping and n.attrs["enum"] not in parameters:
                 self.error("E102", f"Unknown enum {n.attrs['enum']} in this module", n.token)
@@ -367,6 +363,13 @@ class ModuleLoader:
             for key in ("params", "type_params", "body", "else", "arms"):
                 for c in n.attrs.get(key,[]): rewrite(c, parameters, strict)
             for c in n.attrs.get("fields",{}).values(): rewrite(c, parameters, strict)
+        # Imported constants become typed literals under the same scoping as
+        # module-local ones: a local binding of the same name hides them.
+        if constant_imports:
+            for n in program.children:
+                if n.kind == "import": continue
+                replace_constant_names(n, constant_imports,
+                                       lambda t, hidden, token=n.token: substitute_constant_sizes(t, constant_imports, token, hidden))
         # Import names are not runtime namespace objects. A local binding may not
         # shadow a module declaration/import; this keeps resolution unambiguous.
         for n in program.children:

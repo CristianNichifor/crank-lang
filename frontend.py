@@ -502,6 +502,70 @@ def _evaluate_constant(node, ty, values, evaluate):
     return value
 
 
+def _statement_bindings(node):
+    """Names a statement binds for the rest of its block."""
+    if node.kind in {"bind", "param"}: return {node.value}
+    if node.kind == "destructure": return {field.value for field in node.attrs["pattern"].values()}
+    return ()
+
+
+def replace_constant_names(value, constants, substitute_type, shadowed=frozenset()):
+    """Rewrite constant references into typed literals under ordinary scoping.
+
+    constants maps a name to (value, declared type). A parameter, let,
+    destructuring, for or match binding of the same name hides the constant
+    for the rest of its scope; substitute_type(ty, shadowed) rewrites types.
+    """
+    if isinstance(value, Ty): return substitute_type(value, shadowed)
+    if isinstance(value, list):
+        scope = shadowed
+        out = []
+        for item in value:
+            out.append(replace_constant_names(item, constants, substitute_type, scope))
+            if isinstance(item, Node):
+                bound = constants.keys() & _statement_bindings(item)
+                if bound: scope = scope | bound
+        return out
+    if isinstance(value, tuple): return tuple(replace_constant_names(v, constants, substitute_type, shadowed) for v in value)
+    if isinstance(value, dict): return {k: replace_constant_names(v, constants, substitute_type, shadowed) for k, v in value.items()}
+    if not isinstance(value, Node): return value
+    node = value
+    if node.kind == "name" and node.value in constants and node.value not in shadowed:
+        # A constant reads as a literal of its declared type: the
+        # declaration, not the use site, decides the type.
+        literal, ty = constants[node.value]
+        node.kind, node.value, node.children = "literal", literal, []
+        if ty != BOOL: node.attrs["constant_type"] = ty
+        return node
+    inner = shadowed
+    if node.kind in {"fn", "type", "enum"}:
+        inner = shadowed | (constants.keys() & {p.value for p in [*node.attrs.get("params", ()), *node.attrs.get("type_params", ())]})
+    if node.attrs.get("payload_name") in constants: inner = inner | {node.attrs["payload_name"]}
+    # A for binding is visible in the body, not in the sequence it walks.
+    node.children = replace_constant_names(node.children, constants, substitute_type, shadowed if node.kind == "for" else inner)
+    if node.kind == "for" and node.value in constants: inner = inner | {node.value}
+    node.attrs = replace_constant_names(node.attrs, constants, substitute_type, inner)
+    return node
+
+
+def substitute_constant_sizes(ty, constants, token, shadowed=frozenset()):
+    """Replace integer constants named in array lengths, recursively."""
+    if not isinstance(ty, Ty): return ty
+    elem = substitute_constant_sizes(ty.elem, constants, token, shadowed) if ty.elem is not None else None
+    args = tuple(substitute_constant_sizes(a, constants, token, shadowed) for a in ty.args)
+    size = ty.size
+    if isinstance(size, affine.Affine) and (size.symbols & constants.keys()) - shadowed:
+        mapping = {}
+        for symbol in (size.symbols & constants.keys()) - shadowed:
+            if constants[symbol][1] == BOOL:
+                raise Fault("E705", f"Constant {symbol} is not an integer", token)
+            mapping[symbol] = constants[symbol][0]
+        size = size.substitute(mapping, token)
+        if not size.symbols: size = size.constant
+    if elem is ty.elem and args == ty.args and size is ty.size: return ty
+    return Ty(ty.name, elem, size, args)
+
+
 def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
     """Replace transparent type aliases and module constants in one module.
 
@@ -568,37 +632,9 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
             evaluate(name, declaration)
         except Fault as e: diagnostics.append(e.diagnostic)
 
+    constants = {name: (values[name], declarations[name].attrs["type"]) for name in values}
     def rewrite(value, shadowed):
-        if isinstance(value, Ty): return substitute_type(value, None, shadowed)
-        if isinstance(value, list):
-            scope = shadowed
-            out = []
-            for item in value:
-                out.append(rewrite(item, scope))
-                if isinstance(item, Node) and item.kind in {"bind", "param"} and item.value in values:
-                    scope = scope | {item.value}
-            return out
-        if isinstance(value, tuple): return tuple(rewrite(v, shadowed) for v in value)
-        if isinstance(value, dict): return {k: rewrite(v, shadowed) for k, v in value.items()}
-        if not isinstance(value, Node): return value
-        node = value
-        if node.kind == "name" and node.value in values and node.value not in shadowed:
-            # A constant reads as its literal value: context-typed like any
-            # literal, already range-checked against its declared type.
-            # A constant reads as a literal of its declared type: the
-            # declaration, not the use site, decides the type.
-            ty = declarations[node.value].attrs["type"]
-            node.kind, node.value, node.children = "literal", values[node.value], []
-            if ty != BOOL: node.attrs["constant_type"] = ty
-            return node
-        inner = shadowed
-        if node.kind in {"fn", "type", "enum"}:
-            inner = shadowed | {p.value for p in [*node.attrs.get("params", ()), *node.attrs.get("type_params", ())] if p.value in declarations}
-        if node.kind == "for" and node.value in values: inner = shadowed | {node.value}
-        if node.attrs.get("payload_name") in values: inner = shadowed | {node.attrs["payload_name"]}
-        node.children = rewrite(node.children, inner)
-        node.attrs = rewrite(node.attrs, inner)
-        return node
+        return replace_constant_names(value, constants, lambda ty, hidden: substitute_type(ty, None, hidden), shadowed)
 
     kept = [n for n in nodes if n.kind not in _MODULE_CONSTANT_KINDS]
     for node in kept:

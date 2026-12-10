@@ -9,7 +9,8 @@ import unittest
 from frontend import compile_source
 
 ROOT = Path(__file__).resolve().parent.parent
-FIXTURES = (ROOT / "tests/pass/const-alias.uni", ROOT / "tests/pass/const-export/main.uni")
+FIXTURES = (ROOT / "tests/pass/const-alias.uni", ROOT / "tests/pass/const-export/main.uni",
+            ROOT / "tests/pass/const-shadow/main.uni")
 REJECTS = {
     "const-call-initialiser.uni": "E705",
     "const-string-type.uni": "E705",
