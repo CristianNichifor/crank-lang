@@ -281,6 +281,111 @@ compose to 134M. The remaining 207M is the capacity compare (90M, removable
 only by a reserve-proves-capacity proof, a separate design) and 117M outside
 `build`. Wasm is not measured yet; slice 3 measures both Wasm backends.
 
+## Slab prototype measurement and recommendation (2026-12-10)
+
+Second prototype, on the program the design is aimed at now: binary-trees over
+`Slab(Node)` with the niche child layout
+(`benchmarks/programs/binary-trees/main_slab.uni` at origin/feat/slab-niche,
+ca7458a). No compiler change: the emitted C was edited by a script. Scripts and
+raw results are on branch `perf/sticky-slab-proto` (51f2e28) in
+`benchmarks/programs/sticky-slab-proto/`: `patch.py`, `gap.py`,
+`counts.json`, `gap.json`.
+
+Sticky form (`s1`): `build` returns `Id(Node)`, not `!Id(Node)`;
+`slab_push` is `if (len == capacity) cold(s); else store`; the cold helper
+(`cold, noinline`) sets a `failed` word in the slab header and returns the
+scratch id (`capacity`; both `slab_reserve` sites allocate one extra
+element); stores through ids stay unchecked; `tree_check` and `run` test
+`failed` once after `build`. Reference (`s2`): `s1` with the capacity
+compare deleted, unsafe.
+
+Commands (OUT is a scratch directory; `in17` holds `17\n`):
+
+```
+python3 uni.py build benchmarks/programs/binary-trees/main_slab.uni --release --target native --native-artifact exe -o OUT/base
+python3 benchmarks/programs/sticky-slab-proto/patch.py OUT
+clang -std=c11 -O3 -g -ffp-contract=off -fno-fast-math -Wall -Werror -Wno-unused-variable -Wno-unused-function -fPIC OUT/V.c -lm -o OUT/V.bin    # the flags of OUT/base/.native-cache/build.json
+clang -std=c11 -O3 -g -Wall -Wextra benchmarks/programs/binary-trees/main.c -o OUT/c.bin -lm
+python3 native_instruction_profile.py OUT/V.bin --input OUT/in17 --json    # origin/chore/measurement
+python3 benchmarks/programs/sticky-slab-proto/gap.py MEASUREMENT_CHECKOUT OUT
+```
+
+Exact user-space counts, one run each (`counts.json`); stdout md5 equal to
+the compiler's build and to C in every row:
+
+| Variant | Instructions | Branches | vs base | Gap to C |
+|---|---|---|---|---|
+| base, compiler's `program` | 1,495,771,855 | 232.4M | | 229.5M |
+| base, `module.c` rebuilt as one file | 1,495,772,013 | 232.4M | +158 | 229.5M |
+| **s1 sticky `slab_push`** | **1,376,758,283** | 202.6M | **-119.0M (-7.96%)** | **110.4M** |
+| s2 reference: no capacity compare (unsafe) | 1,301,741,471 | 172.6M | -194.0M | 35.4M |
+| C at `-O3` | 1,266,314,585 | 163.1M | | |
+
+Failure path: with `tree_check`'s capacity one short, base and s1 both exit 1
+with identical stdout (`base_short.c`, `s1_short.c` from `patch.py`; run
+by hand, not recorded in a file).
+
+Per function against C (`gap.json`; IP sampling every ~4.0M instructions,
+1,032 to 1,300 samples per program, share times the exact total, so each row
+is an estimate with a standard error of about 1.4 points, about 20M):
+
+| Function | base | s1 | s2 | C |
+|---|---|---|---|---|
+| build | 1,011.9M | 885.8M | 817.1M | 800.5M |
+| check (with tree_check) | 465.2M | 458.9M | 468.6M | 435.8M |
+| libraries and other | 18.7M | 32.0M | 16.0M | 30.1M |
+
+Reading:
+
+- Sticky closes 119.0M of the 229.5M gap (52%). That is more than the 74.1M
+  of the Buffer prototype above because slab stores are already unchecked, and
+  close to that table's 133.9M "header, unchecked store" row.
+- What remains is 110.4M: 75.0M is the capacity compare (s1 to s2, exact),
+  35.4M is everything else. The sampler puts the rest in `check` (about
+  23M to 33M over C, at the edge of its error) and leaves `build` at C's
+  level once the compare is gone (817M against 800M, inside the error).
+- So after sticky, the capacity compare is the only large item left in
+  `build`. It needs the reserve-proves-capacity proof, not this design.
+
+Not measured: Clang Wasm and Direct Wasm; the tag-bit encoding (the prototype
+uses a header word, slab header 24 to 32 bytes); any program other than
+binary-trees; wall time. The scratch element is hand-written here, not the
+general rule (a zero-capacity slab is not exercised).
+
+### Recommendation: yes, for the slab and buffer path, gated per slice
+
+Implement slices 1 to 3 and 7. Decide slices 4 to 6 (migration tool,
+ByteBuf, maps, arenas) after slice 3 has reproduced the number in the
+compiler and both Wasm backends are measured. By principle:
+
+1. **Safety by default: holds.** The prototype needed no unchecked access
+   that the brand proof did not already give; the sentinel store stays in
+   bounds through the scratch element. The whole safety case rests on the
+   typestate analysis (slice 1), which is unbuilt: it lands first and alone.
+2. **Checks proven away: holds for slabs, weaker for buffers.** On the slab
+   path no check is removed or relaxed; the capacity compare stays (75.0M).
+   The relaxed out-of-bounds store is a Buffer-only rule and still needs its
+   SPEC argument.
+3. **One meaning, every backend: unproven.** Only native was prototyped. The
+   failed-state rules are exact, but parity is a claim until the differential
+   fixtures of slice 2 run on all four backends.
+4. **Performance, measured honestly: holds.** -7.96% instructions and 52% of
+   the gap to C on the target program, exact counts, with the unsafe bound
+   (s2) showing what sticky cannot reach. One program, one backend.
+5. **Explicit over implicit: the cost.** A push no longer shows that it can
+   fail. This measurement does not change that trade; it shows what it buys.
+6. **Zero cost when unused: open.** The header word grew every slab by 8
+   bytes here. The tag bit or a count gate on a no-push program must settle
+   it in slice 3 before the layout is fixed.
+7. **Standards: unaffected.**
+8. **Measure, then decide: met for the decision to start**, not for the
+   later slices. Gate for slice 7: `main_slab.uni` native at most 1,380M
+   instructions at depth 17 (prototype 1,376.8M), output identical.
+
+The case against, stated: about 2,300 lines and a new whole-program analysis
+for one benchmark's 8%. If slice 3 does not reach the gate in the compiler, or
+Wasm shows no gain, stop there; slice 1 alone changes no semantics.
+
 ## Developer experience
 
 **Reading.** A reader sees where failure is handled: the `try verify` line.
