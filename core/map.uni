@@ -51,6 +51,8 @@ export fn len(comptime V: Type, map: mut Map(V)) -> usize {
     return map.count
 }
 
+// Callers pass heads.len (equal to active), so a backend can see that the
+// masked index is below the length it is checked against.
 fn slot(active: usize, h: u64) -> usize {
     return (h & ((active - 1) as u64)) as usize
 }
@@ -60,14 +62,14 @@ fn slot(active: usize, h: u64) -> usize {
 // equals no stored (valid) key.
 export fn contains(comptime V: Type, map: mut Map(V), key: []u8) -> bool {
     let h = hash_bytes_unstable(key)
-    let b = slot(map.active, h)
+    let b = slot(map.heads.len, h)
     return find(V, mut map, b, h, key) != 0
 }
 
 // Copyable V only: an owning value cannot be copied out.
 export fn get(comptime V: Type, map: mut Map(V), key: []u8) -> !V {
     let h = hash_bytes_unstable(key)
-    mut at = map.heads[slot(map.active, h)]
+    mut at = map.heads[slot(map.heads.len, h)]
     while at != 0 {
         let i = at - 1
         if as_bytes(map.keys[i]) == key { return map.values[i] }
@@ -79,7 +81,7 @@ export fn get(comptime V: Type, map: mut Map(V), key: []u8) -> !V {
 // Shared lookup; no value copy or allocation. The result retains this map.
 export fn get_ref(comptime V: Type, map: ref Map(V), key: []u8) -> !ref V {
     let h = hash_bytes_unstable(key)
-    mut at = map.heads[slot(map.active, h)]
+    mut at = map.heads[slot(map.heads.len, h)]
     while at != 0 {
         let i = at - 1
         if as_bytes(map.keys[i]) == key { return ref map.values[i] }
@@ -91,7 +93,7 @@ export fn get_ref(comptime V: Type, map: ref Map(V), key: []u8) -> !ref V {
 // Borrow the stored key (including an empty Text), not the query slice.
 export fn get_key_ref(comptime V: Type, map: ref Map(V), key: []u8) -> !ref Text {
     let h = hash_bytes_unstable(key)
-    mut at = map.heads[slot(map.active, h)]
+    mut at = map.heads[slot(map.heads.len, h)]
     while at != 0 {
         let i = at - 1
         if as_bytes(map.keys[i]) == key { return ref map.keys[i] }
@@ -179,7 +181,7 @@ fn place(comptime V: Type, map: mut Map(V), h: u64, text: Text, value: V) -> !vo
     }
     // Joins the chain's end: chains stay oldest first, and early keys tend to
     // be the frequent ones.
-    let b = slot(map.active, h)
+    let b = slot(map.heads.len, h)
     if map.heads[b] == 0 {
         map.heads[b] = length + 1
     } else {
@@ -233,7 +235,7 @@ fn detach(comptime V: Type, map: mut Map(V), b: usize, at: usize) -> V {
 export fn add(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> !void {
     try validate(key)
     let h = hash_bytes_unstable(key)
-    let b = slot(map.active, h)
+    let b = slot(map.heads.len, h)
     if find(V, mut map, b, h, key) != 0 { return fail("duplicate key") }
     return append(V, mut map, h, key, move value)
 }
@@ -242,7 +244,7 @@ export fn add(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> !void {
 export fn set(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> !void {
     try validate(key)
     let h = hash_bytes_unstable(key)
-    let b = slot(map.active, h)
+    let b = slot(map.heads.len, h)
     let at = find(V, mut map, b, h, key)
     if at != 0 {
         map.values[at - 1] = value
@@ -256,12 +258,13 @@ export fn set(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> !void {
 // validated and copied (a stored key is valid, so an equal slice is too).
 export fn increment(comptime V: Type, map: mut Map(V), key: []u8, by: V) -> !V {
     let h = hash_bytes_unstable(key)
-    mut at = map.heads[slot(map.active, h)]
+    mut at = map.heads[slot(map.heads.len, h)]
     while at != 0 {
         let i = at - 1
-        if map.links[i].hash == h and as_bytes(map.keys[i]) == key {
-            map.values[i] += by
-            return map.values[i]
+        if as_bytes(map.keys[i]) == key {
+            let total = map.values[i] + by
+            map.values[i] = total
+            return total
         }
         at = map.links[i].next
     }
@@ -273,7 +276,7 @@ export fn increment(comptime V: Type, map: mut Map(V), key: []u8, by: V) -> !V {
 // Remove and transfer the value. The owned key is dropped; no capacity changes.
 export fn take(comptime V: Type, map: mut Map(V), key: []u8) -> !V {
     let h = hash_bytes_unstable(key)
-    let b = slot(map.active, h)
+    let b = slot(map.heads.len, h)
     let at = find(V, mut map, b, h, key)
     if at == 0 { return fail("key not found") }
     return detach(V, mut map, b, at)
@@ -284,7 +287,7 @@ export fn take(comptime V: Type, map: mut Map(V), key: []u8) -> !V {
 export fn update(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> !V {
     try validate(key)
     let h = hash_bytes_unstable(key)
-    let b = slot(map.active, h)
+    let b = slot(map.heads.len, h)
     let at = find(V, mut map, b, h, key)
     if at == 0 { return fail("key not found") }
     // Values may own storage, so the slot is exchanged by moves alone: each
@@ -300,7 +303,7 @@ export fn update(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> !V {
 // Remove and drop the key and value, or return false when absent.
 export fn remove(comptime V: Type, map: mut Map(V), key: []u8) -> bool {
     let h = hash_bytes_unstable(key)
-    let b = slot(map.active, h)
+    let b = slot(map.heads.len, h)
     let at = find(V, mut map, b, h, key)
     if at == 0 { return false }
     detach(V, mut map, b, at)
@@ -336,7 +339,7 @@ fn append_in(comptime V: Type, a: mut Allocator, map: mut Map(V), h: u64, key: [
 export fn add_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key: []u8, value: V) -> !void {
     try validate(key)
     let h = hash_bytes_unstable(key)
-    let b = slot(map.active, h)
+    let b = slot(map.heads.len, h)
     if find(V, mut map, b, h, key) != 0 { return fail("duplicate key") }
     return append_in(V, mut a, mut map, h, key, move value)
 }
@@ -347,7 +350,7 @@ export fn add_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key: []u8,
 export fn add_bytes_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key: Buffer(u8), value: V) -> !void {
     let text = try from_bytes(move key)
     let h = hash_bytes_unstable(as_bytes(text))
-    let b = slot(map.active, h)
+    let b = slot(map.heads.len, h)
     if find(V, mut map, b, h, as_bytes(text)) != 0 { return fail("duplicate key") }
     try prepare(V, mut map)
     return place(V, mut map, h, move text, move value)
@@ -356,7 +359,7 @@ export fn add_bytes_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key:
 export fn set_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key: []u8, value: V) -> !void {
     try validate(key)
     let h = hash_bytes_unstable(key)
-    let b = slot(map.active, h)
+    let b = slot(map.heads.len, h)
     let at = find(V, mut map, b, h, key)
     if at != 0 {
         map.values[at - 1] = value
