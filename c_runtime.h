@@ -211,32 +211,37 @@ static int uni_error_output(const uni_u8 *data, uni_u32 count) {
 #else
 #define UNI_INPUT_FIRST_SLAB (1024ULL * 1024ULL)
 #endif
-static uni_str uni_read_all(uni_u8 **out, uni_u64 *length) {
-    uni_u8 *data=0; uni_u64 used=0,capacity=0;
-    *out=0; *length=0;
-    while (1) {
-        if (used==capacity) {
-            uni_u64 next=capacity ? capacity*2 : UNI_INPUT_FIRST_SLAB;
-            if (next>UNI_ALLOCATION_LIMIT) {
-                uni_u8 extra; int count=uni_input(&extra,1);
-                if (count>1) uni_trap();
-                if (!count) break;
-                uni_release(data);
-                return count<0 ? (uni_str){"input read failed",17} : (uni_str){"allocation failed",17};
-            }
-            uni_u8 *fresh=uni_allocate(next);
-            if (!fresh) { uni_release(data); return (uni_str){"allocation failed",17}; }
-            for (uni_u64 i=0;i<used;++i) fresh[i]=data[i];
-            uni_release(data); data=fresh; capacity=next;
-        }
-        int count=uni_input(data+used,(uni_u32)(capacity-used));
-        if (count<0) { uni_release(data); return (uni_str){"input read failed",17}; }
-        if (!count) break;
-        if ((uni_u32)count>capacity-used) uni_trap();
-        used+=(uni_u32)count;
-    }
-    if (!used) { uni_release(data); data=0; }
-    *out=data; *length=used;
+/* One read-all loop for every input source. A macro rather than a function
+   pointer so the stdin path compiles to the same code at every optimization
+   level; READ(pointer, capacity) returns a count, 0 at EOF, negative on error. */
+#define UNI_READ_ALL_BODY(READ) \
+    uni_u8 *data=0; uni_u64 used=0,capacity=0; \
+    *out=0; *length=0; \
+    while (1) { \
+        if (used==capacity) { \
+            uni_u64 next=capacity ? capacity*2 : UNI_INPUT_FIRST_SLAB; \
+            if (next>UNI_ALLOCATION_LIMIT) { \
+                uni_u8 extra; int count=READ(&extra,1); \
+                if (count>1) uni_trap(); \
+                if (!count) break; \
+                uni_release(data); \
+                return count<0 ? (uni_str){"input read failed",17} : (uni_str){"allocation failed",17}; \
+            } \
+            uni_u8 *fresh=uni_allocate(next); \
+            if (!fresh) { uni_release(data); return (uni_str){"allocation failed",17}; } \
+            for (uni_u64 i=0;i<used;++i) fresh[i]=data[i]; \
+            uni_release(data); data=fresh; capacity=next; \
+        } \
+        int count=READ(data+used,(uni_u32)(capacity-used)); \
+        if (count<0) { uni_release(data); return (uni_str){"input read failed",17}; } \
+        if (!count) break; \
+        if ((uni_u32)count>capacity-used) uni_trap(); \
+        used+=(uni_u32)count; \
+    } \
+    if (!used) { uni_release(data); data=0; } \
+    *out=data; *length=used; \
     return (uni_str){0};
+static uni_str uni_read_all(uni_u8 **out, uni_u64 *length) {
+    UNI_READ_ALL_BODY(uni_input)
 }
 #endif
