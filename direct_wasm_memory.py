@@ -2175,7 +2175,9 @@ class MemoryEmitter(FunctionEmitter):
         by_address = n.attrs["mutable"] or n.attrs.get("borrow_alias")
         fields = self.cached_slice(source) if not by_address else None
         if fields is None:
-            source_code = self.expr(source) if ty.name == "slice" else self.place(source) if by_address else self.expr(source)
+            # A static table never changes, so the loop reads it in place.
+            in_place = by_address or source.kind == "static_table"
+            source_code = self.expr(source) if ty.name == "slice" else self.place(source) if in_place else self.expr(source)
             code, base = self.reuse(source_code, ty)
             part, length = self.capture(self.length(local_get(base), ty), Ty("usize")); code += part
         else:

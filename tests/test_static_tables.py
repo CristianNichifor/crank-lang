@@ -25,9 +25,10 @@ fn main() -> i32 {
         total = total + lookup(i)
         i = i + 1
     }
+    for v in SQUARES { total = total + v }
     let copy = SQUARES
     if FLAGS[1] { return 1 }
-    if total != 30 { return 2 }
+    if total != 60 { return 2 }
     if copy[4] != 16 { return 3 }
     if OFFSETS[2] != -7 { return 4 }
     if sum(SQUARES) != 30 { return 5 }

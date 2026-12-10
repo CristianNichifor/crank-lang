@@ -1358,7 +1358,9 @@ class CBackend:
                 # backing storage, including a descriptor returned by a helper.
                 value = self.expr(source)
             else:
-                value = raw if raw is not None else self.place(source) if n.attrs["mutable"] or alias else self.expr(source)
+                # A static table never changes, so the loop reads it in place.
+                in_place = n.attrs["mutable"] or alias or source.kind == "static_table"
+                value = raw if raw is not None else self.place(source) if in_place else self.expr(source)
             if alias:
                 value = self.capture_place(value, ty, "collection", readonly=not n.attrs["mutable"])
             length = self.length(value, ty)
