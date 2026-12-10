@@ -1,0 +1,37 @@
+{
+ "base/program": {
+  "status": 0,
+  "instructions": 1495771855,
+  "branches": 232417213,
+  "branch-misses": 392346,
+  "minor-faults": 1868
+ },
+ "base.bin": {
+  "status": 0,
+  "instructions": 1495772013,
+  "branches": 232417373,
+  "branch-misses": 427047,
+  "minor-faults": 1867
+ },
+ "s1.bin": {
+  "status": 0,
+  "instructions": 1376758283,
+  "branches": 202620047,
+  "branch-misses": 382700,
+  "minor-faults": 1868
+ },
+ "s2.bin": {
+  "status": 0,
+  "instructions": 1301741471,
+  "branches": 172648321,
+  "branch-misses": 420653,
+  "minor-faults": 1868
+ },
+ "c.bin": {
+  "status": 0,
+  "instructions": 1266314585,
+  "branches": 163084562,
+  "branch-misses": 429826,
+  "minor-faults": 3657
+ }
+}

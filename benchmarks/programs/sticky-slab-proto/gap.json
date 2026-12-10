@@ -1,0 +1,148 @@
+{
+ "c": {
+  "instructions": 1266314505,
+  "samples": 1264,
+  "note": "perf_event_open IP sampling, period ~4000037, 4 run(s), 1264 samples, lost 0, throttled 0",
+  "symbols": {
+   "build": 0.6321,
+   "check": 0.3441,
+   "[libc.so.6]": 0.0071,
+   "free@libc.so.6": 0.0055,
+   "malloc@libc.so.6": 0.0055,
+   "_init": 0.004,
+   "main": 0.0016
+  }
+ },
+ "base.bin": {
+  "instructions": 1495771882,
+  "samples": 1119,
+  "note": "perf_event_open IP sampling, period ~4000037, 3 run(s), 1119 samples, lost 0, throttled 0",
+  "rows": [
+   [
+    "build",
+    1011885000,
+    800463045,
+    1.264,
+    0.01398482690162099
+   ],
+   [
+    "check",
+    465173025,
+    435796527,
+    1.067,
+    0.013837947583229461
+   ],
+   [
+    "other program code",
+    4010112,
+    7012818,
+    0.572,
+    0.0015457796831095405
+   ],
+   [
+    "libraries",
+    14703745,
+    23042115,
+    0.638,
+    0.0029493145474823058
+   ]
+  ],
+  "symbols": {
+   "build [u_function_0]": 0.6765,
+   "check [u_function_1]": 0.3047,
+   "tree_check [u_function_2]": 0.0063,
+   "free@libc.so.6 [free@libc.so.6]": 0.0063,
+   "malloc@libc.so.6 [malloc@libc.so.6]": 0.0036,
+   "_init [_init]": 0.0027
+  }
+ },
+ "s1.bin": {
+  "instructions": 1376758302,
+  "samples": 1032,
+  "note": "perf_event_open IP sampling, period ~4000037, 3 run(s), 1032 samples, lost 0, throttled 0",
+  "rows": [
+   [
+    "build",
+    885821233,
+    800463045,
+    1.107,
+    0.01491036939931763
+   ],
+   [
+    "check",
+    458919434,
+    435796527,
+    1.053,
+    0.01467418177209373
+   ],
+   [
+    "other program code",
+    1334068,
+    7012818,
+    0.19,
+    0.0009685226612895571
+   ],
+   [
+    "libraries",
+    30683567,
+    23042115,
+    1.332,
+    0.004595046971495386
+   ]
+  ],
+  "symbols": {
+   "build [u_build_sticky]": 0.6434,
+   "check [u_function_1]": 0.3246,
+   "free@libc.so.6 [free@libc.so.6]": 0.0097,
+   "tree_check [u_function_2]": 0.0087,
+   "malloc@libc.so.6 [malloc@libc.so.6]": 0.0087,
+   "[libc.so.6] [[libc.so.6]]": 0.0039,
+   "run [uni_run]": 0.001
+  }
+ },
+ "s2.bin": {
+  "instructions": 1301741332,
+  "samples": 1300,
+  "note": "perf_event_open IP sampling, period ~4000037, 4 run(s), 1300 samples, lost 0, throttled 0",
+  "rows": [
+   [
+    "build",
+    817093021,
+    800463045,
+    1.021,
+    0.013407652079093118
+   ],
+   [
+    "check",
+    468626880,
+    435796527,
+    1.075,
+    0.013312804709405499
+   ],
+   [
+    "other program code",
+    2002679,
+    7012818,
+    0.286,
+    0.0010870194515831646
+   ],
+   [
+    "libraries",
+    14018753,
+    23042115,
+    0.608,
+    0.002862658049095929
+   ]
+  ],
+  "symbols": {
+   "build [u_build_sticky]": 0.6277,
+   "check [u_function_1]": 0.3508,
+   "tree_check [u_function_2]": 0.0092,
+   "malloc@libc.so.6 [malloc@libc.so.6]": 0.0069,
+   "free@libc.so.6 [free@libc.so.6]": 0.0031,
+   "run [uni_run]": 0.0008,
+   "_init [_init]": 0.0008,
+   "[libc.so.6] [[libc.so.6]]": 0.0008
+  }
+ }
+}
