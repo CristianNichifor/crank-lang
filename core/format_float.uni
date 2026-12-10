@@ -83,6 +83,26 @@ fn big_sub(a: mut Buffer(u64), b: mut Buffer(u64)) {
     }
 }
 
+// a -= b * factor, requires a >= b * factor and factor < 2^32
+fn big_sub_multiple(a: mut Buffer(u64), b: mut Buffer(u64), factor: u64) {
+    mut carry: u64 = 0
+    mut borrow: u64 = 0
+    mut i: usize = 0
+    while i < a.len {
+        let product = b[i] * factor + carry
+        carry = product >> 32
+        let subtrahend = (product & 4294967295) + borrow
+        if a[i] >= subtrahend {
+            a[i] = a[i] - subtrahend
+            borrow = 0
+        } else {
+            a[i] = a[i] + 4294967296 - subtrahend
+            borrow = 1
+        }
+        i += 1
+    }
+}
+
 fn big_cmp(a: mut Buffer(u64), b: mut Buffer(u64)) -> i32 {
     mut i = a.len
     while i > 0 {
@@ -260,13 +280,23 @@ fn append_finite(out: mut Buffer(u8), f: u64, e: i32, unequal: bool) -> !void {
             k -= 1
         }
     }
+    // s stays fixed while digits are generated; its top limb bounds each
+    // digit from below, so the subtraction loop runs at most a step or two.
+    mut top = s.len - 1
+    while top > 0 and s[top] == 0 { top -= 1 }
+    let divisor = s[top] + 1
     mut digits = try buffer_reserve(u8, 20)
     mut generating = true
     while generating {
         big_mul_small(mut r, 10)
         big_mul_small(mut mp, 10)
         if unequal { big_mul_small(mut mm, 10) }
-        mut digit: u8 = 0
+        mut window = r[top]
+        if top + 1 < r.len { window = (r[top + 1] << 32) | r[top] }
+        mut estimate = window / divisor
+        if estimate > 9 { estimate = 9 }
+        if estimate > 0 { big_sub_multiple(mut r, mut s, estimate) }
+        mut digit = estimate as u8
         while big_cmp(mut r, mut s) >= 0 { big_sub(mut r, mut s); digit += 1 }
         // Only a power of two has a lower margin unlike the upper one.
         mut low_cmp: i32 = 0
