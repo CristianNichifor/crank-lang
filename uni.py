@@ -257,6 +257,9 @@ def main():
     s.add_argument("--backend", choices=["interpreter", "native", "both"], default="interpreter")
     s.add_argument("--json", action="store_true")
     s.add_argument("--steps", type=int, default=50_000_000)
+    s = sub.add_parser("fix-imports", help="Rewrite selective core.* imports into qualified collection imports")
+    s.add_argument("paths", nargs="*", help="Files or directories (default: the current directory)")
+    s.add_argument("--check", action="store_true", help="Only report files that would change; exit 1 when any would")
     sub.add_parser("demo", help="Run all examples, rejection cases, and cross-backend smoke checks")
     sub.add_parser("play", help="Interactive terminal explorer")
     s = sub.add_parser("playground", help="Serve an editor on localhost")
@@ -274,6 +277,9 @@ def main():
             from conformance import verify
             return verify(args.phase, args.shard_index, args.shard_count, args.output_dir)
         if args.command == "profile": return profile(args)
+        if args.command == "fix-imports":
+            from fix_imports import fix_imports
+            return fix_imports(args.paths, check=args.check)
         if args.command == "demo": return demo()
         if args.command == "play": return play()
         if args.command == "playground":
