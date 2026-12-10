@@ -609,7 +609,10 @@ class CBackend:
         vectorize the scan.
         """
         import re
-        if loop.children[0].kind != "slice" or not re.fullmatch(r"u_v_\d+", value): return None
+        # A slice expression or a slice-typed operand: either way the loop
+        # copies the descriptor, so the trip count is fixed at entry.
+        source = loop.children[0]
+        if (source.kind != "slice" and self.ty(source).name != "slice") or not re.fullmatch(r"u_v_\d+", value): return None
         found, spoiled = {}, set()
         def candidate(n):
             if n.kind != "assign" or n.value != "+=": return None
