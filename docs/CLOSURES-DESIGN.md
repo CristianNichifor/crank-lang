@@ -1,6 +1,8 @@
 # Closures design
 
-Status: slice 1 implemented (closures.py, SPEC.md "Closures"); slices 2-4 are design. Builds on the non-capturing function values in
+Status: slice 1 and the `mut` captures of slice 2 implemented (closures.py,
+SPEC.md "Closures"); thin values to `ref fn` are specialised like literals
+rather than passed through the two-word ABI. The rest of slices 2-4 is design. Builds on the non-capturing function values in
 SPEC.md "Function values (slice 1)" and on TRAITS-DESIGN.md section 3
 (`docs/design-traits`), whose capture lists and codes E229-E231 it keeps.
 Nothing here is implemented yet; section 8 is the slice plan.

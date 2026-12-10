@@ -848,8 +848,9 @@ environments; none of that is in this slice. The decisions are in
 
 `fn [mode name, ...](p: P, ...) -> R { body }` is a closure literal. Its
 capture list is always written (`[]` for none); a capture is `copy x` (the
-value at creation) or `ref x` (a read-only borrow of the enclosing place),
-and both are read-only inside the body. `ref fn(P...) -> R` is a parameter
+value at creation), `ref x` (a read-only borrow of the enclosing place) or
+`mut x` (an exclusive borrow, passed as an explicit `mut` argument). `copy`
+and `ref` captures are read-only inside the body. `ref fn(P...) -> R` is a parameter
 type: a borrowed callable that the callee may only call, never store,
 return or forward.
 
@@ -864,8 +865,8 @@ return or forward.
   and no indirect call. A `ref` capture of a number or `bool` is passed by
   value, since the borrow already forbids writes during the call.
 - `try` in the body returns from the closure.
-- E229: the body uses an enclosing local it did not capture. E232: `mut` or
-  `move` capture (later slices), or `copy` of an owner. E234: parameters or
+- E229: the body uses an enclosing local it did not capture. E232: `move`
+  capture (escaping slice), or `copy` of an owner. E234: parameters or
   result differ from the `ref fn` type. E235: duplicate capture, capture of a
   non-local, or a parameter shadowing a capture.
 

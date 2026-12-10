@@ -27,4 +27,11 @@ fn main() {
     print("even", sum_where(items[0..5], is_even))
     print("fold", map_fold(items[0..5], fn [copy k](acc: i64, x: i32) -> i64 { return acc * 2 + (x * k) as i64 }))
     print("none", map_fold(items[0..5], fn [](acc: i64, x: i32) -> i64 { return acc + x as i64 }))
+    mut total: i64 = 0
+    mut seen: i32 = 0
+    each(items[0..5], fn [copy k, mut total, mut seen](x: i32) {
+        total += (x * k) as i64
+        seen += 1
+    })
+    print("mut", total, seen)
 }

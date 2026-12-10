@@ -59,10 +59,16 @@ def _by_address(mode, ty):
     return mode == "ref" and not (ty.elem is None and ty.name in FUNCTION_VALUE_SCALARS)
 
 
-def _param(token, name, ty, readonly):
-    attrs = {"type": ty, "mutable": False, "comptime": False}
+def _param(token, name, ty, readonly, mutable=False):
+    attrs = {"type": ty, "mutable": mutable, "comptime": False}
     if readonly: attrs["readonly"] = True
     return Node("param", token, name, attrs=attrs)
+
+
+def _argument(token, name, mutable):
+    """A capture forwarded as an argument; a mut capture is an explicit mut borrow."""
+    value = Node("name", token, name)
+    return Node("prefix", token, "mut", [value]) if mutable else value
 
 
 def _lift(checker, literal, want, number):
@@ -76,9 +82,9 @@ def _lift(checker, literal, want, number):
         if not _in_scope(checker, capture.value):
             checker.fail("E235", f"Capture {capture.value} is not a local of the enclosing function", capture,
                          "Only enclosing locals and parameters can be captured.")
-        if mode in {"mut", "move"}:
-            checker.fail("E232", f"Capture mode {mode} is not available yet", capture,
-                         "Slice 1 closures capture with ref or copy.")
+        if mode == "move":
+            checker.fail("E232", "Capture mode move is not available yet", capture,
+                         "Non-escaping closures capture with ref, copy or mut.")
         ty = checker.lookup(capture.value, capture).ty
         if mode == "copy" and checker.owns_value(ty):
             checker.fail("E232", f"Cannot copy-capture owner {capture.value}", capture, "Capture it with ref.")
@@ -99,7 +105,7 @@ def _lift(checker, literal, want, number):
                          f"Add it to the capture list, e.g. [copy {n.value}].")
     name = f"closure{number}__{''.join(c if c.isalnum() else '_' for c in str(checker.current.value))}"
     lifted = Node("fn", literal.token, name, body,
-                  {"params": [_param(c.token, c.value, ty, _by_address(c.attrs["mode"], ty)) for c, ty in captures]
+                  {"params": [_param(c.token, c.value, ty, _by_address(c.attrs["mode"], ty), c.attrs["mode"] == "mut") for c, ty in captures]
                              + [_param(p.token, p.value, p.attrs["type"], False) for p in params],
                    "return": literal.attrs["return"], "using": None, "constraints": [], "closure": True})
     return lifted, captures
@@ -127,9 +133,10 @@ def specialise_call(checker, n):
             names = []
             for capture, ty in captures:
                 hidden = f"{p.value}__{capture.value}"
-                extra_params.append(_param(capture.token, hidden, ty, _by_address(capture.attrs["mode"], ty)))
-                extra_args.append(Node("name", capture.token, capture.value))
-                names.append(hidden)
+                mutable = capture.attrs["mode"] == "mut"
+                extra_params.append(_param(capture.token, hidden, ty, _by_address(capture.attrs["mode"], ty), mutable))
+                extra_args.append(_argument(capture.token, capture.value, mutable))
+                names.append((hidden, mutable))
             targets[p.value] = (lifted.value, names)
         elif arg.kind == "name" and arg.value in checker.functions and not _in_scope(checker, arg.value):
             got = checker.function_value(Node("name", arg.token, arg.value))
@@ -149,7 +156,7 @@ def specialise_call(checker, n):
             target, names = targets[head.value]
             callees.add(id(head))
             node.children = [Node("name", head.token, target),
-                             *(Node("name", head.token, name) for name in names), *node.children[1:]]
+                             *(_argument(head.token, name, mutable) for name, mutable in names), *node.children[1:]]
             callees.add(id(node.children[0]))
     for node in _nodes(spec.children):
         if node.kind == "name" and node.value in targets and id(node) not in callees:

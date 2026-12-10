@@ -8,7 +8,7 @@ from frontend import compile_source
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / 'examples' / 'closures.uni'
-EXPECTED = ['each 3', 'each 6', 'each 9', 'each 12', 'each 15', 'kept 7', 'even 6', 'fold 171', 'none 15']
+EXPECTED = ['each 3', 'each 6', 'each 9', 'each 12', 'each 15', 'kept 7', 'even 6', 'fold 171', 'none 15', 'mut 45 5']
 REJECTS = {
     'closure-uncaptured.uni': 'E229',
     'closure-mut-capture.uni': 'E232',
