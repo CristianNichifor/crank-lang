@@ -200,6 +200,43 @@ fn main() {
             self.assertEqual(text.count("uni_task_group(u_task_group"), 2, "the view and the move run in separate batches")
             self.assertEqual(run(native / "program").stdout, "hazard 384\n")
 
+    def test_a_loop_in_a_closure_argument_sends_the_spawn_to_the_pool(self):
+        source = """fn apply(x: i64, f: ref fn(i64) -> i64) -> !i64 {
+    return f(x)
+}
+
+fn fan(base: i64) -> !i64 {
+    mut total: i64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, apply(base, fn [](x: i64) -> i64 {
+            mut acc: i64 = 0
+            mut i: i64 = 0
+            while i < x {
+                acc += i
+                i += 1
+            }
+            return acc
+        })
+        let b = try spawn tasks, apply(base + 1, fn [](x: i64) -> i64 { return x * 2 })
+        total = try task.join(move a) + try task.join(move b)
+    }
+    return total
+}
+
+fn main() {
+    print("fan", fan(40) catch -1)
+}
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            fixture = Path(folder) / "closure-cost.uni"
+            fixture.write_text(source)
+            self.agree(fixture, ["fan 862"])
+            native = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4")
+            text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
+            self.assertIn("uni_task_group(u_task_group", text)
+            self.assertEqual(text.count("typedef struct { uni_task task;"), 1, "only the looping closure gets a task frame")
+            self.assertEqual(run(native / "program").stdout, "fan 862\n")
+
     def test_static_cost_weighs_division_and_allocation(self):
         import task_forms
         from frontend import Node

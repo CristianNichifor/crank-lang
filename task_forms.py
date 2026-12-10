@@ -388,7 +388,7 @@ class _Rewriter:
         elif probed: mode = "checked" if checked else "plain"
         else: mode = ("tracked_checked" if checked else "tracked") if updates else "checked" if checked else "plain"
         token = call.token
-        scope.last_parallel = mode == "plain" and not updates and self.parallel_safe(callee, call) and not self.small(callee)
+        scope.last_parallel = mode == "plain" and not updates and self.parallel_safe(callee, call) and not self.small(callee, call)
         if mode == "plain" and fallible: target = call
         else:
             key = (callee.value, mode)
@@ -458,15 +458,21 @@ class _Rewriter:
             pending.extend((node.attrs.get("fields") or {}).values())
         return True
 
-    def small(self, function):
-        """Whether the callee's static cost (static_cost) is below TASK_SUBMIT_COST, so running it at
-        the spawn is cheaper than a pool submission."""
-        return self.static_cost(function) < TASK_SUBMIT_COST
+    def small(self, function, call):
+        """Whether the spawn's static cost (static_cost) is below TASK_SUBMIT_COST, so running it at
+        the spawn is cheaper than a pool submission. A ref fn argument adds its body or its function:
+        the callee's own walk sees only a call to the parameter."""
+        extra = []
+        for param, argument in zip(function.attrs["params"], call.children[1:]):
+            if not is_ref_fn_param(param): continue
+            if argument.kind == "closure": extra.extend(argument.children)
+            elif argument.kind == "name" and argument.value in self.functions: extra.append(self.functions[argument.value])
+        return self.static_cost(function, extra) < TASK_SUBMIT_COST
 
-    def static_cost(self, function):
+    def static_cost(self, function, extra=()):
         """Estimated cycles of one call, with every function it calls, by _node_cost. A loop or
         recursion is unbounded (its trip count is not static), so such a callee always goes to the pool."""
-        cost, seen, pending = 0, set(), [function]
+        cost, seen, pending = 0, set(), [function, *extra]
         while pending:
             node = pending.pop()
             if not isinstance(node, Node): continue
