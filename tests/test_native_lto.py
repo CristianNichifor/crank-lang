@@ -114,6 +114,23 @@ class NativeLTOTests(unittest.TestCase):
         self.assertLess(before, native_build.thinlto_cache_entries(self.output))
         self.execute(33)
 
+    def test_single_call_shared_functions_are_marked_for_inlining(self):
+        self.dep.write_text('export fn once(n:i32)->i32 {return n * 2}\n'
+                            'export fn twice(n:i32)->i32 {return n + 1}')
+        self.main.write_text('import dep.{once,twice}\n'
+                             'fn main()->i32 {return once(twice(10)) - twice(0) + 1}')
+        emitter = CBackend(self.checker())
+        emitter.generate()
+        marked = [line for line in emitter.native_header.splitlines() if "UNI_SINGLE_CALL" in line]
+        once = emitter.function_symbols[next(name for name in emitter.ir.functions if name.endswith("once"))]
+        twice = emitter.function_symbols[next(name for name in emitter.ir.functions if name.endswith("twice"))]
+        self.assertTrue(any(once + "(" in line for line in marked))
+        self.assertFalse(any(twice + "(" in line for line in marked))
+        self.compile(optimize=True, native_lto="thin")
+        self.execute(22)
+        self.compile()
+        self.execute(22)
+
     def test_thin_cache_options_stay_out_of_object_keys(self):
         self.compile(optimize=True, native_lto="thin")
         self.assertFalse(any("thinlto-cache" in option for option in self.report["link"]["options"]))
