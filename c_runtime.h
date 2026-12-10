@@ -12,11 +12,15 @@ typedef unsigned int uni_u32;
 typedef long long uni_i64;
 typedef unsigned long long uni_u64;
 typedef struct { const char *data; uni_u64 len; } uni_str;
-/* Internal (non-exported) calls return scalar error results in two registers;
-   the message travels through a side slot written only on failure. */
+/* Internal (non-exported) calls return scalar error results without a result
+   struct; the message travels through a side slot written only on failure.
+   Native returns the value and the flag in two registers. wasm32 would return
+   that pair through memory, so it returns one i64: a payload of at most 32
+   bits carries the flag in bit 32, a wider one raises a flag the caller
+   clears. A successful return stores nothing either way. */
+__attribute__((weak, visibility("hidden"))) uni_str uni_ires_error;
 #ifndef __wasm__
 typedef struct { uni_u64 value; uni_u64 failed; } uni_ires;
-__attribute__((weak, visibility("hidden"))) uni_str uni_ires_error;
 #define UNI_IRES(T) uni_ires
 #define UNI_IPACK(T, x) __extension__ ({ T uni_r = (x); uni_ires uni_o = {0, 0}; \
     if (uni_r.failed) { uni_ires_error.data = uni_r.error.data; \
@@ -27,9 +31,21 @@ __attribute__((weak, visibility("hidden"))) uni_str uni_ires_error;
         uni_r.error.len = uni_ires_error.len; } \
     else { uni_r.value = (V)uni_i.value; } uni_r; })
 #else
-#define UNI_IRES(T) T
-#define UNI_IPACK(T, x) (x)
-#define UNI_IUNPACK(T, V, x) (x)
+__attribute__((weak, visibility("hidden"))) uni_u32 uni_ires_failed;
+#define UNI_IRES(T) uni_u64
+#define UNI_IWIDE(r) (sizeof((r).value) > 4)
+#define UNI_IPACK(T, x) __extension__ ({ T uni_r = (x); uni_u64 uni_o = 0; \
+    if (uni_r.failed) { uni_ires_error.data = uni_r.error.data; \
+        uni_ires_error.len = uni_r.error.len; \
+        if (UNI_IWIDE(uni_r)) uni_ires_failed = 1; else uni_o = 1ULL << 32; } \
+    else uni_o = UNI_IWIDE(uni_r) ? (uni_u64)uni_r.value \
+                                  : (uni_u64)uni_r.value & 0xffffffffULL; uni_o; })
+#define UNI_IUNPACK(T, V, x) __extension__ ({ uni_u64 uni_i = (x); T uni_r = {0}; \
+    if (UNI_IWIDE(uni_r) ? uni_ires_failed : (uni_u32)(uni_i >> 32)) { \
+        if (UNI_IWIDE(uni_r)) uni_ires_failed = 0; \
+        uni_r.failed = 1; uni_r.error.data = uni_ires_error.data; \
+        uni_r.error.len = uni_ires_error.len; } \
+    else uni_r.value = (V)uni_i; uni_r; })
 #endif
 
 
