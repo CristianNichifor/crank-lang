@@ -1831,7 +1831,8 @@ class Checker:
             if not self.pointer_operand:
                 self.fail("E130", f"{n.attrs['type']} has no storage yet; pass it directly to a foreign call", n)
             return n.attrs["type"]
-        if k == "cast" and n.attrs.get("c_non_null"):
+        if k == "cast" and any(n.attrs.get(a) for a in ("c_non_null", "c_pointer_of", "c_cast", "c_read")):
+            # Re-check of a folded base:c expression (c_interop).
             self.pointer_operand += 1
             try: self.expr(n.children[0])
             finally: self.pointer_operand -= 1

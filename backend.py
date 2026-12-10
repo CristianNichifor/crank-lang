@@ -446,6 +446,18 @@ class CBackend:
     def expr(self, n):
         k, ty = n.kind, n.attrs.get("resolved", VOID)
         if k == "c_null": return "NULL"
+        if k == "cast" and n.attrs.get("c_pointer_of"):
+            # The place, not a copy: C reads and writes the guest's own elements.
+            source_node = n.children[0]
+            source = (self.place(source_node) if self.ty(source_node).name == "array"
+                      and source_node.kind in {"name", "member", "index", "deref"} else self.expr(source_node))
+            return f"(({self.ctype(n.attrs['type'])})({source}.data))"
+        if k == "cast" and n.attrs.get("c_cast"):
+            return f"(({self.ctype(n.attrs['type'])})({self.expr(n.children[0])}))"
+        if k == "cast" and n.attrs.get("c_read"):
+            pointee = n.attrs["type"]
+            pointer = self.expr(n.children[0])
+            return self.temporary(pointee, f"(*(const {self.ctype(pointee)} *)({pointer}))")
         if k == "cast" and n.attrs.get("c_non_null"):
             # try c.non_null(p): one compare; null fails with a fixed message.
             pointer = self.expr(n.children[0])

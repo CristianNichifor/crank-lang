@@ -15,7 +15,9 @@ C_FUNCTION_TYPE = "CFn"
 POINTER_LAYOUT = (8, 8)
 # base:c operations; the import binds the c namespace to these symbols.
 C_INTRINSIC_PREFIX = "@c."
-C_OPERATIONS = ("function_of", "non_null", "null", "size_of", "align_of")
+C_OPERATIONS = ("function_of", "non_null", "null", "size_of", "align_of", "pointer_of", "cast", "read")
+# Operations folded into a cast node that the backend lowers to one C expression.
+C_EXPRESSION_ATTRS = ("c_non_null", "c_pointer_of", "c_cast", "c_read")
 _C_FIELD_SCALARS = frozenset(_SCALAR_LAYOUT) - {"isize", "usize"}
 _C_SCALAR_NAMES = {"i8": "int8_t", "i16": "int16_t", "i32": "int32_t", "i64": "int64_t",
                    "u8": "uint8_t", "u16": "uint16_t", "u32": "uint32_t", "u64": "uint64_t",
@@ -285,10 +287,55 @@ def c_struct_definitions(c_records):
     return lines
 
 
+def check_unsafe_c_operation(checker, n, operation, args, c_records):
+    """c.pointer_of(slice), c.cast(p, U), c.read(p): unsafe, one C expression each."""
+    from frontend import type_operand, plain_pointee
+    arity = 2 if operation == "cast" else 1
+    if len(args) != arity:
+        checker.fail("E108", f"c.{operation} expects {arity} argument{'s' if arity > 1 else ''}", n)
+    if not checker.unsafe_depth:
+        checker.fail("E375", f"c.{operation} requires a lexical unsafe block", n)
+    if operation == "pointer_of":
+        source = args[0]
+        writable = source.kind == "prefix" and source.value == "mut"
+        place = source.children[0] if writable else source
+        ty = checker.expr(place)
+        if ty.name not in {"slice", "array"} or not c_pointee(ty.elem, c_records):
+            checker.fail("E370", f"c.pointer_of expects a slice or array of C data, found {ty}", source)
+        if writable: checker.mutable(place)
+        result = Ty("MutPtr" if writable else "Ptr", args=(ty.elem,))
+        n.kind, n.value, n.children = "cast", None, [place]
+        n.attrs = {"type": result, "c_pointer_of": True}
+        return result
+    checker.pointer_operand += 1
+    try: pointer = checker.expr(args[0])
+    finally: checker.pointer_operand -= 1
+    if not is_c_pointer(pointer):
+        checker.fail("E103", f"c.{operation} expects a pointer, found {pointer}", args[0])
+    if operation == "cast":
+        target = type_operand(args[1])
+        if not (plain_pointee(target) or c_pointee(target, c_records)):
+            checker.fail("E370", f"c.cast cannot address {target}", args[1])
+        result = Ty(pointer.name, args=(target,))
+        n.kind, n.value, n.children = "cast", None, [args[0]]
+        n.attrs = {"type": result, "c_cast": True}
+        return result
+    if pointer.name in NULLABLE_POINTER_TYPES:
+        checker.fail("E218", f"c.read of {pointer}: test it with try c.non_null first", args[0])
+    pointee = pointer.args[0]
+    if pointee.name == "Opaque" or (c_records.get(pointee.name) and c_records[pointee.name].attrs.get("c_opaque")):
+        checker.fail("E370", f"c.read cannot load {pointee}: it has no size", args[0])
+    n.kind, n.value, n.children = "cast", None, [args[0]]
+    n.attrs = {"type": pointee, "c_read": True}
+    return pointee
+
+
 def check_c_operation(checker, n, operation, args):
     """Check a base:c call: c.null(T), c.non_null(p), c.function_of(name)."""
     from frontend import type_operand, plain_pointee
     c_records = c_layout_records(checker.records)
+    if operation in ("pointer_of", "cast", "read"):
+        return check_unsafe_c_operation(checker, n, operation, args, c_records)
     if len(args) != 1:
         checker.fail("E108", f"c.{operation} expects 1 argument", n)
     if operation == "null":
@@ -322,6 +369,8 @@ def check_c_operation(checker, n, operation, args):
         n.kind, n.value, n.children = "c_function", fn.attrs["c_symbol"], []
         n.attrs = {"type": ty, "callee": fn.value}
         return ty
+    if operation in ("pointer_of", "cast", "read"):
+        return check_unsafe_c_operation(checker, n, operation, args, c_records)
     if operation == "non_null":
         checker.pointer_operand += 1
         try: ty = checker.expr(args[0])
