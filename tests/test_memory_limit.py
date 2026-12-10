@@ -30,6 +30,21 @@ EXPECTED = {
     ("memory-limit-arena.uni", "5007"): ["arena -1"],
     ("memory-limit-arena.uni", "5008"): ["arena 1"],
     ("memory-limit-arena.uni", "5009"): ["arena 1"],
+    # Live 1008 + 1008 + 1504 after the middle 1008-byte block moves out; d
+    # cannot fit that hole, but only live bytes count.
+    ("memory-limit-fragment.uni", "3519"): ["allocation failed", "again -1"],
+    ("memory-limit-fragment.uni", "3520"): ["fragment 1008", "again 1008"],
+    ("memory-limit-fragment.uni", "3521"): ["fragment 1008", "again 1008"],
+    # Source and clone are live together: 3008 + 3008.
+    ("memory-limit-clone.uni", "6015"): ["allocation failed", "again -1"],
+    ("memory-limit-clone.uni", "6016"): ["clone 10", "again 10"],
+    ("memory-limit-clone.uni", "6017"): ["clone 10", "again 10"],
+    # 1008 + 1008 + 800 earlier owners, then 2000; a failure at the last or
+    # the second try must release what was already acquired.
+    ("memory-limit-cleanup.uni", "1500"): ["allocation failed", "again -1"],
+    ("memory-limit-cleanup.uni", "4815"): ["allocation failed", "again -1"],
+    ("memory-limit-cleanup.uni", "4816"): ["gather 1005", "again 1005"],
+    ("memory-limit-cleanup.uni", "4817"): ["gather 1005", "again 1005"],
 }
 
 
@@ -116,8 +131,7 @@ class MemoryLimitWasmPages(unittest.TestCase):
         # 200 KB of string data sits above the 64 KiB stack: four static pages.
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / "static.uni"
-            source.write_text('fn main() {\n    with IO = IO {} {\n        print("' + "x" * 200_000
-                              + '".len)\n    }\n}\n')
+            source.write_text('fn main() {\n    print("' + "x" * 200_000 + '".len)\n}\n')
             backends = ["direct"] + (["clang"] if shutil.which("clang") else [])
             for backend in backends:
                 with self.subTest(backend=backend):
