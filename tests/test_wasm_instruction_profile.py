@@ -72,8 +72,10 @@ class InstructionProfileTests(unittest.TestCase):
         result = profile.profile_source(SOURCE, 'verify', 0, 64, ('direct',), v8=True)['direct']
         self.assertEqual(result['values'], [str(expected_digest(0)), str(expected_digest(64))])
         rows = {row['name']: row for row in result['rows'].values()}
-        # Call counts follow from the source: 22 folds per round plus 576 every 16th.
-        self.assertEqual((rows['fold']['entries'], rows['bytes_digest']['entries']), (58, 7))
+        # bytes_digest loops, so it stays a call: 7 every 16th round. fold is a
+        # loop-free leaf expanded into its callers and removed.
+        self.assertEqual(rows['bytes_digest']['entries'], 7)
+        self.assertNotIn('fold', rows)
         totals = profile.totals(result['rows'])
         self.assertLessEqual(totals['memory_copy'], 4)
         self.assertEqual(totals['total'], sum(totals[name] for name in profile.CLASSES))

@@ -42,6 +42,17 @@ def sleb(value, bits=32):
             return bytes(encoded)
 
 
+def _read_uleb(data, position):
+    value = shift = 0
+    while True:
+        byte = data[position]
+        position += 1
+        value |= (byte & 0x7f) << shift
+        if byte < 0x80:
+            return value, position
+        shift += 7
+
+
 def _u32(value):
     if type(value) is not int or not 0 <= value < 1 << 32:
         raise ValueError('Index or length must be an unsigned 32-bit integer')
@@ -295,6 +306,48 @@ class Module:
                 groups.append((1, ty))
         declarations = _vector([_u32(count) + _type(ty) for count, ty in groups])
         self._bodies[index] = declarations + code + OP['end']
+
+    def remove_functions(self, dead) -> dict[int, int]:
+        """Drop defined functions no remaining code calls; return {old: new} for the rest.
+
+        Calls and exports are renumbered. Raises if a kept function or an
+        export still refers to a dropped one."""
+        from wasm_code import CALL, decode
+        dead = set(dead)
+        for index in dead:
+            self._index(index)
+            if index < len(self._imports) or index not in self._bodies:
+                raise ValueError(f'Cannot remove function {index}')
+        if not dead:
+            return {index: index for index in range(len(self._functions))}
+        mapping, kept = {}, []
+        for index, signature in enumerate(self._functions):
+            if index not in dead:
+                mapping[index] = len(kept)
+                kept.append(signature)
+        for name, (kind, index) in self._exports.items():
+            if kind == 0:
+                if index in dead:
+                    raise ValueError(f'Export {name!r} refers to removed function {index}')
+                self._exports[name] = (0, mapping[index])
+        bodies = {}
+        for index, body in self._bodies.items():
+            if index in dead:
+                continue
+            # Skip the local declarations: a vector of (count, type) pairs.
+            position = 0
+            for _ in range(_read_uleb(body, 0)[0] * 2 + 1):
+                position = _read_uleb(body, position)[1]
+            parts = [body[:position]]
+            for op, immediate, raw in decode(body[position:-1]):
+                if op == CALL:
+                    if immediate in dead:
+                        raise ValueError(f'Function {index} calls removed function {immediate}')
+                    raw = OP['call'] + _u32(mapping[immediate])
+                parts.append(raw)
+            bodies[mapping[index]] = b''.join(parts) + OP['end']
+        self._functions, self._bodies = kept, bodies
+        return mapping
 
     def export_function(self, name: str, index: int):
         self._index(index)
