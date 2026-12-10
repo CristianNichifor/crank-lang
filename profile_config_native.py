@@ -21,7 +21,7 @@ COUNTERS = (
 
 # Only braces outside C comments and string/character literals delimit blocks.
 C_TOKENS = re.compile(r'''/\*[\s\S]*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{}]''')
-RETURN = r"^ *return u_v_\d+;$"
+RETURN = r"^ *return (?:UNI_IPACK\([^,\n]+, )?u_v_\d+\)?;$"
 ENTRY = "int main(void) { return uni_run(); }"
 
 
@@ -52,7 +52,7 @@ def block_end(source, start):
 
 
 def function_region(source, symbol):
-    header = matches(source, rf"^static \w+ {re.escape(symbol)}\([^()\n]*\)\n\{{",
+    header = matches(source, rf"^static (?:\w+|UNI_IRES\(\w+\)) {re.escape(symbol)}\([^()\n]*\)\n\{{",
                      1, f"definition of {symbol}")[0]
     return header.end(), block_end(source, header.end() - 1) - 1
 
