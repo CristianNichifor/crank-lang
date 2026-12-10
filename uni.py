@@ -19,6 +19,16 @@ def load(path):
     ast, checker, diagnostics, sources = compile_path(p)
     return source, ast, None, checker, diagnostics
 
+def print_warnings(checker, source, filename):
+    """Checker warnings (W370 unused unsafe) on stderr, once per position."""
+    seen = set()
+    for warning in getattr(checker, "warnings", ()):
+        key = (warning.code, warning.token.file, warning.token.line, warning.token.col)
+        if key in seen: continue
+        seen.add(key)
+        print(warning.render(source, filename).replace(f"error[{warning.code}]", f"warning[{warning.code}]", 1),
+              file=sys.stderr)
+
 def format_value(value):
     from runtime import Result
     if isinstance(value, Result): return f'error: {value.error}' if value.error is not None else str(value.value)
@@ -327,6 +337,7 @@ def main():
             # The build never reads the AST and lowers the checker once.
             from modules import _compile_path_owned
             checker, diagnostics, source_inputs = _compile_path_owned(args.file)
+            print_warnings(checker, source, args.file)
             if diagnostics:
                 for d in diagnostics: print(d.render(source, args.file), file=sys.stderr)
                 return 1
@@ -359,6 +370,7 @@ def main():
             for path in artifacts: print(path)
             return 0
         ast, checker, diagnostics, _ = compile_path(args.file)
+        print_warnings(checker, source, args.file)
         selected=getattr(args,"backend","interpreter")
         if selected!="interpreter" and args.command in {"run","test"}:
             if diagnostics:

@@ -999,6 +999,9 @@ class Checker:
         self.assumptions = []
         self.loop = 0
         self.unsafe_depth = 0
+        # Operations that need lexical unsafe, counted for W370 (unused unsafe).
+        self.unsafe_operations = 0
+        self.warnings = []
         self.pointer_operand = 0
         # True while a callback's C signature is checked (c_interop).
         self.c_boundary = False
@@ -1700,9 +1703,13 @@ class Checker:
         elif n.kind == "unsafe":
             if in_core_collection(n.token):
                 self.fail("E374", "core: modules cannot contain unsafe blocks", n)
+            operations_before = self.unsafe_operations
             self.unsafe_depth += 1
             try: self.block(n.attrs["body"])
             finally: self.unsafe_depth -= 1
+            if self.unsafe_operations == operations_before:
+                self.warnings.append(Diagnostic("W370", "unsafe block contains no operation that needs it", n.token,
+                                                "Remove the unsafe marker so it never overstates what the block does."))
         elif n.kind == "with":
             if n.value not in self.contexts: self.fail("E140", f"Unknown context {n.value}", n)
             self.expect_type(Ty(n.value), self.expr(n.children[0]), n.children[0])
@@ -1946,6 +1953,7 @@ class Checker:
         arity = 2 if operation in ("equal", "write") else 1
         if operation in PTR_UNSAFE_OPERATIONS and not self.unsafe_depth:
             self.fail("E375", f"ptr.{operation} requires lexical unsafe", n)
+        if operation in PTR_UNSAFE_OPERATIONS: self.unsafe_operations += 1
         if operation == "offset": return self.check_ptr_offset(n, args)
         if operation in PTR_SOURCE_OPERATIONS: return self.check_ptr_source(n, operation, args)
         if operation in PTR_UNSAFE_OPERATIONS: return self.check_ptr_access(n, operation, args)
@@ -2168,6 +2176,7 @@ class Checker:
         if name in ALLOCATOR_INTRINSICS:
             if name == "native_allocator":
                 if not self.unsafe_depth: self.fail("E210", "native_allocator requires lexical unsafe", n)
+                self.unsafe_operations += 1
                 if len(args) != 1 or args[0].kind != "name" or args[0].value not in self.native_providers:
                     self.fail("E210", "native_allocator expects a declared native allocator descriptor", n)
                 n.attrs["native_provider_symbol"] = self.native_providers[args[0].value].attrs["c_symbol"]
@@ -2395,6 +2404,7 @@ class Checker:
             self.fail("E101", f"Unknown function {name}", n, f"Did you mean {hint[0]}?" if hint else "")
         if fn.attrs.get("foreign") and not self.unsafe_depth:
             self.fail("E211", f"Foreign call {name} requires a lexical unsafe block", n)
+        if fn.attrs.get("foreign"): self.unsafe_operations += 1
         cap = fn.attrs["using"]
         if cap and cap not in self.caps: self.fail("E140", f"Call to {name} requires using {cap}", n, f"Declare using {cap} or bind it with a with block.")
         if cap and "context" in self.active_iteration:

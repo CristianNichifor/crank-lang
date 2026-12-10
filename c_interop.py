@@ -378,6 +378,7 @@ def check_unsafe_c_operation(checker, n, operation, args, c_records):
         checker.fail("E108", f"c.{operation} expects {arity} argument{'s' if arity > 1 else ''}", n)
     if not checker.unsafe_depth:
         checker.fail("E375", f"c.{operation} requires a lexical unsafe block", n)
+    checker.unsafe_operations += 1
     if operation == "pointer_of":
         source = args[0]
         writable = source.kind == "prefix" and source.value == "mut"
@@ -444,6 +445,7 @@ def check_errno(checker, n, args):
         checker.fail("E108", "c.errno expects no arguments", n)
     if not checker.unsafe_depth:
         checker.fail("E375", "c.errno requires a lexical unsafe block", n)
+    checker.unsafe_operations += 1
     previous = checker.previous_statement
     if previous is None or not calls_foreign(checker, previous):
         checker.fail("E219", "c.errno must directly follow the foreign call it reports on", n,
