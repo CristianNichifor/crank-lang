@@ -13,7 +13,7 @@ from ir import lower, _lower_owned_fresh
 from ownership import owns
 from call_count_sums import call_count_additions
 from backend_arena import uses_arena, uses_regions_and_authority, uses_native_providers
-from backend_layouts import BackendLayouts, Scalar, Pointer, Reference, Array, Struct, Union, SCALARS
+from backend_layouts import BackendLayouts, Scalar, Pointer, Reference, Array, Struct, Union, SCALARS, niche_tag, NICHE_EMPTY
 from backend_cleanup import (DestructionPlans, ReleaseArena, ReleaseNativeProvider, ReleaseBuffer, OnSuccess, ForEach, ForEachBuffer,
                              DestroyField, OnVariant, ClearTag, CallDrop, CleanupScheduler, Deferred, join_owners)
 from backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constructor,
@@ -260,7 +260,7 @@ class CBackend:
         if n.kind == "enum_borrow":
             source = self.place(n.children[0])
             tag = n.attrs["tag"]
-            self.line(f"if (({source}).tag != {tag}) uni_trap();")
+            self.line(f"if (!({self.tag_is(source, self.ty(n.children[0]), tag)})) uni_trap();")
             return f"({source}).payload.v_{tag}"
         if n.kind == "index":
             base, index = n.children
@@ -271,6 +271,9 @@ class CBackend:
                 return f"{raw}[{checked}]"
             value = self.base_place(base)
             idx = self.expr(index)
+            if n.attrs.get("proof") == "slab-brand":
+                # The brand proof gives id < len (SPEC "Proven check elision").
+                return f"({value}).data[(uni_u64){idx}]"
             if id(n) in self.repeated_indexes:
                 return f"({value}).data[(uni_u64)(uni_i64){idx}]"
             checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(value, self.ty(base))})")
@@ -443,13 +446,19 @@ class CBackend:
                 f"({self.ctype(ty)}){{.data={{{', '.join(self.adapt(v,self.ty(c),ty.elem) for v,c in zip(values,n.children)) or '0'}}}}}")
         if k == "variant":
             payload = self.ir.records[ty.name].children[n.attrs['tag']-1].attrs['type']
+            niche = niche_tag(self.ir.records[ty.name])
+            if niche:
+                return self.constructor(n.children, ty, lambda values:
+                    f"({self.ctype(ty)}){{.payload.v_{niche}=" +
+                    (self.adapt(values[0],self.ty(n.children[0]),payload) if values else f"{NICHE_EMPTY}u") + "}")
             return self.constructor(n.children, ty, lambda values:
                 f"({self.ctype(ty)}){{.tag={n.attrs['tag']}" +
                 (f", .payload.v_{n.attrs['tag']}={self.adapt(values[0],self.ty(n.children[0]),payload)}" if values else "") + "}")
         if k in {"enum_is", "enum_take"}:
             source = self.place(n.children[0]); tag = n.attrs["tag"]
-            if k == "enum_is": return self.temporary(BOOL,f"({source}).tag == {tag}")
-            self.line(f"if (({source}).tag != {tag}) uni_trap();")
+            test = self.tag_is(source, self.ty(n.children[0]), tag)
+            if k == "enum_is": return self.temporary(BOOL,test)
+            self.line(f"if (!({test})) uni_trap();")
             result = self.temporary(ty,f"({source}).payload.v_{tag}")
             self.clear(source,self.ty(n.children[0]))
             return result
@@ -564,6 +573,8 @@ class CBackend:
             self.line(f"{out} = {test};"); self.indent -= 1; self.line("}")
             return out
         if ty.name in self.ir.records and self.ir.records[ty.name].kind == "enum":
+            niche = niche_tag(self.ir.records[ty.name])
+            if niche: return f"({a}).payload.v_{niche} == ({b}).payload.v_{niche}"
             out = self.temporary(BOOL,"0")
             for i,v in enumerate(self.ir.records[ty.name].children,1):
                 self.line(f"if (({a}).tag == {i} && ({b}).tag == {i}) {{"); self.indent += 1
@@ -666,7 +677,7 @@ class CBackend:
             name = record.attrs.get("display_name", ty.name)
             if record.kind == "enum":
                 for i,v in enumerate(record.children,1):
-                    self.line(f"if (({value}).tag == {i}) {{"); self.indent += 1
+                    self.line(f"if ({self.tag_is(value, ty, i)}) {{"); self.indent += 1
                     self.line(f"uni_write({self.text(name + '.' + v.value + '(')});")
                     if v.attrs["type"] != VOID: self.print_value(f"({value}).payload.v_{i}",v.attrs["type"])
                     self.line(f"uni_write({self.text(')')});"); self.indent -= 1; self.line("}")
@@ -762,8 +773,13 @@ class CBackend:
         if name == "buffer_capacity":
             buffer = self.base_place(args[0])
             return self.temporary(ty, f"({buffer}).capacity")
-        if name == "buffer_reserve":
+        if name in {"buffer_reserve", "slab_reserve"}:
             return self.reserve_buffer(ty, args[1])
+        if name == "slab_push":
+            return self.push_buffer(ty, args[0].children[0], args[1], full="slab full")
+        if name == "slab_clear":
+            self.line(f"({self.place(args[0].children[0])}).len = 0;")
+            return "0"
         if name == "buffer_push":
             return self.push_buffer(ty, args[0].children[0], args[1])
         if name == "buffer_pop":
@@ -950,7 +966,7 @@ class CBackend:
         self.indent -= 1
         self.line("}")
         return result
-    def push_buffer(self, ty, destination, item):
+    def push_buffer(self, ty, destination, item, full="buffer full"):
         buffer = self.fresh("buffer")
         place = self.place(destination)
         self.line(f"{self.ctype(self.ty(destination))} *{buffer} = &({place});")
@@ -961,13 +977,20 @@ class CBackend:
         self.indent += 1
         self.destroy(offered, element)
         self.clear(offered, element)
-        self.line(f"{result}.failed = 1; {result}.error = {self.text('buffer full')};")
+        self.line(f"{result}.failed = 1; {result}.error = {self.text(full)};")
         self.indent -= 1
         self.line("} else {")
         self.indent += 1
-        self.line(f"{buffer}->data[{buffer}->len] = {offered};")
+        length = f"{buffer}->len"
+        if full == "slab full":
+            # One read serves the store, the id and the increment; the store
+            # could otherwise alias the length. Measured slower for buffer_push.
+            length = self.temporary(Ty("usize"), length)
+        self.line(f"{buffer}->data[{length}] = {offered};")
         self.clear(offered, element)
-        self.line(f"++{buffer}->len;")
+        if ty.elem != VOID:
+            self.line(f"{result}.value = ({self.ctype(ty.elem)}){length};")
+        self.line(f"{buffer}->len = {length} + 1;" if full == "slab full" else f"++{buffer}->len;")
         self.indent -= 1
         self.line("}")
         return result
@@ -1035,6 +1058,11 @@ class CBackend:
         self.indent -= 1
         self.line("}")
         return result
+    def tag_is(self, value, ty, tag):
+        """A C test that the enum value holds the variant with this tag."""
+        niche = niche_tag(self.ir.records[ty.name])
+        if not niche: return f"({value}).tag == {tag}"
+        return f"({value}).payload.v_{niche} {'!=' if tag == niche else '=='} {NICHE_EMPTY}u"
     def clear(self, value, ty):
         if self.destruction.plan(ty).owns:
             self.line(f"{value} = ({self.ctype(ty)}){{0}};")

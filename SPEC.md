@@ -301,10 +301,11 @@ is contextual: existing calls `match borrow(...)` and an enum variable used as
 The active payload is an immutable non-owning alias for the arm. It never clears
 the enum tag, transfers a payload or acquires a destruction obligation. The
 original containing root is frozen against mutation and moves until the match
-scope and its local defers finish. Numeric and bool reads/copies, nested borrowed matching,
-and read-only views of copyable inner arrays/buffers are supported. Whole
-aggregate extraction, mutable access and owner transfers through aliases are
-rejected. A returned derived view must satisfy the existing origin rule: it may
+scope and its local defers finish. Numeric and bool reads/copies, copies of plain
+aggregates (defined under borrowed references below), nested borrowed matching,
+and read-only views of copyable inner arrays/buffers are supported. Extraction of
+an aggregate that is not plain, mutable access and owner transfers through aliases
+are rejected. A returned derived view must satisfy the existing origin rule: it may
 originate only in a read-only slice or `ref` parameter, including a projected
 enum payload. Views rooted in callee-local, by-value owned or mutable parameter
 storage cannot escape through a helper or a return. See [borrowed access](docs/BORROWED-ACCESS-CONTRACT.md).
@@ -371,6 +372,28 @@ type arguments. Nested reference wrappers, mutable results and public reference
 exports are excluded. The sole borrowed error payload is one `!ref T` wrapper.
 A bare reference extraction with no possible successful backing is conservatively
 E171, even if a failure-only helper would always propagate an error.
+
+A plain value may be copied out of a borrowed place: a `ref` parameter or
+local, a place projected from one (`r.field`, `r[i]`, `r[id]` for a
+`ref Slab(T)`), or a read-only alias. A type is plain when the storage
+classifier (`buffer_element_kind`) gives it kind copy and the ownership
+predicate (`owns_value`) is false: a numeric scalar, bool, `Id(T)`, or a fixed
+array, record or enum built only from plain types. The definition is closed, so
+a plain value reaches no `Buffer`, `Slab`, `ByteBuf`, arena or allocator, no
+view or reference, no `str`, error union or context. The copy is sound for two
+reasons. No ownership is duplicated: a plain value holds no owner, so the copy
+acquires no destruction obligation and the borrowed place keeps every one it
+had. No borrow escapes: a plain value holds no view or reference, so the copy
+has independent value semantics, carries no root of the borrowed place and may
+be mutated, stored or returned without reaching it. An `Id(T)` copied this way
+is a number with a type, not a pointer; indexing with it is checked unless the
+slab brand proof covers it. Copying an owner, or an aggregate that contains
+one, out of a borrowed place stays E122, as does any projection of an owning
+buffer element that is not plain. A plain field of an owning element
+(`rows[0].inner`) copies out like the same field read through a `for` alias
+of that element; both are read-only, so assigning through them stays E110.
+Read-only `for` iteration over a borrowed collection of plain elements copies
+each element out.
 
 Views into locals, value/owning parameters, mutable parameters, temporaries, or
 contexts cannot escape through a return. Local views of temporaries or contexts
@@ -531,6 +554,45 @@ meaning `i < L`.
   facts enter the body only after the condition held in that iteration.
 - Exact steps: `i += k` with a fact `i + k' < len`, `0 <= k <= k' + 1`,
   cannot overflow, because the result is at most a length.
+
+Slab brand proofs (all compiled backends; `origins.py` `Brands`, marked
+`proof="slab-brand"` on the IR index node, checked by `ir_verify.py`) record
+that the id indexing `s[id]` was minted by the slab place `s`.
+
+- Claim: at every accepted `s[id]`, `id_index(id) < s.len`.
+  1. Only `slab_push` creates an id (no literal, cast or arithmetic), and at
+     creation its index is `s.len - 1`.
+  2. `s.len` never decreases while an id branded `s` can be used: only
+     `slab_clear`, moving, reassigning and destroying the slab lower it, and
+     each ends the brand (invalidation below). A slab never reallocates.
+  3. An id reaches a use through locals, parameters and results, whose
+     brands are tracked, or out of an element of `s`, where the closure rule
+     admitted only ids branded `s`.
+  4. So the id was minted by this `s`, and by 1 and 2 it is below the length.
+- Brands: a brand is a slab named by a parameter or an owning local and its
+  fields; a slab reached any other way (alias, view, container element) has
+  no brand and its ids are rejected. A local's brand is the union over every
+  value it is ever given, so a branch merge of two slabs is rejected (E240).
+  An id parameter is bound to the one slab parameter it is used with, a
+  result to the slab parameters it comes from, and each call checks the
+  actual arguments against that summary; summaries reach a fixed point over
+  recursion. An id whose source the analysis does not model is rejected.
+- Closure: `slab_push(mut s, v)` and assignment through `s[id]` accept only
+  values whose ids are all branded `s` (E241). Ids are not stored through
+  `mut` parameters, aliases, contexts or `Buffer` elements, and do not cross
+  foreign calls or exports (E243, E244).
+- Invalidation: `slab_clear(mut s)`, `move s`, assignment to `s`, the end
+  of the scope that owns `s`, and a call whose callee does any of these to
+  the slab parameter bound to `s` withdraw the fact. Every binding whose
+  brand includes `s` is then dead: any later read is rejected (E242), as is
+  a value computed in the same statement before the clear, and a returned id
+  branded by a local slab. A loop body is analysed twice so a clear reaches
+  the uses of the next iteration; a clear inside `defer` is rejected. Ids
+  from before a clear are therefore rejected at compile time, never trapped.
+- Elision: native C and Clang Wasm emit `data[id]` without `uni_index`;
+  Direct Wasm emits `base + id * stride` without the compare. The
+  interpreter keeps the R004 check. It cannot fire in an accepted program,
+  by the claim, so all four backends return the same results and traps.
 
 Range proofs (Direct Wasm, `direct_wasm.py`) compute an inclusive
 `(low, high)` per integer expression from types alone.
@@ -821,6 +883,69 @@ copyable T copies without consuming its source, and an owning T requires explici
 [generic function contract](docs/GENERIC-FUNCTIONS.md).
 
 A compilation admits 256 distinct instances, at most 64 concrete storage levels for a layout involving generic data, and 4096 characters per generic display name. Exceeding these bounds produces E183. Declaration cycles, including expanding dependencies in unused templates, are rejected. The [generic data contract](docs/GENERIC-DATA-CONTRACT.md) specifies identity, admission and storage behavior.
+
+## Slabs and ids
+
+`Slab(T)` is an owning, append-only sequence of copyable `T`; `Id(T)` is a
+copyable 32-bit index into a slab. Both are compiler-known types. A slab has
+the `Buffer(T)` layout and an id the `u32` layout on every backend.
+
+- `slab_reserve(T, capacity) -> !Slab(T)` allocates;
+  `slab_push(mut slab, value) -> !Id(T)` appends and fails with "slab full"
+  at capacity, leaving the length and every existing id unchanged.
+- `slab[id]` is a place (read, write, field access); `slab.len` is a
+  `usize`; `slab_clear(mut slab)` sets the length to zero.
+- Only `slab_push` creates an id. An id has no literal, no cast and no
+  arithmetic; `==` and `!=` compare ids, and `id_index(id) -> usize` reads
+  the index for printing and hashing. `print` rejects an id and any value
+  that contains one (E249, E193).
+- A slab is indexed only by an `Id` of its element type, and an id indexes
+  only a slab (E240). A type may mention itself through `Id`: the id is
+  fixed-size, so E121 does not apply.
+- A slab is not a buffer: buffer mutation intrinsics and `buffer_capacity`
+  reject it (E247). It has no ranges and no `clone` (E243): a view or a
+  copy would let ids reach elements outside the slab that minted them.
+
+**Niche enum layout.** An enum with exactly two variants, one without a
+payload and one whose payload is an `Id(T)`, in either order (for example
+`enum Child { None, Some(Id(Node)) }`), is one `u32` word with no tag on the
+native, Clang Wasm and Direct Wasm backends: size and alignment 4. The word
+`4294967295` (2^32 - 1) is the payload-less variant and any other word is the
+id of the payload variant. Construction stores the word, `match` is one
+compare against the reserved word, and `==` compares the two words. Every
+other enum keeps the tag-and-payload layout. The interpreter keeps its tagged
+value; the layout is not observable, since an id has no cast and no literal.
+
+- Claim: no id equals the reserved word.
+  1. Only `slab_push` creates an id, and its index is the length before the
+     push, which is below the slab's capacity.
+  2. `slab_reserve` is the only source of a capacity and fails with
+     "allocation failed" when `capacity * size(T)` exceeds the 64 MiB
+     allocation limit (`UNI_ALLOCATION_LIMIT`, `wasm_allocator.CAP`, the
+     interpreter's limit). Every element type occupies at least one byte.
+  3. So an id is below 2^26, far from 2^32 - 1. Raising the allocation limit
+     to 4 GiB or adding a second source of ids would need a capacity check.
+- The all-zero word is the payload variant holding id 0, not an empty value.
+  A niche enum owns nothing, so no backend clears or destroys one.
+
+Diagnostics use the handles range E240 to E249 of the diagnostic registry
+(docs/DESIGN-ORDER.md section 3, branch `docs/design-order`): E240 wrong
+index or slab type, id of another slab, or ambiguous brand; E241 stored
+value links outside its own slab; E242 id used after its slab was cleared,
+moved or destroyed; E243 ids or slab storage leaving the slab; E244 exported
+function with an `Id` parameter or result (the `in name` declaration is not
+implemented, so such exports are rejected); E245 reserved for view-carrying
+records. Slice 2a assigned the rest of the range: E246 non-copyable slab
+element, E247 slab or buffer operand mismatch, E248 `id_index` operand,
+E249 id used as a number.
+
+**Bounds check.** Every `slab[id]` must be proven by the brand rules H1 to
+H7 of docs/HANDLES-DESIGN.md (branch `docs/design-handles`); a program with
+an unproven one is rejected. The compiled backends then omit the bounds
+check and the interpreter keeps it; "Proven check elision" gives the
+soundness argument and the invalidation rules. An id that outlives
+`slab_clear` or indexes another slab is a compile error (E242, E240), not
+a trap.
 
 ## Owned byte builder
 
