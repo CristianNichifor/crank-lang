@@ -871,7 +871,12 @@ fn make_adder(space: mut Arena, k: i32) -> !own fn(i32) -> i32 {
   can be returned and stored in record fields; a field is read into a local
   before it is called.
 - Inside the body, `copy` captures are immutable values and `move` captures
-  are read through a borrow of the environment.
+  are read through a borrow of the environment. The body is checked as its
+  own function: `try` returns from the closure, and it may create and call
+  further escaping closures.
+- An `own fn` is an owner: a plain use that would copy it is E160 (write
+  `move f`, `ref f`, or pass it to a `ref` parameter), and it can be
+  captured only with `move`.
 - Drop: the environment drops its `move` captures exactly once, in capture
   order, when the last owner of the value goes out of scope.
 
@@ -894,7 +899,6 @@ other programs are checked once and compile unchanged.
 Not yet enforced: E230 across branches and loops is approximated by source
 order, and an arena moved or destroyed (rather than reset) is not tracked;
 the environment is stored inline, so neither is a memory-safety hole today.
-An `own fn` whose captures are all `copy` is copyable after lowering.
 
 ## Concrete generic data
 
