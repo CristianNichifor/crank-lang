@@ -22,7 +22,7 @@ from backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constr
 from backend_access import plan_index, plan_range
 from backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast
 from compiler_profile import phase
-from native_freestanding import build_freestanding_native, literal_count, proven_operator, reject_trap_site
+from native_freestanding import build_freestanding_native, literal_count, proven_operator, reject_trap_site, reject_kernel_atomics
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
                               has_wasm_evidence, prepare_freestanding, validate_profile, validate_wasm_memory_pages,
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
@@ -1775,6 +1775,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     emitter=CBackend(checker, profile=profile, _owned_lowering=_owned_lowering)
     emitter.no_trap = no_trap
     if no_trap: emitter.expr = emitter.site_expr
+    if profile == "freestanding" and target == "native" and no_trap:
+        reject_kernel_atomics(emitter.ir)
     with phase("emission"):
         source,manifest=emitter.generate()
     if native_artifact in {"exe", "both"} and "__run" not in manifest:

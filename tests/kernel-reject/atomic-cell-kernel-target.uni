@@ -1,0 +1,7 @@
+// expect: E767 (build --target native --profile freestanding --no-trap)
+import base.atomic.{Cell,Order,cell,load}
+
+export fn sample(seed: u32) -> u32 {
+    let counter = cell(u32, seed)
+    return load(u32, counter, Order.relaxed())
+}

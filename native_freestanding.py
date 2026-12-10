@@ -136,3 +136,40 @@ def build_freestanding_native(emitter, source, manifest, compiler, output, optim
     path = output / FREESTANDING_NATIVE_ARTIFACT
     path.write_text(json.dumps(evidence, indent=2) + "\n")
     return [cfile, obj, output / "module.json", path]
+
+
+def _nodes(node):
+    """Every node under node, through children and node-valued attributes."""
+    pending = [node]
+    while pending:
+        current = pending.pop()
+        yield current
+        pending.extend(getattr(current, "children", ()))
+        for value in getattr(current, "attrs", {}).values():
+            if isinstance(value, list):
+                pending.extend(item for item in value if hasattr(item, "kind") and hasattr(item, "attrs"))
+            elif hasattr(value, "kind") and hasattr(value, "attrs") and hasattr(value, "children"):
+                pending.append(value)
+
+
+def reject_kernel_atomics(ir):
+    """Raise E767 when base:atomic is reachable in the kernel target.
+
+    The kernel target is a native freestanding --no-trap object. Linux has its
+    own memory model (KERNEL-SUITABILITY.md 3.5), so C11 atomics through
+    base:atomic are not offered there (ATOMICS-DESIGN.md section 4).
+    """
+    from frontend import Fault
+    functions = getattr(ir, "functions", {})
+    atomic = {name for name, fn in functions.items() if fn.attrs.get("base_atomic")}
+    if not atomic: return
+    for name, fn in functions.items():
+        if name in atomic: continue
+        for node in _nodes(fn):
+            if node.kind == "call" and node.children and node.children[0].kind == "name" \
+                    and node.children[0].value in atomic:
+                raise Fault("E767", "base:atomic is not available in the kernel target "
+                            "(--profile freestanding --no-trap)", node.token)
+    first = functions[sorted(atomic)[0]]
+    raise Fault("E767", "base:atomic is not available in the kernel target "
+                "(--profile freestanding --no-trap)", first.token)
