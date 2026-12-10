@@ -196,7 +196,8 @@ class Node:
     def dump(self):
         def clean(v):
             if isinstance(v, Node): return v.dump()
-            if isinstance(v, list): return [clean(x) for x in v]
+            if isinstance(v, (list, tuple)): return [clean(x) for x in v]
+            if isinstance(v, Token): return {"line": v.line, "column": v.col, "file": v.file}
             if isinstance(v, dict): return {k: clean(x) for k, x in v.items()}
             if isinstance(v, (Ty, affine.Affine)): return str(v)
             return v
