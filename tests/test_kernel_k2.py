@@ -1,4 +1,5 @@
 """Kernel slice K2: kernel-target restrictions and volatile device access."""
+import json
 import subprocess
 import sys
 import tempfile
@@ -73,6 +74,17 @@ class AllocatorHookTests(unittest.TestCase):
             undefined = subprocess.run(["nm", "-u", str(output / "module.o")], check=True,
                                        capture_output=True, text=True).stdout
             self.assertEqual(undefined.strip(), "")
+
+    def test_kernel_object_holds_no_trap_instruction(self):
+        # --no-trap: the arena runtime refuses an unproven operation instead of trapping.
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            result = kernel_build(self.EXAMPLE, output)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("#define UNI_NO_TRAP 1", (output / "module.c").read_text())
+            evidence = json.loads((output / "module.freestanding.json").read_text())
+            self.assertEqual(evidence["trap_instructions"], 0)
+            self.assertEqual(evidence["undefined_symbols"], [])
 
     def test_hosted_run_reports_allocation_failure(self):
         result = subprocess.run([sys.executable, str(ROOT / "uni.py"), "run", str(self.EXAMPLE)],
