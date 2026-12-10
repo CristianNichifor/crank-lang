@@ -363,6 +363,38 @@ def pointer_words(ty):
     return (1, 1) if ty.name in RAW_POINTER_TYPES else None
 
 
+def mentions_raw_pointer(ty):
+    """True when ty is or contains Ptr, MutPtr, their nullable forms, or CFn."""
+    if not isinstance(ty, Ty): return False
+    if ty.name in RAW_POINTER_TYPES or ty.name == "CFn": return True
+    return mentions_raw_pointer(ty.elem) or any(mentions_raw_pointer(arg) for arg in ty.args)
+
+
+def check_exported_pointers(checker):
+    """E214: no exported signature or exported record field mentions a pointer.
+
+    Pointers carry no origin, so the checker cannot reason about them across
+    a module boundary; a wrapper exposes slices, owners or extern "C" values
+    (INTEROP-DESIGN A.2, UNSAFE-MODEL-DESIGN 4). extern "C" declarations are
+    the C boundary itself and keep their pointers.
+    """
+    for n in checker.program.children:
+        if not n.attrs.get("export") or n.attrs.get("foreign"): continue
+        if n.kind == "fn":
+            for p in n.attrs.get("params", []):
+                if mentions_raw_pointer(p.attrs.get("type")):
+                    checker.fail("E214", f"Exported function {n.value} takes a raw pointer in {p.value}", p,
+                                 "Keep the pointer inside the module: export a function over slices or owners.")
+            if mentions_raw_pointer(n.attrs.get("return")):
+                checker.fail("E214", f"Exported function {n.value} returns a raw pointer", n,
+                             "Keep the pointer inside the module: export a function over slices or owners.")
+        elif n.kind == "type" and not n.attrs.get("c_layout"):
+            for field in n.children:
+                if mentions_raw_pointer(field.attrs.get("type")):
+                    checker.fail("E214", f"Exported type {n.value} has the raw pointer field {field.value}", field,
+                                 "Keep the record private to the module, or store an index or handle instead.")
+
+
 def plain_pointee(ty):
     """Plain data a raw pointer may address (UNSAFE-MODEL-DESIGN section 5.1)."""
     if not isinstance(ty, Ty): return False
@@ -1431,6 +1463,7 @@ class Checker:
             except Fault as e: self.diagnostics.append(e.diagnostic); visiting.clear()
         from key_policies import validate_declarations
         validate_declarations(self)
+        check_exported_pointers(self)
         for n in self.program.children:
             if n.kind in {"fn", "test"}:
                 self.scopes = [{}]; self.caps = []; self.loop = 0; self.unsafe_depth = 0
