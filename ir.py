@@ -489,7 +489,9 @@ class Lowerer:
             if owns(Ty(context.value),self.ir.records):
                 raise Fault("E122", "Contexts cannot own heap buffers in v0.1; pass buffers explicitly",context.token)
         with phase("ownership"):
-            check_ownership(self.ir, _analysis_reuse=self._function_reuse)
+            from ownership import must_consume_predicate
+            check_ownership(self.ir, _analysis_reuse=self._function_reuse,
+                            must_consume=must_consume_predicate(self.checker, self.ir.records))
         with phase("literal validation"):
             for fn in self.ir.functions.values():
                 if self._function_reuse is None or not self._function_reuse.skip_literal_validation(fn):
