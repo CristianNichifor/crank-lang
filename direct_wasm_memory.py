@@ -926,9 +926,21 @@ class MemoryEmitter(FunctionEmitter):
         element = item.attrs["resolved"]
         ty = n.attrs["resolved"]
         code, address = self.reuse(self.place(destination), buffer_ty)
-        part, offered = self.capture(self.expr(item), element)
-        code += part
-        buffer, value = local_get(address), local_get(offered)
+        fields = self.scalar_record_fields(item)
+        if fields is None:
+            part, offered = self.capture(self.expr(item), element)
+            code += part
+            value = local_get(offered)
+        else:
+            # Each field value waits in a local, evaluated in source order, and
+            # is stored straight into the new element: no frame snapshot.
+            captured = []
+            for operand, offset, target in fields:
+                part, local = self.capture(self.expr(operand), target)
+                code += part
+                captured.append((local, offset, target))
+            value = None
+        buffer = local_get(address)
         part, index = self.capture(self.length(buffer, buffer_ty), Ty("usize"))
         code += part
         length = local_get(index)
@@ -938,7 +950,8 @@ class MemoryEmitter(FunctionEmitter):
         if result is not None:
             code += self.zero(result, ty)
         code += length + capacity + OP["i64.eq"] + OP["if"] + BLOCK_VOID
-        code += self.destroy(value, element) + self.clear(value, element)
+        if value is not None:
+            code += self.destroy(value, element) + self.clear(value, element)
         if propagate:
             target = self.fn.attrs["return"]
             code += self.zero(local_get(0), target)
@@ -947,10 +960,32 @@ class MemoryEmitter(FunctionEmitter):
         else:
             code += self.write_static_failure(result, ty, "buffer full", n)
         code += OP["else"]
-        code += self.write(self.element(buffer, buffer_ty, length), value, element)
-        code += self.clear(value, element)
+        if value is None:
+            part, slot = self.capture(self.element(buffer, buffer_ty, length), Ty("u32"))
+            code += part
+            for local, offset, target in captured:
+                code += self.write(add_offset(local_get(slot), offset), local_get(local), target)
+        else:
+            code += self.write(self.element(buffer, buffer_ty, length), value, element)
+            code += self.clear(value, element)
         code += buffer + length + const(1, "i64") + OP["i64.add"] + store(Ty("usize"), layout.offset("len"))
         return code + OP["end"] + (b"" if result is None else result)
+
+    def scalar_record_fields(self, n):
+        """(operand, offset, type) per field of a record literal of scalars that tile it, else None."""
+        ty = n.attrs["resolved"]
+        if n.kind != "record" or self.owns(ty):
+            return None
+        fields = {f.value: f.attrs["type"] for f in self.backend.ir.records[ty.name].children}
+        layout, out = self.layout(ty), []
+        for name, operand in n.attrs["fields"].items():
+            target = fields[name]
+            if operand.attrs["resolved"] != target or is_aggregate(target) or self.owns(target):
+                return None
+            out.append((operand, layout.offset("f_" + name), target))
+        if sum(self.layout(target).size for _, _, target in out) != layout.size:
+            return None
+        return out
 
     def pop_buffer(self, n, destination):
         ty, buffer_ty = n.attrs["resolved"], destination.attrs["resolved"]
