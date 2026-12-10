@@ -37,6 +37,7 @@ def _copy_ast_record(value, memo):
 
 
 _MISSING = object()
+_TOKEN_FIELDS = ("kind", "text", "start", "end", "line", "col", "file")
 _AFFINE = affine.Affine
 
 
@@ -52,7 +53,9 @@ def _copy_value(value, memo):
     frames per nesting level, itself and its child list.
     """
     cls = type(value)
-    if (cls is str or cls is int or cls is bool or cls is _NONE_TYPE
+    # Callers filter the common atomics, so test the record types first.
+    if not (cls is Node or cls is Token or cls is list or cls is dict) and (
+            cls is str or cls is int or cls is bool or cls is _NONE_TYPE
             or cls is float or cls is bytes):
         return value
     key = id(value)
@@ -91,6 +94,15 @@ def _copy_value(value, memo):
     if cls is Token:
         state = value.__dict__
         if id(state) not in memo:
+            if len(state) == 7:
+                # Lexer tokens: seven atomic fields in declaration order.
+                kind, text, start, end, line, col, file = state.values()
+                if (type(kind) is str and type(text) is str and type(start) is int
+                        and type(end) is int and type(line) is int and type(col) is int
+                        and type(file) is str and tuple(state) == _TOKEN_FIELDS):
+                    result = memo[key] = Token(kind, text, start, end, line, col, file)
+                    memo[id(state)] = result.__dict__
+                    return result
             for k, v in state.items():
                 kind = type(v)
                 if type(k) is not str or not (
