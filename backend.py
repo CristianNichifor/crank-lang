@@ -477,6 +477,9 @@ class CBackend:
                 result = self.equal_values(a, self.ty(n.children[0]), b, self.ty(n.children[1]))
                 if n.value == "!=": result = f"!({result})"
             elif n.value in {"<", "<=", ">", ">="}: result = f"{a} {n.value} {b}"
+            elif id(n) in self.call_count_sums:
+                # Wrapping, so even the unreachable overflow stays defined.
+                result = f"({self.ctype(ty)})((uni_u64){a} + (uni_u64){b})"
             else: result = self.arithmetic(n.value, a, b, ty)
             return self.temporary(ty, result)
         if k == "call": return self.call(n)
@@ -575,6 +578,45 @@ class CBackend:
         for statement in loop.attrs["body"]: visit(statement, False)
         spoiled.add(loop.value)
         return {name: plan for name, plan in found.items() if name not in spoiled}
+    call_count_sums = frozenset()
+    def call_count_additions(self, fn):
+        """Additions that only count completed calls of `fn` itself.
+
+        They qualify when `fn` returns a 64-bit integer and every return is a
+        sum of direct self-calls and non-negative literals totalling at most
+        one. By induction each result is at most the number of calls of `fn`
+        that have returned, so a sum can only overflow after 2^63 calls have
+        run to completion; no other bound (slice length, stack depth) is
+        assumed. Any other return shape keeps every addition checked.
+        """
+        ret = fn.attrs["return"]
+        if ret.name not in {"i64", "u64", "usize"} or ret.args or ret.elem is not None: return frozenset()
+        returns, pending = [], list(fn.children)
+        while pending:
+            item = pending.pop()
+            if isinstance(item, (list, tuple)): pending.extend(item)
+            elif isinstance(item, dict): pending.extend(item.values())
+            elif hasattr(item, "kind") and hasattr(item, "attrs"):
+                if item.kind == "return": returns.append(item)
+                pending.extend(item.children); pending.extend(item.attrs.values())
+        sums = set()
+        def weight(n):
+            if n.attrs.get("resolved") != ret: return None
+            if n.kind == "literal":
+                return n.value if type(n.value) is int and 0 <= n.value <= 1 else None
+            if n.kind == "call":
+                return 0 if self.ir.call_parts(n)[0] == fn.value else None
+            if n.kind == "binary" and n.value == "+":
+                a, b = weight(n.children[0]), weight(n.children[1])
+                if a is None or b is None: return None
+                sums.add(id(n))
+                return a + b
+            return None
+        for statement in returns:
+            if len(statement.children) != 1: return frozenset()
+            total = weight(statement.children[0])
+            if total is None or total > 1: return frozenset()
+        return frozenset(sums)
     def arithmetic(self, op, a, b, ty):
         if self.wrapping_add and op == "+": return f"({a} + {b})"
         plan = plan_arithmetic(op, ty.name)
@@ -1317,6 +1359,7 @@ class CBackend:
                             qualifier = "const " if parameter.attrs.get("readonly") else ""
                             self.raw_arrays[parameter.attrs["binding"]] = f"(({qualifier}unsigned char *)arg_{parameter.value})"
                 self.return_type=fn.attrs["return"]
+                self.call_count_sums = self.call_count_additions(fn)
                 self.internal_result = fn.value in self.internal_results
                 self.owned_params=[(f"arg_{p.value}",p.attrs["type"]) for p in fn.attrs["params"] if not p.attrs["mutable"] and not p.attrs.get("readonly") and owns(p.attrs["type"],self.ir.records)]
                 for p in fn.attrs["params"]:
