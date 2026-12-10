@@ -363,8 +363,19 @@ fn append_in(comptime V: Type, a: mut Allocator, map: mut Map(V), h: u64, key: [
 }
 
 // Copies a validated key into the key buffer and stores its entry in bucket b,
-// growing only that bucket's slab and the key buffer.
+// growing only that bucket's slab and the key buffer. The bucket grows first,
+// so a failed key append leaves only unused bucket room.
 fn place_in(comptime V: Type, map: mut Map(V), b: usize, h: u64, key: []u8, value: V) -> !void {
+    try reserve_slot(V, mut map, b)
+    let start = map.keys.len
+    try buffer_append(mut map.keys, key)
+    buffer_push(mut map.buckets[b].items, Entry(V) { key_start: start, key_length: key.len, hash: h, value: move value }) catch assert(false)
+    map.count += 1
+    return
+}
+
+// Makes room for one more entry in bucket b, growing only that bucket's slab.
+fn reserve_slot(comptime V: Type, map: mut Map(V), b: usize) -> !void {
     let length = map.buckets[b].items.len
     let capacity = buffer_capacity(map.buckets[b].items)
     if length == capacity {
@@ -379,10 +390,6 @@ fn place_in(comptime V: Type, map: mut Map(V), b: usize, h: u64, key: []u8, valu
             try buffer_grow(mut map.buckets[b].items, exact)
         }
     }
-    let start = map.keys.len
-    try buffer_append(mut map.keys, key)
-    buffer_push(mut map.buckets[b].items, Entry(V) { key_start: start, key_length: key.len, hash: h, value: move value }) catch assert(false)
-    map.count += 1
     return
 }
 
@@ -404,6 +411,35 @@ export fn add_bytes_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key:
     let b = slot(map.active, h)
     if find(V, mut map, b, h, bytes) < map.buckets[b].items.len { return fail("duplicate key") }
     return append_in(V, mut a, mut map, h, bytes, move value)
+}
+
+// Insert-only like add_in for the key first ++ [separator] ++ second, built
+// straight in the key buffer so the caller needs no joined copy. The separator
+// must be ASCII. A duplicate or a failed growth leaves the joined bytes as
+// unused key-buffer space (the logical map is unchanged) and drops the value.
+export fn add_joined_in(comptime V: Type, a: mut Allocator, map: mut Map(V), first: []u8, separator: u8, second: []u8, value: V) -> !void {
+    try validate(first)
+    try validate(second)
+    if separator > 127 { return fail("invalid UTF-8") }
+    let start = map.keys.len
+    try buffer_append(mut map.keys, first)
+    let joint = [1]u8{separator}
+    try buffer_append(mut map.keys, joint)
+    try buffer_append(mut map.keys, second)
+    let end = map.keys.len
+    let h = hash_bytes_unstable(map.keys[start..end])
+    let probe = slot(map.active, h)
+    for entry in map.buckets[probe].items {
+        if entry.hash == h and entry.key_length == end - start and map.keys[entry.key_start..entry.key_start + entry.key_length] == map.keys[start..end] {
+            return fail("duplicate key")
+        }
+    }
+    try prepare_in(V, mut a, mut map)
+    let b = slot(map.active, h)
+    try reserve_slot(V, mut map, b)
+    buffer_push(mut map.buckets[b].items, Entry(V) { key_start: start, key_length: end - start, hash: h, value: move value }) catch assert(false)
+    map.count += 1
+    return
 }
 
 export fn set_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key: []u8, value: V) -> !void {
