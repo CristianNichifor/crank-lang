@@ -21,6 +21,7 @@ from backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constr
                               plan_condition, plan_move)
 from backend_access import plan_index, plan_range
 from backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast
+from float_facts import never_negative, record_binding
 from compiler_profile import phase
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
                               has_wasm_evidence, prepare_freestanding, validate_profile, validate_wasm_memory_pages,
@@ -101,6 +102,7 @@ class CBackend:
         self.lines = []
         self.indent = 0
         self.env = {}
+        self.nonnegative_bindings = set()
         self.caps = []
         self.scopes = CleanupScheduler()
         self.loops = []
@@ -840,7 +842,8 @@ class CBackend:
                 self.line(f"if (!({cond})) uni_trap();")
                 return "0"
             if name == "fail": return self.temporary(ty, f"({self.ctype(ty)}){{.failed=1, .error={values[0]}}}")
-            self.line(f"if ({values[0]} < 0) uni_trap();")
+            if not never_negative(args[0], self.nonnegative_bindings):
+                self.line(f"if ({values[0]} < 0) uni_trap();")
             return self.temporary(ty, f"__builtin_sqrt({values[0]})")
         foreign = name in self.foreign_functions
         fn = self.foreign_functions[name] if foreign else self.ir.functions[name]
@@ -1194,6 +1197,7 @@ class CBackend:
             name = self.fresh(n.value)
             self.line(f"{self.ctype(ty)} {name} = {self.adapt(value,ty if ty.name == 'slice' else self.ty(n.children[0]),ty)};")
             self.env[n.value] = name
+            record_binding(n, self.nonnegative_bindings)
             if owns(ty,self.ir.records):
                 self.scopes.current.add_owner(name, ty)
                 self.clear(value,self.ty(n.children[0]))
@@ -1430,6 +1434,7 @@ class CBackend:
                 self.counter = 0
                 self.lines=[]; self.env={}; self.caps=[]; self.scopes=CleanupScheduler(); self.loops=[]; self.indent=0
                 self.raw_arrays = {}
+                self.nonnegative_bindings = set()
                 self.raw_backings = []
                 if self.region_enabled:
                     from frontend import expression_children
