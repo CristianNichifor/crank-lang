@@ -20,6 +20,30 @@ fn run()->!i32 {
 export fn probe()->i32 {return run() catch 0}
 '''
 
+FIELD_REPLACE = '''
+type Holder { id: i32, bytes: Buffer(u8) }
+fn fill(n: usize)->!Buffer(u8) {
+    mut b=try buffer_reserve(u8,n)
+    mut i:usize=0
+    while i<n { try buffer_push(mut b, 7) i+=1 }
+    return move b
+}
+fn run()->!usize {
+    mut h=Holder{id:1,bytes:try fill(2)}
+    mut total:usize=0
+    mut i:usize=0
+    while i<5 {
+        h.bytes=try fill(i+3)
+        total+=h.bytes.len
+        i+=1
+    }
+    let fresh=try fill(9)
+    h.bytes=move fresh
+    return total*100+h.bytes.len
+}
+export fn probe()->usize {return run() catch 0}
+'''
+
 
 class OwnedElementTests(unittest.TestCase):
     compile = helpers.ArenaDomainTests.compile
@@ -29,6 +53,15 @@ class OwnedElementTests(unittest.TestCase):
 
     def test_plain_fields_of_owning_elements_are_written_in_place(self):
         self.compare(ELEMENT_FIELDS, 4 * 1000 + 700 + 45 + 90000 + 100000)
+
+    def test_owning_field_replacement_destroys_the_old_owner_once(self):
+        # Interpreter live-owner count returning to zero shows each old owner died once.
+        self.compare(FIELD_REPLACE, (3 + 4 + 5 + 6 + 7) * 100 + 9)
+
+    def test_owning_field_replacement_requires_a_move(self):
+        types = 'type Holder { id: i32, bytes: Buffer(u8) }\n'
+        self.reject(types + 'fn f(h: mut Holder, b: Buffer(u8)) { h.bytes=b }', ('E160',))
+        self.reject(types + 'fn f(h: ref Holder)->!void { h.bytes=try buffer_reserve(u8,1) }', ('E110', 'E160', 'E122'))
 
     def test_owning_parts_of_elements_stay_read_only(self):
         types = 'type Row { id: i32, bytes: Buffer(u8) }\n'

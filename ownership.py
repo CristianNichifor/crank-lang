@@ -26,6 +26,11 @@ class Ownership:
         for c in expression_children(n): roots |= self.roots(c)
         return roots
     def fail(self,n,msg): raise Fault("E160",msg,n.token)
+    def field_place(self,n):
+        # A field path of a live local record; elements and borrowed views keep their owners.
+        if n.kind!="member": return False
+        while n.kind=="member": n=n.children[0]
+        return n.kind=="name" and n.value in self.env and self.env[n.value][1] and not self.env[n.value][2]
     def owned(self,n): return owns(n.attrs.get("resolved",Ty("void")),self.ir.records)
     def expr(self,n,consume=False):
         k=n.kind
@@ -124,10 +129,14 @@ class Ownership:
                     self.env[binding.value]=(binding.attrs["resolved"],True,False)
             elif n.kind=="assign":
                 self.expr(n.children[0])
-                if self.owned(n.children[0]): self.fail(n,"Replacing an owning binding is not supported; introduce a new binding")
+                replaced=self.owned(n.children[0])
+                if replaced:
+                    if not self.field_place(n.children[0]) or n.value!="=": self.fail(n,"Replacing an owning binding is not supported; introduce a new binding")
+                    # The new owner is evaluated first; the old one is destroyed once, then overwritten.
+                    n.attrs["replaces_owner"]=True
                 previous=set(self.protected)
                 self.protected |= self.roots(n.children[0])
-                self.expr(n.children[1])
+                self.expr(n.children[1],replaced)
                 self.protected=previous
             elif n.kind=="return":
                 for c in n.children: self.expr(c,self.owned(c))
