@@ -1,6 +1,6 @@
 module examples.owned_packet_report
 
-import core.owned_list.{List,new,push,pop}
+import core.owned_list. {List, new, push, pop}
 
 type Frame {
     tag: u8,
@@ -98,8 +98,8 @@ fn main() -> !void {
         assert_eq(live_allocations(), 0)
         let report = try result
         print("frames", report.frames, "bytes", report.payload_bytes,
-              "tags", report.by_tag[0], report.by_tag[1], report.by_tag[2],
-              "digest", report.digest, "lifo", report.lifo_digest)
+            "tags", report.by_tag[0], report.by_tag[1], report.by_tag[2],
+            "digest", report.digest, "lifo", report.lifo_digest)
     }
     return
 }

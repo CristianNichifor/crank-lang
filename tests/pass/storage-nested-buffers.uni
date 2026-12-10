@@ -1,6 +1,6 @@
 // Next stage: Buffer(Buffer(...)) storage through core.owned_list, zero-prefix
 // reservations, failed offers, growth failure and propagated construction errors.
-import core.owned_list.{List,new,with_capacity,push,pop,len}
+import core.owned_list. {List, new, with_capacity, push, pop, len}
 
 type Item { n: i32, bytes: Buffer(u8) }
 type Grid { cells: List(Buffer(u8)), groups: List(Buffer(Item)) }

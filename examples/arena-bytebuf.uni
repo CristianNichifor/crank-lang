@@ -1,10 +1,10 @@
-import core.arena_bytebuf.{with_capacity}
-import core.bytebuf.{append_slice,clear,into_bytes}
+import core.arena_bytebuf. {with_capacity}
+import core.bytebuf. {append_slice, clear, into_bytes}
 
 fn exercise() -> !i32 {
     mut space = try arena(128)
     mut bytes = try with_capacity(mut space, 0)
-    try append_slice(mut bytes, [2]u8{7,11})
+    try append_slice(mut bytes, [2]u8 {7, 11})
     let answer = bytebuf_len(bytes) as i32
     clear(mut bytes)
     mut empty = into_bytes(move bytes)

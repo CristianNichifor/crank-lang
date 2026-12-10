@@ -1,4 +1,4 @@
-import core.pool.{new,insert,contains,get_ref,remove,len}
+import core.pool. {new, insert, contains, get_ref, remove, len}
 
 fn exercise() -> !i32 {
     mut left = try new(Buffer(u8))
@@ -18,7 +18,7 @@ fn exercise() -> !i32 {
     assert((try get_ref(Buffer(u8), ref right, foreign))[0] == 29)
     assert(len(Buffer(u8), ref left) == 1)
     return (removed[0] as i32) + ((try get_ref(Buffer(u8), ref left, current))[2] as i32) +
-        ((try get_ref(Buffer(u8), ref right, foreign))[0] as i32)
+    ((try get_ref(Buffer(u8), ref right, foreign))[0] as i32)
 }
 
 fn main() -> !void {

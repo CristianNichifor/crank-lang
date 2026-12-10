@@ -1,6 +1,6 @@
 module examples.byte_report
-import core.bytes.{inspect}
-import core.io.{read_all}
+import core.bytes. {inspect}
+import core.io. {read_all}
 
 fn report() -> !void using IO {
     let data = try read_all()

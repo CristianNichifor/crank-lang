@@ -1,5 +1,5 @@
 module workload.graph.parser
-import model.{Graph,empty,intern,add_edge}
+import model. {Graph, empty, intern, add_edge}
 fn alpha(byte: u8) -> bool { return (byte >= 65 and byte <= 90) or (byte >= 97 and byte <= 122) or byte == 95 }
 fn digit(byte: u8) -> bool { return byte >= 48 and byte <= 57 }
 fn id_tail(byte: u8) -> bool { return alpha(byte) or digit(byte) }
@@ -8,65 +8,65 @@ export type Syntax { valid: bool, offset: usize }
 
 // Allocation-free first-error scan, so malformed input has a stable byte offset.
 export fn check(data: []u8) -> Syntax {
- mut pos: usize = 0
- while pos < data.len {
-  let line_start = pos
-  while pos < data.len and horizontal(data[pos]) { pos += 1 }
-  if pos < data.len and data[pos] != 10 and data[pos] != 13 {
-   if !alpha(data[pos]) { return Syntax {valid: false, offset: pos} }
-   pos += 1
-   while pos < data.len and id_tail(data[pos]) { pos += 1 }
-   while pos < data.len and horizontal(data[pos]) { pos += 1 }
-   if pos >= data.len or data[pos] != 45 { return Syntax {valid: false, offset: pos} }
-   pos += 1
-   if pos >= data.len or data[pos] != 62 { return Syntax {valid: false, offset: pos} }
-   pos += 1
-   while pos < data.len and horizontal(data[pos]) { pos += 1 }
-   if pos >= data.len or !alpha(data[pos]) { return Syntax {valid: false, offset: pos} }
-   pos += 1
-   while pos < data.len and id_tail(data[pos]) { pos += 1 }
-   while pos < data.len and horizontal(data[pos]) { pos += 1 }
-   if pos < data.len and data[pos] != 10 and data[pos] != 13 { return Syntax {valid: false, offset: pos} }
-  }
-  if pos < data.len and data[pos] == 13 {
-   if pos + 1 >= data.len or data[pos + 1] != 10 { return Syntax {valid: false, offset: pos} }
-   pos += 1
-  }
-  if pos < data.len and data[pos] == 10 { pos += 1 }
-  if pos == line_start { return Syntax {valid: false, offset: pos} }
- }
- return Syntax {valid: true, offset: 0}
+    mut pos: usize = 0
+    while pos < data.len {
+        let line_start = pos
+        while pos < data.len and horizontal(data[pos]) { pos += 1 }
+        if pos < data.len and data[pos] != 10 and data[pos] != 13 {
+            if !alpha(data[pos]) { return Syntax {valid: false, offset: pos} }
+            pos += 1
+            while pos < data.len and id_tail(data[pos]) { pos += 1 }
+            while pos < data.len and horizontal(data[pos]) { pos += 1 }
+            if pos >= data.len or data[pos] != 45 { return Syntax {valid: false, offset: pos} }
+            pos += 1
+            if pos >= data.len or data[pos] != 62 { return Syntax {valid: false, offset: pos} }
+            pos += 1
+            while pos < data.len and horizontal(data[pos]) { pos += 1 }
+            if pos >= data.len or !alpha(data[pos]) { return Syntax {valid: false, offset: pos} }
+            pos += 1
+            while pos < data.len and id_tail(data[pos]) { pos += 1 }
+            while pos < data.len and horizontal(data[pos]) { pos += 1 }
+            if pos < data.len and data[pos] != 10 and data[pos] != 13 { return Syntax {valid: false, offset: pos} }
+        }
+        if pos < data.len and data[pos] == 13 {
+            if pos + 1 >= data.len or data[pos + 1] != 10 { return Syntax {valid: false, offset: pos} }
+            pos += 1
+        }
+        if pos < data.len and data[pos] == 10 { pos += 1 }
+        if pos == line_start { return Syntax {valid: false, offset: pos} }
+    }
+    return Syntax {valid: true, offset: 0}
 }
 
 export fn parse(data: []u8) -> !Graph {
- let syntax = check(data)
- if !syntax.valid { return fail("invalid edge list") }
- mut graph = try empty()
- mut pos: usize = 0
- while pos < data.len {
-  while pos < data.len and horizontal(data[pos]) { pos += 1 }
-  if pos < data.len and data[pos] != 10 and data[pos] != 13 {
-   if !alpha(data[pos]) { return fail("invalid edge list") }
-   let start = pos
-   pos += 1
-   while pos < data.len and id_tail(data[pos]) { pos += 1 }
-   let left = try intern(mut graph, data[start..pos])
-   while pos < data.len and horizontal(data[pos]) { pos += 1 }
-   if pos + 1 >= data.len or data[pos] != 45 or data[pos + 1] != 62 { return fail("invalid edge list") }
-   pos += 2
-   while pos < data.len and horizontal(data[pos]) { pos += 1 }
-   if pos == data.len or !alpha(data[pos]) { return fail("invalid edge list") }
-   let right_start = pos
-   pos += 1
-   while pos < data.len and id_tail(data[pos]) { pos += 1 }
-   let right = try intern(mut graph, data[right_start..pos])
-   try add_edge(mut graph, left, right)
-   while pos < data.len and horizontal(data[pos]) { pos += 1 }
-   if pos < data.len and data[pos] == 13 { pos += 1 }
-   if pos < data.len and data[pos] != 10 { return fail("invalid edge list") }
-  }
-  if pos < data.len and data[pos] == 13 { pos += 1 }
-  if pos < data.len and data[pos] == 10 { pos += 1 }
- }
- return move graph
+    let syntax = check(data)
+    if !syntax.valid { return fail("invalid edge list") }
+    mut graph = try empty()
+    mut pos: usize = 0
+    while pos < data.len {
+        while pos < data.len and horizontal(data[pos]) { pos += 1 }
+        if pos < data.len and data[pos] != 10 and data[pos] != 13 {
+            if !alpha(data[pos]) { return fail("invalid edge list") }
+            let start = pos
+            pos += 1
+            while pos < data.len and id_tail(data[pos]) { pos += 1 }
+            let left = try intern(mut graph, data[start..pos])
+            while pos < data.len and horizontal(data[pos]) { pos += 1 }
+            if pos + 1 >= data.len or data[pos] != 45 or data[pos + 1] != 62 { return fail("invalid edge list") }
+            pos += 2
+            while pos < data.len and horizontal(data[pos]) { pos += 1 }
+            if pos == data.len or !alpha(data[pos]) { return fail("invalid edge list") }
+            let right_start = pos
+            pos += 1
+            while pos < data.len and id_tail(data[pos]) { pos += 1 }
+            let right = try intern(mut graph, data[right_start..pos])
+            try add_edge(mut graph, left, right)
+            while pos < data.len and horizontal(data[pos]) { pos += 1 }
+            if pos < data.len and data[pos] == 13 { pos += 1 }
+            if pos < data.len and data[pos] != 10 { return fail("invalid edge list") }
+        }
+        if pos < data.len and data[pos] == 13 { pos += 1 }
+        if pos < data.len and data[pos] == 10 { pos += 1 }
+    }
+    return move graph
 }

@@ -1,4 +1,4 @@
-import core.owned_list.{List,new,push,pop,len}
+import core.owned_list. {List, new, push, pop, len}
 
 type Item { code: u8, bytes: Buffer(u8) }
 
@@ -90,7 +90,7 @@ fn capacities() -> !i32 {
     try push(Item, mut list, try item(6))
     assert_eq(buffer_capacity(list.storage), 9)
     // A structurally constructed list uses the capacity of the supplied slab.
-    mut structural = List(Item){storage: try buffer_reserve(Item, 3)}
+    mut structural = List(Item) {storage: try buffer_reserve(Item, 3)}
     mut i: u8 = 0
     while i < 4 { try push(Item, mut structural, try item(i)) i += 1 }
     mut moved = try handoff(move structural)

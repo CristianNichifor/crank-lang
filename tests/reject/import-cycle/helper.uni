@@ -1,2 +1,2 @@
-import main.{main}
+import main. {main}
 export fn value() -> i32 { return 1 }

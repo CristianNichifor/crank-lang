@@ -1,6 +1,6 @@
 module workload.graph.analysis
 
-import model.{Graph}
+import model. {Graph}
 
 type Frame { node: usize, edge_at: usize }
 fn none() -> usize { return 18446744073709551615 }

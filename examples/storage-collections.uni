@@ -1,6 +1,6 @@
 // Copyable-element collections: List over scalars, records and enums, plus a
 // legacy-constructed buffer that grows through the same capacity descriptor.
-import core.owned_list.{List,new,with_capacity,push,pop,len}
+import core.owned_list. {List, new, with_capacity, push, pop, len}
 
 type Reading { id: i32, bins: [2]u8 }
 enum Level { Idle, Active(u32) }

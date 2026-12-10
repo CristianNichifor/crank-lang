@@ -1,52 +1,52 @@
-import core.config_arena.{parse,ParseResult,DiagnosticKind}
-fn inspect(space:mut Arena,input:[]u8)->!usize {
-    let parsed=try parse(mut space,input)
+import core.config_arena. {parse, ParseResult, DiagnosticKind}
+fn inspect(space: mut Arena, input: []u8) -> !usize {
+    let parsed = try parse(mut space, input)
     match move parsed {
         ParseResult.Parsed(rows) {
-            assert_eq(rows.storage.len,2)
-            assert_eq(rows.storage[0].section[0],115 as u8)
-            assert_eq(rows.storage[0].value.len,3)
-            assert_eq(rows.storage[1].value[1],10 as u8)
+            assert_eq(rows.storage.len, 2)
+            assert_eq(rows.storage[0].section[0], 115 as u8)
+            assert_eq(rows.storage[0].value.len, 3)
+            assert_eq(rows.storage[1].value[1], 10 as u8)
             return rows.storage.len
         }
         ParseResult.Invalid(problem) { return fail("unexpected diagnostic") }
     }
 }
-fn work()->!i32 {
-    mut space=try arena(8192)
-    assert_eq(try inspect(mut space,[20]u8 {91,115,93,10,97,61,34,111,110,101,34,10,98,61,34,116,92,110,34,10}.view()),2)
-    assert_eq(live_allocations(),1)
+fn work() -> !i32 {
+    mut space = try arena(8192)
+    assert_eq(try inspect(mut space, [20]u8 {91, 115, 93, 10, 97, 61, 34, 111, 110, 101, 34, 10, 98, 61, 34, 116, 92, 110, 34, 10}.view()), 2)
+    assert_eq(live_allocations(), 1)
     arena_reset(mut space)
-    let parsed=try parse(mut space,[12]u8 {97,61,34,49,34,10,97,61,34,50,34,10}.view())
+    let parsed = try parse(mut space, [12]u8 {97, 61, 34, 49, 34, 10, 97, 61, 34, 50, 34, 10}.view())
     match move parsed {
         ParseResult.Parsed(rows) { assert(false) }
         ParseResult.Invalid(problem) {
-            assert_eq(problem.kind,DiagnosticKind.DuplicateKey())
-            assert_eq(problem.start,6)
-            assert_eq(problem.end,7)
+            assert_eq(problem.kind, DiagnosticKind.DuplicateKey())
+            assert_eq(problem.start, 6)
+            assert_eq(problem.end, 7)
         }
     }
-    let invalid=try parse(mut space,[1]u8 {255}.view())
+    let invalid = try parse(mut space, [1]u8 {255}.view())
     match move invalid {
         ParseResult.Parsed(rows) { assert(false) }
         ParseResult.Invalid(problem) {
-            assert_eq(problem.kind,DiagnosticKind.InvalidUtf8())
-            assert_eq(problem.start,0)
-            assert_eq(problem.end,1)
+            assert_eq(problem.kind, DiagnosticKind.InvalidUtf8())
+            assert_eq(problem.start, 0)
+            assert_eq(problem.end, 1)
         }
     }
-    assert_eq(live_allocations(),1)
+    assert_eq(live_allocations(), 1)
     arena_reset(mut space)
-    assert_eq(arena_remaining(mut space),8192)
+    assert_eq(arena_remaining(mut space), 8192)
     return 23
 }
-export fn probe()->i32 {
-    let answer=work() catch -1
-    assert_eq(live_allocations(),0)
+export fn probe() -> i32 {
+    let answer = work() catch -1
+    assert_eq(live_allocations(), 0)
     return answer
 }
-fn main(){print(probe())}
+fn main() {print(probe())}
 test "arena parser owns fields and cleans diagnostics" {
-    assert_eq(probe(),23)
-    assert_eq(probe(),23)
+    assert_eq(probe(), 23)
+    assert_eq(probe(), 23)
 }

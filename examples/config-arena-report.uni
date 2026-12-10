@@ -1,7 +1,7 @@
 module examples.config_arena_report
 
-import core.config_arena.{parse,ParseResult,Entry,Diagnostic,DiagnosticKind}
-import core.owned_list.{List}
+import core.config_arena. {parse, ParseResult, Entry, Diagnostic, DiagnosticKind}
+import core.owned_list. {List}
 
 type Summary {
     entries: usize,
@@ -61,8 +61,8 @@ fn emit(report: ReportResult) -> i32 {
     match report {
         ReportResult.Ready(summary) {
             print("entries", summary.entries, "section-bytes", summary.section_bytes,
-                  "key-bytes", summary.key_bytes, "value-bytes", summary.value_bytes,
-                  "digest", summary.digest)
+                "key-bytes", summary.key_bytes, "value-bytes", summary.value_bytes,
+                "digest", summary.digest)
             return 0
         }
         ReportResult.Invalid(problem) {

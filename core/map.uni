@@ -1,7 +1,7 @@
 module core.map
 
-import core.text.{Text,copy_valid,eq_slice,hash_bytes_unstable,as_bytes}
-import core.utf8.{validate}
+import core.text. {Text, copy_valid, eq_slice, hash_bytes_unstable, as_bytes}
+import core.utf8. {validate}
 
 // Bounded string-keyed table: keys are validated UTF-8 stored as Text, lookup is
 // byte equality, buckets are chained. The hash is unstable and non-cryptographic:
@@ -259,7 +259,7 @@ export fn remove(comptime V: Type, map: mut Map(V), key: []u8) -> bool {
 // Explicit-arena insertion controls fresh keys, buckets and scratch storage.
 // Growing an existing slab follows that slab's original domain; mixed domains
 // are permitted. These mirror the default table's growth and failure algorithm.
-import core.text.{from_bytes,copy_valid_in}
+import core.text. {from_bytes, copy_valid_in}
 
 fn empty_bucket_in(comptime V: Type, a: mut Allocator) -> !Bucket(V) {
     return Bucket(V) { items: try allocator_reserve(mut a, Entry(V), 0) }

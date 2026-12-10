@@ -1,7 +1,7 @@
 // Module-private fields: external code uses exported factories and methods, and
 // may still copy, move, store and drop whole values.
-import support.ledger.{Account,Kind,Stamp,open,stamp,serial,balance,entries,deposit,freeze,frozen,same,stamps_equal,weighted}
-import core.owned_list.{List,new,push,pop,len}
+import support.ledger. {Account, Kind, Stamp, open, stamp, serial, balance, entries, deposit, freeze, frozen, same, stamps_equal, weighted}
+import core.owned_list. {List, new, push, pop, len}
 
 // An ordinary field and function may still be named private.
 type Legacy { private: i32 }

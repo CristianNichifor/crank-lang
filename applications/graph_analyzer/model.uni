@@ -1,6 +1,6 @@
 module applications.graph_analyzer.model
-import core.map.{Map,new,contains,get,add}
-import core.text.{Text,from_slice}
+import core.map. {Map, new, contains, get, add}
+import core.text. {Text, from_slice}
 
 // Outgoing adjacency is a forward-star list. Each edge occupies one slot in
 // targets/next_edge; heads[node] points at that node's first edge.
@@ -8,55 +8,55 @@ export type Graph { names: Buffer(Text), heads: Buffer(usize), targets: Buffer(u
 fn none() -> usize { return 18446744073709551615 }
 
 fn grow_names(items: mut Buffer(Text)) -> !void {
- let capacity = buffer_capacity(items)
- if items.len < capacity { return }
- let needed = items.len + 1
- if capacity >= 2 and capacity <= 9223372036854775807 { buffer_grow(mut items, capacity * 2) catch try buffer_grow(mut items, needed) }
- else { try buffer_grow(mut items, needed) }
- return
+    let capacity = buffer_capacity(items)
+    if items.len < capacity { return }
+    let needed = items.len + 1
+    if capacity >= 2 and capacity <= 9223372036854775807 { buffer_grow(mut items, capacity * 2) catch try buffer_grow(mut items, needed) }
+    else { try buffer_grow(mut items, needed) }
+    return
 }
 fn grow_usizes(items: mut Buffer(usize)) -> !void {
- let capacity = buffer_capacity(items)
- if items.len < capacity { return }
- let needed = items.len + 1
- if capacity >= 2 and capacity <= 9223372036854775807 { buffer_grow(mut items, capacity * 2) catch try buffer_grow(mut items, needed) }
- else { try buffer_grow(mut items, needed) }
- return
+    let capacity = buffer_capacity(items)
+    if items.len < capacity { return }
+    let needed = items.len + 1
+    if capacity >= 2 and capacity <= 9223372036854775807 { buffer_grow(mut items, capacity * 2) catch try buffer_grow(mut items, needed) }
+    else { try buffer_grow(mut items, needed) }
+    return
 }
 
 export fn empty() -> !Graph { return Graph { names: try buffer_reserve(Text, 0), heads: try buffer_reserve(usize, 0), targets: try buffer_reserve(usize, 0), next_edge: try buffer_reserve(usize, 0), index: try new(usize, 0) } }
 export fn node_count(graph: ref Graph) -> usize { return graph.names.len }
 export fn edge_count(graph: ref Graph) -> usize { return graph.targets.len }
 export fn intern(graph: mut Graph, name: []u8) -> !usize {
- if contains(usize, mut graph.index, name) { return try get(usize, mut graph.index, name) }
- if graph.names.len == 18446744073709551615 { return fail("allocation failed") }
- let id = graph.names.len
- let text = try from_slice(name)
- try grow_names(mut graph.names)
- try grow_usizes(mut graph.heads)
- try add(usize, mut graph.index, name, id)
- // Both arrays were reserved before Map.add commits the new key. These
- // pushes fit without allocation; an error would violate that invariant,
- // so it must trap rather than return with a partially committed graph.
- buffer_push(mut graph.names, move text) catch assert(false)
- buffer_push(mut graph.heads, none()) catch assert(false)
- return id
+    if contains(usize, mut graph.index, name) { return try get(usize, mut graph.index, name) }
+    if graph.names.len == 18446744073709551615 { return fail("allocation failed") }
+    let id = graph.names.len
+    let text = try from_slice(name)
+    try grow_names(mut graph.names)
+    try grow_usizes(mut graph.heads)
+    try add(usize, mut graph.index, name, id)
+    // Both arrays were reserved before Map.add commits the new key. These
+    // pushes fit without allocation; an error would violate that invariant,
+    // so it must trap rather than return with a partially committed graph.
+    buffer_push(mut graph.names, move text) catch assert(false)
+    buffer_push(mut graph.heads, none()) catch assert(false)
+    return id
 }
 export fn add_edge(graph: mut Graph, from: usize, to: usize) -> !void {
- mut edge = graph.heads[from]
- while edge != none() {
-  if graph.targets[edge] == to { return }
-  edge = graph.next_edge[edge]
- }
- if graph.targets.len == 18446744073709551615 { return fail("allocation failed") }
- try grow_usizes(mut graph.targets)
- try grow_usizes(mut graph.next_edge)
- let id = graph.targets.len
- let previous = graph.heads[from]
- // Reserve both arrays before changing either logical length. Once the first
- // push commits, failure in the second would leave the edge arrays unequal.
- buffer_push(mut graph.targets, to) catch assert(false)
- buffer_push(mut graph.next_edge, previous) catch assert(false)
- graph.heads[from] = id
- return
+    mut edge = graph.heads[from]
+    while edge != none() {
+        if graph.targets[edge] == to { return }
+        edge = graph.next_edge[edge]
+    }
+    if graph.targets.len == 18446744073709551615 { return fail("allocation failed") }
+    try grow_usizes(mut graph.targets)
+    try grow_usizes(mut graph.next_edge)
+    let id = graph.targets.len
+    let previous = graph.heads[from]
+    // Reserve both arrays before changing either logical length. Once the first
+    // push commits, failure in the second would leave the edge arrays unequal.
+    buffer_push(mut graph.targets, to) catch assert(false)
+    buffer_push(mut graph.next_edge, previous) catch assert(false)
+    graph.heads[from] = id
+    return
 }

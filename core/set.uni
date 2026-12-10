@@ -1,7 +1,7 @@
 module core.set
 
-import core.map.{Map,new,len,contains,add,take,get_key_ref}
-import core.text.{Text}
+import core.map. {Map, new, len, contains, add, take, get_key_ref}
+import core.text. {Text}
 
 // Set of valid UTF-8 keys, stored as owned Text inside a private
 // Map(bool). Inherits the Map's bounds, hash and cost (O(chain) per call, no
@@ -42,7 +42,7 @@ export fn size(set: mut Set) -> usize {
 }
 
 // Fresh storage uses a; grown slabs keep their original allocation domain.
-import core.map.{new_in,add_in}
+import core.map. {new_in, add_in}
 
 export fn create_in(a: mut Allocator, buckets: usize) -> !Set {
     return Set { members: try new_in(bool, mut a, buckets) }
@@ -57,5 +57,5 @@ export fn insert_in(a: mut Allocator, set: mut Set, key: []u8) -> !bool {
 
 // Borrow the stored Text. Missing/invalid query bytes give "key not found".
 export fn get_ref(set: ref Set, key: []u8) -> !ref Text {
-    return get_key_ref(bool,set.members,key)
+    return get_key_ref(bool, set.members, key)
 }
