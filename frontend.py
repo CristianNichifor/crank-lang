@@ -961,8 +961,11 @@ class Checker:
         if ty.name not in ALLOCATOR_TYPES and mentions_arena(ty):
             self.fail("E172", "Arena cannot be embedded in another value type", node)
         if ty.name == "fn" and ty.size == "own":
-            for part in (*ty.args, ty.elem):
-                if part != VOID: self.valid_type(part, node)
+            # Parameters may be views like any parameter; the result may not borrow.
+            for part in ty.args:
+                self.valid_type(part, node, allow_slice=True)
+            if ty.elem != VOID:
+                self.valid_type(ty.elem, node)
             return
         if is_function_type(ty):
             if (any(p.name not in FUNCTION_VALUE_SCALARS or p.elem is not None for p in ty.args)

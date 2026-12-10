@@ -12,6 +12,7 @@ EXAMPLES = {
     'closures-escaping-move.uni': ['live 1', 'sum 12', 'after 0'],
     'closures-escaping-fields.uni': ['consume 101', 'field 93', 'id 1', 'live 0'],
     'closures-escaping-nested.uni': ['say 9 1', 'ok 8', 'live 0'],
+    'closures-escaping-views.uni': ['total 9'],
 }
 REJECTS = {
     'closure-escaping-no-allocator.uni': 'E231',
@@ -23,6 +24,7 @@ REJECTS = {
     'closure-escaping-use-after-move.uni': 'E160',
     'closure-escaping-after-reset.uni': 'E230',
     'closure-escaping-copy.uni': 'E160',
+    'closure-escaping-self-signature.uni': 'E232',
     'closure-escaping-returned-after-reset.uni': 'E230',
 }
 
