@@ -52,7 +52,8 @@ DIRECT = ('direct_wasm*.py', 'wasm_*.py', 'wasm-*.mjs', 'wasm_instruction_profil
 CORE = ('core/*.uni',)
 CONFIG = ('benchmark_config_arena*.py', 'config_arena_counters.py', 'benchmarks/config-arena/*',
           'examples/config-arena*')
-
+PROGRAMS = ('direct_wasm*.py', 'backend*.py', 'core/*', 'examples/*', 'benchmarks/programs/*',
+            'benchmark_programs*.py', 'benchmark_programs_wasm.mjs', 'wasm_instruction_profile.py')
 
 
 def _git(*args, cwd=ROOT):
@@ -205,11 +206,80 @@ def probe_clang_wasm(tree, work):
     return timed, static
 
 
+PROGRAM_WORKLOADS = ('expressions', 'packets', 'nbody', 'binary-trees', 'word-count')
+PROGRAM_SIZES = ('small', 'medium')
+PROGRAM_ENGINES = {'direct': ('--wasm-backend', 'direct'), 'clang': ('--release',)}
+# Runs inside the measured tree, so each arm uses its own inputs, oracle and
+# instrumenter; only the shared counting rules make the two comparable.
+PROGRAM_HELPER = r'''
+import base64, json, subprocess, sys
+from pathlib import Path
+tree, work, runner, sizes, engines = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4].split(','), json.loads(sys.argv[5])
+sys.path.insert(0, str(tree))
+import benchmark_programs as programs
+import wasm_instruction_profile as profile
+result = {}
+for workload in sys.argv[6].split(','):
+    cases = {case.name: case for case in programs.GENERATORS[workload]()}
+    for engine, flags in engines.items():
+        out = work / f'{workload}-{engine}'
+        if not (out / 'module.wasm').exists():
+            subprocess.run([sys.executable, 'uni.py', 'build', str(programs.source_path(workload)), '--target', 'wasm',
+                            *flags, '-o', str(out)], cwd=tree, check=True, capture_output=True, timeout=600)
+        binary = (out / 'module.wasm').read_bytes()
+        module, blocks, functions = profile.instrument(binary)
+        (out / 'instrumented.wasm').write_bytes(module)
+        for size in sizes:
+            case = cases[size]
+            (out / 'input').write_bytes(case.data)
+            done = subprocess.run(['node', *profile.NODE_FLAGS, runner, str(tree / 'wasm-runtime.mjs'),
+                                   str(out / 'instrumented.wasm'), str(out / 'input'), str(len(blocks))],
+                                  capture_output=True, text=True, timeout=600)
+            if done.returncode:
+                raise SystemExit(f'{workload}/{size}/{engine}: {done.stderr[-2000:]}')
+            record = json.loads(done.stdout)
+            stdout = base64.b64decode(record['stdout'])
+            if (record['status'], stdout) != (case.status, case.stdout) or record['consumed'] != len(case.data):
+                raise SystemExit(f'{workload}/{size}/{engine}: output differs from the oracle')
+            total = sum(sum(block['classes'].values()) * int(count) for block, count in zip(blocks, record['blocks']))
+            result[f'{workload} {size} {engine} executed total'] = total
+            result[f'{workload} {size} {engine} result'] = f"{record['status']} {stdout.decode()[:24].strip()}"
+print(json.dumps(result))
+'''
+PROGRAM_RUNNER = r"""
+import {readFileSync} from 'node:fs';
+import {pathToFileURL} from 'node:url';
+const [runtime, file, inputFile, blockText] = process.argv.slice(2);
+const {instantiate} = await import(pathToFileURL(runtime).href);
+const input = readFileSync(inputFile);
+let offset = 0;
+const output = [];
+const guest = await instantiate(new WebAssembly.Module(readFileSync(file)), text => { output.push(Buffer.from(text)); }, {
+  read(target) { const n = Math.min(input.length - offset, target.length);
+    target.set(input.subarray(offset, offset + n)); offset += n; return n; },
+  write(bytes) { output.push(Buffer.from(bytes)); return 0; }});
+const status = guest.exports.uni_run();
+const blocks = Array.from({length: Number(blockText)}, (_, i) => String(guest.exports['__profile_block_' + i].value));
+console.log(JSON.stringify({status, stdout: Buffer.concat(output).toString('base64'), consumed: offset, blocks}));
+"""
+
+
+def probe_programs(tree, work, workloads=PROGRAM_WORKLOADS, sizes=PROGRAM_SIZES):
+    """Executed Wasm instructions for one whole run of each program on fixed inputs (no timing)."""
+    helper, runner = work / 'programs_helper.py', work / 'programs_runner.mjs'
+    helper.write_text(PROGRAM_HELPER)
+    runner.write_text(PROGRAM_RUNNER)
+    result = _run([sys.executable, helper, tree, work, runner, ','.join(sizes), json.dumps(PROGRAM_ENGINES),
+                   ','.join(workloads)], tree, timeout=3600)
+    return {}, json.loads(result.stdout)
+
+
 @dataclass(frozen=True)
 class Suite:
     paths: tuple
     probe: object = None
     about: str = ''
+    timed: bool = True
 
 
 SUITES = {
@@ -221,6 +291,9 @@ SUITES = {
                          'borrowing workload: Direct Wasm guest time and executed instructions'),
     'clang-wasm': Suite(FRONTEND + C_BACKEND + CORE, probe_clang_wasm,
                         'borrowing workload: Clang Wasm guest time and executed instructions'),
+    'programs': Suite(PROGRAMS, probe_programs,
+                      'program benchmarks, small and medium: Direct and Clang Wasm executed instructions',
+                      timed=False),
     'config-arena': Suite(CORE + CONFIG + DIRECT + C_BACKEND, None,
                           'benchmark_config_arena_ab.py run (its own oracle preflight and ABBA pairs)'),
 }
@@ -298,7 +371,7 @@ def run_suite(name, base_tree, cand_tree, base_commit, samples, cached_base, wor
         _, static[arm] = suite.probe(trees[arm], dirs[arm])
     if reuse:
         static['base'] = cached['static']
-    for index in range(samples):
+    for index in range(samples if suite.timed else 0):
         order = arms if index % 2 == 0 else tuple(reversed(arms))
         for arm in order:
             values, _ = suite.probe(trees[arm], dirs[arm])
@@ -310,7 +383,7 @@ def run_suite(name, base_tree, cand_tree, base_commit, samples, cached_base, wor
         cache_path.write_text(json.dumps({'format': FORMAT, 'suite': name, 'tools': tools,
                                           'static': static['base'], 'timed': timed['base']}, indent=2) + '\n')
     rows = []
-    for metric in timed['candidate'][0]:
+    for metric in (timed['candidate'][0] if timed['candidate'] else ()):
         base = [sample[metric] for sample in timed['base'] if metric in sample]
         cand = [sample[metric] for sample in timed['candidate']]
         paired = not reuse and len(base) == len(cand)
