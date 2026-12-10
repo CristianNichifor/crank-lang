@@ -135,6 +135,21 @@ def lto_link_options(mode):
     return ["-fuse-ld=" + str(Path(linker).absolute())]
 
 
+def internal_function_symbol(name, identity=None):
+    """The C symbol of an internal (non-exported) Crank function.
+
+    It depends only on the function's own name, never on its position in the
+    program, so adding or removing a function does not rename the others and
+    their modules' objects and ThinLTO backend jobs stay reusable. A generic
+    specialization passes its identity (function and compile-time arguments)
+    because its IR name carries a creation-order number. The readable part is
+    truncated; the digest keeps distinct names distinct.
+    """
+    readable = re.sub(r"[^A-Za-z0-9_]", "_", re.sub(r"__ct_\d+_*$", "", name) if identity else name)[:48]
+    digest = sha256((identity or name).encode()).hexdigest()[:12]
+    return f"u_function_{readable}_{digest}"
+
+
 THINLTO_CACHE = "thinlto"
 # LLD prunes the cache while linking: entries unused for a week are removed and
 # the directory is kept under 1 GiB, so an output directory does not grow

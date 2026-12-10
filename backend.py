@@ -85,8 +85,13 @@ class CBackend:
         # Internal functions a caller-supplied native entry references; they
         # keep hidden external linkage instead of unit-local static linkage.
         self.native_shared_functions = set()
-        self.function_symbols = {name: "uni_" + name if name in external else f"u_function_{i}"
-                                 for i, name in enumerate(self.ir.functions)}
+        from native_build import internal_function_symbol
+        self.function_symbols = {
+            name: "uni_" + name if name in external
+            else internal_function_symbol(name, fn.attrs.get("specialization_identity"))
+            for name, fn in self.ir.functions.items()}
+        if len(set(self.function_symbols.values())) != len(self.function_symbols):
+            raise ValueError("Two functions map to one C symbol")
         integers = {"bool", "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize"}
         self.internal_results = {
             name for name, fn in self.ir.functions.items()

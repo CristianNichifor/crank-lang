@@ -193,6 +193,12 @@ class Lowerer:
                       else clone_ast(original))
             self._attach_function_instance_id(fn, original, signature, mapping)
             fn.value = key
+            if mapping:
+                # The key numbers specializations in creation order; this
+                # text names the instance by its function and compile-time
+                # arguments, so C symbols derived from it survive unrelated
+                # edits that add or remove other specializations.
+                fn.attrs["specialization_identity"] = repr(identity)
             fn.attrs["params"] = [p for p, param in zip(fn.attrs["params"], signature.params)
                                    if not param.comptime]
             fn.attrs["constraints"] = []
