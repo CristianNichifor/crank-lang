@@ -530,3 +530,16 @@ def callee_result_bounds(call, ir, cache):
         from direct_wasm_memory import address_taken_bindings
         cache[callee.value] = result_below_parameters(fn, address_taken_bindings(fn, ir))
     return cache[callee.value]
+
+
+def call_index_proven(view, index, below_parameters):
+    """True when `index` is a call `f(..., view, ...)` whose result is below that argument's length.
+
+    The read runs after the call returned, and `view` is a stable view of
+    the caller, so its length is the one the callee saw."""
+    if index.kind != "call":
+        return False
+    arguments = index.children[1:]
+    return any(position < len(arguments) and arguments[position].kind == "name"
+               and arguments[position].attrs.get("binding") == view
+               for position in below_parameters(index))

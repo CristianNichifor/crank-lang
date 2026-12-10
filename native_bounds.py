@@ -139,9 +139,11 @@ class NativeBoundsFacts:
         The index is `i` or `i + k` with `i` a usize name and the fact
         `i + j < base.len` with `j >= k >= 0`.
         """
-        if not self.proven or base.kind != "name":
+        if base.kind != "name":
             return False
         view = base.attrs.get("binding")
         if view not in self.stable_views:
             return False
-        return facts_rules.view_index_proven(self.proven, view, index) is not None
+        if facts_rules.call_index_proven(view, index, self.result_below_parameters):
+            return True
+        return bool(self.proven) and facts_rules.view_index_proven(self.proven, view, index) is not None

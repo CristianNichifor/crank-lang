@@ -13,7 +13,7 @@ from liveness import expression_children
 from bounds_facts import (bound_facts, remaining_alias, sure_indexes, refuted_indexes, may_write,
                           may_write_index, view_index_proven, array_index_proven, exact_step,
                           stepped_facts, branch_facts, facts_after_statement,
-                          call_result_facts, callee_result_bounds)
+                          call_result_facts, callee_result_bounds, call_index_proven)
 from backend_sequence import plan_call, Parameter, StepKind
 from wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_BOTTOM, STACK_TOP, ALIGNMENT
 from wasm_binary import (OP, BLOCK_VOID, VALTYPE, uleb, const, call, local_get,
@@ -1800,6 +1800,8 @@ class MemoryEmitter(FunctionEmitter):
 
     def proven_index(self, source, index):
         """The unchecked i64 index when a fact puts it below the length, else None."""
+        if call_index_proven(source.attrs.get("binding"), index, self.result_below_parameters):
+            return self.index_value(index)
         parsed = view_index_proven(self.proven, source.attrs.get("binding"), index)
         if parsed is None:
             return None
