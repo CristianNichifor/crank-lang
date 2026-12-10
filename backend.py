@@ -784,6 +784,12 @@ class CBackend:
         if name == "buffer_capacity":
             buffer = self.base_place(args[0])
             return self.temporary(ty, f"({buffer}).capacity")
+        if name == "closure_env_address":
+            buffer = self.base_place(args[0])
+            return self.temporary(ty, f"(uint8_t *)({buffer}).data")
+        if name == "closure_env_read":
+            # void * converts to the environment record pointer implicitly.
+            return self.temporary(ty, f"(void *)({self.expr(args[0])})")
         if name in {"buffer_reserve", "slab_reserve"}:
             return self.reserve_buffer(ty, args[1])
         if name == "slab_push":

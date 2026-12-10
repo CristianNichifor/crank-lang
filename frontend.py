@@ -234,7 +234,13 @@ BYTEBUF = Ty("ByteBuf")
 _USIZE = Ty("usize")
 _TYPE_TYPE = Ty("Type")
 NUMBERS = {"i32", "i64", "u8", "u32", "u64", "usize", "f32", "f64"}
-TYPES = NUMBERS | {"bool", "str", "void", "Type", "ByteBuf", "Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
+TYPES = NUMBERS | {"bool", "str", "void", "Type", "ByteBuf", "Arena", "NativeAllocator", "Allocator", "SystemAllocator", "EnvPtr"}
+# EnvPtr: the environment word of an own fn value, an untyped address of the
+# closure's captures inside the arena that charged them. It has no length or
+# capacity and owns nothing; only the closure lowering produces or reads it
+# (closure_env_address, closure_env_read).
+ENV_POINTER = "EnvPtr"
+CLOSURE_ENV_INTRINSICS = frozenset({"closure_env_address", "closure_env_read"})
 BUFFER_TYPE_OPERANDS = {"buffer", "buffer_reserve", "slab_reserve"}
 SLAB_INTRINSICS = {"slab_reserve", "slab_push", "slab_clear", "id_index"}
 # Checker membership tests on hot paths; spelled once instead of per call.
@@ -266,7 +272,7 @@ BYTEBUF_INTRINSICS = BYTEBUF_MUTATION_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS
 RESERVED_DECLARATIONS = TYPES | {"closure_in", "key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "sqrt", "context",
                                  "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations", "identity_token",
-                                 "buffer_capacity", "Buffer", "read_stdin", "write_stdout",
+                                 "buffer_capacity", "Buffer", "read_stdin", "write_stdout", "closure_env_address", "closure_env_read",
                                  "view", "IO", "Slab", "Id"} | SLAB_INTRINSICS | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
 
 
@@ -281,7 +287,7 @@ def is_function_type(ty):
 
 # Slice 1 of function values passes only scalars, so a value is a plain code
 # address with the callee's ordinary calling convention on every backend.
-FUNCTION_VALUE_SCALARS = frozenset(NUMBERS | {"bool"})
+FUNCTION_VALUE_SCALARS = frozenset(NUMBERS | {"bool", ENV_POINTER})
 
 
 def slab_type(element):
@@ -2035,6 +2041,19 @@ class Checker:
         if name == "live_allocations":
             if args: self.fail("E108", "live_allocations takes no arguments", n)
             return Ty("usize")
+        if name == "closure_env_address":
+            # The address of element 0 of a closure environment buffer.
+            if len(args) != 1: self.fail("E108", "closure_env_address expects one environment buffer", n)
+            ty = self.read_through(args[0], self.expr(args[0], projection_base=True), owning=True)
+            if ty.name != "buffer" or is_slab(ty): self.fail("E108", "closure_env_address requires a Buffer", args[0])
+            return Ty(ENV_POINTER)
+        if name == "closure_env_read":
+            # A read-only view of the environment record at an EnvPtr; the
+            # lowering names the record type, which it alone knows.
+            if len(args) != 2 or args[1].kind != "name" or args[1].value not in self.records:
+                self.fail("E108", "closure_env_read expects an EnvPtr and an environment record type", n)
+            self.expect_type(Ty(ENV_POINTER), self.expr(args[0]), args[0])
+            return Ty("ref", Ty(args[1].value))
         if name in {"wrapping_add", "wrapping_mul"}:
             # Modular u64 arithmetic for hashing; every other integer operator traps on overflow.
             if len(args) != 2: self.fail("E108", f"{name} expects two u64 operands", n)

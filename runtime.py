@@ -18,6 +18,12 @@ class FunctionValue:
     name: str
 
 
+@dataclass(frozen=True)
+class EnvPointer:
+    """An own fn environment word: element 0 of the arena environment buffer."""
+    place: object
+
+
 @dataclass
 class Cell:
     value: object
@@ -808,6 +814,10 @@ class Interpreter:
             self.release(source)
             self.transfer(result, self.resource_scopes[-1])
             return result
+        if name == "closure_env_address":
+            return EnvPointer(Ref(self.expr(args[0]).data, 0))
+        if name == "closure_env_read":
+            return ReadonlyReference(self.expr(args[0]).place)
         if name == "buffer_capacity":
             buffer = self.expr(args[0])
             # Legacy constructors reserve exactly their logical length.

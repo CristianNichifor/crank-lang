@@ -10,7 +10,8 @@ from frontend import (
 
 
 PROFILES = ("hosted", "freestanding")
-_PURE_INTRINSICS = {"assert", "assert_eq", "fail", "sqrt", "wrapping_add", "wrapping_mul", 'load_u64_le', 'load_u32_le', "view"}
+_PURE_INTRINSICS = {"assert", "assert_eq", "fail", "sqrt", "wrapping_add", "wrapping_mul", 'load_u64_le', 'load_u32_le', "view",
+                    "closure_env_address", "closure_env_read"}
 _ALLOCATION_INTRINSICS = {
     "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
     "slab_reserve", "slab_push", "slab_clear",

@@ -142,6 +142,9 @@ class DestructionPlans:
             return DestructionPlan(ty, False)
         if ty.name == 'fn' and ty.size is None:
             return DestructionPlan(ty, False)
+        if ty.name == 'EnvPtr':
+            # The environment buffer, not its address, owns the captures.
+            return DestructionPlan(ty, False)
         raise ValueError(f'Unknown destruction type: {ty}')
 
 
