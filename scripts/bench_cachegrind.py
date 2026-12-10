@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Deterministic native benchmark evidence for shared CI runners.
+
+The five benchmark programs' native release builds (Crank, uni.py --release)
+and their C ports run under Cachegrind with a fixed simulated cache, so the
+numbers do not depend on the runner's CPU or its neighbours:
+
+    python3 scripts/bench_cachegrind.py build --tree BASE_TREE --out base
+    python3 scripts/bench_cachegrind.py build --tree . --out candidate
+    python3 scripts/bench_cachegrind.py cachegrind --base base --candidate candidate --out report
+    python3 scripts/bench_cachegrind.py timing --base base --candidate candidate --out report
+
+build imports benchmark_programs from the given tree, so each arm uses its own
+compiler, inputs and C port, and checks every binary's output once.
+cachegrind writes report/cachegrind.{json,md} plus cg_annotate per-function
+totals (and a base/candidate diff) for every run. timing alternates base and
+candidate binaries (ABBA) and reports the median of per-pair ratios with a
+bootstrap 95% interval; on a shared runner that is direction only. See
+docs/BENCH-MEASUREMENT.md.
+"""
+
+import argparse
+import json
+import random
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+WORKLOADS = ('expressions', 'packets', 'nbody', 'binary-trees', 'word-count')
+KEYS = ('unified-release', 'c')
+# Fixed simulated caches: results must not follow the host CPU.
+CACHES = ('--I1=32768,8,64', '--D1=32768,8,64', '--LL=8388608,16,64')
+SEED = 173205
+
+
+def build(args):
+    tree = args.tree.resolve()
+    sys.path.insert(0, str(tree))
+    import benchmark_programs as bp  # the tree's own harness, compiler and ports
+    tools = {'clang': shutil.which('clang'), 'rustc': None, 'go': None, 'zig': None, 'node': None}
+    if not tools['clang']:
+        raise SystemExit('clang is required')
+    out = args.out.resolve()
+    manifest = {'tree': str(tree), 'size': args.size, 'workloads': {}}
+    for workload in args.workloads:
+        case = next(c for c in bp.GENERATORS[workload]() if c.name == args.size)
+        dest = out / workload
+        commands = bp.build_commands(workload, dest, tools)
+        for key in KEYS:
+            (dest / key).mkdir(parents=True, exist_ok=True)
+            made = subprocess.run(commands[key], cwd=tree, capture_output=True, text=True)
+            if made.returncode:
+                raise SystemExit(f'{workload}/{key}: build failed\n{made.stdout}{made.stderr}')
+            program = dest / key / 'program'
+            run = subprocess.run([program], input=case.data, capture_output=True, timeout=120)
+            if (run.returncode, run.stdout) != (case.status, case.stdout):
+                raise SystemExit(f'{workload}/{key}: wrong output for the {args.size} input')
+        (dest / 'input').write_bytes(case.data)
+        manifest['workloads'][workload] = {'status': case.status, 'stdout': case.stdout.decode('ascii'),
+                                           'input_bytes': len(case.data)}
+        print(f'built {workload} ({args.size}, {len(case.data)} input bytes)', flush=True)
+    (out / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+
+
+def load(root):
+    return json.loads((root / 'manifest.json').read_text())
+
+
+def parse_cachegrind(path):
+    events = summary = None
+    for line in path.read_text().splitlines():
+        if line.startswith('events:'):
+            events = line.split()[1:]
+        elif line.startswith('summary:'):
+            summary = [int(v) for v in line.split()[1:]]
+    if not events or not summary:
+        raise ValueError(f'{path}: no events/summary lines')
+    raw = dict(zip(events, summary))
+    get = lambda *names: sum(raw.get(n, 0) for n in names)
+    return {'instructions': get('Ir'),
+            'd1_misses': get('D1mr', 'D1mw'),
+            'll_misses': get('ILmr', 'DLmr', 'DLmw'),
+            'branch_mispredicts': get('Bcm', 'Bim'),
+            'raw': raw}
+
+
+def run_cachegrind(root, workload, key, expected, out):
+    out.mkdir(parents=True, exist_ok=True)
+    data = out / f'{workload}.{key}.cachegrind.out'
+    program = root / workload / key / 'program'
+    run = subprocess.run(['valgrind', '--tool=cachegrind', '--cache-sim=yes', '--branch-sim=yes', *CACHES,
+                          f'--cachegrind-out-file={data}', str(program)],
+                         input=(root / workload / 'input').read_bytes(), capture_output=True, timeout=3600)
+    if (run.returncode, run.stdout.decode('ascii', 'replace')) != (expected['status'], expected['stdout']):
+        raise SystemExit(f'{workload}/{key} under cachegrind: wrong output\n{run.stderr.decode()[-2000:]}')
+    annotate = subprocess.run(['cg_annotate', str(data)], capture_output=True, text=True)
+    (out / f'{workload}.{key}.annotate.txt').write_text(annotate.stdout + annotate.stderr)
+    return data, parse_cachegrind(data)
+
+
+def ratio(base, candidate):
+    return candidate / base if base else (1.0 if candidate == base else float('inf'))
+
+
+def cachegrind(args):
+    base, candidate = load(args.base), load(args.candidate)
+    metrics = ('instructions', 'd1_misses', 'll_misses', 'branch_mispredicts')
+    rows, report = [], {'caches': CACHES, 'size': candidate['size'], 'results': {}}
+    for workload in candidate['workloads']:
+        if workload not in base['workloads']:
+            continue
+        for key in KEYS:
+            files, result = {}, {}
+            for arm, root, manifest in (('base', args.base, base), ('candidate', args.candidate, candidate)):
+                files[arm], result[arm] = run_cachegrind(root, workload, key, manifest['workloads'][workload],
+                                                         args.out / arm)
+            diff = subprocess.run(['cg_annotate', '--diff', str(files['base']), str(files['candidate'])],
+                                  capture_output=True, text=True)
+            (args.out / f'{workload}.{key}.annotate-diff.txt').write_text(diff.stdout + diff.stderr)
+            report['results'].setdefault(workload, {})[key] = result
+            rows.append((workload, key, *(f"{result['base'][m]:,} -> {result['candidate'][m]:,} "
+                                          f"({ratio(result['base'][m], result['candidate'][m]):.4f}x)"
+                                          for m in metrics)))
+            print(f'cachegrind {workload}/{key} done', flush=True)
+    (args.out / 'cachegrind.json').write_text(json.dumps(report, indent=2) + '\n')
+    lines = ['## Cachegrind: base -> candidate (deterministic)', '',
+             f"Input size {candidate['size']}; simulated caches {' '.join(CACHES)}.", '',
+             '| Program | Build | Instructions | D1 misses | LL misses | Branch mispredicts |',
+             '| --- | --- | ---: | ---: | ---: | ---: |']
+    lines += ['| ' + ' | '.join(row) + ' |' for row in rows]
+    (args.out / 'cachegrind.md').write_text('\n'.join(lines) + '\n')
+    print('\n'.join(lines))
+
+
+def timed(program, data):
+    start = time.perf_counter_ns()
+    subprocess.run([program], input=data, stdout=subprocess.DEVNULL, check=False, timeout=600)
+    return (time.perf_counter_ns() - start) / 1e6
+
+
+def bootstrap(ratios, rng, resamples=2000):
+    medians = sorted(statistics.median(rng.choices(ratios, k=len(ratios))) for _ in range(resamples))
+    return medians[int(0.025 * resamples)], medians[int(0.975 * resamples) - 1]
+
+
+def timing(args):
+    base, candidate = load(args.base), load(args.candidate)
+    rng = random.Random(SEED)
+    rows, report = [], {'pairs': args.pairs, 'label': 'direction only', 'results': {}}
+    for workload in candidate['workloads']:
+        if workload not in base['workloads']:
+            continue
+        data = (args.candidate / workload / 'input').read_bytes()
+        for key in KEYS:
+            programs = {arm: root / workload / key / 'program'
+                        for arm, root in (('base', args.base), ('candidate', args.candidate))}
+            for arm in programs:  # warm the page cache
+                timed(programs[arm], data)
+            samples = {'base': [], 'candidate': []}
+            for pair in range(args.pairs):
+                order = ('base', 'candidate') if pair % 2 == 0 else ('candidate', 'base')  # ABBA
+                for arm in order:
+                    samples[arm].append(timed(programs[arm], data))
+            ratios = [c / b for b, c in zip(samples['base'], samples['candidate'])]
+            low, high = bootstrap(ratios, rng)
+            median = statistics.median(ratios)
+            report['results'].setdefault(workload, {})[key] = {
+                'samples_ms': samples, 'median_ratio': median, 'ci95': [low, high]}
+            rows.append((workload, key, f"{statistics.median(samples['base']):.2f}",
+                         f"{statistics.median(samples['candidate']):.2f}", f'{median:.3f}x',
+                         f'{low:.3f}-{high:.3f}'))
+    (args.out / 'timing.json').write_text(json.dumps(report, indent=2) + '\n')
+    lines = [f'## Paired timing: direction only ({args.pairs} ABBA pairs, shared runner)', '',
+             'Wall time on a shared VM is noisy. Read the ratio as a direction; the '
+             'evidence is the Cachegrind table. The C port is a control: its ratio '
+             'should straddle 1.', '',
+             '| Program | Build | Base median ms | Candidate median ms | Median ratio | 95% CI |',
+             '| --- | --- | ---: | ---: | ---: | ---: |']
+    lines += ['| ' + ' | '.join(row) + ' |' for row in rows]
+    (args.out / 'timing.md').write_text('\n'.join(lines) + '\n')
+    print('\n'.join(lines))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest='command', required=True)
+    b = sub.add_parser('build')
+    b.add_argument('--tree', type=Path, required=True)
+    b.add_argument('--out', type=Path, required=True)
+    b.add_argument('--size', default='medium', choices=('small', 'medium', 'large'))
+    b.add_argument('--workloads', nargs='+', default=list(WORKLOADS), choices=WORKLOADS)
+    for name in ('cachegrind', 'timing'):
+        p = sub.add_parser(name)
+        p.add_argument('--base', type=Path, required=True)
+        p.add_argument('--candidate', type=Path, required=True)
+        p.add_argument('--out', type=Path, required=True)
+        if name == 'timing':
+            p.add_argument('--pairs', type=int, default=21)
+    args = parser.parse_args()
+    if args.command != 'build':
+        args.out.mkdir(parents=True, exist_ok=True)
+    {'build': build, 'cachegrind': cachegrind, 'timing': timing}[args.command](args)
+
+
+if __name__ == '__main__':
+    main()
