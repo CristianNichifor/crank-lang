@@ -7,6 +7,7 @@ import math
 import struct
 from frontend import (
     BUFFER_INDEXED_MUTATION_INTRINSICS, BUFFER_MUTATION_INTRINSICS, Ty, Fault, VOID, NUMBERS,
+    NUMERIC_INTRINSICS,
 )
 from backend_layouts import BackendLayouts
 from ownership import owns
@@ -684,6 +685,57 @@ class Interpreter:
         self.transfer(owner, self.resource_scopes[-1])
         return result
 
+    def numeric_intrinsic(self, name, values, type_name, n):
+        """base:int and base:float operations on Python values."""
+        if name == "float.sqrt":
+            x = values[0]
+            root = math.nan if x < 0 or x != x else math.sqrt(x)
+            return struct.unpack("f", struct.pack("f", root))[0] if type_name == "f32" else root
+        bits = int(type_name[1:])
+        mask = (1 << bits) - 1
+        raw = values[0] & mask
+        signed = type_name.startswith("i")
+        low, high = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if signed else (0, mask)
+        if name == "int.add_carry":
+            total = values[0] + values[1] + int(values[2])
+            return {"value": total & mask, "carry": total > mask}
+        if name == "int.mul_wide":
+            product = values[0] * values[1]
+            return {"low": product & mask, "high": product >> bits}
+        if name in {"int.checked_add", "int.checked_sub", "int.checked_mul"}:
+            a, b = values
+            exact = a + b if name == "int.checked_add" else a - b if name == "int.checked_sub" else a * b
+            return Result(exact) if low <= exact <= high else Result(error="integer overflow")
+        if name in {"int.saturating_add", "int.saturating_sub", "int.saturating_mul"}:
+            a, b = values
+            exact = a + b if name == "int.saturating_add" else a - b if name == "int.saturating_sub" else a * b
+            return min(max(exact, low), high)
+        if name in {"int.floor_div", "int.floor_rem"}:
+            a, b = values
+            if b == 0: raise Fault("R005", "Division by zero", n.token)
+            if name == "int.floor_rem": return a % b
+            if not low <= a // b <= high: raise Fault("R002", f"Integer overflow for {type_name}: {a // b}", n.token)
+            return a // b
+        if name in {"int.count_ones", "int.leading_zeros", "int.trailing_zeros", "int.byte_swap"}:
+            if name == "int.byte_swap": result = int.from_bytes(raw.to_bytes(bits // 8, "little"), "big")
+            elif name == "int.count_ones": result = raw.bit_count()
+            elif name == "int.leading_zeros": result = bits - raw.bit_length()
+            else: result = bits if raw == 0 else (raw & -raw).bit_length() - 1
+        else:
+            b = values[1]
+            if name in {"int.rotate_left", "int.rotate_right"}:
+                if not 0 <= b < bits: raise Fault("R005", f"Rotate count {b} is outside 0..{bits - 1}", n.token)
+                count = b if name == "int.rotate_left" else (bits - b) % bits
+                result = ((raw << count) | (raw >> (bits - count))) & mask
+            elif name == "int.wrapping_shift_left":
+                if not 0 <= b < bits: raise Fault("R005", f"Shift amount must be in 0..{bits - 1}", n.token)
+                result = (raw << b) & mask
+            else:
+                a = values[0]
+                result = (a + b if name == "int.wrapping_add" else a - b if name == "int.wrapping_sub" else a * b) & mask
+        if type_name.startswith("i") and result >> (bits - 1): result -= 1 << bits
+        return result
+
     def call(self, n):
         name, args = self.checker.call_parts(n)
         if name == "system_allocator": return SystemAllocator()
@@ -948,6 +1000,8 @@ class Interpreter:
             if length: self.live+=1
             self.transfer(result,self.resource_scopes[-1])
             return Result(result)
+        if name in NUMERIC_INTRINSICS:
+            return self.numeric_intrinsic(name, [self.expr(arg) for arg in args], args[0].attrs["resolved"].name, n)
         if name in {"wrapping_add", "wrapping_mul"}:
             a, b = [self.expr(arg) for arg in args]
             return (a + b if name == "wrapping_add" else a * b) & 0xFFFFFFFFFFFFFFFF

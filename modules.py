@@ -8,7 +8,7 @@ from collections import OrderedDict
 import copy
 import hashlib
 import re
-from frontend import Parser, Checker, Node, Ty, Fault, Diagnostic, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT
+from frontend import Parser, Checker, Node, Ty, Fault, Diagnostic, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, NUMERIC_INTRINSICS
 
 _RESERVED_NAME = re.compile(r"m\d+__")
 
@@ -268,7 +268,7 @@ class ModuleLoader:
                     ty(type_operand(operand), operand, parameters)
         def check_function_operands(callee, arguments, parameters, strict):
             name = mapping.get(callee.value)
-            if strict and name is None and callee.value not in RESERVED_DECLARATIONS:
+            if strict and name is None and callee.value not in RESERVED_DECLARATIONS and callee.value not in NUMERIC_INTRINSICS:
                 self.error("E101", f"Unknown function {callee.value} in this module", callee.token)
             for index in self.type_operands.get(name, ()):
                 if index < len(arguments):

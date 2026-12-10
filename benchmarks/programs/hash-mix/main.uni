@@ -1,0 +1,51 @@
+module benchmarks.programs.hash_mix
+// B1 hash-mix: FNV-1a and an xxhash-style round at u32 and u64 over the
+// byte stream 0, 1, 2, ... The round count arrives on stdin.
+fn rounds(data: []u8) -> !i64 {
+    mut end = data.len
+    if end > 0 and data[end - 1] == 10 { end -= 1 }
+    if end == 0 or end > 9 { return fail("error") }
+    mut n: i64 = 0
+    for byte in data[0..end] {
+        if byte < 48 or byte > 57 { return fail("error") }
+        n = n * 10 + ((byte - 48) as i64)
+    }
+    if n > 100000000 { return fail("error") }
+    return n
+}
+fn mix() -> !i32 using IO {
+    let input = try read_stdin()
+    let n = try rounds(input)
+    mut fnv64: u64 = 14695981039346656037
+    mut fnv32: u32 = 2166136261
+    mut h64: u64 = 0
+    mut h32: u32 = 0
+    let fnv64_prime: u64 = 1099511628211
+    let fnv32_prime: u32 = 16777619
+    let prime64_1: u64 = 11400714785074694791
+    let prime64_2: u64 = 14029467366897019727
+    let prime32_1: u32 = 2654435761
+    let prime32_2: u32 = 2246822519
+    let rotate64: u64 = 31
+    let rotate32: u32 = 13
+    mut i: i64 = 0
+    while i < n {
+        let word = i as u64
+        let word32 = (word & 4294967295) as u32
+        let byte = word & 255
+        fnv64 = int.wrapping_mul(fnv64 ^ byte, fnv64_prime)
+        fnv32 = int.wrapping_mul(fnv32 ^ (byte as u32), fnv32_prime)
+        h64 = int.wrapping_mul(int.rotate_left(int.wrapping_add(h64, int.wrapping_mul(word, prime64_2)), rotate64), prime64_1)
+        h32 = int.wrapping_mul(int.rotate_left(int.wrapping_add(h32, int.wrapping_mul(word32, prime32_2)), rotate32), prime32_1)
+        i += 1
+    }
+    print(fnv64, fnv32, h64, h32)
+    return 0
+}
+fn main() -> !i32 {
+    with IO = IO {} {
+        let status = mix() catch 1
+        if status != 0 { return fail("error") }
+    }
+    return 0
+}
