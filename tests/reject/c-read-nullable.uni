@@ -1,0 +1,12 @@
+// expect: E218
+import "base:c"
+
+extern "C" fn first(a: NullablePtr(i32)) -> i32 {
+    unsafe {
+        return c.read(a)
+    }
+}
+
+fn main() -> i32 {
+    return 0
+}

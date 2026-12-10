@@ -193,5 +193,40 @@ class NativeSliceTest(unittest.TestCase):
         self.assertEqual(result.stdout.split(), ['4', '6'])
 
 
+QSORT_PROGRAM = '''import "base:c"
+
+extern "C" fn qsort(base: MutPtr(Opaque), n: u64, size: u64, cmp: CFn(fn(Ptr(Opaque), Ptr(Opaque)) -> i32));
+
+extern "C" fn ascending(a: Ptr(Opaque), b: Ptr(Opaque)) -> i32 {
+    unsafe {
+        let x = c.read(c.cast(a, i32))
+        let y = c.read(c.cast(b, i32))
+        if x < y { return -1 }
+        if x > y { return 1 }
+        return 0
+    }
+}
+
+fn main() {
+    mut values = [5]i32 { 4, 1, 5, 2, 3 }
+    unsafe {
+        qsort(c.cast(c.pointer_of(mut values), Opaque), 5, c.size_of(i32) as u64, c.function_of(ascending))
+    }
+    print(values[0])
+    print(values[4])
+}
+'''
+
+
+@unittest.skipUnless(CLANG, 'Clang required for native C interop')
+class NativeQsortTest(unittest.TestCase):
+    build = NativeCallbackTest.build
+
+    def test_libc_qsort_calls_a_crank_comparator_in_place(self):
+        out = self.build('int uni_test_unused(void) { return 0; }\n', QSORT_PROGRAM)
+        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.stdout.split(), ['1', '5'])
+
+
 if __name__ == '__main__':
     unittest.main()
