@@ -13,6 +13,7 @@ EXAMPLES = {
     'closures-escaping-fields.uni': ['consume 101', 'field 93', 'id 1', 'live 0'],
     'closures-escaping-nested.uni': ['say 9 1', 'ok 8', 'live 0'],
     'closures-escaping-views.uni': ['total 9'],
+    'closures-escaping-exhausted.uni': ['small -1 large 3'],
 }
 REJECTS = {
     'closure-escaping-no-allocator.uni': 'E231',
