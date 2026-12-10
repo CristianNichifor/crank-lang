@@ -60,7 +60,9 @@ The `perf/phase2-integration` PR combines:
   - `python3 uni.py verify --parallel` runs every shard in its own output
     folder.
   - `bench_changed.py --base origin/dev` benchmarks only the suites the
-    changed files cover.
+    changed files cover. Its gate weighs divisions, square roots, indirect
+    calls and `memory.grow` above other Wasm instructions
+    (`wasm_instruction_profile.OP_WEIGHTS`).
 
 Tried and kept off `dev`:
 
