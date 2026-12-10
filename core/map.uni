@@ -205,6 +205,8 @@ fn compact_keys(comptime V: Type, map: mut Map(V)) -> !void {
     return
 }
 
+fn reserved_ok() -> !void { return }
+
 // Index of the key in its bucket, or the bucket length when absent.
 fn find(comptime V: Type, map: mut Map(V), b: usize, h: u64, key: []u8) -> usize {
     mut at: usize = 0
@@ -467,11 +469,15 @@ export fn add_bytes_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key:
 // Insert-only like add_in for the key first ++ [separator] ++ second, built
 // straight in the key buffer so the caller needs no joined copy. The separator
 // must be ASCII. A duplicate or a failed growth leaves the joined bytes as
-// unused key-buffer space (the logical map is unchanged) and drops the value.
+// removed key bytes for compaction (the logical map is unchanged) and drops the
+// value. Unlike add_in, table growth may happen before the duplicate check.
 export fn add_joined_in(comptime V: Type, a: mut Allocator, map: mut Map(V), first: []u8, separator: u8, second: []u8, value: V) -> !void {
     try validate(first)
     try validate(second)
     if separator > 127 { return fail("invalid UTF-8") }
+    // Growth and compaction first: compaction drops key bytes no entry names,
+    // so it must not run while the joined key is pending.
+    try prepare_in(V, mut a, mut map)
     let start = map.keys.len
     try buffer_append(mut map.keys, first)
     let joint = [1]u8{separator}
@@ -482,12 +488,14 @@ export fn add_joined_in(comptime V: Type, a: mut Allocator, map: mut Map(V), fir
     let probe = slot(map.active, h)
     for entry in map.buckets[probe].items {
         if entry.hash == h and entry.key_length == end - start and map.keys[entry.key_start..entry.key_start + entry.key_length] == map.keys[start..end] {
+            map.dead_key_bytes += end - start
             return fail("duplicate key")
         }
     }
-    try prepare_in(V, mut a, mut map)
     let b = slot(map.active, h)
-    try reserve_slot(V, mut map, b)
+    let reserved = reserve_slot(V, mut map, b)
+    if reserved != reserved_ok() { map.dead_key_bytes += end - start }
+    try reserved
     buffer_push(mut map.buckets[b].items, Entry(V) { key_start: start, key_length: end - start, hash: h, value: move value }) catch assert(false)
     map.count += 1
     return
