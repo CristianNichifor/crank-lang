@@ -117,6 +117,15 @@ fn main() -> i32 {
     return 0
 }
 """,
+    'wide_unsigned_ranges': """
+fn main() -> i32 {
+    let a: u64 = 10000000000000000000
+    let b = a + 5
+    let c: usize = 9223372036854775900
+    let d = c * 1
+    return 0
+}
+""",
     'no_main': """
 fn twice(x: i32) -> i32 {
     return x + x
