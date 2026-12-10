@@ -67,6 +67,31 @@ void *memset(void *dst, int value, __SIZE_TYPE__ n) {
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#if defined(UNI_ALLOC_PROFILE) && !defined(__wasm__)
+/* Opt-in allocation profile (uni.py profile --alloc). Domain 0 is the system
+   heap, 1 is arena blocks. Preprocessed away unless the flag is given. */
+static uni_u64 uni_alloc_profile_counts[2][3], uni_alloc_profile_live, uni_alloc_profile_peak;
+static void uni_alloc_profile_dump(void) {
+    const char *path=getenv("UNI_ALLOC_PROFILE_OUT");
+    FILE *f=path ? fopen(path,"w") : stderr;
+    if (!f) return;
+    fprintf(f,"uni-alloc-profile 1 %llu %llu %llu %llu %llu %llu %llu %llu\n",
+        uni_alloc_profile_counts[0][0],uni_alloc_profile_counts[0][1],uni_alloc_profile_counts[0][2],
+        uni_alloc_profile_counts[1][0],uni_alloc_profile_counts[1][1],uni_alloc_profile_counts[1][2],
+        uni_alloc_profile_peak,uni_alloc_profile_live);
+    if (path) fclose(f);
+}
+static void uni_alloc_profile_allocate(int domain, uni_u64 bytes) {
+    static int registered;
+    if (!registered) { registered=1; atexit(uni_alloc_profile_dump); }
+    ++uni_alloc_profile_counts[domain][0]; uni_alloc_profile_counts[domain][1]+=bytes;
+    uni_alloc_profile_live+=bytes;
+    if (uni_alloc_profile_live>uni_alloc_profile_peak) uni_alloc_profile_peak=uni_alloc_profile_live;
+}
+static void uni_alloc_profile_release(int domain, uni_u64 bytes) {
+    ++uni_alloc_profile_counts[domain][2]; uni_alloc_profile_live-=bytes;
+}
+#endif
 static void uni_write(uni_str s) { fwrite(s.data, 1, (size_t)s.len, stdout); }
 static void uni_float(double x, int precision) {
     // printf gives a NaN its sign bit; every backend prints a NaN as "nan".
@@ -132,6 +157,22 @@ static void uni_release(void *ptr) {
     block->next=uni_free_blocks; uni_free_blocks=block;
 }
 #else
+#ifdef UNI_ALLOC_PROFILE
+/* The profiled build keeps the size in a 16-byte header so a release can
+   subtract it; no other build contains this branch. */
+static void *uni_allocate(uni_u64 bytes) {
+    if (!bytes || bytes > UNI_ALLOCATION_LIMIT) return 0;
+    uni_u64 *p=malloc((size_t)bytes+16);
+    if (!p) return 0;
+    p[0]=bytes; ++uni_live_allocations; uni_alloc_profile_allocate(0,bytes);
+    return p+2;
+}
+static void uni_release(void *ptr) {
+    if (!ptr) return;
+    uni_u64 *p=((uni_u64 *)ptr)-2;
+    uni_alloc_profile_release(0,p[0]); free(p); --uni_live_allocations;
+}
+#else
 static void *uni_allocate(uni_u64 bytes) {
     if (!bytes || bytes > UNI_ALLOCATION_LIMIT) return 0;
     void *p=malloc((size_t)bytes);
@@ -141,6 +182,7 @@ static void *uni_allocate(uni_u64 bytes) {
 static void uni_release(void *ptr) {
     if (ptr) { free(ptr); --uni_live_allocations; }
 }
+#endif
 #endif
 
 #ifdef __wasm__

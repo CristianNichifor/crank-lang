@@ -1542,6 +1542,10 @@ def target_cpu_option(target_cpu, target, optimize):
     raise ValueError(f"--target-cpu is not supported on host architecture {machine}")
 
 
+# Set only by uni.py profile --alloc; the define selects the runtime hook.
+NATIVE_ALLOC_PROFILE = False
+
+
 def build(checker, output, target="both", optimize=False, *, native_artifact=None,
           profile="hosted", wasm_memory_pages=None, native_lto="none",
           foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None):
@@ -1739,6 +1743,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         # The flag is part of every object's compile command, so it is part of
         # every object cache key; the default stays a portable build.
         native_common += target_cpu_option(target_cpu, target, optimize)
+        if NATIVE_ALLOC_PROFILE: native_common.append("-DUNI_ALLOC_PROFILE")
         link_options = lto_link_options(native_lto)
         if native_lto != "none":
             native_common.append("-flto=" + native_lto)
