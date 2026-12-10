@@ -1,0 +1,9 @@
+// expect: E218
+import "base:c"
+
+extern "C" fn use_it(p: MutPtr(Opaque));
+
+fn main() -> i32 {
+    unsafe { use_it(c.null(Opaque)) }
+    return 0
+}
