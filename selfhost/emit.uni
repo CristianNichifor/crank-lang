@@ -1,0 +1,750 @@
+module selfhost.emit
+
+import lexer.{Token}
+import parser.{Node,ParseResult}
+import checker.{CheckResult}
+import wasm_binary.{Module,new_module,append,uleb,local_get,local_set,local_tee,call,i32_const,i64_const,declare_function,export_function,define_function,encode}
+import wasm_numeric.{Helper,arithmetic,comparison,negate,wasm_type}
+import core.owned_list.{List,with_capacity,push,len,as_slice}
+
+// Direct Wasm function emitter for the scalar subset the self-hosted checker
+// accepts, ported from direct_wasm.FunctionEmitter (memory-free path). The
+// bytes must equal the Python emitter's for every program the checker
+// accepts without E900; constructs outside the port set 'unsupported', so a
+// caller falls back to the Python compiler instead of trusting the output.
+//
+// Divergences from the Python emitter, all conservative (they can only emit a
+// checked operation where Python proves an unchecked one):
+// - Ranges are i64 pairs. Python uses unbounded integers; a range whose
+//   bound leaves i64 (any u64/usize range reaching 2**63, or an i64 product
+//   that overflows) is 'open' here and treated as the whole type, so exact()
+//   answers false for it.
+// - Float literals are not converted (no decimal-to-IEEE port yet): a
+//   program with one is unsupported.
+// - call_count_sums (SPEC "Additions bounded by call count") and the
+//   mask_tests rewrite are not ported: a program where they would fire is
+//   emitted with the checked/branching form instead.
+
+// Node kinds (parser.uni): 1 program, 2 fn, 3 param, 4 let, 5 return,
+// 6 number, 7 bool, 8 name, 9 call, 10 prefix, 11 binary.
+// Type codes (checker.uni): 1 i32 2 i64 3 u8 4 u32 5 u64 6 usize 7 f32
+// 8 f64 9 bool 11 void.
+
+type Range {
+    // True when a bound lies outside i64: the range is the whole type.
+    open: bool
+    low: i64
+    high: i64
+}
+
+type Binding {
+    name_token: usize
+    slot: u32
+}
+
+type SlotRange {
+    slot: u32
+    range: Range
+}
+
+type NumericLocal {
+    // 0 operand, 1 scratch, as direct_wasm.FunctionEmitter.numeric_local.
+    role: u8
+    index: u32
+    valtype: u8
+    slot: u32
+}
+
+// An inlined helper operand: a caller local, or the bytes of one constant or
+// local.get that replace every read of that parameter.
+type Operand {
+    raw: bool
+    slot: u32
+    start: usize
+    count: usize
+}
+
+export type Emitter {
+    param_count: u32
+    locals: List(u8)
+    env: List(Binding)
+    ranges: List(SlotRange)
+    numeric_locals: List(NumericLocal)
+    unsupported: bool
+}
+
+fn i64_max() -> i64 { return 9223372036854775807 }
+
+fn i64_min() -> i64 {
+    let base: i64 = -9223372036854775807
+    let one: i64 = 1
+    return base - one
+}
+
+fn open_range() -> Range { return Range { open: true, low: 0, high: 0 } }
+
+fn known(low: i64, high: i64) -> Range { return Range { open: false, low: low, high: high } }
+
+fn integer(code: u8) -> bool { return code >= 1 and code <= 6 }
+
+// Valtype of a scalar type code: bool is i32.
+fn valtype(code: u8) -> u8 {
+    if code == 9 { return 127 }
+    return wasm_type(code)
+}
+
+fn type_range(code: u8) -> Range {
+    if code == 1 { return known(-2147483648, 2147483647) }
+    if code == 2 { return known(i64_min(), i64_max()) }
+    if code == 3 { return known(0, 255) }
+    if code == 4 { return known(0, 4294967295) }
+    // u64 and usize reach 2**64 - 1.
+    return open_range()
+}
+
+// max(type.low, found.low), min(type.high, found.high), as value_range does.
+fn clamp(code: u8, found: Range) -> Range {
+    let bounds = type_range(code)
+    if found.open { return bounds }
+    if bounds.open {
+        mut low = found.low
+        if low < 0 { low = 0 }
+        if found.high < 0 { return open_range() }
+        return known(low, found.high)
+    }
+    mut low = bounds.low
+    if found.low > low { low = found.low }
+    mut high = bounds.high
+    if found.high < high { high = found.high }
+    return known(low, high)
+}
+
+fn add_fits(x: i64, y: i64) -> bool {
+    if y > 0 { return x <= i64_max() - y }
+    return x >= i64_min() - y
+}
+
+fn sub_fits(x: i64, y: i64) -> bool {
+    if y < 0 { return x <= i64_max() + y }
+    return x >= i64_min() + y
+}
+
+fn mul_fits(x: i64, y: i64) -> bool {
+    if x == 0 or y == 0 { return true }
+    if x == -1 { return y != i64_min() }
+    if y == -1 { return x != i64_min() }
+    if x > 0 and y > 0 { return x <= i64_max() / y }
+    if x > 0 and y < 0 { return y >= i64_min() / x }
+    if x < 0 and y > 0 { return x >= i64_min() / y }
+    return x >= i64_max() / y
+}
+
+type Product {
+    fits: bool
+    value: i64
+}
+
+fn product(x: i64, y: i64) -> Product {
+    if !mul_fits(x, y) { return Product { fits: false, value: 0 } }
+    return Product { fits: true, value: x * y }
+}
+
+// Source spelling helpers.
+fn same_spelling(source: []u8, tokens: []Token, a: usize, b: usize) -> bool {
+    let x = tokens[a]
+    let y = tokens[b]
+    if x.end - x.start != y.end - y.start { return false }
+    mut i: usize = 0
+    while i < x.end - x.start {
+        if source[x.start + i] != source[y.start + i] { return false }
+        i += 1
+    }
+    return true
+}
+
+fn token_length(tokens: []Token, index: usize) -> usize { return tokens[index].end - tokens[index].start }
+
+fn first_byte(source: []u8, tokens: []Token, index: usize) -> u8 { return source[tokens[index].start] }
+
+fn second_byte(source: []u8, tokens: []Token, index: usize) -> u8 {
+    if token_length(tokens, index) < 2 { return 0 }
+    return source[tokens[index].start + 1]
+}
+
+// Binary operator of a binary node's token: 1 + 2 - 3 * 4 / 5 % for
+// arithmetic, 11 == 12 != 13 < 14 <= 15 > 16 >= for comparisons, 21 and,
+// 22 or, 0 for anything else.
+fn binary_operator(source: []u8, tokens: []Token, index: usize) -> u8 {
+    let size = token_length(tokens, index)
+    let a = first_byte(source, tokens, index)
+    let b = second_byte(source, tokens, index)
+    if size == 1 {
+        if a == 43 { return 1 }
+        if a == 45 { return 2 }
+        if a == 42 { return 3 }
+        if a == 47 { return 4 }
+        if a == 37 { return 5 }
+        if a == 60 { return 13 }
+        if a == 62 { return 15 }
+        return 0
+    }
+    if size == 2 {
+        if a == 61 and b == 61 { return 11 }
+        if a == 33 and b == 61 { return 12 }
+        if a == 60 and b == 61 { return 14 }
+        if a == 62 and b == 61 { return 16 }
+        if a == 111 and b == 114 { return 22 }
+        return 0
+    }
+    if size == 3 and a == 97 and b == 110 { return 21 }
+    return 0
+}
+
+type Literal {
+    ok: bool
+    magnitude: u64
+}
+
+// Decimal integer literal value; ok is false for a float spelling.
+fn literal_value(source: []u8, tokens: []Token, index: usize) -> Literal {
+    let token = tokens[index]
+    mut value: u64 = 0
+    mut pos = token.start
+    while pos < token.end {
+        let byte = source[pos]
+        if byte >= 48 and byte <= 57 {
+            value = value * 10 + (byte - 48) as u64
+        } else if byte != 95 {
+            return Literal { ok: false, magnitude: 0 }
+        }
+        pos += 1
+    }
+    return Literal { ok: true, magnitude: value }
+}
+
+fn child(nodes: []Node, edges: []usize, index: usize, position: usize) -> usize {
+    return edges[nodes[index].first_child + position]
+}
+
+fn new_emitter(param_count: u32) -> !Emitter {
+    return Emitter { param_count: param_count, locals: try with_capacity(u8, 8),
+        env: try with_capacity(Binding, 8), ranges: try with_capacity(SlotRange, 4),
+        numeric_locals: try with_capacity(NumericLocal, 4), unsupported: false }
+}
+
+fn new_local(em: mut Emitter, valtype_code: u8) -> !u32 {
+    let index = em.param_count + len(u8, mut em.locals) as u32
+    try push(u8, mut em.locals, valtype_code)
+    return index
+}
+
+fn numeric_local(em: mut Emitter, role: u8, index: u32, valtype_code: u8) -> !u32 {
+    for entry in as_slice(NumericLocal, em.numeric_locals) {
+        if entry.role == role and entry.index == index and entry.valtype == valtype_code { return entry.slot }
+    }
+    let slot = try new_local(mut em, valtype_code)
+    try push(NumericLocal, mut em.numeric_locals, NumericLocal { role: role, index: index,
+        valtype: valtype_code, slot: slot })
+    return slot
+}
+
+fn lookup(source: []u8, tokens: []Token, em: mut Emitter, name_token: usize) -> i64 {
+    let bindings = as_slice(Binding, em.env)
+    mut i = bindings.len
+    while i > 0 {
+        i -= 1
+        if same_spelling(source, tokens, bindings[i].name_token, name_token) { return bindings[i].slot as i64 }
+    }
+    return -1
+}
+
+type FoundRange {
+    found: bool
+    range: Range
+}
+
+fn slot_range(em: mut Emitter, slot: u32) -> FoundRange {
+    let ranges = as_slice(SlotRange, em.ranges)
+    mut i = ranges.len
+    while i > 0 {
+        i -= 1
+        if ranges[i].slot == slot { return FoundRange { found: true, range: ranges[i].range } }
+    }
+    return FoundRange { found: false, range: open_range() }
+}
+
+// direct_wasm.FunctionEmitter.value_range for an integer-typed node.
+fn value_range(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u8,
+               em: mut Emitter, index: usize) -> Range {
+    let n = nodes[index]
+    let code = types[index]
+    if n.kind == 6 {
+        let parsed = literal_value(source, tokens, n.token_index)
+        if parsed.ok and parsed.magnitude <= i64_max() as u64 {
+            let value = parsed.magnitude as i64
+            return clamp(code, known(value, value))
+        }
+        return type_range(code)
+    }
+    if n.kind == 10 and first_byte(source, tokens, n.token_index) == 45 {
+        let inner = child(nodes, edges, index, 0)
+        if nodes[inner].kind == 6 {
+            let parsed = literal_value(source, tokens, nodes[inner].token_index)
+            if parsed.ok and parsed.magnitude <= i64_max() as u64 {
+                let value = 0 - parsed.magnitude as i64
+                return clamp(code, known(value, value))
+            }
+            if parsed.ok and parsed.magnitude == 9223372036854775808 {
+                return clamp(code, known(i64_min(), i64_min()))
+            }
+        }
+        return type_range(code)
+    }
+    if n.kind == 8 {
+        let slot = lookup(source, tokens, mut em, n.token_index)
+        if slot >= 0 {
+            let found = slot_range(mut em, slot as u32)
+            if found.found { return clamp(code, found.range) }
+        }
+        return type_range(code)
+    }
+    if n.kind == 11 {
+        let operator = binary_operator(source, tokens, n.token_index)
+        if operator >= 1 and operator <= 3 {
+            return clamp(code, exact_range(source, tokens, nodes, edges, types, mut em, index, operator))
+        }
+    }
+    return type_range(code)
+}
+
+// Range of the mathematical result of an integer +, - or *; open when a
+// bound leaves i64.
+fn exact_range(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u8,
+               em: mut Emitter, index: usize, operator: u8) -> Range {
+    let a = value_range(source, tokens, nodes, edges, types, mut em, child(nodes, edges, index, 0))
+    let b = value_range(source, tokens, nodes, edges, types, mut em, child(nodes, edges, index, 1))
+    if a.open or b.open { return open_range() }
+    if operator == 1 {
+        if !add_fits(a.low, b.low) or !add_fits(a.high, b.high) { return open_range() }
+        return known(a.low + b.low, a.high + b.high)
+    }
+    if operator == 2 {
+        if !sub_fits(a.low, b.high) or !sub_fits(a.high, b.low) { return open_range() }
+        return known(a.low - b.high, a.high - b.low)
+    }
+    let p1 = product(a.low, b.low)
+    let p2 = product(a.low, b.high)
+    let p3 = product(a.high, b.low)
+    let p4 = product(a.high, b.high)
+    if !p1.fits or !p2.fits or !p3.fits or !p4.fits { return open_range() }
+    mut low = p1.value
+    mut high = p1.value
+    if p2.value < low { low = p2.value }
+    if p3.value < low { low = p3.value }
+    if p4.value < low { low = p4.value }
+    if p2.value > high { high = p2.value }
+    if p3.value > high { high = p3.value }
+    if p4.value > high { high = p4.value }
+    return known(low, high)
+}
+
+// True when a checked +, - or * provably stays inside its result type.
+fn exact(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u8,
+         em: mut Emitter, index: usize, operator: u8) -> bool {
+    let code = types[index]
+    if !integer(code) or code == 3 { return false }
+    let result = exact_range(source, tokens, nodes, edges, types, mut em, index, operator)
+    if result.open { return false }
+    let bounds = type_range(code)
+    if bounds.open { return result.low >= 0 }
+    return bounds.low <= result.low and result.high <= bounds.high
+}
+
+// Typed constant for a literal magnitude, negated when 'negated'.
+fn literal(out: mut List(u8), em: mut Emitter, code: u8, magnitude: u64, negated: bool) -> !void {
+    if code == 7 or code == 8 {
+        em.unsupported = true
+        return
+    }
+    if valtype(code) == 127 {
+        if negated and magnitude != 0 { try i32_const(mut out, 4294967296 - magnitude) }
+        else { try i32_const(mut out, magnitude) }
+        return
+    }
+    if negated {
+        if magnitude == 9223372036854775808 { try i64_const(mut out, i64_min()) }
+        else { try i64_const(mut out, 0 - magnitude as i64) }
+        return
+    }
+    if magnitude > i64_max() as u64 {
+        try i64_const(mut out, i64_min() + (magnitude - 9223372036854775808) as i64)
+        return
+    }
+    try i64_const(mut out, magnitude as i64)
+    return
+}
+
+// "const" (1) or "local" (2) when code is exactly one constant or local.get, else 0.
+fn rereadable(code: []u8) -> u8 {
+    if code.len == 0 { return 0 }
+    let opcode = code[0]
+    let size = code.len
+    if opcode == 67 { if size == 5 { return 1 } return 0 }
+    if opcode == 68 { if size == 9 { return 1 } return 0 }
+    if opcode != 32 and opcode != 65 and opcode != 66 { return 0 }
+    if size < 2 or code[size - 1] >= 128 { return 0 }
+    mut i: usize = 1
+    while i + 1 < size {
+        if code[i] < 128 { return 0 }
+        i += 1
+    }
+    if opcode == 32 { return 2 }
+    return 1
+}
+
+fn parameter_count(form: ref Helper) -> u32 {
+    // Arithmetic and comparison helpers take two operands, negate one; a
+    // helper's stacked prefix is one local.get per operand.
+    if form.result == form.param_type and as_slice(u8, form.code).len == 3 and form.stack_ops {
+        let code = as_slice(u8, form.code)
+        if code[0] == 32 and code[1] == 0 and code[2] != 32 { return 1 }
+    }
+    return 2
+}
+
+// wasm_numeric.inline with operands that are caller locals or raw bytes.
+fn inline_body(form: ref Helper, operands: []Operand, raw: []u8, scratch: []u32, out: mut List(u8)) -> !void {
+    let code = as_slice(u8, form.code)
+    mut pos: usize = 0
+    while pos < code.len {
+        let opcode = code[pos]
+        pos += 1
+        if opcode == 32 or opcode == 33 or opcode == 34 {
+            mut index: u64 = 0
+            mut scale: u64 = 1
+            while code[pos] >= 128 {
+                index += (code[pos] - 128) as u64 * scale
+                scale *= 128
+                pos += 1
+            }
+            index += code[pos] as u64 * scale
+            pos += 1
+            if index < operands.len as u64 {
+                let operand = operands[index as usize]
+                if operand.raw {
+                    try append(mut out, raw[operand.start..operand.start + operand.count])
+                } else {
+                    try push(u8, mut out, opcode)
+                    try uleb(mut out, operand.slot as u64)
+                }
+            } else {
+                try push(u8, mut out, opcode)
+                try uleb(mut out, scratch[(index - operands.len as u64) as usize] as u64)
+            }
+        } else if opcode == 65 or opcode == 66 {
+            try push(u8, mut out, opcode)
+            while code[pos] >= 128 { try push(u8, mut out, code[pos]); pos += 1 }
+            try push(u8, mut out, code[pos])
+            pos += 1
+        } else if opcode == 4 {
+            try push(u8, mut out, opcode)
+            try push(u8, mut out, code[pos])
+            pos += 1
+        } else {
+            try push(u8, mut out, opcode)
+        }
+    }
+    return
+}
+
+fn scratch_slots(em: mut Emitter, form: ref Helper) -> !List(u32) {
+    mut scratch = try with_capacity(u32, 4)
+    mut i: u32 = 0
+    for local in as_slice(u8, form.locals) {
+        try push(u32, mut scratch, try numeric_local(mut em, 1, i, local))
+        i += 1
+    }
+    return move scratch
+}
+
+// FunctionEmitter.numeric with the operands already on the stack.
+fn numeric(em: mut Emitter, form: ref Helper, out: mut List(u8)) -> !void {
+    let count = parameter_count(form)
+    let code = as_slice(u8, form.code)
+    if form.stack_ops {
+        try append(mut out, code[(2 * count) as usize..code.len])
+        return
+    }
+    mut operands = try with_capacity(Operand, 2)
+    mut i: u32 = 0
+    while i < count {
+        let slot = try numeric_local(mut em, 0, i, form.param_type)
+        try push(Operand, mut operands, Operand { raw: false, slot: slot, start: 0, count: 0 })
+        i += 1
+    }
+    let scratch = try scratch_slots(mut em, form)
+    mut body = try with_capacity(u8, code.len + 8)
+    let none = [0]u8{}
+    try inline_body(form, as_slice(Operand, operands), none[0..0], as_slice(u32, scratch), mut body)
+    let slots = as_slice(Operand, operands)
+    // Spill in reverse; the first operand is kept on the stack with a tee
+    // when the body reads it first.
+    mut j = slots.len
+    while j > 1 {
+        j -= 1
+        try local_set(mut out, slots[j].slot)
+    }
+    mut first = try with_capacity(u8, 4)
+    try local_get(mut first, slots[0].slot)
+    let head = as_slice(u8, first)
+    let bytes = as_slice(u8, body)
+    mut starts = bytes.len >= head.len
+    if starts {
+        mut k: usize = 0
+        while k < head.len {
+            if bytes[k] != head[k] { starts = false }
+            k += 1
+        }
+    }
+    if starts {
+        try local_tee(mut out, slots[0].slot)
+        try append(mut out, bytes[head.len..bytes.len])
+    } else {
+        try local_set(mut out, slots[0].slot)
+        try append(mut out, bytes)
+    }
+    return
+}
+
+// FunctionEmitter.numeric_operands for two operand codes not yet emitted.
+fn numeric_operands(em: mut Emitter, form: ref Helper, left: []u8, right: []u8, out: mut List(u8)) -> !void {
+    let kind_left = rereadable(left)
+    let kind_right = rereadable(right)
+    let direct_left = kind_left == 1 or (kind_left == 2 and kind_right != 0)
+    let direct_right = kind_right == 1 or kind_right == 2
+    if form.stack_ops or !(direct_left or direct_right) {
+        try append(mut out, left)
+        try append(mut out, right)
+        try numeric(mut em, form, mut out)
+        return
+    }
+    // Raw operand bytes live in one buffer: left, then right.
+    mut raw = try with_capacity(u8, left.len + right.len)
+    try append(mut raw, left)
+    try append(mut raw, right)
+    mut operands = try with_capacity(Operand, 2)
+    mut sets = try with_capacity(u32, 2)
+    if direct_left {
+        try push(Operand, mut operands, Operand { raw: true, slot: 0, start: 0, count: left.len })
+    } else {
+        let slot = try numeric_local(mut em, 0, 0, form.param_type)
+        try append(mut out, left)
+        try push(u32, mut sets, slot)
+        try push(Operand, mut operands, Operand { raw: false, slot: slot, start: 0, count: 0 })
+    }
+    if direct_right {
+        try push(Operand, mut operands, Operand { raw: true, slot: 0, start: left.len, count: right.len })
+    } else {
+        let slot = try numeric_local(mut em, 0, 1, form.param_type)
+        try append(mut out, right)
+        try push(u32, mut sets, slot)
+        try push(Operand, mut operands, Operand { raw: false, slot: slot, start: 0, count: 0 })
+    }
+    let pending = as_slice(u32, sets)
+    mut j = pending.len
+    while j > 0 {
+        j -= 1
+        try local_set(mut out, pending[j])
+    }
+    let scratch = try scratch_slots(mut em, form)
+    try inline_body(form, as_slice(Operand, operands), as_slice(u8, raw), as_slice(u32, scratch), mut out)
+    return
+}
+
+fn function_index(source: []u8, tokens: []Token, nodes: []Node, functions: []usize, name_token: usize) -> i64 {
+    mut i: usize = 0
+    while i < functions.len {
+        if same_spelling(source, tokens, nodes[functions[i]].aux_token_index, name_token) { return i as i64 }
+        i += 1
+    }
+    return -1
+}
+
+fn expr(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u8, functions: []usize,
+        em: mut Emitter, index: usize, out: mut List(u8)) -> !void {
+    if em.unsupported { return }
+    let n = nodes[index]
+    let code = types[index]
+    if n.kind == 6 {
+        let value = literal_value(source, tokens, n.token_index)
+        if !value.ok { em.unsupported = true; return }
+        try literal(mut out, mut em, code, value.magnitude, false)
+        return
+    }
+    if n.kind == 7 {
+        try i32_const(mut out, n.value_code as u64)
+        return
+    }
+    if n.kind == 8 {
+        let slot = lookup(source, tokens, mut em, n.token_index)
+        if slot < 0 { em.unsupported = true; return }
+        try local_get(mut out, slot as u32)
+        return
+    }
+    if n.kind == 10 {
+        let inner = child(nodes, edges, index, 0)
+        if first_byte(source, tokens, n.token_index) == 33 {
+            try expr(source, tokens, nodes, edges, types, functions, mut em, inner, mut out)
+            try push(u8, mut out, 69)
+            return
+        }
+        if nodes[inner].kind == 6 {
+            let value = literal_value(source, tokens, nodes[inner].token_index)
+            if !value.ok { em.unsupported = true; return }
+            try literal(mut out, mut em, code, value.magnitude, true)
+            return
+        }
+        if code == 7 or code == 8 {
+            try expr(source, tokens, nodes, edges, types, functions, mut em, inner, mut out)
+            let form = try negate(code)
+            try numeric(mut em, ref form, mut out)
+            return
+        }
+        try literal(mut out, mut em, code, 0, false)
+        try expr(source, tokens, nodes, edges, types, functions, mut em, inner, mut out)
+        let form = try arithmetic(2, code)
+        try numeric(mut em, ref form, mut out)
+        return
+    }
+    if n.kind == 11 {
+        let left = child(nodes, edges, index, 0)
+        let right = child(nodes, edges, index, 1)
+        let operator = binary_operator(source, tokens, n.token_index)
+        if operator == 21 or operator == 22 {
+            try expr(source, tokens, nodes, edges, types, functions, mut em, left, mut out)
+            try push(u8, mut out, 4)
+            try push(u8, mut out, 127)
+            if operator == 21 {
+                try expr(source, tokens, nodes, edges, types, functions, mut em, right, mut out)
+                try push(u8, mut out, 5)
+                try i32_const(mut out, 0)
+            } else {
+                try i32_const(mut out, 1)
+                try push(u8, mut out, 5)
+                try expr(source, tokens, nodes, edges, types, functions, mut em, right, mut out)
+            }
+            try push(u8, mut out, 11)
+            return
+        }
+        mut operand_type = types[left]
+        if operand_type == 9 { operand_type = 1 }
+        if operator >= 11 and operator <= 16 {
+            try expr(source, tokens, nodes, edges, types, functions, mut em, left, mut out)
+            try expr(source, tokens, nodes, edges, types, functions, mut em, right, mut out)
+            let form = try comparison(operator - 10, operand_type)
+            try numeric(mut em, ref form, mut out)
+            return
+        }
+        if operator == 0 { em.unsupported = true; return }
+        if operator <= 3 and exact(source, tokens, nodes, edges, types, mut em, index, operator) {
+            try expr(source, tokens, nodes, edges, types, functions, mut em, left, mut out)
+            try expr(source, tokens, nodes, edges, types, functions, mut em, right, mut out)
+            // i32.add/sub/mul are 106-108, i64 124-126.
+            if valtype(code) == 126 { try push(u8, mut out, 123 + operator) }
+            else { try push(u8, mut out, 105 + operator) }
+            return
+        }
+        mut left_code = try with_capacity(u8, 16)
+        try expr(source, tokens, nodes, edges, types, functions, mut em, left, mut left_code)
+        mut right_code = try with_capacity(u8, 16)
+        try expr(source, tokens, nodes, edges, types, functions, mut em, right, mut right_code)
+        let form = try arithmetic(operator, code)
+        try numeric_operands(mut em, ref form, as_slice(u8, left_code), as_slice(u8, right_code), mut out)
+        return
+    }
+    if n.kind == 9 {
+        let callee = child(nodes, edges, index, 0)
+        mut position: usize = 1
+        while position < n.child_count {
+            try expr(source, tokens, nodes, edges, types, functions, mut em, child(nodes, edges, index, position), mut out)
+            position += 1
+        }
+        let target = function_index(source, tokens, nodes, functions, nodes[callee].token_index)
+        if target < 0 { em.unsupported = true; return }
+        try call(mut out, target as u32)
+        return
+    }
+    em.unsupported = true
+    return
+}
+
+fn statement(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u8, functions: []usize,
+             em: mut Emitter, index: usize, out: mut List(u8)) -> !void {
+    if em.unsupported { return }
+    let n = nodes[index]
+    if n.kind == 4 {
+        let value = child(nodes, edges, index, 0)
+        try expr(source, tokens, nodes, edges, types, functions, mut em, value, mut out)
+        mut code = n.type_code
+        if code == 0 { code = types[value] }
+        // Lets are immutable in this subset, so the local keeps the range of
+        // its initializer.
+        let has_range = integer(code)
+        mut found = open_range()
+        if has_range { found = value_range(source, tokens, nodes, edges, types, mut em, value) }
+        let slot = try new_local(mut em, valtype(code))
+        try push(Binding, mut em.env, Binding { name_token: n.token_index, slot: slot })
+        if has_range { try push(SlotRange, mut em.ranges, SlotRange { slot: slot, range: found }) }
+        try local_set(mut out, slot)
+        return
+    }
+    if n.kind == 5 {
+        if n.child_count == 1 {
+            try expr(source, tokens, nodes, edges, types, functions, mut em, child(nodes, edges, index, 0), mut out)
+        }
+        try push(u8, mut out, 15)
+        return
+    }
+    em.unsupported = true
+    return
+}
+
+export type EmittedFunction {
+    params: List(u8)
+    result: u8
+    locals: List(u8)
+    code: List(u8)
+    unsupported: bool
+}
+
+// One function's body as the Python emitter leaves it before inlining:
+// statements, then unreachable for a non-void function.
+export fn emit_function(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u8,
+                        functions: []usize, fn_node: usize) -> !EmittedFunction {
+    let f = nodes[fn_node]
+    let param_count = f.value_code
+    mut em = try new_emitter(param_count as u32)
+    mut params = try with_capacity(u8, param_count)
+    mut i: usize = 0
+    while i < param_count {
+        let p = nodes[child(nodes, edges, fn_node, i)]
+        try push(u8, mut params, valtype(p.type_code))
+        try push(Binding, mut em.env, Binding { name_token: p.token_index, slot: i as u32 })
+        i += 1
+    }
+    mut code = try with_capacity(u8, 64)
+    while i < f.child_count {
+        try statement(source, tokens, nodes, edges, types, functions, mut em, child(nodes, edges, fn_node, i), mut code)
+        i += 1
+    }
+    mut result: u8 = 0
+    if f.type_code != 11 {
+        result = valtype(f.type_code)
+        try push(u8, mut code, 0)
+    }
+    let declared = as_slice(u8, em.locals)
+    mut locals = try with_capacity(u8, declared.len)
+    for local in declared { try push(u8, mut locals, local) }
+    return EmittedFunction { params: move params, result: result, locals: move locals,
+        code: move code, unsupported: em.unsupported }
+}
