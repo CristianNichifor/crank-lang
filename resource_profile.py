@@ -18,7 +18,7 @@ _ALLOCATION_INTRINSICS = {
     "arena", "arena_reserve", "arena_remaining", "arena_reset",
 } | (BUFFER_MUTATION_INTRINSICS - BUFFER_INDEXED_MUTATION_INTRINSICS)
 _HOST_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file", "__time_monotonic_ns",
-                    "allocator_read_stdin", "allocator_read_host_file"}
+                    "allocator_read_stdin", "allocator_read_host_file", "os.args", "os.env"}
 PROFILE_ARTIFACT = "module.profile.json"
 MEMORY_ARTIFACT = "module.memory.json"
 WASM_PAGE_BYTES = 65536

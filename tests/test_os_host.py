@@ -1,0 +1,114 @@
+"""os.args / os.env: interpreter, native, Clang Wasm, Direct Wasm and --wasi agree."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from check_wasi import wasi_command  # noqa: E402
+
+PROGRAM = """fn unset() -> !Buffer(u8) { return fail("environment variable not set") }
+fn show() -> !void using IO {
+    let args = try os.args()
+    print("args", args.len)
+    try write_stdout(args)
+    let value = try os.env("UNI_OS_TEST")
+    print("env", value.len)
+    try write_stdout(value)
+    print("")
+    let key = [3]u8 {85, 78, 73}
+    if os.env(key) == unset() { print("missing") }
+    return
+}
+fn main() -> !void {
+    with IO = IO {} { try show() }
+    assert_eq(live_allocations(), 0)
+    return
+}
+"""
+ARGS = ("a", "b c", "")
+VALUE = b"h\xc3\xa9llo".decode()
+ENV = (("UNI_OS_TEST", VALUE),)
+EXPECTED = b"args 7\na\x00b c\x00\x00env 6\nh\xc3\xa9llo\nmissing\n"
+# The env-import runner collects text and byte output in program order.
+ENV_RUNNER = """
+import {instantiate} from %s;
+import {readFileSync} from 'node:fs';
+const [path, env, ...args] = process.argv.slice(1);
+const out = [];
+const instance = await instantiate(readFileSync(path), text => out.push(Buffer.from(text)),
+  {args, env: JSON.parse(env), write: view => { out.push(Buffer.from(view)); return 0; }});
+const status = instance.exports.uni_run();
+process.stdout.write(Buffer.concat(out));
+process.exitCode = status;
+"""
+
+
+def build(source, out, *extra):
+    return subprocess.run([sys.executable, str(ROOT / "uni.py"), "build", str(source), "-o", str(out), *extra],
+                          capture_output=True, text=True, timeout=300)
+
+
+class OsHost(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.scratch = tempfile.TemporaryDirectory()
+        cls.dir = Path(cls.scratch.name)
+        cls.source = cls.dir / "os.uni"
+        cls.source.write_text(PROGRAM)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.scratch.cleanup()
+
+    def test_interpreter(self):
+        env = {**os.environ, "UNI_OS_TEST": VALUE}
+        result = subprocess.run([sys.executable, str(ROOT / "uni.py"), "run", str(self.source)],
+                                capture_output=True, env=env, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # The interpreter host has no program arguments.
+        self.assertTrue(result.stdout.startswith(b"args 0\nenv 6\nh\xc3\xa9llo\nmissing\n"), result.stdout)
+
+    def test_native(self):
+        self.assertEqual(build(self.source, self.dir / "native", "--target", "native").returncode, 0)
+        run = subprocess.run([str(self.dir / "native" / "program"), *ARGS], capture_output=True,
+                             env={**os.environ, **dict(ENV)})
+        self.assertEqual((run.returncode, run.stdout), (0, EXPECTED))
+
+    def test_wasm_env_imports(self):
+        for backend in ("clang", "direct"):
+            with self.subTest(backend=backend):
+                out = self.dir / backend
+                result = build(self.source, out, "--target", "wasm", "--wasm-backend", backend)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                runner = ENV_RUNNER % json.dumps((ROOT / "wasm-runtime.mjs").as_uri())
+                run = subprocess.run(["node", "--input-type=module", "-e", runner, str(out / "module.wasm"),
+                                      json.dumps(dict(ENV)), *ARGS], capture_output=True)
+                self.assertEqual((run.returncode, run.stdout), (0, EXPECTED), run.stderr)
+
+    def test_wasi(self):
+        for backend in ("clang", "direct"):
+            with self.subTest(backend=backend):
+                out = self.dir / ("wasi-" + backend)
+                result = build(self.source, out, "--target", "wasm", "--wasi", "--wasm-backend", backend)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                run = subprocess.run(wasi_command(out / "module.wasm", ARGS, ENV), capture_output=True)
+                self.assertEqual((run.returncode, run.stdout), (0, EXPECTED), run.stderr)
+
+    def test_requires_io_capability(self):
+        source = self.dir / "noio.uni"
+        source.write_text("fn main() -> !void {\n    let a = try os.args()\n    return\n}\n")
+        result = subprocess.run([sys.executable, str(ROOT / "uni.py"), "check", str(source)],
+                                capture_output=True, text=True, timeout=120)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("E140", result.stdout + result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

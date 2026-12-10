@@ -19,7 +19,11 @@ IMPORTS = {
     "file_read": (("i32", "i32", "i32"), "i32"),
     "file_write": (("i32", "i32", "i32"), "i32"),
     "file_close": (("i32",), "i32"),
+    "args": (("i32", "i32"), "i32"),
+    "env": (("i32", "i32", "i32", "i32"), "i32"),
 }
+OS_QUERIES = {"os.args": "args", "os.env": "env"}
+OS_MESSAGES = ("environment variable not set", "host query failed", "allocation failed")
 
 
 def install_io_imports(backend):
@@ -69,6 +73,10 @@ def install_io_imports(backend):
         elif name in {"write_stdout", "write_stderr"}:
             needed.add("write_bytes" if name == "write_stdout" else "write_error")
             backend.intern_string("output write failed", node)
+        elif name in OS_QUERIES:
+            needed.add(OS_QUERIES[name])
+            for message in OS_MESSAGES:
+                backend.intern_string(message, node)
 
     floats = sorted(int(ty.name[1:]) for ty in printed if ty.name in {"f32", "f64"})
     # A build that can recompile (uni.py build) prints floats with the compiled
@@ -83,7 +91,10 @@ def install_io_imports(backend):
         needed.discard("number")
 
     if getattr(backend, "wasi", False):
+        from wasi_os import import_wasi_os
         from wasi_target import install_wasi_io
+        backend.wasi_os_needed = needed & {"args", "env"}
+        import_wasi_os(backend, backend.wasi_os_needed)
         backend.io_imports = install_wasi_io(backend, needed, main or backend.io_calls[0][1])
     else:
         backend.io_imports = {name: backend.module.import_function("env", name, *signature)
@@ -229,7 +240,46 @@ def set_error(backend, out, ty, message):
     return code + out + const(len(data), "i64") + memory_op("i64.store", offset=offset + string.offset("len"))
 
 
+def install_os_helpers(backend):
+    """collect(out, name, count): size the host payload, allocate it exactly, then fill it."""
+    if getattr(backend, "wasi", False) and backend.wasi_os_needed:
+        from wasi_os import install_wasi_os
+        backend.io_imports.update(install_wasi_os(backend, backend.wasi_os_needed))
+    ty = Ty("error", Ty("buffer", Ty("u8")))
+    layout = backend.layouts.layout(Ty("buffer", Ty("u8")), "wasm32")
+    payload = backend.layouts.layout(ty, "wasm32").offset("value")
+    alloc = backend.allocator
+    backend.os_collect = {}
+    for kind in ("args", "env"):
+        if kind not in backend.io_imports:
+            continue
+        out, name, count, total, data = range(5)
+        prefix = local_get(name) + local_get(count) if kind == "env" else b""
+        query = call(backend.io_imports[kind])
+
+        def fail(message):
+            return set_error(backend, local_get(out), ty, message) + OP["return"]
+
+        code = prefix + const(0, "i32") + const(0, "i32") + query + local_tee(total)
+        code += const(-1, "i32") + OP["i32.eq"] + OP["if"] + BLOCK_VOID + fail(OS_MESSAGES[0]) + OP["end"]
+        code += local_get(total) + const(0, "i32") + OP["i32.lt_s"] + OP["if"] + BLOCK_VOID + fail(OS_MESSAGES[1]) + OP["end"]
+        code += local_get(total) + OP["i32.eqz"] + OP["if"] + BLOCK_VOID + OP["return"] + OP["end"]
+        code += local_get(total) + const(CAP, "i32") + OP["i32.gt_u"] + OP["if"] + BLOCK_VOID + fail(OS_MESSAGES[2]) + OP["end"]
+        code += local_get(total) + OP["i64.extend_i32_u"] + call(alloc.allocate) + local_tee(data)
+        code += OP["i32.eqz"] + OP["if"] + BLOCK_VOID + fail(OS_MESSAGES[2]) + OP["end"]
+        code += prefix + local_get(data) + local_get(total) + query + local_get(total) + OP["i32.ne"]
+        code += OP["if"] + BLOCK_VOID + local_get(data) + call(alloc.release) + fail(OS_MESSAGES[1]) + OP["end"]
+        code += local_get(out) + local_get(data) + memory_op("i32.store", offset=payload + layout.offset("data"))
+        code += local_get(out) + local_get(total) + OP["i64.extend_i32_u"] + memory_op("i64.store", offset=payload + layout.offset("len"))
+        code += local_get(out) + local_get(total) + OP["i64.extend_i32_u"] + memory_op("i64.store", offset=payload + layout.offset("capacity"))
+        index = backend.module.declare_function(("i32", "i32", "i32"), None)
+        backend.module.define_function(index, ("i32", "i32"), code)
+        backend.os_collect[kind] = index
+
+
 def install_io_helpers(backend):
+    if "args" in backend.io_imports or "env" in backend.io_imports or getattr(backend, "wasi_os_needed", None):
+        install_os_helpers(backend)
     if "read" in backend.io_imports:
         backend.read_all = read_all_helper(backend, backend.io_imports["read"], with_handle=False)
     if "file_read" in backend.io_imports:
@@ -431,6 +481,15 @@ def emit_io(emitter, node):
         return code + result
     if name in {"read_host_file", "write_host_file", "allocator_read_host_file"}:
         return emit_file(emitter, name, args, result, ty)
+    if name in OS_QUERIES:
+        collect = call(backend.os_collect[OS_QUERIES[name]])
+        if name == "os.args":
+            return emitter.zero(result, ty) + result + const(0, "i32") + const(0, "i32") + collect + result
+        source = args[0].attrs["resolved"]
+        code, value = emitter.capture(emitter.expr(args[0]), source)
+        code += emitter.zero(result, ty) + result + emitter.data(local_get(value), source)
+        code += emitter.length(local_get(value), source) + OP["i32.wrap_i64"]
+        return code + collect + result
 
     source = args[0].attrs["resolved"]
     code, value = emitter.capture(emitter.expr(args[0]), source)

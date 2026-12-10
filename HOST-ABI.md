@@ -36,6 +36,17 @@ themselves; the low-level instance facade does not have manifest type informatio
 | `file_close` | `(i32 handle) -> i32` | Close the handle; zero for success, nonzero for failure. |
 
 The four `file_*` imports exist only in modules that call `core.fs`.
+| `args` | `(i32 pointer, i32 capacity) -> i32` | Program arguments after the program name, each followed by NUL; return the full length (negative for failure) and copy at most capacity bytes. |
+| `env` | `(i32 name, i32 name_length, i32 pointer, i32 capacity) -> i32` | Value of the named environment variable; return its full length, -1 when unset, -2 for failure, and copy at most capacity bytes. |
+
+`os.args()` and `os.env(name)` require the `IO` capability like `read_stdin` and
+return `!Buffer(u8)` in the default allocation domain. The guest asks for the
+length with capacity zero, allocates exactly that many bytes and fills them with a
+second call; a length change between the calls is `host query failed`. An unset
+variable is `environment variable not set`. Programs that do not call them import
+neither function and their artifacts are unchanged. JavaScript hosts supply
+`io.args` (strings) and `io.env` (an object); native builds read `argv` and
+`environ`; the interpreter sees no arguments and its process environment.
 
 `write_bytes` does not return a partial-write count. Adapters backed by partial-write
 APIs must complete the write or report failure. Binary output must not pass through
@@ -111,8 +122,9 @@ byte-identical to before.
 `--wasi` on both Wasm backends, runs each under Wasmtime (the pinned Python
 package, else the `wasmtime` CLI, else Node's `node:wasi` through
 `tools/wasi-run.mjs`) with the same stdin, and compares stdout and exit status.
-Program arguments and environment (`args_get`, `environ_get`) are not wired:
-the language has no intrinsic for them yet.
+`os.args` and `os.env` map onto `args_sizes_get`/`args_get` and
+`environ_sizes_get`/`environ_get`, imported only when a program calls them; the
+scratch copy of the host tables is released before the call returns.
 
 ## Scope and future adapters
 

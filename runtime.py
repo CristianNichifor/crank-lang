@@ -256,6 +256,10 @@ class Interpreter:
         self.output = output
         self.input_reader = input_reader
         self.byte_writer = byte_writer
+        import os as host_os
+        # Host data for os.args / os.env; embedders may replace both before run().
+        self.program_args = ()
+        self.environment = dict(host_os.environb)
         self.scopes = [{}]
         self.capabilities = []
         self.type_maps = [{}]
@@ -1049,6 +1053,18 @@ class Interpreter:
                 self.live+=1
                 self.heap_take(result, capacity)
             self.transfer(result,self.resource_scopes[-1])
+            return Result(result)
+        if name in {"os.args", "os.env"}:
+            if name == "os.args":
+                raw = b"".join(bytes(arg) + b"\0" for arg in self.program_args)
+            else:
+                key = self.expr(args[0])
+                raw = self.environment.get(key.encode("utf-8") if isinstance(key, str) else bytes(key))
+                if raw is None: return Result(error="environment variable not set")
+            if len(raw) > 64*1024*1024: return Result(error="allocation failed")
+            result = Buffer(list(raw))
+            if raw: self.live += 1
+            self.transfer(result, self.resource_scopes[-1])
             return Result(result)
         if name == "write_stdout":
             import sys

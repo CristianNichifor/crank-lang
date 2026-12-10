@@ -28,6 +28,7 @@ from compiler_profile import phase
 from native_freestanding import (build_freestanding_native, literal_count, proven_operator, reject_trap_site,
                                  reject_kernel_atomics, reject_kernel_providers)
 from c_memory_limit import apply_memory_limit
+from os_host import OS_HOST_C, uses_os_host
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
                               has_wasm_evidence, prepare_freestanding, validate_profile, validate_wasm_memory_pages,
                               validate_memory_limit, resolve_wasm_memory_pages, memory_limit_pages,
@@ -1245,6 +1246,16 @@ class CBackend(NativeBoundsFacts):
             self.line(f"{result}.value.capacity={result}.value.len;")
             self.line(f"{result}.failed={result}.error.len != 0;")
             return result
+        if name in {"os.args", "os.env"}:
+            result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
+            if name == "os.args":
+                self.line(f"{result}.error=uni_os_args(&{result}.value.data,&{result}.value.len);")
+            else:
+                key=self.expr(args[0])
+                self.line(f"{result}.error=uni_os_env((const uni_u8 *)({key}).data,(uni_u32){self.length(key,self.ty(args[0]))},&{result}.value.data,&{result}.value.len);")
+            self.line(f"{result}.value.capacity={result}.value.len;")
+            self.line(f"{result}.failed={result}.error.len != 0;")
+            return result
         if name == "allocator_read_stdin":
             authority = self.place(args[0].children[0])
             result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
@@ -2227,7 +2238,10 @@ class CBackend(NativeBoundsFacts):
             guard = ("uni_provider_entry_guard(&uni_native_provider_runtime); " if self.provider_enabled else
                      "if (uni_foreign_depth) uni_trap(); " if self.foreign_functions else "")
             bodies.append("int uni_run(void) { " + guard + entry + " }")
-            bodies.append("#ifndef __wasm__\nint main(void) { return uni_run(); }\n#endif")
+            if uses_os_host(bodies):
+                bodies.append("#ifndef __wasm__\nint main(int argc, char **argv) { uni_os_argc = argc; uni_os_argv = argv; return uni_run(); }\n#endif")
+            else:
+                bodies.append("#ifndef __wasm__\nint main(void) { return uni_run(); }\n#endif")
             manifest["__run"]={"symbol":"uni_run","params":[],"return":"i32"}
         for i,fn in enumerate(self.ir.tests):
             manifest[f"__test_{i}"]={"symbol":"uni_"+fn.value,"params":[],"return":"void","test_name":fn.attrs["test_name"]}
@@ -2260,6 +2274,8 @@ class CBackend(NativeBoundsFacts):
             header += "\n" + (Path(__file__).parent / "c_arena_read_runtime.h").read_text()
         if getattr(self, "uses_files", False):
             header += "\n" + (Path(__file__).parent / "c_files_runtime.h").read_text()
+        if uses_os_host(bodies):
+            header += OS_HOST_C
         if self.foreign_functions:
             if not self.provider_enabled:
                 header += "\n#include <stdint.h>\n#include <errno.h>\n#if defined(__wasm__) && !defined(__wasm_atomics__)\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE\n#else\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE _Thread_local\n#endif\n/* Foreign calls this runtime is inside on this thread (INTEROP-DESIGN A.3). */\nUNI_FOREIGN_DEPTH_STORAGE unsigned uni_foreign_depth UNI_RUNTIME_INIT(= 0);\n"
