@@ -1,4 +1,4 @@
-"""Validate the two command-line workloads, then benchmark their frozen binaries."""
+"""Validate the command-line workloads, then benchmark their frozen binaries."""
 import argparse
 import base64
 from collections import Counter
@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -23,6 +24,10 @@ from modules import compile_path
 
 ROOT = Path(__file__).resolve().parent
 SOURCES = {'expressions': 'expression-evaluator', 'packets': 'packet-report'}
+# Standard competitor workloads; kept apart from SOURCES, which frozen-baseline
+# experiments (scalar locals, error results) iterate.
+STANDARD = {'nbody': 'nbody', 'binary-trees': 'binary-trees', 'word-count': 'word-count'}
+WORKLOADS = {**SOURCES, **STANDARD}
 WASM = ('clang-wasm', 'direct-wasm')
 NATIVE = ('unified-release', 'c', 'rust', 'go')
 SIZES = ('small', 'medium', 'large')
@@ -115,6 +120,130 @@ def packets():
     return cases
 
 
+NBODY_PLANETS = (
+    (4.84143144246472090e+00, -1.16032004402742839e+00, -1.03622044471123109e-01,
+     1.66007664274403694e-03, 7.69901118419740425e-03, -6.90460016972063023e-05, 9.54791938424326609e-04),
+    (8.34336671824457987e+00, 4.12479856412430479e+00, -4.03523417114321381e-01,
+     -2.76742510726862411e-03, 4.99852801234917238e-03, 2.30417297573763929e-05, 2.85885980666130812e-04),
+    (1.28943695621391310e+01, -1.51111514016986312e+01, -2.23307578892655734e-01,
+     2.96460137564761618e-03, 2.37847173959480950e-03, -2.96589568540237556e-05, 4.36624404335156298e-05),
+    (1.53796971148509165e+01, -2.59193146099879641e+01, 1.79258772950371181e-01,
+     2.68067772490389322e-03, 1.62824170038242295e-03, -9.51592254519715870e-05, 5.15138902046611451e-05),
+)
+
+
+def nbody_energies(steps):
+    """Python float is IEEE binary64; the operation order matches every port."""
+    pi = 3.141592653589793
+    bodies = [[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 4.0 * pi * pi]]
+    bodies += [[x, y, z, vx * 365.24, vy * 365.24, vz * 365.24, m * (4.0 * pi * pi)]
+               for x, y, z, vx, vy, vz, m in NBODY_PLANETS]
+    px = py = pz = 0.0
+    for b in bodies:
+        px += b[3] * b[6]
+        py += b[4] * b[6]
+        pz += b[5] * b[6]
+    sun = bodies[0]
+    sun[3], sun[4], sun[5] = -px / sun[6], -py / sun[6], -pz / sun[6]
+
+    def energy():
+        e = 0.0
+        for i, a in enumerate(bodies):
+            e += 0.5 * a[6] * (a[3] * a[3] + a[4] * a[4] + a[5] * a[5])
+            for b in bodies[i + 1:]:
+                dx, dy, dz = a[0] - b[0], a[1] - b[1], a[2] - b[2]
+                e -= a[6] * b[6] / math.sqrt(dx * dx + dy * dy + dz * dz)
+        return int(e * 1000000000.0)
+
+    before = energy()
+    pairs = [(a, b) for i, a in enumerate(bodies) for b in bodies[i + 1:]]
+    for _ in range(steps):
+        for a, b in pairs:
+            dx, dy, dz = a[0] - b[0], a[1] - b[1], a[2] - b[2]
+            d2 = dx * dx + dy * dy + dz * dz
+            mag = 0.01 / (d2 * math.sqrt(d2))
+            mi, mj = a[6] * mag, b[6] * mag
+            a[3] -= dx * mj
+            a[4] -= dy * mj
+            a[5] -= dz * mj
+            b[3] += dx * mi
+            b[4] += dy * mi
+            b[5] += dz * mi
+        for b in bodies:
+            b[0] += 0.01 * b[3]
+            b[1] += 0.01 * b[4]
+            b[2] += 0.01 * b[5]
+    return before, energy()
+
+
+def count_failures(limit_digits, too_large):
+    return [Case(name, wire, b'error\n', 1) for name, wire in {
+        'empty-input': b'', 'only-newline': b'\n', 'sign': b'+5', 'space': b'5 ',
+        'two-newlines': b'5\n\n', 'too-many-digits': b'0' * (limit_digits + 1), 'too-large': too_large,
+    }.items()]
+
+
+def nbody():
+    cases = []
+    for name, steps in [*zip(SIZES, (1000, 20000, 200000)), ('tiny', 10), ('zero', 0)]:
+        before, after = nbody_energies(steps)
+        cases.append(Case(name, f'{steps}\n'.encode(), f'{before} {after}\n'.encode()))
+    cases.append(Case('no-newline', b'000000003', ('%d %d\n' % nbody_energies(3)).encode()))
+    return cases + count_failures(9, b'100000001')
+
+
+def binary_trees_output(n):
+    nodes = lambda depth: 2 ** (depth + 1) - 1  # a perfect tree of this depth
+    lines = [f'stretch tree of depth {n + 1} check {nodes(n + 1)}']
+    for depth in range(4, n + 1, 2):
+        iterations = 2 ** (n - depth + 4)
+        lines.append(f'{iterations} trees of depth {depth} check {iterations * nodes(depth)}')
+    lines.append(f'long lived tree of depth {n} check {nodes(n)}')
+    return ('\n'.join(lines) + '\n').encode()
+
+
+def binary_trees():
+    cases = [Case(name, f'{n}\n'.encode(), binary_trees_output(n))
+             for name, n in [*zip(SIZES, (8, 14, 17)), ('tiny', 4), ('odd', 5)]]
+    cases.append(Case('no-newline', b'04', binary_trees_output(4)))
+    return cases + count_failures(2, b'21') + [Case('too-small', b'3', b'error\n', 1)]
+
+
+def word_count_case(name, wire):
+    words = wire.split()
+    counts = Counter(words)
+    output = (f'words {len(words)} distinct {len(counts)} max {max(counts.values(), default=0)} '
+              f'squares {sum(c * c for c in counts.values())}\n').encode()
+    return Case(name, wire, output)
+
+
+def word_count():
+    cases = []
+    for i, (name, count) in enumerate(zip(SIZES, (1000, 100000, 1000000))):
+        rng = random.Random(SEED + i)
+        letters = bytes(range(33, 127))
+        vocabulary = [bytes(rng.choices(letters, k=rng.randint(1, 12))) for _ in range(20000)]
+        # Log-uniform ranks give a few frequent words and a long tail.
+        picks = [vocabulary[int(len(vocabulary) ** rng.random()) - 1] for _ in range(count)]
+        separators = [b' ', b' ', b'\n', b'\t', b'\r\n', b'  ']
+        cases.append(word_count_case(name, b''.join(w + rng.choice(separators) for w in picks)))
+    cases += [word_count_case('empty', b''), word_count_case('blank', b' \r\n\t '),
+              word_count_case('tiny', b'a bb a\nccc bb a'), word_count_case('edges', b'!~ ~! !~')]
+    for name, wire in {'non-ascii': b'ok \xc3\xa9', 'control': b'a\x00b', 'delete': b'a \x7f',
+                       'vertical-tab': b'a\x0bb', 'form-feed': b'a\x0cb'}.items():
+        cases.append(Case(name, wire, b'error\n', 1))
+    return cases
+
+
+GENERATORS = {'expressions': expressions, 'packets': packets, 'nbody': nbody,
+              'binary-trees': binary_trees, 'word-count': word_count}
+
+
+def interpreted(workload, case):
+    # Standard workloads run their timed sizes only when compiled.
+    return len(case.data) <= 2048 and (workload in SOURCES or case.name not in SIZES)
+
+
 def command(args, *, data=None, env=None, check=True, timeout=120):
     result = subprocess.run(args, cwd=ROOT, env=env, input=data, capture_output=True, timeout=timeout)
     if check and result.returncode:
@@ -130,7 +259,7 @@ def frontend(source):
 
 
 def build_commands(workload, dest, tools):
-    source = ROOT / 'examples' / (SOURCES[workload] + '.uni')
+    source = ROOT / 'examples' / (WORKLOADS[workload] + '.uni')
     port = ROOT / 'benchmarks/programs' / workload
     uni = [sys.executable, str(ROOT / 'uni.py'), 'build', str(source)]
     commands = {
@@ -142,7 +271,7 @@ def build_commands(workload, dest, tools):
     for key in commands:
         commands[key] += ['-o', str(dest / key)]
     commands['c'] = [tools['clang'], '-std=c11', '-O2', '-g', '-Wall', '-Wextra',
-                     str(port / 'main.c'), '-o', str(dest / 'c/program')]
+                     str(port / 'main.c'), '-o', str(dest / 'c/program'), '-lm']
     commands['rust'] = [tools['rustc'], '--edition=2021', '-C', 'opt-level=2', '-C',
                         'overflow-checks=yes', str(port / 'main.rs'), '-o', str(dest / 'rust/program')]
     commands['go'] = [tools['go'], 'build', '-trimpath', '-o', str(dest / 'go/program'), str(port / 'main.go')]
@@ -221,7 +350,7 @@ def runtimes(dest, cases, tools, samples):
 
 
 def build_times(workload, dest, tools, env, samples):
-    source = ROOT / 'examples' / (SOURCES[workload] + '.uni')
+    source = ROOT / 'examples' / (WORKLOADS[workload] + '.uni')
     typed = frontend(source)
     # This tree is separate from the correctness-checked launch artifacts.
     dest.mkdir(parents=True, exist_ok=True)
@@ -260,7 +389,7 @@ def write_json(path, report):
     path.write_text(json.dumps(report, indent=2) + '\n')
 
 
-def run(phase, dest, samples):
+def run(phase, dest, samples, workloads=tuple(WORKLOADS)):
     tools = {k: shutil.which(k) for k in ('clang', 'rustc', 'go', 'node', 'zig')}
     for k in ('clang', 'rustc', 'go', 'node'):
         if not tools[k]:
@@ -270,12 +399,12 @@ def run(phase, dest, samples):
            'ZIG_GLOBAL_CACHE_DIR': str(dest / 'zig-global-cache'),
            'ZIG_LOCAL_CACHE_DIR': str(dest / 'zig-local-cache')}
     dest.mkdir(parents=True, exist_ok=True)
-    inputs = {'expressions': expressions(), 'packets': packets()}
-    sources = [ROOT / 'examples' / (v + '.uni') for v in SOURCES.values()]
+    inputs = {k: GENERATORS[k]() for k in workloads}
+    sources = [ROOT / 'examples' / (WORKLOADS[k] + '.uni') for k in workloads]
     sources += [ROOT / 'benchmarks/programs' / k / ('main.' + ext)
-                for k in SOURCES for ext in ('c', 'rs', 'go')]
+                for k in workloads for ext in ('c', 'rs', 'go')]
     if tools['zig']:
-        sources += [ROOT / 'benchmarks/programs' / k / 'main.zig' for k in SOURCES]
+        sources += [ROOT / 'benchmarks/programs' / k / 'main.zig' for k in workloads]
     sources += [ROOT / (m + '.py') for m in (
         'affine', 'backend', 'backend_access', 'backend_cleanup', 'backend_layouts', 'backend_ops',
         'backend_sequence', 'benchmark_programs', 'compiler_data', 'direct_wasm', 'direct_wasm_io', 'direct_wasm_memory',
@@ -299,9 +428,9 @@ def run(phase, dest, samples):
             checks = {case.name: {key: execute(base, key, case, tools)[0] for key in commands}
                       for case in cases}
             interpreted = {}
-            source = ROOT / 'examples' / (SOURCES[workload] + '.uni')
+            source = ROOT / 'examples' / (WORKLOADS[workload] + '.uni')
             for case in cases:
-                if len(case.data) <= 2048:
+                if interpreted(workload, case):
                     result = command([sys.executable, ROOT / 'uni.py', 'run', source, '--steps', '200000'],
                                      data=case.data, check=False)
                     check_outcome(case, result.returncode, result.stdout, 'interpreter')
@@ -349,5 +478,7 @@ if __name__ == '__main__':
     parser.add_argument('phase', choices=['validate', 'measure'])
     parser.add_argument('--output', type=Path, default=ROOT / 'outputs/program-benchmarks')
     parser.add_argument('--samples', type=int, choices=range(5, 8), default=5)
+    parser.add_argument('--workloads', nargs='+', choices=list(WORKLOADS), default=list(WORKLOADS),
+                        help='validate and measure must use the same selection')
     opts = parser.parse_args()
-    run(opts.phase, opts.output.resolve(), opts.samples)
+    run(opts.phase, opts.output.resolve(), opts.samples, tuple(opts.workloads))
