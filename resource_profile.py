@@ -264,7 +264,7 @@ def _prepare_fixed_regions(ir):
                         if parameter.attrs['type'] in {Ty('Arena'), Ty('Allocator')}: arena_source(argument, node)
                 elif callee not in allowed:
                     reject(node, f"hosted or unproven intrinsic {callee} is unavailable")
-                if callee in {'arena_reserve', 'arena_remaining', 'arena_reset', 'bytebuf_with_capacity_in', 'allocator_reserve', 'allocator_bytebuf_with_capacity', 'allocator_read_stdin', 'allocator_read_host_file'}: arena_source(arguments[0], node)
+                if callee in {'arena_reserve', 'arena_remaining', 'arena_reset', 'bytebuf_with_capacity_in', 'allocator_reserve', 'allocator_bytebuf_with_capacity', 'allocator_read_stdin', 'allocator_read_host_file', 'os.args', 'os.env'}: arena_source(arguments[0], node)
                 if callee == 'arena_from_slice':
                     operand = arguments[0]
                     if operand.kind != 'prefix' or operand.value != 'mut' or operand.children[0].kind != 'name':

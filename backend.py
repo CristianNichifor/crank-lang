@@ -1247,12 +1247,13 @@ class CBackend(NativeBoundsFacts):
             self.line(f"{result}.failed={result}.error.len != 0;")
             return result
         if name in {"os.args", "os.env"}:
+            authority = self.place(args[0].children[0])
             result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
             if name == "os.args":
-                self.line(f"{result}.error=uni_os_args(&{result}.value.data,&{result}.value.len);")
+                self.line(f"{result}.error=uni_os_args({authority},&{result}.value.data,&{result}.value.len);")
             else:
-                key=self.expr(args[0])
-                self.line(f"{result}.error=uni_os_env((const uni_u8 *)({key}).data,(uni_u32){self.length(key,self.ty(args[0]))},&{result}.value.data,&{result}.value.len);")
+                key=self.expr(args[1])
+                self.line(f"{result}.error=uni_os_env({authority},(const uni_u8 *)({key}).data,(uni_u32){self.length(key,self.ty(args[1]))},&{result}.value.data,&{result}.value.len);")
             self.line(f"{result}.value.capacity={result}.value.len;")
             self.line(f"{result}.failed={result}.error.len != 0;")
             return result
