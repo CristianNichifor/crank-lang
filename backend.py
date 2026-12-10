@@ -1,6 +1,7 @@
 """Typed IR -> checked, sequenced C -> native executable/library and core Wasm."""
 from pathlib import Path
 from hashlib import sha256
+import collections
 import ctypes
 import json
 import platform
@@ -46,6 +47,26 @@ __int128 __multi3(__int128 a, __int128 b) {
 }
 #endif"""
 PYCTYPES = {"i32": ctypes.c_int32, "u32": ctypes.c_uint32, "i64": ctypes.c_int64, "u64": ctypes.c_uint64, "usize": ctypes.c_uint64, "u8": ctypes.c_uint8, "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
+
+
+UNUSED_LOCAL = re.compile(r"^(\s+)(?=[A-Za-z_][\w ]*\**\s*\b(u_\w+) = )", re.M)
+UNUSED_PARAMETER = re.compile(r"\b(arg_\w+)(?=[,)])")
+IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+
+
+def mark_unused_names(body):
+    """Mark locals and parameters the body never reads (-Wunused-*).
+
+    Lowering emits some bindings unconditionally; the attribute keeps GCC and
+    Clang quiet without changing code generation."""
+    counts = collections.Counter(IDENTIFIER.findall(body))
+    def local(match):
+        return match.group(1) + ("__attribute__((unused)) " if counts[match.group(2)] == 1 else "")
+    body = UNUSED_LOCAL.sub(local, body)
+    signature, newline, rest = body.partition("\n")
+    signature = UNUSED_PARAMETER.sub(
+        lambda m: m.group(1) + (" __attribute__((unused))" if counts[m.group(1)] == 1 else ""), signature)
+    return signature + newline + rest
 
 class CBackend:
     # --memory-limit in bytes; build() sets it before generate().
@@ -218,8 +239,8 @@ class CBackend:
             else:
                 params.append(f"{self.ctype(ty)}{pointer}arg_{p.value}")
         cap = fn.attrs.get("using")
-        if cap: params.append(f"{self.ctype(Ty(cap))} *u_context")
-        linkage = "" if fn.value in self.external_functions else "static inline "
+        if cap: params.append(f"{self.ctype(Ty(cap))} *u_context __attribute__((unused))")
+        linkage = "" if fn.value in self.external_functions else "static inline __attribute__((unused)) "
         result = self.ctype(fn.attrs['return'])
         if fn.value in self.internal_results: result = f"UNI_IRES({result})"
         return f"{linkage}{result} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
@@ -229,6 +250,10 @@ class CBackend:
         return f"UNI_IUNPACK({self.ctype(ty)}, {self.ctype(Ty('u8') if ty.elem == VOID else ty.elem)}, {call})"
     def returned(self, value):
         return f"UNI_IPACK({self.ctype(self.return_type)}, {value})" if self.internal_result else value
+    def below(self, index, bound):
+        """Loop condition; a zero-length array loop never runs, and i<0 on
+        an unsigned index draws -Wtype-limits."""
+        return f"{index}!={bound}" if str(bound) in ("0", "0ULL") else f"{index}<{bound}"
     def length(self, value, ty): return str(ty.size) + "ULL" if ty.name == "array" else f"({value}).len"
     def byte_storage(self, node):
         """Raw byte arrays never undergo typed struct lvalue conversion."""
@@ -313,7 +338,7 @@ class CBackend:
         if source.name == target.name == "array" and source.size == target.size:
             result = self.temporary(target, f"({self.ctype(target)}){{0}}", track=False)
             index = self.fresh("adapt")
-            self.line(f"for (uni_u64 {index}=0; {index}<{target.size}; ++{index}) {{")
+            self.line(f"for (uni_u64 {index}=0; {self.below(index, target.size)}; ++{index}) {{")
             self.indent += 1
             item = self.adapt(f"({value}).data[{index}]", source.elem, target.elem)
             self.line(f"{result}.data[{index}] = {item};")
@@ -558,7 +583,7 @@ class CBackend:
                 self.line("}")
                 self.line("#else")
             index = self.fresh("eq")
-            self.line(f"for (uni_u64 {index}=0; {out} && {index}<{length}; ++{index}) {{")
+            self.line(f"for (uni_u64 {index}=0; {out} && {self.below(index, length)}; ++{index}) {{")
             self.indent += 1
             test = self.equal_values(f"{a}.data[{index}]", left_type.elem,
                                      f"{b}.data[{index}]", right_type.elem)
@@ -574,7 +599,7 @@ class CBackend:
         if ty.name in {"array", "slice", "buffer"}:
             out = self.temporary(BOOL, f"{self.length(a,ty)} == {self.length(b,ty)}")
             i = self.fresh("eq")
-            self.line(f"for (uni_u64 {i}=0; {out} && {i}<{self.length(a,ty)}; ++{i}) {{"); self.indent += 1
+            self.line(f"for (uni_u64 {i}=0; {out} && {self.below(i, self.length(a,ty))}; ++{i}) {{"); self.indent += 1
             test = self.equal(f"{a}.data[{i}]", f"{b}.data[{i}]", ty.elem)
             self.line(f"{out} = {test};"); self.indent -= 1; self.line("}")
             return out
@@ -674,7 +699,7 @@ class CBackend:
         elif ty.name in {"array", "slice", "buffer"}:
             self.line(f"uni_write({self.text('[')});")
             i = self.fresh("print")
-            self.line(f"for (uni_u64 {i}=0; {i}<{self.length(value,ty)}; ++{i}) {{"); self.indent += 1
+            self.line(f"for (uni_u64 {i}=0; {self.below(i, self.length(value,ty))}; ++{i}) {{"); self.indent += 1
             self.line(f"if ({i}) uni_write({self.text(', ')});")
             self.print_value(f"{value}.data[{i}]", ty.elem)
             self.indent -= 1; self.line("}"); self.line(f"uni_write({self.text(']')});")
@@ -1300,7 +1325,7 @@ class CBackend:
                 length = self.temporary(Ty("usize"), length)
             def loop():
                 i = self.fresh("index")
-                self.line(f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {{"); self.indent += 1
+                self.line(f"for (uni_u64 {i}=0; {self.below(i, length)}; ++{i}) {{"); self.indent += 1
                 element = f"{raw}[{i}]" if raw is not None else f"({value}).data[{i}]"
                 if alias:
                     element = self.capture_place(element, ty.elem, n.value, readonly=not n.attrs["mutable"])
@@ -1340,7 +1365,7 @@ class CBackend:
             params = ", ".join(f"{'uni_i64' if signed else 'uni_u64'} {param}"
                                for param, signed in plan.parameters)
             result_type = "uni_u64" if plan.result else "void"
-            lines.append(f"static {result_type} uni_{name}({params}) {{")
+            lines.append(f"static __attribute__((unused)) {result_type} uni_{name}({params}) {{")
             for check in plan.checks:
                 left, right = check.left, str(check.right)
                 if check.unsigned:
@@ -1370,7 +1395,9 @@ class CBackend:
                 body = f"{c} out; if (__builtin_{op}_overflow(a,b,&out)) uni_trap(); return out;"
             elif CheckKind.SHIFT_COUNT in checks:
                 bounds = checks[CheckKind.SHIFT_COUNT].bounds
-                body = f"if (b < {bounds.lower} || b >= {bounds.upper}) uni_trap(); "
+                # An unsigned count needs no lower check (-Wtype-limits).
+                low_check = f"b < {bounds.lower} || " if plan.result.signed or bounds.lower > 0 else ""
+                body = f"if ({low_check}b >= {bounds.upper}) {{ uni_trap(); }} "
                 if CheckKind.OVERFLOW in checks:
                     high = self.numeric_literal((plan.result.bounds.upper - 1) // 2, Ty(ty))
                     bad = f"a > {high}"
@@ -1389,7 +1416,7 @@ class CBackend:
                         body += ("\n#ifdef __wasm__\n"
                                  f"for ({c} i=0; i<b; ++i) {{ if ({bad}) uni_trap(); a *= 2; }} return a;"
                                  "\n#else\n"
-                                 f"if ({overflows}) uni_trap(); return ({c})((unsigned long long)a << b);"
+                                 f"if ({overflows}) {{ uni_trap(); }} return ({c})((unsigned long long)a << b);"
                                  "\n#endif\n")
                     else:
                         body += f"for ({c} i=0; i<b; ++i) {{ if ({bad}) uni_trap(); a *= 2; }} return a;"
@@ -1493,7 +1520,7 @@ class CBackend:
                 self.public_entry = fn.value in self.external_functions
                 self.line(signature)
                 self.block(fn.children)
-                body = "\n".join(self.lines)
+                body = mark_unused_names("\n".join(self.lines))
                 if self._function_emission_reuse is not None:
                     self._function_emission_reuse.capture(
                         fn, signature, body, self.helpers,
