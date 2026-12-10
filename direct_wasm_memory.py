@@ -935,7 +935,11 @@ class MemoryEmitter(FunctionEmitter):
                 # The brand proof gives id < len (SPEC "Proven check elision").
                 data = local_get(fields[0]) if fields is not None else self.data(self.base_place(source), source_type)
                 stride = self.layout(source_type.elem).size
-                return data + indexed_offset(self.index_value(index), stride) + OP["i32.add"]
+                if not (index.kind == "cast" and index.attrs.get("id_index")):
+                    return data + indexed_offset(self.index_value(index), stride) + OP["i32.add"]
+                # An id is one u32 word: widening it to usize only to wrap it again is the identity.
+                scale = const(stride, "i32") + OP["i32.mul"] if stride != 1 else b""
+                return data + self.expr(index.children[0]) + scale + OP["i32.add"]
             proven = self.proven_index(source, index) if fields is not None else None
             if proven is not None:
                 return self.cached_element(fields, source_type, proven)
