@@ -2,9 +2,12 @@ name: benchmark changes
 on:
   pull_request:
     branches: [dev]
+  # In a merge queue the base is the queue's base and HEAD is the group head.
+  merge_group:
+    types: [checks_requested]
 permissions: { contents: read }
 concurrency:
-  group: benchmark-changes-${{ github.event.pull_request.number }}
+  group: benchmark-changes-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
   bench:
@@ -29,7 +32,7 @@ jobs:
       - name: Select suites
         id: select
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           python bench_changed.py --base "$BASE_SHA" --candidate HEAD --exclude-suites config-arena --list | tee select.txt
           if grep -q 'suites: none' select.txt; then echo "run=false" >> "$GITHUB_OUTPUT"; else echo "run=true" >> "$GITHUB_OUTPUT"; fi
@@ -46,7 +49,7 @@ jobs:
       - name: Benchmark base against candidate
         if: steps.select.outputs.run == 'true'
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: >-
           python bench_changed.py --base "$BASE_SHA" --candidate HEAD --samples 5
           --exclude-suites config-arena --max-count-increase 1

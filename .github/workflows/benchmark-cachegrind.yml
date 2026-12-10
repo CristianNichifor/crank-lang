@@ -8,12 +8,15 @@ name: benchmark cachegrind
 # more instructions than base. C ports, cache misses, branch mispredicts and
 # timing are report only; the later steps still run and publish the report.
 #
-# Pull requests run only when their head branch is in this repository.
+# Pull requests run only when their head branch is in this repository. In a
+# merge queue the base is the queue's base and the candidate the group head.
 on:
   push:
     branches: [dev, 'bench/**']
   pull_request:
     branches: [dev]
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
 permissions: { contents: read }
 concurrency:
@@ -52,9 +55,11 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           BEFORE: ${{ github.event.before }}
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           git fetch --no-tags origin dev
           if [[ $EVENT == pull_request ]]; then base=$PR_BASE
+          elif [[ $EVENT == merge_group ]]; then base=$QUEUE_BASE
           elif [[ $GITHUB_REF == refs/heads/dev && -n $BEFORE && $BEFORE != 0000000000000000000000000000000000000000 ]]; then base=$BEFORE
           else base=$(git merge-base origin/dev HEAD)
           fi
