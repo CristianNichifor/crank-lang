@@ -75,13 +75,13 @@ trait impl search.
 **Rule G1.4 (literals).** A numeric literal has no type of its own
 (SPEC.md:63-64), so it binds nothing. After the other arguments bind `T`,
 the literal is typed by `T`. If only literals mention `T`, the call is
-E310; write the comptime arguments.
+E360; write the comptime arguments.
 
 **Rule G1.5 (integers).** `comptime N: usize` is inferred only where the
 parameter type uses bare `N` as an array length or as an integer argument of
 a data application (`[N]T`, `Ring(T, N)`). A parameter type that mentions
 `N` only inside an affine expression (`[N + 1]T`) infers nothing; `N` must
-then be bound by another argument or the call is E310. The checker does not
+then be bound by another argument or the call is E360. The checker does not
 solve equations.
 
 **Rule G1.6 (what is never inferred).** Data constructors and type
@@ -97,7 +97,7 @@ key, the 256 budget, incremental identities and every backend see the same
 program as if the arguments had been typed. `uni.py check --explain-generics`
 prints each rewritten call with file:line.
 
-Diagnostics: E310 parameter not determined by the arguments; E311 two
+Diagnostics: E360 parameter not determined by the arguments; E361 two
 arguments determine different values (names both arguments and both types).
 
 Why local only. Whole-function or bidirectional inference makes an edit in
@@ -142,7 +142,7 @@ are today. The per-dimension limit (1048576 elements) and the 64-level
 storage bound still apply and are rechecked per instance (E183).
 
 **Rule G2.6 (size hygiene).** A function that uses `N` only as a runtime
-value or a loop bound, never in a type, earns warning W310: take `[]T`
+value or a loop bound, never in a type, earns warning W360: take `[]T`
 instead. One body then serves every length (G5.4).
 
 ## G3. Trait objects
@@ -201,7 +201,7 @@ part of the type, is one word: the address of a named, non-capturing
 function without comptime parameters. It is made by naming the function
 (`let f: fn(i32) -> i32 = math.double`). It is copyable, never null, has
 no default value and no `==` (toolchains may merge identical bodies, so
-equality would differ between backends; E313). A generic function is not a
+equality would differ between backends; E363). A generic function is not a
 value; write a named wrapper for the instance.
 
 **Rule G4.2 (calling).** Only a local or parameter of function or closure
@@ -243,7 +243,7 @@ the mode already written on the parameter: `ref` (shared, may be called
 repeatedly), `mut` (exclusive, may update captures), by value (consumed by
 the one call; required when the body moves out of a `move` capture). A
 closure whose body needs more than the mode grants is rejected at the
-conversion (E312). This replaces D1's `Fn`/`FnMut`/`FnOnce` (section 9).
+conversion (E362). This replaces D1's `Fn`/`FnMut`/`FnOnce` (section 9).
 
 **Rule G4.7 (failure and capabilities).** `try` in a closure body returns
 from the closure; its result type must then be `!T` and the caller writes
@@ -280,7 +280,7 @@ to the budget. Same-key recursion keeps reusing one instance (SPEC.md:99).
 per template the instance count and, per instance, the argument tuple, the
 requesting site, emitted bytes (C text for native and Clang Wasm,
 code-section bytes for Direct Wasm) and whether the body was merged
-(G5.5). W310 (G2.6) and W311 (a template whose instances exceed
+(G5.5). W360 (G2.6) and W361 (a template whose instances exceed
 `--generic-size-warning <bytes>`, default off) read the same data.
 
 **Rule G5.5 (merging identical bodies).** After emission Direct Wasm
@@ -438,13 +438,13 @@ every existing benchmark's instruction count unchanged, checked with
 
 | # | Slice | Depends on | Measurable exit |
 | --- | --- | --- | --- |
-| S1 | G1 inference for `Type` parameters; E310, E311; `--explain-generics` | nothing | For every generic call in `core/` and `examples/`, the omitted form yields IR byte-identical to the explicit form (new test compares the lowered IR of both forms); checker time on the largest `applications/` program within 2% by `compiler_profile.py` |
+| S1 | G1 inference for `Type` parameters; E360, E361; `--explain-generics` | nothing | For every generic call in `core/` and `examples/`, the omitted form yields IR byte-identical to the explicit form (new test compares the lowered IR of both forms); checker time on the largest `applications/` program within 2% by `compiler_profile.py` |
 | S2 | G5.2 flags, G5.3 chain diagnostic, G5.4 report, G5.7 stable names | nothing | Report totals equal the `__ct_` function count in emitted C for the fixture set; adding one instance to a fixture changes exactly one emitted C function (diff test) |
-| S3 | G2 integer parameters on data, G1.5, W310 | S1 | `Ring(T, N)` benchmark: instruction count within 1% of a hand-written `RingU8_256` twin on native and Direct Wasm; zero allocations (`live_allocations`) |
+| S3 | G2 integer parameters on data, G1.5, W360 | S1 | `Ring(T, N)` benchmark: instruction count within 1% of a hand-written `RingU8_256` twin on native and Direct Wasm; zero allocations (`live_allocations`) |
 | S4 | `fn` values, G4.1-G4.2; Direct Wasm table and `call_indirect` (D1 slice 5) | nothing | Programs without `fn` values: Wasm binaries byte-identical to base (no table section). Dispatch benchmark: native count within 1% of the C function-pointer twin |
 | S5 | G5.5 Direct Wasm body merging | S2 | Code-section bytes do not grow on any benchmark; on a fixture with 16 layout-identical instances the section shrinks by at least 14 bodies; counts unchanged |
 | S6 | `ref dyn Trait`, G3.1-G3.5 (D1 slice 6) | traits slices 1-2, S4 | Per-call cost = static call + one load + one indirect call, shown by `wasm_instruction_profile.py` on a 1M-call loop; no vtable symbol in programs without `dyn(` |
-| S7 | Closures, G4.3-G4.8, E312 (D1 slice 7) | traits slices 1-2, S1 | `each(items, ref fn [mut sum] ...)` executes the same instruction count as the hand-written loop on native and Direct Wasm; `alloc_profile.py` reports zero allocations for every closure fixture |
+| S7 | Closures, G4.3-G4.8, E362 (D1 slice 7) | traits slices 1-2, S1 | `each(items, ref fn [mut sum] ...)` executes the same instruction count as the hand-written loop on native and Direct Wasm; `alloc_profile.py` reports zero allocations for every closure fixture |
 | S8 | G6 callback rules in E215; `qsort` fixture with user data | interop callbacks slice | Fixture passes on native; the other three backends report E212; the E215 negative fixtures cover each case of G6.1 and G6.3 |
 | S9 | Owning erasure G3.6 | S6, S7, MEMORY-DESIGN D3 | Only if a library slice needs it; allocation count equals the number of `dyn_in` calls |
 
@@ -453,24 +453,20 @@ has been measured; every exit names the tool that will measure it.
 
 ## 12. Diagnostic codes
 
-Proposed block: **E310-E319, W310-W319, "generics completion"**. The
-registry in `docs/DESIGN-ORDER.md` (branch `docs/design-order`, section 3)
-ends its E3xx assignments at E300-E309 (concurrency); E310-E319 is not
-listed there and `rg -o "E31[0-9]" *.py` on origin/dev 3db5a65 finds
-nothing. This document does not edit the registry; the owner of that file
-records the block. Other design documents written in parallel on
-2026-12-10 may have asked for the same range; the registry owner resolves
-any overlap.
+Block: **E360-E369, W360-W369, "generics"**, assigned by the coordinator on
+2026-12-10. The registry in `docs/DESIGN-ORDER.md` (branch
+`docs/design-order`, section 3) predates that assignment and does not list
+the block yet; this document does not edit the registry.
 
 | Code | Meaning |
 | --- | --- |
-| E310 | comptime parameter not determined by the call's arguments; write the comptime arguments |
-| E311 | two arguments determine different values for one comptime parameter |
-| E312 | closure body needs more than the receiver mode grants (updates a capture through `ref`, or moves out of a capture when not passed by value) |
-| E313 | operation not defined on a function value, closure or `dyn` view (`==`, ordering, hashing, zero value) |
-| E314-E319 | reserved |
-| W310 | integer parameter used only as a runtime value; take a slice |
-| W311 | template instances exceed `--generic-size-warning` |
+| E360 | comptime parameter not determined by the call's arguments; write the comptime arguments |
+| E361 | two arguments determine different values for one comptime parameter |
+| E362 | closure body needs more than the receiver mode grants (updates a capture through `ref`, or moves out of a capture when not passed by value) |
+| E363 | operation not defined on a function value, closure or `dyn` view (`==`, ordering, hashing, zero value) |
+| E364-E369 | reserved |
+| W360 | integer parameter used only as a runtime value; take a slice |
+| W361 | template instances exceed `--generic-size-warning` |
 
 Reused, unchanged: E108 (partial comptime block), E180-E182 (integer
 parameters), E183 (budgets, G5.2-G5.3), E215 (G6), E228-E231 (D1), E295
@@ -496,6 +492,6 @@ parameters), E183 (budgets, G5.2-G5.3), E215 (G6), E228-E231 (D1), E295
 5. **Value parameters beyond `usize` (G2.2).** Recommendation: no. A
    `bool` or enum parameter is a second function or a runtime argument;
    neither needs a new identity rule.
-6. **Registry.** Assign E310-E319/W310-W319 to this design in
+6. **Registry.** Record E360-E369/W360-W369 for this design in
    DESIGN-ORDER.md section 3, and add it to the conflict table as the
    source of the D1 amendments in section 9.
