@@ -4,22 +4,26 @@
 `own fn(i32) -> i32`: an owning callable whose environment is charged to the
 named arena, so creation is fallible and `try` sits on the creating line.
 
-Lowering is closed-world defunctionalisation, done once on the source tree so
-that every backend (interpreter, native, Clang Wasm, Direct Wasm) sees only
-ordinary records, enums, matches and direct calls:
+Lowering is done once on the source tree so that every backend (interpreter,
+native, Clang Wasm, Direct Wasm) sees only ordinary records, enums, arena
+buffers, matches and direct calls. The value is the design's {code, env}
+pair: the enum tag is the code word and the payload is a handle to the
+environment, which lives in the arena:
 
 - every `own fn(P...) -> R` signature becomes an enum `ClosureFn_k` whose
-  variants are the closure literals created at that signature;
+  variants are the closure literals created at that signature, each holding
+  a `Buffer(ClosureEnv_n)` reserved from the arena, so the value's size does
+  not depend on any environment;
 - each literal's environment is a record `ClosureEnv_n` of its captures and
   its body is lifted to `closure_body_n(captures..., params...)`;
 - `closure_in(arena, literal)` becomes `closure_make_n(mut arena, captures...)`,
-  which charges the environment's size to the arena (the fallible step) and
-  builds the variant;
+  which reserves the environment in the arena (the fallible step), stores
+  the captures there and builds the variant;
 - a call `f(x)` through an `own fn` local becomes
   `closure_call_k(f, x)`, a match over the signature's variants.
 
 Drop of the environment is the enum's own drop: `move` captures are owned
-fields of the payload record and drop exactly once, in field (capture-list)
+fields of the arena-resident record and drop exactly once, in field (capture-list)
 order, when the value's last owner goes out of scope.
 
 The checker runs twice only when the program creates an escaping closure: a
@@ -393,13 +397,13 @@ class _Rewriter:
                                 "using": None, "constraints": [], "closure": True}))
         fields = "\n".join(f"    {name}: {_spell(self.rename(cty))}" for name, _, cty in captures)
         self.decls.extend(_parse(f"type {env} {{\n{fields}\n}}\n"))
-        size = _environment_bytes([cty for _, _, cty in captures])
         capture_params = "".join(f", {name}: {_spell(self.rename(cty))}" for name, _, cty in captures)
         values = ", ".join(f"{name}: {'move ' if mode == 'move' else ''}{name}" for name, mode, _ in captures)
         self.decls.extend(_parse(
             f"fn closure_make_{number}(space: mut Arena{capture_params}) -> !{enum} {{\n"
-            f"    let environment = try arena_reserve(mut space, u8, {size})\n"
-            f"    return {enum}.{variant}({env}{{{values}}})\n"
+            f"    mut environment = try arena_reserve(mut space, {env}, 1)\n"
+            f"    try buffer_push(mut environment, {env}{{{values}}})\n"
+            f"    return {enum}.{variant}(move environment)\n"
             f"}}\n"))
         arguments = [place if place.kind == "prefix" and place.value == "mut"
                      else Node("prefix", place.token, "mut", [place])]
@@ -424,7 +428,7 @@ class _Rewriter:
                 # A signature named but never created still needs a type; it has no values.
                 self.decls.extend(_parse(f"enum {enum} {{\n    Unreachable\n}}\n"))
                 continue
-            listing = "\n".join(f"    {variant}({env})" for variant, env, _, _ in variants)
+            listing = "\n".join(f"    {variant}(Buffer({env}))" for variant, env, _, _ in variants)
             self.decls.extend(_parse(f"enum {enum} {{\n{listing}\n}}\n"))
             index = enum[len("ClosureFn_"):]
             params = "".join(f", a{i}: {_spell(self.rename(p))}" for i, p in enumerate(ty.args))
@@ -432,7 +436,7 @@ class _Rewriter:
             result = "" if ty.elem == VOID else f" -> {_spell(self.rename(ty.elem))}"
             arms = []
             for variant, env, captures, number in variants:
-                pieces = [f"environment.{name}" for name, _, _ in captures]
+                pieces = [f"environment[0].{name}" for name, _, _ in captures]
                 if forwarded: pieces.append(forwarded)
                 call = f"closure_body_{number}({', '.join(pieces)})"
                 arms.append(f"        {enum}.{variant}(environment) {{ return {call} }}"
@@ -440,24 +444,8 @@ class _Rewriter:
                             f"        {enum}.{variant}(environment) {{ {call} }}")
             self.decls.extend(_parse(
                 f"fn closure_call_{index}(f: ref {enum}{params}){result} {{\n"
-                f"    match borrow f {{\n" + "\n".join(arms) + "\n    }\n"
-                + ("" if ty.elem == VOID else "") + "}\n"))
+                f"    match borrow f {{\n" + "\n".join(arms) + "\n    }\n}\n"))
 
-
-_SCALAR_BYTES = {"bool": 1, "u8": 1, "i32": 4, "u32": 4, "f32": 4,
-                 "i64": 8, "u64": 8, "usize": 8, "f64": 8}
-
-
-def _environment_bytes(types):
-    """Bytes charged to the arena: each capture at its scalar width, owners and
-    descriptors at three words, aligned to 8; at least one word so an empty
-    environment still has a distinct charge."""
-    total = 0
-    for ty in types:
-        width = _SCALAR_BYTES.get(ty.name, 24)
-        align = min(width, 8)
-        total = (total + align - 1) // align * align + width
-    return max(8, (total + 7) // 8 * 8)
 
 
 def _param_attrs(ty, readonly):
