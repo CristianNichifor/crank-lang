@@ -1747,22 +1747,32 @@ class MemoryEmitter(FunctionEmitter):
             return self.place(actual)
         return self.expr(actual)
 
+    def may_write_index(self, node, binding):
+        return may_write_index(node, binding, self.address_taken)
+
+    def enter_branch(self, n, holds):
+        """Add the facts of the then-branch (holds) or else-branch of the if `n`."""
+        saved = self.proven
+        if not n.attrs.get("match_scope"):
+            self.proven = saved | branch_facts(n, self.slice_fields, self.remaining, holds)
+        return saved
+
+    def leave_branch(self, saved):
+        self.proven = saved
+
     def statement(self, n):
-        self.exact_step = None
-        if (n.kind == "assign" and n.value == "+=" and n.children[0].kind == "name"
-                and n.children[0].attrs["resolved"].name == "usize"
-                and n.children[1].kind == "literal" and type(n.children[1].value) is int
-                and any(fact[1] == n.children[0].attrs.get("binding") and 0 <= n.children[1].value <= fact[2] + 1
-                        for fact in self.proven)):
-            # `i + k < len` holds and a length fits its type, so the step
-            # cannot overflow.
-            self.exact_step = n
+        # `i + k < len` holds and a length fits its type, so the step cannot
+        # overflow (see bounds_facts.exact_step).
+        self.exact_step = n if exact_step(n, self.proven) else None
+        stepped = stepped_facts(n, self.proven, self.address_taken)
+        outer_sure, outer_learned = self.__dict__.get("sure_indexes", set()), self.__dict__.get("learned", set())
         self.sure_indexes = sure_indexes(n)
         self.learned = set()
-        self.proven = {fact for fact in self.proven if not may_write(n, fact[1])}
-        self.remaining = {key: span for key, span in self.remaining.items() if not may_write(n, span[1])}
+        written = self.may_write_index
+        self.proven = {fact for fact in self.proven if not written(n, fact[1])}
+        self.remaining = {key: span for key, span in self.remaining.items() if not written(n, span[1])}
         self.element_addresses = {key: local for key, local in self.element_addresses.items()
-                                  if not may_write(n, key[1])}
+                                  if not written(n, key[1])}
         code = self.cache_element_addresses(n)
         # Facts found inside a nested body never outlive it.
         saved, saved_addresses = self.proven, self.element_addresses
@@ -1770,15 +1780,13 @@ class MemoryEmitter(FunctionEmitter):
             self.pending_loop_facts = (n.children[0], bound_facts(n.children[0], self.slice_fields, self.remaining))
         code += self.statement_body(n)
         # An index that was checked on every path through the statement stays
-        # below the length until something may write it.
-        learned = {fact for fact in self.learned if not may_write(n, fact[1])}
-        self.learned = set()
-        self.proven, self.pending_loop_facts, self.element_addresses = saved | learned, None, saved_addresses
-        body = n.attrs.get("body") or ()
-        if n.kind == "if" and not n.attrs.get("else") and body and body[-1].kind == "return":
-            # Past `if c { ...; return }` the condition was false.
-            self.proven = (saved | learned | refuted_indexes(n.children[0], n, self.slice_fields)
-                           | bound_facts(n.children[0], self.slice_fields, self.remaining, holds=False))
+        # below the length until something may write it. A nested statement
+        # keeps its own checked reads, so restore the enclosing ones.
+        learned = {fact for fact in self.learned if not written(n, fact[1])}
+        self.sure_indexes, self.learned = outer_sure, outer_learned
+        self.pending_loop_facts, self.element_addresses = None, saved_addresses
+        self.proven = set(facts_after_statement(n, saved | learned | stepped, self.slice_fields,
+                                                self.remaining, written))
         alias = remaining_alias(n, self.slice_fields)
         if alias is not None:
             self.remaining[n.attrs["binding"]] = alias
@@ -1786,19 +1794,11 @@ class MemoryEmitter(FunctionEmitter):
 
     def proven_index(self, source, index):
         """The unchecked i64 index when a fact puts it below the length, else None."""
-        slice_binding = source.attrs.get("binding")
-        if index.kind == "name":
-            name, offset = index, 0
-        elif (index.kind == "binary" and index.value == "+" and index.children[0].kind == "name"
-              and index.children[1].kind == "literal" and isinstance(index.children[1].value, int)):
-            name, offset = index.children[0], index.children[1].value
-        else:
-            return None
-        if name.attrs["resolved"].name != "usize" or not any(
-                fact[0] == slice_binding and fact[1] == name.attrs.get("binding") and fact[2] >= offset >= 0
-                for fact in self.proven):
+        parsed = view_index_proven(self.proven, source.attrs.get("binding"), index)
+        if parsed is None:
             return None
         # `index + offset < len` holds, so the checked addition cannot overflow.
+        name, offset = parsed
         code = self.index_value(name)
         return code + const(offset, "i64") + OP["i64.add"] if offset else code
 
@@ -1845,25 +1845,16 @@ class MemoryEmitter(FunctionEmitter):
         """The unchecked i64 index into a fixed array of `size` elements, else None.
 
         A literal index below the size, or a usize `i` or `i + k` that a
-        fact `i < limit` keeps below it.
+        fact `i < limit` keeps below it (see bounds_facts.array_index_proven).
         """
+        if not array_index_proven(self.proven, index, size, self.address_taken):
+            return None
         if index.kind == "literal":
-            if isinstance(index.value, int) and not isinstance(index.value, bool) and 0 <= index.value < size:
-                return self.index_value(index)
-            return None
-        if index.kind == "name":
-            name, offset = index, 0
-        elif (index.kind == "binary" and index.value == "+" and index.children[0].kind == "name"
-              and index.children[1].kind == "literal" and isinstance(index.children[1].value, int)):
-            name, offset = index.children[0], index.children[1].value
-        else:
-            return None
-        if (name.attrs["resolved"].name != "usize" or offset < 0
-                or name.attrs.get("binding") in self.address_taken) or not any(
-                isinstance(fact[0], tuple) and fact[0][0] == "limit" and fact[1] == name.attrs.get("binding")
-                and fact[0][1] + offset <= size for fact in self.proven):
-            return None
+            return self.index_value(index)
         # `index + offset < size` holds, so the checked addition cannot overflow.
+        if index.kind == "name":
+            return self.index_value(index)
+        name, offset = index.children[0], index.children[1].value
         code = self.index_value(name)
         return code + const(offset, "i64") + OP["i64.add"] if offset else code
 
