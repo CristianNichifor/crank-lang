@@ -79,6 +79,12 @@ allocation failures release partial storage. Empty input returns an empty buffer
 without a live allocation. Successful buffers follow ordinary move/destruction
 rules; no host-owned language objects cross the boundary.
 
+`core.io.read_stream` and `core.fs.read_file` read into the caller's allocator
+(SPEC.md, "Reading into an allocator"). Into an arena the guest offers the
+host the arena's whole free tail in one `read` or `file_read` call, so the
+capacity argument can be as large as the arena; the host still returns at most
+that many bytes and 0 at EOF.
+
 The browser worker supplies preloaded UTF-8 input, accumulates output bytes up to
 64 KiB, and decodes once for display. It returns `stdoutBytes` as well as display
 text. The playground terminates execution after five seconds. These are playground
