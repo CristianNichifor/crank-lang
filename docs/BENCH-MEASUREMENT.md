@@ -1,0 +1,72 @@
+# Benchmark measurement
+
+Which benchmark numbers this project treats as evidence, and why.
+
+## No dedicated runner
+
+There is no spare machine or cloud VM for a quiet, self-hosted benchmark
+runner (pinned frequency, turbo off, isolated cores). Every CI number comes
+from shared GitHub-hosted runners, where neighbours, frequency scaling and
+the host CPU model change from run to run. So the project gates on numbers
+that do not depend on the machine, and reports wall time only as a direction.
+
+## Deterministic: use as evidence
+
+| Number | Produced by | Why it is stable |
+| --- | --- | --- |
+| Executed Wasm instructions and weighted cost | `bench_changed.py` (`benchmark changes` workflow), `wasm_instruction_profile.py` | Counted by instrumenting the module; the same module and input give the same count on any machine. |
+| Native executed instructions (`Ir`) | `scripts/bench_cachegrind.py` (`benchmark cachegrind` workflow) | Valgrind executes the binary on a synthetic CPU and counts every instruction. |
+| Simulated D1 and LL cache misses | same | Cachegrind simulates a fixed cache (`--I1=32768,8,64 --D1=32768,8,64 --LL=8388608,16,64`), not the host's, so the result follows the program, not the runner. |
+| Simulated branch mispredicts | same | A fixed simple predictor model (`--branch-sim=yes`). |
+| Per-function totals | `cg_annotate` and `cg_annotate --diff` files in the artifact | Derived from the same counts. |
+| Artifact bytes and hashes | `bench_changed.py`, `benchmark_programs.py` | Pure functions of the compiler and source. |
+
+These are model numbers. Fewer instructions and misses usually mean faster
+code, but the simulated cache and predictor are not the real ones, and
+Valgrind does not model out-of-order execution, SIMD width or memory
+latency. A change that moves work rather than removing it (division into
+multiplies, a table lookup into branches) needs the real machine to judge.
+`bench_changed.py` already weighs slow Wasm instructions for that reason
+(see its `--help`).
+
+The binaries are built by the same toolchain (clang 22 from
+`scripts/ci_bootstrap.sh`, Valgrind from Ubuntu 24.04) for both arms in one
+job, so a toolchain change does not show up as a code change. Compare
+numbers within one run, not across runs on different images.
+
+## Noisy: direction only
+
+| Number | Produced by | Why it is noisy |
+| --- | --- | --- |
+| Paired native timings | `bench_cachegrind.py timing` | Shared VM: other tenants, frequency scaling, turbo, migrations. |
+| Paired Wasm and compiler timings | `bench_changed.py --samples N` | same |
+| Competitor wall times | `benchmark competitors` workflow | same, plus different language runtimes |
+
+`bench_cachegrind.py timing` alternates base and candidate binaries in ABBA
+order within one job, takes the median of per-pair candidate/base ratios and
+a bootstrap 95% interval. Pairing removes slow drift; it does not remove
+bursts. The C port runs through the same protocol as a control: its two arms
+are built from identical source, so its ratio should straddle 1. When the
+control interval is wide or off 1, the job was noisy; disregard the timing
+for that run. A timing claim worth publishing still needs a quiet machine.
+
+## Running it
+
+In CI, `benchmark cachegrind` runs on pull requests to `dev` whose head
+branch is in this repository (never from forks), on pushes to `dev` and
+`bench/**`, and by hand. Its artifact holds `cachegrind.md`,
+`cachegrind.json`, `timing.md`, `timing.json`, the raw Cachegrind
+outputs and the `cg_annotate` files. It reports; it does not gate.
+
+Locally (needs clang and Valgrind):
+
+```sh
+git worktree add --detach /tmp/base-tree origin/dev
+python3 scripts/bench_cachegrind.py build --tree /tmp/base-tree --out /tmp/cg/base
+python3 scripts/bench_cachegrind.py build --tree . --out /tmp/cg/candidate
+python3 scripts/bench_cachegrind.py cachegrind --base /tmp/cg/base --candidate /tmp/cg/candidate --out /tmp/cg/report
+python3 scripts/bench_cachegrind.py timing --base /tmp/cg/base --candidate /tmp/cg/candidate --out /tmp/cg/report
+```
+
+`build` uses the `medium` inputs by default (`--size`) and checks every
+binary's output before anything is measured; Cachegrind runs check it again.
