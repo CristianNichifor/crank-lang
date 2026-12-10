@@ -59,6 +59,26 @@ class OrderingCheckTest(unittest.TestCase):
     def test_cell_of_float_is_e760(self):
         self.assertEqual(self.check("let c = cell(f32, 1.0)\nreturn 0"), "E760")
 
+    def test_field_annotation_of_float_cell_is_e760(self):
+        self.assertEqual(diagnostic_code(PRELUDE + "type Gauge { level: Cell(f32) }\nfn main() -> i32 { return 0 }\n"),
+                         "E760")
+
+    def test_local_annotation_of_record_cell_is_e760(self):
+        self.assertEqual(diagnostic_code(PRELUDE + "type Point { x: i32 }\nfn main() -> i32 {\n"
+                                         "let c: Cell(Point) = cell(Point, Point { x: 1 })\nreturn 0\n}\n"), "E760")
+
+    def test_parameter_annotation_of_float_cell_is_e760(self):
+        self.assertEqual(diagnostic_code(PRELUDE + "fn read(c: ref Cell(f64)) -> i32 { return 0 }\n"
+                                         "fn main() -> i32 { return 0 }\n"), "E760")
+
+    def test_generic_field_cell_waits_for_its_argument(self):
+        self.assertIsNone(diagnostic_code(PRELUDE + "type Holder(comptime T: Type) { c: Cell(T) }\n"
+                                          "fn main() -> i32 { return 0 }\n"))
+
+    def test_integer_cell_annotations_pass(self):
+        self.assertIsNone(diagnostic_code(PRELUDE + "type Gauge { level: Cell(u64) }\n"
+                                          "fn read(c: ref Cell(i64)) -> i32 { return 0 }\nfn main() -> i32 { return 0 }\n"))
+
     def test_ordering_from_a_binding_is_e762(self):
         self.assertEqual(self.check("let o = Order.seq_cst()\nlet c = cell(u32, 1)\n"
                                     "return load(u32, c, o) as i32"), "E762")

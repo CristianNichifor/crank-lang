@@ -244,6 +244,7 @@ ATOMIC_ORDERS = frozenset({"relaxed", "seq_cst", "acquire", "release", "acq_rel"
 ATOMIC_SAFE_ORDERS = frozenset({"relaxed", "seq_cst"})
 _ATOMIC_OPERATION_NAME = re.compile(r"(load|store|swap|compare_exchange|wrapping_add)$")
 _ATOMIC_ORDER_TYPE = re.compile(r"(^|_)Order$")
+_ATOMIC_CELL_TYPE = re.compile(r"(^|_)Cell$")
 _PRINTABLE_SCALARS = frozenset(NUMBERS | {"bool", "str"})
 _INTEGER_NAMES = frozenset(NUMBERS - {"f32", "f64"})
 _NUMERIC_LITERAL_TYPES = frozenset({int, float})
@@ -905,6 +906,18 @@ class Checker:
         if hidden.attrs.get("base_atomic"):
             self.fail("E761", f"{self.display(hidden)} cannot be copied", source,
                       "Move it with move, or borrow it as a call argument.")
+    def atomic_cell_type_diagnostics(self):
+        """Every concrete Cell(T), written as a field, local or parameter type, holds an allowed T (E760)."""
+        found = []
+        for (template, arguments), instance in list(self.data.instances.items()):
+            declaration = self.data.templates.get(template)
+            if declaration is None or not declaration.attrs.get("base_atomic") or not _ATOMIC_CELL_TYPE.search(template):
+                continue
+            if len(arguments) != 1 or arguments[0].name in ATOMIC_CELL_TYPES: continue
+            site = self.data.sites[instance.name]
+            found.append(Diagnostic("E760", f"atomic.Cell({self.data.display_type(arguments[0], site)}) is not allowed",
+                                    site.token, "A cell holds bool or an integer of at most 64 bits."))
+        return found
     def check_atomic_orders(self, fn, params, args):
         """Orderings are compile-time Order members valid for the operation (E762, E763)."""
         operation = _ATOMIC_OPERATION_NAME.search(fn.value)
@@ -1228,6 +1241,7 @@ class Checker:
         for ty, node in data_arguments:
             try: self.valid_type(ty, node)
             except Fault as error: self.diagnostics.append(error.diagnostic)
+        self.diagnostics.extend(self.atomic_cell_type_diagnostics())
         for n in self.records.values():
             seen = set()
             if n.kind == "enum" and not n.children:
