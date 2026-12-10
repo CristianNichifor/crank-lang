@@ -244,6 +244,10 @@ class CBackend:
         return f"UNI_IUNPACK({self.ctype(ty)}, {self.ctype(Ty('u8') if ty.elem == VOID else ty.elem)}, {call})"
     def returned(self, value):
         return f"UNI_IPACK({self.ctype(self.return_type)}, {value})" if self.internal_result else value
+    def below(self, index, bound):
+        """Loop condition; a zero-length array loop never runs, and i<0 on
+        an unsigned index draws -Wtype-limits."""
+        return f"{index}!={bound}" if str(bound) in ("0", "0ULL") else f"{index}<{bound}"
     def length(self, value, ty): return str(ty.size) + "ULL" if ty.name == "array" else f"({value}).len"
     def byte_storage(self, node):
         """Raw byte arrays never undergo typed struct lvalue conversion."""
@@ -325,7 +329,7 @@ class CBackend:
         if source.name == target.name == "array" and source.size == target.size:
             result = self.temporary(target, f"({self.ctype(target)}){{0}}", track=False)
             index = self.fresh("adapt")
-            self.line(f"for (uni_u64 {index}=0; {index}<{target.size}; ++{index}) {{")
+            self.line(f"for (uni_u64 {index}=0; {self.below(index, target.size)}; ++{index}) {{")
             self.indent += 1
             item = self.adapt(f"({value}).data[{index}]", source.elem, target.elem)
             self.line(f"{result}.data[{index}] = {item};")
@@ -564,7 +568,7 @@ class CBackend:
                 self.line("}")
                 self.line("#else")
             index = self.fresh("eq")
-            self.line(f"for (uni_u64 {index}=0; {out} && {index}<{length}; ++{index}) {{")
+            self.line(f"for (uni_u64 {index}=0; {out} && {self.below(index, length)}; ++{index}) {{")
             self.indent += 1
             test = self.equal_values(f"{a}.data[{index}]", left_type.elem,
                                      f"{b}.data[{index}]", right_type.elem)
@@ -580,7 +584,7 @@ class CBackend:
         if ty.name in {"array", "slice", "buffer"}:
             out = self.temporary(BOOL, f"{self.length(a,ty)} == {self.length(b,ty)}")
             i = self.fresh("eq")
-            self.line(f"for (uni_u64 {i}=0; {out} && {i}<{self.length(a,ty)}; ++{i}) {{"); self.indent += 1
+            self.line(f"for (uni_u64 {i}=0; {out} && {self.below(i, self.length(a,ty))}; ++{i}) {{"); self.indent += 1
             test = self.equal(f"{a}.data[{i}]", f"{b}.data[{i}]", ty.elem)
             self.line(f"{out} = {test};"); self.indent -= 1; self.line("}")
             return out
@@ -678,7 +682,7 @@ class CBackend:
         elif ty.name in {"array", "slice", "buffer"}:
             self.line(f"uni_write({self.text('[')});")
             i = self.fresh("print")
-            self.line(f"for (uni_u64 {i}=0; {i}<{self.length(value,ty)}; ++{i}) {{"); self.indent += 1
+            self.line(f"for (uni_u64 {i}=0; {self.below(i, self.length(value,ty))}; ++{i}) {{"); self.indent += 1
             self.line(f"if ({i}) uni_write({self.text(', ')});")
             self.print_value(f"{value}.data[{i}]", ty.elem)
             self.indent -= 1; self.line("}"); self.line(f"uni_write({self.text(']')});")
@@ -1258,7 +1262,7 @@ class CBackend:
                 length = self.temporary(Ty("usize"), length)
             def loop():
                 i = self.fresh("index")
-                self.line(f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {{"); self.indent += 1
+                self.line(f"for (uni_u64 {i}=0; {self.below(i, length)}; ++{i}) {{"); self.indent += 1
                 element = f"{raw}[{i}]" if raw is not None else f"({value}).data[{i}]"
                 if alias:
                     element = self.capture_place(element, ty.elem, n.value, readonly=not n.attrs["mutable"])
