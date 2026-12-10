@@ -18,9 +18,9 @@ without a citation is a decision or a plan, not a description of what exists.
 | D2 | The system heap and the hosted `arena(bytes)` are `core:mem`: they need a host or a libc, so `base:` never names them. |
 | D3 | Allocators are explicit arguments, spelled `allocator: mut Allocator`. There is no implicit allocator context and none will be added through `using`. |
 | D4 | A resource profile is chosen at build time. It fixes which providers a program may reach and the memory bound. It never changes which domain releases a live block. |
-| D5 | Three profiles: `hosted`, `bounded`, `freestanding`. One bound option, `--memory-limit`, replaces the Wasm-only page option as the user-facing spelling. |
-| D6 | Failure model: creating storage returns `!T` and is handled with `try`. Appending to an existing container is sticky and is checked once with a qualified verify call (`Verify.verify(b)`, `slab.verify(s)`). Allocation failure never traps and never aborts. |
-| D7 | Sticky verify stays behind its flag until its slice 3 gate is met on all four backends. It is not a phase 2 exit criterion. |
+| D5 | Three profiles: `hosted`, `bounded`, `freestanding`. One user-facing bound option, `--memory-limit <bytes with units>`, on every backend; `--wasm-memory-pages` stays as an alias. |
+| D6 | One failure rule: every fallible operation returns `!T` and is handled with `try` (or `catch`) at the line where it can fail. There is no sticky or deferred failure state and no verify call. Allocation failure never traps and never aborts. |
+| D7 | Speed comes from three things, not from deferring failure: a reserve the program states in source, compiler proofs that remove checks the reserve or a brand already covers, and cheap result returns. |
 | D8 | Phase 2 exits on the eight checks under [Phase 2 exit criteria](#phase-2-exit-criteria). |
 
 ## What exists today
@@ -101,10 +101,11 @@ without a citation is a decision or a plan, not a description of what exists.
   descriptor and bump position unchanged (`docs/ARENAS.md:62`).
 - Language errors unwind and release owners. Traps do not unwind and give no
   reclamation guarantee (`docs/ARENAS.md:77`).
-- Sticky verify is not on `dev`. On `feat/sticky-verify` (4330743) it is
-  implemented for `Buffer` on all four backends behind `UNI_STICKY_VERIFY=1`
-  (`4330743:SPEC.md:900`, `4330743:frontend.py:859`); sticky slab forms stop
-  with E289 (`4330743:SPEC.md:902`).
+- Result returns are already cheap: error results travel in registers on
+  native and as a returned flag on Wasm (#71, 17fa009; #72, 577037e).
+- A sticky `Buffer` prototype exists only on `feat/sticky-verify` (4330743,
+  behind `UNI_STICKY_VERIFY=1`, `4330743:SPEC.md:900`). It is not adopted;
+  see [D6, D7](#d6-d7-one-failure-rule).
 
 ### Stale text found while consolidating
 
@@ -137,13 +138,19 @@ implemented):
 
 - A file is a module and stays the unit of checking and caching. Folders are
   namespaces in the import path: `import "core:collections/map"` binds `map`.
-- Imports are qualified only (`mem.system_allocator()`, `map.new_in(...)`).
-  Today imports are selective, `import module.path.{name}` (`SPEC.md:53`);
-  they migrate with a warning and are then removed.
-- The visibility keyword becomes `pub`; today it is `export`
-  (`modules.py:224`). `export(core)` (`SPEC.md:530`) generalizes to a
-  package-scoped form such as `pub(package)`, so a multi-file library shares
-  helpers without publishing them.
+- An optional directory module may re-export its files' names.
+- Imports are qualified by default: `import "core:fs"` binds `fs`, used as
+  `fs.read_file(...)`. Today imports are selective,
+  `import module.path.{name}` (`SPEC.md:53`).
+- Calls are qualified: `mem.system_allocator()`, `slab.push(...)`. There is
+  no `value.method()` call syntax.
+- Names are private by default and published with the existing explicit
+  `export` (`modules.py:224`); `export(core)` (`SPEC.md:530`) stays.
+- Collection roots (`base:`, `core:`, `vendor:`, and any named root) are
+  set on the command line or in the build configuration. There is no
+  package registry.
+- There is no implicit allocator context. Allocators and capabilities are
+  explicit arguments (D3).
 - `vendor:` is defined with its pinning format, but no binding ships until a
   real program needs one. Nothing in this design depends on a vendor module.
 
@@ -199,7 +206,7 @@ artifact evidence.
 | Profile | System provider | Memory bound | Host calls | Targets |
 | --- | --- | --- | --- | --- |
 | `hosted` (default) | process heap or growable instance memory | none, 64 MiB per request | all granted capabilities | all |
-| `bounded` | the same allocator, with a fixed total | `--memory-limit BYTES`, required | all granted capabilities | all |
+| `bounded` | the same allocator, with a fixed total | `--memory-limit <bytes with units>`, required | all granted capabilities | all |
 | `freestanding` | none; reachable `core:mem` use is rejected | the fixed regions declared in source, plus fixed linear memory | none | Wasm today |
 
 How a profile selects the allocator. Source code never switches on the
@@ -224,9 +231,11 @@ How the bound is enforced:
 | Native C | live-byte counter in `uni_allocate` and its release; a request that would pass the limit returns null, which is already "allocation failed" | to build; compiled only under `bounded` |
 | Interpreter | the same counter on its allocation model | to build |
 
-`--memory-limit BYTES` is the one spelling. On Wasm it rounds up to pages and
-means what `--wasm-memory-pages` means today; the page option stays as an
-alias. On Wasm the bound covers static data, stack and heap, because it is
+`--memory-limit` is the one user-facing bound option (owner decision,
+2026-12-10). It takes a byte count with units, for example
+`--memory-limit 64MiB`, on every backend. On Wasm it rounds up to whole
+64 KiB pages and means what `--wasm-memory-pages` means today; the page
+option stays as an alias, and giving both with different values is an error. On Wasm the bound covers static data, stack and heap, because it is
 the whole linear memory. On native it covers heap payload bytes only; stack
 and static data are outside it, and the evidence file says so. Thresholds
 need not match across backends (`docs/BOUNDED-MEMORY.md:26`); each backend is
@@ -239,69 +248,75 @@ block, and constructing a marker in source never grants a host right
 Profiles are selected on the command line or in the build configuration,
 next to the named collection roots. No profile is read from the environment.
 
-## D6, D7: failure model
+## D6, D7: one failure rule
 
-Two forms, split by what the operation creates.
+Owner decision (2026-12-10): one failure rule. Every fallible operation
+returns `!T` and is handled with `try` or `catch` at the line where it can
+fail.
 
-| Operation | Form | Why |
-| --- | --- | --- |
-| Create storage: `arena`, `arena_from_slice`, `buffer`, `buffer_reserve`, `buffer_fill`, `clone`, `allocator_reserve`, `arena_reserve`, `slab_reserve`, every library constructor | `!T`, handled with `try` or `catch` | There is no container yet to hold a failed state |
-| Append to an existing container: `buffer_push`, later ByteBuf appends, `slab_push`, map and set insert | sticky: the call returns `T`; `try Verify.verify(b)` or `try slab.verify(s)` reports the first failure | The failure is acted on once, after the build |
-| Trap (bounds, overflow, stale arena token) | no unwinding; the instance is not reused | unchanged (`docs/ARENAS.md:77`) |
-
-Rules that hold for both forms:
+| Operation | Form |
+| --- | --- |
+| Create storage: `arena`, `arena_from_slice`, `buffer`, `buffer_reserve`, `buffer_fill`, `clone`, `allocator_reserve`, `arena_reserve`, `slab_reserve`, every library constructor | `!T`, `try` at the call |
+| Append to an existing container: `buffer_push`, ByteBuf appends, `slab_push`, map and set insert | `!T`, `try` at the call |
+| Trap (bounds, overflow, stale arena token) | no unwinding; the instance is not reused, unchanged (`docs/ARENAS.md:77`) |
 
 - Allocation failure is an ordinary error value. It never traps and never
-  aborts the process.
+  aborts the process. Ignoring an error value is rejected (`SPEC.md:506`).
 - A failed operation leaves the container's contents, length and domain
   position unchanged (`docs/ARENAS.md:62`).
-- `try op(...)` on a sticky-capable operation keeps today's meaning
-  (`4330743:SPEC.md:904`), so existing programs do not change.
+- There is no sticky or deferred failure state, no verify call, no
+  verified/unverified typestate and no relaxed trap. A reader sees every
+  place a program can fail.
 
-Sticky verify, as built on `feat/sticky-verify` and adopted here:
+### Where the speed comes from
 
-- The check is a qualified call: `Verify.verify(b)` for a buffer and
-  `slab.verify(s)` for a slab. Owner decision (2026-12-10): there is no
-  `value.method()` call syntax. The branch implements `Verify` as a core
-  trait and accepts both `c.verify()` and `Verify.verify(c)`
-  (`4330743:SPEC.md:908`); the method spelling is removed before the branch
-  merges. A qualified name does not collide with programs' own `verify`
-  functions.
-- Each container place is verified, possibly unverified, or poisoned; a read
-  of a possibly unverified place is E280 (`4330743:SPEC.md:914`). Function
-  summaries are inferred; exports must leave containers verified
-  (`4330743:SPEC.md:938`).
-- The failed state is the top bit of `capacity`, free because of the 64 MiB
-  cap; the header does not grow (`4330743:SPEC.md:993`).
-- A plain store into a failed buffer of non-owning elements does not trap
-  when out of range; the soundness argument is recorded (`4330743:SPEC.md:970`).
+1. **Visible reserve.** The program states its capacity in source, as
+   `try slab_reserve(Node, n)`, so later pushes fall on the fast path of the
+   capacity compare.
+2. **Compiler proofs.** A proof removes a check the program has already paid
+   for: the slab brand proof drops the index check
+   (`origin/feat/slab-language`, 1bc3c16), and range proofs drop Wasm checks
+   (#74, 2b9d1fd). A push whose capacity a visible reserve covers is the same
+   kind of proof; it is built only when a measurement shows a gain.
+3. **Cheap result returns.** `try` on a returned error costs a register or
+   flag test, not a memory round trip (#71, 17fa009; #72, 577037e).
 
-Decisions that differ from the sticky design document:
+### Evidence (perf/slab-reserve-proof, d70cb4f)
 
-- `arena_reserve` and `allocator_reserve` stay `!T`. The design listed them
-  as sticky carves (`origin/docs/design-sticky-alloc:docs/STICKY-ALLOC-DESIGN.md:59`); here a carve creates storage, so it
-  is a constructor. Verify-once per arena (`origin/docs/design-sticky-alloc:docs/STICKY-ALLOC-DESIGN.md:176`) is deferred until
-  buffers and slabs have met their gate.
-- The verify call is qualified, not a method (above).
-- Sticky verify is not required for phase 2. It is measured work with its
-  own stop rule (`origin/docs/design-sticky-alloc:docs/STICKY-ALLOC-DESIGN.md:355`).
+Binary-trees over `Slab(Node)`, executed instructions. Native: user-space
+`perf_event_open` count, one run, depth 17. Clang and Direct Wasm:
+`wasm_instruction_profile` executed total, depth 14. Method and base
+(`origin/feat/slab-language` 6a00cd6) are recorded in
+`d70cb4f:benchmarks/programs/reserve-proof-proto/counts.json:2`.
 
-Gate before the flag is removed (from `origin/docs/design-sticky-alloc:docs/STICKY-ALLOC-DESIGN.md:461` and
-`4330743:benchmarks/programs/RESULTS.md:112`):
+| Program | Native | Clang Wasm | Direct Wasm |
+| --- | --- | --- | --- |
+| Official `main.uni`, every push `try` | 1,495.8M (`counts.json:10`) | 334.2M (`counts.json:60`) | 422.3M (`counts.json:92`) |
+| Sticky `slab_push` prototype, hand-edited C | 1,376.8M (`51f2e28:benchmarks/programs/sticky-slab-proto/counts.json:18`) | not measured | not measured |
+| `main_pair.uni`: a parent pushes both children, every push `try` | 1,254.2M (`counts.json:38`) | 311.6M (`counts.json:100`) | 406.7M (`counts.json:116`) |
+| `main_pair.uni` with the second push proven by a reserve of two, hand-edited | 1,254.2M (`counts.json:45`) | 305.2M (`counts.json:108`) | not measured |
+| C `-O3` | 1,266.3M (`counts.json:52`) | | |
 
-1. Slice 3 measures a program that uses the sticky forms. That cost is not
-   measured yet (`4330743:benchmarks/programs/RESULTS.md:112`).
-2. `python3 bench_changed.py --base origin/dev --candidate HEAD --samples 1 --max-count-increase 1`
-   exits 0 on all four backends.
-3. Differential fixtures for push failure at each position pass on the
-   interpreter, native, Clang Wasm and Direct Wasm.
-4. If the native gate is missed or Wasm shows no gain, the flag stays off
-   and `try` remains the only model.
+`counts.json` above is
+`d70cb4f:benchmarks/programs/reserve-proof-proto/counts.json`. The program
+source is `d70cb4f:benchmarks/programs/reserve-proof-proto/main_pair.uni:12`.
 
-The only measured figure for sticky allocation so far is a hand-edited
-prototype, native only: 1,532.7M against 1,606.8M instructions on
-binary-trees at depth 17 (`origin/docs/design-sticky-alloc:docs/STICKY-ALLOC-DESIGN.md:272`). It is a prototype number, not a
-compiler result.
+Reading:
+
+- With every push checked by `try`, restructuring the program cuts native
+  instructions 16.1% (1,495.8M to 1,254.2M), below C `-O3` and 8.9% below
+  the sticky prototype. Deferring failure is not needed for speed.
+- Proving the second push from a reserve of two changes native by 23
+  instructions and Clang Wasm by 2.1% (311.6M to 305.2M), so that compiler
+  proof is not built now.
+- The sticky prototype also needed a typestate, a new diagnostic family and a
+  relaxed store trap (`4330743:SPEC.md:914`, `4330743:SPEC.md:970`). With
+  no speed left to buy, that cost is not taken.
+
+Reproduce: the build and patch commands are in the docstrings of
+`d70cb4f:benchmarks/programs/reserve-proof-proto/patch.py:1` and
+`d70cb4f:benchmarks/programs/reserve-proof-proto/patch_pair.py:1`; the Wasm
+counts come from `d70cb4f:benchmarks/programs/reserve-proof-proto/wasm_counts.py`.
 
 ## Phase 2 exit criteria
 
@@ -336,19 +351,19 @@ Phase 2 is done when all of these hold:
 8. `bench_changed.py --max-count-increase 1` shows no regression on the
    benchmark programs for the default profile.
 
-Not required for exit: sticky verify, verify-once arenas, a native
-freestanding target, a total-memory proof that includes stack depth.
+Not required for exit: a reserve-covers-push proof, a native freestanding
+target, a total-memory proof that includes stack depth.
 
 ## Order of work
 
 | Step | Content | Depends on |
 | --- | --- | --- |
-| 1 | `bounded` profile name and `--memory-limit` on Wasm, as an alias of the page option | nothing |
+| 1 | `bounded` profile name and `--memory-limit <bytes with units>` on Wasm, with `--wasm-memory-pages` as its alias | nothing |
 | 2 | Native and interpreter live-byte limit; exhaustion fixtures | 1 |
 | 3 | Evidence file fields; byte-identity test for the default profile | 1 |
 | 4 | `base:pool` over `allocator: mut Allocator`; freestanding build test | collections landing |
 | 5 | `IO` capability | host ABI design |
-| 6 | Sticky slice 3 measurement; decide the flag | `feat/sticky-verify` merged |
+| 6 | Reserve-covers-push proof, only if a program shows a measured gain under `bench_changed.py --max-count-increase 1` | a measured candidate |
 
 ## Risks and open points
 
@@ -361,10 +376,11 @@ freestanding target, a total-memory proof that includes stack depth.
 - **Fixed regions live on the stack** (`docs/FIXED-REGIONS.md:13`), so a
   freestanding memory bound depends on stack size, which no profile proves
   (`docs/BOUNDED-MEMORY.md:31`).
-- **Sticky verify relaxes one trap** (`4330743:SPEC.md:970`). It stays behind the
-  flag until its parity fixtures exist for every backend.
-- **For the owner to confirm:** carves staying `!T` (differs from the sticky
-  design), and `--memory-limit` as the single user-facing bound option.
+- **`try` on every push is visible noise** in tight loops. The answer is a
+  stated reserve plus a proof, not a deferred state; the d70cb4f numbers show
+  the checked form already beats C `-O3` on binary-trees natively. Other
+  programs are not measured yet (estimate: similar where the reserve is
+  stated up front).
 
 ## Superseded documents
 
@@ -375,4 +391,4 @@ freestanding target, a total-memory proof that includes stack depth.
 | `docs/ALLOCATOR-AUTHORITY.md` | Reference for the implemented API. Design decisions are here (D1 to D3). |
 | `docs/BOUNDED-MEMORY.md` | Reference for the Wasm page budget. The bound option and profile are decided here (D5). |
 | `docs/ARENAS.md` | Reference for the implemented arena API and limits. Placement and failure model are decided here. |
-| `docs/STICKY-ALLOC-DESIGN.md` (branch `docs/design-sticky-alloc`, not on `dev`) | Still the detailed design of the typestate. Superseded on three points: carves stay `!T`, the verify call is qualified (`Verify.verify(b)`, `slab.verify(s)`), and adoption is gated as in D7. |
+| `docs/STICKY-ALLOC-DESIGN.md` (branch `docs/design-sticky-alloc`, not on `dev`) | Rejected by D6. `feat/sticky-verify` and `perf/sticky-slab-proto` are not merged; their counts stay as evidence. |
