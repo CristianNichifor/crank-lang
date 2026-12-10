@@ -1,0 +1,42 @@
+// CPU-bound fan-out for the threaded native executor (uni build --threads N).
+// Each scope spawns eight effect-free scalar tasks; the result is identical
+// for every thread count.
+fn mix(seed: i64, rounds: i64) -> i64 {
+    mut x: i64 = seed
+    mut acc: i64 = 0
+    mut i: i64 = 0
+    while i < rounds {
+        x = (x * 48271) % 2147483647
+        acc = (acc + (x ^ (x >> 7))) % 1000000007
+        i += 1
+    }
+    return acc
+}
+
+fn fan(base: i64, rounds: i64) -> !i64 {
+    mut total: i64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, mix(base + 1, rounds)
+        let b = try spawn tasks, mix(base + 2, rounds)
+        let c = try spawn tasks, mix(base + 3, rounds)
+        let d = try spawn tasks, mix(base + 4, rounds)
+        let e = try spawn tasks, mix(base + 5, rounds)
+        let f = try spawn tasks, mix(base + 6, rounds)
+        let g = try spawn tasks, mix(base + 7, rounds)
+        let h = try spawn tasks, mix(base + 8, rounds)
+        total = try task.join(move a) + try task.join(move b) + try task.join(move c) + try task.join(move d)
+        total += try task.join(move e) + try task.join(move f) + try task.join(move g) + try task.join(move h)
+    }
+    return total
+}
+
+fn main() {
+    // Coarse: 16 scopes of 8 tasks of 4M rounds. Fine: 200000 scopes of 8 tasks of 1 round (spawn cost).
+    mut index: i64 = 0
+    mut coarse: i64 = 0
+    while index < 16 {
+        coarse += fan(index * 8, 4000000) catch -1
+        index += 1
+    }
+    print("coarse", coarse)
+}
