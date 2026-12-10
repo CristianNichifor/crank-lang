@@ -16,6 +16,7 @@ REJECTS = {
     'closure-signature.uni': 'E234',
     'closure-duplicate-capture.uni': 'E235',
     'closure-global-capture.uni': 'E235',
+    'closure-generic-callee.uni': 'E233',
 }
 
 

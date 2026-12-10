@@ -1302,6 +1302,9 @@ class Checker:
                             if p.attrs["mutable"]: self.fail("E180", "Compile-time parameters are immutable", p)
                         else: seen_runtime = True
                         if p.value in self.scopes[0]: self.fail("E104", f"Duplicate parameter {p.value}", p)
+                        if p.attrs.get("readonly") and is_function_type(p.attrs["type"]) and any(q.attrs["comptime"] for q in params):
+                            self.fail("E233", "Generic functions cannot take ref fn parameters yet", p,
+                                      "Write the function for one element type.")
                         if p.attrs.get("readonly") and is_function_type(p.attrs["type"]):
                             # A ref fn is specialised to direct calls, so the scalar-only
                             # rule of thin function values (E711) does not apply.
