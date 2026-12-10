@@ -7,6 +7,11 @@ import json
 import subprocess
 import sys
 import time
+if __name__ == "__main__" and sys.argv[1:2] == ["build"]:
+    # A build is one short process whose objects live until exit, so cyclic
+    # collection only re-traverses them; start before the compiler imports.
+    import gc
+    gc.disable()
 from frontend import compile_source, Fault
 from ir import lower_with_native_evidence
 from modules import compile_path
