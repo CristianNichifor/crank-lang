@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from frontend import BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL
 from ir import lower, _lower_owned_fresh
 from backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
-from wasm_binary import Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, global_get, global_set, const, call
+from wasm_binary import Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call
 from backend_arena import uses_arena, uses_fixed_regions
 from backend_layouts import BackendLayouts
 from wasm_abi import SCALARS, is_aggregate, signature, align, STACK_TOP, MEMORY_PAGES
@@ -424,7 +424,13 @@ class FunctionEmitter:
         if operands is None:
             operands = [self.numeric_local("operand", i, ty) for i, ty in enumerate(form.params)]
             spill = b"".join(local_set(i) for i in reversed(operands))
-        return spill + wasm_numeric.inline(form, operands, lambda i, ty: self.numeric_local("scratch", i, ty))
+        body = wasm_numeric.inline(form, operands, lambda i, ty: self.numeric_local("scratch", i, ty))
+        if spill and body.startswith(local_get(operands[0])):
+            # The body reads the first operand first: keep it on the stack.
+            first = local_set(operands[0])
+            spill = spill[:-len(first)] + local_tee(operands[0])
+            body = body[len(local_get(operands[0])):]
+        return spill + body
 
     def eager(self, operands):
         """Evaluate operands once, left to right, leaving them on the stack.
