@@ -1,0 +1,75 @@
+name: benchmark competitors
+# Discardable competitor numbers: push any commit to bench/<name>, read the run
+# summary, then delete the branch. Nothing is committed back.
+on:
+  push:
+    branches: ['bench/**']
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency:
+  group: benchmark-competitors-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  bench:
+    name: competitor benchmarks (x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      PYTHONUNBUFFERED: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14.0'
+      - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+        with:
+          node-version: '24.11.1'
+          package-manager-cache: false
+      - name: Restore pinned reference compiler archive cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/unified-reference-archives
+          key: compiler-archives-v1-${{ runner.os }}-x64-${{ hashFiles('scripts/ci_bootstrap.sh') }}
+      - name: Install LLVM and pinned reference compilers
+        run: bash scripts/ci_bootstrap.sh
+      # Each benchmark step runs even if an earlier one failed, so the summary
+      # reports whatever finished.
+      - name: Programs (expressions, packets)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 12
+        run: |
+          python benchmark_programs.py validate --output "$RUNNER_TEMP/bench/programs"
+          python benchmark_programs.py measure --output "$RUNNER_TEMP/bench/programs" --samples 5
+      - name: Config arena
+        if: ${{ !cancelled() }}
+        timeout-minutes: 12
+        run: python benchmark_config_arena.py measure --output-dir "$RUNNER_TEMP/bench/arena" --samples 3
+      - name: Zig build times
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: python scripts/ci_zig_build_times.py --output "$RUNNER_TEMP/bench/zig" --cold-samples 2 --warm-samples 3
+      - name: Write summary
+        if: ${{ !cancelled() }}
+        run: |
+          python scripts/ci_competitor_summary.py --commit "$GITHUB_SHA" \
+            --programs "$RUNNER_TEMP/bench/programs/report.json" \
+            --arena "$RUNNER_TEMP/bench/arena/raw.json" \
+            --zig "$RUNNER_TEMP/bench/zig/zig-build-times.md" \
+            --output "$RUNNER_TEMP/bench/summary.md"
+          cat "$RUNNER_TEMP/bench/summary.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: benchmark-competitors-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/bench/summary.md
+            ${{ runner.temp }}/bench/programs/*.json
+            ${{ runner.temp }}/bench/arena/*.json
+            ${{ runner.temp }}/bench/arena/report.md
+            ${{ runner.temp }}/bench/zig/zig-build-times.*
