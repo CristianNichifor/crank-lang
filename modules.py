@@ -303,6 +303,10 @@ class ModuleLoader:
         trait_ids = tuple(sorted(trait_scope.values()))
         # for-in over a user type resolves the Iter trait this module can see.
         iter_ids = tuple(trait for trait in trait_ids if trait.split("__", 1)[-1] in {"Iter", "IterMut"})
+        # Importing IterMut alone must not hide Iter from read-only for loops,
+        # which resolved it with no import before IterMut existed.
+        siblings = {trait[:-len("IterMut")] + "Iter" for trait in iter_ids if trait.endswith("__IterMut")}
+        iter_ids = tuple(sorted(set(iter_ids) | {trait for trait in siblings if trait in self.trait_table}))
         def ty(t, context, parameters, strict=False, argument=False):
             if not isinstance(t,Ty): return t
             name = t.name if t.name in parameters else mapping.get(t.name, t.name)
