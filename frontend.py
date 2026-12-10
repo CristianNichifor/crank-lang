@@ -1965,12 +1965,18 @@ def validate_native_provider_declaration(node):
         raise Fault("E210", "Invalid native allocator descriptor declaration", node.token)
 
 
-def native_only_feature_token(program):
-    """Find native-only source evidence, including unspecialized generic bodies."""
+def _declared_native_only_token(program):
     evidence = getattr(program, "source_native_only_token", None)
     if evidence is not None: return evidence
     declarations = getattr(program, "foreign_functions", {}) or getattr(program, "native_providers", {})
     if declarations: return next(iter(declarations.values())).token
+    return None
+
+
+def native_only_feature_token(program):
+    """Find native-only source evidence, including unspecialized generic bodies."""
+    evidence = _declared_native_only_token(program)
+    if evidence is not None: return evidence
     roots = program.functions.values() if hasattr(program, "functions") else [program]
     pending = list(roots)
     pop, extend = pending.pop, pending.extend
@@ -1999,10 +2005,21 @@ def _mentions_native_allocator(ty):
     return False
 
 
-def reject_foreign_features(program, target):
-    """Fail before unsupported engines can emit or silently skip a scope."""
+def reject_foreign_features(program, target, evidence=None):
+    """Fail before unsupported engines can emit or silently skip a scope.
+
+    evidence is an optional explicit LoweredNativeEvidence from the producer
+    of program. It replaces only the body walk, and only for that program.
+    """
     from compiler_profile import phase
     with phase("native evidence"):
-        token = native_only_feature_token(program)
+        if evidence is None:
+            token = native_only_feature_token(program)
+        else:
+            from ir import LoweredNativeEvidence
+            if type(evidence) is not LoweredNativeEvidence:
+                raise TypeError("evidence must come from lower_with_native_evidence")
+            token = (_declared_native_only_token(program) if evidence.certifies(program)
+                     else native_only_feature_token(program))
     if token is not None:
         raise Fault("E212", f"C interop and unsafe scopes require the native target; {target} is unsupported", token)

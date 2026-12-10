@@ -486,3 +486,46 @@ def lower(checker, *, stable_bindings=False, _function_reuse=None):
     with phase("lower"):
         return Lowerer(checker, stable_bindings=stable_bindings,
                        _function_reuse=_function_reuse).lower()
+
+
+class LoweredNativeEvidence:
+    """The lowering scan's negative native-only fact, passed explicitly.
+
+    Lowering copies or specializes checked source nodes. Unsafe scopes and
+    foreign declarations are copied, and the checker rejects allocator
+    authorities as compile-time type arguments (E172), so NativeAllocator can
+    reach the IR only through a spelled source type or a provider declaration.
+    The source scan sees all of these, so its negative answer also holds for
+    the IR it produced. This is not stored on the mutable IR: it certifies only
+    the exact ProgramIR and function nodes it was created with, and a caller
+    must not mutate function bodies before handing both to a consumer.
+    """
+    __slots__ = ("_ir", "_functions")
+
+    def __init__(self, ir, *, _token):
+        if _token is not _LOWERED_EVIDENCE_TOKEN:
+            raise TypeError("LoweredNativeEvidence comes from lower_with_native_evidence")
+        self._ir = ir
+        self._functions = tuple(ir.functions.values())
+
+    def certifies(self, program):
+        if program is not self._ir:
+            return False
+        functions = program.functions
+        return (len(functions) == len(self._functions)
+                and all(a is b for a, b in zip(functions.values(), self._functions)))
+
+
+_LOWERED_EVIDENCE_TOKEN = object()
+
+
+def lower_with_native_evidence(checker):
+    """Lower once and return the source scan's negative evidence, if any.
+
+    The evidence is None when the source has native-only features; the IR then
+    carries the positive token, which every consumer reports unchanged.
+    """
+    ir = lower(checker)
+    if ir.source_native_only_token is not None:
+        return ir, None
+    return ir, LoweredNativeEvidence(ir, _token=_LOWERED_EVIDENCE_TOKEN)

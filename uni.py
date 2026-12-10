@@ -9,7 +9,7 @@ import sys
 import time
 from frontend import compile_source, Fault
 from runtime import Interpreter, Result
-from ir import lower
+from ir import lower_with_native_evidence
 from modules import compile_path
 
 ROOT = Path(__file__).resolve().parent
@@ -30,9 +30,9 @@ def evaluate(source, action="run", name="playground.uni", steps=200_000, compile
     else:
         ast, checker, diagnostics = compiled
         parser = None
-    typed = None
+    typed = native_evidence = None
     if not diagnostics:
-        try: typed = lower(checker)
+        try: typed, native_evidence = lower_with_native_evidence(checker)
         except Fault as e: diagnostics = [e.diagnostic]
     output = []
     chunks = []
@@ -66,7 +66,7 @@ def evaluate(source, action="run", name="playground.uni", steps=200_000, compile
                 }
                 output.append(json.dumps(report, indent=2, sort_keys=True))
             else:
-                vm = Interpreter(typed, emit, steps, input_reader, emit_bytes)
+                vm = Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence)
             if action == "run":
                 value = vm.run()
                 if isinstance(value, Result):
@@ -81,7 +81,7 @@ def evaluate(source, action="run", name="playground.uni", steps=200_000, compile
                 for node in typed.tests:
                     total += 1
                     # Independent runtime state and budget for each test.
-                    vm = Interpreter(typed, emit, steps, input_reader, emit_bytes)
+                    vm = Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence)
                     try:
                         vm.test(node); passed += 1; output.append(f"PASS {node.attrs['test_name']}")
                     except Fault as e:
