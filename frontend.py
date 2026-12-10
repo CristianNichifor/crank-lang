@@ -648,8 +648,9 @@ class Parser:
                 attrs.update(foreign=True, foreign_abi="C", c_symbol=name)
                 return Node("fn", t, name, attrs=attrs)
             if getattr(self, "in_trait", False):
-                if self.t.text == "{": raise Fault("E220", "Default trait methods are not supported yet", self.t)
-                return Node("fn", t, name, attrs=attrs)
+                if self.t.text != "{": return Node("fn", t, name, attrs=attrs)
+                self.in_trait = False
+                return Node("fn", t, name, self.block(), {**attrs, "trait_default": True})
             return Node("fn", t, name, self.block(), attrs)
         if t.text == "test":
             label = self.take()
@@ -1224,7 +1225,7 @@ class Checker:
                     self.records[n.value] = n
                     if n.kind == "context": self.contexts[n.value] = n
         from traits import index
-        self.trait_methods, self.trait_dispatch = index(self)
+        index(self)
         foreign_symbols = {}
         for fn in self.functions.values():
             if not fn.attrs.get("foreign"):
@@ -1308,7 +1309,7 @@ class Checker:
                                 self.fail("E768", "An atomic cell cannot cross the C ABI", typed)
                         validate_foreign_declaration(n)
                         continue
-                    if n.attrs.get("trait_dispatch"): continue
+                    if n.attrs.get("trait_dispatch") and not n.attrs.get("trait_default"): continue
                     self.assumptions = affine.constraints(n.attrs.get("constraints", []), self.integer_params)
                     for condition in self.assumptions:
                         if not condition.terms and condition.constant < 0: self.fail("E182", "Unsatisfied compile-time constraint", n)

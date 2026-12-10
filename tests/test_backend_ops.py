@@ -149,5 +149,53 @@ class NumericPlanTests(unittest.TestCase):
                 plan_arithmetic(op, "i32")
 
 
+INTEGERS = ("u8", "i32", "u32", "i64", "u64", "usize")
+
+
+def plan_traps(plan, value):
+    """Whether the planned checks, run in order, reject an exact source value."""
+    for check in plan.checks:
+        if check.kind is C.CAST_NEGATIVE and value < 0:
+            return True
+        if check.kind is C.CAST_UPPER_BOUND and value >= check.bounds.upper:
+            return True
+        if check.kind is C.CAST_RANGE and not check.bounds.contains(value):
+            return True
+    return False
+
+
+class CastPlanTableTests(unittest.TestCase):
+    """Every integer cast pair: a check is omitted only when the source range proves it."""
+
+    def test_every_integer_pair_traps_exactly_outside_the_target(self):
+        for source_name in INTEGERS:
+            source = numeric_type(source_name).bounds
+            for target_name in INTEGERS:
+                target = numeric_type(target_name).bounds
+                plan = plan_cast(source_name, target_name)
+                edges = {source.lower, source.upper - 1, -1, 0, 1,
+                         target.lower - 1, target.lower, target.upper - 1, target.upper}
+                for value in sorted(v for v in edges if source.contains(v)):
+                    with self.subTest(source=source_name, target=target_name, value=value):
+                        self.assertEqual(plan_traps(plan, value), not target.contains(value))
+
+    def test_checks_are_minimal_and_ordered(self):
+        for source_name in INTEGERS:
+            for target_name in INTEGERS:
+                source = numeric_type(source_name).bounds
+                target = numeric_type(target_name).bounds
+                kinds = [check.kind for check in plan_cast(source_name, target_name).checks]
+                with self.subTest(source=source_name, target=target_name):
+                    self.assertEqual(len(kinds), len(set(kinds)))
+                    contained = target.lower <= source.lower and source.upper <= target.upper
+                    self.assertEqual(kinds == [], contained)
+                    if C.CAST_NEGATIVE in kinds and C.CAST_UPPER_BOUND in kinds:
+                        self.assertLess(kinds.index(C.CAST_NEGATIVE), kinds.index(C.CAST_UPPER_BOUND))
+                    if C.CAST_NEGATIVE in kinds:
+                        self.assertLess(source.lower, 0)
+                    if C.CAST_UPPER_BOUND in kinds:
+                        self.assertGreater(source.upper, target.upper)
+
+
 if __name__ == "__main__":
     unittest.main()
