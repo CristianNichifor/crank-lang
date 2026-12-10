@@ -1,0 +1,32 @@
+// Record and variant patterns name their type through a collection namespace.
+import "core:bytes"
+import "core:config"
+
+fn kind_code(kind: config.DiagnosticKind) -> i32 {
+    match kind {
+        config.DiagnosticKind.InvalidUtf8 { return 1 }
+        config.DiagnosticKind.Syntax { return 2 }
+        config.DiagnosticKind.InvalidEscape { return 3 }
+        config.DiagnosticKind.DuplicateKey { return 4 }
+    }
+    return 0
+}
+
+fn entry_width(entry: config.Entry) -> usize {
+    let config.Entry {section: s, key: k, value: v} = move entry
+    return s.len + k.len + v.len
+}
+
+fn main() -> !void {
+    let data = [3]u8 {49, 50, 65}
+    let bytes.Statistics {bytes: n, lines: l, digits: d, checksum: c} = bytes.inspect(data)
+    print(n)
+    print(d)
+    let diagnostic = config.Diagnostic {kind: config.DiagnosticKind.DuplicateKey(), start: 2, end: 7}
+    let config.Diagnostic {kind: k, start: a, end: b} = diagnostic
+    print(kind_code(k))
+    print(b - a)
+    let entry = config.Entry {section: try buffer(u8, 1), key: try buffer(u8, 2), value: try buffer(u8, 3)}
+    print(entry_width(move entry))
+    return
+}
