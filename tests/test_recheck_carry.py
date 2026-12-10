@@ -121,6 +121,39 @@ class RecheckCarryTests(unittest.TestCase):
             assert compile(session) == set()
         ''')
 
+    def test_emission_session_publishes_the_carry_with_or_without_bundle_reuse(self):
+        # The emission session commits the staged entries itself; a plain dict
+        # copy there would drop the carried keys without any wrong output.
+        for reuse in (False, True):
+            with self.subTest(reuse_unchanged_bundle=reuse):
+                self.client(f'''
+                    from emitted_c import CEmissionSession
+                    from incremental_functions import _Entries
+                    reuse = {reuse}
+                    write()
+                    session = CEmissionSession(reuse_unchanged_bundle=reuse)
+                    assert not session.emit(main).bundle_reused
+                    entries = session._functions._entries
+                    assert type(entries) is _Entries and entries.rechecked is not None
+                    cold = entries.work
+                    assert cold[1] == cold[3] == 0, cold
+                    assert session.emit(main).bundle_reused is reuse
+                    if not reuse:
+                        work = session._functions._entries.work
+                        assert work[1] == work[3] >= len(AGGREGATES), work
+                    write(SHAPES.replace('return value }}\\n    ', 'return value + 1 }}\\n    '))
+                    edited = session.emit(main)
+                    assert not edited.bundle_reused
+                    entries = session._functions._entries
+                    assert type(entries) is _Entries and entries.rechecked is not None
+                    work = entries.work
+                    # Every aggregate but the edited one keeps both verdicts.
+                    assert work[1] == work[3] >= len(AGGREGATES) - 1, work
+                    assert work[0] + work[1] == cold[0], (work, cold)
+                    assert (edited.source, edited.manifest) == CBackend(fresh()).generate()
+                    session.close()
+                ''')
+
     def test_interface_layout_generic_and_import_edits_carry_nothing(self):
         self.client('''
             edits = {
