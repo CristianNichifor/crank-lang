@@ -1,0 +1,5 @@
+// expect: E225
+trait Eq { fn eq(self: ref Self, other: ref Self) -> bool }
+trait Ord { fn less(self: ref Self, other: ref Self) -> bool }
+fn same(comptime T: Type, a: ref T, b: ref T) -> bool where T: Ord { return Eq.eq(a, b) }
+fn main() {}

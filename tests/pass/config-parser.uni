@@ -1,8 +1,8 @@
-import core.config.{parse,ParseResult,DiagnosticKind}
+import core.config.{parse, ParseResult, DiagnosticKind}
 
 fn inspect() -> !i32 {
     // [s] LF k="A\n" with no final LF.
-    mut input = [11]u8 {91,115,93,10,107,61,34,65,92,110,34}
+    mut input = [11]u8 {91, 115, 93, 10, 107, 61, 34, 65, 92, 110, 34}
     let parsed = try parse(input)
     // The parsed result must own all three fields independently of the input.
     input[1] = 88
@@ -28,7 +28,7 @@ fn inspect() -> !i32 {
 
 fn first_error() -> !usize {
     // Bad syntax in the first physical line; invalid UTF-8 later wins.
-    let bytes = [6]u8 {33,10,35,32,192,128}
+    let bytes = [6]u8 {33, 10, 35, 32, 192, 128}
     let parsed = try parse(bytes)
     match move parsed {
         ParseResult.Parsed(_) { return 0 }
@@ -48,24 +48,24 @@ export fn probe() -> i32 {
 }
 fn main() {}
 test "parsed fields own their bytes and malformed UTF-8 takes precedence" {
-    assert_eq(probe(),17)
-    assert_eq(probe(),17)
+    assert_eq(probe(), 17)
+    assert_eq(probe(), 17)
 }
 
 fn late_duplicate() -> !usize {
     // a="x" CRLF a="y"; the first entry has live key/value storage.
-    let bytes = [12]u8 {97,61,34,120,34,13,10,97,61,34,121,34}
+    let bytes = [12]u8 {97, 61, 34, 120, 34, 13, 10, 97, 61, 34, 121, 34}
     let parsed = try parse(bytes)
     match move parsed {
         ParseResult.Parsed(_) { return 0 }
         ParseResult.Invalid(d) {
             assert(d.kind == DiagnosticKind.DuplicateKey())
-            assert_eq(d.start,7)
+            assert_eq(d.start, 7)
             return d.end
         }
     }
 }
 test "a duplicate after CRLF releases previously committed entries" {
-    assert_eq(late_duplicate() catch 0,8)
-    assert_eq(live_allocations(),0)
+    assert_eq(late_duplicate() catch 0, 8)
+    assert_eq(live_allocations(), 0)
 }

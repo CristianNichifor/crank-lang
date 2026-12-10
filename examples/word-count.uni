@@ -1,5 +1,5 @@
 module examples.word_count
-import core.map.{new,len,increment}
+import core.map.{new, len, increment}
 
 // Counts whitespace-separated ASCII words with core.map. Prints the word
 // total, distinct words, the highest count and the sum of squared counts

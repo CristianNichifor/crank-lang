@@ -1,0 +1,88 @@
+"""Formatter contracts over every .uni file: only whitespace changes, idempotence, equal IR."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from frontend import Fault, compile_source  # noqa: E402
+from ir import lower  # noqa: E402
+from source_formatter import format_source, significant  # noqa: E402
+
+POSITIONS = {"line", "column", "col", "start", "end"}
+
+
+def _strip(value):
+    # Source positions move with whitespace; everything else must not.
+    if isinstance(value, dict): return {k: _strip(v) for k, v in value.items() if k not in POSITIONS}
+    if isinstance(value, list): return [_strip(v) for v in value]
+    return value
+
+
+def _meaning(source):
+    try:
+        _, _, checker, diagnostics = compile_source(source)
+        if diagnostics: return ("diagnostics", [d.code for d in diagnostics])
+        return ("ir", json.dumps(_strip(lower(checker).dump()), sort_keys=True, default=str))
+    except Fault as e:
+        return ("fault", e.diagnostic.code)
+
+
+class FormatterTests(unittest.TestCase):
+    def test_plan_example(self):
+        self.assertEqual(format_source("fn add(a:i32,b:i32)->i32{\n  return a+b   // sum\n}\n\n\n\nfn main() {\nprint(add(1,2))   \n}"),
+                         "fn add(a: i32, b: i32) -> i32 {\n    return a + b // sum\n}\n\nfn main() {\n    print(add(1, 2))\n}\n")
+
+    def test_closers_dedent_and_blank_lines_collapse(self):
+        src = "\n\nfn main() {\n  if true {\n  print(1)\n      }\n\n\n  print(2)\n}\n\n"
+        self.assertEqual(format_source(src), "fn main() {\n    if true {\n        print(1)\n    }\n\n    print(2)\n}\n")
+
+    def test_operator_spacing_follows_the_syntax_tree(self):
+        src = "fn f(a: i32, b: i32) -> i32 {\n    let c = a-  -b*2\n    let d = - c\n    if !(d<0)and a>=b { return -(a%b) }\n    return c<<1\n}\n"
+        self.assertEqual(format_source(src), "fn f(a: i32, b: i32) -> i32 {\n    let c = a - -b * 2\n    let d = -c\n"
+                         "    if !(d < 0) and a >= b { return -(a % b) }\n    return c << 1\n}\n")
+
+    def test_import_list_follows_the_dot(self):
+        self.assertEqual(format_source("import core.map. {Map,new}\nfn main() { return }\n"),
+                         "import core.map.{Map, new}\nfn main() { return }\n")
+
+    def test_syntax_errors_are_left_alone(self):
+        self.assertIsNone(format_source("fn main( {"))
+        self.assertIsNone(format_source("fn main() { $ }"))
+
+    def test_contracts_hold_for_every_repository_source(self):
+        files = subprocess.run(["git", "ls-files", "*.uni"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split()
+        self.assertGreater(len(files), 300)
+        formatted_count = 0
+        for name in files:
+            source = (ROOT / name).read_text()
+            out = format_source(source)
+            if out is None: continue
+            formatted_count += 1
+            with self.subTest(file=name):
+                self.assertEqual(format_source(out), out)
+                self.assertEqual(significant(out), significant(source))
+                self.assertEqual(_meaning(out), _meaning(source))
+        self.assertGreater(formatted_count, 380)
+
+    def test_cli_check_and_write_on_a_copy(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "a.uni"
+            path.write_text("fn main() {\nprint(1,)\n}\n")
+            run = lambda *a: subprocess.run([sys.executable, str(ROOT / "uni.py"), "fmt", *a, str(path)], capture_output=True, text=True)
+            self.assertEqual(run("--check").returncode, 1)
+            self.assertEqual(run().returncode, 0)
+            self.assertEqual(path.read_text(), "fn main() {\n    print(1,)\n}\n")
+            self.assertEqual(run("--check").returncode, 0)
+            path.write_text("fn main( {\n")
+            self.assertEqual(run().returncode, 1)
+            self.assertEqual(run("--check", "--skip-invalid").returncode, 0)
+            self.assertEqual(path.read_text(), "fn main( {\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

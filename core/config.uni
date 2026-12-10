@@ -1,7 +1,7 @@
 module core.config
 
-import core.bytebuf.{with_capacity,append_slice,append_byte,into_bytes}
-import core.owned_list.{List,new,push}
+import core.bytebuf.{with_capacity, append_slice, append_byte, into_bytes}
+import core.owned_list.{List, new, push}
 import core.utf8.{validate}
 
 export type Entry {
@@ -84,9 +84,9 @@ fn scan_assignment(input: []u8, name: Span, start: usize, end: usize) -> Line {
             let trailing = skip_space(input, cursor + 1, end)
             if trailing < end { return Line.Invalid(syntax(trailing, end)) }
             return Line.Pair(Assignment {
-                name: name,
-                contents: Span {start: start, end: cursor},
-                decoded_length: length
+                    name: name,
+                    contents: Span {start: start, end: cursor},
+                    decoded_length: length
             })
         }
         if byte == 92 {
@@ -194,7 +194,7 @@ export fn parse(input: []u8) -> !ParseResult {
                 for prior in entries.storage {
                     if view(prior.section) == section_bytes and view(prior.key) == key_bytes {
                         return ParseResult.Invalid(Diagnostic {
-                            kind: DiagnosticKind.DuplicateKey(), start: pair.name.start, end: pair.name.end
+                                kind: DiagnosticKind.DuplicateKey(), start: pair.name.start, end: pair.name.end
                         })
                     }
                 }
@@ -202,7 +202,7 @@ export fn parse(input: []u8) -> !ParseResult {
                 let stored_key = try copy_name(key_bytes)
                 let stored_value = try decode_value(input[pair.contents.start..pair.contents.end], pair.decoded_length)
                 try push(Entry, mut entries, Entry {
-                    section: move stored_section, key: move stored_key, value: move stored_value
+                        section: move stored_section, key: move stored_key, value: move stored_value
                 })
             }
         }

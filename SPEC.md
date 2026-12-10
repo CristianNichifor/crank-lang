@@ -1092,3 +1092,80 @@ name here until `base:task` exists as a module (collection roots).
   `task.scope_under` are not implemented.
 - A program that names no cancellation form compiles to the same C and
   Direct Wasm as before this slice.
+
+## Static traits
+
+`trait Name { fn m(self: ref Self, ...) -> R }` declares method signatures; the
+first parameter of every method is `Self` in one of the existing modes (`ref`,
+`mut`, by value). `impl Name for Type { ... }` provides exactly those methods
+for a named record, enum or built-in type, with `Self` or the type spelled out.
+`trait` and `impl` are keywords. A trait method is called through its trait:
+`Name.m(x, y)` resolves on the static type of `x`. There is no `x.m(y)` trait
+call form (E228, which names the qualified spelling); `x.f(y)` stays UFCS for an
+ordinary function `f`.
+
+A `where` entry `T: A + B` bounds a compile-time type parameter; other entries
+stay affine constraints. Inside the function a bounded `T` has only the methods
+of its bounds: arithmetic and ordering on it are rejected at the definition.
+A call must prove each bound, by an impl for a concrete argument or by the
+caller's own bound for a symbolic one.
+
+A generic impl declares its type parameters as a function does:
+`impl(comptime T: Type) Eq for Wrapper(T) where T: Eq { ... }`. Its head is one
+type constructor (a generic record or enum, or `Buffer`) applied to each impl
+parameter once, so two impls never overlap and lookup needs no solver. Each
+method is a generic function over the impl parameters, specialised per use like
+any other, and an unused impl or bounded function emits no code. A type
+implements the trait only when the impl's own bounds hold for its arguments.
+
+Dispatch is static. Each impl method is an ordinary function named
+`Trait__Type__method`, and every trait call is rewritten to a direct call to
+it before IR emission (bounded calls when the generic function is specialised),
+so the interpreter and the three compiled backends see only functions and
+direct calls.
+
+Traits are module symbols: `export trait` makes one importable, and a trait is
+identified by its declaration, not its spelling, so two modules may each declare
+a trait of the same name. An impl names a trait its module declares or imports
+(E220 otherwise) and is checked against that trait's resolved signature. A
+method is callable where its trait is in scope: declared or imported by the
+calling module. Impls themselves are global and are never imported.
+
+Coherence: a program has at most one impl per `(trait, type)`, both resolved to
+their declarations (E226). Orphan rule: an impl lives in the module that
+declares the trait or the module that declares the type (E227). Built-in types
+count as declared by the language, so only a trait's own module implements it
+for them. Since imports are acyclic, the orphan rule leaves no way for two
+modules to implement one trait for one type; the program-wide E226 check
+remains as a backstop.
+
+Diagnostics: E220 malformed trait, impl or bound, or unknown trait; E221 impl
+method differs from the trait signature; E222 missing or extra impl method;
+E223 type does not implement the trait; E225 operation not provided by the
+bounds; E226 conflicting impls; E227 orphan impl; E228 `value.method()` used
+for a trait method. E224 (ambiguous method) is retired: a qualified call names
+its trait. Messages spell traits and types as the source does, never by their
+module-qualified or instance names.
+
+A trait function without a `Self` receiver is an associated function. It is
+called with its type as the first operand: `Default.make(Id)`, or
+`Default.make(T)` for a `T` bounded by the trait (E231 when the type is left
+out, E223 when the type has no impl).
+
+A trait method with a body is a default: an impl may leave it out or provide
+its own. The body is checked once, at the trait, against `Self: Trait`, so it
+uses only the trait's own methods and those of its supertraits. A default is a
+generic function over `Self`, specialised for each type that calls it and
+absent from the program otherwise. An impl still provides every method without
+a default (E222), and an impl of a trait whose methods all have defaults, or
+that has none, is written `impl Marker for Id { }`.
+
+`trait Ord: Eq + Hash { ... }` names supertraits. A bound `T: Ord` implies
+`T: Eq`: the methods of `Eq` are callable on `T` and `T` proves an `Eq` bound.
+`impl Ord for X` requires an impl of each supertrait for `X` (E229); a generic
+impl requires one for its type constructor, and each use proves the supertrait
+for its own type arguments (E223). A trait may not be its own supertrait,
+directly or through others (E230).
+
+Not provided yet: default methods, supertraits, trait parameters, associated functions,
+`= derive`, bounds on data declarations and `dyn`. See docs/TRAITS-DESIGN.md.

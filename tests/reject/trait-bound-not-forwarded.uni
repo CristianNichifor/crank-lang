@@ -1,0 +1,7 @@
+// expect: E223
+trait Eq { fn eq(self: ref Self, other: ref Self) -> bool }
+impl Eq for i32 { fn eq(self: ref i32, other: ref i32) -> bool { return self == other } }
+fn same(comptime T: Type, a: ref T, b: ref T) -> bool where T: Eq { return Eq.eq(a, b) }
+fn outer(comptime T: Type, a: ref T) -> bool { return same(T, a, a) }
+fn main() { let x: i32 = 1
+    print(outer(i32, x)) }
