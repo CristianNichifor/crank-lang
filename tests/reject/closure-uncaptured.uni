@@ -1,0 +1,7 @@
+// expect: E229
+fn each(items: []i32, f: ref fn(i32)) { for x in items { f(x) } }
+fn main() {
+    let items = [2]i32{1, 2}
+    let k: i32 = 3
+    each(items[0..2], fn [](x: i32) { print(x * k) })
+}

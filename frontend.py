@@ -774,6 +774,26 @@ class Parser:
         if instance is not None:
             attrs["instance_type"] = instance
         return Node("record", token, token.text, attrs=attrs)
+    def closure_literal(self, t):
+        """fn [mode name, ...](p: T, ...) -> R { body }"""
+        self.expect("[")
+        captures = []
+        while self.t.text != "]":
+            mode = self.take()
+            if mode.text not in {"ref", "copy", "mut", "move"} or self.t.kind != "id":
+                raise Fault("E235", "A capture is a mode (ref, copy, mut or move) and a local name", mode)
+            name = self.ident()
+            captures.append(Node("capture", name, name.text, attrs={"mode": mode.text}))
+            if not self.accept(","): break
+        self.expect("]"); self.expect("(")
+        params = []
+        while self.t.text != ")":
+            p = self.ident(); self.expect(":")
+            params.append(Node("param", p, p.text, attrs={"type": self.typ(), "mutable": False, "comptime": False}))
+            if not self.accept(","): break
+        self.expect(")")
+        ret = self.typ() if self.accept("->") else VOID
+        return Node("closure", t, None, self.block(), {"captures": captures, "params": params, "return": ret})
     def expr(self, minimum=0, record=True, applied_record=True):
         tokens = self.tokens
         t = self.take()
@@ -800,6 +820,8 @@ class Parser:
                 if not self.accept(","): break
             self.expect("}")
             n = Node("array", t, children=elems, attrs={"type": ty})
+        elif text == "fn" and self.t.text == "[":
+            n = self.closure_literal(t)
         elif kind == "id":
             n = Node("name", t, text)
             if record and tokens[self.pos].text == "{" and text[:1].isupper():
@@ -1254,6 +1276,8 @@ class Checker:
             except Fault as e: self.diagnostics.append(e.diagnostic); visiting.clear()
         from key_policies import validate_declarations
         validate_declarations(self)
+        import closures
+        closures.collect_templates(self)
         for n in self.program.children:
             if n.kind in {"fn", "test"}:
                 self.scopes = [{}]; self.caps = []; self.loop = 0; self.unsafe_depth = 0
@@ -1312,6 +1336,7 @@ class Checker:
                         if self.ret != VOID and not self.returns(n.children):
                             self.fail("E105", f"Function {n.value} may finish without returning {self.ret}", n)
                 except Fault as e: self.diagnostics.append(e.diagnostic)
+        closures.drop_templates(self)
         return self.diagnostics
     def returns(self, body):
         for n in body:
@@ -1573,6 +1598,8 @@ class Checker:
             return BOOL if type(n.value) is bool else INT if type(n.value) is int else FLOAT if type(n.value) is float else STRING
         if k == "function_ref":
             return self.function_value(n)
+        if k == "closure":
+            self.fail("E233", "A closure literal must be an argument to a ref fn parameter", n)
         if k == "name":
             if n.value in self.active_iteration:
                 self.fail("E112", f"Collection {n.value!r} is exclusively accessed by mutable iteration", n, "Access the current loop element instead.")
@@ -1770,6 +1797,11 @@ class Checker:
                 if args: self.expect_type(payload,self.expr(args[0]),args[0])
                 n.attrs.update({"enum_constructor":owner_type if owner_type.args else owner,"tag":tag})
                 return owner_type
+        if (callee.kind == "name" and callee.value in getattr(self, "closure_templates", ())
+                and not any(callee.value in scope for scope in self.scopes)):
+            import closures
+            closures.specialise_call(self, n)
+            callee = n.children[0]
         if callee.kind == "name" and any(callee.value in scope for scope in self.scopes):
             binding = self.lookup(callee.value, callee)
             if is_function_type(binding.ty):
