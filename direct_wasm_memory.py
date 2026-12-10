@@ -624,17 +624,37 @@ class MemoryEmitter(FunctionEmitter):
             return code
         return address + const(0, "i32") + const(size, "i32") + memory_fill()
 
+    def zero_around(self, address, ty, start, length):
+        """Clear every byte of `ty` at `address` outside [start, start + length).
+
+        The caller writes that range in full, so only the bytes around it need
+        clearing; each gap is cleared with stores when it is small enough,
+        otherwise the whole value is cleared once."""
+        size = self.layout(ty).size
+        code = b""
+        for offset, gap in ((0, start), (start + length, size - start - length)):
+            if gap <= 0:
+                continue
+            part = zero_stores(add_offset(address, offset), gap)
+            if part is None:
+                return self.zero(address, ty, stores=True)
+            code += part
+        return code
+
     def write_success(self, result, ty, payload):
         # Evaluate before touching the destination: the expression can call,
         # propagate an error, or depend on a value that cleanup will mutate.
         if ty.elem == VOID:
             return payload + self.zero(result, ty, stores=True)
-        value = add_offset(result, self.layout(ty).offset("value"))
+        offset = self.layout(ty).offset("value")
+        value = add_offset(result, offset)
+        # The value store or copy below writes every byte of its field.
+        clear = self.zero_around(result, ty, offset, self.layout(ty.elem).size)
         if len(payload) == 2 and payload[0] == LOCAL_GET:
             # A bare local read has no effects and nothing here writes locals.
-            return self.zero(result, ty, stores=True) + self.write(value, payload, ty.elem)
+            return clear + self.write(value, payload, ty.elem)
         code, slot = self.capture(payload, ty.elem)
-        return code + self.zero(result, ty, stores=True) + self.write(value, local_get(slot), ty.elem)
+        return code + clear + self.write(value, local_get(slot), ty.elem)
 
     def adapt(self, value, source, target):
         """Adapt a pre-evaluated value, preserving recursively typed successes."""
