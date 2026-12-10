@@ -30,7 +30,7 @@ STANDARD = {'nbody': 'nbody', 'binary-trees': 'binary-trees', 'word-count': 'wor
 WORKLOADS = {**SOURCES, **STANDARD}
 # Workloads that reject empty stdin live beside their ports, outside the
 # examples corpus, which runs every example without input.
-PORT_SOURCES = {'nbody', 'binary-trees'}
+PORT_SOURCES = {'nbody', 'binary-trees', 'fmt-ints'}
 
 
 def source_path(workload: str) -> Path:
@@ -244,8 +244,36 @@ def word_count():
     return cases
 
 
+def fmt_ints_checksum(rounds):
+    """Reference for benchmarks/programs/fmt-ints: decimal u64s folded in 4 KiB windows."""
+    mask = (1 << 64) - 1
+    state, checksum, scratch = 88172645463325252, 0, bytearray()
+
+    def fold(sum_):
+        for index, byte in enumerate(scratch):
+            sum_ = (sum_ + byte * (index % 7 + 1)) & mask
+        return sum_
+    for round_ in range(rounds):
+        state ^= (state << 13) & mask
+        state ^= state >> 7
+        state ^= (state << 17) & mask
+        if 4096 - len(scratch) < 21:
+            checksum = fold(checksum)
+            scratch.clear()
+        scratch += b'%d\n' % (state >> (round_ % 64))
+    return fold(checksum)
+
+
+def fmt_ints():
+    # Not in WORKLOADS: it has only a C twin, no Rust, Go or Zig port.
+    cases = [Case(name, f'{n}\n'.encode(), f'{fmt_ints_checksum(n)}\n'.encode())
+             for name, n in [*zip(SIZES, (1000, 100000, 1000000)), ('tiny', 3), ('zero', 0)]]
+    cases.append(Case('no-newline', b'000000005', f'{fmt_ints_checksum(5)}\n'.encode()))
+    return cases + count_failures(9, b'100000001')
+
+
 GENERATORS = {'expressions': expressions, 'packets': packets, 'nbody': nbody,
-              'binary-trees': binary_trees, 'word-count': word_count}
+              'binary-trees': binary_trees, 'word-count': word_count, 'fmt-ints': fmt_ints}
 
 
 def interpreted(workload, case):

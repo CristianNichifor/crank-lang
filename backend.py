@@ -250,6 +250,21 @@ class CBackend:
         pointer = self.fresh(prefix)
         self.line(f"{'const ' if readonly else ''}{self.ctype(ty)} *{pointer} = &({value});")
         return f"(*{pointer})"
+    def index_value(self, index):
+        """Emit an index; `x - c` with a literal c folds into the bounds check.
+
+        Proof rule: for usize x and a literal 0 <= c < 2**63, x - c either is
+        exact or, when x < c, wraps to at least 2**64 - c >= 2**63. Every
+        length stays below 2**63 (backend_access), so the wrapped index fails
+        uni_index exactly where the checked subtraction would have trapped,
+        with nothing observable between the two.
+        """
+        if (index.kind == "binary" and index.value == "-" and self.ty(index) == Ty("usize")
+                and index.children[1].kind == "literal" and type(index.children[1].value) is int
+                and 0 <= index.children[1].value < 1 << 63 and id(index) not in self.call_count_sums):
+            left = self.expr(index.children[0])
+            return self.temporary(Ty("usize"), f"((uni_u64){left} - {index.children[1].value}ULL)")
+        return self.expr(index)
     def place(self, n):
         if n.kind == "deref":
             return f"(*{self.expr(n.children[0])})"
@@ -268,14 +283,14 @@ class CBackend:
             base, index = n.children
             raw = self.byte_storage(base)
             if raw is not None:
-                idx = self.expr(index)
+                idx = self.index_value(index)
                 checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(raw, self.ty(base))})")
                 return f"{raw}[{checked}]"
             value = self.base_place(base)
             proven = self.proven_index(base, index) if self.stable_slices else None
             if proven is not None:
                 return f"({value}).data[{proven}]"
-            idx = self.expr(index)
+            idx = self.index_value(index) if id(n) not in self.repeated_indexes else self.expr(index)
             if n.attrs.get("proof") == "slab-brand":
                 # The brand proof gives id < len (SPEC "Proven check elision").
                 return f"({value}).data[(uni_u64){idx}]"
@@ -1635,8 +1650,33 @@ class CBackend:
                 if other != name:
                     for _, body, _ in other_parts:
                         shared |= referenced(body) & owned
+        # A small function called across units would stay a real call: units
+        # compile separately and there is no default LTO. Each such function
+        # whose call closure is small is instead defined static inline in the
+        # shared header, so every calling unit can inline it, and dropped from
+        # its own unit. External, prelude-referenced and host-shared
+        # functions keep their single definition.
+        bodies_by_name = {fn.value: (fn, body, signature)
+                          for parts in native_modules.values() for fn, body, signature in parts}
+        callees = {name: referenced(body) - {name} for name, (_, body, _) in bodies_by_name.items()}
+        pinned = set(self.external_functions) | self.native_shared_functions | referenced(prelude)
+        header_inline = set()
+        for name in sorted(shared - pinned):
+            if name not in bodies_by_name:
+                continue
+            closure, pending = {name}, [name]
+            while pending:
+                for callee in callees.get(pending.pop(), ()):
+                    if callee not in closure:
+                        closure.add(callee)
+                        pending.append(callee)
+            if (closure.isdisjoint(pinned) and closure <= bodies_by_name.keys()
+                    and sum(bodies_by_name[c][1].count("\n") for c in closure) <= NATIVE_HEADER_INLINE_LINES):
+                header_inline |= closure
         def native_linkage(fn, text):
             text = text.removeprefix("static inline ").removeprefix("static ")
+            if fn.value in header_inline:
+                return "static inline " + text
             if fn.value in self.external_functions:
                 return text
             if fn.value in shared:
@@ -1644,10 +1684,14 @@ class CBackend:
             return "static " + text
         native_signatures = [native_linkage(fn, signature)
                              for fn, signature in zip(self.ir.functions.values(), signatures)
-                             if fn.value in shared]
-        self.native_header = prelude + "\n".join(native_signatures) + "\n"
+                             if fn.value in shared or fn.value in header_inline]
+        inline_bodies = [native_linkage(fn, body) for fn, body, _ in
+                         (bodies_by_name[fn.value] for fn in self.ir.functions.values()
+                          if fn.value in header_inline)]
+        self.native_header = prelude + "\n".join(native_signatures + inline_bodies) + "\n"
         self.native_modules = {}
         for name, parts in native_modules.items():
+            parts = [part for part in parts if part[0].value not in header_inline]
             local = [native_linkage(fn, signature) + ";" for fn, _, signature in parts if fn.value not in shared]
             self.native_modules[name] = "\n".join(local + [native_linkage(fn, body) for fn, body, _ in parts]) + "\n"
         self.native_entry = native_entry
@@ -1672,6 +1716,9 @@ def target_cpu_option(target_cpu, target, optimize):
 
 # Set only by uni.py profile --alloc; the define selects the runtime hook.
 NATIVE_ALLOC_PROFILE = False
+# Emitted C lines a cross-unit call closure may span and still be defined
+# static inline in the native header (see native_linkage).
+NATIVE_HEADER_INLINE_LINES = 256
 
 
 def build(checker, output, target="both", optimize=False, *, native_artifact=None,
