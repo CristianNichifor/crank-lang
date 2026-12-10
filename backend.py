@@ -1640,6 +1640,9 @@ class CBackend:
         tables = self.static_table_definitions()
         support="\n".join(v[1] for v in self.types.values())+"\n"+tables+self.layout_assertions()+"\n"+self.access_helpers()+"\n"+self.helper_source()+"\n"
         prints_floats = "uni_float(" in support or any("uni_float(" in body for body in bodies)
+        # Clang can fold the formatter's 64-bit arithmetic into a 128-bit
+        # multiply, which on wasm32 calls __multi3.
+        if prints_floats and WASM_MULTI3 not in support: support = WASM_MULTI3+"\n"+support
         prelude=include_float_formatter(header, prints_floats)+"\n"+support
         # Native units are split per source module. A function referenced only
         # inside its own unit keeps static linkage so Clang can inline and drop
