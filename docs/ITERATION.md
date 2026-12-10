@@ -1,7 +1,7 @@
 # Iteration protocol
 
-Status: design, with slice 1 implemented (branch `feat/iteration`, on static
-traits). One `for item in PLACE` form walks built-in sequences and user
+Status: slices 1 to 5 implemented except the items listed under Slices
+(branch `feat/iteration`, on static traits). One `for item in PLACE` form walks built-in sequences and user
 collections. A user collection opts in by implementing a trait; the loop is
 rewritten in the checker to the cursor loop a programmer would write by hand,
 so the interpreter and the three compiled backends never see an iterator.
@@ -39,14 +39,26 @@ backends already inline, and `has_item` is exactly the hand loop's condition.
 
 `type Item` and `type Cursor` are associated types. An impl does not declare
 them: it fixes each one by the type it writes in that position, and every use
-of the name within one impl must be the same type (E221 otherwise). They are
-names of the trait's signatures only; `T.Item` in a bounded generic function is
-a later slice.
+of the name within one impl must be the same type (E221 otherwise).
 
-Home in the module layout: `base:iter` (freestanding, no OS, no allocator).
-`core:` collections implement it in their own modules, which the orphan rule
-already requires. Until the collection roots exist, a program declares or
-imports the trait; the loop uses the trait named `Iter` that is in scope.
+A function bounded by `where T: Iter` may loop over a `ref T` and may name
+`T.Item` and `T.Cursor` in its signature and body. Inside the function they are
+opaque types; each instance binds them to the types the impl for its `T`
+writes (`ir.py`, `_with_associated_types`). A name the bounds do not declare is
+E392.
+
+    fn last(comptime T: Type, c: ref T, fallback: T.Item) -> T.Item where T: Iter {
+        mut found: T.Item = fallback
+        for x in c { found = x }
+        return found
+    }
+
+Home in the module layout: `base:iter`, the file `base/iter.uni` (module
+`base.iter`; freestanding, no OS, no allocator). `base.*` imports resolve to
+the bundled `base` directory the way `core.*` does. `core:` collections
+implement the trait in their own modules, which the orphan rule already
+requires: `core.map` does. The loop uses the trait named `Iter` that is in
+scope, so a program may still declare its own.
 
 ## Lowering
 
@@ -72,20 +84,21 @@ name or a field path, read at every step, never copied; a temporary
 - Read-only iteration (`for x in c`): `c` is borrowed `ref` for the loop.
   `Item` is returned by value, so slice 1 covers copyable items.
 - Borrowed items (`Item` is a `ref` into the collection, for owning elements):
-  `item` returns a scoped alias under the existing origin rules for `ref`
-  returns; the alias lives for one body execution. Later slice.
+  `item` returns `ref T`, a scoped alias under the existing origin rules for
+  `ref` returns; the alias lives for one body execution and nothing is copied.
+  `Map(V)` yields `ref Entry(V)` (`entry.key`, `entry.value`).
 - Mutable iteration (`for mut x in c`): a second trait `IterMut` whose `item`
   takes `self: mut Self` and returns a mutable alias. Rejected for now (E391).
   Built-in arrays, slices and buffers keep their existing mutable iteration.
 
 ## Invalidation safety
 
-While `BODY` is checked, the root binding of `PLACE` is in the checker's
-active-iteration set, the mechanism mutable iteration over buffers already
-uses. Any mention of that root inside the body is E112: no push, no removal, no
-call that receives it, no second alias. Only the item is available. This is
-stricter than needed for pure reads; relaxing it to "no `mut` use" needs an
-effect summary of callees and is a later slice. The check is on the root, so
+While `BODY` is checked, the root binding of `PLACE` is frozen
+(`Checker.frozen_iteration`). The body may read it, index it, pass it as `ref`
+and loop over it again. Changing it is E112: an assignment through the root, a
+`mut` argument, a mutable borrow or a `move`. No effect summary is needed,
+because a callee can only change what it receives as `mut`, and the cursor
+holds no reference that a read could disturb. The check is on the root, so
 `for x in grid.rows` freezes all of `grid`.
 
 Because failure is local (`try` at the line that can fail), the four methods
@@ -107,14 +120,39 @@ Deterministic executed Wasm instructions per round of a 64-item filtered count
 No calls remain in either engine (`call` class 0): the impl methods are leaf
 functions and are inlined.
 
+A word count over the bytes of a 64-byte `Text` (`words_for.uni`, the built-in
+loop over `text.as_bytes(t)`, against `words_hand.uni`), same command:
+
+| engine      | hand loop | for-in |
+|-------------|-----------|--------|
+| Direct Wasm | 2586      | 1760   |
+| Clang Wasm  | 1322      | 1322   |
+
+Direct Wasm is cheaper for the loop than for the hand-written index, which
+pays a bounds check per byte.
+
+Native user-space instructions of a whole run with `verify(1000000)` in `main`
+(`uni.py build --target native --release`, then
+`python3 native_instruction_profile.py --json PROGRAM`); startup jitter is a
+few tens of instructions:
+
+| program    | hand loop   | for-in      |
+|------------|-------------|-------------|
+| filtered   | 625,238,163 | 625,238,197 |
+| word count | 601,241,808 | 601,241,789 |
+
 ## Slices
 
 1. Done: associated type names in trait signatures; `for` over a named place
    of a type that implements `Iter`, by-value items, generic impls, imported
    trait; E112 invalidation; E390, E391 (block E390-E399).
-2. `Iter` impls for Buffer, Slab and Map in `core:`; text bytes and code
-   points as two view types (`text.bytes(t)`, `text.code_points(t)`) so the
-   unit is named at the loop.
-3. Borrowed items for owning elements; `IterMut`.
-4. `T: Iter` in generic functions with `T.Item`.
-5. Read-only use of the collection inside the body.
+2. Done: `base.iter`; `Iter` for `Map(V)` in `core.map`. Text bytes are the
+   built-in loop over `text.as_bytes(t)`, which names the unit at the loop.
+   Open: Slab (not on this base); an `Iter` impl for the built-in `Buffer(T)`,
+   which `for` already walks natively, so only `T: Iter` code would use it;
+   text code points. The planned view types (`text.code_points(t)`) cannot be
+   written yet: a record cannot hold a view (E120) and a call result is not a
+   place (E390). They need either view records or a loop over a `ref` result.
+3. Done: borrowed items for owning elements. Open: `IterMut`.
+4. Done: `T: Iter` in generic functions with `T.Item` (E392).
+5. Done: read-only use of the collection inside the body.

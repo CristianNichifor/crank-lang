@@ -937,8 +937,13 @@ writes there, and two uses that differ are E221.
 (`start`, `has_item`, `item`, `advance` over an explicit cursor value) is
 rewritten to a `while` loop of qualified trait calls before IR emission.
 `PLACE` is a name or field path (E390 for a temporary, E391 for `for mut`), and
-its root binding cannot be named inside the body (E112). A type without an
-impl is E223. See docs/ITERATION.md.
+its root binding can be read but not changed or moved inside the body (E112).
+An item typed `ref T` is a scoped alias into the collection. A type without an
+impl is E223. The trait lives in `base.iter`; `core.map` implements it.
 
-Not provided yet: trait parameters, associated types outside trait signatures,
+A function bounded by `where T: Iter` may name the trait's associated types as
+`T.Item`; each instance binds them from the impl for its `T`. A name the bounds
+do not declare is E392. See docs/ITERATION.md.
+
+Not provided yet: trait parameters, associated types of a concrete type,
 `= derive`, bounds on data declarations and `dyn`. See docs/TRAITS-DESIGN.md.
