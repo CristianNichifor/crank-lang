@@ -48,6 +48,9 @@ def store(ty, offset=0):
 # out-of-line engine call at every tier, far costlier than a few stores.
 # Only result construction uses them: elsewhere the smaller fill wins.
 INLINE_ZERO_BYTES = 32
+# Aggregate sizes copied as one load and one store instead of memory.copy.
+WORD_COPIES = {1: ("i32.load8_u", "i32.store8"), 2: ("i32.load16_u", "i32.store16"),
+               4: ("i32.load", "i32.store"), 8: ("i64.load", "i64.store")}
 
 
 def zero_stores(address, size):
@@ -543,7 +546,12 @@ class MemoryEmitter(FunctionEmitter):
     def store_value(self, ty):
         """Write the value on the stack to the address beneath it."""
         if is_aggregate(ty):
-            return const(self.layout(ty).size, "i32") + memory_copy()
+            size = self.layout(ty).size
+            # A word-sized aggregate moves as one load and one store; the
+            # source address on the stack becomes the loaded word.
+            if size in WORD_COPIES:
+                return memory_op(WORD_COPIES[size][0]) + memory_op(WORD_COPIES[size][1])
+            return const(size, "i32") + memory_copy()
         return store(ty)
 
     def write(self, destination, value, ty):
