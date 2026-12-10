@@ -1,0 +1,74 @@
+type UserId { raw: u32 }
+enum Shape { Dot, Square(i32) }
+trait Hash { fn hash(self: ref Self) -> u64 }
+trait Eq { fn eq(self: ref Self, other: ref Self) -> bool }
+trait Area { fn area(self: ref Self) -> !i32 }
+trait Bump { fn bump(self: mut Self, by: u32) }
+impl Hash for UserId { fn hash(self: ref UserId) -> u64 { return self.raw as u64 } }
+impl Eq for UserId { fn eq(self: ref Self, other: ref Self) -> bool { return self.raw == other.raw } }
+impl Bump for UserId { fn bump(self: mut UserId, by: u32) { self.raw += by } }
+impl Hash for i32 { fn hash(self: ref i32) -> u64 { return (self * 31) as u64 } }
+impl Eq for i32 { fn eq(self: ref i32, other: ref i32) -> bool { return self == other } }
+impl Area for Shape {
+    fn area(self: ref Shape) -> !i32 {
+        match self {
+            Shape.Dot { return fail("no area") }
+            Shape.Square(side) { return side * side }
+        }
+    }
+}
+fn not_equal(a: ref UserId, b: ref UserId) -> bool { return a.eq(b) == false }
+fn same(comptime T: Type, a: ref T, b: ref T) -> bool where T: Eq { return a.eq(b) }
+fn twice(comptime T: Type, a: ref T, b: ref T) -> bool where T: Eq { return same(T, a, b) }
+fn mix(comptime T: Type, a: ref T) -> u64 where T: Hash + Eq {
+    if Eq.eq(a, a) { return a.hash() }
+    return 0
+}
+fn main() {
+    mut a = UserId { raw: 7 }
+    let b = UserId { raw: 9 }
+    print(a.hash())
+    print(a.eq(b))
+    Bump.bump(mut a, 2)
+    print(Eq.eq(a, b))
+    let n: i32 = 6
+    print(n.hash())
+    print(Hash.hash(n))
+    print(n.eq(6))
+    let s = Shape.Square(4)
+    print(s.area() catch 0)
+    let d = Shape.Dot()
+    print(d.area() catch 0 - 1)
+}
+
+test "trait methods dispatch statically on the receiver type" {
+    mut a = UserId { raw: 7 }
+    let b = UserId { raw: 9 }
+    assert(a.hash() == 7)
+    assert(not_equal(a, b))
+    Bump.bump(mut a, 2)
+    assert(a.eq(b))
+    assert(Eq.eq(a, b))
+    let n: i32 = 6
+    assert(n.hash() == 186)
+    assert(Hash.hash(n) == n.hash())
+    print(n.hash())
+}
+test "error results propagate through trait methods" {
+    let s = Shape.Square(4)
+    assert((s.area() catch 0) == 16)
+    let d = Shape.Dot()
+    assert((d.area() catch 0 - 1) == 0 - 1)
+    print(s.area() catch 0)
+}
+test "bounded generic functions call the impl of each instance" {
+    let a = UserId { raw: 7 }
+    let b = UserId { raw: 9 }
+    let n: i32 = 6
+    assert(same(i32, n, 6))
+    assert(twice(UserId, a, b) == false)
+    assert(twice(UserId, a, a))
+    assert(mix(UserId, a) == 7)
+    assert(mix(i32, n) == 186)
+    print(mix(i32, n))
+}

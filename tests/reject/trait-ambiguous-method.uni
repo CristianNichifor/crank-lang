@@ -1,0 +1,8 @@
+// expect: E224
+trait Hash { fn hash(self: ref Self) -> u64 }
+type Id { raw: u32 }
+trait Digest { fn hash(self: ref Self) -> u64 }
+impl Hash for Id { fn hash(self: ref Id) -> u64 { return 1 } }
+impl Digest for Id { fn hash(self: ref Id) -> u64 { return 2 } }
+fn main() { let id = Id { raw: 1 }
+ print(id.hash()) }
