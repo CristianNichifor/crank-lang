@@ -144,6 +144,17 @@ class NativeLTOTests(unittest.TestCase):
         self.compile()
         self.execute(22)
 
+    def test_calls_from_unreachable_library_exports_do_not_count(self):
+        self.dep.write_text('export fn helper(n:i32)->i32 {return n * 2}\n'
+                            'export fn unused(n:i32)->i32 {return helper(n) + 1}')
+        self.main.write_text('import dep.{helper}\nfn main()->i32 {return helper(11)}')
+        emitter = CBackend(self.checker())
+        emitter.generate()
+        helper = next(name for name in emitter.ir.functions if name.endswith("helper"))
+        self.assertIn(helper, emitter.single_call_functions())
+        self.compile(optimize=True, native_lto="thin")
+        self.execute(22)
+
     def test_new_shared_function_recompiles_only_units_that_use_it(self):
         other = self.root / "other.uni"
         other.write_text('export fn three()->i32 {return 3}')
