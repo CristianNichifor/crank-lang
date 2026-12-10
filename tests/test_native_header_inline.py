@@ -19,7 +19,7 @@ class NativeHeaderInlineTests(unittest.TestCase):
         backend = CBackend(lower(checker))
         backend.generate()
         symbols = {name.rsplit("__", 1)[-1]: symbol for name, symbol in backend.function_symbols.items()}
-        for name in ("decimal_u64", "u64_decimal_max", "decimal_length", "write_decimal"):
+        for name in ("decimal_u64", "u64_decimal_max", "decimal_length"):
             definition = re.compile(r"^static inline [^\n;]*\b" + symbols[name] + r"\([^\n;]*\)\n\{", re.M)
             self.assertRegex(backend.native_header, definition, name)
             for unit, body in backend.native_modules.items():

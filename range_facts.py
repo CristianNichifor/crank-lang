@@ -83,6 +83,9 @@ def bound_facts(node, slice_fields, aliases=None, holds=True):
         if usize_name(high):
             # `L < i` with L unsigned: i is at least L + 1.
             floor = literal(low)
+            if floor is None and index is not None:
+                # `j + k < i` with j unsigned: i is at least k + 1.
+                floor = index[1]
             if floor is None and low.attrs.get("resolved") is not None and low.attrs["resolved"].name == "usize":
                 floor = 0
             if floor is not None and floor + (1 if strict else 0) > 0:
