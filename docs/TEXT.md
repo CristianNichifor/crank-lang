@@ -16,6 +16,11 @@ BOM and noncharacters are valid and failures are exactly `invalid UTF-8`.
 | `eq_slice(text: mut Text, other: []u8) -> bool` | Byte equality with any slice; `other` need not be UTF-8. |
 | `into_bytes(text: Text) -> Buffer(u8)` | Consumes the text and returns its buffer by atomic record destructuring. |
 
+`copy_valid` and `copy_valid_in` copy a slice into a Text without validating it.
+They are `export(core) fn`: only bundled `core.*` modules can import them, and
+Map, Set and `core.arena_text` call them only after validating the same slice,
+so each key is validated once. User modules get E204.
+
 The existing scalar readers take `mut Text`, so call them as `len(mut t)`. A
 `mut` borrow is exclusive and does not move the text. `as_bytes(t)` takes a shared
 `ref` parameter; several views may coexist. No writable escape is provided, so

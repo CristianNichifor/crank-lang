@@ -104,6 +104,14 @@ def _parse_module(path, source, *, _identity_sink=None):
     return program
 
 
+BUNDLED_CORE = Path(__file__).resolve().parent / "core"
+
+
+def bundled_core(path):
+    """Whether a resolved module path is one of the bundled core.* modules."""
+    return Path(path).parent == BUNDLED_CORE
+
+
 def resolve_import(importer, module_name, *, observe=None):
     """Choose an import with the loader's local/core fallback precedence.
 
@@ -127,6 +135,7 @@ class ModuleLoader:
         self.parse_cache = parse_cache
         self.stable_identities = stable_identities
         self.modules = {}
+        self.core_only = {}
         self.active = []
         self.units = []
         self.sources = {}
@@ -211,6 +220,11 @@ class ModuleLoader:
             for name, node in decls.items()
         }
         public = {name:renamed[name] for name,n in decls.items() if n.attrs.get("export")}
+        in_core = bundled_core(path)
+        for n in decls.values():
+            if n.attrs.get("export_core") and not in_core:
+                self.error("E002", "export(core) is only allowed in bundled core.* modules", n.token)
+        self.core_only[path] = {name for name, n in decls.items() if n.attrs.get("export_core")}
         for name, node in decls.items():
             if node.kind == "fn":
                 self.type_operands[renamed[name]] = [i for i, p in enumerate(node.attrs["params"])
@@ -229,6 +243,8 @@ class ModuleLoader:
             symbols = self.visit(target, import_token=n.token)
             for name in names.split(','):
                 if name not in symbols: self.error("E204", f"{name} is not exported by {module_name}", n.token)
+                if not in_core and name in self.core_only[Path(target).resolve()]:
+                    self.error("E204", f"{name} is exported by {module_name} only to core.* modules", n.token)
                 if name in imported or name in renamed: self.error("E104", f"Import conflicts with declaration {name}", n.token)
                 imported[name] = symbols[name]
         mapping = {**imported, **renamed}
