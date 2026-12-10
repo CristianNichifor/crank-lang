@@ -818,6 +818,31 @@ not a sandbox or concurrency guarantee. See [the full contract and runnable
 example](docs/C-INTEROP.md). Pointer/callback transport and user-defined allocator
 implementations remain future work.
 
+## Function values (slice 1: non-capturing)
+
+`fn(P1, ..., Pn) -> R` is the type of a non-capturing function value; `-> R`
+is omitted for `void`. Naming a top-level function where no local binding of
+that name is in scope produces its value. A local of function type is called
+with ordinary call syntax, `f(x)`; a function value stored in a record field
+is read into a local first (`let g = r.apply; g(x)`), since calls are
+qualified and `value.method()` is not a call through a field.
+
+- Parameters and result are numbers or `bool` (`void` result allowed), so a
+  value is a plain code address with the callee's ordinary calling convention
+  (E711 otherwise).
+- Only functions without `comptime`, `mut` or read-only `ref` parameters,
+  without a capability and without `extern` linkage are values (E710).
+- Function values are copyable, own nothing, and cannot be printed.
+- Lowering: the interpreter keeps the callee name; C uses a function pointer;
+  Direct Wasm stores the callee's slot in one funcref table and calls it with
+  `call_indirect`. The table and element section exist only in modules that
+  take a function value, so programs without function values are unchanged.
+
+Capturing closures are a later slice: they need an environment record whose
+ownership and lifetime follow the existing value rules, a two-word value
+(code, environment) and a decision on allocation authority for escaping
+environments; none of that is in this slice.
+
 ## Concrete generic data
 
 Records and enums can declare explicit type parameters: `type Box(comptime T: Type) { value: T }` and `enum Choice(comptime T: Type) { Empty, Value(T) }`. Construct them with `Box(i32) {value: 7}` and `Choice(i32).Value(7)`; match arms name the concrete enum. Templates elaborate to distinct concrete nominal types before ordinary ownership, origin and layout checks. Type names resolve in their lexical module, not a caller’s merged namespace.
