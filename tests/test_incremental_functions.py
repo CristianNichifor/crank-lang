@@ -28,6 +28,20 @@ class IncrementalFunctionTests(unittest.TestCase):
         root.attrs['metadata']['nested'].append(Node('record', token))
         self.assertFalse(_capture_is_pure(root, {'leaf'}))
 
+    def test_capture_purity_checks_types_fields_and_tuple_bodies(self):
+        from frontend import Node, Token, Ty
+        from incremental_functions import _capture_is_pure
+
+        token = Token('identifier', 'x', 0, 1, 1, 1)
+        leaf = Node('literal', token, attrs={'resolved': Ty('i32')})
+        root = Node('fn', token, attrs={'body': (leaf,), 'type': Ty('i64')})
+        self.assertTrue(_capture_is_pure(root, set()))
+        leaf.attrs['resolved'] = Ty('slice', Ty('u8'))
+        self.assertFalse(_capture_is_pure(root, set()))
+        leaf.attrs['resolved'] = Ty('i32')
+        leaf.attrs['fields'] = {'x': leaf}
+        self.assertFalse(_capture_is_pure(root, set()))
+
     def test_capture_purity_rejects_malformed_executable_collections(self):
         from frontend import Node, Token
         from incremental_functions import _capture_is_pure

@@ -97,46 +97,54 @@ def _capture_is_pure(function, call_names):
     """Check call coverage and leaf purity during one graph traversal."""
     pending = [function]
     seen = set()
+    leaf_kinds = _LEAF_KINDS
+    sequences = (list, tuple)
     while pending:
         value = pending.pop()
         kind = type(value)
         if kind is Node:
-            node = value
-            if id(node) in seen:
+            identity = id(value)
+            if identity in seen:
                 continue
-            seen.add(id(node))
-            if (node.kind not in _LEAF_KINDS or node.attrs.get('borrow_alias')
-                    or node.attrs.get('alias_mutable')):
+            seen.add(identity)
+            attrs = value.attrs
+            node_kind = value.kind
+            if (node_kind not in leaf_kinds or attrs.get('borrow_alias')
+                    or attrs.get('alias_mutable')):
                 return False
-            if node.kind == 'call' and node.attrs.get('callee') not in call_names:
+            if node_kind == 'call' and attrs.get('callee') not in call_names:
                 return False
             for field in ('resolved', 'type'):
-                if node.attrs.get(field) is not None and not _scalar(node.attrs[field]):
+                ty = attrs.get(field)
+                if ty is not None and not _scalar(ty):
                     return False
-            if node.attrs.get('fields'):
+            if attrs.get('fields'):
                 return False
             # Child and executable-body collections must contain nodes. The
             # checked IR guarantees this; keep a corrupted value fail-closed.
-            collections = [node.children]
-            collections.extend(node.attrs.get(field, ())
-                               for field in ('body', 'else', 'params'))
-            if any(type(items) not in (list, tuple)
-                   or any(type(item) is not Node for item in items)
-                   for items in collections):
-                return False
-            pending.extend(node.children)
-            pending.extend(node.attrs.values())
+            children = value.children
+            for items in (children, attrs.get('body', ()), attrs.get('else', ()),
+                          attrs.get('params', ())):
+                if type(items) not in sequences:
+                    return False
+                for item in items:
+                    if type(item) is not Node:
+                        return False
+            pending.extend(children)
+            pending.extend(attrs.values())
         elif kind is dict:
-            if id(value) in seen:
+            identity = id(value)
+            if identity in seen:
                 continue
-            seen.add(id(value))
+            seen.add(identity)
             for key, item in value.items():
                 pending.append(key)
                 pending.append(item)
-        elif kind in (list, tuple):
-            if id(value) in seen:
+        elif kind is list or kind is tuple:
+            identity = id(value)
+            if identity in seen:
                 continue
-            seen.add(id(value))
+            seen.add(identity)
             pending.extend(value)
     return True
 
