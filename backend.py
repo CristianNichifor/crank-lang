@@ -1536,7 +1536,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
 
 
 def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
-                          optimize, native_lto, source_inputs, validate_runtime):
+                          optimize, native_lto, source_inputs, validate_runtime,
+                          target_cpu=None):
     """Publish a session-produced C emission through a staged hosted-native build.
 
     This private path is called only by CEmissionSession while it still owns the
@@ -1571,6 +1572,7 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
     verify_sources()
     validate_runtime()
     lto_link_options(native_lto)
+    target_cpu_option(target_cpu, "native", optimize)
     compiler = shutil.which("clang")
     if not compiler:
         raise ValueError("clang is required for compilation")
@@ -1581,7 +1583,7 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
     with TemporaryDirectory(dir=staging_parent, prefix=".uni-session-native-build-") as staging:
         staged = _build_artifacts(
             emitter, source, manifest, compiler, Path(staging), "native", optimize,
-            native_artifact, debug_dir=output, native_lto=native_lto)
+            native_artifact, debug_dir=output, native_lto=native_lto, target_cpu=target_cpu)
         verify_sources()
         validate_runtime()
         cache_report = json.loads((Path(staging) / ".native-cache" / "build.json").read_text())
