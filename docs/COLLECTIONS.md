@@ -1,7 +1,7 @@
 # Collections and qualified imports
 
-Status: design settled by the owner on 2026-12-10; slice 1 is implemented
-(see [Slices](#slices)). The unit of checking and caching stays one file.
+Status: design settled by the owner on 2026-12-10; slices 1 and 2 are
+implemented apart from the items listed under [Slices](#slices). The unit of checking and caching stays one file.
 
 ## Model
 
@@ -107,6 +107,9 @@ shared = "../shared"
 - `base`, `core` and `vendor` cannot be rebound.
 - Two names may not resolve to the same directory, so a file has one identity.
 - A root must exist when the build starts; the table is fixed for the build.
+- A table that breaks one of these rules is E296, reported at the first
+  import that names a root outside `base:` and `core:`. The table is read
+  only then, so a program without named roots never looks for `crank.toml`.
 
 ## Module identity and cache impact
 
@@ -246,6 +249,8 @@ build for freestanding Wasm. The compiler driver stays outside `core:`.
 | E293 | namespace conflicts with a declaration, a selected name or another namespace, or a local shadows it |
 | E294 | namespace used as a value, or `ns.Type` names an unbound namespace |
 | E295 | reserved: `value.method()` call syntax |
+| E296 | invalid collection table: a built-in name rebound, a root that is not a directory, two names for one directory, or a malformed `crank.toml` |
+| E297 | warning: legacy selective import of a bundled `core.*` module (`--deprecations`) |
 
 E2xx blocks by feature: E201-E207 modules, E210-E219 C interop, E220-E239 traits, E240-E249 handles, E250-E269 concurrency, E270-E279 context sets, E280-E289 sticky allocation, E290-E299 collection imports; E300-E309 is the `task_scope` concurrency proposal.
 
@@ -262,16 +267,33 @@ E2xx blocks by feature: E201-E207 modules, E210-E219 C interop, E220-E239 traits
 
 Not in slice 1:
 - `ns.Enum.Variant(...)`, `match` arms on a qualified enum, qualified record
-  literals and `ns.Type` as a type operand in expression position
-  (`buffer(text.Text, n)`). Use a legacy selective import for those until slice 2.
+  literals and `ns.Type` as a type operand in expression position.
 - Folder paths: the grammar accepts `core:collections/map`, but no such file
   exists until the move.
 - `--collection`, `crank.toml`, `vendor:`, `pub`, `pub(package)`, the
   warnings and the removal of `value.method()`.
 
-**Slice 2.** Named roots (CLI and config) with the session key; qualified enums,
-record literals and type operands; `pub` and `pub(package)` as synonyms;
-deprecation warnings; `fix-imports`.
+**Slice 2 (implemented).**
+- `--collection name=dir` on every `uni.py` command that compiles a file, and
+  `[collections]` in `crank.toml`. The table joins the session key as
+  `DependencyManifest.collections` (name and resolved directory, in name
+  order; empty when no import names a root) and is compared again on every
+  verified hit.
+- `ns.Enum.Variant(...)`, `match` arms on `ns.Enum.Variant` and
+  `ns.Enum(T).Variant`, record literals `ns.Type { ... }` and
+  `ns.Type(T) { ... }`, and `ns.Type` as a type operand in expression position.
+- `pub` and `pub(package)` are accepted next to `export` and `export(core)`.
+  `pub(package)` applies to every exportable declaration and is importable
+  from the declaring file's directory and its subdirectories.
+- E297 for a legacy selective import of `core.*` from a module outside
+  `core/`. The warning is opt-in (`--deprecations`) until the sources are
+  rewritten, because every current program would report it.
+- Tests in `tests/test_collection_roots.py`.
+
+Left for a later slice: `uni.py fix-imports`, the `export` and
+`value.method()` warnings, the implicit `project:` root, and module identity
+by `(collection, path)` (identity is still the resolved path, so moving a
+root is a miss).
 
 **Slice 3.** Move files to the target layout, enforce the `base:` dependency
 rule, rewrite sources, remove the legacy forms.

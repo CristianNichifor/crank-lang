@@ -118,6 +118,77 @@ def bundled_core(path):
 # from core/ until the files move; base: admits only the freestanding modules.
 COLLECTION_ROOTS = {"base": BUNDLED_CORE, "core": BUNDLED_CORE}
 BASE_MODULES = frozenset({"fixed_buffers", "pool", "views"})
+# vendor: is reserved and ships no binding yet, so it stays an unknown collection.
+RESERVED_COLLECTIONS = frozenset({"base", "core", "vendor"})
+CONFIG_FILE = "crank.toml"
+_COLLECTION_NAME = re.compile(r"[A-Za-z_]\w*")
+# name -> absolute directory, from --collection name=dir. These override crank.toml.
+_cli_collections = {}
+
+
+def set_cli_collections(items):
+    """Install the --collection name=dir flags of this process."""
+    table = {}
+    for item in items:
+        name, separator, folder = item.partition("=")
+        if not separator or not folder or not _COLLECTION_NAME.fullmatch(name):
+            raise ValueError(f"--collection expects name=dir, got {item!r}")
+        if name in table:
+            raise ValueError(f"--collection names {name} twice")
+        table[name] = Path(folder).absolute()
+    _checked_collection_table(table)
+    _cli_collections.clear()
+    _cli_collections.update(table)
+
+
+def _checked_collection_table(table):
+    roots, owners = {}, {}
+    for name in sorted(table):
+        if name in RESERVED_COLLECTIONS:
+            raise ValueError(f"Collection {name} is built in and cannot be rebound")
+        if not _COLLECTION_NAME.fullmatch(name):
+            raise ValueError(f"Collection name {name!r} is not an identifier")
+        root = table[name].resolve()
+        if not root.is_dir():
+            raise ValueError(f"Collection {name} root is not a directory: {root}")
+        if root in owners:
+            raise ValueError(f"Collections {owners[root]} and {name} name the same directory {root}")
+        owners[root] = name
+        roots[name] = root
+    return roots
+
+
+def named_collections(entry):
+    """Named roots of the build that compiles entry: {name: resolved directory}, in name order.
+
+    The table is the [collections] section of the nearest crank.toml at or
+    above the entry file, overridden by --collection flags. It is read only
+    when an import names a collection that is not built in, so a program
+    without named roots does no extra file system work. Raises ValueError
+    for a table that breaks a rule of docs/COLLECTIONS.md, Named roots.
+    """
+    table = {}
+    for folder in Path(entry).absolute().parents:
+        config = folder / CONFIG_FILE
+        if config.is_file():
+            import tomllib
+            try:
+                section = tomllib.loads(config.read_text()).get("collections", {})
+            except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+                raise ValueError(f"{config}: {error}") from None
+            if not isinstance(section, dict) or not all(type(value) is str for value in section.values()):
+                raise ValueError(f"{config}: [collections] must map names to directory strings")
+            table = {name: folder / value for name, value in section.items()}
+            break
+    table.update(_cli_collections)
+    return _checked_collection_table(table)
+
+
+def same_package(importer, target):
+    """True when importer sits in target's directory or below it (pub(package) scope)."""
+    package = Path(target).parent
+    folder = Path(importer).parent
+    return folder == package or package in folder.parents
 
 _SELECTIVE_IMPORT = re.compile(r"([A-Za-z_][\w.]*)\.\{([A-Za-z_][\w,]*)\};?")
 _COLLECTION_IMPORT = re.compile(
@@ -125,8 +196,10 @@ _COLLECTION_IMPORT = re.compile(
     r"(?:as([A-Za-z_]\w*))?;?")
 
 
-def parse_import(node):
-    """Split an import declaration into (module_name, names, namespace).
+def parse_import(node, named=None):
+    """named() returns the named collection roots; without it only base: and core: exist.
+
+    Split an import declaration into (module_name, names, namespace).
 
     `import math.{sum}` selects names and binds no namespace. Collection imports
     are qualified only: `import "core:text"` binds the namespace `text` (the last path
@@ -145,8 +218,15 @@ def parse_import(node):
                     'Write import "core:text" or import "core:text" as t; collection imports are qualified only')
     collection, module_path, alias = match.groups()
     if collection not in COLLECTION_ROOTS:
-        raise Fault("E291", f"Unknown collection {collection}", node.token,
-                    "Known collections: " + ", ".join(sorted(COLLECTION_ROOTS)))
+        try:
+            roots = {} if named is None or collection in RESERVED_COLLECTIONS else named()
+        except ValueError as error:
+            raise Fault("E296", f"Invalid collection table: {error}", node.token,
+                        "Fix the --collection flags or the [collections] section of crank.toml") from None
+        if collection not in roots:
+            raise Fault("E291", f"Unknown collection {collection}", node.token,
+                        "Known collections: " + ", ".join(sorted({*COLLECTION_ROOTS, *roots}))
+                        + "; name a root with --collection name=dir or crank.toml")
     if collection == "base" and module_path not in BASE_MODULES:
         raise Fault("E292", f"Module {module_path} is not part of base:", node.token,
                     f'base: holds only freestanding modules; import "core:{module_path}"')
@@ -154,7 +234,7 @@ def parse_import(node):
     return module_name, (), alias or module_path.rsplit('/', 1)[-1]
 
 
-def resolve_import(importer, module_name, *, observe=None):
+def resolve_import(importer, module_name, *, observe=None, named=None):
     """Choose an import with the loader's local/core fallback precedence.
 
     Observe only the local search predicate actually evaluated here. The
@@ -164,7 +244,8 @@ def resolve_import(importer, module_name, *, observe=None):
     """
     if ':' in module_name:
         collection, module_path = module_name.split(':', 1)
-        return COLLECTION_ROOTS[collection].joinpath(*module_path.split('/')).with_suffix('.uni')
+        root = COLLECTION_ROOTS.get(collection) or named()[collection]
+        return root.joinpath(*module_path.split('/')).with_suffix('.uni')
     target = Path(importer).parent.joinpath(*module_name.split('.')).with_suffix('.uni')
     local_is_file = target.is_file()
     if observe is not None:
@@ -190,12 +271,31 @@ class ModuleLoader:
         self.type_spellings = {}
         self.type_operands = {}
         self.enums = set()
+        self._entry = None
+        self._named_collections = None
+        # (import token, module spelling, selected names) of legacy core.* imports.
+        self.selective_core_imports = []
         self._certify_source_node = _certify_source_node
         self._closed_source_bodies = set()
         self._certify_source_call = _certify_source_call
         self._scalar_call_bodies = set()
     def resolve_import(self, importer, module_name):
-        return resolve_import(importer, module_name)
+        return resolve_import(importer, module_name, named=self.named_collections)
+    def named_collections(self):
+        """Named roots of this build, read on the first import that needs them."""
+        if self._named_collections is None:
+            self._named_collections = named_collections(self._entry)
+        return self._named_collections
+    def collection_table(self):
+        """The (name, directory) pairs this build consulted: () when no import named a root."""
+        return tuple((name, str(root)) for name, root in (self._named_collections or {}).items())
+    def deprecations(self):
+        """E297 warnings: one per legacy selective import of a bundled core.* module."""
+        return [Diagnostic(
+            "E297", f"Selective import of {module_name} is deprecated", token,
+            f'Write import "core:{module_name.removeprefix("core.").replace(".", "/")}" and qualify the names: '
+            + ", ".join(f'{module_name.rsplit(".", 1)[-1]}.{name}' for name in names))
+            for token, module_name, names in self.selective_core_imports]
     def error(self, code, message, token, hint=""):
         raise Fault(code, message, token, hint)
 
@@ -223,6 +323,7 @@ class ModuleLoader:
 
     def visit(self, path, entry=False, import_token=None):
         path = Path(path).resolve()
+        if self._entry is None: self._entry = path
         if len(self.active)>128: self.error("E201","Import nesting exceeds 128 modules",import_token)
         if path in self.active: self.error("E201", "Import cycle: " + " -> ".join(p.name for p in [*self.active, path]), import_token)
         if path in self.modules: return self.modules[path]
@@ -269,7 +370,7 @@ class ModuleLoader:
         public = {name:renamed[name] for name,n in decls.items() if n.attrs.get("export")}
         in_core = bundled_core(path)
         for n in decls.values():
-            if n.attrs.get("export_core") and not in_core:
+            if n.attrs.get("export_core") and not in_core and not n.attrs.get("pub_package"):
                 self.error("E002", "export(core) is only allowed in bundled core.* modules", n.token)
         self.core_only[path] = {name for name, n in decls.items() if n.attrs.get("export_core")}
         for name, node in decls.items():
@@ -285,20 +386,24 @@ class ModuleLoader:
         namespaces = {}
         for n in program.children:
             if n.kind != "import": continue
-            module_name, names, namespace = parse_import(n)
+            module_name, names, namespace = parse_import(n, self.named_collections)
             target = self.resolve_import(path, module_name)
             symbols = self.visit(target, import_token=n.token)
+            if names and not in_core and module_name.startswith("core.") and bundled_core(target):
+                self.selective_core_imports.append((n.token, module_name, names))
+            # Names the target exports only to its package, hidden from this importer.
+            package_only = self.core_only[Path(target).resolve()]
+            if package_only and same_package(path, Path(target).resolve()): package_only = frozenset()
+            scope = "core.* modules" if bundled_core(target) else "modules in its package"
             if namespace is not None:
                 if namespace in namespaces or namespace in imported or namespace in renamed:
                     self.error("E293", f"Namespace {namespace} conflicts with another module symbol", n.token,
                                f'Rename it: import "{module_name}" as other_name')
-                namespaces[namespace] = (
-                    module_name, symbols,
-                    frozenset() if in_core else self.core_only[Path(target).resolve()])
+                namespaces[namespace] = (module_name, symbols, package_only, scope)
             for name in names:
                 if name not in symbols: self.error("E204", f"{name} is not exported by {module_name}", n.token)
-                if not in_core and name in self.core_only[Path(target).resolve()]:
-                    self.error("E204", f"{name} is exported by {module_name} only to core.* modules", n.token)
+                if name in package_only:
+                    self.error("E204", f"{name} is exported by {module_name} only to {scope}", n.token)
                 if name in imported or name in renamed: self.error("E104", f"Import conflicts with declaration {name}", n.token)
                 if name in namespaces:
                     self.error("E293", f"Namespace {name} conflicts with another module symbol", n.token)
@@ -308,12 +413,34 @@ class ModuleLoader:
             if namespace not in namespaces:
                 self.error("E294", f"Unknown namespace {namespace}", token,
                            f'Bind it with a collection import such as import "core:{namespace}"')
-            module_name, symbols, core_only = namespaces[namespace]
+            module_name, symbols, package_only, scope = namespaces[namespace]
             if member not in symbols:
                 self.error("E204", f"{member} is not exported by {module_name}", token)
-            if member in core_only:
-                self.error("E204", f"{member} is exported by {module_name} only to core.* modules", token)
+            if member in package_only:
+                self.error("E204", f"{member} is exported by {module_name} only to {scope}", token)
             return symbols[member]
+        # Symbols that a namespace member resolved to. They are generated
+        # names (E207 keeps them out of source), so none is a key of mapping.
+        resolved_symbols = set()
+        def bind_namespace_members(n):
+            """Replace every namespace.member expression by the symbol it names."""
+            if n.kind == "member" and n.children[0].kind == "name" and n.children[0].value in namespaces:
+                symbol = qualified(n.children[0].value, n.value, n.token)
+                resolved_symbols.add(symbol)
+                n.kind, n.value, n.children = "name", symbol, []
+                return
+            if n.kind == "record" and "." in n.value:
+                namespace, member = n.value.split(".", 1)
+                n.value = qualified(namespace, member, n.token)
+                resolved_symbols.add(n.value)
+            if n.kind == "arm" and "." in n.attrs["enum"]:
+                namespace, member = n.attrs["enum"].split(".", 1)
+                n.attrs["enum"] = qualified(namespace, member, n.token)
+                resolved_symbols.add(n.attrs["enum"])
+            for c in n.children: bind_namespace_members(c)
+            for key in ("params", "type_params", "body", "else", "arms"):
+                for c in n.attrs.get(key, []): bind_namespace_members(c)
+            for c in n.attrs.get("fields", {}).values(): bind_namespace_members(c)
         def ty(t, context, parameters, strict=False, argument=False):
             if not isinstance(t,Ty): return t
             if "." in t.name:
@@ -323,7 +450,7 @@ class ModuleLoader:
             else:
                 name = t.name if t.name in parameters else mapping.get(t.name, t.name)
                 known = (t.name in parameters or t.name in mapping or t.name in TYPES | {"IO"}
-                         or t.elem is not None)
+                         or t.elem is not None or t.name in resolved_symbols)
             if not known and (strict or argument or t.args):
                 code = "E130" if argument or t.args else "E102"
                 self.error(code, f"Unknown type {t.name} in this module", context.token)
@@ -333,7 +460,7 @@ class ModuleLoader:
         def check_applied_operand(operand, parameters):
             if operand.kind == "call":
                 head = operand.children[0]
-                if head.kind == "name" and mapping.get(head.value, "").startswith("@template_"):
+                if head.kind == "name" and mapping.get(head.value, head.value).startswith("@template_"):
                     ty(type_operand(operand), operand, parameters)
         def check_function_operands(callee, arguments, parameters, strict, name=None):
             if name is None: name = mapping.get(callee.value)
@@ -356,7 +483,7 @@ class ModuleLoader:
                 strict = not entry or any(param.attrs["comptime"] and param.attrs["type"] == Ty("Type")
                                           for param in n.attrs["params"])
             if strict and n.kind == "record" and "instance_type" not in n.attrs and (
-                    n.value not in mapping and n.value != "IO"):
+                    n.value not in mapping and n.value != "IO" and n.value not in resolved_symbols):
                 self.error("E102", f"Unknown record {n.value} in this module", n.token)
             if n.kind in {"fn","foreign_allocator","type","context","enum","record"}: n.value=mapping.get(n.value,n.value)
             if n.kind == "name":
@@ -364,23 +491,20 @@ class ModuleLoader:
                     self.error("E294", f"Namespace {n.value} is not a value", n.token,
                                f"Call one of its exported functions: {n.value}.name(...)")
                 n.value=mapping.get(n.value,n.value)
-            if strict and not entry and n.kind == "arm" and n.attrs["enum"] not in mapping and n.attrs["enum"] not in parameters:
+            if strict and not entry and n.kind == "arm" and n.attrs["enum"] not in mapping and n.attrs["enum"] not in parameters and n.attrs["enum"] not in resolved_symbols:
                 self.error("E102", f"Unknown enum {n.attrs['enum']} in this module", n.token)
             if strict and not entry and n.kind == "with" and n.value not in mapping and n.value != "IO":
                 self.error("E102", f"Unknown context {n.value} in this module", n.token)
             if n.kind == "arm": n.attrs["enum"] = mapping.get(n.attrs["enum"],n.attrs["enum"])
             if n.kind == "call":
                 callee, *arguments = n.children
-                if (callee.kind == "member" and callee.children[0].kind == "name"
-                        and callee.children[0].value in namespaces):
+                if callee.kind == "name" and callee.value in resolved_symbols:
                     # namespace.function(...) is a direct call of the export.
-                    symbol = qualified(callee.children[0].value, callee.value, callee.token)
-                    callee.kind, callee.value, callee.children = "name", symbol, []
-                    check_function_operands(callee, arguments, parameters, strict, symbol)
+                    check_function_operands(callee, arguments, parameters, strict, callee.value)
                 elif callee.kind == "member":
                     owner = callee.children[0]
                     head = owner.children[0] if owner.kind == "call" else owner
-                    if head.kind == "name" and mapping.get(head.value) in self.enums:
+                    if head.kind == "name" and mapping.get(head.value, head.value) in self.enums:
                         check_applied_operand(owner, parameters)
                     else:
                         check_function_operands(callee, [owner, *arguments], parameters, strict)
@@ -397,7 +521,7 @@ class ModuleLoader:
                         check_applied_operand(operand, parameters)
                         if not entry and operand.kind == "name":
                             ty(Ty(operand.value), operand, parameters, argument=True)
-            if n.kind == "call" and n.children[0].kind == "member" and not (n.children[0].children[0].kind == "name" and n.children[0].children[0].value in mapping):
+            if n.kind == "call" and n.children[0].kind == "member" and not (n.children[0].children[0].kind == "name" and (n.children[0].children[0].value in mapping or n.children[0].children[0].value in resolved_symbols)):
                 n.children[0].value=mapping.get(n.children[0].value,n.children[0].value)
             if n.kind == "with": n.value=mapping.get(n.value,n.value)
             for key in ("type", "resolved", "return", "enum_type", "instance_type", "key_policy_type"):
@@ -443,6 +567,7 @@ class ModuleLoader:
                     for c in node.attrs.get(key,[]): verify_local(c)
             if n.kind in {"fn","test"}: verify_local(n)
             for parameter in n.attrs.get("type_params", ()): verify_local(parameter)
+            if namespaces: bind_namespace_members(n)
             original = n.value
             certifying = certify_node is not None and n.kind == "fn"
             has_calls = False

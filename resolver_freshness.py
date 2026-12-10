@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 
 from frontend import Fault
-from modules import _parse_module, parse_import, resolve_import
+from modules import _parse_module, named_collections, parse_import, resolve_import
 
 FORMAT = "unified.resolver-observations.v1"
 POLICY = "local-selective-core-fallback.v1"
@@ -109,6 +109,12 @@ def _read_source(path):
 def _discover(entry_path, context):
     """Parse fresh private ASTs; the ordinary compiler never consumes these."""
     sources, imports, ordinals, active = [], [], {}, []
+    roots = []
+    def named():
+        # Read once, on the first import that names a root outside base: and core:.
+        if not roots:
+            roots.append(named_collections(entry_path))
+        return roots[0]
 
     def visit(requested, import_token=None):
         path = Path(requested).resolve()
@@ -131,11 +137,11 @@ def _discover(entry_path, context):
         for node in program.children:
             if node.kind != "import":
                 continue
-            module_name, names, _ = parse_import(node)
+            module_name, names, _ = parse_import(node, named)
             probes = []
             def observe(candidate, is_file):
                 probes.append(SearchProbe(str(candidate.absolute()), is_file))
-            target = resolve_import(path, module_name, observe=observe)
+            target = resolve_import(path, module_name, observe=observe, named=named)
             resolved = target.resolve()
             index = len(imports)
             imports.append(None)  # Keep the occurrence before its DFS children.
