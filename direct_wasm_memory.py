@@ -884,7 +884,32 @@ class MemoryEmitter(FunctionEmitter):
         return self.backend.destruction.plan(ty).owns
 
     def clear(self, address, ty):
-        return self.zero(address, ty) if self.owns(ty) else b""
+        if not self.owns(ty):
+            return b""
+        # A moved-from place is not read again before it is rewritten whole,
+        # except by its scope's destroy: clear only the words that destroy
+        # reads when they are known without a tag.
+        disarmed = self.disarm_stores(address, ty) if zero_stores(address, 0) is not None else None
+        return self.zero(address, ty) if disarmed is None else disarmed
+
+    def disarm_stores(self, address, ty):
+        """Stores clearing the owned pointers and lengths destroy reads, or None."""
+        code = b""
+        for action in self.backend.destruction.plan(ty).actions:
+            if isinstance(action, ReleaseArena):
+                code += address + const(0, "i64") + store(Ty("u64"))
+            elif isinstance(action, ReleaseBuffer):
+                layout = self.layout(ty)
+                code += address + const(0, "i32") + store(Ty("u32"), layout.offset("data"))
+                code += address + const(0, "i64") + store(Ty("usize"), layout.offset("len"))
+            elif isinstance(action, DestroyField):
+                part = self.disarm_stores(add_offset(address, self.layout(ty).offset("f_" + action.name)), action.plan.ty)
+                if part is None:
+                    return None
+                code += part
+            elif not isinstance(action, ForEachBuffer):
+                return None
+        return code
 
     def release_temporaries(self, mark):
         # A released temporary's slot is never read again: no zeroing.
