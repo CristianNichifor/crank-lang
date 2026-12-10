@@ -1,0 +1,10 @@
+import core.set.{Set,create_in,insert_in,get_ref}
+fn main() -> !void {
+    mut space = try arena(65536)
+    mut s = try create_in(mut space, 4)
+    assert(try insert_in(mut space, mut s, [2]u8{104, 105}))
+    let stored = try get_ref(s, [2]u8{104, 105})
+    assert_eq(stored, [2]u8{104, 105})
+    print("set ref", stored.len)
+    return
+}
