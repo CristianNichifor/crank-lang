@@ -293,6 +293,7 @@ def main():
             # The build never reads the AST and lowers the checker once.
             from modules import _compile_path_owned
             checker, diagnostics, source_inputs = _compile_path_owned(args.file)
+            checker.lower_tests = False
             if diagnostics:
                 for d in diagnostics: print(d.render(source, args.file), file=sys.stderr)
                 return 1
@@ -329,6 +330,7 @@ def main():
                 return 1
             from backend import build
             from conformance import command, no_core_dump
+            checker.lower_tests = args.command == "test"
             folder=ROOT/"outputs"/"local"/Path(args.file).stem
             if selected == "direct-wasm":
                 from direct_wasm import build as build_direct
