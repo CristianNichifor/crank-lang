@@ -12,7 +12,7 @@ from ownership import owns
 _KNOWN_NODES = frozenset({
     'bind', 'destructure', 'assign', 'drop', 'return', 'expr', 'expr_stmt',
     'if', 'while', 'for', 'break', 'continue', 'with', 'unsafe', 'defer',
-    'name', 'literal', 'prefix', 'binary', 'call', 'array', 'record', 'variant',
+    'name', 'function_ref', 'literal', 'prefix', 'binary', 'call', 'array', 'record', 'variant',
     'member', 'index', 'slice', 'deref', 'cast', 'enum_is', 'enum_take',
     'enum_borrow', 'param',
 })
@@ -109,7 +109,10 @@ def compute_function_effects(ir):
                 flags['may_diverge'] = True; reasons.add('loop-may-diverge')
             if kind in _TRAPPING_NODES:
                 flags['may_trap'] = True; reasons.add('operation-may-trap:' + kind)
-            if kind == 'call':
+            if kind == 'call' and node.attrs.get('indirect'):
+                # The callee is a runtime value; any non-capturing function may run.
+                _unknown(flags, reasons, 'indirect-call')
+            elif kind == 'call':
                 target, args = ir.call_parts(node)
                 if target in ir.functions:
                     targets.add(target)
