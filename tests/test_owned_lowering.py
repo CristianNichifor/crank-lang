@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from frontend import Fault, compile_source
+import ir as ir_module
 from ir import Lowerer, _lower_owned_fresh, lower
 
 
@@ -198,7 +199,8 @@ class OwnedLoweringTests(unittest.TestCase):
                         copied_roots.append(id(value))
                     return original_deepcopy(value, *args, **kwargs)
 
-                with patch('copy.deepcopy', side_effect=observe):
+                with patch('copy.deepcopy', side_effect=observe), \
+                        patch.object(ir_module, 'clone_ast', side_effect=observe):
                     result = _lower_owned_fresh(checker) if owned else lower(checker)
                 return result, copied_roots, checker
 
@@ -257,7 +259,8 @@ class OwnedLoweringTests(unittest.TestCase):
                     copied.append(id(value))
                 return deepcopy(value, *args, **kwargs)
 
-            with patch('copy.deepcopy', side_effect=observe):
+            with patch('copy.deepcopy', side_effect=observe), \
+                    patch.object(ir_module, 'clone_ast', side_effect=observe):
                 result = _lower_owned_fresh(checker) if consume else lower(checker)
             bundles.append((canonical_ir_sha256(result), CBackend(result).generate()))
             self.assertEqual(Interpreter(result).run('main'), 7)
