@@ -133,7 +133,8 @@ class NativeLTOTests(unittest.TestCase):
                              'fn main()->i32 {return once(twice(10)) - twice(0) + 1}')
         emitter = CBackend(self.checker())
         emitter.generate()
-        marked = [line for line in emitter.native_header.splitlines() if "UNI_SINGLE_CALL" in line]
+        marked = [line for body in emitter.native_modules.values()
+                  for line in body.splitlines() if "UNI_SINGLE_CALL" in line]
         once = emitter.function_symbols[next(name for name in emitter.ir.functions if name.endswith("once"))]
         twice = emitter.function_symbols[next(name for name in emitter.ir.functions if name.endswith("twice"))]
         self.assertTrue(any(once + "(" in line for line in marked))
@@ -141,6 +142,22 @@ class NativeLTOTests(unittest.TestCase):
         self.compile(optimize=True, native_lto="thin")
         self.execute(22)
         self.compile()
+        self.execute(22)
+
+    def test_new_shared_function_recompiles_only_units_that_use_it(self):
+        other = self.root / "other.uni"
+        other.write_text('export fn three()->i32 {return 3}')
+        self.main.write_text('import dep.{twice}\nimport other.{three}\n'
+                             'fn main()->i32 {return twice(11) + three() - 3}')
+        self.compile()
+        self.execute(22)
+        self.dep.write_text('export fn twice(n:i32)->i32 {return n * 2}\n'
+                            'export fn plus(n:i32)->i32 {return n + 1}')
+        self.main.write_text('import dep.{twice,plus}\nimport other.{three}\n'
+                             'fn main()->i32 {return plus(twice(11)) - 1 + three() - 3}')
+        # dep defines the new shared function and main calls it; the runtime,
+        # other and the entry keep their objects.
+        self.assertEqual(len(self.compile()), 2)
         self.execute(22)
 
     def test_thin_cache_options_stay_out_of_object_keys(self):
