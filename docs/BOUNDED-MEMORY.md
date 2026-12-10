@@ -72,3 +72,25 @@ live. Lexical allocator substitution needs a domain identity and a lifetime rule
 that survives returned owners, nested aggregates and deferred destruction. See
 [resource profiles](RESOURCE-PROFILES.md) and the
 [owning-buffer contract](OWNING-BUFFER-TEST-CONTRACT.md).
+
+## Resource profiles
+
+`--profile hosted|bounded|freestanding` selects the profile at build time.
+`bounded` is the hosted allocator under a fixed total, so it requires
+`--memory-limit <bytes with units>` (for example `--memory-limit 64MiB`). On
+Wasm the limit rounds up to whole 64 KiB pages and means what
+`--wasm-memory-pages` means; the page option stays as an alias, and giving
+both with different values is an error. A bounded build writes
+`module.profile.json` naming the profile, the provider set, the bound and
+the artifact hash.
+
+No native or interpreter bound exists yet, so `--profile bounded` and
+`--memory-limit` are rejected on `--target native` and `--target both`
+instead of being built as hosted.
+
+A freestanding rejection (`P001`) names the call chain from the entry point
+to the offending intrinsic. Independently of the profile, every build rejects
+a bundled `base:` module whose call graph reaches an intrinsic backed by the
+OS, libc or the system heap. The membership table is `BASE_MODULES` in
+`resource_profile.py`; the diagnostic uses the temporary code `W701` until
+the memory design assigns a block.
