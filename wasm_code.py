@@ -96,3 +96,23 @@ def decode(code):
     if position != size:
         raise Unsupported('Truncated Wasm code')
     return result
+
+
+def tee_pairs(code):
+    """code with each local.set immediately followed by local.get of the same
+    local merged into one local.tee. No branch can land between the two."""
+    try:
+        instructions = decode(code)
+    except Unsupported:
+        return code
+    out, index, count = bytearray(), 0, len(instructions)
+    while index < count:
+        op, immediate, raw = instructions[index]
+        if (op == LOCAL_SET and index + 1 < count and instructions[index + 1][0] == LOCAL_GET
+                and instructions[index + 1][1] == immediate):
+            out += bytes([LOCAL_TEE]) + raw[1:]
+            index += 2
+            continue
+        out += raw
+        index += 1
+    return bytes(out)
