@@ -245,6 +245,9 @@ field already enforces at no run-time cost.
 | E144 | A capability is stored in a `Buffer`, `Map` or other element storage, or escapes through a public export (context pointers already may not). First slices keep capabilities in locals, parameters and record fields. |
 | W140 | Deprecated `IO {}` literal. |
 
+E140-E149 and W140-W149 are the capability range in the diagnostic registry
+of docs/DESIGN-ORDER.md (branch `docs/design-order`).
+
 Ownership: capabilities are affine owners; `ref` shares, `mut` is exclusive,
 `move` transfers, attenuation consumes its argument. Reads and writes take
 `mut`, so two writers to one stream cannot interleave unseen. Views returned
@@ -343,7 +346,7 @@ their instruction counts and Wasm import lists must not change.
 | 1 | `core.host` tokens, `main(host: Host)`, E141/E143/E144, private `IO` and W140; streams only, through the existing imports | 900 |
 | 2 | Fixture host and `host_*` intrinsics in the interpreter; `core.fs` with rights and path checks | 700 |
 | 3 | Native POSIX lowering; errno table | 500 |
-| 4 | WASI imports on Clang Wasm and Direct Wasm; JS shim; Wasmtime job | 800 |
+| 4 | WASI preview 1 imports (interim lowering of the WASI 0.2 token shapes) on Clang Wasm and Direct Wasm; JS shim; Wasmtime job | 800 |
 | 5 | Args, env and exit on all four | 350 |
 | 6 | Integer `core.fmt`, `Writer` over streams, files and `ByteBuf` (the string builder), E142; `fmt-ints` benchmark | 700 |
 | 7 | `core.intern`, `core.str` subset the lexer and resolver use | 500 |
@@ -393,9 +396,12 @@ experimental flag and are enabled together, so no backend disagrees on
    counts and import lists for the six existing programs. Covering
    benchmarks: `file-index`, `fmt-ints`, `sort-u64`.
 7. **Established standards.** *Which standard, and any departure?*
-   POSIX.1-2008 `*at` calls; WASI preview 1; IEEE 754 for float operations
+   POSIX.1-2008 `*at` calls; WASI 0.2 (preview 2) resource shapes for the
+   tokens; IEEE 754 for float operations
    and shortest round-trip printing; UTF-8 as already validated; Unix epoch
-   for wall time. Departures: errors are fixed strings, not errno values
+   for wall time. Departures: core Wasm modules lower through
+   `wasi_snapshot_preview1` imports until the component build of
+   INTEROP-DESIGN.md slice 8, because Node runs preview 1 only; errors are fixed strings, not errno values
    (`!T` carries a string today); transcendental functions avoid platform
    `libm` (principle 3 takes precedence); directory listings are sorted.
 8. **Measure, then decide.** *What measurement, recorded where?* None yet:
