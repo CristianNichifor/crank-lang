@@ -841,7 +841,8 @@ qualified and `value.method()` is not a call through a field.
 Capturing closures are a later slice: they need an environment record whose
 ownership and lifetime follow the existing value rules, a two-word value
 (code, environment) and a decision on allocation authority for escaping
-environments; none of that is in this slice.
+environments; none of that is in this slice. The decisions are in
+[docs/CLOSURES-DESIGN.md](docs/CLOSURES-DESIGN.md).
 
 ## Concrete generic data
 
