@@ -55,6 +55,9 @@ __int128 __multi3(__int128 a, __int128 b) {
 # Largest single-call function (IR nodes, arena_provenance.walk) marked
 # UNI_SINGLE_CALL; see CBackend.single_call_functions.
 SINGLE_CALL_INLINE_NODES = 120
+# Largest leaf body, in emitted C lines, copied into the shared native header so
+# callers in other units can inline it.
+NATIVE_HEADER_INLINE_LINES = 200
 PYCTYPES = {"i32": ctypes.c_int32, "u32": ctypes.c_uint32, "i64": ctypes.c_int64, "u64": ctypes.c_uint64, "usize": ctypes.c_uint64, "u8": ctypes.c_uint8, "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
 
 _ATOMIC_OPERATION = re.compile(r"__(load|store|swap|compare_exchange|wrapping_add)__ct_\d+$")
@@ -2159,10 +2162,10 @@ class CBackend(NativeBoundsFacts):
         # Host capability functions (core.host) are a few field copies and
         # masks called once per process from main; separate units would keep
         # Clang from inlining them, so every unit gets them as static inline.
-        header_inline = [(fn, body, signature) for parts in native_modules.values()
-                         for fn, body, signature in parts
-                         if fn.attrs.get("capability_module") and fn.value not in self.external_functions]
-        inlined = {fn.value for fn, _, _ in header_inline}
+        capability_inline = [(fn, body, signature) for parts in native_modules.values()
+                             for fn, body, signature in parts
+                             if fn.attrs.get("capability_module") and fn.value not in self.external_functions]
+        inlined = {fn.value for fn, _, _ in capability_inline}
         native_modules = {name: kept for name, parts in native_modules.items()
                           if (kept := [part for part in parts if part[0].value not in inlined])}
         shared = set(self.external_functions) | self.native_shared_functions | referenced(prelude) | referenced(native_entry)
@@ -2173,11 +2176,22 @@ class CBackend(NativeBoundsFacts):
                 if other != name:
                     for _, body, _ in other_parts:
                         shared |= referenced(body) & owned
+        # Each unit is compiled alone (no LTO by default), so a call into another
+        # unit cannot be inlined. A small leaf that other units call is instead
+        # defined static inline in the shared header: every caller can inline
+        # it and Clang drops the copies nobody uses.
+        pinned = set(self.external_functions) | self.native_shared_functions | referenced(prelude) | referenced(native_entry)
+        leaf_bodies = {fn.value: body for parts in native_modules.values() for fn, body, _ in parts
+                       if fn.value in shared and fn.value not in pinned}
+        header_inline = {name for name, body in leaf_bodies.items()
+                         if referenced(body) <= {name} and body.count("\n") <= NATIVE_HEADER_INLINE_LINES}
         def native_linkage(fn, text):
             thunks, end, text = text.rpartition(TASK_THUNK_END + "\n")
             return thunks + end + function_linkage(fn, text)
         def function_linkage(fn, text):
             text = text.removeprefix("static inline ").removeprefix("static ")
+            if fn.value in header_inline:
+                return "static inline " + text
             if fn.value in self.external_functions:
                 return text
             if fn.value in shared:
@@ -2190,10 +2204,14 @@ class CBackend(NativeBoundsFacts):
         # only the units that use it, not every object key.
         shared_signatures = {fn.value: native_linkage(fn, signature) + ";"
                              for fn, signature in zip(self.ir.functions.values(), signatures)
-                             if fn.value in shared}
+                             if fn.value in shared and fn.value not in header_inline}
         def declarations(names):
             return [text for name, text in shared_signatures.items() if name in names]
-        inline_text = [signature + ";" for _, _, signature in header_inline] + [body for _, body, _ in header_inline]
+        # Leaf bodies call nothing but themselves, so they go first and the
+        # capability bodies after them may call them.
+        inline_text = [native_linkage(fn, body) for parts in native_modules.values()
+                       for fn, body, _ in parts if fn.value in header_inline]
+        inline_text += [signature + ";" for _, _, signature in capability_inline] + [body for _, body, _ in capability_inline]
         self.native_header = prelude + "\n".join(declarations(referenced(prelude) | referenced("\n".join(inline_text))) + inline_text) + "\n"
         self.native_modules = {}
         for name, parts in native_modules.items():
@@ -2202,7 +2220,8 @@ class CBackend(NativeBoundsFacts):
                 used |= referenced(body)
             local = [native_linkage(fn, signature) + ";" for fn, _, signature in parts if fn.value not in shared]
             self.native_modules[name] = "\n".join(declarations(used) + local
-                                                  + [native_linkage(fn, body) for fn, body, _ in parts]) + "\n"
+                                                  + [native_linkage(fn, body) for fn, body, _ in parts
+                                                     if fn.value not in header_inline]) + "\n"
         self.native_entry = "\n".join(declarations(referenced(native_entry))) + "\n" + native_entry
         # A harness that replaces the entry declares the shared functions its own text calls.
         self.declare_shared_for = lambda text: "\n".join(declarations(referenced(text))) + "\n"
