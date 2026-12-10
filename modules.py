@@ -268,7 +268,7 @@ class ModuleLoader:
                     ty(type_operand(operand), operand, parameters)
         def check_function_operands(callee, arguments, parameters, strict):
             name = mapping.get(callee.value)
-            if strict and name is None and callee.value not in RESERVED_DECLARATIONS:
+            if strict and name is None and callee.value not in RESERVED_DECLARATIONS and callee.value not in callables:
                 self.error("E101", f"Unknown function {callee.value} in this module", callee.token)
             for index in self.type_operands.get(name, ()):
                 if index < len(arguments):
@@ -277,8 +277,13 @@ class ModuleLoader:
         certify_node = self._certify_source_node
         certify_call = self._certify_source_call
         certifying = has_calls = False
+        # Parameters of function type are called by name; they are locals, not
+        # module functions, so the strict unknown-function check skips them.
+        callables = set()
         def rewrite(n, parameters=frozenset(), strict=not entry, *, _call_head=False):
-            nonlocal certifying, has_calls
+            nonlocal certifying, has_calls, callables
+            if n.kind == "fn":
+                callables = {param.value for param in n.attrs["params"] if param.attrs["type"].name == "fn"}
             if n.attrs.get("type_params"):
                 parameters = {param.value for param in n.attrs["type_params"]}
                 strict = True

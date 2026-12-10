@@ -123,6 +123,10 @@ class CBackend:
         return name
     def declaration(self, rep, name):
         if isinstance(rep, Scalar): return f"{rep.ctype} {name}"
+        if isinstance(rep, Pointer) and rep.pointee.name == "fn" and rep.pointee.size is None:
+            signature = rep.pointee
+            params = ", ".join(self.ctype(p) for p in signature.args) or "void"
+            return f"{self.ctype(signature.elem)} (*{name})({params})"
         if isinstance(rep, Reference): return f"{self.ctype(rep.ty)} {name}"
         if isinstance(rep, Pointer):
             pointee = "char" if rep.pointee.name == "char" else self.ctype(rep.pointee)
@@ -429,6 +433,8 @@ class CBackend:
                 return value
             place = self.place(n)
             return place if owns(ty,self.ir.records) else self.temporary(ty,place)
+        if k == "function_ref":
+            return self.temporary(ty, self.function_symbols[n.value])
         if k == "literal":
             if type(n.value) is str: value = self.text(n.value)
             elif type(n.value) is bool: value = str(int(n.value))
@@ -689,8 +695,13 @@ class CBackend:
                 self.line(f"uni_write({self.text('}')});")
         else: raise ValueError(f"Printing {ty} is not supported; handle errors with try/catch")
     def call(self, n):
-        name, args = self.ir.call_parts(n)
         ty = self.ty(n)
+        if n.attrs.get("indirect"):
+            callee, *args = n.children
+            target = self.expr(callee)
+            values = [self.adapt(self.expr(arg), self.ty(arg), want) for arg, want in zip(args, self.ty(callee).args)]
+            return self.temporary(ty, f"{target}({', '.join(values)})")
+        name, args = self.ir.call_parts(n)
         if name == "view": return self.borrow(args[0])
         if name == "read_stdin":
             result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")

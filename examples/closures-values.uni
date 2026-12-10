@@ -1,0 +1,20 @@
+type Point { x: i32, y: i32 }
+
+fn total(points: []Point, weight: ref fn(Point) -> !i64) -> !i64 {
+    mut sum: i64 = 0
+    for p in points { sum += try weight(p) }
+    return sum
+}
+
+fn checked(x: i32) -> !i64 {
+    if x < 0 { return fail("negative") }
+    return x as i64
+}
+
+fn main() {
+    let points = [2]Point{Point{x: 1, y: 2}, Point{x: 3, y: 4}}
+    let bad = [1]Point{Point{x: -1, y: 0}}
+    let scale: i64 = 10
+    print("rich", total(points[0..2], fn [copy scale](p: Point) -> !i64 { return (try checked(p.x)) * scale + p.y as i64 }) catch -1)
+    print("bad", total(bad[0..1], fn [copy scale](p: Point) -> !i64 { return (try checked(p.x)) * scale }) catch -1)
+}

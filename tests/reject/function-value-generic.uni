@@ -1,0 +1,3 @@
+// expect: E710
+fn same(comptime T: Type, x: T) -> T { return x }
+fn main() { let f = same }

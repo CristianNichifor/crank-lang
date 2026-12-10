@@ -1,0 +1,36 @@
+// A closure passed to a ref fn parameter versus the same loop written by hand.
+// Profile: python3 wasm_instruction_profile.py benchmarks/closures/main.uni --function <closure_loop|inlined_loop>
+fn fold_range(rounds: i64, step: ref fn(i64, i64) -> i64) -> i64 {
+    mut acc: i64 = 1
+    mut i: i64 = 0
+    while i < rounds {
+        acc = step(acc, i)
+        i += 1
+    }
+    return acc
+}
+
+export fn closure_loop(rounds: i64) -> i64 {
+    let k: i64 = 7
+    let modulus: i64 = 1000003
+    return fold_range(rounds, fn [copy k, ref modulus](acc: i64, i: i64) -> i64 {
+        return (acc * 31 + i * k) % modulus
+    })
+}
+
+export fn inlined_loop(rounds: i64) -> i64 {
+    let k: i64 = 7
+    let modulus: i64 = 1000003
+    mut acc: i64 = 1
+    mut i: i64 = 0
+    while i < rounds {
+        acc = (acc * 31 + i * k) % modulus
+        i += 1
+    }
+    return acc
+}
+
+fn main() {
+    assert_eq(closure_loop(1000 as i64), inlined_loop(1000 as i64))
+    print("checksum", closure_loop(1000 as i64))
+}

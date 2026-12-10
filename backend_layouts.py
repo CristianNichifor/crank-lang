@@ -224,6 +224,9 @@ class BackendLayouts:
             self._active.remove(ty)
 
     def _representation(self, ty):
+        if ty.name == 'fn' and ty.size is None:
+            # A non-capturing function value is a bare code address.
+            return Pointer(ty, const=True)
         if ty.name == 'ref':
             if ty.elem is None:
                 raise ValueError('Missing reference pointee type')
