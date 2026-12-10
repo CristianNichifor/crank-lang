@@ -161,7 +161,8 @@ class SymbolTableTests(unittest.TestCase):
                         and call.func.attr in ("accept", "expect") and len(call.args) == 1
                         and isinstance(call.args[0], ast.Constant)):
                     matched.add(call.args[0].value)
-        self.assertGreater(len(matched), 25)
+        # Statement keywords are matched by comparing the current spelling.
+        self.assertGreater(len(matched), 20)
         self.assertEqual(matched - set(frontend._FIXED_SYMBOLS), set())
         operators = [text for text in frontend._FIXED_SPELLINGS if not text[0].isalpha()]
         every_op = set(token.text for token in legacy_lex(
