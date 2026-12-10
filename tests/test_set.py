@@ -178,9 +178,15 @@ fn main() -> !void {
             self.assertEqual(got, [{'value': '2'}], engine)
 
     def test_forced_collisions_and_growth(self):
-        keys = congruent_keys(240)
+        # Every key shares one bucket at all table sizes, so growth from
+        # create(1) rehashes one long probe chain. test_map covers 240 keys;
+        # 64 keeps the build well inside the clang timeout (the 1440-byte
+        # literal took ~45 s across native and wasm) and still grows the table
+        # several times from create(1).
+        count = 64
+        keys = congruent_keys(count)
         flat = b''.join(keys)
-        absent = congruent_keys(241)[-1]
+        absent = congruent_keys(count + 1)[-1]
         program = SET + ERRORS + f"""
 fn words() -> [{len(flat)}]u8 {{
     return {array(flat)}
@@ -189,13 +195,13 @@ fn run() -> !i64 {{
     mut s = try create(1)
     let all = words()
     mut i: usize = 0
-    while i < 240 {{
+    while i < {count} {{
         if !(try insert(mut s, all[i * 6..i * 6 + 6])) {{ return -1 }}
         i += 1
     }}
     let live = live_allocations()
     i = 0
-    while i < 240 {{
+    while i < {count} {{
         if !has(mut s, all[i * 6..i * 6 + 6]) {{ return -2 }}
         if try insert(mut s, all[i * 6..i * 6 + 6]) {{ return -3 }}
         i += 1
@@ -212,10 +218,10 @@ fn main() -> !void {{
 }}
 """
         ir = self.source(program, 'collide.uni')
-        self.assertEqual(self.run_main_ir(ir, limit=200000000), (['240', '0'], 0))
-        self.assertEqual(self.native(ir, 'collide', 'probe'), 240)
+        self.assertEqual(self.run_main_ir(ir, limit=200000000), ([str(count), '0'], 0))
+        self.assertEqual(self.native(ir, 'collide', 'probe'), count)
         for engine, got in self.guests(ir, 'collide', [('probe', [])]).items():
-            self.assertEqual(got, [{'value': '240'}], engine)
+            self.assertEqual(got, [{'value': str(count)}], engine)
 
     def test_create_limits(self):
         ir = self.source(SET + ERRORS + """
