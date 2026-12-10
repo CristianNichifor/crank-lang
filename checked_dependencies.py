@@ -111,22 +111,78 @@ def _instance_id(value, source_id):
     return True
 
 
-def _walk_nodes(value):
-    pending = [value]
+_WALKED_CONTAINERS = frozenset({Node, tuple, list, dict, set, frozenset})
+
+
+def _walk_function(function):
+    """Return a function's node walk and the names of every type it reaches.
+
+    Nodes are visited depth first, each once, attributes before children,
+    through list, tuple and dict values. Type names cover exactly what
+    ``_iter_types(function)`` yields; containers the node walk skips (dict
+    keys, sets, type operands) are scanned for types only.
+    """
+    nodes = []
+    names = set()
     seen = set()
+    pending = [function]
+    types = []
     while pending:
         item = pending.pop()
-        if type(item) is Node:
+        kind = type(item)
+        if kind is Node:
             if id(item) in seen:
                 continue
             seen.add(id(item))
-            yield item
+            nodes.append(item)
             pending.extend(reversed(item.children))
-            pending.extend(reversed(tuple(item.attrs.values())))
-        elif type(item) in (tuple, list):
+            # Push only values that can hold nodes or types; skipping
+            # scalars leaves the node order unchanged.
+            for value in reversed(item.attrs.values()):
+                kind = type(value)
+                if kind is Ty:
+                    if id(value) not in seen:
+                        seen.add(id(value))
+                        names.add(value.name)
+                        if value.elem is not None:
+                            types.append(value.elem)
+                        types.extend(value.args)
+                elif kind in _WALKED_CONTAINERS:
+                    pending.append(value)
+        elif kind is Ty:
+            types.append(item)
+        elif kind is tuple or kind is list:
             pending.extend(reversed(item))
-        elif type(item) is dict:
+        elif kind is dict:
             pending.extend(reversed(tuple(item.values())))
+            types.extend(item)
+        elif kind is set or kind is frozenset:
+            types.append(item)
+    # Every node already walked has had its type-bearing values queued, so
+    # sharing ``seen`` only skips work already done.
+    while types:
+        item = types.pop()
+        kind = type(item)
+        if kind is Ty:
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
+            names.add(item.name)
+            if item.elem is not None:
+                types.append(item.elem)
+            types.extend(item.args)
+        elif kind is Node:
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
+            types.extend(item.children)
+            types.extend(item.attrs.values())
+        elif kind in (tuple, list, set, frozenset):
+            types.extend(item)
+        elif kind is dict:
+            types.extend(item)
+            types.extend(item.values())
+    return tuple(nodes), names
 
 
 def _iter_types(value, seen=None):
@@ -266,14 +322,14 @@ def _record_layout_edges(ir, name):
     return tuple(targets), frozenset(reasons)
 
 
-def _layout_dependencies(ir, function, layout_map, fallback, record_edges):
+def _layout_dependencies(ir, type_names, layout_map, fallback, record_edges):
     pending = set()
-    for ty in _iter_types(function):
-        if ty.name in ir.records:
-            pending.add(ty.name)
-        elif ty.name in ir.contexts:
+    for name in type_names:
+        if name in ir.records:
+            pending.add(name)
+        elif name in ir.contexts:
             fallback.add('context layout dependency')
-        elif ty.name not in _BUILTIN_TYPES:
+        elif name not in _BUILTIN_TYPES:
             fallback.add('unresolved type layout')
     result = {}
     visited = set()
@@ -462,10 +518,10 @@ def _checked_function_dependencies(ir, *, select=None):
             ids_by_function[name] = info[1]
         if function.attrs.get('using') is not None:
             fallback.add('ambient context dependency')
-        # Call edges and checked facts read the same unmodified node walk.
-        nodes = tuple(_walk_nodes(function))
+        # Call edges, checked facts and layout types share one walk.
+        nodes, type_names = _walk_function(function)
         calls[name] = _function_calls(nodes, ir, fallback)
-        layouts_by_function[name] = _layout_dependencies(ir, function, layouts, fallback, record_edges)
+        layouts_by_function[name] = _layout_dependencies(ir, type_names, layouts, fallback, record_edges)
         instance = info[1] if info is not None else None
         local_binding_info = binding_info_by_instance.get(instance, ())
         facts_by_function[name] = _checked_facts(
