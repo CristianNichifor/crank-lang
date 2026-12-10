@@ -17,9 +17,10 @@ TYPES = ("i32", "u32", "u8", "i64", "u64", "usize", "f32", "f64")
 INTEGERS = TYPES[:-2]
 ARITHMETIC = ("+", "-", "*", "/", "%", "<<", ">>", "&", "|", "^")
 COMPARISONS = ("==", "!=", "<", "<=", ">", ">=")
-# SHA-256 of every helper request below as generated before inline lowering:
-# the out-of-line helpers must stay byte-identical (one source of semantics).
-HELPER_DIGEST = "acebd86d53a255eff0199b94ab5c9b6c91a889fa614f9536a8f3ff2770d8480c"
+# SHA-256 of every helper request below. Inline lowering must leave the
+# out-of-line helpers byte-identical (one source of semantics), so this
+# changes only with a deliberate change to the helpers themselves.
+HELPER_DIGEST = "3a8da9893ea53610cb82206b9b6c893c6d412a749c6e34c95fb062b58fe116a5"
 
 
 def helper_requests():
