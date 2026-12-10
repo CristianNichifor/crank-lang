@@ -1,0 +1,35 @@
+// Disjoint field paths in the arguments of one call: a mut field argument
+// beside a read of a sibling field or of a sibling's iteration element.
+type Pair { left: Buffer(i32), right: Buffer(i32), count: i32 }
+type Two { a: i32, b: i32 }
+
+fn add(total: mut i32, by: i32) { total += by }
+fn swap_add(a: mut i32, b: mut i32) { a += b
+    b += 1 }
+
+fn main() -> !void {
+    mut left = try buffer_reserve(i32, 8)
+    mut right = try buffer_reserve(i32, 8)
+    mut i = 0
+    while i < 3 {
+        try buffer_push(mut left, 1)
+        i += 1
+    }
+    try buffer_push(mut right, 2)
+    mut p = Pair { left: move left, right: move right, count: 0 }
+    for mut item in p.left {
+        item += 1
+        try buffer_push(mut p.right, item)
+        add(mut p.count, item)
+    }
+    add(mut p.count, p.right[0])
+    try buffer_push(mut p.left, p.right[1])
+    mut t = Two { a: 1, b: 2 }
+    swap_add(mut t.a, mut t.b)
+    print(p.count)
+    print(p.right.len)
+    print(p.left.len)
+    print(t.a)
+    print(t.b)
+    return
+}

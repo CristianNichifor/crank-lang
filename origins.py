@@ -35,6 +35,10 @@ class Origins:
         self.forced_loans = set()
         self.returned = set()
         self.function = None
+        self.partial = {}
+        self.path_views = set()
+        self.access_paths = {}
+        self.iteration_paths = {}
 
     def fail(self, code, message, node):
         raise Fault(code, message, node.token)
@@ -147,9 +151,27 @@ class Origins:
                     result.update(roots)
         return result
 
+    def node_path(self, node):
+        # The binding and field path a read or write of node reaches, or None
+        # when it may reach the whole root.
+        if node.kind == "name":
+            return self.access_paths.get(id(node)) or self.iteration_paths.get(node.attrs.get("binding"))
+        place = self.access_path(node)
+        if place is None: return None
+        return self.iteration_paths.get(place[1]) or place[1:]
+
+    def excused(self, roots, node):
+        # Roots a call argument holds only at field paths that diverge from the
+        # path node reaches: f(mut p.right, p.left[0]) touches disjoint places.
+        if not roots or not self.partial: return set()
+        place = self.node_path(node)
+        if place is None or not place[1]: return set()
+        return {root for root in roots if root == place[0] and root in self.partial and all(
+            any(a != b for a, b in zip(place[1], path)) for path in self.partial[root])}
+
     def check_read(self, roots, exclusive, node):
         self.check_iteration_access(roots, node)
-        if self.enforce and roots & exclusive:
+        if self.enforce and (roots & exclusive) - self.excused(roots & exclusive, node):
             self.fail("E172", "Read overlaps an exclusive argument or active mutation", node)
 
     def write_path(self, node):
@@ -177,7 +199,7 @@ class Origins:
         through = self.place_identity(node)
         if self.enforce and any(roots & self.views[r] for r in self.live & self.active & self.view_records if r != through):
             self.fail("E715", "Cannot mutate storage borrowed by a live view-carrying record", node)
-        if self.enforce and roots & (self.loans(self.place_identity(node)) | borrowed | exclusive):
+        if self.enforce and roots & (self.loans(self.place_identity(node)) | borrowed | (exclusive - self.excused(roots & exclusive, node))):
             names = [self.info[r]["name"] for r in sorted(roots) if r >= 0]
             self.fail("E172", f"Cannot mutate or move {', '.join(names) or 'storage'} while a read-only view or argument is live", node)
 
@@ -262,6 +284,8 @@ class Origins:
         writes = set(exclusive)
         # Roots held or written only by subslices the checker proved disjoint.
         span_held, span_writes = set(), set()
+        outer_partial = self.partial
+        self.partial = dict(outer_partial)
         actual_origins = []
         for index, argument in enumerate(arguments):
             if index == TYPE_OPERAND_POSITIONS.get(name):
@@ -283,6 +307,12 @@ class Origins:
                 self.require_writable_redirect(actual)
                 self.check_write(roots, seen_held, seen_writes, actual)
                 if span: span_writes.update(roots - writes)
+                place = self.node_path(actual) if actual.attrs.get("field_place") else None
+                for root in roots:
+                    if place is not None and place[0] == root and place[1] and (root not in writes or root in self.partial):
+                        self.partial[root] = self.partial.get(root, ()) + (place[1],)
+                    else:
+                        self.partial.pop(root, None)
                 writes.update(roots)
             else:
                 # Slice arguments and builtin inspection keep storage borrowed for
@@ -292,6 +322,7 @@ class Origins:
                 if is_view or inspected:
                     if span: span_held.update(roots - held)
                     held.update(roots)
+        self.partial = outer_partial
         if function and function.attrs.get("using"):
             self.check_write({CONTEXT}, held, writes, node)
         if name in {"view", "arena_from_slice"}:
@@ -558,6 +589,8 @@ class Origins:
         self.iteration_paths = {}
         self.access_paths = {}
         self.loan_paths = {}
+        self.partial = {}
+        self.path_views = set()
         self.parents = {}
         self.locks = {}
         self.scopes = []

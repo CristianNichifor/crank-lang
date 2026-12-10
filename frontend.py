@@ -2482,6 +2482,24 @@ class Checker:
             seen.add(ty.name)
             return all(self.view_free(f.attrs["type"], seen) for f in self.records[ty.name].children)
         return True
+    @staticmethod
+    def paths_disjoint(left, right):
+        # Field paths name disjoint places when they differ at their first
+        # divergence; an empty path is the whole root and overlaps everything.
+        return bool(left) and bool(right) and any(a != b for a, b in zip(left, right))
+    def argument_field_path(self, n):
+        # The field path of a call argument that names one place of a view-free
+        # root, or () when the argument may reach the whole root. Index operands
+        # that read the root itself make the argument read more than its path.
+        base, path = self.field_path(n)
+        if base.kind != "name" or not path or not self.view_free(self.root_type(n)): return ()
+        node = n.children[0] if n.kind == "prefix" else n
+        while node is not base:
+            if any(base.value in self.read_roots(c) or self.mentions(c, base.value) for c in node.children[1:]): return ()
+            node = node.children[0]
+        return path
+    def mentions(self, n, name):
+        return (n.kind == "name" and n.value == name) or any(self.mentions(c, name) for c in n.children)
     def mark_disjoint_iteration_access(self, n):
         # Two places of one root are disjoint when their field paths differ at
         # the first divergence; a prefix of the iterated path still overlaps it.
@@ -3550,6 +3568,7 @@ class Checker:
             if is_slab(ty):
                 self.fail("E247", f"{name} requires a Buffer: a Slab is append-only", place)
             self.mutable(place, owning_ok=True)
+            if self.argument_field_path(place): place.attrs["field_place"] = True
             if name == "buffer_pop":
                 return Ty("error", ty.elem)
             argument = args[1]
@@ -3779,18 +3798,22 @@ class Checker:
             for r in list(roots):
                 binding = next((s[r] for s in reversed(self.scopes) if r in s), None)
                 if binding is not None: roots |= binding.view_sources
+            path = self.argument_field_path(actual)
+            if explicit and path: actual.attrs["field_place"] = True
             bounds = self.subslice_bounds(actual)
             for r in roots:
                 here = bounds if bounds and r == bounds[0] else None
-                for old, was_mut, span in accesses:
+                own = path if r == root else ()
+                for old, old_path, was_mut, span in accesses:
                     if old != r or not (explicit or was_mut): continue
+                    if self.paths_disjoint(own, old_path): continue
                     if here and span and disjoint_spans(here, span):
                         # origins.py reads this to keep the storage check range-precise too.
                         arg.attrs["disjoint_subslice"] = True
                         continue
                     self.fail("E112", f"Overlapping access to {r!r} in call to {name}", arg, "Make an explicit value copy before the call.")
             if bounds: arg.attrs["subslice_span"] = True
-            accesses.extend((r, explicit, bounds if bounds and r == bounds[0] else None) for r in roots)
+            accesses.extend((r, path if r == root else (), explicit, bounds if bounds and r == bounds[0] else None) for r in roots)
         constraints = fn.attrs.get("constraints", [])
         integer_names = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _USIZE} if constraints else ()
         for condition in affine.constraints(constraints, integer_names):

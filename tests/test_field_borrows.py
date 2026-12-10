@@ -59,6 +59,22 @@ class FieldBorrowTests(unittest.TestCase):
                 self.rejected(start + f'for mut item in p.left {{ {statement} }} return }}\n', ('E112', 'E172', 'E160'))
         self.rejected(start + 'for value in p.left { p.left[0] = value } return }\n')
 
+    def test_call_arguments_with_disjoint_paths_are_admitted(self):
+        start = 'fn main() -> !void { mut p = Pair { left: try buffer_fill(2, 1), right: try buffer_fill(2, 2), count: 0 } '
+        for statement in ['bump(mut p.count)', 'try buffer_push(mut p.right, p.left[0])',
+                          'for mut item in p.left { try buffer_push(mut p.right, item) }',
+                          'for mut item in p.left { add(mut p.count, item) }']:
+            with self.subTest(statement=statement):
+                self.compile('fn add(total: mut i32, by: i32) { total += by }\n' + start + statement + ' return }\n')
+
+    def test_call_arguments_with_overlapping_paths_are_rejected(self):
+        start = 'fn main() -> !void { mut p = Pair { left: try buffer_fill(2, 1), right: try buffer_fill(2, 2), count: 0 } '
+        for statement in ['add(mut p.count, p.count)', 'add(mut p.count, p.left[p.count])',
+                          'try buffer_push(mut p.right, p.right[0])',
+                          'for mut item in p.left { try buffer_push(mut p.left, item) }']:
+            with self.subTest(statement=statement):
+                self.rejected('fn add(total: mut i32, by: i32) { total += by }\n' + start + statement + ' return }\n',
+                              ('E112', 'E172'))
 
 
 if __name__ == '__main__':

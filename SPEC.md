@@ -120,8 +120,16 @@ first divergence (`map.keys` beside `map.buckets[b].items`). A path that is a
 prefix of the other overlaps: the root itself, the same field, and any sibling
 reached past an index (`map.buckets[1].seen` beside `map.buckets[0].items`)
 keep E112, and the origin checker keeps E172 for the same overlaps. Iteration
-through a `ref` parameter, and the arguments of one call that mixes the
-iteration element with a `mut` sibling field, still block the whole root.
+through a `ref` parameter still blocks the whole root.
+
+The arguments of one call apply the same rule. A `mut` argument that names a
+field path of a view-free root (`mut p.right`) holds only that path for the
+call, so another argument may read, or mutably pass, a place whose path
+diverges from it (`p.left[0]`, `mut p.count`, or the element of an active
+`for mut item in p.left`). An argument that reaches the whole root (`p`,
+`read(p)`), the same or a prefix path, or an index operand that reads the
+root (`p.left[p.count]`) still overlaps: E112 in the checker, E172 in the
+origin checker.
 
 Mutable parameter exclusivity: for the duration of a call, the storage of a
 `mut` argument is reachable only through that parameter. No other argument of
