@@ -867,9 +867,11 @@ like every C form; the types keep the bare spellings already in the tree.
   runtime returned to its host, traps; a retained callback called during a
   later foreign call on the same thread runs. `c.function_of(name)`
   names a callback; a mismatched `CFn` signature is E215.
-- Pointer and `CFn` values have no storage yet: `c.null`, `c.function_of`,
-  `c.non_null` and pointer-returning foreign calls are operands of a foreign
-  call (E130 otherwise). Callback parameters are the exception.
+- Pointer and `CFn` values bind to locals: `c.null`, `c.function_of`,
+  `c.non_null` and pointer-returning foreign calls may be named before the
+  foreign call that uses them. In a program with `extern "C"` functions they
+  keep their C pointer type; `base:ptr` storage in such a program is not
+  lowered yet.
 - Inside `unsafe` (**E375** outside): `c.pointer_of(s)` / `c.pointer_of(mut s)`
   gives `Ptr(T)` / `MutPtr(T)` to the first element of an array or slice (the
   place itself, not a copy); `c.cast(p, U)` retypes keeping mutability;
