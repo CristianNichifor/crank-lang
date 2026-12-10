@@ -145,6 +145,28 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         self.assertEqual(executed.returncode, 0, executed.stderr)
 
 
+    def test_stdin_read_lands_in_a_native_provider_with_one_request(self):
+        # A provider has no free tail: the input is read into system storage,
+        # copied once into an exact provider block, and the temporary released.
+        source = DECL + CONTROL + '''
+        fn read(p:mut Allocator)->!Buffer(u8) using IO {return allocator_read_stdin(mut p)}
+        fn work()->!i32 {unsafe {
+            mut p=try native_allocator(custom_storage)
+            let requests=fixture_requests()
+            with IO = IO {} {
+                let bytes=try read(mut p)
+                assert_eq(fixture_requests(),requests+1)
+                assert_eq(bytes.len,5) assert_eq(bytes[0],104 as u8) assert_eq(bytes[4],111 as u8)
+            }
+            return 42
+        }}
+        export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+        ''' + ADAPTERS
+        self.assemble(source)
+        completed = subprocess.run([str(self.output / 'program')], input=b'hello', capture_output=True,
+                                   preexec_fn=no_core_dump)
+        self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
+
     def test_scoped_erased_authority_zero_adoption_and_growth(self):
         source = DECL + CONTROL + '''
         fn empty(p:mut Allocator)->!Buffer(u8) {

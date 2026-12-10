@@ -1,0 +1,5 @@
+// expect: E204
+fn main() -> !void {
+    try write_stderr([2]u8 { 110, 10 })
+    return
+}
