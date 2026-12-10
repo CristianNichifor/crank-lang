@@ -111,8 +111,9 @@ Mutable parameter exclusivity: for the duration of a call, the storage of a
 the call shares its root (E112, `Checker.call` in `frontend.py`, including roots
 nested in argument expressions and the `using` context), no read-only view of the
 root is live (E172), views cannot be stored in mutable bindings (E170) or
-in records except as parameter-borrowed view fields that never leave the call
-(E120, E245, E713, E714; docs/STORED-VIEWS.md), and there are no mutable globals. Backends rely on this: Direct Wasm
+in records except as view fields borrowed from named slice or array bindings,
+pinned while the record is live and returned only when they borrow read-only
+slice parameters (E120, E245, E713, E714, E715; docs/STORED-VIEWS.md), and there are no mutable globals. Backends rely on this: Direct Wasm
 keeps a scalar `mut` parameter in a local and writes it back only around calls
 that lend it and before returning; emitted C declares scalar `mut` parameters
 `restrict`. A trap aborts the program, so a value not yet written back is never

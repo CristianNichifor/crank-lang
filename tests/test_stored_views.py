@@ -9,7 +9,9 @@ from frontend import Fault
 import test_arena_domains as helpers
 
 REJECTS = Path(__file__).parent / 'reject'
-FIXTURES = ('stored-view-return', 'stored-view-nested', 'stored-view-local-source',
+FIXTURES = ('stored-view-return', 'stored-view-nested', 'stored-view-temporary-source',
+            'stored-view-local-write', 'stored-view-local-alias', 'stored-view-return-local',
+            'stored-view-outlive', 'stored-view-returned-outlives', 'stored-view-array-value',
             'stored-view-readonly-into-mut', 'stored-view-field-assign',
             'stored-view-readonly-write', 'stored-view-mut-alias', 'mutable-subslice-overlap')
 
@@ -92,6 +94,43 @@ export fn probe() -> usize {
 }
 '''
 
+LOCAL_AND_RETURNED = '''type Writer {
+    out: mut []u8,
+    at: usize,
+}
+
+type Cursor {
+    text: []u8,
+    at: usize,
+}
+
+fn put(w: mut Writer, b: u8) {
+    w.out[w.at] = b
+    w.at += 1
+}
+
+fn skip(text: []u8, n: usize) -> Cursor {
+    return Cursor {text: text[n..], at: 0}
+}
+
+fn peek(c: Cursor) -> u8 {
+    return c.text[c.at]
+}
+
+export fn probe() -> usize {
+    mut buf = [4]u8 {0, 0, 0, 0}
+    let text = [5]u8 {10, 20, 30, 40, 50}
+    mut w = Writer {out: buf[0..], at: 0}
+    let c = skip(text, 1)
+    put(mut w, peek(c))
+    put(mut w, c.text.len as u8)
+    let local = Cursor {text: text[3..], at: 1}
+    put(mut w, peek(local))
+    let n = w.at
+    return n * 1000000 + (buf[0] as usize) * 10000 + (buf[1] as usize) * 100 + buf[2] as usize
+}
+'''
+
 
 class StoredViewTests(unittest.TestCase):
     compile = helpers.ArenaDomainTests.compile
@@ -103,6 +142,9 @@ class StoredViewTests(unittest.TestCase):
 
     def test_writer_and_code_point_iterator_records(self):
         self.compare(VIEW_RECORDS, 3656363)
+
+    def test_local_sources_and_returned_view_records(self):
+        self.compare(LOCAL_AND_RETURNED, 3200450)
 
     def test_unsound_stored_views_are_rejected(self):
         for name in FIXTURES:

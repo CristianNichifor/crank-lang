@@ -871,15 +871,24 @@ class Checker:
         decl = self.records[ty.name]
         return decl.kind == "type" and any(f.attrs["type"].name == "slice" for f in decl.children)
     def view_source(self, n):
-        """The parameter a stored view borrows from: p, p[a..b] or p[a..]."""
+        """The binding a stored view borrows from: s, s[a..b] or s[a..] where s
+        is a slice parameter, a slice local or an array local. origins.py pins
+        a local source while the record is live."""
         if n.kind == "slice": return self.view_source(n.children[0])
-        if n.kind != "name" or n.value not in self.scopes[0]: return None
+        if n.kind != "name" or n.value == "context": return None
         binding = self.lookup(n.value, n)
-        if binding is not self.scopes[0][n.value] or binding.ty.name != "slice": return None
+        if binding.borrowed_alias or binding.ty.name not in {"slice", "array"}: return None
         return n.value
+    def mut_view_record(self, ty):
+        """A view-carrying record with a mut []T field: it cannot be returned."""
+        return self.view_record(ty) and any(f.attrs["type"].name == "slice" and f.attrs["mutable"]
+                                            for f in self.records[ty.name].children)
     def view_sources(self, n):
         """Parameters a view-carrying record value borrows from."""
         if n.kind == "record": return frozenset(n.attrs.get("view_sources", ()))
+        if n.kind == "call":
+            # A returned view-carrying record borrows from the call's arguments.
+            return frozenset().union(*(self.read_roots(a) for a in n.children[1:]))
         if n.kind == "name":
             binding = self.lookup(n.value, n)
             return binding.view_sources if binding.view_sources else frozenset({n.value})
@@ -1304,8 +1313,8 @@ class Checker:
                         self.scopes[0][p.value] = Binding(p.attrs["type"], p.attrs["mutable"],
                             bool(p.attrs.get("readonly") and self.owns_value(p.attrs["type"])))
                     self.valid_type(self.ret, n, allow_slice=True)
-                    if self.view_record(self.ret):
-                        self.fail("E713", f"View-carrying record {self.ret} cannot be returned", n, "Keep it in a local or pass it as a parameter.")
+                    if self.mut_view_record(self.ret):
+                        self.fail("E713", f"View-carrying record {self.ret} has a mut view field and cannot be returned", n, "Keep it in a local or pass it as a parameter.")
                     if self.ret.name in ALLOCATOR_TYPES:
                         self.fail("E172", "Arena cannot be returned", n)
                     cap = n.attrs.get("using")
@@ -1636,9 +1645,12 @@ class Checker:
                 value = fields[f.value]
                 source = self.view_source(value)
                 if source is None:
-                    self.fail("E714", f"View field {f.value} must borrow from a parameter view", value, "Pass the storage in as a []T or mut []T parameter.")
-                if f.attrs["mutable"] and not self.scopes[0][source].mutable:
-                    self.fail("E714", f"Mutable view field {f.value} requires a mut []T parameter", value)
+                    self.fail("E714", f"View field {f.value} must borrow from a slice or array binding", value, "Name the storage: a []T parameter or a local slice or array.")
+                if value.kind == "name" and self.lookup(source, value).ty.name == "array":
+                    # An array name is a value; a slice of it is the borrow.
+                    self.fail("E714", f"View field {f.value} borrows array {source} only through a slice", value, f"Write {source}[0..].")
+                if f.attrs["mutable"] and not self.lookup(source, value).mutable:
+                    self.fail("E714", f"Mutable view field {f.value} requires mutable storage", value)
                 sources.add(source)
             if sources: n.attrs["view_sources"] = tuple(sorted(sources))
             return ty
