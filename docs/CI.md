@@ -216,6 +216,19 @@ the paired timing are report only. It runs on same-repository pull requests to
 `dev` (never forks), on pushes to `dev` and `bench/**`, and by hand. It is
 not a required check unless the owner makes it one in repository settings.
 
+The paired timing step reports, per program, the child's CPU time (user+sys
+from `os.wait4` rusage) as the primary figure and monotonic wall time
+(`perf_counter_ns`) as secondary, each as base and candidate medians and the
+median of ABBA per-pair ratios. The earlier wall time came from
+`subprocess.run(..., timeout=600)`, whose wait polls with a sleep that doubles
+from 0.5 ms, so a run was only noticed at 3.5, 7.5, 15.5, 31.5 ms and so on: an
+11 ms binary-trees read as 15.6 or 31.6 ms, a false 2x against C. The child is
+now reaped with a blocking `os.wait4`. GitHub's Hyper-V runners also tick at
+64 Hz (15.625 ms), so a program whose median wall time is under 50 ms is therefore run several times back to back inside each
+sample (the `Runs` column, the same for both arms, at most 64) so one sample
+spans many ticks; times are reported per run. Timing stays informational:
+only the instruction count gates.
+
 ### Reference compiler archive cache
 
 Correctness shards cache the pinned Zig, Go, rustc and rust-std download archives,
