@@ -60,7 +60,7 @@ class _Scope:
         self.fallible = []  # per top-level spawn, in order: whether its callee can fail
         self.spawned = 0
         self.probed_first = False  # the first update binds the flag, so it needs no false initializer
-        self.tokens = set()  # names bound to task.cancel_token(this scope)
+        self.tokens = []  # (name, its bind) of task.cancel_token(this scope) bindings still in scope, refreshed after each flag update
         self.spawn_sites = {}  # handle name -> its spawn token, where the closing-brace join reports
         self.joined_as_value = set()  # handles whose explicit join is used as a value, so a void handle keeps !void
         self.observed = False  # a cancel token reads the flag, so the last spawn updates it too
@@ -70,11 +70,6 @@ class _Scope:
         if not self.fail_fast: return []
         spawns = self.fallible if self.observed else self.fallible[:-1]
         return [i for i, fallible in enumerate(spawns) if fallible]
-
-    def token_scope(self, name):
-        scope = self
-        while scope is not None and name not in scope.tokens: scope = scope.outer
-        return scope
 
     def owns(self, name):
         """Whether name is a scope or a handle of this block or of one around it."""
@@ -98,12 +93,12 @@ class _Rewriter:
 
     def statements(self, body, scope, top):
         after = {}
-        dropped = []
         for index, statement in enumerate(body):
             if statement.kind == "bind" and _task_call(statement.children[0], "cancel_token", 1):
                 self.cancel_token(statement, scope, top)
-                dropped.append(statement)
                 continue
+            if top and scope is not None and statement.kind == "bind":  # a later binding of the name ends the token
+                scope.tokens = [entry for entry in scope.tokens if entry[0] != statement.value]
             if statement.kind == "expr" and _try_of(statement.children[0], "task_scope"):
                 body[index] = self.scope(statement.children[0].children[0], scope)
                 continue
@@ -117,12 +112,16 @@ class _Rewriter:
                 statement.children[0], probe = self.spawn(spawn, scope, statement.value)
                 scope.handles[statement.value] = False
                 scope.spawn_sites[statement.value] = spawn.token
-                if probe is not None: after[index] = self.probe(statement, scope, probe)
+                follow = [self.probe(statement, scope, probe)] if probe is not None else []
+                if scope.spawned - 1 in scope.updaters():
+                    for name, bind in scope.tokens:
+                        bind.attrs["mutable"] = True
+                        follow.append(Node("assign", statement.token, "=", [Node("name", statement.token, name), self.token_value(scope, statement.token)]))
+                if follow: after[index] = follow
                 continue
             statement.children = [self.expression(child, scope, top) for child in statement.children]
             for inner in _nested(statement): self.statements(inner, scope, False)
-        for index in sorted(after, reverse=True): body.insert(index + 1, after[index])
-        if dropped: body[:] = [s for s in body if not any(s is d for d in dropped)]
+        for index in sorted(after, reverse=True): body[index + 1:index + 1] = after[index]
 
 
     def probe(self, statement, scope, sentinels):
@@ -158,7 +157,8 @@ class _Rewriter:
         if target is not scope or not top or statement.attrs.get("type") is not None:
             raise Fault("E309", "This slice binds task.cancel_token(scope) with let at the top level of that scope's block",
                         statement.token)
-        scope.tokens.add(statement.value)
+        statement.children[0] = self.token_value(scope, statement.token)
+        scope.tokens.append((statement.value, statement))
 
     def helper(self, name, params, result, body):
         if name not in self.helpers:
@@ -196,8 +196,6 @@ class _Rewriter:
         if _task_call(node, "never_cancelled", 0): return self.never_cancelled(node.token)
         if _task_call(node, "cancel_token", 1):
             raise Fault("E309", "This slice binds task.cancel_token(scope) with let at the top level of that scope's block", node.token)
-        if node.kind == "name" and scope is not None and (owner := scope.token_scope(node.value)) is not None:
-            return self.token_value(owner, node.token)
         if _task_call(node, "check", 1):
             node.children[1] = self.expression(node.children[1], scope, top)
             return self.check(node)

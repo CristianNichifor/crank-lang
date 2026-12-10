@@ -1,0 +1,29 @@
+// An inner binding named like a cancel token shadows it by ordinary scoping.
+fn checksum(n: i64, cancel: task.Cancel) -> !i64 {
+    try task.check(cancel)
+    return n * 3
+}
+fn fails(n: i64) -> !i64 {
+    if n > 1 { return fail("input too large") }
+    return n
+}
+fn shadowed(input: i64) -> !i64 {
+    mut seen: i64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
+        let cancel = task.cancel_token(tasks)
+        let b = try spawn tasks, fails(input)
+        if input > 0 {
+            let cancel: i64 = 40
+            seen = seen + cancel
+        }
+        let c = try spawn tasks, checksum(5, cancel)
+        seen = seen + try task.join(move c)
+        try task.check(cancel)
+    }
+    return seen
+}
+fn main() -> !void {
+    print(try shadowed(1))
+    print(shadowed(2) catch -1)
+    return
+}
