@@ -46,7 +46,12 @@ static void uni_integer(uni_i64 x, int is_unsigned) {
     if (is_unsigned) printf("%llu", (uni_u64)x); else printf("%lld", x);
 }
 #endif
+#ifdef __wasm__
 static void uni_trap(void) { __builtin_trap(); }
+#else
+/* Output printed before a trap stays observable, as in Wasm and the interpreter. */
+static void uni_trap(void) { fflush(stdout); __builtin_trap(); }
+#endif
 /* Single-threaded runtime identity namespace; tokens never recycle. */
 UNI_RUNTIME_STORAGE uni_u64 uni_identity_counter UNI_RUNTIME_INIT(= 0);
 static uni_u64 uni_identity_token(void) {
