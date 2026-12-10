@@ -31,6 +31,33 @@ class AllocatorTests(unittest.TestCase):
             assert_eq(try use(mut fixed),43) assert_eq(arena_remaining(mut fixed),80)
             {canaries(128,48)} return 43''',extra),43)
 
+    def test_reserve_returned_from_the_caller_result(self):
+        # filled's binding lives in its caller's result: a push failure must
+        # still release it, and a success must survive the return.
+        extra='''fn filled(p:mut Allocator,n:usize,more:usize)->!Buffer(u8) {
+            mut b=try allocator_reserve(mut p,u8,n)
+            mut i:usize=0
+            while i<n+more {
+                try buffer_push(mut b,(i+5) as u8)
+                i+=1
+            }
+            return move b
+        }
+        fn full(p:mut Allocator)->!i32 {
+            mut b=try filled(mut p,3,0) assert_eq(b.len,3)
+            return (try buffer_pop(mut b)) as i32
+        }
+        fn overflow(p:mut Allocator)->!i32 {
+            let b=filled(mut p,2,1) catch try allocator_reserve(mut p,u8,0)
+            return b.len as i32
+        }'''
+        self.compare(probe('''
+            mut heap=system_allocator()
+            assert_eq(try full(mut heap),7) assert_eq(live_allocations(),0)
+            assert_eq(try overflow(mut heap),0) assert_eq(live_allocations(),0)
+            mut a=try arena(128) assert_eq(try full(mut a),7)
+            return 31''',extra),31)
+
     def test_bytebuf_empty_transfer_and_origin_growth(self):
         extra='''fn empty(p:mut Allocator)->!Buffer(u8) {
             let b=try allocator_bytebuf_with_capacity(mut p,0) return bytebuf_into_bytes(move b)
