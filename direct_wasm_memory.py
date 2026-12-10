@@ -245,6 +245,19 @@ def bound_facts(node, slice_fields, aliases=None, holds=True):
     return {fact for fact in facts if not may_write(node, fact[1])}
 
 
+def masked_limit(node):
+    """K when `node` is an unsigned usize `x & K` (possibly a widening cast of one), else None.
+
+    An unsigned `x & K` is at most K, and widening to usize cannot change it."""
+    masked = node.children[0] if node.kind == "cast" and len(node.children) == 1 else node
+    if not (masked.kind == "binary" and masked.value == "&" and node.attrs["resolved"].name == "usize"
+            and masked.attrs["resolved"].name in {"u8", "u16", "u32", "u64", "usize"}):
+        return None
+    masks = [side.value for side in masked.children if side.kind == "literal"
+             and isinstance(side.value, int) and not isinstance(side.value, bool) and side.value >= 0]
+    return min(masks) if masks else None
+
+
 def remaining_alias(node, slice_fields):
     """(slice, index) when `node` is `let r = s.len - i` over a stable view."""
     if node.kind != "bind" or node.attrs.get("mutable") or not node.children:
@@ -453,6 +466,8 @@ class MemoryEmitter(FunctionEmitter):
         # (array, index, k) binding triples whose element address is held in a
         # local: the index is proven in range and unwritten since.
         self.element_addresses = {}
+        # Immutable usize lets bound to `x & K`: binding -> K (see masked_limit).
+        self.masked_bindings = {}
         loop_slices = loop_slice_bindings(fn)
         self.stable_views = {binding for binding, ty in stable_view_bindings(fn, self.address_taken).items()
                              if not self.owns(ty)}
@@ -2013,15 +2028,11 @@ class MemoryEmitter(FunctionEmitter):
             if isinstance(index.value, int) and not isinstance(index.value, bool) and 0 <= index.value < size:
                 return self.index_value(index)
             return None
-        masked = index.children[0] if index.kind == "cast" and len(index.children) == 1 else index
-        if (masked.kind == "binary" and masked.value == "&" and index.attrs["resolved"].name == "usize"
-                and masked.attrs["resolved"].name in {"u8", "u16", "u32", "u64", "usize"}):
-            # An unsigned `x & K` is at most K, so a literal mask below the
-            # array size proves the index; the widening cast cannot change it.
-            masks = [side.value for side in masked.children if side.kind == "literal"
-                     and isinstance(side.value, int) and not isinstance(side.value, bool)]
-            if masks and 0 <= min(masks) < size:
-                return self.index_value(index)
+        mask = masked_limit(index)
+        if mask is None and index.kind == "name":
+            mask = self.masked_bindings.get(index.attrs.get("binding"))
+        if mask is not None and mask < size:
+            return self.index_value(index)
         if index.kind == "name":
             name, offset = index, 0
         elif (index.kind == "binary" and index.value == "+" and index.children[0].kind == "name"
@@ -2090,6 +2101,11 @@ class MemoryEmitter(FunctionEmitter):
             return code
         if k == "bind":
             ty = n.attrs["resolved"]
+            mask = masked_limit(n.children[0]) if n.children and not n.attrs.get("mutable") else None
+            if mask is not None and "binding" in n.attrs:
+                # An immutable `let b = (x & K) as usize` stays at most K, so
+                # it indexes a fixed array of more than K elements unchecked.
+                self.masked_bindings = {**self.masked_bindings, n.attrs["binding"]: mask}
             if n.attrs.get("borrow_alias"):
                 code, pointer = self.capture(self.place(n.children[0]), Ty("u32"))
                 self.env[n.value] = local_get(pointer)
