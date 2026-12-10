@@ -565,7 +565,10 @@ class FunctionEmitter:
             break_label, continue_label = object(), object()
             code = OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
             self.labels.extend([(break_label, "break"), (continue_label, "continue")])
-            code += self.loop_condition(n.children[0]) + OP["i32.eqz"] + OP["br_if"] + uleb(1)
+            condition = self.loop_condition(n.children[0])
+            # A constant true condition never exits: leave only break and return.
+            if condition != const(1, "i32"):
+                code += condition + OP["i32.eqz"] + OP["br_if"] + uleb(1)
             code += self.block(n.attrs["body"]) + OP["br"] + uleb(0) + OP["end"] + OP["end"]
             self.labels.pop(); self.labels.pop()
             return code
