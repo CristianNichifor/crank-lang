@@ -1,0 +1,24 @@
+// The hand-written loop of direct calls that tasks-fanout.uni is measured against.
+fn work(n: u64) -> !u64 {
+    if n == 4000000000 { return fail("unreachable input") }
+    return n % 1000 + 7
+}
+
+fn fanout(rounds: u64) -> !u64 {
+    mut sum: u64 = 0
+    mut round: u64 = 0
+    while round < rounds {
+        sum += try work(round)
+        sum += try work(round + 1)
+        round += 1
+    }
+    return sum
+}
+
+export fn verify(rounds: u64) -> u64 {
+    return fanout(rounds) catch 0
+}
+
+fn main() {
+    print(verify(1000))
+}
