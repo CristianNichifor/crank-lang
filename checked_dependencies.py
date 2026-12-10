@@ -216,10 +216,15 @@ def _iter_types(value, seen=None):
             yield from _iter_types(child, seen)
 
 
-def _freeze(value, *, binding_ids=None, key=None):
+_SELF_FROZEN = frozenset({str, int, bool, bytes, type(None)})
+
+
+def _freeze(value, *, binding_ids=None, key=None, types=None):
     """Convert supported checked facts to immutable tagged tuples.
 
     Unknown values return a sentinel so ``None`` stays a valid fact.
+    ``types`` memoizes frozen types by identity for one summary walk; a
+    type's form never depends on ``binding_ids`` or ``key``.
     """
     if value is None or type(value) in (str, int, bool, bytes):
         if key in _BINDING_LIST_KEYS and type(value) is int and value >= 0:
@@ -236,13 +241,25 @@ def _freeze(value, *, binding_ids=None, key=None):
                         return _UNSUPPORTED
                     converted.append(stable)
                 else:
-                    converted.append(_freeze(item, binding_ids=binding_ids, key=key))
+                    converted.append(_freeze(item, binding_ids=binding_ids, key=key, types=types))
             return tuple(converted)
-        items = tuple(_freeze(item, binding_ids=binding_ids) for item in value)
-        return _UNSUPPORTED if any(item is _UNSUPPORTED for item in items) else (('list' if type(value) is list else 'tuple'), items)
+        # Scalars freeze to themselves when no binding key applies.
+        items = []
+        for item in value:
+            if type(item) not in _SELF_FROZEN:
+                item = _freeze(item, binding_ids=binding_ids, types=types)
+                if item is _UNSUPPORTED:
+                    return _UNSUPPORTED
+            items.append(item)
+        return ('list' if type(value) is list else 'tuple'), tuple(items)
     if type(value) is float:
         return ('float', value.hex())
     if type(value) is Ty:
+        if types is not None:
+            frozen = types.get(id(value))
+            if frozen is None:
+                frozen = types[id(value)] = _freeze(value)
+            return frozen
         size = _freeze(value.size, binding_ids=binding_ids, key='type_size')
         if value.size is not None and size is _UNSUPPORTED:
             return _UNSUPPORTED
@@ -265,15 +282,16 @@ def _freeze(value, *, binding_ids=None, key=None):
                     return _UNSUPPORTED
                 items.append(stable)
             else:
-                items.append(_freeze(item, binding_ids=binding_ids, key=key))
+                items.append(_freeze(item, binding_ids=binding_ids, key=key, types=types))
         if any(item is _UNSUPPORTED for item in items):
             return _UNSUPPORTED
         return ('set', tuple(sorted(items, key=repr)))
     if type(value) is dict:
         items = []
         for item_key, item_value in value.items():
-            frozen_key = _freeze(item_key, binding_ids=binding_ids)
-            frozen_value = _freeze(item_value, binding_ids=binding_ids, key=item_key)
+            frozen_key = (item_key if type(item_key) in _SELF_FROZEN else
+                          _freeze(item_key, binding_ids=binding_ids, types=types))
+            frozen_value = _freeze(item_value, binding_ids=binding_ids, key=item_key, types=types)
             if frozen_key is _UNSUPPORTED or frozen_value is _UNSUPPORTED:
                 return _UNSUPPORTED
             items.append((frozen_key, frozen_value))
@@ -402,12 +420,12 @@ def _binding_index(ir):
     return result, {instance: tuple(entries) for instance, entries in by_instance.items()}
 
 
-def _checked_facts(function, nodes, binding_ids, local_binding_info, fallback):
+def _checked_facts(function, nodes, binding_ids, local_binding_info, fallback, types=None):
     facts = []
     for key in _CHECKED_FUNCTION_ATTRS:
         if key not in function.attrs:
             continue
-        frozen = _freeze(function.attrs[key], binding_ids=binding_ids, key=key)
+        frozen = _freeze(function.attrs[key], binding_ids=binding_ids, key=key, types=types)
         if frozen is _UNSUPPORTED:
             fallback.add('unsupported checked function attribute: ' + key)
         else:
@@ -419,7 +437,7 @@ def _checked_facts(function, nodes, binding_ids, local_binding_info, fallback):
             continue
         selected = []
         for key in sorted(present) if len(present) > 1 else present:
-            frozen = _freeze(attrs[key], binding_ids=binding_ids, key=key)
+            frozen = _freeze(attrs[key], binding_ids=binding_ids, key=key, types=types)
             if frozen is _UNSUPPORTED:
                 fallback.add('unsupported checked node attribute: ' + key)
             else:
@@ -438,7 +456,7 @@ def _checked_facts(function, nodes, binding_ids, local_binding_info, fallback):
                         'arena_roots', 'arena_kind', 'owner_provenance'):
                 if key not in info:
                     continue
-                frozen = _freeze(info[key], binding_ids=binding_ids, key=key)
+                frozen = _freeze(info[key], binding_ids=binding_ids, key=key, types=types)
                 if frozen is _UNSUPPORTED:
                     fallback.add('unsupported binding fact: ' + key)
                 else:
@@ -592,6 +610,8 @@ def _checked_function_dependencies(ir, *, select=None):
     facts_by_function = {}
     fallback_by_function = {}
     ids_by_function = {}
+    # The IR keeps every type alive for this walk, so identities stay unique.
+    types = {}
     for name, function in ir.functions.items():
         fallback = set(program_fallback)
         info = _source_metadata(function, require_instance=True)
@@ -610,7 +630,7 @@ def _checked_function_dependencies(ir, *, select=None):
         instance = info[1] if info is not None else None
         local_binding_info = binding_info_by_instance.get(instance, ())
         facts_by_function[name] = _checked_facts(
-            function, nodes, binding_ids, local_binding_info, fallback)
+            function, nodes, binding_ids, local_binding_info, fallback, types)
         fallback_by_function[name] = fallback
 
     id_owners = {}
