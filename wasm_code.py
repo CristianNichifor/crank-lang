@@ -116,3 +116,95 @@ def tee_pairs(code):
         out += raw
         index += 1
     return bytes(out)
+
+
+_I32_CONST, _I32_ADD = 0x41, 0x6a
+# Largest constant folded into a memarg offset. A field offset is far below
+# it; a constant that is itself an address (a negative or wrapping index may
+# be added to one) is at or above it, and stays an explicit i32.add.
+FOLD_LIMIT = 1024
+
+
+def _stack_effect(op):
+    """(pops, pushes) of a straight-line instruction, or None to stop."""
+    if op in (LOCAL_GET, GLOBAL_GET) or 0x41 <= op <= 0x44:
+        return 0, 1
+    if op == LOCAL_TEE or 0x28 <= op <= 0x35:
+        return 1, 1
+    if op == LOCAL_SET:
+        return 1, 0
+    if 0x36 <= op <= 0x3e:
+        return 2, 0
+    if (op in (0x45, 0x50) or 0x67 <= op <= 0x69 or 0x79 <= op <= 0x7b or 0x8b <= op <= 0x91
+            or 0x99 <= op <= 0x9f or 0xa7 <= op <= 0xc4):
+        return 1, 1
+    if 0x46 <= op <= 0xa6:
+        return 2, 1
+    return None
+
+
+def _small_const(raw):
+    """Value of an i32.const when it is in [0, FOLD_LIMIT), else None."""
+    value, position = _leb(raw, 1)
+    if raw[position - 1] & 0x40 or value >= FOLD_LIMIT:
+        return None
+    return value
+
+
+def _encode_u32(value):
+    out = bytearray()
+    while True:
+        byte = value & 0x7f
+        value >>= 7
+        if not value:
+            out.append(byte)
+            return bytes(out)
+        out.append(byte | 0x80)
+
+
+def fold_offsets(code):
+    """code with `base; i32.const c; i32.add` feeding a load or store address
+    rewritten to the memarg offset.
+
+    The effective address is base + offset without i32 wrapping, so the two
+    forms differ only when base + c wraps; c is a small non-negative field
+    offset added to an address, which cannot. A store's value is skipped by
+    stack depth over straight-line instructions only, so no branch can land
+    inside a rewritten sequence."""
+    try:
+        instructions = decode(code)
+    except Unsupported:
+        return code
+    kept = []
+    changed = False
+    for instruction in instructions:
+        op, _, raw = instruction
+        kept.append(instruction)
+        if not 0x28 <= op <= 0x3e:
+            continue
+        flags, position = _leb(raw, 1)
+        if flags & 0x40:
+            continue
+        offset, _ = _leb(raw, position)
+        while True:
+            # Find the instruction that leaves the address on the stack.
+            at, need = len(kept) - 2, 1 if op >= 0x36 else 0
+            while need and at >= 0:
+                effect = _stack_effect(kept[at][0])
+                if effect is None or effect[1] > need:
+                    at = -1
+                    break
+                need += effect[0] - effect[1]
+                at -= 1
+            if need or at < 1 or kept[at][0] != _I32_ADD or kept[at - 1][0] != _I32_CONST:
+                break
+            constant = _small_const(kept[at - 1][2])
+            if constant is None or offset + constant >= FOLD_LIMIT * 64:
+                break
+            offset += constant
+            del kept[at - 1:at + 1]
+            changed = True
+            kept[-1] = [op, None, raw[:position] + _encode_u32(offset)]
+    if not changed:
+        return code
+    return b''.join(raw for _, _, raw in kept)
