@@ -48,6 +48,19 @@ def _owned(ty):
     return ty.name not in _PROBED | {"f32", "f64", "str", "slice", "ref"}
 
 
+def _argument_names(call):
+    """Every name a spawn's arguments mention, closure captures included."""
+    names, pending = set(), list(call.children[1:])
+    while pending:
+        node = pending.pop()
+        if not isinstance(node, Node): continue
+        if node.kind in {"name", "capture"} and isinstance(node.value, str): names.add(node.value)
+        pending.extend(node.children)
+        pending.extend(node.attrs.get("captures") or [])
+        pending.extend((node.attrs.get("fields") or {}).values())
+    return names
+
+
 def _moved_name(argument):
     return argument.kind == "prefix" and argument.value == "move" and argument.children[0].kind == "name"
 
@@ -105,6 +118,7 @@ class _Scope:
         self.observed = False  # a cancel token reads the flag, so the last spawn updates it too
         self.parallel = []  # handles a native threaded build may run on a pool worker, not yet waited for
         self.last_parallel = False
+        self.parallel_names = {}  # pooled handle -> the locals its arguments name, views and captures included
 
     def updaters(self):
         """Indices of the spawns whose failure can cancel a later spawn or a token read: they set the scope flag."""
@@ -154,10 +168,17 @@ class _Rewriter:
                 self.check_scope_name(spawn, scope)
                 call = spawn.children[0]
                 call.children[1:] = [self.expression(argument, scope, top) for argument in call.children[1:]]
+                names = _argument_names(call)
                 statement.children[0], probe = self.spawn(spawn, scope, statement.value)
+                if top and any(names & scope.parallel_names[handle] for handle in scope.parallel):
+                    # A pending pool task still reads or owns a name this spawn uses: a later move,
+                    # mut lend or release must not overtake it, so the batch ends here.
+                    statement.attrs["task_wait"] = scope.parallel
+                    scope.parallel = []
                 if scope.last_parallel and probe is None:
                     statement.attrs["task_parallel"] = True
                     scope.parallel = [*scope.parallel, statement.value]
+                    scope.parallel_names[statement.value] = names
                 scope.handles[statement.value] = False
                 scope.spawn_sites[statement.value] = spawn.token
                 follow = [self.probe(statement, scope, probe)] if probe is not None else []

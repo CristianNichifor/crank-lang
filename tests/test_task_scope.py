@@ -163,6 +163,43 @@ fn main() {
             self.assertNotIn("uni_task_group(u_task_group", text)
             self.assertEqual(run(native / "program").stdout.splitlines(), expected)
 
+    def test_a_move_after_a_pooled_view_ends_the_batch(self):
+        source = """fn first(data: []u8) -> !i64 {
+    mut sum: i64 = 0
+    for byte in data { sum += byte as i64 }
+    return sum
+}
+
+fn total(data: Buffer(u8)) -> !i64 {
+    mut sum: i64 = 0
+    for byte in data[0..data.len] { sum += byte as i64 }
+    return sum
+}
+
+fn run() -> !i64 {
+    let bytes = try buffer_fill(64, 3 as u8)
+    mut sum: i64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, first(bytes[0..bytes.len])
+        let b = try spawn tasks, total(move bytes)
+        sum = try task.join(move a) + try task.join(move b)
+    }
+    return sum
+}
+
+fn main() {
+    print("hazard", run() catch -1)
+}
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            fixture = Path(folder) / "hazard.uni"
+            fixture.write_text(source)
+            self.agree(fixture, ["hazard 384"])
+            native = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4")
+            text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
+            self.assertEqual(text.count("uni_task_group(u_task_group"), 2, "the view and the move run in separate batches")
+            self.assertEqual(run(native / "program").stdout, "hazard 384\n")
+
     def test_static_cost_weighs_division_and_allocation(self):
         import task_forms
         from frontend import Node
