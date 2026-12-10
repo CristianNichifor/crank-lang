@@ -18,6 +18,7 @@ class SelectionTests(unittest.TestCase):
             ('core/map.uni',): {'compile', 'direct-wasm', 'clang-wasm', 'config-arena', 'programs'},
             ('backend_ops.py',): {'compile', 'clang-wasm', 'config-arena', 'programs'},
             ('examples/word-count.uni',): {'programs'},
+            ('examples/utf8-echo.uni',): {'direct-wasm', 'clang-wasm', 'programs'},
             ('benchmarks/programs/nbody/main.uni',): {'programs'},
             ('frontend.py',): {'compile', 'edit-reuse', 'direct-wasm', 'clang-wasm'},
             ('docs/CI.md', 'tests/test_map.py'): set(),
@@ -37,6 +38,37 @@ class SelectionTests(unittest.TestCase):
             [{'suite': 'compile', 'key': 'k', 'base': 'a', 'candidate': 'b', 'same': False}])
         self.assertIn('0.500', text)
         self.assertIn('NO', text)
+
+
+class MainWorkloadTests(unittest.TestCase):
+    def test_a_tree_without_the_source_skips_the_workload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tree, work = Path(directory) / 'tree', Path(directory) / 'work'
+            tree.mkdir(), work.mkdir()
+            # The profiler imports the measured tree's wasm_binary.
+            (tree / 'wasm_binary.py').symlink_to(bench_changed.ROOT / 'wasm_binary.py')
+            found = bench_changed._main_instructions(tree, work, 'direct',
+                                                     (('missing', 'examples/missing.uni', b'input'),))
+        self.assertEqual(found, {})
+
+    def test_counts_use_the_gated_cost_keys(self):
+        namespace = {'BYTES_PER_INSTRUCTION': bench_changed.BYTES_PER_INSTRUCTION}
+        exec(bench_changed.MAIN_COUNTS, namespace)
+
+        class Profile:
+            @staticmethod
+            def whole_run(run):
+                return run['rows']
+
+            @staticmethod
+            def totals(rows):
+                return rows
+
+        rows = {'total': 10, 'op_weight': 2, 'copy_bytes': 8, 'fill_bytes': 8}
+        found = namespace['main_counts'](Profile, 'startup direct', {'rows': rows, 'status': 0, 'stdout': b'ok\n'})
+        self.assertEqual(found['startup direct executed cost'], 14.0)
+        self.assertEqual(found['startup direct result'], '0 ok')
+        self.assertEqual(found['startup direct executed total'], 10)
 
 
 class EditReuseTests(unittest.TestCase):

@@ -351,6 +351,7 @@ print(json.dumps(result))
 # its rows appear only on the side that has it.
 MAIN_WORKLOADS = (('host-startup', 'examples/utf8-echo.uni', b''),
                   ('print-numbers', 'examples/numeric.uni', b''))
+MAIN_SOURCES = tuple(source for _, source, _ in MAIN_WORKLOADS)
 MAIN_HELPER = r'''
 import base64, importlib.util, json, subprocess, sys
 from pathlib import Path
@@ -518,10 +519,12 @@ SUITES = {
                      'compiler phase profile, direct and native builds of the compiler workload'),
     'edit-reuse': Suite(FRONTEND + SESSION, probe_edit_reuse,
                         f'persistent session cold/unchanged/leaf-body, {EDIT_LINES} lines'),
-    'direct-wasm': Suite(FRONTEND + DIRECT + CORE, probe_direct_wasm,
-                         'borrowing workload: Direct Wasm guest time and executed instructions'),
-    'clang-wasm': Suite(FRONTEND + C_BACKEND + CORE, probe_clang_wasm,
-                        'borrowing workload: Clang Wasm guest time and executed instructions'),
+    'direct-wasm': Suite(FRONTEND + DIRECT + CORE + MAIN_SOURCES, probe_direct_wasm,
+                         'borrowing workload: Direct Wasm guest time and executed instructions; '
+                         'main runs of MAIN_WORKLOADS'),
+    'clang-wasm': Suite(FRONTEND + C_BACKEND + CORE + MAIN_SOURCES, probe_clang_wasm,
+                        'borrowing workload: Clang Wasm guest time and executed instructions; '
+                        'main runs of MAIN_WORKLOADS'),
     'programs': Suite(PROGRAMS, probe_programs,
                       'program benchmarks, small and medium: Direct and Clang Wasm executed instructions',
                       timed=False),
