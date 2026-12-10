@@ -243,8 +243,8 @@ class StackOperandTests(unittest.TestCase):
 class StackOperandShapeTests(unittest.TestCase):
     checked = scalar.DirectWasmTests.checked
 
-    def bodies(self, source):
-        backend = DirectWasmBackend(self.checked(source))
+    def bodies(self, source, **options):
+        backend = DirectWasmBackend(self.checked(source), **options)
         recorded, define = {}, backend.module.define_function
 
         def record(index, locals_, code):
@@ -258,11 +258,18 @@ class StackOperandShapeTests(unittest.TestCase):
         return [immediate for op, immediate, _ in instructions if op in (LOCAL_SET, LOCAL_TEE)]
 
     def test_scalar_expressions_use_no_temporaries(self):
-        bodies = self.bodies('''
+        source = '''
         fn fold(digest: u64, value: u64) -> u64 { return (digest * 131 + value) % 2147483647 }
         fn step(a: i32, b: i32) -> i32 { mut x = a x += fold(1, 2) as i32 x = x * b return x }
         export fn run(a: i32, b: i32) -> i32 { return step(a, b) + step(b, a) }
-        ''')
+        '''
+        # A check expanded in place reads its operands more than once, so it
+        # spills them; every check in a function shares one set of locals.
+        locals_, instructions = self.bodies(source)['fold']
+        self.assertEqual(locals_, ('i64', 'i64', 'i64'))
+        self.assertLessEqual(set(self.writes(instructions)), {2, 3, 4})
+        # With the checks out of line the operands never leave the stack.
+        bodies = self.bodies(source, inline_numeric=False)
         for name in ('fold', 'run'):
             locals_, instructions = bodies[name]
             self.assertEqual(locals_, (), name)
