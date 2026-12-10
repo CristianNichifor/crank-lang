@@ -16,6 +16,7 @@ from wasm_binary import (OP, BLOCK_VOID, VALTYPE, uleb, const, call, local_get,
                          local_set, local_tee, global_get, global_set, memory_op,
                          memory_copy, memory_fill)
 from direct_wasm import FunctionEmitter, IO_INTRINSICS
+from backend_layouts import niche_tag
 from backend_cleanup import (CleanupScheduler, Deferred, ReleaseArena, ReleaseBuffer, OnSuccess,
                              ForEach, ForEachBuffer, DestroyField, OnVariant, ClearTag)
 from wasm_allocator import CAP
@@ -82,6 +83,15 @@ def zero_stores(address, size):
             code += base + const(0, valtype) + memory_op(op, offset=offset + done)
             done += width
     return code
+
+
+def tag_is(records, ty, tag):
+    """Code that turns an enum address on the stack into its variant test."""
+    niche = niche_tag(records[ty.name])
+    if not niche:
+        return load(Ty("u32")) + const(tag, "i32") + OP["i32.eq"]
+    # SPEC "Niche enum layout": the all-ones id word is the empty variant.
+    return load(Ty("u32")) + const(-1, "i32") + OP["i32.ne" if tag == niche else "i32.eq"]
 
 
 def trap_if(condition):
@@ -850,7 +860,7 @@ class MemoryEmitter(FunctionEmitter):
             code, base = self.tee(self.place(source), source_type)
             address = local_get(base)
             tag = n.attrs["tag"]
-            code += trap_if(load(Ty("u32")) + const(tag, "i32") + OP["i32.ne"])
+            code += trap_if(tag_is(self.backend.ir.records, source_type, tag) + OP["i32.eqz"])
             offset = self.layout(source_type).offset("payload", f"v_{tag}")
             return code + add_offset(address, offset)
         if n.kind == "index":
@@ -1158,7 +1168,7 @@ class MemoryEmitter(FunctionEmitter):
                 if not (k == "record" and sum(self.layout(t).size for t in targets) == layout.size):
                     code += self.zero(destination, ty)
                 if k == "variant":
-                    code += destination + const(n.attrs["tag"], "i32") + store(Ty("u32"))
+                    code += self.store_tag(destination, ty, n.attrs["tag"])
                 code += b"".join([self.store_value(target) for target in reversed(targets)])
                 return code + destination
             code, slots = b"", []
@@ -1170,7 +1180,7 @@ class MemoryEmitter(FunctionEmitter):
             # Zero padding/inactive payloads, but equality never reads them.
             code += self.zero(destination, ty)
             if k == "variant":
-                code += destination + const(n.attrs["tag"], "i32") + store(Ty("u32"))
+                code += self.store_tag(destination, ty, n.attrs["tag"])
             for i, (operand, slot) in enumerate(zip(operands, slots)):
                 if k == "array":
                     offset = i * self.layout(ty.elem).size
@@ -1216,7 +1226,7 @@ class MemoryEmitter(FunctionEmitter):
             source = n.children[0]
             source_type = source.attrs["resolved"]
             code, base = self.capture(self.base_place(source), source_type)
-            test = local_get(base) + load(Ty("u32")) + const(n.attrs["tag"], "i32") + OP["i32.eq"]
+            test = local_get(base) + tag_is(self.backend.ir.records, source_type, n.attrs["tag"])
             if k == "enum_is":
                 return code + test
             code += trap_if(test + OP["i32.eqz"])
@@ -1295,6 +1305,13 @@ class MemoryEmitter(FunctionEmitter):
         code += error + const(message, "i32") + store(Ty("u32"), string.offset("data"))
         code += error + const(length_bytes, "i64") + store(Ty("usize"), string.offset("len"))
         return code
+
+    def store_tag(self, destination, ty, tag):
+        niche = niche_tag(self.backend.ir.records[ty.name])
+        if not niche:
+            return destination + const(tag, "i32") + store(Ty("u32"))
+        # The payload store that follows writes the id of the other variant.
+        return b"" if tag == niche else destination + const(-1, "i32") + store(Ty("u32"))
 
     def push_buffer(self, n, destination, item, *, propagate=False, full="buffer full"):
         buffer_ty = destination.attrs["resolved"]
@@ -2134,7 +2151,7 @@ def equality_helper(backend, left, right, node):
         record = backend.ir.records[left.name]
         if record.kind == "enum":
             code += local_get(0) + load(Ty("u32")) + local_get(1) + load(Ty("u32")) + OP["i32.eq"] + local_set(result)
-            for tag, variant in enumerate(record.children, 1):
+            for tag, variant in enumerate(() if niche_tag(record) else record.children, 1):
                 ty = variant.attrs["type"]
                 if ty == VOID: continue
                 code += local_get(result) + OP["if"] + BLOCK_VOID
