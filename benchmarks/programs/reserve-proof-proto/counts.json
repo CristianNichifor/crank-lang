@@ -1,0 +1,124 @@
+{
+ "method": {
+  "native": "origin/chore/measurement native_instruction_profile.py BIN --input in17 --json (user-space instructions, perf_event_open, one run, input 17)",
+  "wasm": "wasm_counts.py: bench_changed program runner over wasm_instruction_profile.instrument, medium input (14); cost = total + op_weight + (copy+fill bytes)/8",
+  "base": "origin/feat/slab-language 6a00cd6"
+ },
+ "native_depth17": {
+  "main.uni, compiler build": {
+   "status": 0,
+   "instructions": 1495771636,
+   "branches": 232416990,
+   "branch-misses": 398069,
+   "minor-faults": 1867
+  },
+  "main.uni, module.c rebuilt": {
+   "status": 0,
+   "instructions": 1495771611,
+   "branches": 232416967,
+   "branch-misses": 347606,
+   "minor-faults": 1867
+  },
+  "tree (patch.py): one reserve per tree, pushes unchecked, build returns Id": {
+   "status": 0,
+   "instructions": 1242857061,
+   "branches": 172648082,
+   "branch-misses": 367492,
+   "minor-faults": 1867
+  },
+  "pair by hand (patch.py): reserve 2, u8 failure return": {
+   "status": 0,
+   "instructions": 1164858402,
+   "branches": 217168871,
+   "branch-misses": 379902,
+   "minor-faults": 1867
+  },
+  "main_pair.uni, compiler build, every push checked": {
+   "status": 0,
+   "instructions": 1254249585,
+   "branches": 217168900,
+   "branch-misses": 346182,
+   "minor-faults": 1867
+  },
+  "main_pair.uni proven (patch_pair.py): reserve 2, second push unchecked": {
+   "status": 0,
+   "instructions": 1254249562,
+   "branches": 202270353,
+   "branch-misses": 341404,
+   "minor-faults": 1867
+  },
+  "C -O3": {
+   "status": 0,
+   "instructions": 1266314262,
+   "branches": 163084239,
+   "branch-misses": 435975,
+   "minor-faults": 3657
+  }
+ },
+ "wasm_depth14": {
+  "clang main.uni": {
+   "executed_total": 334215516,
+   "op_weight": 297,
+   "copy_bytes": 0,
+   "fill_bytes": 0,
+   "cost": 334215813.0,
+   "oracle_match": true
+  },
+  "clang main.uni rebuilt": {
+   "executed_total": 334215516,
+   "op_weight": 297,
+   "copy_bytes": 0,
+   "fill_bytes": 0,
+   "cost": 334215813.0,
+   "oracle_match": true
+  },
+  "clang tree (patch.py)": {
+   "executed_total": 191013717,
+   "op_weight": 297,
+   "copy_bytes": 0,
+   "fill_bytes": 0,
+   "cost": 191014014.0,
+   "oracle_match": true
+  },
+  "clang pair by hand (patch.py)": {
+   "executed_total": 222929822,
+   "op_weight": 297,
+   "copy_bytes": 0,
+   "fill_bytes": 0,
+   "cost": 222930119.0,
+   "oracle_match": true
+  },
+  "direct main.uni": {
+   "executed_total": 422266434,
+   "op_weight": 297,
+   "copy_bytes": 1048464,
+   "fill_bytes": 4194161,
+   "cost": 422922059.125,
+   "oracle_match": true
+  },
+  "clang main_pair.uni": {
+   "executed_total": 311550966,
+   "op_weight": 297,
+   "copy_bytes": 0,
+   "fill_bytes": 0,
+   "cost": 311551263.0,
+   "oracle_match": true
+  },
+  "clang main_pair.uni proven (patch_pair.py)": {
+   "executed_total": 305150270,
+   "op_weight": 297,
+   "copy_bytes": 0,
+   "fill_bytes": 0,
+   "cost": 305150567.0,
+   "oracle_match": true
+  },
+  "direct main_pair.uni": {
+   "executed_total": 406657850,
+   "op_weight": 297,
+   "copy_bytes": 1048464,
+   "fill_bytes": 4194161,
+   "cost": 407313475.125,
+   "oracle_match": true
+  }
+ }
+}
