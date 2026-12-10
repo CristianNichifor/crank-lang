@@ -706,7 +706,8 @@ def main(argv=None):
         args.markdown.write_text(render_markdown(report, regressions))
     for item in regressions:
         print(f"count regression: {item['suite']} {item['key']} {item['base']} -> {item['candidate']}")
-    wrong = any(not item['same'] for item in evidence if 'result' in item['key'])
+    # A workload new in the candidate has no base result to differ from.
+    wrong = any(not item['same'] for item in evidence if 'result' in item['key'] and item['base'] is not None)
     return 1 if wrong or regressions else 0
 
 
