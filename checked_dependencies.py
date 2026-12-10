@@ -479,6 +479,85 @@ def _propagate_incomplete_dependencies(direct_names, fallback_by_function):
             reasons.add('callee has incomplete checked dependencies')
 
 
+def _transitive_closures(direct_names, wanted):
+    """Map each wanted name to the names it reaches, sorted, excluding itself.
+
+    Strongly connected components are condensed with an iterative Tarjan
+    walk (long call chains need no Python recursion). Each component's
+    reachable set is one integer bitset over the sorted names, built once
+    from its successors and shared by every member, so set bits read out in
+    name order without a per-caller sort.
+    """
+    order = sorted(direct_names)
+    bit = {name: 1 << position for position, name in enumerate(order)}
+    index, low, on_stack, component = {}, {}, set(), {}
+    stack, reach, full = [], [], []
+    counter = 0
+    for root in wanted:
+        if root in index:
+            continue
+        index[root] = low[root] = counter
+        counter += 1
+        stack.append(root)
+        on_stack.add(root)
+        work = [(root, iter(direct_names[root]))]
+        while work:
+            node, edges = work[-1]
+            for target in edges:
+                if target not in index:
+                    index[target] = low[target] = counter
+                    counter += 1
+                    stack.append(target)
+                    on_stack.add(target)
+                    work.append((target, iter(direct_names[target])))
+                    break
+                if target in on_stack and index[target] < low[node]:
+                    low[node] = index[target]
+            else:
+                work.pop()
+                if work:
+                    parent = work[-1][0]
+                    if low[node] < low[parent]:
+                        low[parent] = low[node]
+                if low[node] != index[node]:
+                    continue
+                members = []
+                while True:
+                    member = stack.pop()
+                    on_stack.discard(member)
+                    members.append(member)
+                    if member == node:
+                        break
+                identity = len(reach)
+                for member in members:
+                    component[member] = identity
+                # Every successor is in this component or a finished one.
+                member_bits = reached = 0
+                cyclic = len(members) > 1
+                for member in members:
+                    member_bits |= bit[member]
+                    for target in direct_names[member]:
+                        target_component = component[target]
+                        if target_component == identity:
+                            cyclic = True
+                        else:
+                            reached |= full[target_component]
+                if cyclic:
+                    reached |= member_bits
+                reach.append(reached)
+                full.append(reached | member_bits)
+    result = {}
+    for name in wanted:
+        digits = bin(reach[component[name]] & ~bit[name])[:1:-1]
+        names = []
+        position = digits.find('1')
+        while position >= 0:
+            names.append(order[position])
+            position = digits.find('1', position + 1)
+        result[name] = names
+    return result
+
+
 def checked_function_dependencies(ir):
     """Extract immutable per-function checked dependencies from a completed IR.
 
@@ -584,25 +663,16 @@ def _checked_function_dependencies(ir, *, select=None):
 
     _propagate_incomplete_dependencies(direct_names, fallback_by_function)
 
+    # Unselected functions still supply facts, identities, edges and
+    # fallback evidence for the selected functions that reach them.
+    selected = [name for name, function in ir.functions.items()
+                if select is None or select(name, function)]
+    closures = _transitive_closures(direct_names, selected)
     summaries = {}
-    for name, function in ir.functions.items():
-        # Unselected functions still supply facts, identities, edges and
-        # fallback evidence for the selected functions that reach them.
-        if select is not None and not select(name, function):
-            continue
+    for name in selected:
         info = metadata.get(name)
-        transitive_names = set()
-        pending = list(direct_names[name])
-        visited = {name}
-        while pending:
-            target = pending.pop()
-            if target in visited:
-                continue
-            visited.add(target)
-            transitive_names.add(target)
-            pending.extend(direct_names.get(target, ()))
         transitive = tuple(
-            ref for target in sorted(transitive_names)
+            ref for target in closures[name]
             if (ref := function_ref(target)) is not None
         )
         if info is None:
