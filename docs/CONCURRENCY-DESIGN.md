@@ -234,6 +234,7 @@ it reuses binding origins and root exclusivity.
 | Copyable scalar, record or enum of scalars | copied | none |
 | Owner passed with `move` | transferred to the task | binding is dead (existing move rule) |
 | Read-only view (`[]T`, `str`) | shared with any number of tasks | the root is read-only; writing it is E172 |
+| Read-only view whose type contains `atomic.Cell` | shared with any number of tasks; atomic operations through any of the views are allowed (`docs/atomics-design`, ATOMICS-DESIGN.md section 4) | the root is read-only for non-atomic writes (E172) |
 | `mut` argument, including `mut Arena` | lent to exactly one task | the root is locked; any parent use or second lend is E172 |
 | Capability value marked shareable | copied | none |
 | Capability value not marked shareable | lent to exactly one task, like `mut` | locked |
