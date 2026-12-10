@@ -521,8 +521,26 @@ class CBackend:
             if byte_slices:
                 self.line("#ifndef __wasm__")
                 self.line('_Static_assert(sizeof(size_t) >= sizeof(uni_u64), "slice length does not fit size_t");')
-                self.line(f"{out} = {out} && ({length} == 0 || "
-                          f"memcmp(({a}).data, ({b}).data, (size_t){length}) == 0);")
+                # Keys are mostly short: up to 16 bytes compare as two
+                # overlapping words inline instead of calling libc.
+                self.line(f"if ({out} && {length} != 0) {{")
+                self.line(f"    const uni_u8 *uni_p = ({a}).data, *uni_q = ({b}).data; size_t uni_n = (size_t){length};")
+                self.line("    if (uni_n > 16) {")
+                self.line(f"        {out} = memcmp(uni_p, uni_q, uni_n) == 0;")
+                self.line("    } else if (uni_n >= 8) {")
+                self.line("        uni_u64 uni_a, uni_b, uni_c, uni_d;")
+                self.line("        __builtin_memcpy(&uni_a, uni_p, 8); __builtin_memcpy(&uni_b, uni_q, 8);")
+                self.line("        __builtin_memcpy(&uni_c, uni_p + uni_n - 8, 8); __builtin_memcpy(&uni_d, uni_q + uni_n - 8, 8);")
+                self.line(f"        {out} = ((uni_a ^ uni_b) | (uni_c ^ uni_d)) == 0;")
+                self.line("    } else if (uni_n >= 4) {")
+                self.line("        uni_u32 uni_a, uni_b, uni_c, uni_d;")
+                self.line("        __builtin_memcpy(&uni_a, uni_p, 4); __builtin_memcpy(&uni_b, uni_q, 4);")
+                self.line("        __builtin_memcpy(&uni_c, uni_p + uni_n - 4, 4); __builtin_memcpy(&uni_d, uni_q + uni_n - 4, 4);")
+                self.line(f"        {out} = ((uni_a ^ uni_b) | (uni_c ^ uni_d)) == 0;")
+                self.line("    } else {")
+                self.line(f"        {out} = uni_p[0] == uni_q[0] && uni_p[uni_n >> 1] == uni_q[uni_n >> 1] && uni_p[uni_n - 1] == uni_q[uni_n - 1];")
+                self.line("    }")
+                self.line("}")
                 self.line("#else")
             index = self.fresh("eq")
             self.line(f"for (uni_u64 {index}=0; {out} && {index}<{length}; ++{index}) {{")
