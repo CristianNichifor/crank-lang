@@ -572,3 +572,197 @@ def drop_masked_range_checks(code):
         index = cursor + 6
         changed = True
     return bytes(out) if changed else code
+
+
+_BRANCHES = frozenset((BR, BR_IF, BR_TABLE, RETURN))
+_I32_LT_U = 0x49
+
+
+def _matching_end(instructions, index):
+    """Index of the end that closes the block, loop or if at index."""
+    depth = 0
+    for position in range(index, len(instructions)):
+        op = instructions[position][0]
+        if op in (BLOCK, LOOP, IF):
+            depth += 1
+        elif op == END:
+            depth -= 1
+            if depth == 0:
+                return position
+    return None
+
+
+def _straight(instructions, start, stop):
+    """True when [start, stop) is balanced and branches nowhere."""
+    depth = 0
+    for op, _, _ in instructions[start:stop]:
+        if op in _BRANCHES or op == ELSE:
+            return False
+        if op in (BLOCK, LOOP, IF):
+            depth += 1
+        elif op == END:
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0
+
+
+def _width_chain(instructions, block):
+    """The block at index as a chain on one byte local, else None.
+
+        block T; PREFIX;
+        (local.get V; i32.const K; i32.lt_u; if; ARM; br 1; end)*
+        TAIL; br 0; end
+
+    Returns (end, prefix range, [(compare local, K raw, arm range)], tail
+    range). ARM and TAIL leave the block's value and branch nowhere else."""
+    end = _matching_end(instructions, block)
+    if end is None or instructions[end - 1][0] != BR or instructions[end - 1][1] != 0:
+        return None
+    position, arms = block + 1, []
+    # The prefix runs to the first compare at the block's own depth.
+    depth = 0
+    while position < end:
+        op = instructions[position][0]
+        if (depth == 0 and op == LOCAL_GET and position + 3 < end and instructions[position + 1][0] == _I32_CONST
+                and instructions[position + 2][0] == _I32_LT_U and instructions[position + 3][0] == IF):
+            break
+        if (depth == 0 and op == LOCAL_TEE and position + 3 < end and instructions[position + 1][0] == _I32_CONST
+                and instructions[position + 2][0] == _I32_LT_U and instructions[position + 3][0] == IF):
+            break
+        if op in _BRANCHES or op == ELSE:
+            return None
+        if op in (BLOCK, LOOP, IF):
+            depth += 1
+        elif op == END:
+            depth -= 1
+        position += 1
+    prefix = (block + 1, position)
+    while position < end:
+        first = instructions[position]
+        if not (first[0] in (LOCAL_GET, LOCAL_TEE) and position + 3 < end
+                and instructions[position + 1][0] == _I32_CONST and instructions[position + 2][0] == _I32_LT_U
+                and instructions[position + 3][0] == IF and instructions[position + 3][1] == 0x40):
+            break
+        close = _matching_end(instructions, position + 3)
+        if close is None or close >= end or instructions[close - 1][0] != BR or instructions[close - 1][1] != 1:
+            return None
+        if not _straight(instructions, position + 4, close - 1):
+            return None
+        arms.append((first[0], first[1], instructions[position + 1][2], (position + 4, close - 1)))
+        position = close + 1
+    if not arms or not _straight(instructions, position, end - 1):
+        return None
+    return end, prefix, arms, (position, end - 1)
+
+
+def _writes(instructions, start, stop, local):
+    return any(op in (LOCAL_SET, LOCAL_TEE) and immediate == local for op, immediate, _ in instructions[start:stop])
+
+
+def thread_width_chains(code):
+    """code with a second branch chain on the same byte folded into the first.
+
+    for c in code_points(t) inlines item() and then advance(); both branch on
+    the lead byte against the same widths (< 128, < 224, < 240), so the
+    second chain repeats a decision the first has already taken:
+
+        block i32  PREFIX; (V < K: ARM; br 1)*; TAIL; br 0  end; local.set R
+        block i64  (W < K: ADV; br 1)*; ADV_TAIL; br 0      end; local.set C
+
+    becomes one chain whose arm i runs ARM, sets R, runs ADV and sets C. The
+    second chain compares local.get V (first as local.get V; local.tee W,
+    then local.get W) with the same constants in the same order, V is not
+    written after PREFIX, and no arm branches anywhere but out of its block,
+    so the arm the second chain takes is always the one the first took."""
+    try:
+        instructions = decode(code)
+    except Unsupported:
+        return code
+    reads = {}
+    for op, immediate, _ in instructions:
+        if op == LOCAL_GET:
+            reads[immediate] = reads.get(immediate, 0) + 1
+    out, index, count, changed = bytearray(), 0, len(instructions), False
+    while index < count:
+        op, immediate, raw = instructions[index]
+        rewritten = None
+        if op == BLOCK and immediate in (0x7f, 0x7e):
+            rewritten = _thread_at(instructions, index, reads)
+        if rewritten is None:
+            out += raw
+            index += 1
+            continue
+        piece, index = rewritten
+        out += piece
+        changed = True
+    return bytes(out) if changed else code
+
+
+def _thread_at(instructions, index, reads):
+    first = _width_chain(instructions, index)
+    if first is None:
+        return None
+    end, prefix, arms, tail = first
+    if end + 2 >= len(instructions) or instructions[end + 1][0] != LOCAL_SET:
+        return None
+    result = instructions[end + 1][1]
+    second_block = end + 2
+    if instructions[second_block][0] != BLOCK or instructions[second_block][1] not in (0x7f, 0x7e):
+        return None
+    # The second chain starts local.get V; local.tee W; i32.const K; ...
+    if instructions[second_block + 1][0] != LOCAL_GET:
+        return None
+    second = _width_chain(instructions, second_block)
+    if second is None:
+        return None
+    end2, prefix2, arms2, tail2 = second
+    if end2 + 1 >= len(instructions) or instructions[end2 + 1][0] != LOCAL_SET:
+        return None
+    target = instructions[end2 + 1][1]
+    # The first compare may be the local.tee that keeps the loaded byte.
+    value = arms[0][1]
+    if any(kind != LOCAL_GET or local != value for kind, local, _, _ in arms[1:]):
+        return None
+    if _writes(instructions, prefix[1] + 1, end, value) or len(arms) != len(arms2):
+        return None
+    if any(a[2] != b[2] for a, b in zip(arms, arms2)):
+        return None
+    # Second prefix: exactly local.get V, then the first compare is local.tee W.
+    if prefix2 != (second_block + 1, second_block + 2) or instructions[second_block + 1][1] != value:
+        return None
+    alias = None
+    if arms2[0][0] == LOCAL_TEE:
+        alias = arms2[0][1]
+        if any(kind != LOCAL_GET or local != alias for kind, local, _, _ in arms2[1:]):
+            return None
+    elif any(kind != LOCAL_GET or local != value for kind, local, _, _ in arms2):
+        return None
+    if alias is not None and (alias in (value, result, target)
+                              or _writes(instructions, second_block + 3, end2, alias)):
+        return None
+    if result in (value, target) or target == value or _writes(instructions, second_block, end2, value):
+        return None
+    if _writes(instructions, second_block, end2, result) or _writes(instructions, index, end, target):
+        return None
+
+    def body(span):
+        return b''.join(item[2] for item in instructions[span[0]:span[1]])
+
+    set_result = bytes([LOCAL_SET]) + _encode_u32(result)
+    set_target = bytes([LOCAL_SET]) + _encode_u32(target)
+    out = bytearray(bytes([BLOCK, 0x40]))
+    out += body(prefix)
+    copy_alias = alias is not None and reads.get(alias, 0) > len(arms2) - 1
+    for (kind, local, constant, span), (_, _, _, span2) in zip(arms, arms2):
+        out += bytes([kind]) + _encode_u32(local) + constant + bytes([_I32_LT_U, IF, 0x40])
+        out += body(span) + set_result
+        if copy_alias:
+            # W is read outside the folded compares: give it V as the second chain did.
+            out += bytes([LOCAL_GET]) + _encode_u32(value) + bytes([LOCAL_SET]) + _encode_u32(alias)
+        out += body(span2) + set_target + bytes([BR, 1, END])
+    out += body(tail) + set_result
+    if copy_alias:
+        out += bytes([LOCAL_GET]) + _encode_u32(value) + bytes([LOCAL_SET]) + _encode_u32(alias)
+    out += body(tail2) + set_target + bytes([END])
+    return bytes(out), end2 + 2
