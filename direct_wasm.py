@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from frontend import BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL
 from ir import lower, _lower_owned_fresh
 from backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
-from wasm_binary import memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call
+from wasm_binary import memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call, call_indirect
 from backend_arena import uses_arena, uses_fixed_regions
 from backend_layouts import BackendLayouts
 from wasm_abi import SCALARS, is_aggregate, signature, align, STACK_TOP, MEMORY_PAGES
@@ -162,7 +162,7 @@ class DirectWasmBackend:
 
     def validate(self):
         statements = {"bind", "destructure", "assign", "return", "expr", "with", "defer", "drop", "if", "while", "for", "break", "continue", "unsafe"}
-        expressions = {"literal", "name", "binary", "prefix", "cast", "call",
+        expressions = {"literal", "name", "function_ref", "binary", "prefix", "cast", "call",
                        "array", "record", "variant", "member", "index", "slice",
                        "enum_is", "enum_take", "enum_borrow", "deref"}
         allocation_calls = {"buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
@@ -182,6 +182,9 @@ class DirectWasmBackend:
                 self.intern_string(n.value, n)
             if n.kind == "prefix" and n.value not in {"-", "!", "mut", "try", "move", "ref"}:
                 self.fail(n, f"unsupported prefix {n.value}")
+            if n.kind == "call" and n.attrs.get("indirect"):
+                for child in n.children: expression(child)
+                return
             if n.kind == "call":
                 name, args = self.ir.call_parts(n)
                 if name == "identity_token" and self.identity_global is None:
@@ -340,6 +343,7 @@ class DirectWasmBackend:
             # language code does.
             keep = {self.functions[name] for name in self.ir.exports.values()}
             keep.update(self.functions[fn.value] for fn in self.ir.tests)
+            keep.update(self.module.table_functions())
             if "main" in self.functions:
                 keep.add(self.functions["main"])
             names = {index: name for name, index in self.functions.items()}
@@ -372,6 +376,16 @@ class DirectWasmBackend:
         if unreferenced:
             self.drop_functions(unreferenced)
         return self.module.encode(), self.manifest
+
+    def function_value(self, name):
+        """A function value is its table slot; only referenced functions get one."""
+        return const(self.module.table_slot(self.functions[name]), "i32")
+
+    def indirect_call(self, ty):
+        """call_indirect for a value of fn type ty; the slot is on top of the stack."""
+        params = tuple(SCALARS[p.name] for p in ty.args)
+        result = None if ty.elem == VOID else SCALARS[ty.elem.name]
+        return call_indirect(self.module.signature_index(params, result))
 
     def drop_functions(self, indices):
         """Remove functions no code reaches and renumber the index maps."""
@@ -574,6 +588,10 @@ class FunctionEmitter:
         if n.kind == "literal":
             return self.literal(n.value, ty, n)
         if n.kind == "name": return local_get(self.env[n.value])
+        if n.kind == "function_ref": return self.backend.function_value(n.value)
+        if n.kind == "call" and n.attrs.get("indirect"):
+            callee, *args = n.children
+            return self.eager(args) + self.expr(callee) + self.backend.indirect_call(callee.attrs["resolved"])
         if n.kind == "cast":
             source = n.children[0]
             fits = self.value_range(source) if ty.name in self.INTEGERS else None

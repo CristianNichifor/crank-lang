@@ -235,6 +235,9 @@ class GenericData:
                     {"module_id": declaration.attrs.get("module_id", 0)})
 
     def resolve(self, ty, node, mapping, symbolic):
+        if ty.name == "fn" and ty.size is None:
+            return Ty("fn", self.resolve(ty.elem, node, mapping, symbolic), None,
+                      tuple(self.resolve(arg, node, mapping, symbolic) for arg in ty.args))
         if ty.args or ty.name in self.templates:
             declaration = self.application(ty, node)
             for argument in ty.args:
