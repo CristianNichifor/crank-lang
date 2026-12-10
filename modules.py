@@ -8,7 +8,9 @@ from collections import OrderedDict
 import copy
 import hashlib
 import re
-from frontend import Parser, Checker, Node, Ty, Fault, Diagnostic, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand
+from frontend import Parser, Checker, Node, Ty, Fault, Diagnostic, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT
+
+_RESERVED_NAME = re.compile(r"m\d+__")
 
 class ParseCache:
     """Bounded, process-local cache of unmodified parse trees.
@@ -86,9 +88,7 @@ class ParseCache:
 
 
 def _parse_module(path, source, *, _identity_sink=None):
-    parser = Parser(source)
-    for token in parser.lossless:
-        token.file = str(path)
+    parser = Parser(source, file=str(path))
     try:
         program = parser.program()
     except RecursionError:
@@ -96,12 +96,22 @@ def _parse_module(path, source, *, _identity_sink=None):
     if parser.diagnostics:
         d = parser.diagnostics[0]
         raise Fault(d.code, d.message, d.token, d.hint)
-    for token in parser.lossless:
-        if token.kind == "id" and re.match(r"m\d+__", token.text):
-            raise Fault("E207", f"Identifier {token.text} is reserved for compiler-generated names", token)
+    # One test per distinct spelling; tokens are scanned only to place the error.
+    if any(_RESERVED_NAME.match(text) for text in parser.symbols.texts[FIXED_SYMBOL_COUNT:]):
+        for token in parser.lossless:
+            if token.kind == "id" and _RESERVED_NAME.match(token.text):
+                raise Fault("E207", f"Identifier {token.text} is reserved for compiler-generated names", token)
     if _identity_sink is not None:
         _identity_sink(program, parser.lossless)
     return program
+
+
+BUNDLED_CORE = Path(__file__).resolve().parent / "core"
+
+
+def bundled_core(path):
+    """Whether a resolved module path is one of the bundled core.* modules."""
+    return Path(path).parent == BUNDLED_CORE
 
 
 def resolve_import(importer, module_name, *, observe=None):
@@ -127,6 +137,7 @@ class ModuleLoader:
         self.parse_cache = parse_cache
         self.stable_identities = stable_identities
         self.modules = {}
+        self.core_only = {}
         self.active = []
         self.units = []
         self.sources = {}
@@ -211,6 +222,11 @@ class ModuleLoader:
             for name, node in decls.items()
         }
         public = {name:renamed[name] for name,n in decls.items() if n.attrs.get("export")}
+        in_core = bundled_core(path)
+        for n in decls.values():
+            if n.attrs.get("export_core") and not in_core:
+                self.error("E002", "export(core) is only allowed in bundled core.* modules", n.token)
+        self.core_only[path] = {name for name, n in decls.items() if n.attrs.get("export_core")}
         for name, node in decls.items():
             if node.kind == "fn":
                 self.type_operands[renamed[name]] = [i for i, p in enumerate(node.attrs["params"])
@@ -229,6 +245,8 @@ class ModuleLoader:
             symbols = self.visit(target, import_token=n.token)
             for name in names.split(','):
                 if name not in symbols: self.error("E204", f"{name} is not exported by {module_name}", n.token)
+                if not in_core and name in self.core_only[Path(target).resolve()]:
+                    self.error("E204", f"{name} is exported by {module_name} only to core.* modules", n.token)
                 if name in imported or name in renamed: self.error("E104", f"Import conflicts with declaration {name}", n.token)
                 imported[name] = symbols[name]
         mapping = {**imported, **renamed}

@@ -24,11 +24,10 @@ selected value with its own provenance. A list can hold default-allocated values
 and values from several arenas, and its slab can belong to another arena.
 Extracting a value does not end that value's dependency on its arena.
 
-`core.arena_text.from_slice` validates before allocating, reserves arena bytes,
-pushes the initialized prefix and passes ownership to the public
-`core.text.from_bytes` constructor. That constructor validates the copied bytes
-again; the second validation preserves Text's private representation. The
-separate module keeps existing `core.text` constructors unchanged. Text's
+`core.arena_text.from_slice` validates before allocating, then reserves arena
+bytes and copies through the core-only `core.text.copy_valid_in`, so the source
+is validated once. Map and Set slice-key inserts do the same: each key is
+validated once, before the duplicate check, growth and key allocation. Text's
 `into_bytes` transfers its existing Buffer rather than allocating a copy.
 
 Map and Set allocating operations take the arena on each call. Every newly

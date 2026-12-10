@@ -1,10 +1,73 @@
 # Compiler data layout for performance and self-hosting
 
-This is a design proposal, not implemented behavior. It describes data
+This is a design proposal. Only the parts listed under
+[Implemented so far](#implemented-so-far) exist; everything else is not
+implemented behavior. It describes data
 representations and algorithms to adopt in the Python compiler so that each
 step improves the current implementation and the self-hosted compiler can
 port the same layout directly. Every step must preserve the existing
 interpreter/native/Wasm agreement, diagnostics and `python3 uni.py verify`.
+
+## Implemented so far
+
+### Core prerequisites 1 to 4 (`compiler_data.py`)
+
+Each structure is a few flat arrays plus scalars. Ids are dense `u32` values
+assigned in insertion order from zero; `NO_ID` (`2^32 - 1`) is the only
+sentinel. Tables are append-only, so there are no tombstones. An id never
+depends on a hash value, so iteration order is deterministic.
+
+| Python | Intended Crank layout |
+| --- | --- |
+| `SymbolId`, `TokenId`, `NodeId`, `TypeId`, `DefId`, `FileId`, `BindingId` (`typing.NewType` over `int`) | One thin record over `u32` per kind, for example `type SymbolId { raw: u32 }`. |
+| `IndexVec(Id, typecode)` | `{ items: []T, len: u32 }` over an arena slice. `push` returns the new id. |
+| `HashIndex` | `{ slots: []u32, hashes: []u32, used: u32 }`. Linear probing, power-of-two capacity, at most 3/4 full. A slot holds `entry + 1`; zero is empty, so a zeroed slice is an empty table. Stored hashes filter probes and let growth rehash without reading keys. |
+| `U32Map` | `{ keys: []u32, values: []u32, index: HashIndex }`. Iteration walks the dense arrays in insertion order. |
+| `Interner` | `{ data: []u8, ends: []u32, index: HashIndex }`. Symbol `s` spans `data[ends[s - 1]..ends[s]]`, from zero for the first. |
+| `BitSet` | `{ words: []u64, size: u32 }`. Union, intersection and difference work a word at a time and report whether the receiver changed. |
+
+Python ids are plain `int` values, so mixing two kinds is an error only for
+a type checker. In Crank it is a compile error.
+
+Byte strings hash with the same fold as `core.text.hash_bytes_unstable`, and
+`u32` keys with one multiply and shift. Neither can overflow `u64`, which
+Crank's checked arithmetic requires.
+
+The Python `Interner` also keeps one canonical `str` per symbol and a `str`
+memo. `intern` therefore costs one dict probe, and the hash index is brought
+up to date only when the byte-level `find_bytes` needs it. Those are host
+accelerators. The Crank port keeps only the three flat fields and inserts
+into the index for every new symbol. `tests/test_compiler_data.py` checks
+that the flat fields alone reproduce every lookup.
+
+### Migration step 1, symbols in the frontend
+
+- The lexer interns every identifier and operator spelling. Equal spellings
+  in a parse share one `SymbolId` and one string object. Numbers, strings,
+  comments, whitespace, bad characters and EOF are not interned, so literal
+  text never enters the symbol table.
+- `Parser.symbols` is the table and `Parser.token_symbols` is a flat `u32`
+  array parallel to `Parser.tokens`. `Token` has no new field, so token
+  dumps, snapshots and copies are unchanged.
+- Keywords and operators the parser matches have fixed ids, the same in every
+  table. `accept` and `expect` compare ids. A spelling without a fixed id
+  falls back to comparing text.
+- Module parsing tests the reserved `mN__` prefix once per distinct spelling
+  instead of once per identifier token.
+- The lexer fills the parser's significant-token view and stamps the file
+  name in the same pass. The parser still lexes through `frontend.lex`, once.
+
+A table currently lives for one parse. `Parser(source, symbols=table)`
+accepts a shared table from `frontend.new_symbol_table()`. That is the hook
+for one table per program, which makes ids comparable across modules.
+
+`tests/test_symbol_interning.py` keeps the previous lexer, parser and module
+parser as oracles. It requires identical tokens, trees and faults over every
+`.uni` file in the repository, and identical AST, IR, C and Direct Wasm output on a
+sample of programs.
+
+Not done yet: `Node` values, scopes, declarations and the checker still use
+strings, and the hash-consed type table is the rest of migration step 1.
 
 ## Current representation
 

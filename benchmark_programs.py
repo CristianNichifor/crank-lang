@@ -278,7 +278,7 @@ def run(phase, dest, samples):
         sources += [ROOT / 'benchmarks/programs' / k / 'main.zig' for k in SOURCES]
     sources += [ROOT / (m + '.py') for m in (
         'affine', 'backend', 'backend_access', 'backend_cleanup', 'backend_layouts', 'backend_ops',
-        'backend_sequence', 'benchmark_programs', 'direct_wasm', 'direct_wasm_io', 'direct_wasm_memory',
+        'backend_sequence', 'benchmark_programs', 'compiler_data', 'direct_wasm', 'direct_wasm_io', 'direct_wasm_memory',
         'enum_lowering', 'frontend', 'ir', 'liveness', 'modules', 'origins', 'ownership', 'runtime',
         'uni', 'wasm_abi', 'wasm_allocator', 'wasm_binary', 'wasm_numeric')]
     sources += list((ROOT / 'core').rglob('*.uni'))

@@ -4,7 +4,9 @@ from dataclasses import dataclass, field, asdict
 import difflib
 import re
 import affine
+from array import array
 from copy import deepcopy, _keep_alive
+from compiler_data import Interner, NO_ID
 
 _NONE_TYPE = type(None)
 
@@ -199,38 +201,108 @@ def expression_children(node):
 
 _PATTERN = re.compile(r'''(?P<space>[ \t\r]+)|(?P<comment>//[^\n]*)|(?P<nl>\n)|(?P<number>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|(?P<string>"(?:\\.|[^"\\\n])*")|(?P<id>[A-Za-z_][A-Za-z_0-9]*)|(?P<op>->|==|!=|<=|>=|\+=|-=|\*=|/=|<<|>>|\.\.|[{}()\[\],:;.+=*/%<>!&|^\-])|(?P<bad>.)''')
 
-def lex(source):
+# Spellings the parser matches by SymbolId. Every symbol table starts with
+# them in this order, so their ids are the same in every parse. Each must lex
+# as exactly one "id" or "op" token; other token kinds carry NO_SYMBOL.
+_FIXED_SPELLINGS = (
+    "->", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "<<", ">>", "..",
+    "{", "}", "(", ")", "[", "]", ",", ":", ";", ".", "+", "=", "*", "/", "%",
+    "<", ">", "!", "&", "|", "^", "-",
+    "and", "as", "borrow", "break", "catch", "comptime", "context", "continue",
+    "else", "enum", "export", "extern", "false", "fn", "for", "if", "import",
+    "in", "keypolicy", "let", "module", "move", "mut", "or", "private", "ref",
+    "return", "test", "true", "try", "type", "unsafe", "while",
+    "allocator", "defer", "match", "using", "where", "with",
+)
+NO_SYMBOL = NO_ID
+_BASE_SYMBOLS = Interner()
+_FIXED_SYMBOLS = {text: _BASE_SYMBOLS.intern(text) for text in _FIXED_SPELLINGS}
+FIXED_SYMBOL_COUNT = len(_BASE_SYMBOLS)   # ids below this are fixed spellings
+
+
+def new_symbol_table():
+    """Return a symbol table holding only the parser's fixed spellings."""
+    return _BASE_SYMBOLS.clone()
+
+
+def lex(source, *, symbols=None, file="", _view=None):
+    """Return the lossless token stream and lexical diagnostics.
+
+    "id" and "op" spellings are interned in `symbols`: equal spellings share
+    one string object and one SymbolId. Numbers, strings, comments, whitespace,
+    bad characters and EOF are not interned, so arbitrary literal text never
+    enters the symbol table. The parser passes `_view`, a token list and a
+    u32 array, to receive its significant tokens and their symbols from the
+    same pass.
+    """
+    if symbols is None: symbols = new_symbol_table()
     tokens, diagnostics = [], []
+    significant, significant_symbols = ([], array("I")) if _view is None else _view
+    find, intern, texts = symbols.find, symbols.intern, symbols.texts
+    add_token, add_significant, add_symbol = tokens.append, significant.append, significant_symbols.append
     line, col = 1, 1
     for m in _PATTERN.finditer(source):
-        t = Token(m.lastgroup, m.group(), m.start(), m.end(), line, col)
-        tokens.append(t)
-        if t.kind == "bad": diagnostics.append(Diagnostic("E001", f"Unexpected character {t.text!r}", t))
-        if t.kind == "nl": line, col = line + 1, 1
-        else: col += len(t.text)
-    tokens.append(Token("eof", "<eof>", len(source), len(source), line, col))
+        kind = m.lastgroup
+        start, end = m.span()
+        if kind == "id" or kind == "op":
+            symbol = find(m.group())
+            if symbol is None: symbol = intern(m.group())
+            t = Token(kind, texts[symbol], start, end, line, col, file)
+            add_token(t); add_significant(t); add_symbol(symbol)
+            col += end - start
+        elif kind == "space" or kind == "comment":
+            add_token(Token(kind, m.group(), start, end, line, col, file))
+            col += end - start
+        elif kind == "nl":
+            add_token(Token(kind, m.group(), start, end, line, col, file))
+            line, col = line + 1, 1
+        else:
+            t = Token(kind, m.group(), start, end, line, col, file)
+            add_token(t); add_significant(t); add_symbol(NO_SYMBOL)
+            if kind == "bad": diagnostics.append(Diagnostic("E001", f"Unexpected character {t.text!r}", t))
+            col += end - start
+    t = Token("eof", "<eof>", len(source), len(source), line, col, file)
+    tokens.append(t)
+    significant.append(t)
+    significant_symbols.append(NO_SYMBOL)
     return tokens, diagnostics
 
 class Parser:
     PRECEDENCE = {"catch": 1, "or": 2, "and": 3, "|": 4, "^": 5, "&": 6,
                   "==": 7, "!=": 7, "<": 8, ">": 8, "<=": 8, ">=": 8,
                   "<<": 9, ">>": 9, "+": 10, "-": 10, "*": 11, "/": 11, "%": 11}
-    def __init__(self, source):
-        self.lossless, self.diagnostics = lex(source)
-        self.tokens = [t for t in self.lossless if t.kind not in ("space", "comment", "nl")]
+    def __init__(self, source, *, symbols=None, file=""):
+        if symbols is None: symbols = new_symbol_table()
+        elif type(symbols) is not Interner or not symbols.extends(_BASE_SYMBOLS):
+            raise ValueError("Parser symbols must come from new_symbol_table()")
+        if type(file) is not str: raise TypeError("file must be a string")
+        # token_symbols[i] is the SymbolId of tokens[i], or NO_SYMBOL.
+        self.symbols = symbols
+        self.tokens, self.token_symbols = [], array("I")
+        self.lossless, self.diagnostics = lex(source, symbols=symbols, file=file,
+                                              _view=(self.tokens, self.token_symbols))
         self.pos = 0
     @property
     def t(self): return self.tokens[self.pos]
     def take(self):
-        t = self.t
+        t = self.tokens[self.pos]
         if t.kind != "eof": self.pos += 1
         return t
     def accept(self, text):
-        if self.t.text == text: return self.take()
+        # A fixed spelling matches by SymbolId; only "id" and "op" tokens carry
+        # one, so a match is never EOF and always advances.
+        symbol = _FIXED_SYMBOLS.get(text)
+        pos = self.pos
+        if symbol is not None:
+            if self.token_symbols[pos] != symbol: return None
+            self.pos = pos + 1
+            return self.tokens[pos]
+        if self.tokens[pos].text == text: return self.take()
         return None
     def expect(self, text):
-        if self.t.text != text: raise Fault("E002", f"Expected {text!r}, found {self.t.text!r}", self.t)
-        return self.take()
+        t = self.accept(text)
+        if t is None: raise Fault("E002", f"Expected {text!r}, found {self.t.text!r}", self.t)
+        return t
     def ident(self):
         if self.t.kind != "id": raise Fault("E002", "Expected an identifier", self.t)
         return self.take()
@@ -286,9 +358,18 @@ class Parser:
             while self.t.kind != "eof" and self.t.line == t.line: parts.append(self.take().text)
             return Node(t.text, t, "".join(parts))
         if t.text == "export":
+            # export(core) limits importers to the bundled core.* library.
+            scope = None
+            if self.accept("("):
+                scope = self.ident()
+                if scope.text != "core": raise Fault("E002", "The only export scope is export(core)", scope)
+                self.expect(")")
             n = self.decl()
             if n.kind not in {"fn", "foreign_allocator", "type", "context", "enum"}: raise Fault("E002", "Only functions, allocator descriptors, types, enums, and contexts can be exported", t)
             n.attrs["export"] = True
+            if scope is not None:
+                if n.kind != "fn": raise Fault("E002", "Only functions can use export(core)", t)
+                n.attrs["export_core"] = True
             return n
         if t.text == "enum":
             name = self.ident().text

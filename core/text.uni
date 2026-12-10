@@ -27,6 +27,26 @@ export fn from_slice(source: []u8) -> !Text {
     return Text { bytes: move copy }
 }
 
+// Library-only copies for tables that validate a slice key before their
+// duplicate check and growth and copy it after them. export(core) makes them
+// importable only by bundled core.* modules, so user code cannot reach a Text
+// that skipped validation.
+export(core) fn copy_valid(source: []u8) -> !Text {
+    mut copy = try buffer(u8, source.len)
+    mut i: usize = 0
+    while i < source.len {
+        copy[i] = source[i]
+        i += 1
+    }
+    return Text { bytes: move copy }
+}
+
+export(core) fn copy_valid_in(a: mut Allocator, source: []u8) -> !Text {
+    mut bytes = try allocator_reserve(mut a, u8, source.len)
+    for byte in source { try buffer_push(mut bytes, byte) }
+    return Text { bytes: move bytes }
+}
+
 export fn len(text: mut Text) -> usize {
     return text.bytes.len
 }
