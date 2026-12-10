@@ -304,5 +304,33 @@ class NativeErrnoTest(unittest.TestCase):
         self.assertEqual(result.stdout.split(), ['13'])
 
 
+RECORD_RESULT_C = r'''
+struct P { double x, y; };
+struct P make_point(double x) { struct P p = { x, x * 2 }; return p; }
+'''
+
+RECORD_RESULT_PROGRAM = '''extern "C" type Point { x: f64, y: f64 }
+
+extern "C" fn make_point(x: f64) -> Point;
+
+fn main() {
+    unsafe {
+        let p = make_point(1.5)
+        print(p.y)
+    }
+}
+'''
+
+
+@unittest.skipUnless(CLANG, 'Clang required for native C interop')
+class NativeRecordResultTest(unittest.TestCase):
+    build = NativeCallbackTest.build
+
+    def test_c_layout_record_returns_by_value(self):
+        out = self.build(RECORD_RESULT_C, RECORD_RESULT_PROGRAM)
+        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.stdout.split(), ['3'])
+
+
 if __name__ == '__main__':
     unittest.main()
