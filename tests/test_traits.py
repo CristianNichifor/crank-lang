@@ -13,8 +13,8 @@ from modules import compile_path
 from runtime import Interpreter
 
 HEAD = """trait Eq { fn eq(self: ref Self, other: ref Self) -> bool }
-type Id { raw: u32 }
-impl Eq for Id { fn eq(self: ref Id, other: ref Id) -> bool { return self.raw == other.raw } }
+type Uid { raw: u32 }
+impl Eq for Uid { fn eq(self: ref Uid, other: ref Uid) -> bool { return self.raw == other.raw } }
 impl Eq for i32 { fn eq(self: ref i32, other: ref i32) -> bool { return self == other } }
 fn same(comptime T: Type, a: ref T, b: ref T) -> bool where T: Eq { return a.eq(b) }
 """
@@ -49,27 +49,27 @@ def run_main(ir):
 class StaticTraitTests(unittest.TestCase):
     def test_calls_become_direct_calls_to_impl_functions(self):
         ir = compile_source(HEAD + """fn main() {
-    let a = Id { raw: 1 }
+    let a = Uid { raw: 1 }
     let n: i32 = 4
     print(a.eq(a))
-    print(same(Id, a, a))
+    print(same(Uid, a, a))
     print(same(i32, n, 5))
 }
 """)
-        self.assertIn("Eq__Id__eq", ir.functions)
+        self.assertIn("Eq__Uid__eq", ir.functions)
         self.assertIn("Eq__i32__eq", ir.functions)
         self.assertNotIn("Eq__eq", ir.functions)
         found = set()
         for fn in ir.functions.values(): calls(fn, found)
-        self.assertLessEqual({"Eq__Id__eq", "Eq__i32__eq"}, found)
+        self.assertLessEqual({"Eq__Uid__eq", "Eq__i32__eq"}, found)
         self.assertNotIn("Eq__eq", found)
         self.assertNotIn("eq", found)
         self.assertEqual(run_main(ir), ["true", "true", "false"])
 
     def test_impls_work_inside_an_imported_module(self):
         library = ("module ids\n" + HEAD + "export fn equal_ids(a: u32, b: u32) -> bool {\n"
-                   "    let x = Id { raw: a }\n    let y = Id { raw: b }\n"
-                   "    return same(Id, x, y) == x.eq(y) and Eq.eq(x, y)\n}\n")
+                   "    let x = Uid { raw: a }\n    let y = Uid { raw: b }\n"
+                   "    return same(Uid, x, y) == x.eq(y) and Eq.eq(x, y)\n}\n")
         ir = compile_source("module main\nimport ids.{equal_ids}\nfn main() { print(equal_ids(3, 3)) }\n",
                             {"ids.uni": library})
         self.assertEqual(run_main(ir), ["true"])
@@ -79,7 +79,7 @@ class StaticTraitTests(unittest.TestCase):
             "E220": "impl Missing for i32 { }\nfn main() {}\n",
             "E223": HEAD + "fn main() { let x: u8 = 1\n print(same(u8, x, x)) }\n",
             "E225": HEAD + "fn less(comptime T: Type, a: T, b: T) -> bool where T: Eq { return a < b }\nfn main() {}\n",
-            "E226": HEAD + "impl Eq for Id { fn eq(self: ref Id, other: ref Id) -> bool { return true } }\nfn main() {}\n",
+            "E226": HEAD + "impl Eq for Uid { fn eq(self: ref Uid, other: ref Uid) -> bool { return true } }\nfn main() {}\n",
         }
         for code, source in cases.items():
             with self.subTest(code=code):
@@ -94,8 +94,8 @@ impl Eq for i32 { fn eq(self: ref i32, other: ref i32) -> bool { return self == 
 impl Eq for Tag { fn eq(self: ref Tag, other: ref Tag) -> bool { return self.raw == other.raw } }
 export fn same(comptime T: Type, a: ref T, b: ref T) -> bool where T: Eq { return a.eq(b) }
 """
-MAIN = "module main\nimport shapes.{Eq,Tag,same}\ntype Id { raw: u32 }\n"
-ID_IMPL = "impl Eq for Id { fn eq(self: ref Id, other: ref Id) -> bool { return self.raw == other.raw } }\n"
+MAIN = "module main\nimport shapes.{Eq,Tag,same}\ntype Uid { raw: u32 }\n"
+ID_IMPL = "impl Eq for Uid { fn eq(self: ref Uid, other: ref Uid) -> bool { return self.raw == other.raw } }\n"
 
 
 class CrossModuleTraitTests(unittest.TestCase):
@@ -105,13 +105,13 @@ class CrossModuleTraitTests(unittest.TestCase):
 
     def test_imported_trait_is_implemented_and_called_across_modules(self):
         ir = compile_source(MAIN + ID_IMPL + """fn main() {
-    let a = Id { raw: 1 }
-    let b = Id { raw: 2 }
+    let a = Uid { raw: 1 }
+    let b = Uid { raw: 2 }
     let n: i32 = 4
     let t = Tag { raw: 7 }
     print(a.eq(b))
     print(Eq.eq(a, a))
-    print(same(Id, a, a))
+    print(same(Uid, a, a))
     print(same(i32, n, n))
     print(t.eq(t))
 }
@@ -119,7 +119,7 @@ class CrossModuleTraitTests(unittest.TestCase):
         self.assertEqual(run_main(ir), ["false", "true", "true", "true", "true"])
         found = set()
         for fn in ir.functions.values(): calls(fn, found)
-        self.assertIn("Eq__Id__eq", found)
+        self.assertIn("Eq__Uid__eq", found)
         self.assertFalse([name for name in ir.functions if name.endswith("Eq__eq")])
 
     def test_traits_resolve_by_declaration_not_spelling(self):
@@ -140,10 +140,10 @@ class CrossModuleTraitTests(unittest.TestCase):
         extra = {"shapes.uni": LIB}
         cases = {
             "E204": "module main\nimport shapes.{Hidden}\nfn main() {}\n",
-            "E220": "module main\nimport shapes.{Tag}\ntype Id { raw: u32 }\n" + ID_IMPL + "fn main() {}\n",
-            "E221": MAIN + "impl Eq for Id { fn eq(self: ref Id, other: ref Tag) -> bool { return true } }\nfn main() {}\n",
-            "E222": MAIN + "impl Eq for Id { }\nfn main() {}\n",
-            "E223": MAIN + "fn main() { let a = Id { raw: 1 }\n print(same(Id, a, a)) }\n",
+            "E220": "module main\nimport shapes.{Tag}\ntype Uid { raw: u32 }\n" + ID_IMPL + "fn main() {}\n",
+            "E221": MAIN + "impl Eq for Uid { fn eq(self: ref Uid, other: ref Tag) -> bool { return true } }\nfn main() {}\n",
+            "E222": MAIN + "impl Eq for Uid { }\nfn main() {}\n",
+            "E223": MAIN + "fn main() { let a = Uid { raw: 1 }\n print(same(Uid, a, a)) }\n",
             "E226": MAIN + ID_IMPL + ID_IMPL + "fn main() {}\n",
         }
         for code, source in cases.items():
