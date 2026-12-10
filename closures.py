@@ -228,6 +228,10 @@ def report(checker, diagnostic):
         where = (diagnostic.code, diagnostic.message, diagnostic.token.file, diagnostic.token.line, diagnostic.token.col)
         if any((d.code, d.message, d.token.file, d.token.line, d.token.col) == where for d in checker.diagnostics):
             return
+        instance = getattr(checker, "current", None) is not None and checker.current.attrs.get("instance")
+        if instance:
+            note = f"In the copy of {_display_name(checker, checker.current.value)} for {instance}."
+            diagnostic.hint = f"{diagnostic.hint} {note}" if diagnostic.hint else note
     checker.diagnostics.append(diagnostic)
 
 
@@ -363,6 +367,7 @@ def specialise_call(checker, n):
     spec.attrs["params"] = [q for q in spec.attrs["params"]
                             if q.value not in targets and not q.attrs["comptime"]] + extra_params
     if mapping:
+        spec.attrs["instance"] = ", ".join(f"{name} = {ty}" for name, ty in mapping.items())
         _instantiate(checker, spec, mapping)
         spec.attrs["return"] = checker.substitute(template.attrs["return"], mapping)
     callees = set()

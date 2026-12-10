@@ -141,6 +141,7 @@ class ClosureTests(unittest.TestCase):
         _, _, _, diagnostics = compile_source(source.replace('[2]i32{4, 5}', '[2]i64{4, 5}').replace('(i32,', '(i64,')
                                               .replace('items[0..2], 0)', 'items[0..2], 0 as i64)'))
         self.assertEqual([(d.code, d.message) for d in diagnostics], [('E234', 'show has type fn(i32), expected fn(i64)')])
+        self.assertEqual(diagnostics[0].hint, 'In the copy of show_all for T = i64.')
 
     def test_specialised_diagnostics_use_user_names(self):
         _, _, _, diagnostics = compile_source(
