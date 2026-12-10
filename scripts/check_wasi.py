@@ -29,17 +29,21 @@ def wasmtime_package():
     return True
 
 
-def wasi_command(module):
-    """Wasmtime first (the Python package CI pins, then the CLI), Node's node:wasi last."""
+def wasi_command(module, args=(), env=()):
+    """Wasmtime first (the Python package CI pins, then the CLI), Node's node:wasi last.
+
+    The guest sees args after the program name and only the env pairs given here."""
+    pairs = [f"{key}={value}" for key, value in env]
     if wasmtime_package():
-        return [sys.executable, str(Path(__file__).resolve()), "--run", str(module)]
+        return [sys.executable, str(Path(__file__).resolve()), "--run", str(module),
+                *[f"--env={pair}" for pair in pairs], "--", *args]
     wasmtime = shutil.which("wasmtime")
     if wasmtime:
-        return [wasmtime, "run", str(module)]
-    return ["node", str(ROOT / "tools" / "wasi-run.mjs"), str(module)]
+        return [wasmtime, "run", *[f"--env={pair}" for pair in pairs], str(module), *args]
+    return ["node", str(ROOT / "tools" / "wasi-run.mjs"), *[f"--env={pair}" for pair in pairs], str(module), *args]
 
 
-def run_module(module):
+def run_module(module, args=(), env=()):
     """Run one WASI command module under the wasmtime package with this process's stdio."""
     import wasmtime
     engine = wasmtime.Engine()
@@ -51,7 +55,8 @@ def run_module(module):
         stdin.write_bytes(sys.stdin.buffer.read())
         stdout.touch()
         config = wasmtime.WasiConfig()
-        config.argv = [str(module)]
+        config.argv = [str(module), *args]
+        config.env = [pair.split("=", 1) for pair in env]
         config.stdin_file = str(stdin)
         config.stdout_file = str(stdout)
         store.set_wasi(config)
@@ -101,9 +106,11 @@ def main():
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--json", help="write the report here")
     parser.add_argument("--run", metavar="MODULE", help=argparse.SUPPRESS)
+    parser.add_argument("--env", action="append", default=[], help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.run:
-        return run_module(args.run)
+        # With --run the positional words are the guest's program arguments.
+        return run_module(args.run, args.examples, args.env)
     examples = [Path(p) for p in args.examples] or sorted((ROOT / "examples").glob("*.uni"))
     with tempfile.TemporaryDirectory(prefix="uni-wasi-") as scratch:
         with ThreadPoolExecutor(args.jobs) as pool:

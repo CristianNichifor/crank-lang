@@ -250,6 +250,8 @@ def _integer_range(name):
 
 
 _INTEGER_RANGES = {name: _integer_range(name) for name in NUMBERS if not name.startswith("f")}
+OS_INTRINSIC_MEMBERS = {"args", "env"}
+OS_INTRINSICS = {"os." + member for member in OS_INTRINSIC_MEMBERS}
 TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "slab_reserve": 0, "arena_reserve": 1, "allocator_reserve": 1}
 ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
 ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity"}
@@ -1703,6 +1705,10 @@ class Checker:
         return self.resolve_data_type(result, self.current) if result.args else result
     def call(self, n):
         callee = n.children[0]
+        if (callee.kind == "member" and callee.value in OS_INTRINSIC_MEMBERS and callee.children[0].kind == "name"
+                and callee.children[0].value == "os" and not any("os" in scope for scope in self.scopes)):
+            # os.args / os.env are qualified host intrinsics; a local named os keeps UFCS.
+            callee = n.children[0] = Node("name", callee.token, "os." + callee.value)
         if callee.kind == "member" and callee.children[0].kind == "name" and not n.attrs.get("force_ufcs"):
             target = callee.children[0]
             owner = target.value
@@ -1784,6 +1790,15 @@ class Checker:
             return Ty("usize") if name == "arena_remaining" else VOID
         if name in BYTEBUF_INTRINSICS:
             return self.bytebuf_call(name, args, n)
+        if name in OS_INTRINSICS:
+            if "IO" not in self.caps: self.fail("E140", f"{name} requires using IO or a with IO block", n)
+            if name == "os.args":
+                if args: self.fail("E108", "os.args takes no arguments", n)
+            else:
+                if len(args) != 1: self.fail("E108", "os.env expects one name as str or bytes", n)
+                key = self.expr(args[0], readonly_slice=True)
+                if key != Ty("str"): self.expect_type(Ty("slice", Ty("u8")), key, args[0])
+            return Ty("error", Ty("buffer", Ty("u8")))
         if name in {"read_stdin","write_stdout"}:
             if "IO" not in self.caps: self.fail("E140",f"{name} requires using IO or a with IO block",n)
             if name=="read_stdin":

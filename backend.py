@@ -22,6 +22,7 @@ from backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constr
 from backend_access import plan_index, plan_range
 from backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast
 from compiler_profile import phase
+from os_host import OS_HOST_C, uses_os_host
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
                               has_wasm_evidence, prepare_freestanding, validate_profile, validate_wasm_memory_pages,
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
@@ -695,6 +696,16 @@ class CBackend:
         if name == "read_stdin":
             result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
             self.line(f"{result}.error=uni_read_all(&{result}.value.data,&{result}.value.len);")
+            self.line(f"{result}.value.capacity={result}.value.len;")
+            self.line(f"{result}.failed={result}.error.len != 0;")
+            return result
+        if name in {"os.args", "os.env"}:
+            result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
+            if name == "os.args":
+                self.line(f"{result}.error=uni_os_args(&{result}.value.data,&{result}.value.len);")
+            else:
+                key=self.expr(args[0])
+                self.line(f"{result}.error=uni_os_env((const uni_u8 *)({key}).data,(uni_u32){self.length(key,self.ty(args[0]))},&{result}.value.data,&{result}.value.len);")
             self.line(f"{result}.value.capacity={result}.value.len;")
             self.line(f"{result}.failed={result}.error.len != 0;")
             return result
@@ -1492,7 +1503,10 @@ class CBackend:
             guard = ("uni_provider_entry_guard(&uni_native_provider_runtime); " if self.provider_enabled else
                      "if (uni_foreign_active) uni_trap(); " if self.foreign_functions else "")
             bodies.append("int uni_run(void) { " + guard + entry + " }")
-            bodies.append("#ifndef __wasm__\nint main(void) { return uni_run(); }\n#endif")
+            if uses_os_host(bodies):
+                bodies.append("#ifndef __wasm__\nint main(int argc, char **argv) { uni_os_argc = argc; uni_os_argv = argv; return uni_run(); }\n#endif")
+            else:
+                bodies.append("#ifndef __wasm__\nint main(void) { return uni_run(); }\n#endif")
             manifest["__run"]={"symbol":"uni_run","params":[],"return":"i32"}
         for i,fn in enumerate(self.ir.tests):
             manifest[f"__test_{i}"]={"symbol":"uni_"+fn.value,"params":[],"return":"void","test_name":fn.attrs["test_name"]}
@@ -1514,6 +1528,8 @@ class CBackend:
                 header = header[:start] + arena_runtime + "\n" + header[end:]
         if self.profile == "freestanding" and not self.region_only:
             header = "#define UNI_FREESTANDING 1\n" + header
+        if uses_os_host(bodies):
+            header += OS_HOST_C
         if self.foreign_functions:
             if not self.provider_enabled:
                 header += "\n#include <stdint.h>\nUNI_RUNTIME_STORAGE int uni_foreign_active UNI_RUNTIME_INIT(= 0);\n"
