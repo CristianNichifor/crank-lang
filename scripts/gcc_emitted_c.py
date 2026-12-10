@@ -14,7 +14,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 KERNEL_FLAGS = ["-fno-strict-aliasing", "-fno-strict-overflow", "-fno-delete-null-pointer-checks"]
 LEVELS = ("-O2", "-O3")
-WARNING = re.compile(r"warning: .*\[(-W[^\]=]+)")
+# GCC reports union payloads built from compound literals as maybe
+# uninitialized at -O3; only the tagged member is ever read.
+WERROR_EXEMPT = ("-Wno-error=maybe-uninitialized",)
+WARNING = re.compile(r"(?:warning|error): .*\[-W(?:error=)?([^\]=]+)\]")
 CONSTRUCTS = {
     "__builtin_*": re.compile(r"__builtin_\w+"),
     "__attribute__": re.compile(r"__attribute__\s*\(\((\w+)"),
@@ -63,7 +66,7 @@ def constructs(source):
     return found
 
 
-def audit(program, gcc, work, timeout):
+def audit(program, gcc, work, timeout, werror=False):
     out = work / str(program).replace("/", "__")
     result = {"program": str(program)}
     built = run([sys.executable, str(ROOT / "uni.py"), "build", "--target", "native",
@@ -79,9 +82,10 @@ def audit(program, gcc, work, timeout):
     result["levels"] = {}
     for level in LEVELS:
         binary = out / f"gcc{level}"
-        compiled = run([gcc, "-std=c11", level, "-Wall", "-Wextra", *KERNEL_FLAGS,
+        strict = ["-Werror", *WERROR_EXEMPT] if werror else []
+        compiled = run([gcc, "-std=c11", level, "-Wall", "-Wextra", *strict, *KERNEL_FLAGS,
                         str(out / "module.c"), "-lm", "-o", str(binary)], cwd=out)
-        warnings = collections.Counter(WARNING.findall(compiled.stderr))
+        warnings = collections.Counter("-W" + kind for kind in WARNING.findall(compiled.stderr))
         entry = {"warnings": dict(warnings)}
         if compiled.returncode:
             entry["status"] = "gcc-build-failed"
@@ -106,6 +110,8 @@ def main(argv=None):
     parser.add_argument("--timeout", type=float, default=60.0)
     parser.add_argument("--json", type=Path, help="write the full report here")
     parser.add_argument("--keep", type=Path, help="keep build directories here")
+    parser.add_argument("--werror", action="store_true",
+                        help="fail a program whose module.c raises any warning but maybe-uninitialized")
     args = parser.parse_args(argv)
     gcc = shutil.which(args.gcc)
     if not gcc:
@@ -117,7 +123,7 @@ def main(argv=None):
         work = args.keep or Path(temp)
         work.mkdir(parents=True, exist_ok=True)
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            results = list(pool.map(lambda p: audit(p, gcc, work, args.timeout), programs))
+            results = list(pool.map(lambda p: audit(p, gcc, work, args.timeout, args.werror), programs))
     totals, kinds = collections.Counter(), collections.Counter()
     builtins = collections.Counter()
     for result in results:
@@ -128,7 +134,8 @@ def main(argv=None):
             for hit, count in hits.items():
                 builtins[f"{name}: {hit}"] += count
         print(f"{result['status']:>18}  {result['program']}")
-    report = {"gcc": version, "flags": ["-std=c11", "-Wall", "-Wextra", *KERNEL_FLAGS],
+    strict = ["-Werror", *WERROR_EXEMPT] if args.werror else []
+    report = {"gcc": version, "flags": ["-std=c11", "-Wall", "-Wextra", *strict, *KERNEL_FLAGS],
               "levels": list(LEVELS), "totals": dict(totals),
               "warnings_by_kind": dict(kinds.most_common()),
               "constructs": dict(builtins.most_common()), "results": results}
