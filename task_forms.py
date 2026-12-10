@@ -7,7 +7,7 @@ forms into statements every backend already compiles. A Task(T) handle is an
 unjoined handles in spawn order. A program that uses none of the forms never
 reaches this module.
 """
-from frontend import BOOL, NUMBERS, Fault, Node, Ty
+from frontend import BOOL, NUMBERS, TASK_CANCEL, Fault, Node, Ty
 
 CANCELLED = "task cancelled"
 DEADLINE = "deadline exceeded"
@@ -46,6 +46,11 @@ def _task_call(node, member, count):
 
 def _try_of(node, kind):
     return node.kind == "prefix" and node.value == "try" and node.children[0].kind == kind
+
+
+def _state(token, value):
+    """A task.Cancel constant; only this module converts a u8 to the nominal type."""
+    return Node("cast", token, None, [Node("literal", token, value)], {"type": TASK_CANCEL, "task_internal": True})
 
 
 class _Scope:
@@ -165,25 +170,26 @@ class _Rewriter:
 
     def never_cancelled(self, token):
         """task.never_cancelled(): the state that never reads cancelled (P12)."""
-        name = self.helper("__task_never_cancelled", [], Ty("u8"),
-                           lambda t: [Node("return", t, children=[Node("literal", t, 0)])])
+        name = self.helper("__task_never_cancelled", [], TASK_CANCEL,
+                           lambda t: [Node("return", t, children=[_state(t, 0)])])
         return Node("call", token, children=[Node("name", token, name)])
 
     def token_value(self, scope, token):
         """The live state a token of scope reads: cancelled once a fail_fast failure set the flag."""
         if not any(i < scope.spawned for i in scope.updaters()): return self.never_cancelled(token)
-        name = self.helper("__task_cancel_state", [("flag", BOOL)], Ty("u8"), lambda t: [
-            Node("if", t, children=[Node("name", t, "flag")], attrs={"else": [], "body": [Node("return", t, children=[Node("literal", t, 1)])]}),
-            Node("return", t, children=[Node("literal", t, 0)])])
+        name = self.helper("__task_cancel_state", [("flag", BOOL)], TASK_CANCEL, lambda t: [
+            Node("if", t, children=[Node("name", t, "flag")], attrs={"else": [], "body": [Node("return", t, children=[_state(t, 1)])]}),
+            Node("return", t, children=[_state(t, 0)])])
         return Node("call", token, children=[Node("name", token, name), Node("name", token, scope.flag)])
 
     def check(self, node):
         """task.check(cancel) -> !void: an explicit cancellation point (section 4)."""
         def body(t):
-            state = lambda value, message: Node("if", t, children=[Node("binary", t, "==", [Node("name", t, "cancel"), Node("literal", t, value)])],
+            raw = Node("cast", t, None, [Node("name", t, "cancel")], {"type": Ty("u8"), "task_internal": True})
+            state = lambda value, message: Node("if", t, children=[Node("binary", t, "==", [raw, Node("literal", t, value)])],
                                                 attrs={"else": [], "body": [Node("return", t, children=[Node("call", t, children=[Node("name", t, "fail"), Node("literal", t, message)])])]})
             return [state(1, CANCELLED), state(2, DEADLINE), Node("return", t)]
-        name = self.helper("__task_check", [("cancel", Ty("u8"))], Ty("error", Ty("void")), body)
+        name = self.helper("__task_check", [("cancel", TASK_CANCEL)], Ty("error", Ty("void")), body)
         return Node("call", node.token, children=[Node("name", node.token, name), node.children[1]])
 
     def expression(self, node, scope, top):

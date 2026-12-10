@@ -219,6 +219,7 @@ class Ty:
         if self.name == "slice": return f"[]{self.elem}"
         if self.name == "buffer": return f"{'Slab' if self.size == 'slab' else 'Buffer'}({self.elem})"
         if self.size == "id": return f"Id({self.elem})"
+        if self.size == "task.Cancel": return "task.Cancel"
         if self.name == "error": return f"!{self.elem}"
         if self.name == "ref": return f"ref {self.elem}"
         if self.args: return f"{self.name}({', '.join(map(str, self.args))})"
@@ -227,6 +228,9 @@ class Ty:
 
 VOID = Ty("void")
 BOOL = Ty("bool")
+# task.Cancel: a u8 at run time (0 running, 1 cancelled, 2 deadline), nominal
+# in the checker, so no integer passes where a token is expected.
+TASK_CANCEL = Ty("u8", None, "task.Cancel")
 INT = Ty("i32")
 FLOAT = Ty("f64")
 STRING = Ty("str")
@@ -527,7 +531,7 @@ class Parser:
             if member.text != "Cancel":
                 raise Fault("E309", f"task.{member.text} is not a type of this slice", member, "The task type is task.Cancel.")
             _TASK_FORMS_PARSED[0] = True
-            return Ty("u8")  # the cancellation state of section 4: 0 running, 1 cancelled, 2 deadline
+            return TASK_CANCEL
         if qualified and self.tokens[self.pos].text == "." and name != "Buffer":
             # namespace.Type, bound by a collection import (docs/COLLECTIONS.md).
             self.take(); name = f"{name}.{self.ident().text}"
@@ -1239,13 +1243,13 @@ class Checker:
             self.require_viewable(got, node)
         if want.name == "error" and got.name != "error":
             return self.expect_type(want.elem, got, node)
-        if node.kind == "prefix" and node.value == "-" and node.children[0].kind == "literal" and type(node.children[0].value) in _NUMERIC_LITERAL_TYPES and want.name in NUMBERS and not is_id(want):
+        if node.kind == "prefix" and node.value == "-" and node.children[0].kind == "literal" and type(node.children[0].value) in _NUMERIC_LITERAL_TYPES and want.name in NUMBERS and want.size is None:
             literal = Node("literal", node.token, -node.children[0].value)
             self.expect_type(want, got, literal)
             node.attrs["resolved"] = want
             node.children[0].attrs["resolved"] = want
             return
-        if node.kind == "literal" and type(node.value) in _NUMERIC_LITERAL_TYPES and want.name in NUMBERS and not is_id(want):
+        if node.kind == "literal" and type(node.value) in _NUMERIC_LITERAL_TYPES and want.name in NUMBERS and want.size is None:
             if want.name.startswith("f") or type(node.value) is int:
                 if not want.name.startswith("f"):
                     low, high = _INTEGER_RANGES[want.name]
@@ -1254,7 +1258,9 @@ class Checker:
                 node.attrs["resolved"] = want
                 return
         if not self.compatible(want, got):
-            hint = "Use try or catch to handle this error union." if got.name == "error" else "Use an explicit 'as' conversion if appropriate."
+            hint = ("Use try or catch to handle this error union." if got.name == "error"
+                    else "Pass a token from task.cancel_token or task.never_cancelled." if want == TASK_CANCEL
+                    else "Use an explicit 'as' conversion if appropriate.")
             self.fail("E103", f"Expected {want}, found {got}", node, hint)
     def check(self):
         from generic_data import GenericData
@@ -1773,6 +1779,8 @@ class Checker:
                 self.fail("E141", "Host capabilities cannot be cast", n)
             if is_id(target) or (is_id(source) and not n.attrs.get("id_index")):
                 self.fail("E249", "An Id is not a number: use id_index to read it; only slab_push creates one", n)
+            if TASK_CANCEL in (source, target) and source != target and not n.attrs.get("task_internal"):
+                self.fail("E103", "task.Cancel is not a number: a token comes only from task.cancel_token or task.never_cancelled", n)
             if source.name not in NUMBERS or target.name not in NUMBERS: self.fail("E103", "Only numeric casts are supported", n)
             return target
         if k == "prefix":
