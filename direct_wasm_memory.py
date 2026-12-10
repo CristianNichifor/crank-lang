@@ -818,7 +818,11 @@ class MemoryEmitter(FunctionEmitter):
 
     def block(self, body):
         self.cleanup.push()
-        code = super().block(body) + self.emit_unwind(len(self.cleanup) - 1)
+        code = super().block(body)
+        # A block ending in return/break/continue unwound on that exit; a
+        # block-end unwind after it could never execute.
+        if not body or body[-1].kind not in {"return", "break", "continue"}:
+            code += self.emit_unwind(len(self.cleanup) - 1)
         self.cleanup.pop()
         return code
 
