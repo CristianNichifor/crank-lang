@@ -464,9 +464,14 @@ class Interpreter:
                 except Continue: continue
                 except Break: break
         elif n.kind == "for":
-            items = self.expr(n.children[0])
+            source = n.children[0]
             aliases = n.attrs["mutable"] or n.attrs.get("borrow_alias")
-            if not aliases and not isinstance(items,(Buffer, Slice)): items=copy.deepcopy(items)
+            if source.kind == "static_table" and not aliases:
+                # Scalar elements of the shared tuple need no copy.
+                items = source.attrs["static_table"].values
+            else:
+                items = self.expr(source)
+                if not aliases and not isinstance(items,(Buffer, Slice)): items=copy.deepcopy(items)
             for i in range(len(items)):
                 self.tick(n)
                 element = Ref(items, i) if aliases else Cell(copy.deepcopy(items[i]))
