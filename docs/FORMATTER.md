@@ -21,6 +21,10 @@ The formatter only rewrites whitespace between tokens:
 - one space after `,` and `:` (none before a closer), around `->`, `=`,
   `+=`, `-=`, `*=`, `/=`, `==`, `!=`, and before `{`; none after an
   opener or before a closer, `,`, `:` or `;` unless the source had one;
+- one space around every binary operator (`a + b`, `x << 1`, `a < b`);
+  the operator roles come from the parser's syntax tree, so unary `-` and
+  `!` are told apart and lose any space after them (`-x`, `!ok`), except
+  before another operator, where the space keeps the two tokens apart;
 - a trailing comment is separated by one space;
 - blank lines collapse to at most one; none at the start or end; the file
   ends with one newline.
@@ -44,8 +48,6 @@ The test formats in memory; the repository's files are not reformatted yet
 
 ## Not yet
 
-- Operator spacing inside expressions (`a+b` stays `a+b`): a token-only
-  printer cannot tell unary from binary `-`; that needs the AST nesting.
 - Breaking one-line blocks (`fn f() { return 1 }`) onto separate lines, as
   in the plan's example, and line-length wrapping.
 - Multi-module IR comparison: `compile_source` rejects imports (E203), so

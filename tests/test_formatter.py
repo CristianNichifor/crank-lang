@@ -35,11 +35,16 @@ def _meaning(source):
 class FormatterTests(unittest.TestCase):
     def test_plan_example(self):
         self.assertEqual(format_source("fn add(a:i32,b:i32)->i32{\n  return a+b   // sum\n}\n\n\n\nfn main() {\nprint(add(1,2))   \n}"),
-                         "fn add(a: i32, b: i32) -> i32 {\n    return a+b // sum\n}\n\nfn main() {\n    print(add(1, 2))\n}\n")
+                         "fn add(a: i32, b: i32) -> i32 {\n    return a + b // sum\n}\n\nfn main() {\n    print(add(1, 2))\n}\n")
 
     def test_closers_dedent_and_blank_lines_collapse(self):
         src = "\n\nfn main() {\n  if true {\n  print(1)\n      }\n\n\n  print(2)\n}\n\n"
         self.assertEqual(format_source(src), "fn main() {\n    if true {\n        print(1)\n    }\n\n    print(2)\n}\n")
+
+    def test_operator_spacing_follows_the_syntax_tree(self):
+        src = "fn f(a: i32, b: i32) -> i32 {\n    let c = a-  -b*2\n    let d = - c\n    if !(d<0)and a>=b { return -(a%b) }\n    return c<<1\n}\n"
+        self.assertEqual(format_source(src), "fn f(a: i32, b: i32) -> i32 {\n    let c = a - -b * 2\n    let d = -c\n"
+                         "    if !(d < 0) and a >= b { return -(a % b) }\n    return c << 1\n}\n")
 
     def test_syntax_errors_are_left_alone(self):
         self.assertIsNone(format_source("fn main( {"))

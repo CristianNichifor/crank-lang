@@ -4,10 +4,12 @@ The formatter keeps every significant token and comment in order and only
 rewrites whitespace, so it cannot change what the parser sees: lines are
 kept (the parser reads some line breaks), each line is indented four spaces
 per open bracket, runs of spaces collapse to one, a space follows `,` and
-`:` and surrounds `->` and assignments, trailing whitespace goes, blank
-lines collapse to at most one and the file ends with one newline.
+`:` and surrounds `->`, assignments and binary operators (found in the
+syntax tree, so unary `-` is told from binary), none follows unary `-`
+or `!`, trailing whitespace goes, blank lines collapse to at most one and
+the file ends with one newline.
 """
-from frontend import Parser, lex
+from frontend import Node, Parser, lex
 
 INDENT = "    "
 OPENERS = {"{": "}", "(": ")", "[": "]"}
@@ -31,10 +33,31 @@ def _significant_lines(tokens):
     yield line
 
 
-def _gap(prev, cur, had_space):
+def _operator_roles(root):
+    """Return the start offsets of binary and of symbolic prefix operator tokens in the syntax tree."""
+    binary, prefix = set(), set()
+    stack = [root]
+    while stack:
+        v = stack.pop()
+        if isinstance(v, Node):
+            if v.kind == "binary": binary.add(v.token.start)
+            elif v.kind == "prefix" and v.token.text in {"-", "!"}: prefix.add(v.token.start)
+            stack.extend(v.children)
+            stack.extend(v.attrs.values())
+            stack.append(v.value)
+        elif isinstance(v, (list, tuple)): stack.extend(v)
+        elif isinstance(v, dict): stack.extend(v.values())
+    return binary, prefix
+
+
+def _gap(prev, cur, had_space, binary=frozenset(), prefix=frozenset()):
     """The text between two tokens on one line."""
     a, b = prev.text, cur.text
     if cur.kind == "comment": return " "
+    if prev.start in binary or cur.start in binary: return " "
+    # A space after unary - or ! goes; before another operator it stays so
+    # that the two never lex as one token (- > is not ->).
+    if prev.start in prefix and cur.kind != "op": return ""
     if a in SPACED or b in SPACED: return " "
     if a in {",", ":"}: return "" if b in CLOSERS else " "
     if b == "{" and a not in OPENERS: return " "
@@ -48,7 +71,9 @@ def format_source(source):
     if diagnostics: return None
     if any("\n" in t.text for t in tokens if t.kind != "nl"): return None
     parser = Parser(source)
-    try: parser.program()
+    try:
+        tree = parser.program()
+        binary, prefix = _operator_roles(tree)
     except RecursionError: return None
     if parser.diagnostics: return None
     out, depth, blank = [], 0, False
@@ -63,7 +88,7 @@ def format_source(source):
         parts = [INDENT * max(depth - leading, 0)]
         prev = None
         for t, had_space in line:
-            if prev is not None: parts.append(_gap(prev, t, had_space))
+            if prev is not None: parts.append(_gap(prev, t, had_space, binary, prefix))
             parts.append(t.text)
             if t.text in OPENERS: depth += 1
             elif t.text in CLOSERS: depth = max(depth - 1, 0)
