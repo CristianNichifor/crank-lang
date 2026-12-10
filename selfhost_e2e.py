@@ -39,7 +39,7 @@ FORMS = [
     ('fn add_{i}(left:i32, right:i32)->i32 {{\n    let sum:i32 = left + right * {i}\n    return sum - 2\n}}\n', 13),
     ('fn ratio_{i}(x:f64)->f64 {{\n    let r:f64 = x / 1.5 + 3e4\n    return -r\n}}\n', 11),
     ('fn test_{i}(a:i32, b:i64)->bool {{\n    let ok = a < {i} and b != 0 or !true\n    return ok\n}}\n', 15),
-    ('fn call_{i}(v:u32)->u32 {{\n    return add_{j}(v, {i}) % 7\n}}\n', 9),
+    ('fn call_{i}(v:i32)->i32 {{\n    return add_{j}(v, {i}) % 7\n}}\n', 9),
 ]
 
 
