@@ -36,17 +36,17 @@ fn generous(clock: time.Clock) -> !i64 {
     }
     return total
 }
-fn main() -> !void {
+fn main(host: Host) -> !void {
     let test = time.test_clock()
     print(time.now(test))
     print(expired_now(test) catch -1)
     print(spawn_after_expiry(test) catch -2)
     print(try generous(test))
-    let host = time.monotonic()
-    let t0 = time.now(host)
-    let t1 = time.now(host)
+    let clock = time.monotonic(host)
+    let t0 = time.now(clock)
+    let t1 = time.now(clock)
     print(t1 >= t0)
-    print(expired_now(host) catch -1)
-    print(try generous(host))
+    print(expired_now(clock) catch -1)
+    print(try generous(clock))
     return
 }

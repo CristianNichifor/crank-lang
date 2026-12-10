@@ -1413,11 +1413,30 @@ name here until `base:task` exists as a module (collection roots).
   start and a later `task.check` in the body fails with `task cancelled`
   (rule 1: the body error wins). Under `join_all` the flag stays clear.
 - The token is the cancellation state (0 running, 1 cancelled, 2 deadline).
-  No form sets the deadline state yet: `time.cancel_after` needs the
-  `core:time` clock capability. `task.request_cancel` and
-  `task.scope_under` are not implemented.
+  `time.cancel_after` (below) sets the deadline state.
+  `task.scope_under` is not implemented.
 - A program that names no cancellation form compiles to the same C and
   Direct Wasm as before this slice.
+
+## Clocks and deadlines
+
+Capabilities are explicit: reading the host clock is authority, so it
+descends from the `Host` token like `stdio`.
+
+- `time.Clock` is a copyable nominal token (E103 on a cast to or from it).
+- `time.monotonic(host)` borrows the `Host` and returns the host
+  monotonic clock. `time.monotonic()` without it, or a program with no
+  `Host`, is E309; declare `fn main(host: Host)`.
+- `time.test_clock()` needs no capability; it always reads 0.
+- `time.now(clock)` is monotonic nanoseconds as `i64`.
+- `time.cancel_after(scope, clock, ns)` is a statement at the top level of
+  that scope's block (E309 elsewhere, including a nested block; E300 when
+  the name is not a task scope in lexical scope). A scope takes one
+  deadline: a second `time.cancel_after` on it is E309. Once
+  `now >= start + ns`, a later spawn fails with `deadline exceeded`
+  without running and its tokens read the deadline state.
+- `time` is a compiler-known name here until `core:time` exists as a
+  module (collection roots).
 
 ## Static traits
 
