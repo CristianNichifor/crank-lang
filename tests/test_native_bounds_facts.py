@@ -53,6 +53,32 @@ fn checked_once(source: []u8, at: usize) -> u8 {
     return again
 }
 
+fn is_space(byte: u8) -> bool { return byte == 32 }
+
+fn bump(at: mut usize) { at += 7 }
+
+fn copied_index(source: []u8) -> usize {
+    mut pos: usize = 0
+    mut seen: usize = 0
+    while pos < source.len {
+        let begin = pos
+        if is_space(source[pos]) { seen += begin }
+        pos += 1
+    }
+    return seen
+}
+
+fn lent_index(source: []u8) -> u8 {
+    mut pos: usize = 0
+    mut last: u8 = 0
+    while pos < source.len {
+        bump(mut pos)
+        if pos < 3 { last = source[pos] }
+        pos += 1
+    }
+    return last
+}
+
 fn unproven(source: []u8, at: usize) -> u8 {
     return source[at]
 }
@@ -61,13 +87,15 @@ fn main() -> !i32 {
     let text = [6]u8 {49, 50, 32, 51, 32, 52}
     print(count_spaces(text), skip_digits(text, 0), byte_or_zero(text, 9), pair_sum(text, 0), stepped(text))
     print(checked_once(text, 0), checked_once(text, 1))
+    print(copied_index(text), lent_index(text))
     print(unproven(text, 7))
     return 0
 }
 """
 
 PROVEN = ('count_spaces', 'skip_digits', 'byte_or_zero', 'pair_sum')
-CHECKED = ('stepped', 'checked_once', 'unproven')
+CHECKED = ('stepped', 'checked_once')
+LATER = ('is_space', 'bump', 'copied_index', 'lent_index', 'unproven')
 
 
 def function_bodies(emitted, names):
@@ -88,19 +116,22 @@ class NativeBoundsFactsTests(unittest.TestCase):
                             '--native-artifact', 'exe', '-o', str(out), str(source)],
                            check=True, capture_output=True, timeout=120)
             emitted = (out / 'module.c').read_text()
-            bodies = function_bodies(emitted, PROVEN + CHECKED)
+            bodies = function_bodies(emitted, PROVEN + CHECKED + LATER)
             for name in PROVEN:
                 with self.subTest(name=name):
                     self.assertNotIn('uni_index(', bodies[name])
                     self.assertIn('.data[(uni_u64)', bodies[name])
-            for name in CHECKED:
+            # Copying the index or passing it by value keeps the fact;
+            # lending it with mut drops it.
+            self.assertNotIn('uni_index(', bodies['copied_index'])
+            for name in CHECKED + ('lent_index', 'unproven'):
                 with self.subTest(name=name):
                     self.assertIn('uni_index(', bodies[name])
             # The first read is checked; the two later reads reuse its check.
             self.assertEqual(bodies['checked_once'].count('uni_index('), 1)
             self.assertEqual(bodies['checked_once'].count('.data[(uni_u64)'), 2)
             run = subprocess.run([str(out / 'program')], capture_output=True, timeout=60)
-            self.assertEqual(run.stdout, b'2 2 0 99 32\n49 50\n')
+            self.assertEqual(run.stdout, b'2 2 0 99 32\n49 50\n6 0\n')
             self.assertNotEqual(run.returncode, 0)
 
 
