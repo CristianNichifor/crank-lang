@@ -1177,20 +1177,25 @@ class CBackend:
     def task_spawn(self, n):
         """A spawn a threaded native build (UNI_THREADS) submits to the pool; elsewhere a direct call.
 
-        Its callee takes and returns scalars only and has no effects (task_forms.pure), so the
-        result is the same on any thread. The frame lives in the caller's block, which waits for
+        Its callee makes no observable effect (task_forms.parallel_safe): it may allocate from the
+        system heap and return an owned value, so the result is the same on any thread. A read-only
+        parameter, such as a ref capture of a closure specialisation, travels as a const pointer into
+        the caller's frame, which outlives the task. The frame lives in the caller's block, which waits for
         the task before any statement that can leave it (the task_wait attribute)."""
         call = n.children[0]
         name, args = self.ir.call_parts(call)
         fn = self.ir.functions[name]
         ty = n.attrs["resolved"]
         params = [p.attrs["type"] for p in fn.attrs["params"]]
-        values = [self.adapt(self.expr(arg), self.ty(arg), param) for arg, param in zip(args, params)]
+        readonly = [bool(p.attrs.get("readonly")) for p in fn.attrs["params"]]
+        values = [self.readonly_address(arg, param) if by_address else self.adapt(self.expr(arg), self.ty(arg), param)
+                  for arg, param, by_address in zip(args, params, readonly)]
         local = self.fresh(n.value)
         frame = self.fresh("task_frame")
         key = sha256(f"{self.lines[0]}|{frame}".encode()).hexdigest()[:12]
         symbol = self.function_symbols[name]
-        fields = "".join(f" {self.ctype(param)} a{i};" for i, param in enumerate(params))
+        fields = "".join(f" const {self.ctype(param)} *a{i};" if by_address else f" {self.ctype(param)} a{i};"
+                         for i, (param, by_address) in enumerate(zip(params, readonly)))
         forwarded = ", ".join(f"f->a{i}" for i in range(len(params)))
         self.lines.insert(0, "\n".join([
             "#if UNI_THREADS",

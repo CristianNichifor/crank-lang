@@ -220,7 +220,7 @@ def main():
                    help="Link a trusted native ELF .o or regular .a archive (repeatable, ordered, native only)")
     s.add_argument("--release", action="store_true", help="Optimize: Clang -O3 native, -O2 Wasm, instead of -O0")
     s.add_argument("--threads", type=int, metavar="N", default=0,
-                   help="Native only: run effect-free scalar spawns on N threads (caller included); default sequential")
+                   help="Native only: run spawns with no observable effect on N threads (caller included); default sequential")
     s.add_argument("--target-cpu", metavar="NAME",
                    help="Native release only: tune for a CPU (Clang -march/-mcpu, e.g. native, x86-64-v3); default portable")
     s.add_argument("--native-lto", choices=["none", "thin", "full"], default="none",

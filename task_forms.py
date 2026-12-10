@@ -7,6 +7,7 @@ forms into statements every backend already compiles. A Task(T) handle is an
 unjoined handles in spawn order. A program that uses none of the forms never
 reaches this module.
 """
+from closures import is_ref_fn_param
 from frontend import BOOL, NUMBERS, TASK_CANCEL, Fault, Node, Ty
 
 CANCELLED = "task cancelled"
@@ -26,6 +27,15 @@ _NODE_COST = {"call": 5, "index": 2, "slice": 2, "deref": 2, "record": 2, "array
 _OPERATOR_COST = {"/": 25, "%": 25, "*": 3}  # integer division: 20-40 cycles of latency on current x86-64 and AArch64
 _ALLOCATING_CALL_COST = 80  # one malloc fast path plus the counter update
 _SQRT_COST = 20
+# Built-in calls a pool task may make: arithmetic intrinsics and the system heap through owned
+# values the task holds alone. Output, identity tokens, live-allocation reads, native providers
+# and the arena slot table are process-wide state, so they are absent.
+TASK_SAFE_INTRINSICS = frozenset({
+    "fail", "sqrt", "assert", "assert_eq", "view", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le",
+    "buffer", "buffer_capacity", "buffer_push", "buffer_pop", "buffer_grow", "buffer_replace", "buffer_swap_remove",
+    "bytebuf_len", "bytebuf_capacity", "bytebuf_reserve", "bytebuf_append_slice", "bytebuf_clear",
+    "slab_reserve", "slab_push", "slab_clear", "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity",
+})
 _ALLOCATING_INTRINSICS = frozenset({"buffer", "buffer_push", "buffer_grow", "buffer_replace", "bytebuf_reserve",
                                     "bytebuf_append_slice", "slab_reserve", "slab_push", "allocator_reserve",
                                     "allocator_bytebuf_with_capacity"})
@@ -35,6 +45,10 @@ _PROBED = frozenset(NUMBERS - {"f32", "f64"} | {"bool"})  # a failure is the onl
 def _owned(ty):
     """Whether a parameter of this type takes its argument by value that only moves: not a scalar, view or ref."""
     return ty.name not in _PROBED | {"f32", "f64", "str", "slice", "ref"}
+
+
+def _moved_name(argument):
+    return argument.kind == "prefix" and argument.value == "move" and argument.children[0].kind == "name"
 
 
 def _node_cost(node):
@@ -343,7 +357,7 @@ class _Rewriter:
         elif probed: mode = "checked" if checked else "plain"
         else: mode = ("tracked_checked" if checked else "tracked") if updates else "checked" if checked else "plain"
         token = call.token
-        scope.last_parallel = mode == "plain" and not updates and self.pure(callee, set()) and not self.small(callee)
+        scope.last_parallel = mode == "plain" and not updates and self.parallel_safe(callee, call) and not self.small(callee)
         if mode == "plain" and fallible: target = call
         else:
             key = (callee.value, mode)
@@ -355,29 +369,43 @@ class _Rewriter:
         if not probed: return target, None
         return target, (False, True) if value_type.name == "bool" or signalled else (0, 1)
 
-    def pure(self, function, seen):
-        """Whether a task may run on another thread with a result identical to the sequential executor:
-        scalar parameters by value, a scalar result, and a body that calls only such functions and
-        fail, sqrt or assert, so it writes no output and touches no shared state."""
+    def parallel_safe(self, callee, call):
+        """Whether this spawn may run on a pool worker with the result the sequential executor gives.
+
+        An argument is copied into the task frame: a scalar, a read-only view or ref, an owned
+        value given as `move name` (the frame becomes its only owner). The callee and every function it reaches makes no
+        observable effect (task_safe_body); it may allocate from the system heap and return any
+        value, which moves out of the frame when the batch is waited for."""
+        if callee.attrs.get("using"): return False
+        for param, argument in zip(callee.attrs["params"], call.children[1:]):
+            if param.attrs["mutable"] or param.attrs["comptime"]: return False
+            if is_ref_fn_param(param): return False
+            if _owned(param.attrs["type"]) and not param.attrs.get("readonly") and not _moved_name(argument):
+                return False
+        return self.task_safe(callee, set())
+
+    def task_safe(self, function, seen):
         if function.value in seen: return True
         seen.add(function.value)
-        scalar = _PROBED | {"f32", "f64"}
-        result = function.attrs["return"]
-        value = result.elem if result.name == "error" else result
-        if value.name not in scalar or function.attrs.get("using"): return False
-        if any(p.attrs["mutable"] or p.attrs["comptime"] or p.attrs["type"].name not in scalar for p in function.attrs["params"]):
-            return False
-        pending = list(function.children)
+        if function.attrs.get("using") or function.attrs.get("foreign"): return False
+        return self.task_safe_body(function.children, seen)
+
+    def task_safe_body(self, roots, seen):
+        """No output, no shared runtime state: a call reaches a user function that is task-safe in
+        turn or TASK_SAFE_INTRINSICS."""
+        pending = list(roots)
         while pending:
             node = pending.pop()
             if not isinstance(node, Node): continue
             if node.kind in {"spawn", "task_scope", "with", "unsafe"}: return False
             if node.kind == "call":
                 target = node.children[0]
-                if target.kind != "name": return False
-                if target.value not in {"fail", "sqrt", "assert", "assert_eq"}:
-                    callee = self.functions.get(target.value)
-                    if callee is None or not self.pure(callee, seen): return False
+                if target.kind == "name":
+                    if target.value not in TASK_SAFE_INTRINSICS:
+                        callee = self.functions.get(target.value)
+                        if callee is None or not self.task_safe(callee, seen): return False
+                elif target.kind != "member" or target.value not in TASK_SAFE_INTRINSICS:
+                    return False
             pending.extend(node.children)
             for key in ("body", "else"):
                 pending.extend(node.attrs.get(key) or [])
