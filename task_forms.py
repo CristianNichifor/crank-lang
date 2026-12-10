@@ -17,6 +17,11 @@ _LOOPS = {"while", "for"}
 _PROBED = frozenset(NUMBERS - {"f32", "f64"} | {"bool"})  # a failure is the only way two catch fallbacks differ
 
 
+def _owned(ty):
+    """Whether a parameter of this type takes its argument by value that only moves: not a scalar, view or ref."""
+    return ty.name not in _PROBED | {"f32", "f64", "str", "slice", "ref"}
+
+
 def _nested(statement):
     kind = statement.kind
     if kind == "if": return [statement.attrs["body"], statement.attrs["else"]]
@@ -51,6 +56,7 @@ class _Scope:
         self.spawned = 0
         self.probed_first = False  # the first update binds the flag, so it needs no false initializer
         self.tokens = set()  # names bound to task.cancel_token(this scope)
+        self.spawn_sites = {}  # handle name -> its spawn token, where the closing-brace join reports
         self.observed = False  # a cancel token reads the flag, so the last spawn updates it too
 
     def updaters(self):
@@ -104,6 +110,7 @@ class _Rewriter:
                 call.children[1:] = [self.expression(argument, scope, top) for argument in call.children[1:]]
                 statement.children[0], probe = self.spawn(spawn, scope)
                 scope.handles[statement.value] = False
+                scope.spawn_sites[statement.value] = spawn.token
                 if probe is not None: after[index] = self.probe(statement, scope, probe)
                 continue
             statement.children = [self.expression(child, scope, top) for child in statement.children]
@@ -226,7 +233,8 @@ class _Rewriter:
                           if s.kind == "bind" and _try_of(s.children[0], "spawn")]
         scope.observed = any(s.kind == "bind" and _task_call(s.children[0], "cancel_token", 1) for s in body)
         self.statements(body, scope, True)
-        joins = [Node("expr", token, children=[Node("prefix", token, "try", [Node("prefix", token, "move", [Node("name", token, name)])])])
+        site = scope.spawn_sites
+        joins = [Node("expr", site[name], children=[Node("prefix", site[name], "try", [Node("prefix", site[name], "move", [Node("name", site[name], name)])])])
                  for name, joined in scope.handles.items() if not joined]
         flag = [Node("bind", token, scope.flag, [Node("literal", token, False)], {"mutable": True, "type": None})] if scope.updaters() and not scope.probed_first else []
         return Node("if", token, children=[Node("literal", token, True)], attrs={"body": [*flag, *body, *joins], "else": [], "match_scope": True})
@@ -256,6 +264,8 @@ class _Rewriter:
             raise Fault("E301", "spawn takes a direct call to a named function", call.token)
         if any(p.attrs["comptime"] for p in callee.attrs["params"]):
             raise Fault("E309", "This slice spawns only functions without comptime parameters", call.token)
+        if len(call.children) - 1 != len(callee.attrs["params"]):
+            raise Fault("E108", f"{callee.value} expects {len(callee.attrs['params'])} arguments, found {len(call.children) - 1}", call.token)
         if callee.attrs.get("using"):
             raise Fault("E302", f"{callee.value} declares using {callee.attrs['using']}: a task does not inherit with bindings",
                         call.token, "Pass the capability as an explicit argument.")
@@ -291,7 +301,8 @@ class _Rewriter:
         result = callee.attrs["return"]
         value_type = result.elem if fallible else result
         params = [Node("param", p.token, p.value, attrs=dict(p.attrs)) for p in callee.attrs["params"]]
-        arguments = [Node("prefix", token, "mut", [name(p.value)]) if p.attrs["mutable"] else name(p.value) for p in params]
+        arguments = [Node("prefix", token, "mut" if p.attrs["mutable"] else "move", [name(p.value)])
+                     if p.attrs["mutable"] or _owned(p.attrs["type"]) else name(p.value) for p in params]
         call = Node("call", token, children=[name(callee.value), *arguments])
         if fallible: call = Node("prefix", token, "try", [call])
         body = []

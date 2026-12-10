@@ -10,6 +10,8 @@ sys.path.insert(0, str(ROOT))
 FIXTURE = ROOT / "tests" / "pass" / "task-scope.uni"
 SELECTED = ROOT / "tests" / "exit" / "task-scope-selected-error.uni"
 CANCEL = ROOT / "tests" / "pass" / "task-cancel.uni"
+ARGUMENTS = ROOT / "tests" / "pass" / "task-spawn-arguments.uni"
+SPAWN_ERRORS = {"spawn-argument-type.uni": ("E103", ":10:40:"), "spawn-argument-count.uni": ("E108", ":10:39:")}
 REJECTS = sorted((ROOT / "tests" / "reject").glob("task-*.uni"))
 PLAIN = ROOT / "examples" / "errors.uni"
 
@@ -36,6 +38,18 @@ class TaskScopeTest(unittest.TestCase):
 
     def test_cancellation_agrees_on_four_backends(self):
         self.agree(CANCEL, ["21", "103", "-1", "18"])
+
+    def test_owned_view_ref_and_mut_arguments_agree(self):
+        self.agree(ARGUMENTS, ["arguments 1071", "arguments -1"])
+
+    def test_spawn_argument_errors_point_at_the_spawn(self):
+        for name, (code, place) in SPAWN_ERRORS.items():
+            done = uni("check", ROOT / "tests" / "reject" / name, check=False)
+            output = done.stdout + done.stderr
+            first = output.splitlines()[0]
+            self.assertIn(f"error[{code}]", first, name)
+            self.assertIn(place, first, name)
+            self.assertNotIn("__task", output, name)
 
     def agree(self, fixture, expected):
         interpreter = [line for line in uni("run", fixture).stdout.splitlines() if "interpreter steps" not in line]
