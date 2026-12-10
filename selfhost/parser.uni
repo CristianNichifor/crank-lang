@@ -55,15 +55,7 @@ fn take(tokens: []Token, state: mut State) -> usize {
 }
 
 fn is_text(source: []u8, tokens: []Token, index: usize, expected: u64) -> bool {
-    let token = tokens[index]
-    if token.end - token.start > 7 { return false }
-    mut packed: u64 = (token.end - token.start) as u64 * 72057594037927936
-    mut offset: usize = 0
-    while offset < token.end - token.start and offset < 7 {
-        packed = packed | ((source[token.start + offset] as u64) << ((offset * 8) as u64))
-        offset += 1
-    }
-    return packed == expected
+    return tokens[index].text_code == expected
 }
 
 fn is_keypolicy(source: []u8, tokens: []Token, index: usize) -> bool {
