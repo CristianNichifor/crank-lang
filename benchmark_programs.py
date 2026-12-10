@@ -279,9 +279,9 @@ def build_commands(workload, dest, tools):
     }
     for key in commands:
         commands[key] += ['-o', str(dest / key)]
-    commands['c'] = [tools['clang'], '-std=c11', '-O2', '-g', '-Wall', '-Wextra',
+    commands['c'] = [tools['clang'], '-std=c11', '-O3', '-g', '-Wall', '-Wextra',
                      str(port / 'main.c'), '-o', str(dest / 'c/program'), '-lm']
-    commands['rust'] = [tools['rustc'], '--edition=2021', '-C', 'opt-level=2', '-C',
+    commands['rust'] = [tools['rustc'], '--edition=2021', '-C', 'opt-level=3', '-C',
                         'overflow-checks=yes', str(port / 'main.rs'), '-o', str(dest / 'rust/program')]
     commands['go'] = [tools['go'], 'build', '-trimpath', '-o', str(dest / 'go/program'), str(port / 'main.go')]
     if tools['zig']:

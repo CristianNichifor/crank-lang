@@ -1,5 +1,6 @@
 """Public build selection, link commands and the files reported to callers."""
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import sys
@@ -61,10 +62,34 @@ class NativeArtifactTests(unittest.TestCase):
                                 if '-o' in c.args[0] and '-c' not in c.args[0]]
                     self.assertCountEqual([Path(c[c.index('-o') + 1]).name for c in commands], expected)
                     for args in commands:
-                        self.assertIn('-O2', args)
+                        self.assertIn('-O2' if '--target=wasm32' in args else '-O3', args)
                         self.assertEqual('-shared' in args, Path(args[-1]).name == 'module.so')
                     if 'module.so' in expected:
                         self.assertEqual(native_call(tmp, 'twice', ['5']), 10)
+
+    def test_target_cpu_is_opt_in_and_keys_the_object_cache(self):
+        _, _, checked, errors = compile_source(PROGRAM)
+        self.assertFalse(errors)
+        keys = {}
+        for cpu in (None, 'x86-64' if platform.machine() in {'x86_64', 'AMD64'} else 'generic'):
+            with tempfile.TemporaryDirectory(dir=self.directory) as tmp:
+                with patch('native_build.run', wraps=subprocess.run) as compile_:
+                    build(checked, tmp, 'native', True, native_artifact='exe', target_cpu=cpu)
+                commands = [c.args[0] for c in compile_.call_args_list if '-c' in c.args[0]]
+                self.assertTrue(commands)
+                flags = {a for c in commands for a in c if a.startswith(('-march=', '-mcpu='))}
+                self.assertEqual(flags, set() if cpu is None else {flags and next(iter(flags))})
+                if cpu is not None:
+                    self.assertTrue(next(iter(flags)).endswith('=' + cpu))
+                keys[cpu] = {p.name for p in (Path(tmp) / '.native-cache').glob('*.o')}
+                self.assertEqual(subprocess.run([Path(tmp) / 'program']).returncode, 22)
+        self.assertTrue(all(keys.values()))
+        self.assertFalse(set.intersection(*keys.values()))
+        for target, optimize in (('wasm', True), ('native', False)):
+            with self.subTest(target=target, optimize=optimize), self.assertRaises(ValueError):
+                build(checked, self.directory / 'cpu', target, optimize, target_cpu='native')
+        with self.assertRaises(ValueError):
+            build(checked, self.directory / 'cpu', 'native', True, target_cpu='-O0')
 
     def test_invalid_cli_combinations_fail_before_output(self):
         for source, args, diagnostic in [

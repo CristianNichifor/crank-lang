@@ -106,6 +106,18 @@ rejected if one has exclusive access. Mutable iteration blocks the original
 collection root; buffer iteration also blocks root access to keep its storage
 stable. These rules are conservative: disjoint indices are not proven independent.
 
+### Hash primitives
+
+Four intrinsics exist for hashing and are the only integer operations that
+do not trap on overflow. `wrapping_add(a: u64, b: u64) -> u64` and
+`wrapping_mul(a: u64, b: u64) -> u64` compute modulo 2^64.
+`load_u64_le(bytes: []u8, at: usize) -> u64` reads eight bytes at any
+alignment as a little-endian word and traps unless `at + 8 <= bytes.len`.
+`load_u32_le(bytes: []u8, at: usize) -> u32` reads four bytes the same way
+and traps unless `at + 4 <= bytes.len`.
+The operands are exactly `u64`, `[]u8` and `usize`; all four backends
+agree on every result and trap.
+
 ## Ownership
 
 Copyable `Buffer(T)` storage admits numeric scalars, bool,

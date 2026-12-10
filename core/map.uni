@@ -44,7 +44,7 @@ export fn len(comptime V: Type, map: mut Map(V)) -> usize {
 }
 
 fn slot(active: usize, h: u64) -> usize {
-    return (h % (active as u64)) as usize
+    return (h & ((active - 1) as u64)) as usize
 }
 
 // Lookups take the map as `mut`, so they hold an exclusive borrow: they cannot
@@ -113,7 +113,7 @@ fn rehash(comptime V: Type, map: mut Map(V)) -> !void {
     while i < n {
         mut moving: usize = 0
         for mut entry in map.buckets[i].items {
-            if entry.hash % (doubled as u64) >= (n as u64) { moving += 1 }
+            if (entry.hash & (n as u64)) != 0 { moving += 1 }
         }
         try buffer_grow(mut map.buckets[i + n].items, moving)
         if map.buckets[i].items.len > longest { longest = map.buckets[i].items.len }
@@ -130,7 +130,7 @@ fn rehash(comptime V: Type, map: mut Map(V)) -> !void {
         while scratch.len > 0 {
             assert(scratch.len > 0)
             mut entry = try buffer_pop(mut scratch)
-            let to = (entry.hash % (doubled as u64)) as usize
+            let to = (entry.hash & ((doubled - 1) as u64)) as usize
             assert(to == i or to == i + n)
             buffer_push(mut map.buckets[to].items, move entry) catch assert(false)
         }
@@ -293,7 +293,7 @@ fn rehash_in(comptime V: Type, a: mut Allocator, map: mut Map(V)) -> !void {
     while i < n {
         mut moving: usize = 0
         for mut entry in map.buckets[i].items {
-            if entry.hash % (doubled as u64) >= (n as u64) { moving += 1 }
+            if (entry.hash & (n as u64)) != 0 { moving += 1 }
         }
         try buffer_grow(mut map.buckets[i + n].items, moving)
         if map.buckets[i].items.len > longest { longest = map.buckets[i].items.len }
@@ -310,7 +310,7 @@ fn rehash_in(comptime V: Type, a: mut Allocator, map: mut Map(V)) -> !void {
         while scratch.len > 0 {
             assert(scratch.len > 0)
             mut entry = try buffer_pop(mut scratch)
-            let to = (entry.hash % (doubled as u64)) as usize
+            let to = (entry.hash & ((doubled - 1) as u64)) as usize
             assert(to == i or to == i + n)
             buffer_push(mut map.buckets[to].items, move entry) catch assert(false)
         }

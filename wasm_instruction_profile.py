@@ -19,6 +19,8 @@ Counting rules, identical for every module so two compilers can be compared:
   overflow guards. Later stack-pointer accesses are sp_get and sp_set.
 - Every memory.copy adds its dynamic byte count to copy_bytes, and every
   memory.fill adds its dynamic byte count to fill_bytes.
+- total counts every instruction as 1. op_weight is the extra cost of the few
+  instructions in OP_WEIGHTS, so total + op_weight is the weighted count.
 v8_summary() runs the unmodified module under default tiering and reports
 which functions reached TurboFan and what --trace-wasm-inlining decided.
 Unknown opcodes (SIMD, GC, exceptions) raise instead of being guessed.
@@ -42,6 +44,25 @@ NODE_FLAGS = ('--no-wasm-lazy-compilation',)
 CLASSES = ('memory_copy', 'memory_fill', 'load', 'store', 'frame_setup', 'sp_get', 'sp_set', 'global',
            'local', 'const', 'call', 'trap_guard', 'control', 'compare', 'arithmetic',
            'conversion', 'other')
+# Relative cost of the instructions that are far dearer than the rest, in units
+# of one simple instruction (an add, a load, a predicted branch: about one
+# cycle). Rough x86-64 latencies from Agner Fog's instruction tables
+# (https://www.agner.org/optimize/instruction_tables.pdf) and https://uops.info:
+# 64-bit DIV/IDIV roughly 15-40 cycles on recent cores and far more on older
+# ones, 32-bit roughly 10-26, DIVSD/SQRTSD roughly 13-20, DIVSS/SQRTSS roughly
+# 11-12. call_indirect adds a bounds check, a signature check and an indirect
+# branch to a call. memory.grow leaves the guest for the engine and may map or
+# move memory. The values are deliberately round and fixed: they rank a
+# division far above an add without modelling one processor, and changing them
+# moves every executed cost.
+OP_WEIGHTS = {
+    **dict.fromkeys((0x6d, 0x6e, 0x6f, 0x70), 12),  # i32.div_s, div_u, rem_s, rem_u
+    **dict.fromkeys((0x7f, 0x80, 0x81, 0x82), 20),  # i64.div_s, div_u, rem_s, rem_u
+    0x91: 6, 0x95: 6,                               # f32.sqrt, f32.div
+    0x9f: 8, 0xa3: 8,                               # f64.sqrt, f64.div
+    0x11: 4,                                        # call_indirect
+    0x40: 100,                                      # memory.grow
+}
 COUNTER_PREFIX = '__profile_block_'
 BYTES_PREFIX = '__profile_copy_bytes_'
 FILL_PREFIX = '__profile_fill_bytes_'
@@ -234,7 +255,7 @@ def _instrument_body(body, function, params, first_global, bytes_global, fill_gl
 
     def start():
         nonlocal current
-        current = {'function': function, 'classes': Counter(), 'calls': Counter()}
+        current = {'function': function, 'classes': Counter(), 'calls': Counter(), 'op_weight': 0}
         blocks.append(current)
         out.extend(_bump(first_global + len(blocks) - 1))
 
@@ -275,6 +296,7 @@ def _instrument_body(body, function, params, first_global, bytes_global, fill_gl
             continue
         if current is not None:
             current['classes']['frame_setup' if setup else kind] += 1
+            current['op_weight'] += OP_WEIGHTS.get(op, 1) - 1
             if op == 0x10: current['calls'][immediate] += 1
         if ends_setup or (setup and op in (0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11)):
             setup = False
@@ -374,12 +396,13 @@ def run(binary, symbol, rounds, *, stack_global=0, node=None, names=None):
         per_function = {}
         def entry(function):
             return per_function.setdefault(function, {'name': names.get(function, f'func[{function}]'),
-                'entries': 0, 'copy_bytes': 0, 'fill_bytes': 0, 'classes': Counter(), 'callees': Counter()})
+                'entries': 0, 'copy_bytes': 0, 'fill_bytes': 0, 'op_weight': 0, 'classes': Counter(), 'callees': Counter()})
         opened = set()
         for block, executed in zip(blocks, map(int, record['blocks'])):
             item = entry(block['function'])
             if block['function'] not in opened:
                 opened.add(block['function']); item['entries'] = executed
+            item['op_weight'] += block['op_weight'] * executed
             for name, count in block['classes'].items(): item['classes'][name] += count * executed
             for callee, count in block['calls'].items(): item['callees'][callee] += count * executed
         for function, copied in zip(functions, map(int, record['copy_bytes'])):
@@ -399,6 +422,7 @@ def per_iteration(low, high):
         base = low['functions'][function]
         row = {name: Fraction(item['classes'][name] - base['classes'][name], span) for name in CLASSES}
         row['total'] = sum(row.values())
+        row['op_weight'] = Fraction(item['op_weight'] - base['op_weight'], span)
         row['entries'] = Fraction(item['entries'] - base['entries'], span)
         row['copy_bytes'] = Fraction(item['copy_bytes'] - base['copy_bytes'], span)
         row['fill_bytes'] = Fraction(item['fill_bytes'] - base['fill_bytes'], span)
@@ -407,12 +431,12 @@ def per_iteration(low, high):
 
 
 def totals(rows):
-    keys = (*CLASSES, 'total', 'entries', 'copy_bytes', 'fill_bytes')
+    keys = (*CLASSES, 'total', 'op_weight', 'entries', 'copy_bytes', 'fill_bytes')
     return {key: sum((row[key] for row in rows.values()), Fraction(0)) for key in keys}
 
 
 def render(title, rows, limit=None):
-    columns = ('total', 'entries', *CLASSES, 'copy_bytes', 'fill_bytes')
+    columns = ('total', 'op_weight', 'entries', *CLASSES, 'copy_bytes', 'fill_bytes')
     ordered = sorted(rows.values(), key=lambda row: (-row['total'], row['name']))
     summary = {'name': 'TOTAL', **totals(rows)}
     shown = ordered if limit is None else ordered[:limit]

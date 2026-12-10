@@ -37,11 +37,11 @@ export fn len(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map
 }
 
 fn bucket_of(comptime K: Type, comptime P: Type, active: usize, key: ref K) -> usize {
-    return (key_hash(P,key) % (active as u64)) as usize
+    return (key_hash(P,key) & ((active - 1) as u64)) as usize
 }
 
 fn slot(active: usize, h: u64) -> usize {
-    return (h % (active as u64)) as usize
+    return (h & ((active - 1) as u64)) as usize
 }
 
 export fn contains(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K,V,P), key: ref K) -> bool {
@@ -93,7 +93,7 @@ fn rehash(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K,V
     while i < n {
         mut moving: usize = 0
         for mut entry in map.buckets[i].items {
-            if entry.hash % (doubled as u64) >= (n as u64) { moving += 1 }
+            if (entry.hash & (n as u64)) != 0 { moving += 1 }
         }
         try buffer_grow(mut map.buckets[i + n].items, moving)
         if map.buckets[i].items.len > longest { longest = map.buckets[i].items.len }
@@ -110,7 +110,7 @@ fn rehash(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K,V
         while scratch.len > 0 {
             assert(scratch.len > 0)
             mut entry = try buffer_pop(mut scratch)
-            let to = (entry.hash % (doubled as u64)) as usize
+            let to = (entry.hash & ((doubled - 1) as u64)) as usize
             assert(to == i or to == i + n)
             buffer_push(mut map.buckets[to].items, move entry) catch assert(false)
         }
@@ -237,7 +237,7 @@ fn rehash_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Alloca
     while i < n {
         mut moving: usize = 0
         for mut entry in map.buckets[i].items {
-            if entry.hash % (doubled as u64) >= (n as u64) { moving += 1 }
+            if (entry.hash & (n as u64)) != 0 { moving += 1 }
         }
         try buffer_grow(mut map.buckets[i + n].items, moving)
         if map.buckets[i].items.len > longest { longest = map.buckets[i].items.len }
@@ -254,7 +254,7 @@ fn rehash_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Alloca
         while scratch.len > 0 {
             assert(scratch.len > 0)
             mut entry = try buffer_pop(mut scratch)
-            let to = (entry.hash % (doubled as u64)) as usize
+            let to = (entry.hash & ((doubled - 1) as u64)) as usize
             assert(to == i or to == i + n)
             buffer_push(mut map.buckets[to].items, move entry) catch assert(false)
         }

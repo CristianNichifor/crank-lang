@@ -3,6 +3,8 @@ from pathlib import Path
 from hashlib import sha256
 import ctypes
 import json
+import platform
+import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
@@ -203,7 +205,7 @@ class CBackend:
                 params.append(f"{self.ctype(ty)}{pointer}arg_{p.value}")
         cap = fn.attrs.get("using")
         if cap: params.append(f"{self.ctype(Ty(cap))} *u_context")
-        linkage = "" if fn.value in self.external_functions else "static "
+        linkage = "" if fn.value in self.external_functions else "static inline "
         result = self.ctype(fn.attrs['return'])
         if fn.value in self.internal_results: result = f"UNI_IRES({result})"
         return f"{linkage}{result} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
@@ -768,6 +770,21 @@ class CBackend:
             self.line(f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {result}.value.data[{i}]={initial};")
             self.indent-=1; self.line("}"); self.indent-=1; self.line("}")
             return result
+        if name in {"wrapping_add", "wrapping_mul"}:
+            a, b = self.eager(args)
+            return self.temporary(ty, f"(uni_u64)((uni_u64)({a}) {'+' if name == 'wrapping_add' else '*'} (uni_u64)({b}))")
+        if name in {"load_u64_le", "load_u32_le"}:
+            width = 8 if name == "load_u64_le" else 4
+            source, at = self.eager(args)
+            source, at = self.temporary(self.ty(args[0]), source), self.temporary(Ty("u64"), f"(uni_u64)({at})")
+            # Subtracting first cannot wrap, unlike at + width.
+            self.line(f"if (({source}).len < {width} || {at} > (uni_u64)({source}).len - {width}) uni_trap();")
+            word = self.temporary(ty, "0")
+            self.line(f"__builtin_memcpy(&{word}, ({source}).data + {at}, {width});")
+            self.line("#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__")
+            self.line(f"{word} = __builtin_bswap{width * 8}({word});")
+            self.line("#endif")
+            return word
         if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:
             values = self.eager(args)
             if name == "print":
@@ -1383,7 +1400,7 @@ class CBackend:
                 self.helpers = helper_accumulator | emitted_helpers
             bodies.append(body)
             module = str(fn.token.file or "<memory>")
-            native_body = body.removeprefix("static ")
+            native_body = body.removeprefix("static inline ").removeprefix("static ")
             if fn.value not in self.external_functions:
                 native_body = '__attribute__((visibility("hidden"))) ' + native_body
             native_modules.setdefault(module, []).append(native_body)
@@ -1452,7 +1469,7 @@ class CBackend:
             header += "\n" + "\n".join(f"extern const uni_allocator_provider_v1 {n.attrs['c_symbol']};" for n in self.native_providers.values()) + "\n"
         prelude=header+"\n"+"\n".join(v[1] for v in self.types.values())+"\n"+self.layout_assertions()+"\n"+self.access_helpers()+"\n"+self.helper_source()+"\n"
         native_signatures = [('__attribute__((visibility("hidden"))) ' if fn.value not in self.external_functions else '')
-                             + signature.removeprefix("static ")
+                             + signature.removeprefix("static inline ").removeprefix("static ")
                              for fn, signature in zip(self.ir.functions.values(), signatures)]
         self.native_header = prelude + "\n".join(native_signatures) + "\n"
         self.native_modules = {name: "\n".join(parts) + "\n" for name, parts in native_modules.items()}
@@ -1460,11 +1477,28 @@ class CBackend:
         source="/* Generated from unified.typed-ir.v2. */\n"+prelude+"\n".join(signatures+bodies)+"\n"
         return source,manifest
 
+def target_cpu_option(target_cpu, target, optimize):
+    """Clang flag selecting an opt-in native CPU for release builds, or none."""
+    if target_cpu is None:
+        return []
+    if not isinstance(target_cpu, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]*", target_cpu):
+        raise ValueError(f"Invalid --target-cpu name: {target_cpu!r}")
+    if target == "wasm" or not optimize:
+        raise ValueError("--target-cpu requires --release and --target native or both")
+    machine = platform.machine().lower()
+    if machine in {"x86_64", "amd64", "i386", "i686"}:
+        return ["-march=" + target_cpu]
+    if machine in {"aarch64", "arm64"}:
+        return ["-mcpu=" + target_cpu]
+    raise ValueError(f"--target-cpu is not supported on host architecture {machine}")
+
+
 def build(checker, output, target="both", optimize=False, *, native_artifact=None,
           profile="hosted", wasm_memory_pages=None, native_lto="none",
-          foreign_objects=(), source_inputs=None, _owned_lowering=False):
+          foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None):
     if target not in {"both", "native", "wasm"}:
         raise ValueError(f"Unknown build target: {target}")
+    target_cpu_option(target_cpu, target, optimize)
     validate_profile(profile, target)
     validate_wasm_memory_pages(wasm_memory_pages, target)
     if native_artifact not in {None, "exe", "shared", "both"}:
@@ -1524,7 +1558,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
             staged = _build_artifacts(emitter, source, manifest, compiler, Path(staging),
                                       target, optimize, native_artifact, debug_dir=output,
                                       native_lto=native_lto, foreign_objects=staged_inputs,
-                                      foreign_inputs=foreign_inputs)
+                                      foreign_inputs=foreign_inputs, target_cpu=target_cpu)
             verify_foreign_inputs(foreign_inputs)
             for path, digest in snapshots.items():
                 if digest_file(path) != digest:
@@ -1540,13 +1574,15 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         with TemporaryDirectory(dir=output, prefix=".wasm-build-") as staging:
             staged = _build_artifacts(emitter, source, manifest, compiler, Path(staging),
                                       target, optimize, native_artifact, debug_dir=output,
-                                      wasm_memory_pages=wasm_memory_pages, native_lto=native_lto)
+                                      wasm_memory_pages=wasm_memory_pages, native_lto=native_lto,
+                                      target_cpu=target_cpu)
             from native_build import publish_cache
             publish_cache(staging, output)
             artifacts = [artifact.replace(output / artifact.name) for artifact in staged]
     else:
         artifacts = _build_artifacts(emitter, source, manifest, compiler, output,
-                                     target, optimize, native_artifact, native_lto=native_lto)
+                                     target, optimize, native_artifact, native_lto=native_lto,
+                                     target_cpu=target_cpu)
     if target in {"wasm", "both"}:
         if profile == "hosted":
             (output / PROFILE_ARTIFACT).unlink(missing_ok=True)
@@ -1556,7 +1592,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
 
 
 def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
-                          optimize, native_lto, source_inputs, validate_runtime):
+                          optimize, native_lto, source_inputs, validate_runtime,
+                          target_cpu=None):
     """Publish a session-produced C emission through a staged hosted-native build.
 
     This private path is called only by CEmissionSession while it still owns the
@@ -1591,6 +1628,7 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
     verify_sources()
     validate_runtime()
     lto_link_options(native_lto)
+    target_cpu_option(target_cpu, "native", optimize)
     compiler = shutil.which("clang")
     if not compiler:
         raise ValueError("clang is required for compilation")
@@ -1601,7 +1639,7 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
     with TemporaryDirectory(dir=staging_parent, prefix=".uni-session-native-build-") as staging:
         staged = _build_artifacts(
             emitter, source, manifest, compiler, Path(staging), "native", optimize,
-            native_artifact, debug_dir=output, native_lto=native_lto)
+            native_artifact, debug_dir=output, native_lto=native_lto, target_cpu=target_cpu)
         verify_sources()
         validate_runtime()
         cache_report = json.loads((Path(staging) / ".native-cache" / "build.json").read_text())
@@ -1617,7 +1655,7 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
 
 def _build_artifacts(emitter, source, manifest, compiler, output, target, optimize,
                      native_artifact, *, debug_dir=None, wasm_memory_pages=None, native_lto="none",
-                     foreign_objects=(), foreign_inputs=()):
+                     foreign_objects=(), foreign_inputs=(), target_cpu=None):
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
     (output/"module.ir.json").write_text(json.dumps(emitter.ir.dump(),indent=2)+"\n")
@@ -1645,6 +1683,13 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         from native_build import build_objects, lto_link_options
         native_common = common.copy()
         native_common.remove(str(cfile))
+        if optimize:
+            # -O3 fully unrolls short fixed-count loops (n-body pairs); IEEE results
+            # are unchanged because fast-math and contraction stay off.
+            native_common[native_common.index("-O2")] = "-O3"
+        # The flag is part of every object's compile command, so it is part of
+        # every object cache key; the default stays a portable build.
+        native_common += target_cpu_option(target_cpu, target, optimize)
         link_options = lto_link_options(native_lto)
         if native_lto != "none":
             native_common.append("-flto=" + native_lto)

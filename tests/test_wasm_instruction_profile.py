@@ -35,6 +35,19 @@ def counting_module():
     return module.encode(), {helper: 'helper', work: 'work'}, stack
 
 
+class OpWeightTests(unittest.TestCase):
+    def test_blocks_carry_the_extra_cost_of_dear_instructions(self):
+        module = Module()
+        work = module.declare_function(('i64', 'f64'), 'i64', export='work')
+        code = local_get(1) + OP['f64.sqrt'] + local_get(1) + OP['f64.div'] + OP['drop']
+        code += local_get(0) + const(3, 'i64') + OP['i64.rem_u'] + const(7, 'i64') + OP['i64.add']
+        code += OP['i32.wrap_i64'] + const(5, 'i32') + OP['i32.div_s'] + OP['i64.extend_i32_s']
+        module.define_function(work, (), code)
+        _, blocks, _ = profile.instrument(module.encode())
+        self.assertEqual(sum(block['op_weight'] for block in blocks), 7 + 7 + 19 + 11)
+        self.assertEqual(sum(sum(block['classes'].values()) for block in blocks), 14)
+
+
 @unittest.skipUnless(NODE, 'Node is not installed')
 class InstructionProfileTests(unittest.TestCase):
     def test_counts_every_class_exactly_per_round(self):
@@ -50,6 +63,7 @@ class InstructionProfileTests(unittest.TestCase):
                 self.assertEqual(rows['work'][name], Fraction(expected.get(name, 0)))
         self.assertEqual({name: rows['helper'][name] for name in ('entries', 'local', 'const', 'arithmetic', 'total')},
                          {'entries': 1, 'local': 1, 'const': 1, 'arithmetic': 1, 'total': 3})
+        self.assertEqual(rows['work']['op_weight'], 0)
         # Setup and teardown cancel in the difference but are attributed in one call.
         classes = high['functions'][max(names)]['classes']
         self.assertEqual((classes['frame_setup'], classes['sp_get'], classes['sp_set']), (4, 1, 1))

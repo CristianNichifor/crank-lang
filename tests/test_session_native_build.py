@@ -108,13 +108,24 @@ class SessionNativeBuildTests(unittest.TestCase):
                             {'native_artifact': 'invalid'},
                             {'native_artifact': 'exe', 'target': 'wasm'},
                             {'native_artifact': 'exe', 'profile': 'freestanding'},
-                            {'native_artifact': 'exe', 'native_lto': 'invalid'}):
+                            {'native_artifact': 'exe', 'native_lto': 'invalid'},
+                            {'native_artifact': 'exe', 'target_cpu': 'native'},
+                            {'native_artifact': 'exe', 'optimize': True, 'target_cpu': '-O0'}):
                 try:
                     session.build(source, root / 'rejected', **options)
                 except (TypeError, ValueError):
                     pass
                 else:
                     raise AssertionError(f'unsupported native build options accepted: {options}')
+            import platform
+            cpu = 'x86-64' if platform.machine() in {'x86_64', 'AMD64'} else 'generic'
+            portable = session.build(source, root / 'portable', native_artifact='exe', optimize=True)
+            tuned = session.build(source, root / 'tuned', native_artifact='exe', optimize=True,
+                                  target_cpu=cpu)
+            objects = [{p.name for p in (root / name / '.native-cache').glob('*.o')}
+                       for name in ('portable', 'tuned')]
+            assert all(objects) and not set.intersection(*objects), objects
+            assert (root / 'tuned' / 'program').is_file()
             session.close()
         ''')
 

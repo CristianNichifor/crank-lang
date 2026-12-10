@@ -580,7 +580,8 @@ links only `program`. Use `shared` for `module.so` or `both` for both native bin
 Explicit `exe` and `both` require `main`. By default, native builds link the shared library
 and add the executable when `main` exists. With `--target both`, Wasm is built as well.
 The CLI lists the artifacts produced by the current build. Use a fresh output directory
-to exclude artifacts from earlier builds. `--release` enables Clang `-O2`.
+to exclude artifacts from earlier builds. `--release` enables Clang `-O3` for native and `-O2` for Wasm;
+fast-math and floating-point contraction stay off.
 Both modes use Clang; there is no separate fast debug backend. Storage schemas
 drive the C declarations and compile-time layout assertions. Native builds currently
 require 8-byte pointer size/alignment and the modeled scalar alignments; unsupported

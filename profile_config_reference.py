@@ -197,7 +197,7 @@ def prepare(dest: Path, tools: dict) -> dict:
         path, executable = directory / 'main.c', directory / 'program'
         data = variant.encode('utf-8')
         path.write_bytes(data)
-        args = [tools['clang'], '-std=c11', '-O2', '-g', '-Wall', '-Wextra', '-Werror',
+        args = [tools['clang'], '-std=c11', '-O3', '-g', '-Wall', '-Wextra', '-Werror',
                 str(path), '-o', str(executable)]
         command(args)
         manifest['executables'][mode] = str(executable)

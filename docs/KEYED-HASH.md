@@ -1,12 +1,15 @@
 # Keyed table hash (design note)
 
-Status: proposal. Hashing semantics are unchanged on `dev`.
+Status: partly landed. `hash_bytes_unstable` is a seeded multiply-mix with a
+fixed default seed and tables pick a bucket with `hash & (buckets - 1)`. The
+host seed, per-table keys and the keyed finalizer below are still proposals, so
+the collision attack in the next section still applies to the fixed seed.
 
 ## Problem
 
 `core.map`, `core.set` and the config tables bucket keys with
-`hash_bytes_unstable` ([core/text.uni](../core/text.uni)): a fixed fold
-`h = (h * 31 + byte) % 1000000007` from `h = 7`, then `hash % buckets`.
+`hash_bytes_unstable` ([core/text.uni](../core/text.uni)): a public function
+with public constants (originally the fold `h = (h * 31 + byte) % 1000000007`).
 The function and its constants are public, so anyone who controls keys can
 choose a set that lands in one bucket for every table size
 ([examples/map-words.uni](../examples/map-words.uni) does it for sizes up to
@@ -58,7 +61,40 @@ config-arena and map suites before landing; if short keys regress
 measurably, keep the keyed finalizer over a faster unkeyed fold (option 4
 applied to all keys) and accept weaker guarantees, documented as such.
 
+## Measured cost of the seeded hash
+
+Executed instructions against the byte fold, one deterministic run each:
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| word-count medium, Direct Wasm | 147628814 | 131341126 |
+| word-count medium, Clang Wasm | 100834747 | 98505220 |
+| word-count medium, native (`perf_event_open`, user instructions) | 42600833 | 37245573 |
+| borrowing round, Direct Wasm | 4408 | 4258 |
+| borrowing round, Clang Wasm | 1292 | 1355 |
+
+Internal functions are emitted as `static inline`, so Clang still inlines
+`get_ref` and the hash into the borrowing loop in both columns. The 63
+instructions left on Clang Wasm (4.8%) are not an inlining or folding loss, and
+this hash cannot remove them:
+
+- **42 are the hash itself**, 14 for each of the three lookups in a round.
+  The key bytes never reach memory in either build. Clang reduces the fold over
+  a four-byte key to one polynomial and a single `i64.rem_u` (about 14
+  instructions), while two multiply-mix steps over the assembled word take
+  about 28. The count weighs the remainder as one instruction, so it understates
+  the fold. Measured with 8192 buckets, where neither hash collides: 1292 ->
+  1334.
+- **20 are bucket layout.** The fold happens to be a perfect hash for the 64
+  sequential benchmark keys in 128 buckets (1.0 key comparisons per lookup);
+  a mixed hash gives the expected 1.2, and each extra comparison costs about
+  33 instructions.
+
+Dropping the second mix step would save 7 instructions per lookup, but the
+last bytes of a four to seven byte key would then reach only the high bits of
+the hash, which small tables never read. A seed chosen to place these 64 keys
+without a collision would fit the benchmark, not the hash.
+
 ## Not in scope
 
-No change to `hash_bytes_unstable`, table layout or `KEY-POLICIES` in
-this branch. Ordered or persistent hashing stays out of the core library.
+No change to table layout or `KEY-POLICIES`. Ordered or persistent hashing stays out of the core library.
