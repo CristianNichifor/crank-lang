@@ -29,9 +29,6 @@ typedef struct { uni_u64 value; uni_u64 failed; } uni_ires;
     if (UNI_UNLIKELY(uni_r.failed)) { uni_ires_error.data = uni_r.error.data; \
         uni_ires_error.len = uni_r.error.len; uni_o.failed = 1; } \
     else uni_o.value = (uni_u64)uni_r.value; uni_o; })
-/* A try on an internal call whose message is already in uni_ires_error
-   returns failure without reading or rewriting that message. */
-#define UNI_IFAIL(T) ((uni_ires){0, 1})
 #define UNI_IUNPACK(T, V, x) __extension__ ({ uni_ires uni_i = (x); T uni_r = {0}; \
     if (UNI_UNLIKELY(uni_i.failed)) { uni_r.failed = 1; uni_r.error.data = uni_ires_error.data; \
         uni_r.error.len = uni_ires_error.len; } \
@@ -40,7 +37,6 @@ typedef struct { uni_u64 value; uni_u64 failed; } uni_ires;
 __attribute__((weak, visibility("hidden"))) uni_u32 uni_ires_failed;
 #define UNI_IRES(T) uni_u64
 #define UNI_IWIDE(r) (sizeof((r).value) > 4)
-#define UNI_IFAIL(T) (sizeof(((T *)0)->value) > 4 ? (uni_ires_failed = 1, 0ULL) : (1ULL << 32))
 #define UNI_IPACK(T, x) __extension__ ({ T uni_r = (x); uni_u64 uni_o = 0; \
     if (UNI_UNLIKELY(uni_r.failed)) { uni_ires_error.data = uni_r.error.data; \
         uni_ires_error.len = uni_r.error.len; \
@@ -57,7 +53,6 @@ __attribute__((weak, visibility("hidden"))) uni_u32 uni_ires_failed;
 /* A fallible call with no value returns only its status, one register on
    both targets: nonzero means failed and the message is in uni_ires_error. */
 typedef uni_u32 uni_istatus;
-#define UNI_ISFAIL(T) ((uni_istatus)1)
 #define UNI_ISPACK(T, x) __extension__ ({ T uni_r = (x); uni_istatus uni_o = 0; \
     if (UNI_UNLIKELY(uni_r.failed)) { uni_ires_error.data = uni_r.error.data; \
         uni_ires_error.len = uni_r.error.len; uni_o = 1; } uni_o; })
