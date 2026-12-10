@@ -1,0 +1,85 @@
+# Stored views, slices 1 and 2
+
+Status: implemented on `feat/stored-views`. Extends D2 section 4
+(`docs/HANDLES-DESIGN.md` on `docs/design-handles`), which allowed only
+immutable view-carrying records and left `mut` views, iterators and
+subslice writes open. Unblocks `core:format` `Writer` over caller scratch,
+text code-point iterators and integer formatting into `out[at..]`.
+
+## The rule
+
+**A stored view borrows from a named slice or array binding that outlives the
+record, and that storage is not written except through the record while the
+record is live. A record leaves its function only as a call argument, or as
+the result when all its views borrow read-only slice parameters.**
+
+No lifetime annotations: the binding is the lifetime. A parameter is kept
+alive and untouched by the caller for the whole call (existing `mut`
+parameter exclusivity, SPEC "Mutable parameter exclusivity"). A local is
+pinned by `origins.py` (slice 2, below).
+
+## Language
+
+- A record field may be a view: `text: []u8` (read-only) or
+  `out: mut []u8` (elements writable). Such a record is *view-carrying*.
+  Views of owning elements, arrays of views and generic records keep E120.
+- A view field is initialised from a slice binding `s`, `s[a..b]` or
+  `s[a..]`, or from an array local through a slice, `a[0..]` (a bare array
+  name is a value copy, so it is E714). A `mut []T` field needs mutable
+  storage: a `mut []T` parameter or a `mut` local (E714). Temporaries
+  such as call results are E714.
+- A view-carrying record is not stored in another record, enum, array, buffer
+  or error union (E713). It is a local (`let` or `mut`), a parameter
+  (`it: mut CodePoints` advances an iterator in place), or a result (below).
+- A view field is fixed at construction: assigning it, rebinding the record to
+  one built from other parameters, or writing elements through a read-only
+  view field is rejected (E245, D2's reserved code). Scalar fields change
+  freely.
+- Aliasing: a view-carrying local shares the roots of the parameters it
+  borrows from, so passing it and its source to one call is E112, like any
+  overlapping `mut` argument.
+- Mutable subslices: `mut out[a..b]` and `mut out[a..]` are `mut []T`
+  arguments when `out` is mutable. `x[a..]` means `x[a..x.len]` and needs
+  a side-effect-free base. Two subslices of one root in one call are E112:
+  disjointness is not proven.
+
+## Slice 2: local sources and returned records
+
+- **Origins.** `origins.py` gives a view-carrying record the origin set of
+  its view fields, like a slice local, and a call returning one the origins
+  of its summarised parameters. While the record is live (liveness, not
+  scope), its origins are pinned: writing or `mut`-passing them other than
+  through the record itself is E715. Two live records over one root cannot
+  both write it, and a read-only record sees no writes behind it.
+- **Outliving.** A record is a local declared after its sources, so it cannot
+  outlive them; rebinding it to other storage is already E245.
+- **Returning.** `fn skip(text: []u8, n: usize) -> Cursor` may return a
+  record whose views all borrow read-only slice parameters; the result's
+  origins are those arguments at the call site, as for ref- and
+  slice-returning functions. A record built over a local is E713 when
+  returned, and a record type with a `mut []T` field is never a return type
+  (E713): a caller-side writable alias would need exclusivity across the
+  call boundary that is not modelled yet.
+
+## Lowering and cost
+
+A view field is the existing `(ptr, len)` slice descriptor, already laid out
+in records by every backend. A mutable subslice argument is a fresh
+descriptor passed by value, as `mut []T` parameters already are. Programs
+without view fields or subslice arguments compile to the same code.
+
+## Codes
+
+E245 (D2 block): view field fixed at construction or read-only. D2's other
+codes are taken by slabs, so the escape and source checks use gaps-block
+entries that `feat/gaps-g1` does not use: E713 view-carrying record escapes,
+E714 view field not borrowed from a named slice or array binding, E715
+storage written while a live view-carrying record borrows it. `docs/LANGUAGE-GAPS.md`
+pencilled E713-E714 for run-time traps; that design must renumber.
+
+## Later slices
+
+Generic records with view fields (still E120: the origin and field checks
+key on non-generic record declarations; instances need the same checks per
+instance), returning records with `mut` view fields, disjoint-subslice
+proofs.

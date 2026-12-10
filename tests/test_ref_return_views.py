@@ -239,5 +239,5 @@ class RefReturnViewTests(unittest.TestCase):
             fn work()->!void {let data=try buffer_fill(1,7 as u8)
                 let view=lend(data) view[0]=0 as u8 return}
         ''',('E110','E172'))
-        self.reject('type Stored{view:[]u8}',('E120',))
+        self.reject('type Stored{view:[2][]u8}',('E120',))
         self.reject('fn lend(data:ref Buffer(u8))->![]u8{return data.view()}',('E120',))

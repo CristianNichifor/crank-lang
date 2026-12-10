@@ -1,0 +1,18 @@
+// expect: E112
+type Writer {
+    out: mut []u8,
+    at: usize,
+}
+type Cursor {
+    text: []u8,
+    at: usize,
+}
+fn put(w: mut Writer, out: mut []u8) {
+    w.out[0] = 1
+    out[0] = 2
+}
+fn run(out: mut []u8) {
+    mut w = Writer {out: out, at: 0}
+    put(mut w, mut out)
+}
+fn main() -> i32 { return 0 }

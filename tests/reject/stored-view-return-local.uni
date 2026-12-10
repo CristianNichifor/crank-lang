@@ -1,0 +1,10 @@
+// expect: E713
+type Cursor {
+    text: []u8,
+    at: usize,
+}
+fn make() -> Cursor {
+    let bytes = [2]u8 {1, 2}
+    return Cursor {text: bytes[0..], at: 0}
+}
+fn main() -> i32 { return make().at as i32 }
