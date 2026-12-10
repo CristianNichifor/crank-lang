@@ -31,6 +31,7 @@ REJECTS = {
     'closure-escaping-copy.uni': 'E160',
     'closure-escaping-self-signature.uni': 'E232',
     'closure-escaping-returned-after-reset.uni': 'E230',
+    'closure-escaping-reset-in-loop.uni': 'E172',
 }
 
 
