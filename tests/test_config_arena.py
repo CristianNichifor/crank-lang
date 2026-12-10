@@ -67,7 +67,9 @@ class ArenaConfigTests(unittest.TestCase):
 
     def test_interpreter_representative_oracle_and_reuse(self):
         # Full deep-collision/workload vectors run natively above. This bounded
-        # reference subset covers decoding, precedence, sections and rehash.
+        # reference subset covers decoding, precedence and sections. The index
+        # is pre-sized, so these documents do not rehash; growth is covered by
+        # the map tests and tests/test_config_arena_index.py.
         documents = [b'', b'# comment\n', b'[s]\na="one"\nb="t\\n"\r\n',
                      b'a="1"\n[s]\na="2"\n', b'a="1"\na="2"\n!\n',
                      b'a="1"\na="bad\\q"\n', b'a="1"\na="2"\n#\xff',
