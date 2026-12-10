@@ -731,6 +731,90 @@ class MemoryEmitter(FunctionEmitter):
         result = self.slot(ty)
         return self.write_failure(result, ty, message) + result
 
+    def write_returned_error(self, target, message):
+        """Write a failure into the caller's result slot before returning it.
+
+        While a binding is handed over (see hand_over_binding) its value field
+        is that binding, which the unwind after this write still destroys, so
+        only the failed flag and the error before it are written; a failed
+        result's value is never read."""
+        if getattr(self, "handed_over", None) is None:
+            return self.write(local_get(0), self.error_value(target, message), target)
+        prefix = self.layout(target).offset("value")
+        return local_get(0) + self.error_value(target, message) + const(prefix, "i32") + memory_copy()
+
+    def clear_returned_result(self, target):
+        """Clear the caller's result slot before a failure is written into it,
+        leaving a handed-over binding in its value field."""
+        if getattr(self, "handed_over", None) is None:
+            return self.zero(local_get(0), target)
+        return zero_stores(local_get(0), self.layout(target).offset("value"), limit=self.layout(target).size)
+
+    def hand_over_binding(self, n, ty):
+        """Whether bind `n` can live in the value field of the caller's result.
+
+        The binding is a top-level `try allocator_reserve(...)` whose reserve
+        builds its result in the caller's slot, and the function's one return
+        is its last statement, `return move` of that binding: the success is
+        then already in place and the return copies nothing. Every failure
+        path in between writes only the failed flag and error, which lie
+        before the value field."""
+        target = self.fn.attrs["return"]
+        if (self.ires or target.name != "error" or target.elem != ty or not is_aggregate(ty) or not self.owns(ty)
+                or getattr(self, "handed_over", None) is not None or n.attrs.get("arena_backing_storage")
+                or not any(statement is n for statement in self.fn.children)):
+            return False
+        init = n.children[0]
+        if not (init.kind == "prefix" and init.value == "try" and init.children[0].kind == "call"
+                and init.attrs.get("resolved") == ty
+                and self.backend.ir.call_parts(init.children[0])[0] in {"allocator_reserve", "arena_reserve"}):
+            return False
+        layout = self.layout(target)
+        if (layout.offset("value") + self.layout(ty).size != layout.size
+                or layout.offset("value") < layout.offset("error") + self.layout(Ty("str")).size):
+            return False
+        returns, pending = [], list(self.fn.children)
+        while pending:
+            node = pending.pop()
+            if node.kind == "return":
+                returns.append(node)
+            pending.extend(expression_children(node))
+            pending.extend(node.attrs.get("body", ()))
+            pending.extend(node.attrs.get("else", ()))
+        last = self.fn.children[-1]
+        if len(returns) != 1 or returns[0] is not last or not last.children:
+            return False
+        moved = last.children[0]
+        return (moved.kind == "prefix" and moved.value == "move" and moved.children[0].kind == "name"
+                and moved.children[0].attrs.get("binding") == n.attrs.get("binding"))
+
+    def reserve_result_slot(self, n, ty):
+        """The caller's result slot when this reserve's binding is handed over,
+        else a fresh frame slot."""
+        if getattr(self, "reserve_destination", None) is n:
+            self.reserve_destination = None
+            return local_get(0)
+        return self.slot(ty)
+
+    def return_handed_over(self, n, ty):
+        """Code returning a handed-over binding, or None for any other return.
+
+        The value already lies in the caller's result: clear the failed flag
+        and error before it and drop the binding's owner, so the unwind does
+        not release what the caller now owns."""
+        handed = getattr(self, "handed_over", None)
+        node = n.children[0] if n.children else None
+        if (handed is None or node is None or not (node.kind == "prefix" and node.value == "move")
+                or node.children[0].kind != "name" or node.children[0].attrs.get("binding") != handed[0]):
+            return None
+        code = zero_stores(local_get(0), self.layout(ty).offset("value"), limit=self.layout(ty).size)
+        if code is None:
+            return None
+        for scope in self.cleanup.scopes:
+            scope.owners[:] = [owner for owner in scope.owners if owner.value != handed[1]]
+        self.handed_over = None
+        return code
+
     def immutable_bindings(self):
         """Bindings whose storage nothing writes while they are in scope:
         immutable lets and parameters whose address is never taken."""
@@ -1460,7 +1544,7 @@ class MemoryEmitter(FunctionEmitter):
                     code += self.zero(message, Ty("str"), stores=True)
                     code += message + global_get(data) + store(Ty("u32"), string.offset("data"))
                     code += message + global_get(size) + store(Ty("usize"), string.offset("len"))
-                    code += self.write(local_get(0), self.error_value(target, message), target)
+                    code += self.write_returned_error(target, message)
                     code += self.emit_unwind(0) + self.epilogue() + OP["return"]
                 code += OP["end"]
                 return code + (b"" if ty == VOID else global_get(self.backend.result_globals[value_type(ty)]))
@@ -1492,7 +1576,7 @@ class MemoryEmitter(FunctionEmitter):
                 part, publish = self.ires_message(message)
                 code += part + self.ires_finish(publish, const(1, "i32")) + OP["end"]
             else:
-                code += self.write(local_get(0), self.error_value(target, message), target)
+                code += self.write_returned_error(target, message)
                 code += self.emit_unwind(0) + self.epilogue() + OP["return"] + OP["end"]
             payload = add_offset(local_get(original), self.layout(source_type).offset("value"))
             if adopted and scope is self.cleanup.current and len(scope.owners) == mark + 1:
@@ -1778,7 +1862,7 @@ class MemoryEmitter(FunctionEmitter):
             if self.ires:
                 code += self.ires_finish(self.ires_static(full, n), const(1, "i32"))
             else:
-                code += self.zero(local_get(0), target)
+                code += self.clear_returned_result(target)
                 code += self.write_static_failure(local_get(0), target, full, n)
                 code += self.emit_unwind(0) + self.epilogue() + OP["return"]
         else:
@@ -2077,7 +2161,7 @@ class MemoryEmitter(FunctionEmitter):
             code, token = self.capture(self.place(args[0].children[0]) + load(Ty("u64")), Ty("u64"))
             part, count = self.capture(self.expr(args[2]), Ty("usize"))
             code += part
-            result = self.slot(ty)
+            result = self.reserve_result_slot(n, ty)
             payload = add_offset(result, self.layout(ty).offset("value"))
             clear = self.fresh_buffer_clear(result, ty, buffer_ty)
             if clear is None:
@@ -2486,7 +2570,16 @@ class MemoryEmitter(FunctionEmitter):
                 self.env[n.value] = local_get(pointer)
                 self.frozen.add(n.attrs["binding"])
                 return code
+            hand_over = self.hand_over_binding(n, ty)
+            if hand_over:
+                self.reserve_destination = n.children[0].children[0]
             adopted = self.adopt_temporary(n.children[0], ty) if not n.attrs.get("arena_backing_storage") else None
+            if hand_over:
+                # The reserve consumed the destination iff it built in the caller's slot.
+                built_in_place = self.reserve_destination is None
+                self.reserve_destination = None
+                if built_in_place and adopted is not None:
+                    self.handed_over = (n.attrs["binding"], adopted[1])
             if adopted is not None:
                 code, address = adopted
                 self.env[n.value] = address
@@ -2558,7 +2651,10 @@ class MemoryEmitter(FunctionEmitter):
             if self.ires:
                 return self.ires_return(n)
             code = b""
-            if n.children:
+            handed = self.return_handed_over(n, ty)
+            if handed is not None:
+                code = handed
+            elif n.children:
                 # Slice results borrow the original backing before the descriptor
                 # is copied out; an array snapshot would die with this frame.
                 if is_aggregate(ty):
