@@ -515,6 +515,11 @@ def mentions_arena(ty):
     return False
 
 
+def fallible_view(ty):
+    """An error union whose success payload is a read-only view: ![]T."""
+    return isinstance(ty, Ty) and ty.name == "error" and isinstance(ty.elem, Ty) and ty.elem.name == "slice"
+
+
 def borrowed_type(ty):
     """The two ephemeral borrowed descriptor forms admitted by this slice."""
     return isinstance(ty, Ty) and (ty.name == "ref" or (
@@ -1766,7 +1771,7 @@ class Checker:
         elif pointee is None or not plain_pointee(pointee):
             self.fail("E370", f"{ty.name} cannot address {pointee if pointee is not None else 'this type'}", node,
                       "A raw pointer addresses Opaque or plain data: integers, floats, bool, fixed arrays of plain data, or another pointer.")
-    def valid_type(self, ty, node, allow_slice=False):
+    def valid_type(self, ty, node, allow_slice=False, allow_fallible_view=False):
         if mentions_ref(ty):
             if not allow_slice or not borrowed_type(ty):
                 self.fail("E172", "Borrowed results cannot be nested or stored in value types", node)
@@ -1826,7 +1831,8 @@ class Checker:
                 size = affine.as_affine(ty.size)
                 if not size.symbols <= self.integer_params: self.fail("E180", "Array lengths may only reference integer comptime parameters", node)
                 if not size.terms: affine.concrete(size,node.token,affine.MAX_ARRAY)
-            self.valid_type(ty.elem, node)
+            # ![]T is admitted only as a function result, with the same origins as a []T result.
+            self.valid_type(ty.elem, node, allow_slice=allow_fallible_view and fallible_view(ty))
         elif ty.name not in TYPES and ty.name not in self.records and ty.name not in self.generics:
             match = INT_WIDE_RECORD_NAME.fullmatch(ty.name)
             if match is not None:
@@ -2298,7 +2304,7 @@ class Checker:
                             self.fail("E172", "ref parameters require a storable read-only value type", p)
                         self.scopes[0][p.value] = Binding(p.attrs["type"], p.attrs["mutable"],
                             bool(p.attrs.get("readonly") and self.owns_value(p.attrs["type"])))
-                    self.valid_type(self.ret, n, allow_slice=True)
+                    self.valid_type(self.ret, n, allow_slice=True, allow_fallible_view=True)
                     if n.attrs.get("export") and n.attrs.get("module_id", 0) == 0 and not self.in_capability_module():
                         for p in params:
                             if self.capability_type(p.attrs["type"]):
@@ -2594,7 +2600,7 @@ class Checker:
             if n.value != "=" and ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Compound assignment requires numeric operands", n)
         elif n.kind == "return":
             got = (self.typed_constant(n.children[0], self.ret.elem if self.ret.name == "error" else self.ret)
-                   or self.expr(n.children[0], readonly_slice=self.ret.name == "slice")) if n.children else VOID
+                   or self.expr(n.children[0], readonly_slice=self.ret.name == "slice" or fallible_view(self.ret))) if n.children else VOID
             if n.children and self.raw_derived_slice(n.children[0]):
                 self.fail("E371", "A slice from c.slice_from cannot be returned: it borrows from its unsafe block", n.children[0],
                           "Copy the elements into owned storage inside the unsafe block.")
