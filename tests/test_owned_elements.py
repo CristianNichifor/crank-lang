@@ -69,6 +69,29 @@ fn run()->!i32 {
 export fn probe()->i32 {return run() catch 0}
 '''
 
+# Replacement through a mut parameter and through a buffer element.
+REPLACE_THROUGH = '''
+type Holder { id: i32, bytes: Buffer(u8) }
+fn fill(n: usize)->!Buffer(u8) {
+    mut b=try buffer_reserve(u8,n)
+    mut i:usize=0
+    while i<n { try buffer_push(mut b, 1) i+=1 }
+    return move b
+}
+fn regrow(h: mut Holder, n: usize)->!void { h.bytes=try fill(n) return }
+fn run()->!usize {
+    mut h=Holder{id:1,bytes:try fill(1)}
+    try regrow(mut h, 4)
+    mut rows=try buffer_reserve(Holder,2)
+    try buffer_push(mut rows,Holder{id:2,bytes:try fill(2)})
+    try buffer_push(mut rows,Holder{id:3,bytes:try fill(3)})
+    rows[1].bytes=try fill(6)
+    rows[0].bytes=try fill(5)
+    return h.bytes.len*100+rows[0].bytes.len*10+rows[1].bytes.len
+}
+export fn probe()->usize {return run() catch 0}
+'''
+
 
 class OwnedElementTests(unittest.TestCase):
     compile = helpers.ArenaDomainTests.compile
@@ -83,6 +106,9 @@ class OwnedElementTests(unittest.TestCase):
         # Interpreter live-owner count returning to zero shows each old owner died once.
         self.compare(FIELD_REPLACE, (3 + 4 + 5 + 6 + 7) * 100 + 9)
 
+    def test_owning_fields_are_replaced_through_parameters_and_elements(self):
+        self.compare(REPLACE_THROUGH, 4 * 100 + 5 * 10 + 6)
+
     def test_owning_field_replacement_requires_a_move(self):
         types = 'type Holder { id: i32, bytes: Buffer(u8) }\n'
         self.reject(types + 'fn f(h: mut Holder, b: Buffer(u8)) { h.bytes=b }', ('E160',))
@@ -95,7 +121,8 @@ class OwnedElementTests(unittest.TestCase):
         types = 'type Row { id: i32, bytes: Buffer(u8) }\n'
         for function in (
                 'fn f(rows: ref Buffer(Row)) { rows[0].id=1 }',
-                'fn f(rows: mut Buffer(Row))->!void { rows[0].bytes=try buffer_reserve(u8,1) }',
+                'fn f(rows: ref Buffer(Row))->!void { rows[0].bytes=try buffer_reserve(u8,1) }',
+                'fn f(rows: mut Buffer(Row), b: Buffer(u8)) { rows[0].bytes=b }',
                 'fn f(rows: mut Buffer(Row)) { for r in rows { r.id=1 } }'):
             with self.subTest(function=function):
                 self.reject(types + function, ('E110', 'E160', 'E122'))

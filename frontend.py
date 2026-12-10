@@ -2648,13 +2648,16 @@ class Checker:
             self.check_destructure(n)
         elif n.kind == "assign":
             left, right = n.children
-            ty = self.expr(left)
+            ty = self.expr(left, projection_base=True)
             # A plain field reached through an owning element is written in place:
             # no owner is created, dropped or duplicated by the store.
-            plain_field = left.kind == "member" and self.plain_value(ty)
-            self.mutable(left, owning_ok=plain_field)
-            # Ownership admits only field places; every engine destroys the old owner first.
             from ownership import owns
+            # A field of an owning element is written in place; an owning field
+            # is replaced with its old owner destroyed first (see below).
+            field = left.kind == "member" and (self.plain_value(ty) or owns(ty, self.records))
+            self.check_projection(left, ty, owning_ok=field)
+            self.mutable(left, owning_ok=field)
+            # Ownership admits only field places; every engine destroys the old owner first.
             if owns(ty, self.records): n.attrs["replaces_owner"] = True
             if left.kind == "member" and ty.name == "slice" and self.view_record(left.children[0].attrs.get("resolved")):
                 self.fail("E245", f"View field {left.value} is fixed at construction", left)
