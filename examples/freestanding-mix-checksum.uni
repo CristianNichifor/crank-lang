@@ -1,0 +1,19 @@
+module demo.freestanding_mix_checksum
+
+// Mix a 64-bit state over a counted loop. Every operation wraps, is bitwise,
+// or shifts by a literal below the width, so a --no-trap build accepts it.
+export fn mix_checksum(seed: u64, rounds: u64) -> u64 {
+    mut state = seed ^ 1469598103934665603
+    mut i: u64 = 0
+    while i != rounds {
+        state = wrapping_mul(state ^ (i & 255), 1099511628211)
+        state = state ^ (state >> 29)
+        i = wrapping_add(i, 1)
+    }
+    return state
+}
+
+fn main() -> i32 {
+    if mix_checksum(0, 0) != 1469598103934665603 { return 1 }
+    return 0
+}

@@ -25,8 +25,8 @@ WASM_PAGE_BYTES = 65536
 def validate_profile(profile, target):
     if profile not in PROFILES:
         raise ValueError(f"Unknown resource profile: {profile}")
-    if profile == "freestanding" and target != "wasm":
-        raise ValueError("The freestanding profile requires --target wasm")
+    if profile == "freestanding" and target not in {"wasm", "native"}:
+        raise ValueError("The freestanding profile requires --target wasm or --target native")
 
 
 def validate_wasm_memory_pages(pages, target):

@@ -1,0 +1,105 @@
+"""Native freestanding objects and the no-trap build rule (kernel slice K0).
+
+A native freestanding build emits one relocatable object with no libc calls.
+The object is checked by artifact: `nm -u` may list only the four memory
+routines a freestanding C compiler may call itself (C11 5.1.2.1, GCC and Clang
+document the same contract). A no-trap build rejects at compile time every
+operation whose emitted check would trap (E720), so the object also holds no
+trap instruction.
+"""
+
+import json
+import re
+import subprocess
+from pathlib import Path
+
+from frontend import Fault
+
+FREESTANDING_NATIVE_ARTIFACT = "module.freestanding.json"
+# Symbols the C compiler may emit calls to even under -ffreestanding -fno-builtin.
+COMPILER_ENVIRONMENT_SYMBOLS = frozenset({"memcpy", "memset", "memmove", "memcmp"})
+HOSTED_MAIN = "#ifndef __wasm__\nint main(void) { return uni_run(); }\n#endif"
+TRAP_SITE = re.compile(r"\buni_trap\(|\buni_index\(|\buni_range\(|\buni_checked_(\w+?)_(\w+)\(")
+
+
+INTEGER_BITS = {"u8": 8, "u16": 16, "u32": 32, "u64": 64, "usize": 64,
+                 "i8": 8, "i16": 16, "i32": 32, "i64": 64, "isize": 64}
+
+
+def proven_operator(node, type_name):
+    """True when a literal right operand proves a shift or division cannot trap.
+
+    Only a no-trap build asks, so hosted emission is unchanged."""
+    right = node.children[1]
+    if type_name not in INTEGER_BITS or right.kind != "literal" or type(right.value) is not int:
+        return False
+    if node.value == ">>":
+        return 0 <= right.value < INTEGER_BITS[type_name]
+    if node.value in {"/", "%"}:
+        return right.value > 0 and (type_name.startswith("u") or right.value != -1)
+    return False
+
+
+def reject_trap_site(text, node):
+    """Raise E720 when an emitted line holds a check that traps."""
+    match = TRAP_SITE.search(text)
+    if match is None:
+        return
+    if match.group(0).startswith("uni_index"):
+        operation, spelling = "index", "an index the checker proves in range"
+    elif match.group(0).startswith("uni_range"):
+        operation, spelling = "slice range", "a range the checker proves in bounds"
+    elif match.group(1):
+        operation = f"checked {match.group(1)} {match.group(2)}"
+        spelling = "a wrapping form, or operands the checker proves cannot overflow"
+    else:
+        operation, spelling = "runtime check", "a form the checker proves cannot fail"
+    token = node.token if node is not None else None
+    raise Fault("E720", f"{operation} can trap in a --no-trap build and is not proven safe; "
+                        f"use {spelling}", token)
+
+
+def build_freestanding_native(emitter, source, manifest, compiler, output, optimize, *, no_trap=False):
+    """Compile the freestanding C to one object and verify it by artifact."""
+    if source.count(HOSTED_MAIN) > 1:
+        raise ValueError("unexpected native entry shape")
+    source = source.replace(HOSTED_MAIN, "")
+    output.mkdir(parents=True, exist_ok=True)
+    cfile, obj = output / "module.c", output / "module.o"
+    cfile.write_text(source)
+    # The preprocessor's dependency list names every header the build includes.
+    depends = subprocess.run([compiler, "-std=gnu11", "-ffreestanding", "-M", str(cfile)], check=True,
+                             capture_output=True, text=True, timeout=60).stdout
+    headers = sorted(Path(word).name for word in depends.replace("\\\n", " ").split()[1:]
+                     if word != str(cfile))
+    if headers:
+        raise ValueError("E721: hosted header reachable in a native freestanding build: " + ", ".join(headers))
+    (output / "module.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    command = [compiler, "-std=gnu11", "-O2" if optimize else "-O1", "-ffreestanding", "-fno-builtin",
+               "-nostdlib", "-fno-stack-protector", "-fno-asynchronous-unwind-tables",
+               "-Wno-unused-function", "-c", str(cfile), "-o", str(obj)]
+    subprocess.run(command, check=True, capture_output=True, text=True, timeout=120)
+    undefined = subprocess.run(["nm", "-u", str(obj)], check=True, capture_output=True, text=True).stdout.split()
+    undefined = sorted(set(word for word in undefined if word != "U"))
+    hosted_symbols = [name for name in undefined if name not in COMPILER_ENVIRONMENT_SYMBOLS]
+    if hosted_symbols:
+        raise ValueError("E721: hosted symbol reachable in a native freestanding build: "
+                         + ", ".join(hosted_symbols))
+    disassembly = subprocess.run(["objdump", "-d", "--no-show-raw-insn", str(obj)], check=True,
+                                 capture_output=True, text=True).stdout
+    trap_instructions = len(re.findall(r"\t(ud2|brk|udf)\b", disassembly))
+    if no_trap and trap_instructions:
+        raise ValueError(f"no-trap object holds {trap_instructions} trap instructions")
+    evidence = {
+        "format": "unified.native-freestanding.v1",
+        "no_trap": no_trap,
+        "command": [Path(arg).name if arg == str(cfile) or arg == str(obj) or arg == compiler else arg
+                    for arg in command],
+        "undefined_symbols": undefined,
+        "allowed_environment_symbols": sorted(COMPILER_ENVIRONMENT_SYMBOLS),
+        "trap_instructions": trap_instructions,
+        "reachable_functions": (emitter.reachability or {}).get("reachable_functions"),
+    }
+    path = output / FREESTANDING_NATIVE_ARTIFACT
+    path.write_text(json.dumps(evidence, indent=2) + "\n")
+    return [cfile, obj, output / "module.json", path]

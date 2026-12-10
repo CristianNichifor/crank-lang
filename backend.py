@@ -22,6 +22,7 @@ from backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constr
 from backend_access import plan_index, plan_range
 from backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast
 from compiler_profile import phase
+from native_freestanding import build_freestanding_native, proven_operator, reject_trap_site
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
                               has_wasm_evidence, prepare_freestanding, validate_profile, validate_wasm_memory_pages,
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
@@ -110,7 +111,11 @@ class CBackend:
     def fresh(self, prefix="v"):
         self.counter += 1
         return f"u_{prefix.replace('@', '_')}_{self.counter}"
-    def line(self, text): self.lines.append("    " * self.indent + text)
+    no_trap = False
+    trap_site = None
+    def line(self, text):
+        if self.no_trap: reject_trap_site(text, self.trap_site)
+        self.lines.append("    " * self.indent + text)
     def ctype(self, ty):
         if ty.name in CTYPES: return CTYPES[ty.name]
         if ty in self.types: return self.types[ty][0]
@@ -516,6 +521,7 @@ class CBackend:
             elif id(n) in self.call_count_sums:
                 # Wrapping, so even the unreachable overflow stays defined.
                 result = f"({self.ctype(ty)})((uni_u64){a} + (uni_u64){b})"
+            elif self.no_trap and proven_operator(n, ty.name): result = f"({a} {n.value} {b})"
             else: result = self.arithmetic(n.value, a, b, ty)
             return self.temporary(ty, result)
         if k == "call": return self.call(n)
@@ -1164,6 +1170,7 @@ class CBackend:
             self.destroy(owner.value, owner.ty)
 
     def stmt(self, n):
+        if self.no_trap: self.trap_site = n
         scope = self.scopes.current
         start = scope.mark()
         self.emit_statement(n)
@@ -1591,7 +1598,8 @@ NATIVE_ALLOC_PROFILE = False
 
 def build(checker, output, target="both", optimize=False, *, native_artifact=None,
           profile="hosted", wasm_memory_pages=None, native_lto="none",
-          foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None):
+          foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
+          no_trap=False):
     if target not in {"both", "native", "wasm"}:
         raise ValueError(f"Unknown build target: {target}")
     target_cpu_option(target_cpu, target, optimize)
@@ -1640,11 +1648,15 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     compiler=shutil.which("clang")
     if not compiler: raise ValueError("clang is required for compilation")
     emitter=CBackend(checker, profile=profile, _owned_lowering=_owned_lowering)
+    emitter.no_trap = no_trap
     with phase("emission"):
         source,manifest=emitter.generate()
     if native_artifact in {"exe", "both"} and "__run" not in manifest:
         raise ValueError(f"--native-artifact {native_artifact} requires a main entry point")
     output = Path(output).resolve()
+    if profile == "freestanding" and target == "native":
+        return build_freestanding_native(emitter, source, manifest, compiler, output, optimize,
+                                         no_trap=no_trap), manifest
     if foreign or foreign_inputs:
         staging_parent = output.parent
         while not staging_parent.is_dir():

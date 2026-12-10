@@ -7,8 +7,9 @@ a stack-usage proof or a real-time guarantee.
 ## Build contract
 
 Use `--profile freestanding --target wasm`, with either the direct or Clang Wasm
-backend. The default profile remains `hosted`. Native and combined targets reject
-the freestanding profile rather than silently producing a hosted executable.
+backend, or `--target native` for a relocatable object (below). The default
+profile remains `hosted`. The combined target rejects the freestanding profile
+rather than silently producing a hosted executable.
 
 The profile starts from public exports, the main entry point and test entry
 points in concrete typed IR. It includes their transitive callees, checking all
@@ -32,6 +33,31 @@ The build checks the emitted Wasm structurally for zero imports and absence of
 `module.json` as the export manifest. The evidence includes the profile, roots,
 reachable and excluded functions, and artifact checks. It is evidence for the
 specific emitted artifact, not a general proof about arbitrary Wasm extensions.
+
+## Native freestanding objects and `--no-trap` (kernel slice K0)
+
+`--profile freestanding --target native` emits `module.c` and one object,
+`module.o`, compiled with `-std=gnu11 -ffreestanding -fno-builtin -nostdlib`
+and no `main`. The build checks the artifact and writes
+`module.freestanding.json`:
+
+- the preprocessor's dependency list names no header (E721 otherwise);
+- `nm -u module.o` lists nothing outside `memcpy`, `memset`, `memmove` and
+  `memcmp`, the routines a freestanding C compiler may call itself (E721
+  otherwise);
+- `trap_instructions` counts `ud2`/`brk`/`udf` in `objdump -d`.
+
+`--no-trap` (Clang backends) makes every operation whose emitted check could
+trap a compile error, E720, unless the compiler proves it safe. Proven today:
+an operation the backend already emits without a check, a right shift by an
+integer literal below the width, and a division or remainder by a positive
+integer literal (not `-1` for signed types). A no-trap native object must
+then hold zero trap instructions; the build fails otherwise.
+`examples/freestanding-mix-checksum.uni` builds this way; the shifting
+checksum `examples/freestanding-kernel.uni` is rejected at its unproven `<<`.
+Not yet: the direct Wasm backend under `--no-trap`, and the
+`math.checked_*`/`saturating_*`/`slices.at` spellings, which belong to the
+numerics design.
 
 ## What the boundary does not promise
 
