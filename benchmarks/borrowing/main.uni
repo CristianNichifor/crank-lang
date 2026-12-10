@@ -1,6 +1,6 @@
 module benchmarks.borrowing
 
-import core.map.{Map,new_in,add_in,get_ref,get_key_ref}
+import core.map.{Map,new_in,add_in,get_ref,find_key,key_bytes}
 import core.owned_list.{List,with_capacity_in,push,as_slice}
 import core.text.{Text,as_bytes}
 import core.arena_text.{from_slice}
@@ -41,12 +41,12 @@ fn read_phase(map: ref Map(Parcel), list: ref List(Parcel), rounds: usize) -> !u
         // Both result references are simultaneously live, as are their Text views.
         let first = try get_ref(Parcel,map,query)
         let second = try get_ref(Parcel,map,other_query)
-        let stored_key = try get_key_ref(Parcel,map,query)
+        let stored_key = key_bytes(Parcel,map,try find_key(Parcel,map,query))
         digest = fold(digest,first.serial as u64)
         digest = bytes_digest(digest,as_bytes(first.label))
         digest = fold(digest,second.serial as u64)
         digest = bytes_digest(digest,as_bytes(second.label))
-        digest = bytes_digest(digest,as_bytes(stored_key))
+        digest = bytes_digest(digest,stored_key)
         if iteration % 16 == 0 {
             for parcel in parcels {
                 digest = fold(digest,parcel.serial as u64)
@@ -84,12 +84,12 @@ fn read_phase_clone(map: ref Map(Parcel), list: ref List(Parcel), rounds: usize)
         // Both result references are simultaneously live, as are their Text views.
         let first = try get_ref(Parcel,map,query)
         let second = try get_ref(Parcel,map,other_query)
-        let stored_key = try get_key_ref(Parcel,map,query)
+        let stored_key = key_bytes(Parcel,map,try find_key(Parcel,map,query))
         digest = fold(digest,first.serial as u64)
         digest = try bytes_digest_clone(digest,as_bytes(first.label))
         digest = fold(digest,second.serial as u64)
         digest = try bytes_digest_clone(digest,as_bytes(second.label))
-        digest = try bytes_digest_clone(digest,as_bytes(stored_key))
+        digest = try bytes_digest_clone(digest,stored_key)
         if iteration % 16 == 0 {
             for parcel in parcels {
                 digest = fold(digest,parcel.serial as u64)

@@ -1,7 +1,7 @@
 module examples.borrowed_lookup
 
 import core.text.{Text,from_slice,as_bytes}
-import core.map.{Map,new,add,get_ref,get_key_ref}
+import core.map.{Map,new,add,get_ref,find_key,key_bytes}
 
 fn missing_error() -> !void { return fail("key not found") }
 
@@ -21,11 +21,12 @@ fn work() -> !usize {
     let first = try get_ref(Text,table,[1]u8{97})
     let second = try get_ref(Text,table,[1]u8{97})
     let empty_ref = try get_ref(Text,table,[1]u8{98})
-    let stored_key = try get_key_ref(Text,table,[1]u8{97})
+    let stored_span = try find_key(Text,table,[1]u8{97})
+    let stored_key = key_bytes(Text,table,stored_span)
     assert_eq(live_allocations(),before)
     assert_eq(as_bytes(first),as_bytes(second))
     assert_eq(as_bytes(empty_ref).len,0)
-    assert_eq(as_bytes(stored_key),[1]u8{97})
+    assert_eq(stored_key,[1]u8{97})
     assert(check_missing(table) == missing_error())
     return as_bytes(first).len
 }
