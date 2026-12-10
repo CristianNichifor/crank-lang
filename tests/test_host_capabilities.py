@@ -34,7 +34,7 @@ DENIED = ROOT / 'tests/exit/host-stream-denied.uni'
 BACKENDS = ('interpreter', 'native', 'wasm', 'direct-wasm')
 FILES = ROOT / 'tests/fixtures/host-files.uni'
 FILES_DENIED = ROOT / 'tests/exit/host-files-denied.uni'
-FILE_BACKENDS = ('interpreter', 'native')
+FILE_BACKENDS = BACKENDS
 
 
 class HostCapabilityTests(unittest.TestCase):

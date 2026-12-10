@@ -532,8 +532,8 @@ with `file open failed` (missing file, denied by the OS, or a NUL byte in the
 path) or `file write failed`. `write_file` creates or truncates. Reads share
 the stdin read-all loop and its 64 MiB ceiling. The `read_host_file` and
 `write_host_file` intrinsics are reserved to `core.*` modules (E204).
-The interpreter and native targets implement `core.fs`; Wasm targets reject it
-at build time for now.
+On Wasm, `core.fs` imports `env.file_open`, `file_read`, `file_write` and
+`file_close` (HOST-ABI.md) only when a program calls it.
 `buffer(T, usize)`, `buffer_fill(usize, value)`, `buffer_reserve(Item, usize)`
 and `clone` explicitly allocate; their allocator has
 process/Wasm-instance lifetime. A per-allocation 64 MiB ceiling provides predictable

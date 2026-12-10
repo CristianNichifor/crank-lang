@@ -13,6 +13,10 @@ IMPORTS = {
     "read": (("i32", "i32"), "i32"),
     "write_bytes": (("i32", "i32"), "i32"),
     "write_error": (("i32", "i32"), "i32"),
+    "file_open": (("i32", "i32", "i32"), "i32"),
+    "file_read": (("i32", "i32", "i32"), "i32"),
+    "file_write": (("i32", "i32", "i32"), "i32"),
+    "file_close": (("i32",), "i32"),
 }
 
 
@@ -50,8 +54,14 @@ def install_io_imports(backend):
             needed.add("read")
             backend.intern_string("input read failed", node)
             backend.intern_string("allocation failed", node)
-        elif name in {"read_host_file", "write_host_file"}:
-            raise NotImplementedError("core.fs is not available on the Direct Wasm backend yet")
+        elif name == "read_host_file":
+            needed.update({"file_open", "file_read", "file_close"})
+            for text in ("file open failed", "input read failed", "allocation failed"):
+                backend.intern_string(text, node)
+        elif name == "write_host_file":
+            needed.update({"file_open", "file_write", "file_close"})
+            for text in ("file open failed", "file write failed"):
+                backend.intern_string(text, node)
         elif name in {"write_stdout", "write_stderr"}:
             needed.add("write_bytes" if name == "write_stdout" else "write_error")
             backend.intern_string("output write failed", node)
@@ -148,14 +158,23 @@ def set_error(backend, out, ty, message):
 
 
 def install_io_helpers(backend):
-    if "read" not in backend.io_imports:
-        return
-    # read_all(zeroed result pointer, one scratch byte for the final EOF probe).
+    if "read" in backend.io_imports:
+        backend.read_all = read_all_helper(backend, backend.io_imports["read"], with_handle=False)
+    if "file_read" in backend.io_imports:
+        backend.read_all_file = read_all_helper(backend, backend.io_imports["file_read"], with_handle=True)
+
+
+def read_all_helper(backend, read_import, with_handle):
+    # read_all(zeroed result pointer, one scratch byte for the final EOF probe
+    # [, host file handle passed first to every read]).
     buffer_ty = Ty("buffer", Ty("u8"))
     ty = Ty("error", buffer_ty)
-    out, probe, data, used, capacity, fresh, count = range(7)
+    extra = int(with_handle)
+    out, probe = 0, 1
+    data, used, capacity, fresh, count = range(2 + extra, 7 + extra)
+    source = local_get(2) if with_handle else b""
     alloc = backend.allocator
-    read = call(backend.io_imports["read"])
+    read = call(read_import)
     release = local_get(data) + call(alloc.release)
 
     def fail(message):
@@ -164,7 +183,7 @@ def install_io_helpers(backend):
     code = OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
     code += local_get(used) + local_get(capacity) + OP["i32.eq"] + OP["if"] + BLOCK_VOID
     code += local_get(capacity) + const(CAP, "i32") + OP["i32.eq"] + OP["if"] + BLOCK_VOID
-    code += local_get(probe) + const(1, "i32") + read + local_tee(count) + OP["i32.eqz"] + OP["br_if"] + uleb(3)
+    code += source + local_get(probe) + const(1, "i32") + read + local_tee(count) + OP["i32.eqz"] + OP["br_if"] + uleb(3)
     code += local_get(count) + const(1, "i32") + OP["i32.gt_s"] + OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
     code += local_get(count) + const(0, "i32") + OP["i32.lt_s"] + OP["if"] + BLOCK_VOID
     code += fail("input read failed") + OP["end"] + fail("allocation failed") + OP["end"]
@@ -176,7 +195,7 @@ def install_io_helpers(backend):
     code += local_get(fresh) + local_get(data) + local_get(used) + memory_copy()
     code += release + local_get(fresh) + local_set(data) + OP["end"]
 
-    code += local_get(data) + local_get(used) + OP["i32.add"]
+    code += source + local_get(data) + local_get(used) + OP["i32.add"]
     code += local_get(capacity) + local_get(used) + OP["i32.sub"] + read + local_tee(count)
     code += const(0, "i32") + OP["i32.lt_s"] + OP["if"] + BLOCK_VOID + fail("input read failed") + OP["end"]
     code += local_get(count) + OP["i32.eqz"] + OP["br_if"] + uleb(1)
@@ -192,8 +211,35 @@ def install_io_helpers(backend):
     code += local_get(out) + local_get(used) + OP["i64.extend_i32_u"] + memory_op("i64.store", offset=payload + layout.offset("len"))
     code += local_get(out) + local_get(used) + OP["i64.extend_i32_u"] + memory_op("i64.store", offset=payload + layout.offset("capacity"))
     code += OP["else"] + release + OP["end"]
-    backend.read_all = backend.module.declare_function(("i32", "i32"), None)
-    backend.module.define_function(backend.read_all, ("i32",) * 5, code)
+    helper = backend.module.declare_function(("i32",) * (2 + extra), None)
+    backend.module.define_function(helper, ("i32",) * 5, code)
+    return helper
+
+
+def emit_file(emitter, name, args, result, ty):
+    backend = emitter.backend
+    imports = backend.io_imports
+    path_ty = args[0].attrs["resolved"]
+    code, path = emitter.capture(emitter.expr(args[0]), path_ty)
+    if name == "write_host_file":
+        data_ty = args[1].attrs["resolved"]
+        data_code, data = emitter.capture(emitter.expr(args[1]), data_ty)
+        code += data_code
+    handle = emitter.local(Ty("i32"))
+    code += emitter.zero(result, ty)
+    code += emitter.data(local_get(path), path_ty) + emitter.length(local_get(path), path_ty) + OP["i32.wrap_i64"]
+    code += const(int(name == "write_host_file"), "i32") + call(imports["file_open"]) + local_tee(handle)
+    code += const(0, "i32") + OP["i32.lt_s"] + OP["if"] + BLOCK_VOID
+    code += set_error(backend, result, ty, "file open failed") + OP["else"]
+    if name == "read_host_file":
+        code += result + emitter.slot(Ty("u8")) + local_get(handle) + call(backend.read_all_file)
+        code += local_get(handle) + call(imports["file_close"]) + OP["drop"]
+    else:
+        code += local_get(handle) + emitter.data(local_get(data), data_ty)
+        code += emitter.length(local_get(data), data_ty) + OP["i32.wrap_i64"] + call(imports["file_write"])
+        code += local_get(handle) + call(imports["file_close"]) + OP["i32.or"]
+        code += OP["if"] + BLOCK_VOID + set_error(backend, result, ty, "file write failed") + OP["end"]
+    return code + OP["end"] + result
 
 
 def emit_io(emitter, node):
@@ -211,6 +257,8 @@ def emit_io(emitter, node):
     result = emitter.slot(ty)
     if name == "read_stdin":
         return emitter.zero(result, ty) + result + emitter.slot(Ty("u8")) + call(backend.read_all) + result
+    if name in {"read_host_file", "write_host_file"}:
+        return emit_file(emitter, name, args, result, ty)
 
     source = args[0].attrs["resolved"]
     code, value = emitter.capture(emitter.expr(args[0]), source)

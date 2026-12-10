@@ -30,6 +30,12 @@ themselves; the low-level instance facade does not have manifest type informatio
 | `read` | `(i32 pointer, i32 capacity) -> i32` | Fill at most capacity bytes; return a count, zero for EOF, or a negative status for failure. |
 | `write_bytes` | `(i32 pointer, i32 length) -> i32` | Write all supplied bytes; return zero for success or nonzero for failure. |
 | `write_error` | `(i32 pointer, i32 length) -> i32` | As `write_bytes`, for standard error. Imported only by `core.io.write_stream` on the `stderr` Stream. |
+| `file_open` | `(i32 path, i32 length, i32 write) -> i32` | Open the raw-byte path for reading (write 0) or create/truncate it for writing (write 1); return a non-negative handle or a negative status. A NUL byte in the path fails. |
+| `file_read` | `(i32 handle, i32 pointer, i32 capacity) -> i32` | As `read`, from an open file. |
+| `file_write` | `(i32 handle, i32 pointer, i32 length) -> i32` | As `write_bytes`, to an open file. |
+| `file_close` | `(i32 handle) -> i32` | Close the handle; zero for success, nonzero for failure. |
+
+The four `file_*` imports exist only in modules that call `core.fs`.
 
 `write_bytes` does not return a partial-write count. Adapters backed by partial-write
 APIs must complete the write or report failure. Binary output must not pass through
@@ -40,7 +46,9 @@ program order. `print` retains its existing capability-free diagnostic behavior;
 ## JavaScript integration
 
 `instantiate(bytes, write, io)` in `wasm-runtime.mjs` accepts a text callback and
-optional `io.read(view)` / `io.write(view)` / `io.error(view)` callbacks. It returns an instance facade
+optional `io.read(view)` / `io.write(view)` / `io.error(view)` callbacks and an
+`io.files` object (`open(pathBytes, write)`, `read(handle, view)`, `write(handle, view)`,
+`close(handle)`; `wasm-node-files.mjs` is the Node adapter). It returns an instance facade
 whose exports guard against synchronous same-instance reentry. Every entry releases
 the guard in `finally`, including after traps and host exceptions. Custom hosts
 that instantiate modules themselves must enforce the same no-reentry rule: public

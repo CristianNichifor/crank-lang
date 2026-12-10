@@ -3,6 +3,7 @@ import {readFile} from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import {instantiate} from './wasm-runtime.mjs';
+import {nodeFiles} from './wasm-node-files.mjs';
 
 const [referenceDirectory, directDirectory] = process.argv.slice(2);
 if (!referenceDirectory || !directDirectory) throw new Error('Expected reference and direct artifact directories');
@@ -38,6 +39,7 @@ async function run(program, name) {
     },
     write(bytes) { output.push(Buffer.from(bytes)); return 0; },
     error(bytes) { errors.push(Buffer.from(bytes)); return 0; },
+    files: nodeFiles,
   });
   const spec = program.manifest[name];
   let result;
