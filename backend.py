@@ -25,7 +25,8 @@ from compiler_profile import phase
 from c_memory_limit import apply_memory_limit
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
                               has_wasm_evidence, prepare_freestanding, validate_profile, validate_wasm_memory_pages,
-                              validate_memory_limit, resolve_wasm_memory_pages,
+                              validate_memory_limit, resolve_wasm_memory_pages, memory_limit_pages,
+                              wasm_initial_pages,
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
                               write_profile_evidence)
 
@@ -1657,12 +1658,13 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         return artifacts, manifest
     output.mkdir(parents=True, exist_ok=True)
     preserve_previous = target in {"wasm", "both"} and has_wasm_evidence(output)
-    if profile == "freestanding" or wasm_memory_pages is not None or preserve_previous:
+    wasm_limit = memory_limit if target in {"wasm", "both"} else None
+    if profile == "freestanding" or wasm_memory_pages is not None or wasm_limit is not None or preserve_previous:
         with TemporaryDirectory(dir=output, prefix=".wasm-build-") as staging:
             staged = _build_artifacts(emitter, source, manifest, compiler, Path(staging),
                                       target, optimize, native_artifact, debug_dir=output,
                                       wasm_memory_pages=wasm_memory_pages, native_lto=native_lto,
-                                      target_cpu=target_cpu)
+                                      target_cpu=target_cpu, memory_limit=wasm_limit)
             from native_build import publish_cache
             publish_cache(staging, output)
             artifacts = [artifact.replace(output / artifact.name) for artifact in staged]
@@ -1673,7 +1675,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if target in {"wasm", "both"}:
         if profile == "hosted":
             (output / PROFILE_ARTIFACT).unlink(missing_ok=True)
-        if wasm_memory_pages is None:
+        if wasm_memory_pages is None and wasm_limit is None:
             (output / MEMORY_ARTIFACT).unlink(missing_ok=True)
     return artifacts, manifest
 
@@ -1742,7 +1744,7 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
 
 def _build_artifacts(emitter, source, manifest, compiler, output, target, optimize,
                      native_artifact, *, debug_dir=None, wasm_memory_pages=None, native_lto="none",
-                     foreign_objects=(), foreign_inputs=(), target_cpu=None):
+                     foreign_objects=(), foreign_inputs=(), target_cpu=None, memory_limit=None):
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
     (output/"module.ir.json").write_text(json.dumps(emitter.ir.dump(),indent=2)+"\n")
@@ -1833,6 +1835,13 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
                         *(f'-Wl,--export={v["symbol"]}' for v in manifest.values())]
         if emitter.region_only and wasm_memory_pages is None:
             wasm_command.append("-Wl,--no-growable-memory")
+        if memory_limit is not None:
+            # A sizing link: wasm-ld's default initial memory is the stack and
+            # static data rounded up to pages, which the heap reserve adds to.
+            with phase("Clang Wasm compile/link"):
+                subprocess.run([*wasm_command, "-o", str(dest)], check=True,
+                               capture_output=True, text=True, timeout=60)
+            wasm_memory_pages = memory_limit_pages(memory_limit, wasm_initial_pages(dest.read_bytes()))
         if wasm_memory_pages is not None:
             size = wasm_memory_pages * WASM_PAGE_BYTES
             wasm_command.extend([f"-Wl,--initial-memory={size}", f"-Wl,--max-memory={size}"])

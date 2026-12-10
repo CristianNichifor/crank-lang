@@ -18,7 +18,7 @@ from wasm_abi import SCALARS, is_aggregate, signature, align, STACK_TOP, MEMORY_
 from backend_cleanup import DestructionPlans
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
                               has_wasm_evidence, prepare_freestanding, validate_profile, validate_wasm_memory_pages,
-                              validate_memory_limit, resolve_wasm_memory_pages,
+                              validate_memory_limit, resolve_wasm_memory_pages, memory_limit_pages, static_pages,
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
                               write_profile_evidence)
 import wasm_numeric
@@ -281,6 +281,9 @@ class DirectWasmBackend:
             # Intern formatting data and declare imports before fixing the heap base
             # and reserving indices for allocator, I/O and language functions.
             install_io_imports(self)
+        if self.memory_limit is not None:
+            # Static data ends at pool_end, above the stack below STACK_TOP.
+            self.wasm_memory_pages = memory_limit_pages(self.memory_limit, static_pages(align(self.pool_end)))
         if self.memory or self.wasm_memory_pages is not None:
             pages = max(MEMORY_PAGES, (self.pool_end + WASM_PAGE_BYTES - 1) // WASM_PAGE_BYTES)
             maximum = None if self.needs_allocator and not self.region_only else pages
@@ -778,6 +781,7 @@ def build(checker, output, *, profile="hosted", wasm_memory_pages=None, memory_l
     from compiler_profile import phase
     with phase("Direct Wasm emission"):
         binary, manifest = emitter.generate()
+    wasm_memory_pages = emitter.wasm_memory_pages
     if profile == "freestanding":
         profile_verified = verify_freestanding_wasm(binary, fixed_memory=emitter.region_only)
     if wasm_memory_pages is not None:

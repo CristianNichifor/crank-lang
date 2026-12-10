@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from resource_profile import memory_limit_pages, parse_memory_limit, resolve_wasm_memory_pages
+from resource_profile import memory_limit_pages, parse_memory_limit, resolve_wasm_memory_pages, static_pages
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures"
@@ -84,23 +84,25 @@ class MemoryLimitDifferential(unittest.TestCase):
 
 class MemoryLimitWasmPages(unittest.TestCase):
     def test_formula(self):
-        self.assertEqual(memory_limit_pages(1), 3)
-        self.assertEqual(memory_limit_pages(32 << 10), 3)
-        self.assertEqual(memory_limit_pages((32 << 10) + 1), 4)
-        self.assertEqual(memory_limit_pages(1 << 20), 34)
-        self.assertEqual(memory_limit_pages(4 << 30), 65536)
+        self.assertEqual(memory_limit_pages(1, 2), 3)
+        self.assertEqual(memory_limit_pages(32 << 10, 2), 3)
+        self.assertEqual(memory_limit_pages((32 << 10) + 1, 2), 4)
+        self.assertEqual(memory_limit_pages(1 << 20, 2), 34)
+        self.assertEqual(memory_limit_pages(1 << 20, 5), 37)
+        self.assertEqual(memory_limit_pages(4 << 30, 2), 65536)
+        self.assertEqual(static_pages(65536), 1)
+        self.assertEqual(static_pages(65537), 2)
 
     def test_resolve(self):
         self.assertEqual(resolve_wasm_memory_pages(7, None, "wasm"), 7)
-        self.assertEqual(resolve_wasm_memory_pages(None, 1 << 20, "wasm"), 34)
-        self.assertIsNone(resolve_wasm_memory_pages(None, 1 << 20, "native"))
+        self.assertIsNone(resolve_wasm_memory_pages(None, 1 << 20, "wasm"))
         with self.assertRaises(ValueError):
             resolve_wasm_memory_pages(7, 1 << 20, "wasm")
 
-    def build(self, *options):
+    def build(self, *options, source=FIXTURES / "memory-limit.uni", backend="direct"):
         with tempfile.TemporaryDirectory() as folder:
-            result = subprocess.run([sys.executable, str(ROOT / "uni.py"), "build", str(FIXTURES / "memory-limit.uni"),
-                                     "--target", "wasm", "--wasm-backend", "direct", "-o", folder, *options],
+            result = subprocess.run([sys.executable, str(ROOT / "uni.py"), "build", str(source),
+                                     "--target", "wasm", "--wasm-backend", backend, "-o", folder, *options],
                                     capture_output=True, text=True, timeout=120, cwd=ROOT)
             memory = Path(folder) / "module.memory.json"
             return result, json.loads(memory.read_text()) if memory.exists() else None
@@ -109,6 +111,20 @@ class MemoryLimitWasmPages(unittest.TestCase):
         result, memory = self.build("--memory-limit", "1MiB")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((memory["initial_pages"], memory["max_pages"]), (34, 34))
+
+    def test_static_data_past_one_page_is_provisioned(self):
+        # 200 KB of string data sits above the 64 KiB stack: four static pages.
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "static.uni"
+            source.write_text('fn main() {\n    with IO = IO {} {\n        print("' + "x" * 200_000
+                              + '".len)\n    }\n}\n')
+            backends = ["direct"] + (["clang"] if shutil.which("clang") else [])
+            for backend in backends:
+                with self.subTest(backend=backend):
+                    result, memory = self.build("--memory-limit", "64KiB", source=source, backend=backend)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertGreaterEqual(memory["initial_pages"], 4 + 2)
+                    self.assertEqual(memory["initial_pages"], memory["max_pages"])
 
     def test_page_option_is_deprecated(self):
         result, memory = self.build("--wasm-memory-pages", "4")

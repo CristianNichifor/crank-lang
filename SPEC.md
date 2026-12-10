@@ -541,10 +541,13 @@ Direct Wasm. The value is an integer with an optional unit: `B`, `KiB`, `MiB`,
   is handled by `try` or `catch` at that line like any other failure. Nothing
   traps and no failure is deferred.
 - Wasm pages: on a Wasm target the limit fixes linear memory (initial = maximum)
-  to `2 + ceil(2 * limit / 65536)` pages, at most 65536. The two fixed pages hold
-  the 64 KiB stack and up to 64 KiB of static data; the heap reserve doubles the
-  limit because every live block also carries a 16-byte allocator header. The
-  page count is recorded in `module.memory.json`.
+  to `static_pages + ceil(2 * limit / 65536)` pages, at most 65536.
+  `static_pages` is the module's own stack and static data as built, everything
+  below its heap base rounded up to whole pages (Direct Wasm: the 64 KiB stack
+  plus its data pool; Clang Wasm: the initial memory wasm-ld lays out for stack
+  and data). The heap reserve doubles the limit because every live block also
+  carries a 16-byte allocator header. The page count is recorded in
+  `module.memory.json`.
 - `--wasm-memory-pages N` is deprecated: it keeps its meaning (fix memory to N
   pages, with no byte accounting), prints a note pointing to `--memory-limit`,
   and combining it with `--memory-limit` is a usage error.

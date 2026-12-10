@@ -54,26 +54,41 @@ def parse_memory_limit(text):
 
 
 # --memory-limit on a Wasm target fixes linear memory to
-#   MEMORY_LIMIT_FIXED_PAGES + ceil(2 * limit / 65536) pages (at most 65536):
-# two fixed pages hold the 64 KiB stack and up to 64 KiB of static data, and
-# the heap reserve doubles the limit because every live block of at least 16
-# charged bytes also carries a 16-byte allocator header.
-MEMORY_LIMIT_FIXED_PAGES = 2
-
-
-def memory_limit_pages(limit):
+#   static_pages + ceil(2 * limit / 65536) pages (at most 65536),
+# where static_pages covers the module's own stack and static data as built
+# (everything below the heap base, rounded up to whole pages). The heap
+# reserve doubles the limit because every live block of at least 16 charged
+# bytes also carries a 16-byte allocator header.
+def memory_limit_pages(limit, static_pages):
     """Wasm linear-memory pages derived from a --memory-limit byte bound."""
     validate_memory_limit(limit)
-    return min(65536, MEMORY_LIMIT_FIXED_PAGES + -(-2 * limit // WASM_PAGE_BYTES))
+    if type(static_pages) is not int or static_pages < 1:
+        raise ValueError("static_pages must be a positive page count")
+    return min(65536, static_pages + -(-2 * limit // WASM_PAGE_BYTES))
+
+
+def static_pages(heap_base):
+    """Whole pages below a heap base: the stack and static data a module occupies."""
+    return -(-heap_base // WASM_PAGE_BYTES)
 
 
 def resolve_wasm_memory_pages(pages, limit, target):
-    """The page count a Wasm build fixes: --wasm-memory-pages as given, or derived from --memory-limit."""
+    """The page count fixed before emission: --wasm-memory-pages as given.
+
+    --memory-limit pages depend on the built module's static size, so the
+    backend derives them after layout with memory_limit_pages."""
     if pages is not None and limit is not None:
         raise ValueError("--wasm-memory-pages and --memory-limit cannot be combined; use --memory-limit")
-    if limit is None or target not in {"wasm", "both"}:
-        return pages
-    return memory_limit_pages(limit)
+    return pages
+
+
+def wasm_initial_pages(binary):
+    """Initial pages of the one local memory a linked module declares."""
+    memory = _Reader(_sections(binary).get(5, b"\0"))
+    if memory.leb() != 1:
+        raise ValueError("expected one local memory")
+    memory.leb()  # Limits flags.
+    return memory.leb()
 
 
 def validate_memory_limit(limit):
