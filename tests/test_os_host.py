@@ -53,6 +53,45 @@ process.exitCode = status;
 """
 
 
+RACE_PROGRAM = """import core.host.{Host, stdio}
+fn failed() -> !void { return fail("host query failed") }
+fn show(host: ref Host) -> !void using IO {
+    mut space = try arena(256)
+    let value = try os.env(host, mut space, "RACE")
+    try write_stdout(value)
+    print("")
+    return
+}
+fn main(host: Host) -> !void {
+    with IO = stdio(host) {
+        if show(host) == failed() { print("host query failed") }
+    }
+    assert_eq(live_allocations(), 0)
+    return
+}
+"""
+# The env value is read once to size and once to fill; answers comes from a list
+# (the last repeats) or, with "grow", lengthens on every read.
+RACE_RUNNER = """
+import {instantiate} from %s;
+import {readFileSync} from 'node:fs';
+const [path, mode] = process.argv.slice(1);
+const answers = ['ab', 'abc'];
+let reads = 0;
+const env = {};
+Object.defineProperty(env, 'RACE', {enumerable: true, get() {
+  reads += 1;
+  return mode === 'grow' ? 'x'.repeat(reads) : answers[Math.min(reads - 1, answers.length - 1)];
+}});
+const out = [];
+const instance = await instantiate(readFileSync(path), text => out.push(Buffer.from(text)),
+  {env, write: view => { out.push(Buffer.from(view)); return 0; }});
+const status = instance.exports.uni_run();
+process.stdout.write(Buffer.concat(out));
+process.exitCode = status;
+"""
+
+
 def build(source, out, *extra):
     return subprocess.run([sys.executable, str(ROOT / "uni.py"), "build", str(source), "-o", str(out), *extra],
                           capture_output=True, text=True, timeout=300)
@@ -94,6 +133,20 @@ class OsHost(unittest.TestCase):
                 run = subprocess.run(["node", "--input-type=module", "-e", runner, str(out / "module.wasm"),
                                       json.dumps(dict(ENV)), *ARGS], capture_output=True)
                 self.assertEqual((run.returncode, run.stdout), (0, EXPECTED), run.stderr)
+
+    def test_wasm_host_answer_change_is_resized(self):
+        source = self.dir / "race.uni"
+        source.write_text(RACE_PROGRAM)
+        runner = RACE_RUNNER % json.dumps((ROOT / "wasm-runtime.mjs").as_uri())
+        for backend in ("clang", "direct"):
+            out = self.dir / f"race-{backend}"
+            result = build(source, out, "--target", "wasm", "--wasm-backend", backend)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for mode, expected in (("settle", b"abc\n"), ("grow", b"host query failed\n")):
+                with self.subTest(backend=backend, mode=mode):
+                    run = subprocess.run(["node", "--input-type=module", "-e", runner, str(out / "module.wasm"), mode],
+                                         capture_output=True)
+                    self.assertEqual((run.returncode, run.stdout), (0, expected), run.stderr)
 
     def test_wasi(self):
         for backend in ("clang", "direct"):
