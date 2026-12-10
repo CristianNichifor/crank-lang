@@ -169,7 +169,7 @@ class DirectWasmBackend:
                             "arena", "arena_from_slice", "arena_reserve", "arena_remaining", "arena_reset",
                             "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity"}
         allocation_calls |= BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS
-        supported = {"identity_token", "assert", "assert_eq", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "view", "fail", "buffer_capacity"} | allocation_calls
+        supported = {"identity_token", "assert", "assert_eq", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "count_trailing_zeros", "count_leading_zeros", "view", "fail", "buffer_capacity"} | allocation_calls
         def expression(n):
             if n.kind not in expressions:
                 self.fail(n, f"unsupported expression {n.kind}")
@@ -570,6 +570,8 @@ class FunctionEmitter:
                 code += local_get(source) + memory_op("i32.load", offset=layout.offset("data"))
                 return code + local_get(at) + OP["i32.wrap_i64"] + OP["i32.add"] + memory_op("i64.load")
             code = self.eager(args)
+            if name in {"count_trailing_zeros", "count_leading_zeros"}:
+                return code + OP["i64.ctz" if name == "count_trailing_zeros" else "i64.clz"] + OP["i32.wrap_i64"]
             if name in {"wrapping_add", "wrapping_mul"}: return code + OP["i64.add" if name == "wrapping_add" else "i64.mul"]
             if name in self.backend.functions: return code + call(self.backend.functions[name])
             if name == "identity_token": return self.backend.emit_identity_token()

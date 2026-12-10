@@ -754,6 +754,10 @@ class CBackend:
         if name in {"wrapping_add", "wrapping_mul"}:
             a, b = self.eager(args)
             return self.temporary(ty, f"(uni_u64)((uni_u64)({a}) {'+' if name == 'wrapping_add' else '*'} (uni_u64)({b}))")
+        if name in {"count_trailing_zeros", "count_leading_zeros"}:
+            word = self.temporary(Ty("u64"), f"(uni_u64)({self.eager(args)[0]})")
+            # The builtins are undefined for zero.
+            return self.temporary(ty, f"(uni_u32)({word} ? __builtin_{'ctzll' if name == 'count_trailing_zeros' else 'clzll'}({word}) : 64)")
         if name == "load_u64_le":
             source, at = self.eager(args)
             source, at = self.temporary(self.ty(args[0]), source), self.temporary(Ty("u64"), f"(uni_u64)({at})")

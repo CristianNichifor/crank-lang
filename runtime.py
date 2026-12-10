@@ -919,6 +919,10 @@ class Interpreter:
         if name in {"wrapping_add", "wrapping_mul"}:
             a, b = [self.expr(arg) for arg in args]
             return (a + b if name == "wrapping_add" else a * b) & 0xFFFFFFFFFFFFFFFF
+        if name in {"count_trailing_zeros", "count_leading_zeros"}:
+            word = self.expr(args[0])
+            if name == "count_leading_zeros": return 64 - word.bit_length()
+            return (word & -word).bit_length() - 1 if word else 64
         if name == "load_u64_le":
             source, at = [self.expr(arg) for arg in args]
             if not 0 <= at <= len(source) - 8:

@@ -32,7 +32,7 @@ _ALLOCATOR_MUTATION = frozenset({'allocator_reserve', 'allocator_bytebuf_with_ca
                                  'buffer_swap_remove', 'bytebuf_reserve',
                                  'bytebuf_append_slice', 'bytebuf_clear'})
 _KNOWN_INTRINSICS = frozenset({
-    'view', 'fail', 'assert', 'assert_eq', 'sqrt', 'wrapping_add', 'wrapping_mul', 'load_u64_le', 'buffer', 'identity_token',
+    'view', 'fail', 'assert', 'assert_eq', 'sqrt', 'wrapping_add', 'wrapping_mul', 'load_u64_le', 'count_trailing_zeros', 'count_leading_zeros', 'buffer', 'identity_token',
     'live_allocations', 'buffer_capacity', 'bytebuf_len', 'bytebuf_capacity',
     'arena', 'arena_from_slice', 'arena_reserve', 'arena_remaining', 'arena_reset',
     'native_allocator', 'system_allocator', 'allocator_reserve',
