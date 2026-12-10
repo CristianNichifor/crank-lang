@@ -488,8 +488,6 @@ def check_c_operation(checker, n, operation, args):
         ty = type_operand(args[0])
         if not (plain_pointee(ty) or c_pointee(ty, c_records)):
             checker.fail("E370", f"c.null cannot address {ty}", args[0])
-        if not checker.pointer_operand:
-            checker.fail("E130", f"NullableMutPtr({ty}) has no storage yet; pass c.null directly to a foreign call", n)
         n.kind, n.value, n.children = "c_null", None, []
         n.attrs = {"type": Ty("NullableMutPtr", args=(ty,))}
         return n.attrs["type"]
@@ -509,8 +507,6 @@ def check_c_operation(checker, n, operation, args):
         if fn is None or not fn.attrs.get("callback"):
             checker.fail("E215", "c.function_of expects an extern \"C\" fn with a body", target,
                          "Declare the callback as extern \"C\" fn name(...) -> R { ... }.")
-        if not checker.pointer_operand:
-            checker.fail("E130", "A CFn value has no storage yet; pass c.function_of(name) directly to a foreign call", n)
         ty = c_function_type(fn)
         n.kind, n.value, n.children = "c_function", fn.attrs["c_symbol"], []
         n.attrs = {"type": ty, "callee": fn.value}

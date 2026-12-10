@@ -454,6 +454,44 @@ class NativeSliceFromTest(unittest.TestCase):
         self.assertIn('E371', caught.exception.stdout + caught.exception.stderr)
 
 
+STORAGE_C = r'''
+#include <stdint.h>
+int32_t call_twice(int32_t (*f)(int32_t), int32_t x) { return f(f(x)); }
+int32_t is_null(const void *p) { return p == 0; }
+'''
+
+STORAGE_PROGRAM = '''import "base:c"
+
+extern "C" type Handle;
+
+extern "C" fn call_twice(f: CFn(fn(i32) -> i32), x: i32) -> i32;
+extern "C" fn is_null(p: NullablePtr(Handle)) -> i32;
+
+extern "C" fn increment(x: i32) -> i32 {
+    return x + 1
+}
+
+fn main() {
+    unsafe {
+        let f = c.function_of(increment)
+        let h = c.null(Handle)
+        print(call_twice(f, 40))
+        print(is_null(h))
+    }
+}
+'''
+
+
+@unittest.skipUnless(CLANG, 'Clang required for native C interop')
+class NativePointerStorageTest(unittest.TestCase):
+    build = NativeCallbackTest.build
+
+    def test_cfn_and_null_pointer_bind_to_locals(self):
+        out = self.build(STORAGE_C, STORAGE_PROGRAM)
+        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.stdout.split(), ['42', '1'])
+
+
 HEADER_PROBE_C = r'''
 struct Point { double x, y; };
 struct Point make_point(double x) { struct Point p = { x, x * 2 }; return p; }

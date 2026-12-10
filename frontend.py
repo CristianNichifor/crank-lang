@@ -1124,8 +1124,6 @@ class Checker:
             if not valid_c_function_type(ty, c_layout_records(self.records)):
                 self.fail("E215", f"CFn({', '.join(map(str, ty.args))}) is not a C function type", node,
                           "CFn(fn(A..) -> R) takes C scalars, pointers, CFn and extern C types.")
-            if not self.c_boundary:
-                self.fail("E130", f"{ty} has no storage until pointer storage lands; pass c.function_of(name) directly to a foreign call", node)
             return
         declaration = self.records.get(ty.name) if not ty.args else None
         if declaration is not None and declaration.attrs.get("c_opaque"):
@@ -1907,9 +1905,8 @@ class Checker:
             return base.elem
         if k == "c_errno": return n.attrs["type"]
         if k in ("c_null", "c_function"):
-            # Folded base:c operands (c_interop.check_c_operation).
-            if not self.pointer_operand:
-                self.fail("E130", f"{n.attrs['type']} has no storage yet; pass it directly to a foreign call", n)
+            # Folded base:c operands (c_interop.check_c_operation); with raw
+            # pointer storage they bind to locals like any other pointer.
             return n.attrs["type"]
         if k == "cast" and any(n.attrs.get(a) for a in ("c_non_null", "c_pointer_of", "c_cast", "c_read", "c_write", "c_offset", "c_slice_from")):
             # Re-check of a folded base:c expression (c_interop).
