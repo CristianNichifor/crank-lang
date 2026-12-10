@@ -883,7 +883,7 @@ class MemoryEmitter(FunctionEmitter):
         return code
 
     def base_place(self, n):
-        return self.place(n) if n.kind in {"name", "member", "index", "deref"} else self.expr(n)
+        return self.place(n) if n.kind in {"name", "member", "index", "deref", "static_table"} else self.expr(n)
 
     def name_storage(self, name):
         if name == "context":
@@ -905,6 +905,9 @@ class MemoryEmitter(FunctionEmitter):
     def place(self, n):
         if n.kind == "deref":
             return self.expr(n.children[0])
+        if n.kind == "static_table":
+            # Read-only data segment; the checker rejects writes through it.
+            return const(self.backend.intern_table(n.attrs["static_table"], n), "i32")
         if n.kind == "name":
             address = self.name_storage(n.value)
             if isinstance(address, int):
@@ -1210,6 +1213,8 @@ class MemoryEmitter(FunctionEmitter):
             if n.value == "and":
                 return code + rhs + OP["else"] + const(0, "i32") + OP["end"]
             return code + const(1, "i32") + OP["else"] + rhs + OP["end"]
+        if k == "static_table":
+            return self.read(self.place(n), ty)
         if k == "name":
             storage = self.name_storage(n.value)
             if isinstance(storage, int):
