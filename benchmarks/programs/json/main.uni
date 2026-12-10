@@ -33,6 +33,17 @@ fn expect(data: []u8, s: mut Stats, byte: u8) -> !void {
     return
 }
 
+// The member colon with the whitespace around it, in one local scan.
+fn colon(data: []u8, s: mut Stats) -> !void {
+    mut pos = s.pos
+    while pos < data.len and space(data[pos]) { pos += 1 }
+    if pos >= data.len or data[pos] != 58 { return fail("error") }
+    pos += 1
+    while pos < data.len and space(data[pos]) { pos += 1 }
+    s.pos = pos
+    return
+}
+
 fn escape(byte: u8) -> bool {
     return byte == 34 or byte == 92 or byte == 47 or byte == 98 or byte == 102 or byte == 110
     or byte == 114 or byte == 116
@@ -125,9 +136,7 @@ fn object(data: []u8, s: mut Stats, depth: u64) -> !void {
     while more {
         if s.pos >= data.len or data[s.pos] != 34 { return fail("error") }
         try string(data, mut s)
-        skip(data, mut s)
-        try expect(data, mut s, 58)
-        skip(data, mut s)
+        try colon(data, mut s)
         try value(data, mut s, depth)
         more = try separator(data, mut s, 125)
     }
