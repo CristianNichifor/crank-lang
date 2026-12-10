@@ -25,12 +25,24 @@ SWEEP_RUNNER = scalar.RUNNER.replace(
 assert SWEEP_RUNNER != scalar.RUNNER
 
 
+def text_hash(data):
+    """Independent copy of core.text.hash_bytes_unstable (seeded multiply-mix)."""
+    mask, k, h = 2**64 - 1, 11400714819323198485, 2611923443488327891
+    n = len(data)
+    if n < 8:
+        for byte in data:
+            h = ((h ^ byte) * k) & mask
+        return h ^ (h >> 32)
+    h ^= n
+    words = [data[i:i + 8] for i in range(0, n - 7, 8)] + [data[n - 8:], bytes(8)]
+    for word in words:
+        h = ((h ^ int.from_bytes(word, 'little')) * k) & mask
+        h ^= h >> 32
+    return h
+
+
 def composite_hash(section, key):
-    # Independent copy of core.text's unstable fold over section + NUL + key.
-    value = 7
-    for byte in section + b'\0' + key:
-        value = (value * 31 + byte) % 1000000007
-    return value
+    return text_hash(section + b'\0' + key)
 
 
 def colliding(sections, count, modulus=2048):
