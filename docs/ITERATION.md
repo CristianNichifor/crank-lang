@@ -141,6 +141,20 @@ few tens of instructions:
 | filtered   | 625,238,163 | 625,238,197 |
 | word count | 601,241,808 | 601,241,789 |
 
+Code points of a 70-byte mixed-width `Text` (`points_for.uni` against
+`points_hand.uni`), same Wasm command, `total` per round:
+
+| engine      | hand loop | for-in |
+|-------------|-----------|--------|
+| Direct Wasm | 3920      | 5020   |
+| Clang Wasm  | 2137      | 2100   |
+
+Native, `verify(1000000)`, same native command: hand 1,257,242,910, for-in
+2,900,244,944. Not yet zero cost outside Clang Wasm: `advance` reads the lead
+byte again and branches on it a second time. A cursor that holds the decoded
+point (decode once in `advance`) cost 12,394 on Direct Wasm because the
+record-returning decoder is not inlined there. Open.
+
 ## Slices
 
 1. Done: associated type names in trait signatures; `for` over a named place
@@ -148,11 +162,19 @@ few tens of instructions:
    trait; E112 invalidation; E390, E391 (block E390-E399).
 2. Done: `base.iter`; `Iter` for `Map(V)` in `core.map`. Text bytes are the
    built-in loop over `text.as_bytes(t)`, which names the unit at the loop.
-   Open: Slab (not on this base); an `Iter` impl for the built-in `Buffer(T)`,
-   which `for` already walks natively, so only `T: Iter` code would use it;
-   text code points. The planned view types (`text.code_points(t)`) cannot be
-   written yet: a record cannot hold a view (E120) and a call result is not a
-   place (E390). They need either view records or a loop over a `ref` result.
-3. Done: borrowed items for owning elements. Open: `IterMut`.
+   Slab: `Slab(T)` shares the Buffer layout, so the built-in `for` and
+   `for mut` walk it; `slab_push` inside the loop is E112.
+   Text code points: `core.code_points`, `let cps = of(t)` then
+   `for c in cps` (a call result is still not a place, E390). `CodePoints` is
+   a view record over the text's bytes; a `ref` parameter may now hold a record
+   whose views are all read-only. Invalid UTF-8 policy: `Text` is valid by
+   construction, so the iterator is infallible; raw bytes fail once, with
+   `try text.from_slice(bytes)` at that line. Moving the text while `cps` is
+   live is E715.
+   Open: an `Iter` impl for the built-in `Buffer(T)`.
+3. Done: borrowed items for owning elements. Open: `IterMut`. It needs a
+   function that returns a mutable alias (`-> mut T`), which the language
+   does not have; until then `for mut` over an Iter type stays E391. Built-in
+   arrays, slices, buffers and slabs already iterate mutably.
 4. Done: `T: Iter` in generic functions with `T.Item` (E392).
 5. Done: read-only use of the collection inside the body.
