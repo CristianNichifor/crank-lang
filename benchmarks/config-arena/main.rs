@@ -462,7 +462,7 @@ fn parse(input: &[u8]) -> Result<ArenaVec<Entry>, Error> {
             Line::Ignored => continue,
         };
         let temp = make_composite(section, pair.key)?;
-        // Map.add validates the composite before hashing; it is valid by construction.
+        // The only validation: Map.add_bytes_in checks the composite in from_bytes.
         if std::str::from_utf8(&temp).is_err() {
             std::process::abort();
         }
@@ -480,7 +480,6 @@ fn parse(input: &[u8]) -> Result<ArenaVec<Entry>, Error> {
         }
         let slot = (hash_step(7,&temp) % index.active as u64) as usize;
         let stored = copy_field(&temp)?;
-        if std::str::from_utf8(&stored).is_err(){std::process::abort();}
         if index.buckets[slot].len() == index.buckets[slot].capacity() {
             grow_bucket(&mut index.buckets[slot])?;
         }

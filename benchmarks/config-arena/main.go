@@ -537,7 +537,7 @@ func parse(a *arena, data []byte) (report, diagnostic, error) {
 		copy(offered, sectionBytes)
 		offered[len(sectionBytes)] = 0
 		copy(offered[len(sectionBytes)+1:], key)
-		// Validate offered composite before lookup, as Map.add does.
+		// The only validation: Map.add_bytes_in checks the composite in from_bytes.
 		if !utf8.Valid(offered) {
 			panic("invalid offered composite")
 		}
@@ -566,9 +566,6 @@ func parse(a *arena, data []byte) (report, diagnostic, error) {
 			return report{}, diagnostic{}, allocationFailed
 		}
 		copy(a.bytes(stored), offered)
-		if !utf8.Valid(a.bytes(stored)) {
-			panic("invalid stored Text")
-		}
 		chain.items.length++
 		slab[slot](a, chain.items)[chain.items.length-1] = slot{stored, items.length}
 		index.count++

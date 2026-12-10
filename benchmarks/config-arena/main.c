@@ -398,7 +398,7 @@ static const char *parse(struct bytes input, struct entries *items, struct hinde
         struct bytes temp = {0}, stored = {0};
         if (!make_composite(&temp, data + section.start, section_len, data + line.name.start, key_len))
             return "allocation failed";
-        /* Map.add validates the composite before hashing; it is valid by construction. */
+        /* The only validation: Map.add_bytes_in checks the composite in from_bytes. */
         if (!valid_utf8(temp.data, temp.len)) abort();
         uint64_t hash = hash_composite(temp.data, temp.len);
         struct bucket *chain = &index->buckets[hash % index->active];
@@ -420,7 +420,6 @@ static const char *parse(struct bytes input, struct entries *items, struct hinde
             return "allocation failed";
         }
         memcpy(stored.data, temp.data, stored.len);
-        if (!valid_utf8(stored.data, stored.len)) abort();
         chain->data[chain->len++] = (struct slot){stored, items->len};
         ++index->count;
         arena_release(temp.data);

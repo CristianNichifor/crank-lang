@@ -31,7 +31,10 @@ bucket owners, reserve target buckets, reserve scratch, then move whole entries.
 Successful preparation carves survive later preparation failure. It tracks
 initialized outer buckets separately from active buckets and releases every
 live carve before arena destruction/output. Each accepted insertion hashes before duplicate lookup and again after optional
-rehash. It validates the offered composite once and the stored Text bytes once.
+rehash. Unified and the ports validate each composite as UTF-8 once, before the
+duplicate lookup: Unified in `from_bytes` inside `Map.add_bytes_in`, which then
+moves the composite buffer into the index as its stored key. The ports still
+copy the composite into a separately carved stored key without revalidating it.
 The full-input UTF-8 pass and scanner precede per-entry allocation, as in Unified.
 
 These are custom bounded bump implementations. The Rust port does not use

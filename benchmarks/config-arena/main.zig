@@ -433,7 +433,7 @@ fn parse(data: []const u8, allocator: *Bump) Allocator.Error!Result {
                 @memcpy(temp[0..section.len], section);
                 temp[section.len] = 0;
                 @memcpy(temp[section.len + 1 ..], key);
-                // Map.add validates the composite before hashing; it is valid by construction.
+                // The only validation: Map.add_bytes_in checks the composite in from_bytes.
                 if (!std.unicode.utf8ValidateSlice(temp)) @panic("invalid composite");
                 const hash = hashStep(7, temp);
                 for (index.buckets[hash % index.active].slots[0..index.buckets[hash % index.active].len]) |prior| {
@@ -446,7 +446,6 @@ fn parse(data: []const u8, allocator: *Bump) Allocator.Error!Result {
                 const stored = try allocator.dupe(u8, temp);
                 var stored_owned = true;
                 errdefer if (stored_owned) allocator.free(stored);
-                if (!std.unicode.utf8ValidateSlice(stored)) @panic("invalid stored key");
                 if (bucket.len == bucket.slots.len) try bucket.grow(allocator);
                 bucket.slots[bucket.len] = .{ .composite = stored, .index = entries.len };
                 bucket.len += 1;
