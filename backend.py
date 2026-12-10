@@ -746,6 +746,20 @@ class CBackend:
             self.line(f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {result}.value.data[{i}]={initial};")
             self.indent-=1; self.line("}"); self.indent-=1; self.line("}")
             return result
+        if name in {"wrapping_add", "wrapping_mul"}:
+            a, b = self.eager(args)
+            return self.temporary(ty, f"(uni_u64)((uni_u64)({a}) {'+' if name == 'wrapping_add' else '*'} (uni_u64)({b}))")
+        if name == "load_u64_le":
+            source, at = self.eager(args)
+            source, at = self.temporary(self.ty(args[0]), source), self.temporary(Ty("u64"), f"(uni_u64)({at})")
+            # Subtracting first cannot wrap, unlike at + 8.
+            self.line(f"if (({source}).len < 8 || {at} > (uni_u64)({source}).len - 8) uni_trap();")
+            word = self.temporary(ty, "0")
+            self.line(f"__builtin_memcpy(&{word}, ({source}).data + {at}, 8);")
+            self.line("#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__")
+            self.line(f"{word} = __builtin_bswap64({word});")
+            self.line("#endif")
+            return word
         if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:
             values = self.eager(args)
             if name == "print":
