@@ -1432,6 +1432,9 @@ class Checker:
             # no owner is created, dropped or duplicated by the store.
             plain_field = left.kind == "member" and self.plain_value(ty)
             self.mutable(left, owning_ok=plain_field)
+            # Ownership admits only field places; every engine destroys the old owner first.
+            from ownership import owns
+            if owns(ty, self.records): n.attrs["replaces_owner"] = True
             self.expect_type(ty, self.expr(right), right)
             if n.value != "=" and ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Compound assignment requires numeric operands", n)
         elif n.kind == "return":

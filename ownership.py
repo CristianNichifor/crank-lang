@@ -132,8 +132,6 @@ class Ownership:
                 replaced=self.owned(n.children[0])
                 if replaced:
                     if not self.field_place(n.children[0]) or n.value!="=": self.fail(n,"Replacing an owning binding is not supported; introduce a new binding")
-                    # The new owner is evaluated first; the old one is destroyed once, then overwritten.
-                    n.attrs["replaces_owner"]=True
                 previous=set(self.protected)
                 self.protected |= self.roots(n.children[0])
                 self.expr(n.children[1],replaced)
