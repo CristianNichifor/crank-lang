@@ -618,6 +618,10 @@ class MemoryEmitter(FunctionEmitter):
             if node.kind == "call":
                 name, args = self.backend.ir.call_parts(node)
                 if name == "fail":
+                    if args[0].kind == "literal":
+                        # The interned text needs no frame slot of its own.
+                        return (self.zero(destination, ty)
+                                + self.write_static_failure(destination, ty, args[0].value, args[0]))
                     return self.write_failure(destination, ty, self.expr(args[0]))
         return self.transfer(destination, node, ty)
 

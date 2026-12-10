@@ -312,6 +312,11 @@ class WasmErrorTests(unittest.TestCase):
             ('fn main() -> !i32 { return 7 }', '7', []),
             ('fn main() -> !void { return fail("hé\\u0000🙂") }', '1', ['hé\0🙂', '\n']),
             ('fn main() -> !i32 { return fail("") }', '1', ['', '\n']),
+            # A literal failure is written in place; a computed one is copied.
+            ('fn parse(x: i32) -> !i32 { if x > 2 { return fail("too big") }  return x }\n'
+             'fn main() -> !i32 { let a = try parse(2)  return try parse(a + 1) }', '1', ['too big', '\n']),
+            ('fn boom(text: str) -> !i32 { return fail(text) }\n'
+             'fn main() -> !i32 { return try boom("computed") }', '1', ['computed', '\n']),
         ]
         for source, status, output in cases:
             with self.subTest(source=source):

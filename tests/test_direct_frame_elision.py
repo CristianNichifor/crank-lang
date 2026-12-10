@@ -49,8 +49,9 @@ export fn depth(n: u64) -> u64 { return above(n) }
 export fn parity(n: u64) -> u64 { return ping(n) }
 """
 # bump writes through its caller's address and owns no storage of its own.
-FRAMELESS = {'fold', 'mix', 'bucket_of', 'sum', 'at', 'bump', 'zero_buckets', 'overflow'}
-FRAMED = {'pair', 'checked', 'relay', 'down', 'ping', 'pong', 'above', 'digest', 'element',
+# checked writes its literal failure straight into the caller's result.
+FRAMELESS = {'fold', 'mix', 'bucket_of', 'sum', 'at', 'bump', 'checked', 'zero_buckets', 'overflow'}
+FRAMED = {'pair', 'relay', 'down', 'ping', 'pong', 'above', 'digest', 'element',
           'effects', 'recovered', 'depth', 'parity'}
 MAX = (1 << 64) - 1
 
