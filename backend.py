@@ -529,6 +529,11 @@ class CBackend:
             result = self.length(v, base) if n.value == "len" and base.name in {"array", "slice", "buffer", "str"} else f"({v}).f_{n.value}"
             return self.temporary(ty, result)
         if k == "index": return self.place(n) if owns(ty,self.ir.records) else self.temporary(ty, self.place(n))
+        if k == "cast" and n.attrs.get("volatile_access") == "read" and self.profile == "freestanding":
+            # ptr.read_volatile: one volatile load, not the hosted access trap.
+            pointer = n.children[0].children[1].children[0].children[0]
+            address = self.expr(pointer)
+            return self.temporary(ty, f"(*(volatile {self.ctype(ty)} *)(__UINTPTR_TYPE__)({address}))")
         if k == "cast":
             v = self.expr(n.children[0]); source = self.ty(n.children[0])
             return self.temporary(ty, self.cast(v, source, ty))
@@ -798,7 +803,21 @@ class CBackend:
         # Promote through uni_u64 so a 32-bit product never becomes signed int arithmetic.
         return self.temporary(ty, f"({ctype})({unsigned})((uni_u64){a} {op} (uni_u64){b})")
 
+    def volatile_store(self, n):
+        """ptr.write_volatile in a freestanding build: one volatile store.
+
+        The checker's tree is assert(1 / ((address - address) + value * 0) == 0);
+        its operands are taken from there so the hosted trap is never emitted.
+        """
+        divisor = n.children[1].children[0].children[1]
+        pointer = divisor.children[0].children[0].children[0]
+        value = divisor.children[1].children[0].children[0]
+        address, stored = self.expr(pointer), self.expr(value)
+        self.line(f"*(volatile {self.ctype(self.ty(value))} *)(__UINTPTR_TYPE__)({address}) = {stored};")
+        return "0"
     def call(self, n):
+        if n.attrs.get("volatile_access") == "write" and self.profile == "freestanding":
+            return self.volatile_store(n)
         name, args = self.ir.call_parts(n)
         ty = self.ty(n)
         if name == "view": return self.borrow(args[0])
