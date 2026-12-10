@@ -2,7 +2,6 @@
 from __future__ import annotations
 from dataclasses import dataclass, field, asdict
 import copy
-import difflib
 import re
 import affine
 from array import array
@@ -1635,6 +1634,7 @@ class Checker:
         for scope in reversed(self.scopes):
             if name in scope: return scope[name]
         names = [k for s in self.scopes for k in s]
+        import difflib  # only a failed lookup needs suggestions
         suggestion = difflib.get_close_matches(name, names, n=1)
         self.fail("E101", f"Unknown name {name!r}", node, f"Did you mean {suggestion[0]!r}?" if suggestion else "Declare the name before using it.")
     def resolve_data_type(self, ty, node):
@@ -3652,6 +3652,7 @@ class Checker:
             self.fail("E108", f"Invalid arguments to {name}", n)
         fn = self.functions.get(name)
         if not fn:
+            import difflib  # only a failed lookup needs suggestions
             hint = difflib.get_close_matches(name, list(self.functions), n=1)
             self.fail("E101", f"Unknown function {name}", n, f"Did you mean {hint[0]}?" if hint else "")
         if fn.attrs.get("instance_checked"):
