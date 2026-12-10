@@ -44,7 +44,10 @@ statement    = ("let" | "mut") identifier [":" type] "=" expression
              | "with" identifier "=" expression block
              | "defer" call
              | "break" | "continue" | expression ;
-match-arm    = identifier "." identifier ["(" identifier ")"] block ;
+match-arm    = identifier "." identifier ["(" identifier ")"] block
+             | match-literal [".." "=" match-literal] block
+             | "_" block ;
+match-literal = ["-"] integer | "true" | "false" ;
 ```
 
 Arrays use `[N]T { elements }`; records use `Name { field: value }`. Record
@@ -274,7 +277,14 @@ Constructors are `Message.Empty()` and `Message.Bytes(value)`. Unit constructors
 require empty parentheses; unit declarations and unit match patterns omit them.
 `match` is a statement and evaluates its scrutinee exactly once. Every variant of
 that enum must appear exactly once, qualified by its enum name. Missing, duplicate,
-and foreign variants are errors. There are no wildcard arms, guards, nested
+and foreign variants are errors, unless a single final wildcard arm `_ { ... }`
+covers the variants not named (E700 when it is repeated or not last); a match
+without it stays exhaustive, so adding a variant is still an error there. A
+match on an integer or `bool` scrutinee takes literal arms and inclusive
+integer ranges (`48..=57`), tested in source order. Arms must have the
+scrutinee type, be non-empty, lie inside its range and not overlap (E701), and
+must cover the type unless `_` is present (E702). Other scrutinee types,
+including `str`, are rejected (E704). There are no guards, nested
 patterns, or match expressions. An exhaustive match whose every arm provably
 returns satisfies the enclosing function's return requirement.
 
