@@ -57,9 +57,10 @@ class InlineLeavesUnit(unittest.TestCase):
         leaf = Function(("i32", "i64"), "i32", ["i32"],
                         local_get(0) + OP["if"] + b"\x40" + const(7, "i32") + OP["return"] + OP["end"]
                         + local_get(1) + OP["i32.wrap_i64"] + local_set(2) + local_get(2))
+        # Computed arguments, so neither is forwarded.
+        first = local_get(0) + const(1, "i32") + OP["i32.add"] + local_get(0) + OP["i64.extend_i32_s"]
         caller = Function(("i32",), "i32", [],
-                          local_get(0) + const(5, "i64") + OP["call"] + uleb(0)
-                          + local_get(0) + const(6, "i64") + OP["call"] + uleb(0) + OP["i32.add"])
+                          first + OP["call"] + uleb(0) + first + OP["call"] + uleb(0) + OP["i32.add"])
         functions = {0: leaf, 1: caller}
         self.assertEqual(inline_calls(functions, {1}), ({0}, {0}))
         self.assertEqual(calls(caller.code), [])
@@ -79,9 +80,27 @@ class InlineLeavesUnit(unittest.TestCase):
     def test_write_in_one_arm_does_not_cover_the_other(self):
         leaf = Function(("i32",), "i32", ["i32"],
                         local_get(0) + OP["if"] + b"\x40" + const(1, "i32") + local_set(1) + OP["end"] + local_get(1))
-        caller = Function(("i32",), "i32", [], local_get(0) + OP["call"] + uleb(0))
+        caller = Function(("i32",), "i32", [], local_get(0) + OP["i32.eqz"] + OP["call"] + uleb(0))
         inline_calls({0: leaf, 1: caller}, {0, 1})
         self.assertIn(local_set(1) + const(0, "i32") + local_set(2) + OP["block"], caller.code)
+
+    def test_unwritten_parameters_read_arguments_directly(self):
+        # Parameter 0 is a caller local, 1 a constant read once, 2 is written.
+        leaf = Function(("i32", "i32", "i32"), "i32", [],
+                        local_get(0) + local_get(1) + OP["i32.add"] + local_get(2) + OP["i32.add"]
+                        + local_set(2) + local_get(2))
+        caller = Function(("i32",), "i32", [],
+                          local_get(0) + const(9, "i32") + const(4, "i32") + OP["call"] + uleb(0))
+        inline_calls({0: leaf, 1: caller}, {1})
+        self.assertEqual(caller.code, const(4, "i32") + local_set(3) + OP["block"] + b"\x7f"
+                         + local_get(0) + const(9, "i32") + OP["i32.add"] + local_get(3) + OP["i32.add"]
+                         + local_set(3) + local_get(3) + OP["end"])
+
+    def test_constant_read_twice_is_copied(self):
+        leaf = Function(("i32",), "i32", [], local_get(0) + local_get(0) + OP["i32.add"])
+        caller = Function((), "i32", [], const(9, "i32") + OP["call"] + uleb(0))
+        inline_calls({0: leaf, 1: caller}, {1})
+        self.assertTrue(caller.code.startswith(const(9, "i32") + local_set(0) + OP["block"]))
 
     def test_loops_calls_and_large_functions_stay_calls(self):
         loop = Function((), None, [], OP["loop"] + b"\x40" + OP["end"])
