@@ -86,6 +86,18 @@ class AllocatorHookTests(unittest.TestCase):
             self.assertEqual(evidence["trap_instructions"], 0)
             self.assertEqual(evidence["undefined_symbols"], [])
 
+    def test_reset_and_reuse_hold_no_trap_instruction_at_every_level(self):
+        source = ROOT / "examples" / "kernel-arena-reuse.uni"
+        for flags in ([], ["--release"]):
+            with self.subTest(flags=flags), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory)
+                result = subprocess.run([sys.executable, str(ROOT / "uni.py"), "build", str(source), "-o", str(output),
+                                         "--target", "native", "--profile", "freestanding", "--no-trap", *flags],
+                                        capture_output=True, text=True, timeout=120)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                evidence = json.loads((output / "module.freestanding.json").read_text())
+                self.assertEqual(evidence["trap_instructions"], 0)
+
     def test_hosted_run_reports_allocation_failure(self):
         result = subprocess.run([sys.executable, str(ROOT / "uni.py"), "run", str(self.EXAMPLE)],
                                 capture_output=True, text=True, timeout=120)
