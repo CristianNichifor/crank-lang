@@ -55,3 +55,37 @@ Executable and module sizes are as built. Debug information, runtime linkage and
 | Rust | 162.631 | 185.835 | 4,546,968 | 4,546,248 |
 | Go | 37.989 | 41.875 | 2,370,829 | 2,370,227 |
 | Zig | 15,587.348 | 17,545.898 | 3,512,680 | 3,995,440 |
+
+## binary-trees over Slab/Id (handles slice 2, 2026-12-10)
+
+`binary-trees/main_slab.uni` is the existing program with `Slab(Node)`,
+`Id(Node)` and `enum Child { None, Some(Id(Node)) }` links; `main.uni` is
+unchanged. Native release (`uni.py build --target native --release
+--native-artifact exe`), input depth 17, user-space instructions from
+`perf_event_open`, one run each, identical output on all four programs.
+
+| Program | Instructions | vs C |
+| --- | ---: | ---: |
+| C `main.c`, `clang -O3` | 1,266,314,300 | 1.000 |
+| `main.uni` (Buffer, usize links, checked) | 1,606,846,543 | 1.269 |
+| `main_slab.uni`, brand proof disabled (checked) | 1,800,352,368 | 1.422 |
+| `main_slab.uni`, brand proof (unchecked) | 1,725,684,767 | 1.363 |
+| `main_slab.uni`, brand proof and niche `Child` (slice 7) | 1,495,771,646 | 1.181 |
+
+The proof removes every index check in `build` and `check` (74.7M
+instructions, 4.1%), but the slab program is still 7.4% above the buffer
+program: a negative result against the design's prediction. The remainder
+was not profiled; the candidates named in the design are the tagged `Child`
+enum (a tag store per link, two tag tests and a payload trap test per
+`match`) and the `slab_push` capacity test with its `!Id` result. The niche
+layout for `enum { None, Some(Id(T)) }` (design slice 7) is the stated fix.
+
+Slice 7 (same day, same command and input, identical output): the niche
+layout makes `Child` one word and `Node` 8 bytes, and the slab program drops
+to 1,495,771,646 instructions, 13.3% below the tagged layout and 6.9% below
+the buffer program; it remains 18.1% above the C port.
+
+The Slab + niche program is now the official `binary-trees/main.uni`
+(`benchmark_programs.py` has no variants); the Buffer program it replaced is
+recorded in the table above (1,606,846,543 instructions, 1.269x C) and stays in
+git history.
