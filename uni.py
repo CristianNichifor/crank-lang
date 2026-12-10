@@ -55,7 +55,7 @@ def evaluate(source, action="run", name="playground.uni", steps=200_000, compile
         output.append(text); chunks.append(data)
     result = {"ok": not diagnostics, "output": output, "diagnostics": [d.render(source, name) for d in diagnostics],
               "issues": [{"code": d.code, "message": d.message, "line": d.token.line, "column": d.token.col, "start": d.token.start, "end": d.token.end, "hint": d.hint} for d in diagnostics],
-              "warnings": list(dict.fromkeys(d.render(source, name) for d in getattr(checker, "warnings", ()))),
+              "warnings": render_warnings(checker, source, name),
               "tokens": len(parser.lossless) if parser else None, "functions": list(checker.functions), "steps": 0}
     if not diagnostics:
         try:
@@ -110,6 +110,12 @@ def evaluate(source, action="run", name="playground.uni", steps=200_000, compile
     result["stdout_base64"]=base64.b64encode(raw).decode()
     result["milliseconds"] = round((time.perf_counter() - start) * 1000, 3)
     return result
+
+def render_warnings(checker, source, name):
+    return list(dict.fromkeys(d.render(source, name) for d in getattr(checker, "warnings", ())))
+
+def report_warnings(checker, source, name):
+    for line in render_warnings(checker, source, name): print(line, file=sys.stderr)
 
 def display(result):
     if result.get("action")=="run":
@@ -295,6 +301,7 @@ def main():
             # The build never reads the AST and lowers the checker once.
             from modules import _compile_path_owned
             checker, diagnostics, source_inputs = _compile_path_owned(args.file)
+            report_warnings(checker, source, args.file)
             if diagnostics:
                 for d in diagnostics: print(d.render(source, args.file), file=sys.stderr)
                 return 1
@@ -326,6 +333,7 @@ def main():
         ast, checker, diagnostics, _ = compile_path(args.file)
         selected=getattr(args,"backend","interpreter")
         if selected!="interpreter" and args.command in {"run","test"}:
+            if not (selected == "all" and args.command == "test"): report_warnings(checker, source, args.file)
             if diagnostics:
                 for d in diagnostics: print(d.render(source,args.file),file=sys.stderr)
                 return 1
