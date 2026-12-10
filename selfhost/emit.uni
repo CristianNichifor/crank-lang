@@ -23,7 +23,7 @@ import core.owned_list.{List,with_capacity,push,pop,len,as_slice}
 
 // Node kinds (parser.uni): 1 program, 2 fn, 3 param, 4 let, 5 return,
 // 6 number, 7 bool, 8 name, 9 call, 10 prefix, 11 binary, 12 assign, 13 if,
-// 14 while, 15 block, 16 for, 17 break.
+// 14 while, 15 block, 16 for, 17 break, 18 continue.
 // Type codes (checker.uni): 1 i32 2 i64 3 u8 4 u32 5 u64 6 usize 7 f32
 // 8 f64 9 bool 11 void.
 
@@ -736,14 +736,17 @@ fn statement(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types
     if n.kind == 12 { try assignment(source, tokens, nodes, edges, types, functions, mut em, index, mut out); return }
     if n.kind == 13 { try if_statement(source, tokens, nodes, edges, types, functions, mut em, index, mut out); return }
     if n.kind == 14 { try while_statement(source, tokens, nodes, edges, types, functions, mut em, index, mut out); return }
-    if n.kind == 17 {
-        // br to the innermost loop's break label, counting every label inside it.
+    if n.kind == 17 or n.kind == 18 {
+        // br to the innermost loop's break (1) or continue (2) label, counting
+        // every label inside it.
+        mut wanted: u8 = 1
+        if n.kind == 18 { wanted = 2 }
         let labels = as_slice(u8, em.labels)
         mut depth: u64 = 0
         mut i = labels.len
         while i > 0 {
             i -= 1
-            if labels[i] == 1 {
+            if labels[i] == wanted {
                 try push(u8, mut out, 12)
                 try uleb(mut out, depth)
                 return

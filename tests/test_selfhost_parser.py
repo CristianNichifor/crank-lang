@@ -14,7 +14,7 @@ KIND_NAMES = {
     1: 'program', 2: 'fn', 3: 'param', 4: 'bind', 5: 'return',
     6: 'literal', 7: 'literal', 8: 'name', 9: 'call', 10: 'prefix',
     11: 'binary', 12: 'assign', 13: 'if', 14: 'while', 15: 'block', 16: 'for',
-    17: 'break',
+    17: 'break', 18: 'continue',
 }
 TYPE_CODES = {
     'void': 11, 'i32': 1, 'i64': 2, 'u8': 3, 'u32': 4, 'u64': 5,
@@ -80,7 +80,7 @@ def _python_tree(source):
             value = (node.value, bool(node.attrs.get('mutable')))
             children = [convert(child) for child in sequence.children]
             children.append(block(node.attrs['body']))
-        elif kind == 'break':
+        elif kind in {'break', 'continue'}:
             pass
         else:
             raise AssertionError('Unexpected Python parser node in supported slice: ' + kind)

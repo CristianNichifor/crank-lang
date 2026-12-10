@@ -369,7 +369,7 @@ fn statement(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
         return
     }
     if n.kind == 16 { try range_loop(source, tokens, nodes, edges, mut ck, index); return }
-    if n.kind == 17 {
+    if n.kind == 17 or n.kind == 18 {
         if ck.loop_depth == 0 { try report(mut ck, 900, n.token_index) }
         return
     }

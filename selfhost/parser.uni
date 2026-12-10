@@ -291,6 +291,15 @@ fn skip_semicolon(source: []u8, tokens: []Token, state: mut State) {
     if is_text(source, tokens, semi, 72057594037927995) { take(tokens, mut state) }
 }
 
+// 'continue' is eight bytes, past the lexer's packed text codes.
+fn spelled_continue(source: []u8, tokens: []Token, index: usize) -> bool {
+    let token = tokens[index]
+    if token.kind != 5 or token.end - token.start != 8 { return false }
+    let s = token.start
+    return source[s] == 99 and source[s + 1] == 111 and source[s + 2] == 110 and source[s + 3] == 116 and
+        source[s + 4] == 105 and source[s + 5] == 110 and source[s + 6] == 117 and source[s + 7] == 101
+}
+
 // Assignment operator codes: 1 '=', 2 '+=', 3 '-=', 4 '*=', 5 '/='; 0 for none.
 fn assignment_operator(source: []u8, tokens: []Token, index: usize) -> usize {
     if is_text(source, tokens, index, 72057594037927997) { return 1 }
@@ -306,7 +315,7 @@ fn assignment_operator(source: []u8, tokens: []Token, index: usize) -> usize {
 // block, optional else block; 'else if' is an else block holding one if),
 // 14 while (condition, block), 15 block, 16 for over a range (token: for,
 // aux: loop variable, value_code: 1 when mut, children: low, high, block),
-// 17 break. A let node (4) has value_code 1 when it is a mut binding.
+// 17 break, 18 continue. A let node (4) has value_code 1 when it is a mut binding.
 fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> !usize {
     let start = current(tokens, mut state)
     if depth >= 24 { mark_error(mut state, 3, start); return 0 }
@@ -376,10 +385,13 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> !
         skip_semicolon(source, tokens, mut state)
         return node
     }
-    if tokens[start].kind == 5 and is_text(source, tokens, start, 360288431385178722) {
+    if tokens[start].kind == 5 and (is_text(source, tokens, start, 360288431385178722) or
+                                    spelled_continue(source, tokens, start)) {
         take(tokens, mut state)
+        mut kind: u8 = 17
+        if spelled_continue(source, tokens, start) { kind = 18 }
         let first = len(usize, mut state.edges)
-        let node = try append_node(mut state, 17, start, start, 0, 0, first, 0)
+        let node = try append_node(mut state, kind, start, start, 0, 0, first, 0)
         skip_semicolon(source, tokens, mut state)
         return node
     }
