@@ -1,6 +1,9 @@
+import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -33,6 +36,23 @@ class SelectionTests(unittest.TestCase):
         self.assertIn('0.500', text)
         self.assertIn('NO', text)
 
+
+class EditReuseTests(unittest.TestCase):
+    def test_both_arms_compile_the_same_workload_path(self):
+        seen = []
+
+        def fake_run(command, cwd, env=None, timeout=900):
+            request, response = Path(command[-2]), Path(command[-1])
+            seen.append(json.loads(request.read_text())['work_dir'])
+            response.write_text(json.dumps({'samples': []}))
+
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(bench_changed, '_run', fake_run):
+            for arm in ('base', 'candidate'):
+                work = Path(directory) / 'edit-reuse' / arm
+                work.mkdir(parents=True)
+                bench_changed.probe_edit_reuse(Path(directory), work)
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(seen[0], seen[1])
 
 
 class CountGateTests(unittest.TestCase):
