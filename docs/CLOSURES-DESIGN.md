@@ -103,6 +103,33 @@ analysis; they match the explicit-allocator rule.
 - `copy` and `ref` captures own nothing; an environment with only those is
   trivially dropped.
 
+### 3.4.1 Implemented lowering of `own fn`
+
+The escaping slice is lowered by closed-world defunctionalisation instead of
+the `{code, env}` pair of 3.3. A program is compiled whole, so every
+closure literal created at a signature is known: the signature becomes an
+enum, the variant tag plays the role of the code word, the environment is the
+variant's payload record, and a call is a `match` that makes a direct call
+of the lifted body (`closures_escaping.py`).
+
+- Gains: no backend changes and no `call_indirect`; every call through an
+  `own fn` is a direct, inlinable call; drop of the environment is the
+  enum's existing drop glue, so `move` captures drop exactly once on every
+  backend; programs without closures are checked once and compile
+  byte-identically (checked on three examples, C and Direct Wasm outputs).
+- Costs: the value is as large as its largest environment plus a tag rather
+  than two words, and adding a literal changes the signature's enum (fine
+  while closures never cross the C boundary, 3.7). `closure_in` charges the
+  environment's size to the arena, so exhaustion fails at the `try` line,
+  but the environment itself lives inline in the value; E230 is enforced in
+  source order against `arena_reset` so a later arena-resident environment
+  keeps the same contract.
+- A closure cannot own a closure of its own signature (E232): the enum would
+  contain itself.
+
+The two-word form stays the plan for erased `ref fn` values and for any
+future separately compiled unit.
+
 ### 3.5 Drop
 
 The environment drops its `move` captures exactly once, at the closure's
