@@ -72,14 +72,16 @@ UNI_RUNTIME_STORAGE uni_u64 uni_live_allocations UNI_RUNTIME_INIT(= 0);
 #ifdef __wasm__
 extern unsigned char __heap_base;
 typedef struct uni_block { uni_u64 size; struct uni_block *next; int free; } uni_block;
-UNI_RUNTIME_STORAGE uni_block *uni_blocks UNI_RUNTIME_INIT(= 0);
+/* Released blocks only, so a search never walks live blocks. */
+UNI_RUNTIME_STORAGE uni_block *uni_free_blocks UNI_RUNTIME_INIT(= 0);
 UNI_RUNTIME_STORAGE uni_u64 uni_heap_end UNI_RUNTIME_INIT(= 0);
 static void *uni_allocate(uni_u64 bytes) {
     if (!bytes) return 0;
     if (bytes > UNI_ALLOCATION_LIMIT) return 0;
     bytes = (bytes + 15) & ~15ULL;
-    for (uni_block *b=uni_blocks; b; b=b->next) {
-        if (b->free && b->size >= bytes) { b->free=0; ++uni_live_allocations; return b+1; }
+    for (uni_block **link=&uni_free_blocks; *link; link=&(*link)->next) {
+        uni_block *b=*link;
+        if (b->size >= bytes) { *link=b->next; b->next=0; b->free=0; ++uni_live_allocations; return b+1; }
     }
     if (!uni_heap_end) uni_heap_end = ((uni_u64)(unsigned long)&__heap_base + 15) & ~15ULL;
     uni_u64 end = uni_heap_end + sizeof(uni_block) + bytes;
@@ -87,7 +89,7 @@ static void *uni_allocate(uni_u64 bytes) {
     uni_u64 current = (uni_u64)__builtin_wasm_memory_size(0) * 65536ULL;
     if (end > current && __builtin_wasm_memory_grow(0, (end-current+65535)/65536) == (__SIZE_TYPE__)-1) return 0;
     uni_block *block = (uni_block *)(unsigned long)uni_heap_end;
-    block->size=bytes; block->free=0; block->next=uni_blocks; uni_blocks=block;
+    block->size=bytes; block->free=0; block->next=0;
     uni_heap_end=end; ++uni_live_allocations;
     return block+1;
 }
@@ -96,6 +98,7 @@ static void uni_release(void *ptr) {
     uni_block *block = ((uni_block *)ptr)-1;
     if (block->free) uni_trap();
     block->free=1; --uni_live_allocations;
+    block->next=uni_free_blocks; uni_free_blocks=block;
 }
 #else
 static void *uni_allocate(uni_u64 bytes) {

@@ -18,7 +18,8 @@ static uni_arena_slot *uni_arena_lookup(uni_u64 token) {
 #ifndef UNI_REGION_ONLY
 #ifdef __wasm__
 extern unsigned char __heap_base;
-UNI_RUNTIME_STORAGE uni_u32 uni_domain_blocks UNI_RUNTIME_INIT(= 0);
+/* Released blocks only, so a search never walks live blocks. */
+UNI_RUNTIME_STORAGE uni_u32 uni_domain_free UNI_RUNTIME_INIT(= 0);
 UNI_RUNTIME_STORAGE uni_u64 uni_heap_end UNI_RUNTIME_INIT(= 0);
 #endif
 static void *uni_allocate(uni_u64 bytes) {
@@ -26,9 +27,10 @@ static void *uni_allocate(uni_u64 bytes) {
     bytes=(bytes+15)&~15ULL;
     uni_domain_block *block;
 #ifdef __wasm__
-    for (uni_u32 p=uni_domain_blocks; p; p=((uni_domain_block *)(unsigned long)p)->next) {
-        block=(uni_domain_block *)(unsigned long)p;
-        if (block->state==1 && block->size>=bytes) {
+    for (uni_u32 *link=&uni_domain_free; *link; link=&block->next) {
+        block=(uni_domain_block *)(unsigned long)*link;
+        if (block->size>=bytes) {
+            *link=block->next; block->next=0;
             block->state=0; ++uni_live_allocations; return block+1;
         }
     }
@@ -39,7 +41,7 @@ static void *uni_allocate(uni_u64 bytes) {
     uni_u64 current=(uni_u64)__builtin_wasm_memory_size(0)*65536ULL;
     if (end>current && __builtin_wasm_memory_grow(0,(end-current+65535)/65536)==(__SIZE_TYPE__)-1) return 0;
     block=(uni_domain_block *)(unsigned long)start;
-    block->next=uni_domain_blocks; uni_domain_blocks=(uni_u32)start; uni_heap_end=end;
+    block->next=0; uni_heap_end=end;
 #else
     block=malloc((size_t)(16+bytes));
     if (!block) return 0;
@@ -64,7 +66,9 @@ static void uni_release(void *pointer) {
     uni_trap();
 #else
     block->state=1; --uni_live_allocations;
-#ifndef __wasm__
+#ifdef __wasm__
+    block->next=uni_domain_free; uni_domain_free=(uni_u32)(unsigned long)block;
+#else
     free(block);
 #endif
 #endif
