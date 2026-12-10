@@ -2828,6 +2828,14 @@ class MemoryEmitter(FunctionEmitter):
                 self.cleanup.current.add_owner(address, ty)
                 self.bindings[n.attrs["binding"]] = address
             return code
+        if k == "assign" and n.attrs.get("replaces_owner"):
+            lhs, rhs = n.children
+            ty = lhs.attrs["resolved"]
+            code, offered = self.capture(self.expr(rhs), ty)
+            part, address = self.reuse(self.place(lhs), Ty("u32"))
+            code += part
+            slot, value = local_get(address), local_get(offered)
+            return code + self.destroy(slot, ty) + self.write(slot, value, ty) + self.clear(value, ty)
         if k == "assign":
             lhs, rhs = n.children
             if lhs.kind == "name" and isinstance(self.name_storage(lhs.value), int):

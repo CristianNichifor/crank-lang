@@ -1901,6 +1901,14 @@ class CBackend(NativeBoundsFacts):
                     self.scopes.current.add_owner(name, fty)
         elif k == "drop":
             self.destroy(self.env[n.value], n.attrs["type"])
+        elif k == "assign" and n.attrs.get("replaces_owner"):
+            lhs, rhs = n.children
+            ty = self.ty(lhs)
+            offered = self.expr(rhs)
+            place = self.capture_place(self.place(lhs), ty, "owner")
+            self.destroy(place, ty)
+            self.line(f"{place} = {offered};")
+            self.clear(offered, ty)
         elif k == "assign":
             lhs, rhs = n.children
             raw = self.byte_storage(lhs)

@@ -403,6 +403,11 @@ class Interpreter:
                 self.resource_scopes.pop()
                 ended = self.scopes.pop()
                 if self.__dict__.get("_raw_allocations"): self.end_raw_allocations(ended)
+    def resource_owner(self, value):
+        if isinstance(value, (Buffer, Arena)): return value.owner
+        if isinstance(value, (Result, EnumValue)): return self.resource_owner(value.value)
+        children = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
+        return next((owner for owner in map(self.resource_owner, children) if owner is not None), None)
     def mark_bound(self, value, bound):
         if isinstance(value, (Buffer, Arena)):
             value.bound = bound
@@ -537,6 +542,16 @@ class Interpreter:
             cell = self.cell(n.value, n)
             self.release(cell.get())
             cell.set(None)
+        elif n.kind == "assign" and n.attrs.get("replaces_owner"):
+            dest = self.ref(n.children[0])
+            incoming = self.snapshot(n.children[1])
+            old = dest.get()
+            # The new owner joins the scope that owned the old one: it dies with the record.
+            owner = self.resource_owner(old)
+            self.release(old, n.children[0].attrs["resolved"])
+            dest.set(incoming)
+            self.mark_bound(incoming, True)
+            self.transfer(incoming, owner)
         elif n.kind == "assign":
             dest = self.ref(n.children[0]); before = copy.deepcopy(dest.get())
             value = self.expr(n.children[1])
