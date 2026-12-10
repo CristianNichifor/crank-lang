@@ -21,7 +21,9 @@ REJECTS = {
     "iteration-mutates-through-call.uni": "E112", "iteration-mutates-outer-collection.uni": "E112",
     "iteration-mutable-item.uni": "E391", "iteration-temporary-collection.uni": "E390",
     "iteration-not-implemented.uni": "E223", "iteration-without-trait.uni": "E103",
-    "iteration-cursor-type-differs.uni": "E221",
+    "iteration-cursor-type-differs.uni": "E221", "iteration-unknown-associated-type.uni": "E392",
+    "iteration-pushes-collection.uni": "E112", "iteration-mutable-inner-loop.uni": "E112",
+    "iteration-generic-unbounded.uni": "E392", "iteration-generic-not-implemented.uni": "E223",
 }
 LIBRARY = """module walk
 export trait Iter {
@@ -110,6 +112,16 @@ class IterationTests(unittest.TestCase):
         self.assertFalse(fuzz.divergence(results), results)
         self.assertEqual(results["interpreter"]["status"], "exit:0")
         self.assertEqual(results["interpreter"]["output"].decode().split(), BASE_EXPECTED)
+
+    @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
+    def test_bounded_generic_functions_agree_on_four_backends(self):
+        import fuzz_differential as fuzz
+        with tempfile.TemporaryDirectory() as folder:
+            results = fuzz.execute((ROOT / "pass" / "iteration-generic.uni").read_text(), folder)
+        self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
+        self.assertFalse(fuzz.divergence(results), results)
+        self.assertEqual(results["interpreter"]["status"], "exit:0")
+        self.assertEqual(results["interpreter"]["output"].decode().split(), ["5", "5", "10", "2", "16"])
 
     @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
     def test_borrowed_items_and_map_entries_agree_on_four_backends(self):
