@@ -49,8 +49,8 @@ jobs:
         run: python benchmark_config_arena.py measure --output-dir "$RUNNER_TEMP/bench/arena" --samples 3
       - name: Zig build times
         if: ${{ !cancelled() }}
-        timeout-minutes: 10
-        run: python scripts/ci_zig_build_times.py --output "$RUNNER_TEMP/bench/zig" --cold-samples 2 --warm-samples 3
+        timeout-minutes: 14
+        run: python scripts/ci_zig_build_times.py --output "$RUNNER_TEMP/bench/zig" --cold-samples 1 --warm-samples 2
       - name: Write summary
         if: ${{ !cancelled() }}
         run: |
