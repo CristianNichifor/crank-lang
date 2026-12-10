@@ -10,6 +10,10 @@ from unittest.mock import patch
 
 from backend import build, native_call
 from frontend import compile_source
+# Bind native_build.run to the real subprocess.run now: backend imports
+# native_build lazily, and patch('backend.subprocess.run') replaces the shared
+# subprocess.run, so a first import under that patch would keep a bare mock.
+import native_build  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[1]
 LIBRARY = 'export fn twice(n: i32) -> i32 { return n * 2 }'
