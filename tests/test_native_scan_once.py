@@ -11,7 +11,7 @@ PLAIN = ('fn leaf(x:i32)->i32 { return x+1 }\n'
          'fn main()->i32 { return leaf(1)-2 }\n'
          'test "one" { assert(leaf(1) == 2) }\n'
          'test "two" { assert(leaf(2) == 3) }\n')
-UNSAFE = 'fn other()->i32 { unsafe { return 1 } }\nfn main()->i32 { return other() }\n'
+UNSAFE = 'fn other(a:mut NativeAllocator)->i32 { return 1 }\nfn main()->i32 { return 1 }\n'
 
 
 def checked(source):
@@ -127,12 +127,12 @@ class NativeScanOnceTests(unittest.TestCase):
                     if isinstance(ty, Ty) and (ty.name == 'NativeAllocator' or (
                             (ty.elem is not None or ty.args) and _mentions_native_allocator(ty))):
                         return node.token
-                if node.kind == 'unsafe' or attrs.get('foreign'): return node.token
+                if attrs.get('foreign'): return node.token
                 pending.extend(node.children)
                 for key in ('body', 'else', 'arms', 'params'): pending.extend(attrs.get(key, ()))
             return None
 
-        pieces = ('fn hidden(comptime T:Type,x:T)->T { unsafe { return x } }\n',
+        pieces = ('fn hidden(comptime T:Type,x:T,a:mut NativeAllocator)->T { return x }\n',
                   'extern "C" fn external(x:i32)->i32;\n',
                   'fn take(a:mut NativeAllocator)->i32 { return 0 }\n',
                   'fn branch(x:i32)->i32 { if x > 0 { unsafe { return 1 } } else { return 2 } }\n')

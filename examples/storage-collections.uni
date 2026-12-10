@@ -1,43 +1,43 @@
 // Copyable-element collections: List over scalars, records and enums, plus a
 // legacy-constructed buffer that grows through the same capacity descriptor.
-import core.owned_list.{List,new,with_capacity,push,pop,len}
+import "core:owned_list"
 
 type Reading { id: i32, bins: [2]u8 }
 enum Level { Idle, Active(u32) }
 
 fn scalars() -> !i32 {
-    mut list = try new(i32)
+    mut list = try owned_list.new(i32)
     mut i: i32 = 1
     while i <= 5 {
-        try push(i32, mut list, i * i)
+        try owned_list.push(i32, mut list, i * i)
         i += 1
     }
-    assert_eq(len(i32, mut list), 5)
+    assert_eq(owned_list.len(i32, mut list), 5)
     mut total: i32 = 0
-    while len(i32, mut list) > 0 { total += try pop(i32, mut list) }
+    while owned_list.len(i32, mut list) > 0 { total += try owned_list.pop(i32, mut list) }
     return total
 }
 
 fn records() -> !i32 {
-    mut list = try with_capacity(Reading, 1)
+    mut list = try owned_list.with_capacity(Reading, 1)
     mut r = Reading {id: 3, bins: [2]u8 {1, 2}}
-    try push(Reading, mut list, r)
+    try owned_list.push(Reading, mut list, r)
     r.id = 40
     r.bins[0] = 9
-    try push(Reading, mut list, r)
-    let top = try pop(Reading, mut list)
-    let first = try pop(Reading, mut list)
+    try owned_list.push(Reading, mut list, r)
+    let top = try owned_list.pop(Reading, mut list)
+    let first = try owned_list.pop(Reading, mut list)
     assert_eq(first.bins[0], 1)
     assert_eq(r.id, 40)
     return top.id + first.id + top.bins[0] as i32
 }
 
 fn levels() -> !i32 {
-    mut list = try new(Level)
-    try push(Level, mut list, Level.Idle())
-    try push(Level, mut list, Level.Active(7))
-    assert(try pop(Level, mut list) == Level.Active(7))
-    assert(try pop(Level, mut list) == Level.Idle())
+    mut list = try owned_list.new(Level)
+    try owned_list.push(Level, mut list, Level.Idle())
+    try owned_list.push(Level, mut list, Level.Active(7))
+    assert(try owned_list.pop(Level, mut list) == Level.Active(7))
+    assert(try owned_list.pop(Level, mut list) == Level.Idle())
     return 1
 }
 

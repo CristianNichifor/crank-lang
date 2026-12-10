@@ -110,7 +110,7 @@ class SessionConnectedFixtureTests(unittest.TestCase):
 
                 # A source-supported scalar caller becoming unsupported must
                 # return to fresh lowering, while preserving all artifacts.
-                path.write_text(source.replace('return n+1', 'return n/1'))
+                path.write_text(source.replace('return n + 1', 'return n / 1'))
                 fallback, third = run()
                 for phase in ('source', 'concrete', 'lower'):
                     assert 'score' in third[phase], (phase, third)

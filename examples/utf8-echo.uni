@@ -1,10 +1,10 @@
 module examples.utf8_echo
 
-import core.utf8.{validate}
+import "core:utf8"
 
 fn validate_and_echo() -> !void using IO {
     let input = try read_stdin()
-    try validate(input)
+    try utf8.validate(input)
     try write_stdout(input)
     return
 }

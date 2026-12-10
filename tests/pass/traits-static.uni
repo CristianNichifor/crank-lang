@@ -17,49 +17,49 @@ impl Area for Shape {
         }
     }
 }
-fn not_equal(a: ref UserId, b: ref UserId) -> bool { return a.eq(b) == false }
-fn same(comptime T: Type, a: ref T, b: ref T) -> bool where T: Eq { return a.eq(b) }
+fn not_equal(a: ref UserId, b: ref UserId) -> bool { return Eq.eq(a, b) == false }
+fn same(comptime T: Type, a: ref T, b: ref T) -> bool where T: Eq { return Eq.eq(a, b) }
 fn twice(comptime T: Type, a: ref T, b: ref T) -> bool where T: Eq { return same(T, a, b) }
 fn mix(comptime T: Type, a: ref T) -> u64 where T: Hash + Eq {
-    if Eq.eq(a, a) { return a.hash() }
+    if Eq.eq(a, a) { return Hash.hash(a) }
     return 0
 }
 fn main() {
     mut a = UserId { raw: 7 }
     let b = UserId { raw: 9 }
-    print(a.hash())
-    print(a.eq(b))
+    print(Hash.hash(a))
+    print(Eq.eq(a, b))
     Bump.bump(mut a, 2)
     print(Eq.eq(a, b))
     let n: i32 = 6
-    print(n.hash())
     print(Hash.hash(n))
-    print(n.eq(6))
+    print(Hash.hash(n))
+    print(Eq.eq(n, 6))
     let s = Shape.Square(4)
-    print(s.area() catch 0)
+    print(Area.area(s) catch 0)
     let d = Shape.Dot()
-    print(d.area() catch 0 - 1)
+    print(Area.area(d) catch 0 - 1)
 }
 
 test "trait methods dispatch statically on the receiver type" {
     mut a = UserId { raw: 7 }
     let b = UserId { raw: 9 }
-    assert(a.hash() == 7)
+    assert(Hash.hash(a) == 7)
     assert(not_equal(a, b))
     Bump.bump(mut a, 2)
-    assert(a.eq(b))
+    assert(Eq.eq(a, b))
     assert(Eq.eq(a, b))
     let n: i32 = 6
-    assert(n.hash() == 186)
-    assert(Hash.hash(n) == n.hash())
-    print(n.hash())
+    assert(Hash.hash(n) == 186)
+    assert(Hash.hash(n) == Hash.hash(n))
+    print(Hash.hash(n))
 }
 test "error results propagate through trait methods" {
     let s = Shape.Square(4)
-    assert((s.area() catch 0) == 16)
+    assert((Area.area(s) catch 0) == 16)
     let d = Shape.Dot()
-    assert((d.area() catch 0 - 1) == 0 - 1)
-    print(s.area() catch 0)
+    assert((Area.area(d) catch 0 - 1) == 0 - 1)
+    print(Area.area(s) catch 0)
 }
 test "bounded generic functions call the impl of each instance" {
     let a = UserId { raw: 7 }

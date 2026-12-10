@@ -339,13 +339,73 @@ def is_id(ty):
     return ty.name == "u32" and ty.size == "id"
 
 
-def type_operand(node):
-    """Read an explicit named type operand from call-shaped syntax."""
+RAW_POINTER_TYPES = frozenset(("Ptr", "MutPtr"))
+_PLAIN_SCALARS = frozenset(("i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
+                            "isize", "usize", "f32", "f64", "bool"))
+
+
+# base:ptr operations (UNSAFE-MODEL-DESIGN section 5.2). The import binds the
+# ptr namespace to these intrinsic symbols; "@" keeps them out of source.
+PTR_INTRINSIC_PREFIX = "@ptr."
+PTR_OPERATIONS = ("null", "is_null", "address", "equal", "size_of", "align_of", "read", "write", "offset")
+# Operations that access memory through a pointer and need lexical unsafe.
+PTR_UNSAFE_OPERATIONS = frozenset(("read", "write", "offset"))
+# Target layout of plain scalars; identical on native64 and wasm32 because the
+# language fixes usize and isize at 64 bits.
+_SCALAR_LAYOUT = {"i8": 1, "u8": 1, "bool": 1, "i16": 2, "u16": 2, "i32": 4, "u32": 4,
+                  "f32": 4, "i64": 8, "u64": 8, "f64": 8, "isize": 8, "usize": 8}
+
+
+def plain_layout(ty):
+    """(size, alignment) of plain data, or None when it depends on the target."""
+    if ty.name == "array" and isinstance(ty.size, int):
+        element = plain_layout(ty.elem)
+        return element and (element[0] * ty.size, element[1])
+    size = _SCALAR_LAYOUT.get(ty.name) if not ty.args and ty.elem is None else None
+    return size and (size, size)
+
+
+def plain_pointee(ty):
+    """Plain data a raw pointer may address (UNSAFE-MODEL-DESIGN section 5.1)."""
+    if not isinstance(ty, Ty): return False
+    if ty.name in RAW_POINTER_TYPES:
+        return len(ty.args) == 1 and plain_pointee(ty.args[0])
+    if ty.name == "array": return plain_pointee(ty.elem)
+    if ty.args or ty.size is not None: return False
+    return ty.elem is None and (ty.name == "Opaque" or ty.name in _PLAIN_SCALARS)
+
+
+def in_core_collection(token):
+    """True for a source file inside the compiler's core: collection root."""
+    path = getattr(token, "file", None)
+    if not path: return False
+    from pathlib import Path
+    try:
+        return Path(path).resolve().parent == Path(__file__).resolve().parent / "core"
+    except OSError:
+        return False
+
+
+def qualified_name(node):
+    """The namespace.Name spelling of a member of a plain name, else None."""
+    if node.kind == "member" and node.children[0].kind == "name":
+        return f"{node.children[0].value}.{node.value}"
+    return None
+
+
+def type_operand(node, qualified=False):
+    """Read an explicit named type operand from call-shaped syntax.
+
+    The parser passes qualified=True to accept namespace.Type before module
+    resolution; afterwards a namespace member is already a plain name.
+    """
     if node.kind == "name":
         return Ty(node.value)
-    if node.kind == "call" and node.children[0].kind == "name":
-        name = node.children[0].value
-        args = tuple(type_operand(arg) for arg in node.children[1:])
+    if qualified and qualified_name(node):
+        return Ty(qualified_name(node))
+    if node.kind == "call" and (node.children[0].kind == "name" or qualified and qualified_name(node.children[0])):
+        name = qualified_name(node.children[0]) if node.children[0].kind == "member" else node.children[0].value
+        args = tuple(type_operand(arg, qualified) for arg in node.children[1:])
         if name == "Buffer" and len(args) == 1:
             return Ty("buffer", args[0])
         if name == "Slab" and len(args) == 1:
@@ -526,7 +586,7 @@ class Parser:
     def ident(self):
         if self.t.kind != "id": raise Fault("E002", "Expected an identifier", self.t)
         return self.take()
-    def typ(self):
+    def typ(self, qualified=True):
         if self.accept("!"): return Ty("error", self.typ())
         if self.accept("ref"): return Ty("ref", self.typ())
         if self.accept("["):
@@ -536,6 +596,9 @@ class Parser:
             self.expect("]")
             return Ty("array", self.typ(), length if length.symbols else length.constant)
         name = self.ident().text
+        if qualified and self.tokens[self.pos].text == "." and name != "Buffer":
+            # namespace.Type, bound by a collection import (docs/COLLECTIONS.md).
+            self.take(); name = f"{name}.{self.ident().text}"
         if name == "Buffer":
             self.expect("("); element = self.typ(); self.expect(")")
             return Ty("buffer", element)
@@ -569,7 +632,7 @@ class Parser:
                 self.diagnostics.append(e.diagnostic)
                 nodes.append(Node("error", e.diagnostic.token))
                 if self.pos == start: self.take()
-                while self.t.kind != "eof" and self.t.text not in {"fn", "extern", "export", "type", "enum", "context", "test", "module", "import", "keypolicy", "trait", "impl"}: self.take()
+                while self.t.kind != "eof" and self.t.text not in {"fn", "extern", "export", "pub", "type", "enum", "context", "test", "module", "import", "keypolicy", "trait", "impl"}: self.take()
         from traits import expand
         attrs = {}
         return Node("program", self.tokens[0], children=expand(nodes, self.diagnostics, attrs), attrs=attrs)
@@ -585,19 +648,24 @@ class Parser:
             parts = []
             while self.t.kind != "eof" and self.t.line == t.line: parts.append(self.take().text)
             return Node(t.text, t, "".join(parts))
-        if t.text == "export":
-            # export(core) limits importers to the bundled core.* library.
+        if t.text == "export" or (t.text == "pub" and t.kind == "id"):
+            # pub is the visibility keyword; export is its synonym for now
+            # (docs/COLLECTIONS.md). pub(package) limits importers to the
+            # declaring file's directory; export(core) is that scope in core/.
+            pub = t.text == "pub"
             scope = None
             if self.accept("("):
                 scope = self.ident()
-                if scope.text != "core": raise Fault("E002", "The only export scope is export(core)", scope)
+                if pub and scope.text != "package": raise Fault("E002", "The only pub scope is pub(package)", scope)
+                if not pub and scope.text != "core": raise Fault("E002", "The only export scope is export(core)", scope)
                 self.expect(")")
             n = self.decl()
             if n.kind not in {"fn", "foreign_allocator", "type", "context", "enum", "trait"}: raise Fault("E002", "Only functions, allocator descriptors, types, enums, contexts, and traits can be exported", t)
             n.attrs["export"] = True
             if scope is not None:
-                if n.kind != "fn": raise Fault("E002", "Only functions can use export(core)", t)
+                if not pub and n.kind != "fn": raise Fault("E002", "Only functions can use export(core)", t)
                 n.attrs["export_core"] = True
+                if pub: n.attrs["pub_package"] = True
             return n
         if t.text == "enum":
             name = self.ident().text
@@ -674,8 +742,9 @@ class Parser:
                 attrs.update(foreign=True, foreign_abi="C", c_symbol=name)
                 return Node("fn", t, name, attrs=attrs)
             if getattr(self, "in_trait", False):
-                if self.t.text == "{": raise Fault("E220", "Default trait methods are not supported yet", self.t)
-                return Node("fn", t, name, attrs=attrs)
+                if self.t.text != "{": return Node("fn", t, name, attrs=attrs)
+                self.in_trait = False
+                return Node("fn", t, name, self.block(), {**attrs, "trait_default": True})
             return Node("fn", t, name, self.block(), attrs)
         if t.text == "test":
             label = self.take()
@@ -736,14 +805,14 @@ class Parser:
             if borrowed: self.take()
             value = self.expr(record=False); self.expect("{"); arms = []
             while self.t.text != "}" and self.t.kind != "eof":
-                owner = self.t
-                enum_type = self.typ()
+                # Enum.Variant, or namespace.Enum.Variant for a qualified enum.
+                enum_type = self.typ(qualified=self.arm_enum_is_qualified())
                 self.expect("."); variant = self.ident()
                 binding = None
                 if self.accept("("):
                     binding = self.ident().text; self.expect(")")
-                attrs = {"enum": owner.text, "payload_name": binding}
-                if enum_type != Ty(owner.text):
+                attrs = {"enum": enum_type.name, "payload_name": binding}
+                if enum_type != Ty(enum_type.name):
                     attrs["enum_type"] = enum_type
                 arms.append(Node("arm", variant, variant.text, self.block(), attrs))
                 self.accept(",")
@@ -786,7 +855,24 @@ class Parser:
             else: n = Node("expr", t, children=[lhs])
         self.accept(";")
         return n
-    def record_literal(self, token, instance=None):
+    def arm_enum_is_qualified(self):
+        """True when a match arm starts namespace.Enum.Variant or namespace.Enum(args).Variant."""
+        tokens, pos = self.tokens, self.pos
+        if tokens[pos + 1].text != "." or tokens[pos + 2].kind != "id":
+            return False
+        if tokens[pos + 3].text == ".":
+            return True
+        if tokens[pos + 3].text != "(":
+            return False
+        depth, pos = 0, pos + 3
+        while tokens[pos].kind != "eof":
+            if tokens[pos].text == "(": depth += 1
+            elif tokens[pos].text == ")":
+                depth -= 1
+                if depth == 0: return tokens[pos + 1].text == "."
+            pos += 1
+        return False
+    def record_literal(self, token, instance=None, name=None):
         self.expect("{")
         fields = {}
         while self.t.text != "}":
@@ -798,7 +884,7 @@ class Parser:
         attrs = {"fields": fields}
         if instance is not None:
             attrs["instance_type"] = instance
-        return Node("record", token, token.text, attrs=attrs)
+        return Node("record", token, name or token.text, attrs=attrs)
     def expr(self, minimum=0, record=True, applied_record=True):
         tokens = self.tokens
         t = self.take()
@@ -841,14 +927,19 @@ class Parser:
                 self.expect(")")
                 n = Node("call", t, children=[n, *args]); continue
             if (text == "{" and record and applied_record and n.kind == "call" and len(n.children) > 1
-                    and n.children[0].kind == "name"):
-                n = self.record_literal(n.children[0].token, type_operand(n))
+                    and (n.children[0].kind == "name" or qualified_name(n.children[0]))):
+                n = self.record_literal(n.children[0].token, type_operand(n, qualified=True),
+                                        qualified_name(n.children[0]))
                 continue
             if text == "." and 14 >= minimum:
                 self.take(); name = self.ident()
                 qualified = f"{n.value}.{name.text}" if n.kind == "name" else ""
                 if qualified in NUMERIC_INTRINSICS and tokens[self.pos].text == "(":
                     n = Node("name", name, qualified); continue
+                if (tokens[self.pos].text == "{" and record and n.kind == "name"
+                        and name.text[:1].isupper()):
+                    # namespace.Record { ... }
+                    n = self.record_literal(name, name=f"{n.value}.{name.text}"); continue
                 n = Node("member", name, name.text, [n]); continue
             if text == "[" and 14 >= minimum:
                 self.take(); idx = self.expr()
@@ -898,6 +989,7 @@ class Checker:
         self.assumptions = []
         self.loop = 0
         self.unsafe_depth = 0
+        self.pointer_operand = 0
         self.current = None
         self.instances = set()
         self.active_iteration = set()
@@ -975,6 +1067,11 @@ class Checker:
         if ty.name in self.generics:
             return None
         return self.records.get(ty.name)
+    def admitted_pointee(self, ty, node):
+        pointee = ty.args[0] if len(ty.args) == 1 else None
+        if pointee is None or not plain_pointee(pointee):
+            self.fail("E370", f"{ty.name} cannot address {pointee if pointee is not None else 'this type'}", node,
+                      "A raw pointer addresses Opaque or plain data: integers, floats, bool, fixed arrays of plain data, or another pointer.")
     def valid_type(self, ty, node, allow_slice=False):
         if mentions_ref(ty):
             if not allow_slice or not borrowed_type(ty):
@@ -989,6 +1086,9 @@ class Checker:
         if ty.name not in ALLOCATOR_TYPES and mentions_arena(ty):
             self.fail("E172", "Arena cannot be embedded in another value type", node)
         if ty.args:
+            if ty.name in RAW_POINTER_TYPES:
+                self.admitted_pointee(ty, node)
+                return
             self.resolve_data_type(ty, node)
             return
         if ty.name in {"buffer", "slice", "array", "error"} and ty.elem is None:
@@ -1264,7 +1364,7 @@ class Checker:
                     self.records[n.value] = n
                     if n.kind == "context": self.contexts[n.value] = n
         from traits import index
-        self.trait_methods, self.trait_dispatch = index(self)
+        index(self)
         foreign_symbols = {}
         for fn in self.functions.values():
             if not fn.attrs.get("foreign"):
@@ -1347,7 +1447,7 @@ class Checker:
                                 self.fail("E768", "An atomic cell cannot cross the C ABI", typed)
                         validate_foreign_declaration(n)
                         continue
-                    if n.attrs.get("trait_dispatch"): continue
+                    if n.attrs.get("trait_dispatch") and not n.attrs.get("trait_default"): continue
                     self.assumptions = affine.constraints(n.attrs.get("constraints", []), self.integer_params)
                     for condition in self.assumptions:
                         if not condition.terms and condition.constant < 0: self.fail("E182", "Unsatisfied compile-time constraint", n)
@@ -1596,6 +1696,8 @@ class Checker:
             self.loop += 1; self.block(n.attrs["body"]); self.loop -= 1; self.scopes.pop()
             self.active_iteration = old_iteration
         elif n.kind == "unsafe":
+            if in_core_collection(n.token):
+                self.fail("E374", "core: modules cannot contain unsafe blocks", n)
             self.unsafe_depth += 1
             try: self.block(n.attrs["body"])
             finally: self.unsafe_depth -= 1
@@ -1743,6 +1845,9 @@ class Checker:
             self.valid_type(target, n)
             if is_id(target) or (is_id(source) and not n.attrs.get("id_index")):
                 self.fail("E249", "An Id is not a number: use id_index to read it; only slab_push creates one", n)
+            if n.attrs.get("raw_address"):
+                # Internal base:ptr lowering: a raw pointer is an address word.
+                return target
             if source.name not in NUMBERS or target.name not in NUMBERS: self.fail("E103", "Only numeric casts are supported", n)
             return target
         if k == "prefix":
@@ -1811,6 +1916,118 @@ class Checker:
                               f"The exact result {exact} is outside {low}..{high}; use int.wrapping_{ {'+': 'add', '-': 'sub', '*': 'mul'}[n.value]} for modular arithmetic.")
             return at
         self.fail("E199", f"Unsupported expression {k}", n)
+    def check_ptr_operation(self, n, operation, args):
+        """Check a base:ptr call and lower it over the pointer's address word.
+
+        Specialization erases Ptr and MutPtr to a usize address (ir.subst),
+        so the "raw_address" casts below are the only pointer conversions.
+        """
+        arity = 2 if operation in ("equal", "write") else 1
+        if operation in PTR_UNSAFE_OPERATIONS and not self.unsafe_depth:
+            self.fail("E375", f"ptr.{operation} requires lexical unsafe", n)
+        if operation == "offset": return self.check_ptr_offset(n, args)
+        if operation in PTR_UNSAFE_OPERATIONS: return self.check_ptr_access(n, operation, args)
+        if len(args) != arity:
+            self.fail("E108", f"ptr.{operation} expects {arity} argument{'s' if arity > 1 else ''}", n)
+        if operation in ("null", "size_of", "align_of"):
+            ty = type_operand(args[0])
+            if not plain_pointee(ty):
+                self.fail("E370", f"ptr.{operation} cannot address {ty}", args[0],
+                          "A raw pointer addresses Opaque or plain data: integers, floats, bool, fixed arrays of plain data, or another pointer.")
+            if operation == "null":
+                result = Ty("MutPtr", args=(ty,))
+                zero = Node("cast", n.token, None, [Node("literal", n.token, 0)], {"type": Ty("usize")})
+                n.kind, n.value, n.children, n.attrs = "cast", None, [zero], {"type": result, "raw_address": True}
+                return self.expr(n)
+            layout = plain_layout(ty)
+            if layout is None:
+                self.fail("E130", f"ptr.{operation}({ty}) depends on the target layout", args[0])
+            value, result = layout[0 if operation == "size_of" else 1], Ty("usize")
+        else:
+            self.pointer_operand += 1
+            try: operands = [self.expr(arg) for arg in args]
+            finally: self.pointer_operand -= 1
+            for arg, ty in zip(args, operands):
+                if ty.name not in RAW_POINTER_TYPES:
+                    self.fail("E103", f"ptr.{operation} expects a Ptr or MutPtr, found {ty}", arg)
+            if operation == "equal" and operands[0].args != operands[1].args:
+                self.fail("E103", f"ptr.equal compares {operands[0]} with {operands[1]}", n)
+            def address(arg):
+                return Node("cast", arg.token, None, [arg], {"type": Ty("usize"), "raw_address": True})
+            if operation == "address":
+                n.kind, n.value, n.children, n.attrs = "cast", None, [args[0]], {"type": Ty("usize"), "raw_address": True}
+            else:
+                right = (address(args[1]) if operation == "equal" else
+                         Node("cast", n.token, None, [Node("literal", n.token, 0)], {"type": Ty("usize")}))
+                n.kind, n.value, n.children, n.attrs = "binary", "==", [address(args[0]), right], {}
+            return self.expr(n)
+        if result == BOOL:
+            n.kind, n.value, n.children, n.attrs = "literal", value, [], {}
+        else:
+            n.kind, n.value, n.children = "cast", None, [Node("literal", n.token, value)]
+            n.attrs = {"type": result}
+        return self.expr(n)
+    def check_ptr_offset(self, n, args):
+        """Lower ptr.offset(p, count) over the address word.
+
+        No pointer has an allocation yet, so only a zero count stays in bounds;
+        any other count is outside the (empty) allocation and traps (R031).
+        The count is checked by 1 >> count, which is zero or traps for every
+        nonzero count, and a division by that result.
+        """
+        if len(args) != 2:
+            self.fail("E108", "ptr.offset expects 2 arguments", n)
+        pointer = self.expr(args[0])
+        if pointer.name not in RAW_POINTER_TYPES:
+            self.fail("E103", f"ptr.offset expects a Ptr or MutPtr, found {pointer}", args[0])
+        count = self.expr(args[1])
+        if count.name not in NUMBERS or count.name.startswith("f"):
+            self.fail("E103", f"ptr.offset counts elements with an integer, found {count}", args[1])
+        token, trap = n.token, {"raw_access_trap": "R031"}
+        def word(child, **attrs):
+            return Node("cast", token, None, [child], {"type": Ty("usize"), **attrs})
+        in_bounds = Node("binary", token, ">>", [word(Node("literal", token, 1)), word(args[1], **trap)], dict(trap))
+        moved = Node("binary", token, "/", [word(Node("literal", token, 0)), in_bounds], dict(trap))
+        address = word(args[0], raw_address=True)
+        n.kind, n.value, n.attrs = "cast", None, {"type": pointer, "raw_address": True}
+        n.children = [Node("binary", token, "+", [address, moved], {})]
+        return self.expr(n)
+    def check_ptr_access(self, n, operation, args):
+        """Lower ptr.read/ptr.write to the access trap of the allocation model.
+
+        ptr.null is the only pointer source and ptr.address of it is zero, so
+        no pointer has an allocation yet and every access traps (R030). The
+        division by the address keeps that trap on every backend; the
+        interpreter reports it as R030.
+        """
+        arity = 1 if operation == "read" else 2
+        if len(args) != arity:
+            self.fail("E108", f"ptr.{operation} expects {arity} argument{'s' if arity > 1 else ''}", n)
+        pointer = self.expr(args[0])
+        if pointer.name not in RAW_POINTER_TYPES:
+            self.fail("E103", f"ptr.{operation} expects a Ptr or MutPtr, found {pointer}", args[0])
+        if operation == "write" and pointer.name != "MutPtr":
+            self.fail("E103", f"ptr.write expects a MutPtr, found {pointer}", args[0])
+        pointee = pointer.args[0]
+        if pointee.name not in _PLAIN_SCALARS:
+            self.fail("E370", f"ptr.{operation} cannot access {pointee}", n,
+                      "Reads and writes access plain scalars; Opaque has no size.")
+        if operation == "write":
+            self.expect_type(pointee, self.expr(args[1]), args[1])
+        token = n.token
+        address = Node("cast", token, None, [args[0]], {"type": Ty("usize"), "raw_address": True})
+        one = Node("cast", token, None, [Node("literal", token, 1)], {"type": Ty("usize")})
+        zero = Node("cast", token, None, [Node("literal", token, 0)], {"type": Ty("usize")})
+        access = Node("binary", token, "/", [one, address], {"raw_access_trap": "R030"})
+        if operation == "write":
+            n.kind, n.value = "call", None
+            n.children = [Node("name", token, "assert"), Node("binary", token, "==", [access, zero])]
+            n.attrs = {}
+        elif pointee == BOOL:
+            n.kind, n.value, n.children, n.attrs = "binary", "!=", [access, zero], {}
+        else:
+            n.kind, n.value, n.children, n.attrs = "cast", None, [access], {"type": pointee}
+        return self.expr(n)
     def call_parts(self, n):
         callee, *args = n.children
         if callee.kind == "name": return callee.value, args
@@ -1847,6 +2064,7 @@ class Checker:
         n.attrs["callee"] = name
         from key_policies import INTRINSICS, check_call
         if name in INTRINSICS: return check_call(self, n, name, args)
+        if name.startswith(PTR_INTRINSIC_PREFIX): return self.check_ptr_operation(n, name[len(PTR_INTRINSIC_PREFIX):], args)
         if name in ALLOCATOR_INTRINSICS:
             if name == "native_allocator":
                 if not self.unsafe_depth: self.fail("E210", "native_allocator requires lexical unsafe", n)
@@ -2318,7 +2536,6 @@ def native_only_feature_token(program):
     type_keys, nested_keys = _NATIVE_TYPE_KEYS, _NATIVE_NESTED_KEYS
     while pending:
         node = pop()
-        if node.kind == "unsafe": return node.token
         attrs = node.attrs
         nested = False
         for key, value in attrs.items():
@@ -2368,4 +2585,4 @@ def reject_foreign_features(program, target, evidence=None):
             token = (_declared_native_only_token(program) if evidence.certifies(program)
                      else native_only_feature_token(program))
     if token is not None:
-        raise Fault("E212", f"C interop and unsafe scopes require the native target; {target} is unsupported", token)
+        raise Fault("E212", f"C interop and native allocators require the native target; {target} is unsupported", token)

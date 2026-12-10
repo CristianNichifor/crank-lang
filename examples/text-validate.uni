@@ -1,8 +1,8 @@
-import core.text.{Text,from_bytes,from_slice,len,byte_at,eq_slice,into_bytes}
+import "core:text"
 
 fn bad_slice() -> !void {
     let raw = [2]u8 { 195, 40 }
-    let t = try from_slice(raw)
+    let t = try text.from_slice(raw)
     return
 }
 
@@ -10,36 +10,36 @@ fn bad_bytes() -> !void {
     mut raw = try buffer(u8, 3)
     raw[0] = 226
     raw[1] = 130
-    let t = try from_bytes(move raw)
+    let t = try text.from_bytes(move raw)
     return
 }
 
-fn out_of_range(t: mut Text) -> !void {
-    let b = try byte_at(mut t, 99)
+fn out_of_range(t: mut text.Text) -> !void {
+    let b = try text.byte_at(mut t, 99)
     return
 }
 
 fn main() -> !void {
     // ASCII, a 2-byte, a 3-byte and a 4-byte sequence, NUL and a BOM.
     let good = [14]u8 { 239, 187, 191, 72, 0, 194, 162, 226, 130, 172, 240, 159, 152, 128 }
-    mut t = try from_slice(good)
-    print("len", len(mut t), "first", try byte_at(mut t, 3), "live", live_allocations())
-    print("eq", eq_slice(mut t, good), eq_slice(mut t, good[0..13]), eq_slice(mut t, [1]u8 { 255 }))
+    mut t = try text.from_slice(good)
+    print("len", text.len(mut t), "first", try text.byte_at(mut t, 3), "live", live_allocations())
+    print("eq", text.eq_slice(mut t, good), text.eq_slice(mut t, good[0..13]), text.eq_slice(mut t, [1]u8 { 255 }))
     out_of_range(mut t) catch print("range error, live", live_allocations())
     bad_slice() catch print("slice rejected, live", live_allocations())
     bad_bytes() catch print("bytes rejected, live", live_allocations())
 
-    let empty = try from_slice(good[0..0])
+    let empty = try text.from_slice(good[0..0])
     mut e = move empty
-    print("empty", len(mut e), eq_slice(mut e, good[0..0]))
+    print("empty", text.len(mut e), text.eq_slice(mut e, good[0..0]))
 
     mut moved = try buffer(u8, 2)
     moved[0] = 79
     moved[1] = 75
-    mut kept = try from_bytes(move moved)
-    print("from_bytes", len(mut kept), byte_at(mut kept, 1) catch 0)
+    mut kept = try text.from_bytes(move moved)
+    print("from_bytes", text.len(mut kept), text.byte_at(mut kept, 1) catch 0)
 
-    let bytes = into_bytes(move t)
+    let bytes = text.into_bytes(move t)
     print("round trip", bytes.len, bytes[4], "live", live_allocations())
     return
 }

@@ -215,10 +215,11 @@ def build_module_identity(path, source, program, *, source_sha256=None, _tokens=
         index = bisect_left(positions, node.token.start)
         # Export wrappers do not replace the declaration's original AST token.
         while index:
-            if tokens[index - 1].text == 'export':
+            if tokens[index - 1].text in ('export', 'pub'):
                 index -= 1
-            elif [t.text for t in tokens[max(index - 4, 0):index]] == ['export', '(', 'core', ')']:
-                index -= 4  # export(core) belongs to this declaration's signature
+            elif [t.text for t in tokens[max(index - 4, 0):index]] in (
+                    ['export', '(', 'core', ')'], ['pub', '(', 'package', ')']):
+                index -= 4  # The visibility scope belongs to this declaration's signature
             else:
                 break
         starts.append(index)

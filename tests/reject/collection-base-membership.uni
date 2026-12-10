@@ -1,0 +1,3 @@
+// expect: E292
+import "base:io"
+fn main() {}

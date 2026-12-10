@@ -1,8 +1,8 @@
 module benchmarks.borrowing
 
-import core.map.{Map,new_in,add_in,get_ref,get_key_ref}
-import core.owned_list.{List,with_capacity_in,push,as_slice}
-import core.text.{Text,as_bytes}
+import core.map.{Map, new_in, add_in, get_ref, get_key_ref}
+import core.owned_list.{List, with_capacity_in, push, as_slice}
+import core.text.{Text, as_bytes}
 import core.arena_text.{from_slice}
 
 // Fixed input: 64 four-byte keys and two separately owned copies of each Parcel.
@@ -11,11 +11,11 @@ import core.arena_text.{from_slice}
 type Parcel { serial: u32, label: Text }
 
 fn key(index: usize) -> [4]u8 {
-    return [4]u8 {107,97 + ((index / 26) as u8),97 + ((index % 26) as u8),120}
+    return [4]u8 {107, 97 + ((index / 26) as u8), 97 + ((index % 26) as u8), 120}
 }
 
 fn label(index: usize) -> [8]u8 {
-    return [8]u8 {112,97,114,99,101,108,97 + ((index / 26) as u8),97 + ((index % 26) as u8)}
+    return [8]u8 {112, 97, 114, 99, 101, 108, 97 + ((index / 26) as u8), 97 + ((index % 26) as u8)}
 }
 
 // Each input fold stays below 2147483647; multiply/add cannot overflow u64.
@@ -25,12 +25,12 @@ fn fold(digest: u64, value: u64) -> u64 {
 
 fn bytes_digest(digest: u64, bytes: []u8) -> u64 {
     mut result = digest
-    for byte in bytes { result = fold(result,byte as u64) }
+    for byte in bytes { result = fold(result, byte as u64) }
     return result
 }
 
 fn read_phase(map: ref Map(Parcel), list: ref List(Parcel), rounds: usize) -> !u64 {
-    let parcels = as_slice(Parcel,list)
+    let parcels = as_slice(Parcel, list)
     mut digest: u64 = 17
     mut iteration: usize = 0
     while iteration < rounds {
@@ -39,18 +39,18 @@ fn read_phase(map: ref Map(Parcel), list: ref List(Parcel), rounds: usize) -> !u
         let query = key(index)
         let other_query = key(other)
         // Both result references are simultaneously live, as are their Text views.
-        let first = try get_ref(Parcel,map,query)
-        let second = try get_ref(Parcel,map,other_query)
-        let stored_key = try get_key_ref(Parcel,map,query)
-        digest = fold(digest,first.serial as u64)
-        digest = bytes_digest(digest,as_bytes(first.label))
-        digest = fold(digest,second.serial as u64)
-        digest = bytes_digest(digest,as_bytes(second.label))
-        digest = bytes_digest(digest,as_bytes(stored_key))
+        let first = try get_ref(Parcel, map, query)
+        let second = try get_ref(Parcel, map, other_query)
+        let stored_key = try get_key_ref(Parcel, map, query)
+        digest = fold(digest, first.serial as u64)
+        digest = bytes_digest(digest, as_bytes(first.label))
+        digest = fold(digest, second.serial as u64)
+        digest = bytes_digest(digest, as_bytes(second.label))
+        digest = bytes_digest(digest, as_bytes(stored_key))
         if iteration % 16 == 0 {
             for parcel in parcels {
-                digest = fold(digest,parcel.serial as u64)
-                digest = bytes_digest(digest,as_bytes(parcel.label))
+                digest = fold(digest, parcel.serial as u64)
+                digest = bytes_digest(digest, as_bytes(parcel.label))
             }
         }
         iteration += 1
@@ -58,22 +58,21 @@ fn read_phase(map: ref Map(Parcel), list: ref List(Parcel), rounds: usize) -> !u
     return digest
 }
 
-
 // Extra-work control: copy each inspected Text byte view to a fresh default-heap
 // Buffer before the identical digest. No UTF-8 validation or changed fold order.
 // This measures allocation/copy work; it is not a compiler or locking comparison.
 fn bytes_digest_clone(digest: u64, bytes: []u8) -> !u64 {
-    mut copy = try buffer(u8,bytes.len)
+    mut copy = try buffer(u8, bytes.len)
     mut index: usize = 0
     while index < bytes.len {
         copy[index] = bytes[index]
         index += 1
     }
-    return bytes_digest(digest,copy.view())
+    return bytes_digest(digest, copy.view())
 }
 
 fn read_phase_clone(map: ref Map(Parcel), list: ref List(Parcel), rounds: usize) -> !u64 {
-    let parcels = as_slice(Parcel,list)
+    let parcels = as_slice(Parcel, list)
     mut digest: u64 = 17
     mut iteration: usize = 0
     while iteration < rounds {
@@ -82,18 +81,18 @@ fn read_phase_clone(map: ref Map(Parcel), list: ref List(Parcel), rounds: usize)
         let query = key(index)
         let other_query = key(other)
         // Both result references are simultaneously live, as are their Text views.
-        let first = try get_ref(Parcel,map,query)
-        let second = try get_ref(Parcel,map,other_query)
-        let stored_key = try get_key_ref(Parcel,map,query)
-        digest = fold(digest,first.serial as u64)
-        digest = try bytes_digest_clone(digest,as_bytes(first.label))
-        digest = fold(digest,second.serial as u64)
-        digest = try bytes_digest_clone(digest,as_bytes(second.label))
-        digest = try bytes_digest_clone(digest,as_bytes(stored_key))
+        let first = try get_ref(Parcel, map, query)
+        let second = try get_ref(Parcel, map, other_query)
+        let stored_key = try get_key_ref(Parcel, map, query)
+        digest = fold(digest, first.serial as u64)
+        digest = try bytes_digest_clone(digest, as_bytes(first.label))
+        digest = fold(digest, second.serial as u64)
+        digest = try bytes_digest_clone(digest, as_bytes(second.label))
+        digest = try bytes_digest_clone(digest, as_bytes(stored_key))
         if iteration % 16 == 0 {
             for parcel in parcels {
-                digest = fold(digest,parcel.serial as u64)
-                digest = try bytes_digest_clone(digest,as_bytes(parcel.label))
+                digest = fold(digest, parcel.serial as u64)
+                digest = try bytes_digest_clone(digest, as_bytes(parcel.label))
             }
         }
         iteration += 1
@@ -103,40 +102,40 @@ fn read_phase_clone(map: ref Map(Parcel), list: ref List(Parcel), rounds: usize)
 
 fn workload(rounds: usize, markers: bool, mode: usize) -> !u64 {
     mut space = try arena(1048576)
-    mut map = try new_in(Parcel,mut space,128)
-    mut list = try with_capacity_in(Parcel,mut space,64)
+    mut map = try new_in(Parcel, mut space, 128)
+    mut list = try with_capacity_in(Parcel, mut space, 64)
     mut index: usize = 0
     while index < 64 {
         let query = key(index)
         let data = label(index)
-        let map_label = try from_slice(mut space,data)
-        let list_label = try from_slice(mut space,data)
-        try add_in(Parcel,mut space,mut map,query,Parcel {serial:index as u32,label:move map_label})
-        try push(Parcel,mut list,Parcel {serial:index as u32,label:move list_label})
+        let map_label = try from_slice(mut space, data)
+        let list_label = try from_slice(mut space, data)
+        try add_in(Parcel, mut space, mut map, query, Parcel {serial: index as u32, label: move map_label})
+        try push(Parcel, mut list, Parcel {serial: index as u32, label: move list_label})
         index += 1
     }
-    let setup_digest = fold(as_slice(Parcel,list).len as u64,(try get_ref(Parcel,map,key(63))).serial as u64)
-    assert_eq(setup_digest,8447 as u64)
+    let setup_digest = fold(as_slice(Parcel, list).len as u64, (try get_ref(Parcel, map, key(63))).serial as u64)
+    assert_eq(setup_digest, 8447 as u64)
     let before_live = live_allocations()
     let before_remaining = arena_remaining(mut space)
     if markers { print("BORROW_BEGIN") }
     mut digest = setup_digest
-    if mode == 1 { digest = try read_phase(map,list,rounds) }
-    if mode == 2 { digest = try read_phase_clone(map,list,rounds) }
+    if mode == 1 { digest = try read_phase(map, list, rounds) }
+    if mode == 2 { digest = try read_phase_clone(map, list, rounds) }
     if markers { print("BORROW_END") }
-    assert_eq(live_allocations(),before_live)
-    assert_eq(arena_remaining(mut space),before_remaining)
+    assert_eq(live_allocations(), before_live)
+    assert_eq(arena_remaining(mut space), before_remaining)
     // These final owner uses keep both populated collections alive through checks.
-    assert_eq(as_slice(Parcel,list).len,64)
-    assert_eq((try get_ref(Parcel,map,key(0))).serial,0 as u32)
+    assert_eq(as_slice(Parcel, list).len, 64)
+    assert_eq((try get_ref(Parcel, map, key(0))).serial, 0 as u32)
     return digest
 }
 
 // Zero means construction/read failure, and cannot equal the oracle cases used
 // by the harness. Public signatures remain scalar; no owner survives a call.
 export fn benchmark(rounds: usize) -> u64 {
-    let digest = workload(rounds,true,1) catch 0
-    assert_eq(live_allocations(),0)
+    let digest = workload(rounds, true, 1) catch 0
+    assert_eq(live_allocations(), 0)
     return digest
 }
 
@@ -144,26 +143,26 @@ export fn benchmark(rounds: usize) -> u64 {
 // and cleanup. It skips read_phase and returns 64 * 131 + 63, independent of rounds.
 // A harness reports this raw control separately; it must not subtract its time.
 export fn control(rounds: usize) -> u64 {
-    let digest = workload(rounds,true,0) catch 0
-    assert_eq(live_allocations(),0)
+    let digest = workload(rounds, true, 0) catch 0
+    assert_eq(live_allocations(), 0)
     return digest
 }
 
 export fn verify(rounds: usize) -> u64 {
-    let digest = workload(rounds,false,1) catch 0
-    assert_eq(live_allocations(),0)
+    let digest = workload(rounds, false, 1) catch 0
+    assert_eq(live_allocations(), 0)
     return digest
 }
 
 export fn clone_benchmark(rounds: usize) -> u64 {
-    let digest = workload(rounds,true,2) catch 0
-    assert_eq(live_allocations(),0)
+    let digest = workload(rounds, true, 2) catch 0
+    assert_eq(live_allocations(), 0)
     return digest
 }
 
 export fn verify_clone(rounds: usize) -> u64 {
-    let digest = workload(rounds,false,2) catch 0
-    assert_eq(live_allocations(),0)
+    let digest = workload(rounds, false, 2) catch 0
+    assert_eq(live_allocations(), 0)
     return digest
 }
 
@@ -171,5 +170,5 @@ export fn probe() -> i32 { return verify(12) as i32 }
 
 fn main() -> void {
     let digest = benchmark(10000)
-    print("borrowing digest",digest)
+    print("borrowing digest", digest)
 }

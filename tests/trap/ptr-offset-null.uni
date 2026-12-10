@@ -1,0 +1,13 @@
+// expect: R031
+import "base:ptr"
+
+fn main() -> i32 {
+    let p = ptr.null(u32)
+    unsafe {
+        let same = ptr.offset(p, 0)
+        print(ptr.is_null(same))
+        let next = ptr.offset(p, 1)
+        print(ptr.address(next))
+    }
+    return 0
+}

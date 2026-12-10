@@ -1,47 +1,47 @@
 module core.key_set
 
-import core.key_map.{Map,new,new_in,len,contains,add,add_in,take,get_key_ref}
+import "core:key_map"
 
 export type Set(comptime K: Type, comptime P: Type) {
-    private members: Map(K,bool,P)
+    private members: key_map.Map(K, bool, P)
 }
 
 fn duplicate() -> !void { return fail("duplicate key") }
 
-export fn create(comptime K: Type, comptime P: Type, buckets: usize) -> !Set(K,P) {
-    return Set(K,P) { members: try new(K,bool,P,buckets) }
+export fn create(comptime K: Type, comptime P: Type, buckets: usize) -> !Set(K, P) {
+    return Set(K, P) { members: try key_map.new(K, bool, P, buckets) }
 }
 
-export fn create_in(comptime K: Type, comptime P: Type, a: mut Allocator, buckets: usize) -> !Set(K,P) {
-    return Set(K,P) { members: try new_in(K,bool,P,mut a,buckets) }
+export fn create_in(comptime K: Type, comptime P: Type, a: mut Allocator, buckets: usize) -> !Set(K, P) {
+    return Set(K, P) { members: try key_map.new_in(K, bool, P, mut a, buckets) }
 }
 
-export fn insert(comptime K: Type, comptime P: Type, set: mut Set(K,P), key: K) -> !bool {
-    let added = add(K,bool,P,mut set.members,move key,true)
+export fn insert(comptime K: Type, comptime P: Type, set: mut Set(K, P), key: K) -> !bool {
+    let added = key_map.add(K, bool, P, mut set.members, move key, true)
     if added == duplicate() { return false }
     try added
     return true
 }
 
-export fn insert_in(comptime K: Type, comptime P: Type, a: mut Allocator, set: mut Set(K,P), key: K) -> !bool {
-    let added = add_in(K,bool,P,mut a,mut set.members,move key,true)
+export fn insert_in(comptime K: Type, comptime P: Type, a: mut Allocator, set: mut Set(K, P), key: K) -> !bool {
+    let added = key_map.add_in(K, bool, P, mut a, mut set.members, move key, true)
     if added == duplicate() { return false }
     try added
     return true
 }
 
-export fn has(comptime K: Type, comptime P: Type, set: mut Set(K,P), key: ref K) -> bool {
-    return contains(K,bool,P,mut set.members,key)
+export fn has(comptime K: Type, comptime P: Type, set: mut Set(K, P), key: ref K) -> bool {
+    return key_map.contains(K, bool, P, mut set.members, key)
 }
 
-export fn remove(comptime K: Type, comptime P: Type, set: mut Set(K,P), key: ref K) -> bool {
-    return take(K,bool,P,mut set.members,key) catch false
+export fn remove(comptime K: Type, comptime P: Type, set: mut Set(K, P), key: ref K) -> bool {
+    return key_map.take(K, bool, P, mut set.members, key) catch false
 }
 
-export fn size(comptime K: Type, comptime P: Type, set: mut Set(K,P)) -> usize {
-    return len(K,bool,P,mut set.members)
+export fn size(comptime K: Type, comptime P: Type, set: mut Set(K, P)) -> usize {
+    return key_map.len(K, bool, P, mut set.members)
 }
 
-export fn get_ref(comptime K: Type, comptime P: Type, set: ref Set(K,P), key: ref K) -> !ref K {
-    return get_key_ref(K,bool,P,set.members,key)
+export fn get_ref(comptime K: Type, comptime P: Type, set: ref Set(K, P), key: ref K) -> !ref K {
+    return key_map.get_key_ref(K, bool, P, set.members, key)
 }

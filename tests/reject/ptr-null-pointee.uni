@@ -1,0 +1,7 @@
+// expect: E370
+import "base:ptr"
+
+fn main() -> i32 {
+    print(ptr.is_null(ptr.null(str)))
+    return 0
+}

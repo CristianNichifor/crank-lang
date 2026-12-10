@@ -163,7 +163,7 @@ class DirectWasmBackend:
                           else install_allocator(self.module, heap_base, arena_table=arena_table))
 
     def validate(self):
-        statements = {"bind", "destructure", "assign", "return", "expr", "with", "defer", "drop", "if", "while", "for", "break", "continue"}
+        statements = {"bind", "destructure", "assign", "return", "expr", "with", "defer", "drop", "if", "while", "for", "break", "continue", "unsafe"}
         expressions = {"literal", "name", "binary", "prefix", "cast", "call",
                        "array", "record", "variant", "member", "index", "slice",
                        "enum_is", "enum_take", "enum_borrow", "deref"}
@@ -869,6 +869,8 @@ class FunctionEmitter:
 
     def statement(self, n):
         k = n.kind
+        if k == "unsafe":
+            return self.block(n.attrs["body"])
         if k == "bind":
             code = self.expr(n.children[0])
             found = None if n.attrs.get("mutable") else self.value_range(n.children[0])

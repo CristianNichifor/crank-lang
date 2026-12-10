@@ -1748,7 +1748,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         node = pending.pop()
         if node.token.file:
             token_paths.add(str(node.token.file))
-        foreign |= node.kind == "unsafe" or bool(node.attrs.get("foreign"))
+        foreign |= bool(node.attrs.get("foreign"))
         declarations |= bool(node.attrs.get("foreign"))
         pending.extend(expression_children(node))
         pending.extend(node.attrs.get("body", ()))
@@ -1757,7 +1757,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         reject_foreign_features(program, target)
     foreign_objects = tuple(foreign_objects)
     if (foreign or foreign_objects) and target != "native":
-        raise ValueError("C imports, unsafe blocks and foreign objects require --target native")
+        raise ValueError("C imports and foreign objects require --target native")
     if declarations and not foreign_objects:
         raise ValueError("C imports require explicit --foreign-object native opt-in")
     foreign_inputs = foreign_object_inputs(foreign_objects)

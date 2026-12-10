@@ -23,10 +23,10 @@ fn main() {
     assert_eq(consume(nested_failure()), 9)
     assert_eq(consume(outer_failure()), 2)
     assert_eq(consume(inner_failure()), 9)
-    let wrapped = array_wrap([2]i32 {14,15})
+    let wrapped = array_wrap([2]i32 {14, 15})
     assert_eq((wrapped[0] catch 0) catch -1, 14)
     assert_eq((wrapped[1] catch 0) catch -1, 15)
-    assert(wrapped == [2]i32 {14,15})
-    assert_eq(wrapped, [2]i32 {14,15})
+    assert(wrapped == [2]i32 {14, 15})
+    assert_eq(wrapped, [2]i32 {14, 15})
 }
 test "implicit success wrapping preserves error nesting" { main() }
