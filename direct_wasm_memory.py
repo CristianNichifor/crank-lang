@@ -516,6 +516,15 @@ class MemoryEmitter(FunctionEmitter):
                 # call, and this function cannot assign the parameter: read
                 # it where it lies instead of copying it into the frame.
                 self.env[p.value] = local_get(i)
+            elif (is_aggregate(ty) and ty.name != "slice" and not p.attrs["mutable"]
+                    and self.owns(ty) and p.attrs["binding"] not in self.address_taken):
+                # An owned argument arrives in a slot the caller has handed
+                # over (its staged owner is dropped, or the slot is a snapshot
+                # of a cleared source) and never reads again: own it there.
+                address = local_get(i)
+                self.env[p.value] = address
+                self.cleanup.current.add_owner(address, ty)
+                self.bindings[p.attrs["binding"]] = address
             else:
                 # Slice descriptors copy even for mutable parameters; their data
                 # pointer still refers to the caller's backing storage.
