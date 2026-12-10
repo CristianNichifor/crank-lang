@@ -102,7 +102,7 @@ Owner-approved. A slice that needs to break one stops and asks.
    with arena provenance stay on the task that created them. Channels carry
    only owned, default-domain values. Tasks may borrow from the enclosing
    scope (shared, or `mut` to one task) because `scope` is lexical and joins
-   before exit; D4 accepts this and it awaits the owner (section 5, D4-2).
+   before exit; D4 accepts this and the owner approved it (section 5, D4-2).
 7. **Self-hosting consumes D2 and D3**, uses no `unsafe`, and keeps the
    Python compiler as oracle until the S1/S2 fixpoint.
 8. **The LSP calls the real checker.** `SemanticSession` reuses only an
@@ -154,7 +154,7 @@ design's author or the owner.
 | --- | --- | --- |
 | 1 | D1, D2 and D4 all claimed E220 onwards | Registry above. **Applied** to D2 and D4; D1 now cites the registry |
 | 2 | D3 section 6 and its principles check named WASI preview 1; D5 targets preview 2 | One interface: WASI 0.2 (preview 2) resource shapes define the tokens. Core modules lower through `wasi_snapshot_preview1` only until D5.8, because Node's `node:wasi` runs preview 1 only; the interim is a recorded departure. **Applied** to D3 and D5 |
-| 3 | D4 mints authority from nothing: `spawn_pool(4)` in a `main()` without `Host` (breaks lock 2) | `Host` gains `threads: Threads`; `spawn_pool(host.threads, n)`. `spawn_inline()` needs no token: it grants nothing. D4 edit, with D3.1 |
+| 3 | D4 mints authority from nothing: `spawn_pool(4)` in a `main()` without `Host` (breaks lock 2) | `Host` gains `threads: Threads`; `spawn_pool(host.threads, n)`. `spawn_inline()` needs no token: it grants nothing. **Applied** to D4 |
 | 4 | D3 passes tokens as parameters and keeps one `using` context; D4 requires `using IO, Spawn`; D5 adds one context per WIT interface | X1: `using` takes a set, one hidden pointer per declared context, erased when unused. Until X1, pass tokens as parameters, which is already the D3 default. Owner decision X-1 |
 | 5 | D2 section 5 stores `Handle(Type)` in slab and pool elements and `Buffer`s, and puts a `Slab` in a record field, but H1-H6 covered neither | New rule H7: a `Handle` has no brand and may be stored anywhere a copyable value may; `Id` stays under H5; a slab in a field is branded by its place path. **Applied** to D2 |
 | 6 | D4's type table has no rows for D2 and D3 types | Add: `Slab`/`Pool`/`Box` (default domain) are owners; `Handle` is copyable and checked on use; `Id` crosses only as an argument beside a loan of its slab in the same `spawn`, never through a channel; view-carrying records follow the view row; arena references never cross; host tokens are owners (`mut` to one task). D4 edit |
@@ -182,13 +182,14 @@ Shared terminology, to use in every design and in SPEC.md:
 | `Ordering` | result of `Ord.cmp` (D1) | atomic memory orderings (D4): name that type `MemoryOrder` |
 | `spawn` | start a task (D4) | start a process (`Exec`) |
 
-## 5. Owner decision list
+## 5. Decisions (accepted 2026-12-10)
 
-Each recommendation names the principle (P1-P8) that decides it.
+The owner accepted every recommendation below on 2026-12-10; each row is now
+the decision. Each names the principle (P1-P8) that decides it.
 
 **D1 traits and closures**
 
-| # | Question | Recommendation |
+| # | Question | Decision |
 | --- | --- | --- |
 | D1-1 | Operator overloading | No. Operators keep built-in meaning; user ordering is `a.cmp(b)` (P5) |
 | D1-2 | `Copy` marker bound, associated constants | Defer until a library slice needs one; bounded `T` stays possibly owning (P1) |
@@ -198,7 +199,7 @@ Each recommendation names the principle (P1-P8) that decides it.
 
 **D2 handles**
 
-| # | Question | Recommendation |
+| # | Question | Decision |
 | --- | --- | --- |
 | D2-1 | Keep `pool_id` (16 bytes) or drop it (8 bytes) | Drop in release, assert in the debug profile. A foreign handle is a logic error, not undefined behaviour (P1), and 8 bytes follows the common slot-map layout (P7). Confirm with `pool-churn` counts (P8) |
 | D2-2 | Infer brands or require `in name` everywhere | Infer inside a module, spell on exports, as view origins work today (P5 at the boundary) |
@@ -207,21 +208,21 @@ Each recommendation names the principle (P1-P8) that decides it.
 
 **D3 standard library and capabilities**
 
-| # | Question | Recommendation |
+| # | Question | Decision |
 | --- | --- | --- |
 | D3-1 | Typed error codes instead of strings | Yes, as one error-enum design shared with D5 `result<T, E>` and the D6 resolver, decided before D3.2 fixes the error table (P5, P7) |
 | D3-2 | Rights as comptime type parameters | Defer until D1 lands; the run-time mask mirrors WASI descriptor flags (P7) and costs one test (P4, measured by `file-index`) |
 | D3-3 | Windows, seek, memory-mapped files | Out of scope; record as not designed (P8) |
 | D3-4 | WASI version | WASI 0.2 is the interface; preview 1 imports are an interim lowering removed at D5.8 (P7) |
 | D3-5 | `print` stays capability-free | Accept as a diagnostic channel only, as HOST-ABI.md states; freestanding keeps rejecting it (recorded exception to P5) |
-| D3-6 | Start D3.1 before the performance close-out ends | Owner's call; ROADMAP says after |
+| D3-6 | Start D3.1 before the performance close-out ends | After the performance close-out, as ROADMAP says |
 
 **D4 concurrency**
 
-| # | Question | Recommendation |
+| # | Question | Decision |
 | --- | --- | --- |
 | D4-1 | Threads first, no `async` | Accept; revisit for WASI 0.3 with evidence (P8) |
-| D4-2 | Tasks borrow from the enclosing scope, read-only or `mut` to one task | Approve: the lexical scope joins before exit, so origins prove it with no annotation and no reference count (P1, lock 1) |
+| D4-2 | Tasks borrow from the enclosing scope, read-only or `mut` to one task | Approved: the lexical scope joins before exit, so origins prove it with no annotation and no reference count (P1, lock 1) |
 | D4-3 | Move a whole arena to another task | No; thread-affine stays (P1) |
 | D4-4 | Places lent `mut` to a cancelled task are unreadable on the error path | Accept the conservative rule; soundness argument in SPEC.md before D4.5 (P1, P3) |
 | D4-5 | Wasm thread creation through a host import | Accept as a recorded departure, wasi-threads shape (P7) |
@@ -230,7 +231,7 @@ Each recommendation names the principle (P1-P8) that decides it.
 
 **D5 interop**
 
-| # | Question | Recommendation |
+| # | Question | Decision |
 | --- | --- | --- |
 | D5-1 | Admit `bool` fields or force `u8` | Admit with the checked load; `_Bool` is the C ABI type (P7) and the check keeps safe code defined (P1). Authors who want no check write `u8` |
 | D5-2 | Native WASI: own shim or a linked WASI host | Shim, and it is the D3 host adapter, not a second one. Wasmtime in CI is the conformance reference (P3) |
@@ -238,7 +239,7 @@ Each recommendation names the principle (P1-P8) that decides it.
 
 **D6 tooling and self-hosting**
 
-| # | Question | Recommendation |
+| # | Question | Decision |
 | --- | --- | --- |
 | D6-1 | When to build per-module session reuse | Measure in D6.7; above about 200 ms on the 10k-line program it moves ahead of D6.8-D6.10 (P8) |
 | D6-2 | Debug quality at `-O3` | Accept `#line` limits; `--debug` never changes optimisation or counts (P4, P6) |
@@ -247,7 +248,7 @@ Each recommendation names the principle (P1-P8) that decides it.
 
 **Cross-design**
 
-| # | Question | Recommendation |
+| # | Question | Decision |
 | --- | --- | --- |
 | X-1 | `using` with several contexts | Yes, as slice X1 before D4.1; parameters remain the default way to pass tokens (P5, P6) |
 | X-2 | One `Option(T)` in `core` | Yes, in D3 stage 1 (item 10) |
