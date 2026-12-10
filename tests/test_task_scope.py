@@ -237,6 +237,23 @@ fn main() {
             self.assertEqual(text.count("typedef struct { uni_task task;"), 1, "only the looping closure gets a task frame")
             self.assertEqual(run(native / "program").stdout, "fan 862\n")
 
+    def test_threaded_allocation_is_free_of_data_races(self):
+        """ThreadSanitizer over the allocating fixture: the runtime counters a pool task updates
+        are atomic. Skipped where Clang has no TSan runtime."""
+        with tempfile.TemporaryDirectory() as folder:
+            native = build(ALLOCATING, Path(folder) / "threaded", "--target", "native", "--threads", "4")
+            cache = native / ".native-cache"
+            program = Path(folder) / "tsan"
+            compiled = subprocess.run(["clang", "-O1", "-g", "-fsanitize=thread", "-pthread", "-DUNI_THREADS=4", "-I", str(cache),
+                                       *map(str, sorted(cache.glob("*.c"))), "-o", str(program), "-lm"],
+                                      capture_output=True, text=True, timeout=120)
+            if compiled.returncode:
+                self.skipTest(f"no ThreadSanitizer: {compiled.stderr[:200]}")
+            done = subprocess.run([str(program)], capture_output=True, text=True, timeout=120,
+                                  env={"TSAN_OPTIONS": "halt_on_error=1"})
+            self.assertNotIn("ThreadSanitizer", done.stderr)
+            self.assertEqual(done.stdout.splitlines(), ["owned 308", "moved 4494", "closures 567590"])
+
     def test_static_cost_weighs_division_and_allocation(self):
         import task_forms
         from frontend import Node
