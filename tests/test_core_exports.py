@@ -1,0 +1,56 @@
+"""export(core): functions importable only by the bundled core.* modules."""
+import tempfile
+import unittest
+from pathlib import Path
+
+from conformance import checked
+from frontend import Fault
+from modules import _parse_module
+from semantic_identity import build_module_identity
+
+
+class CoreExportTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+
+    def write(self, relative, text):
+        path = self.folder / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def rejected(self, path, code, fragment):
+        with self.assertRaises(Fault) as caught:
+            checked(path)
+        self.assertEqual(caught.exception.diagnostic.code, code, caught.exception.diagnostic.message)
+        self.assertIn(fragment, caught.exception.diagnostic.message)
+
+    def test_scope_is_reserved_for_bundled_core_functions(self):
+        cases = {
+            'declared.uni': ('export(core) fn helper() -> i32 { return 1 }\nfn main() {}\n',
+                             'only allowed in bundled core.* modules'),
+            'scope.uni': ('export(std) fn helper() -> i32 { return 1 }\nfn main() {}\n',
+                          'The only export scope is export(core)'),
+            'type.uni': ('export(core) type Hidden { value: i32 }\nfn main() {}\n',
+                         'Only functions can use export(core)'),
+        }
+        for name, (source, fragment) in cases.items():
+            with self.subTest(case=name):
+                self.rejected(self.write(name, source), 'E002', fragment)
+
+    def test_scope_is_part_of_the_declaration_signature(self):
+        def signatures(source):
+            path = self.write('identity.uni', source)
+            identity = build_module_identity(path, source, _parse_module(path, source))
+            return {d.declaration_id.name: d.signature_sha256 for d in identity.declarations}
+        body = 'fn before() -> i32 {{ return 1 }}\n{}fn after() -> i32 {{ return 2 }}\n'
+        scoped = signatures(body.format('export(core) '))
+        public = signatures(body.format('export '))
+        self.assertEqual(scoped['before'], public['before'])
+        self.assertNotEqual(scoped['after'], public['after'])
+
+
+if __name__ == '__main__':
+    unittest.main()
