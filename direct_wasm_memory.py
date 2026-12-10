@@ -131,6 +131,54 @@ def loop_slice_bindings(fn):
     return used
 
 
+def bound_facts(node, slice_fields):
+    """(slice, index) binding pairs that `node` being true proves in range.
+
+    Only `i < s.len` (or `s.len > i`) conjuncts count, with `i` a usize and
+    `s` a cached stable view whose length cannot change in the function.
+    """
+    facts = set()
+    pending = [node]
+    while pending:
+        item = pending.pop()
+        if item.kind != "binary":
+            continue
+        if item.value == "and":
+            pending.extend(item.children)
+            continue
+        if item.value == "<":
+            index, length = item.children
+        elif item.value == ">":
+            length, index = item.children
+        else:
+            continue
+        if (index.kind == "name" and "binding" in index.attrs and index.attrs["resolved"].name == "usize"
+                and length.kind == "member" and length.value == "len"
+                and length.children[0].kind == "name"
+                and length.children[0].attrs.get("binding") in slice_fields):
+            facts.add((length.children[0].attrs["binding"], index.attrs["binding"]))
+    return facts
+
+
+def may_write(node, binding):
+    """Whether `binding` appears anywhere other than as a plain read.
+
+    Reads are an index operand or a binary operand; every other use (an
+    assignment target, a call argument, a borrow) may change it.
+    """
+    pending = [(node, None)]
+    while pending:
+        item, parent = pending.pop()
+        if item.kind == "name" and item.attrs.get("binding") == binding:
+            if not (parent is not None and parent.kind in {"index", "binary"}
+                    and (parent.kind != "index" or parent.children[1] is item)):
+                return True
+        pending.extend((child, item) for child in expression_children(item))
+        pending.extend((child, item) for child in item.attrs.get("body", ()))
+        pending.extend((child, item) for child in item.attrs.get("else", ()))
+    return False
+
+
 def stable_view_bindings(fn, address_taken):
     """Find immutable slice bindings whose descriptor storage never changes.
 
@@ -242,6 +290,8 @@ class MemoryEmitter(FunctionEmitter):
         # Both survive the shallow environment snapshot used by deferred calls.
         self.address_taken = address_taken_bindings(fn, backend.ir)
         self.slice_fields = {}
+        # (slice, index) binding pairs whose index is known below the length.
+        self.proven, self.pending_loop_facts = set(), None
         loop_slices = loop_slice_bindings(fn)
         self.stable_views = {binding for binding, ty in stable_view_bindings(fn, self.address_taken).items()
                              if not self.owns(ty)}
@@ -459,7 +509,13 @@ class MemoryEmitter(FunctionEmitter):
     def loop_condition(self, node):
         mark = self.cleanup.current.mark()
         code = self.expr(node)
-        return code + self.release_temporaries(mark)
+        code += self.release_temporaries(mark)
+        # The body starts right after the condition held; facts stay until a
+        # statement may write the index (see statement).
+        if self.pending_loop_facts is not None and self.pending_loop_facts[0] is node:
+            self.proven |= self.pending_loop_facts[1]
+            self.pending_loop_facts = None
+        return code
 
     def emit_unwind(self, depth):
         code = b""
@@ -543,6 +599,9 @@ class MemoryEmitter(FunctionEmitter):
             source, index = n.children
             source_type = source.attrs["resolved"]
             fields = self.cached_slice(source)
+            if (fields is not None and index.kind == "name"
+                    and (source.attrs["binding"], index.attrs.get("binding")) in self.proven):
+                return self.cached_element(fields, source_type, self.index_value(index))
             if fields is not None:
                 code, idx = self.tee(self.index_value(index), Ty("i64"))
                 code += trap_if(local_get(fields[1]) + OP["i64.ge_u"])
@@ -620,6 +679,17 @@ class MemoryEmitter(FunctionEmitter):
         return code + result
 
     def expr(self, n):
+        if n.kind == "binary" and n.value == "and":
+            left, right = n.children
+            code = self.expr(left) + OP["if"] + VALTYPE["i32"]
+            self.labels.append(None)
+            saved = self.proven
+            self.proven = saved | {fact for fact in bound_facts(left, self.slice_fields)
+                                   if not may_write(right, fact[1])}
+            code += self.expr(right) + OP["else"] + const(0, "i32")
+            self.proven = saved
+            self.labels.pop()
+            return code + OP["end"]
         ty = n.attrs["resolved"]
         owner = self.owns(ty)
         if owner and n.kind in {"name", "member", "index", "deref"}:
@@ -1337,6 +1407,16 @@ class MemoryEmitter(FunctionEmitter):
         return self.expr(actual)
 
     def statement(self, n):
+        self.proven = {fact for fact in self.proven if not may_write(n, fact[1])}
+        if n.kind == "while":
+            saved = self.proven
+            self.pending_loop_facts = (n.children[0], bound_facts(n.children[0], self.slice_fields))
+            code = self.statement_body(n)
+            self.proven, self.pending_loop_facts = saved, None
+            return code
+        return self.statement_body(n)
+
+    def statement_body(self, n):
         mark = self.cleanup.current.mark()
         code = self.emit_statement(n)
         if n.kind not in {"return", "break", "continue"}:
