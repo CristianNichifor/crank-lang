@@ -1482,7 +1482,17 @@ class CBackend:
         identifier = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
         def referenced(text):
             return {symbol_names[word] for word in identifier.findall(text) if word in symbol_names}
+        # Host capability functions (core.host) are a few field copies and
+        # masks called once per process from main; separate units would keep
+        # Clang from inlining them, so every unit gets them as static inline.
+        header_inline = [(fn, body, signature) for parts in native_modules.values()
+                         for fn, body, signature in parts
+                         if fn.attrs.get("capability_module") and fn.value not in self.external_functions]
+        inlined = {fn.value for fn, _, _ in header_inline}
+        native_modules = {name: kept for name, parts in native_modules.items()
+                          if (kept := [part for part in parts if part[0].value not in inlined])}
         shared = set(self.external_functions) | self.native_shared_functions | referenced(prelude) | referenced(native_entry)
+        shared -= inlined
         for name, parts in native_modules.items():
             owned = {fn.value for fn, _, _ in parts}
             for other, other_parts in native_modules.items():
@@ -1499,6 +1509,8 @@ class CBackend:
         native_signatures = [native_linkage(fn, signature)
                              for fn, signature in zip(self.ir.functions.values(), signatures)
                              if fn.value in shared]
+        native_signatures += [signature + ";" for _, _, signature in header_inline]
+        native_signatures += [body for _, body, _ in header_inline]
         self.native_header = prelude + "\n".join(native_signatures) + "\n"
         self.native_modules = {}
         for name, parts in native_modules.items():

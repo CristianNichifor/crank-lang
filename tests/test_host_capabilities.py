@@ -78,6 +78,19 @@ class HostCapabilityTests(unittest.TestCase):
         self.assertEqual([sorted(n.attrs['capability_fields']) for n in literals], [['input', 'output']])
         self.assertEqual([n.attrs['fields'] for n in literals], [{}])
 
+    def test_native_units_inline_host_functions(self):
+        # core.host functions live in the shared header as static inline, so
+        # Clang folds mint and stdio into main instead of calling another unit.
+        from backend import CBackend
+        from ir import lower
+        _, checker, diagnostics, _ = compile_path(FIXTURE)
+        self.assertEqual(diagnostics, [])
+        backend = CBackend(lower(checker))
+        backend.generate()
+        self.assertFalse([name for name in backend.native_modules if name.endswith('core/host.uni')])
+        mint = backend.function_symbols['m1__mint']
+        self.assertIn('static inline', backend.native_header.split(mint + '(void)\n')[0].rsplit('\n', 1)[-1])
+
     def test_stdio_binding_has_no_warning(self):
         _, checker, diagnostics, _ = compile_path(FIXTURE)
         self.assertEqual(diagnostics, [])
