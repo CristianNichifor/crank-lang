@@ -251,6 +251,7 @@ def main():
     s.add_argument("--steps", type=int, default=50_000_000)
     sub.add_parser("demo", help="Run all examples, rejection cases, and cross-backend smoke checks")
     sub.add_parser("play", help="Interactive terminal explorer")
+    sub.add_parser("lsp", help="Language server on stdio: diagnostics and go-to-definition")
     s = sub.add_parser("playground", help="Serve an editor on localhost")
     s.add_argument("--port", type=int, default=8765)
     args = p.parse_args()
@@ -268,6 +269,9 @@ def main():
         if args.command == "profile": return profile(args)
         if args.command == "demo": return demo()
         if args.command == "play": return play()
+        if args.command == "lsp":
+            from lsp_server import serve
+            return serve()
         if args.command == "playground":
             from playground import serve
             serve(args.port); return 0

@@ -151,6 +151,9 @@ class ModuleLoader:
         self._scalar_call_bodies = set()
     def resolve_import(self, importer, module_name):
         return resolve_import(importer, module_name)
+    def read_source(self, path):
+        """Source text for a resolved module path; editors overlay unsaved buffers."""
+        return path.read_text()
     def error(self, code, message, token, hint=""):
         raise Fault(code, message, token, hint)
 
@@ -182,7 +185,7 @@ class ModuleLoader:
         if path in self.active: self.error("E201", "Import cycle: " + " -> ".join(p.name for p in [*self.active, path]), import_token)
         if path in self.modules: return self.modules[path]
         if not path.is_file(): self.error("E202", f"Module file not found: {path}", import_token)
-        source = path.read_text()
+        source = self.read_source(path)
         self.sources[str(path)] = source
         from compiler_profile import phase
         with phase("parse"):
