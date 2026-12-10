@@ -307,7 +307,7 @@ class ModuleLoader:
             if not isinstance(t,Ty): return t
             name = t.name if t.name in parameters else mapping.get(t.name, t.name)
             known = (t.name in parameters or t.name in mapping or t.name in TYPES | {"IO"}
-                     or t.elem is not None)
+                     or t.elem is not None or t.name.split(".")[0] in parameters)
             if not known and (strict or argument or t.args):
                 code = "E130" if argument or t.args else "E102"
                 self.error(code, f"Unknown type {t.name} in this module", context.token)

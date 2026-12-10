@@ -343,6 +343,33 @@ def bound_traits(checker, name):
     return implied(checker, checker.current.attrs.get("bounds", {}).get(name, []))
 
 
+def associated_types(checker, fn):
+    """The associated types a bounded function can name: {"T.Item": ("T", trait, method)}.
+
+    method is one whose return type is the associated type, so an impl of the
+    trait for a concrete T fixes it."""
+    out = {}
+    for param, traits in fn.attrs.get("bounds", {}).items():
+        if param == "Self": continue
+        for trait in implied(checker, traits):
+            for (owner, method), dispatcher in checker.trait_dispatch.items():
+                if owner != trait: continue
+                for name in dispatcher.attrs.get("trait_types", ()):
+                    if dispatcher.attrs["return"] == Ty(name): out.setdefault(f"{param}.{name}", (param, trait, method))
+    return out
+
+
+def bind_associated(checker, fn, param, ty, mapping, site):
+    """At a call, fix the callee's param.Item types from the type argument ty."""
+    for name, (owner, trait, method) in associated_types(checker, fn).items():
+        if owner != param: continue
+        if ty.name in checker.generics:
+            mapping[name] = Ty(f"{ty.name}.{name.split('.', 1)[1]}")
+        else:
+            impl, bindings = impl_for(checker, (trait, method), ty, site.token)
+            mapping[name] = checker.substitute(checker.functions[impl].attrs["return"], bindings)
+
+
 def implements(checker, trait, ty):
     """True when ty has an impl of trait and of its supertraits whose own bounds hold for ty's arguments."""
     if ty.name in getattr(checker, "generics", ()):

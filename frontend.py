@@ -449,7 +449,7 @@ class Parser:
     def ident(self):
         if self.t.kind != "id": raise Fault("E002", "Expected an identifier", self.t)
         return self.take()
-    def typ(self):
+    def typ(self, associated=True):
         if self.accept("!"): return Ty("error", self.typ())
         if self.accept("ref"): return Ty("ref", self.typ())
         if self.accept("["):
@@ -459,6 +459,7 @@ class Parser:
             self.expect("]")
             return Ty("array", self.typ(), length if length.symbols else length.constant)
         name = self.ident().text
+        if associated and self.accept("."): name = f"{name}.{self.ident().text}"  # T.Item, an associated type
         if name == "Buffer":
             self.expect("("); element = self.typ(); self.expect(")")
             return Ty("buffer", element)
@@ -658,7 +659,7 @@ class Parser:
             value = self.expr(record=False); self.expect("{"); arms = []
             while self.t.text != "}" and self.t.kind != "eof":
                 owner = self.t
-                enum_type = self.typ()
+                enum_type = self.typ(associated=False)
                 self.expect("."); variant = self.ident()
                 binding = None
                 if self.accept("("):
@@ -902,6 +903,10 @@ class Checker:
                 if not size.terms: affine.concrete(size,node.token,affine.MAX_ARRAY)
             self.valid_type(ty.elem, node)
         elif ty.name not in TYPES and ty.name not in self.records and ty.name not in self.generics:
+            if "." in ty.name:
+                owner, associated = ty.name.split(".", 1)
+                self.fail("E392", f"{owner} has no associated type {associated}", node,
+                          f"Bound {owner} by a trait that declares type {associated}.")
             self.fail("E102", f"Unknown type {ty}", node)
 
     STORAGE_LEVELS = 64
@@ -1201,6 +1206,10 @@ class Checker:
                 self.ret = n.attrs.get("return", VOID)
                 params = n.attrs.get("params", [])
                 self.generics = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _TYPE_TYPE}
+                if n.attrs.get("bounds") and self.trait_dispatch:
+                    # T.Item of a bounded parameter is opaque here and fixed per instance.
+                    from traits import associated_types
+                    self.generics |= set(associated_types(self, n))
                 self.integer_params = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _USIZE}
                 self.assumptions = []
                 try:
@@ -1914,9 +1923,13 @@ class Checker:
                 self.valid_type(argument_type, arg)
                 arg.attrs["comptime_type"] = argument_type
                 mapping[p.value] = argument_type
+                if p.value == "Self" and argument_type.name in self.generics:
+                    for associated in fn.attrs.get("trait_types", ()):
+                        mapping[associated] = Ty(f"{argument_type.name}.{associated}")
                 if fn.attrs.get("bounds"):
-                    from traits import check_bound
+                    from traits import bind_associated, check_bound
                     check_bound(self, fn, p, argument_type, arg)
+                    bind_associated(self, fn, p.value, argument_type, mapping, arg)
                 continue
             explicit = arg.kind == "prefix" and arg.value == "mut"
             actual = arg.children[0] if explicit else arg
