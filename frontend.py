@@ -343,6 +343,14 @@ def borrowed_type(ty):
         ty.name == "error" and isinstance(ty.elem, Ty) and ty.elem.name == "ref"))
 
 
+def open_slice_base(n):
+    """A base read twice by x[a..]: names, fields and literal-indexed elements."""
+    if n.kind == "name": return True
+    if n.kind == "member": return open_slice_base(n.children[0])
+    if n.kind == "index": return n.children[1].kind in {"int", "name"} and open_slice_base(n.children[0])
+    return False
+
+
 def mentions_ref(ty):
     if type(ty) is Ty and ty.elem is None and not ty.args:
         return ty.name == "ref"
@@ -379,7 +387,7 @@ _FIXED_SPELLINGS = (
     "else", "enum", "export", "extern", "false", "fn", "for", "if", "import",
     "in", "keypolicy", "let", "module", "move", "mut", "or", "private", "ref",
     "return", "test", "true", "try", "type", "unsafe", "while",
-    "allocator", "defer", "match", "using", "where", "with",
+    "allocator", "defer", "match", "using", "where", "with", "trait", "impl",
 )
 # The same alternatives without names: findall then returns plain spellings,
 # which are contiguous because "bad" takes any other character. The kind is
@@ -494,7 +502,7 @@ class Parser:
     def ident(self):
         if self.t.kind != "id": raise Fault("E002", "Expected an identifier", self.t)
         return self.take()
-    def typ(self):
+    def typ(self, associated=True):
         if self.accept("!"): return Ty("error", self.typ())
         if self.accept("ref"): return Ty("ref", self.typ())
         if self.accept("["):
@@ -504,6 +512,7 @@ class Parser:
             self.expect("]")
             return Ty("array", self.typ(), length if length.symbols else length.constant)
         name = self.ident().text
+        if associated and self.accept("."): name = f"{name}.{self.ident().text}"  # T.Item, an associated type
         if name == "Buffer":
             self.expect("("); element = self.typ(); self.expect(")")
             return Ty("buffer", element)
@@ -537,13 +546,18 @@ class Parser:
                 self.diagnostics.append(e.diagnostic)
                 nodes.append(Node("error", e.diagnostic.token))
                 if self.pos == start: self.take()
-                while self.t.kind != "eof" and self.t.text not in {"fn", "extern", "export", "type", "enum", "context", "test", "module", "import", "keypolicy"}: self.take()
-        return Node("program", self.tokens[0], children=nodes)
+                while self.t.kind != "eof" and self.t.text not in {"fn", "extern", "export", "type", "enum", "context", "test", "module", "import", "keypolicy", "trait", "impl"}: self.take()
+        from traits import expand
+        attrs = {}
+        return Node("program", self.tokens[0], children=expand(nodes, self.diagnostics, attrs), attrs=attrs)
     def decl(self):
         t = self.take()
         if t.text == "keypolicy":
             from key_policies import parse_declaration
             return parse_declaration(self, t)
+        if t.text in {"trait", "impl"}:
+            import traits
+            return traits.parse_trait(self, t) if t.text == "trait" else traits.parse_impl(self, t)
         if t.text in {"module", "import"}:
             parts = []
             while self.t.kind != "eof" and self.t.line == t.line: parts.append(self.take().text)
@@ -556,7 +570,7 @@ class Parser:
                 if scope.text != "core": raise Fault("E002", "The only export scope is export(core)", scope)
                 self.expect(")")
             n = self.decl()
-            if n.kind not in {"fn", "foreign_allocator", "type", "context", "enum"}: raise Fault("E002", "Only functions, allocator descriptors, types, enums, and contexts can be exported", t)
+            if n.kind not in {"fn", "foreign_allocator", "type", "context", "enum", "trait"}: raise Fault("E002", "Only functions, allocator descriptors, types, enums, contexts, and traits can be exported", t)
             n.attrs["export"] = True
             if scope is not None:
                 if n.kind != "fn": raise Fault("E002", "Only functions can use export(core)", t)
@@ -619,17 +633,30 @@ class Parser:
                 params.append(Node("param", p, p.text, attrs=attrs))
                 if not self.accept(","): break
             self.expect(")")
-            ret = self.typ() if self.accept("->") else VOID
+            arrow = bool(self.accept("->"))
+            mut_return = arrow and bool(self.accept("mut"))
+            ret = self.typ() if arrow else VOID
             using = self.ident().text if self.accept("using") else None
-            constraints = []
+            constraints, bounds = [], {}
             if self.accept("where"):
-                constraints.append(self.expr(record=False))
-                while self.accept(","): constraints.append(self.expr(record=False))
+                while True:
+                    # Name ":" Trait is a bound; anything else stays an affine constraint.
+                    if self.t.kind == "id" and self.tokens[self.pos + 1].text == ":":
+                        from traits import parse_bound
+                        parse_bound(self, bounds)
+                    else: constraints.append(self.expr(record=False))
+                    if not self.accept(","): break
             attrs = {"params": params, "return": ret, "using": using, "constraints": constraints}
+            if bounds: attrs["bounds"] = bounds
+            if mut_return: attrs["mut_return"] = True
             if foreign:
                 self.expect(";")
                 attrs.update(foreign=True, foreign_abi="C", c_symbol=name)
                 return Node("fn", t, name, attrs=attrs)
+            if getattr(self, "in_trait", False):
+                if self.t.text != "{": return Node("fn", t, name, attrs=attrs)
+                self.in_trait = False
+                return Node("fn", t, name, self.block(), {**attrs, "trait_default": True})
             return Node("fn", t, name, self.block(), attrs)
         if t.text == "test":
             label = self.take()
@@ -691,7 +718,7 @@ class Parser:
             value = self.expr(record=False); self.expect("{"); arms = []
             while self.t.text != "}" and self.t.kind != "eof":
                 owner = self.t
-                enum_type = self.typ()
+                enum_type = self.typ(associated=False)
                 self.expect("."); variant = self.ident()
                 binding = None
                 if self.accept("("):
@@ -804,7 +831,12 @@ class Parser:
             if text == "[" and 14 >= minimum:
                 self.take(); idx = self.expr()
                 if self.accept(".."):
-                    end = self.expr(); self.expect("]")
+                    if self.accept("]"):
+                        # x[a..] is x[a..x.len]; the base is a side-effect-free place.
+                        if not open_slice_base(n): raise Fault("E002", "An open range needs a variable, field, or element base", t)
+                        end = Node("member", t, "len", [deepcopy(n)])
+                    else:
+                        end = self.expr(); self.expect("]")
                     n = Node("slice", t, children=[n, idx, end])
                 else:
                     self.expect("]")
@@ -824,6 +856,7 @@ class Binding:
     mutable: bool
     borrowed_alias: bool = False
     alias_mutable: bool = False
+    view_sources: frozenset = frozenset()
 
 class Checker:
     def __init__(self, program, *, _analysis_reuse=None, _source_body_reuse=None,
@@ -839,6 +872,7 @@ class Checker:
         self._source_body_reuse = _source_body_reuse
         self._owned_generic_data = _owned_generic_data
         self.functions, self.records, self.contexts = {}, {}, {}
+        self.place_functions = {}
         self.native_providers = {}
         self.diagnostics = []
         self.warnings = []
@@ -853,7 +887,40 @@ class Checker:
         self.current = None
         self.instances = set()
         self.active_iteration = set()
+        self.frozen_iteration = frozenset()
     def fail(self, code, message, node, hint=""): raise Fault(code, message, node.token, hint)
+    def view_record(self, ty):
+        """A record with a []T field: it borrows from the parameters it was built from."""
+        if not isinstance(ty, Ty) or ty.args or ty.name not in self.records: return False
+        decl = self.records[ty.name]
+        return decl.kind == "type" and any(f.attrs["type"].name == "slice" for f in decl.children)
+    def view_source(self, n):
+        """The binding a stored view borrows from: s, s[a..b] or s[a..] where s
+        is a slice parameter, a slice local or an array local. origins.py pins
+        a local source while the record is live."""
+        if n.kind == "slice": return self.view_source(n.children[0])
+        if n.kind != "name" or n.value == "context": return None
+        binding = self.lookup(n.value, n)
+        if binding.borrowed_alias or binding.ty.name not in {"slice", "array"}: return None
+        return n.value
+    def readonly_view_record(self, ty):
+        """A view-carrying record with only read-only views: a ref to it borrows
+        the record for the call, and the views it holds already outlive it."""
+        return self.view_record(ty) and not self.mut_view_record(ty)
+    def mut_view_record(self, ty):
+        """A view-carrying record with a mut []T field: it cannot be returned."""
+        return self.view_record(ty) and any(f.attrs["type"].name == "slice" and f.attrs["mutable"]
+                                            for f in self.records[ty.name].children)
+    def view_sources(self, n):
+        """Parameters a view-carrying record value borrows from."""
+        if n.kind == "record": return frozenset(n.attrs.get("view_sources", ()))
+        if n.kind == "call":
+            # A returned view-carrying record borrows from the call's arguments.
+            return frozenset().union(*(self.read_roots(a) for a in n.children[1:]))
+        if n.kind == "name":
+            binding = self.lookup(n.value, n)
+            return binding.view_sources if binding.view_sources else frozenset({n.value})
+        return frozenset()
     def lookup(self, name, node):
         for scope in reversed(self.scopes):
             if name in scope: return scope[name]
@@ -955,6 +1022,8 @@ class Checker:
             return
         if ty.name in {"buffer", "slice", "array", "error"} and ty.elem is None:
             self.fail("E102", f"Unknown type {ty.name}", node)
+        if ty.name in {"buffer", "slice", "array", "error"} and self.view_record(ty.elem):
+            self.fail("E713", f"View-carrying record {ty.elem} cannot be stored or returned", node, "Keep it in a local or pass it as a parameter.")
         if ty.name == "buffer":
             if self.data.depends(ty.elem, self.generics):
                 self.valid_type(ty.elem, node)
@@ -972,6 +1041,10 @@ class Checker:
                 if not size.terms: affine.concrete(size,node.token,affine.MAX_ARRAY)
             self.valid_type(ty.elem, node)
         elif ty.name not in TYPES and ty.name not in self.records and ty.name not in self.generics:
+            if "." in ty.name:
+                owner, associated = ty.name.split(".", 1)
+                self.fail("E392", f"{owner} has no associated type {associated}", node,
+                          f"Bound {owner} by a trait that declares type {associated}.")
             self.fail("E102", f"Unknown type {ty}", node)
 
     STORAGE_LEVELS = 64
@@ -1202,6 +1275,19 @@ class Checker:
                 else:
                     self.records[n.value] = n
                     if n.kind == "context": self.contexts[n.value] = n
+        from traits import index
+        index(self)
+        from mut_returns import place_function
+        for fn in self.functions.values():
+            tag = fn.attrs.get("trait_impl")
+            dispatcher = self.trait_dispatch.get((tag[0], tag[1])) if tag else None
+            if dispatcher is not None and bool(dispatcher.attrs.get("mut_return")) != bool(fn.attrs.get("mut_return")):
+                self.diagnostics.append(Diagnostic("E397", f"{tag[1]} must {'' if dispatcher.attrs.get('mut_return') else 'not '}return mut as its trait declares", fn.token, ""))
+        for fn in [fn for fn in self.functions.values() if fn.attrs.get("mut_return") and fn.children]:
+            try: self.place_functions[fn.value] = place_function(self, fn)
+            except Fault as error: self.diagnostics.append(error.diagnostic)
+            del self.functions[fn.value]
+            if fn in self.program.children: self.program.children.remove(fn)
         foreign_symbols = {}
         for fn in self.functions.values():
             if not fn.attrs.get("foreign"):
@@ -1230,7 +1316,12 @@ class Checker:
                     if f.value in seen: self.fail("E104", f"Duplicate field {f.value}", f)
                     seen.add(f.value)
                     if n.kind == "enum" and f.attrs["type"] == VOID: continue
-                    self.valid_type(f.attrs["type"], f)
+                    # Stored views (docs/STORED-VIEWS.md): a record field may be a view.
+                    view_field = (n.kind == "type" and f.attrs["type"].name == "slice"
+                                  and not self.owns_value(f.attrs["type"].elem))
+                    self.valid_type(f.attrs["type"], f, allow_slice=view_field)
+                    if self.view_record(f.attrs["type"]):
+                        self.fail("E713", f"View-carrying record {f.attrs['type']} cannot be stored in another value type", f)
                     if f.attrs["type"].name in ALLOCATOR_TYPES:
                         self.fail("E172", "Arena cannot be stored in a record, enum or context", f)
                     if f.attrs["type"].name in {"void","Type"}: self.fail("E103", "Fields must have runtime value types", f)
@@ -1269,17 +1360,22 @@ class Checker:
         for n in self.program.children:
             if n.kind in {"fn", "test"}:
                 self.scopes = [{}]; self.caps = []; self.loop = 0; self.unsafe_depth = 0
-                self.active_iteration = set()
+                self.active_iteration = set(); self.frozen_iteration = frozenset()
                 self.current = n
                 self.ret = n.attrs.get("return", VOID)
                 params = n.attrs.get("params", [])
                 self.generics = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _TYPE_TYPE}
+                if n.attrs.get("bounds") and self.trait_dispatch:
+                    # T.Item of a bounded parameter is opaque here and fixed per instance.
+                    from traits import associated_types
+                    self.generics |= set(associated_types(self, n))
                 self.integer_params = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _USIZE}
                 self.assumptions = []
                 try:
                     if n.attrs.get("foreign"):
                         validate_foreign_declaration(n)
                         continue
+                    if n.attrs.get("trait_dispatch") and not n.attrs.get("trait_default"): continue
                     self.assumptions = affine.constraints(n.attrs.get("constraints", []), self.integer_params)
                     for condition in self.assumptions:
                         if not condition.terms and condition.constant < 0: self.fail("E182", "Unsatisfied compile-time constraint", n)
@@ -1302,7 +1398,8 @@ class Checker:
                         if p.attrs["type"].name=="void" or (p.attrs["type"].name=="Type" and not p.attrs["comptime"]): self.fail("E103", "Parameters must have runtime value types or be comptime Type", p)
                         if p.attrs["comptime"] and p.attrs["type"] not in {Ty("Type"),Ty("usize")}:
                             self.fail("E130", "Compile-time parameters must be Type or usize", p)
-                        if p.attrs.get("readonly") and (p.attrs["comptime"] or p.attrs["mutable"] or self.buffer_element_kind(p.attrs["type"], site=p) is None):
+                        if p.attrs.get("readonly") and (p.attrs["comptime"] or p.attrs["mutable"] or (self.buffer_element_kind(p.attrs["type"], site=p) is None
+                                and not self.readonly_view_record(p.attrs["type"]))):
                             self.fail("E172", "ref parameters require a storable read-only value type", p)
                         self.scopes[0][p.value] = Binding(p.attrs["type"], p.attrs["mutable"],
                             bool(p.attrs.get("readonly") and self.owns_value(p.attrs["type"])))
@@ -1315,6 +1412,8 @@ class Checker:
                         if self.capability_type(self.ret):
                             self.fail("E144", "A host capability cannot escape through a public export", n,
                                       "Keep capabilities in locals, parameters and record fields.")
+                    if self.mut_view_record(self.ret):
+                        self.fail("E713", f"View-carrying record {self.ret} has a mut view field and cannot be returned", n, "Keep it in a local or pass it as a parameter.")
                     if self.ret.name in ALLOCATOR_TYPES:
                         self.fail("E172", "Arena cannot be returned", n)
                     cap = n.attrs.get("using")
@@ -1340,17 +1439,35 @@ class Checker:
             if n.kind in {"with", "unsafe"} and self.returns(n.attrs["body"]): return True
             if n.kind == "match" and n.attrs["arms"] and all(self.returns(a.children) for a in n.attrs["arms"]): return True
         return False
-    def block(self, body):
+    def block(self, body, iteration_root=None):
+        """Check a block. In a lowered Iter loop the statements after the item
+        fetch and the cursor step may not name the collection being walked."""
+        old = self.frozen_iteration
         self.scopes.append({})
         try:
-            for n in body:
+            index = 0
+            while index < len(body):
+                n = body[index]
+                if iteration_root is not None and n is body[2]: self.frozen_iteration = old | {iteration_root}
                 try: self.stmt(n)
                 except Fault as e: self.diagnostics.append(e.diagnostic)
-        finally: self.scopes.pop()
+                # A lowered for-in declares its cursor in this block, before the loop.
+                hoisted = n.attrs.pop("cursor_bind", None)
+                if hoisted is not None:
+                    body.insert(index, hoisted); index += 1
+                index += 1
+        finally:
+            self.scopes.pop()
+            if iteration_root is not None: self.frozen_iteration = old
     def root(self, n):
         if n.kind == "prefix" and n.value == "mut": return self.root(n.children[0])
-        if n.kind in {"member", "index"}: return self.root(n.children[0])
+        if n.kind in {"member", "index", "slice"}: return self.root(n.children[0])
         return n.value if n.kind == "name" else None
+    def unfrozen(self, root, n, action):
+        """A collection walked by for-in over Iter may be read in the body, not changed or moved."""
+        if root in self.frozen_iteration:
+            self.fail("E112", f"Collection {root!r} cannot be {action} while a for loop iterates it", n,
+                      "Read it, or finish the loop first.")
     def borrow_place(self, n):
         if n.kind == 'deref': return
         if n.kind in {'member', 'index', 'enum_borrow'}:
@@ -1369,7 +1486,16 @@ class Checker:
             self.fail("E110", "Length is a read-only property", n)
         if n.attrs.get("borrowed_projection") and not n.attrs.get("alias_mut"):
             self.fail("E110", "Borrowed results are read-only", n)
+        place = n
+        while place.kind in {"index", "slice", "member"}:
+            base = place.children[0]
+            if (place.kind in {"index", "slice"} and base.kind == "member"
+                    and self.view_record(base.children[0].attrs.get("resolved"))):
+                field = next(f for f in self.records[base.children[0].attrs["resolved"].name].children if f.value == base.value)
+                if not field.attrs["mutable"]: self.fail("E245", f"View field {base.value} is read-only; declare it mut []T", n)
+            place = base
         root = self.root(n)
+        self.unfrozen(root, n, "changed")
         if root == "context":
             if not self.caps: self.fail("E140", "No context is bound", n)
             path = n
@@ -1444,7 +1570,17 @@ class Checker:
             declared = n.attrs["type"]
             init = n.children[0]
             if (init.kind == "prefix" and init.value == "mut") or n.attrs.get("alias_mutable"):
+                returned = None
+                call = init.children[0] if init.kind == "prefix" else None
+                if call is not None and call.kind == "call" and call.children[0].kind == "member" and self.trait_dispatch:
+                    from traits import resolve_call
+                    resolve_call(self, call)
+                if (call is not None and call.kind == "call" and call.children[0].kind == "name"
+                        and call.children[0].value in self.place_functions):
+                    from mut_returns import expand
+                    returned = expand(self, n, init)
                 self.check_alias_bind(n, init)
+                if returned is not None: self.expect_type(returned, n.attrs["resolved"], init)
                 return
             ty = self.expr(n.children[0], readonly_slice=declared is not None and declared.name == "slice")
             want = declared or ty
@@ -1454,13 +1590,20 @@ class Checker:
             if want.name in {"void", "Type"}: self.fail("E103", "A binding must have a runtime value type", n)
             self.expect_type(want, ty, n.children[0])
             if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
-            self.scopes[-1][n.value] = Binding(want, n.attrs["mutable"])
+            sources = self.view_sources(init) if self.view_record(want) else frozenset()
+            self.scopes[-1][n.value] = Binding(want, n.attrs["mutable"], view_sources=sources)
             n.attrs["resolved"] = want
         elif n.kind == "destructure":
             self.check_destructure(n)
         elif n.kind == "assign":
             left, right = n.children
             ty = self.expr(left); self.mutable(left)
+            if left.kind == "member" and ty.name == "slice" and self.view_record(left.children[0].attrs.get("resolved")):
+                self.fail("E245", f"View field {left.value} is fixed at construction", left)
+            if left.kind == "name" and self.view_record(ty):
+                binding = self.lookup(left.value, left)
+                if not self.view_sources(right) <= binding.view_sources:
+                    self.fail("E245", f"{left.value} cannot be rebound to borrow from other storage", right)
             self.expect_type(ty, self.expr(right), right)
             if n.value != "=" and ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Compound assignment requires numeric operands", n)
         elif n.kind == "return":
@@ -1500,14 +1643,17 @@ class Checker:
         elif n.kind in {"if", "while"}:
             self.expect_type(BOOL, self.expr(n.children[0]), n.children[0])
             if n.kind == "while": self.loop += 1
-            self.block(n.attrs["body"])
+            self.block(n.attrs["body"], n.attrs.get("iteration_root"))
             if n.kind == "while": self.loop -= 1
             else: self.block(n.attrs["else"])
         elif n.kind == "for":
             if n.value in self.integer_params or n.value in self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
             source = n.children[0]
             ty = self.expr(source, projection_base=True)
-            if ty.name not in {"array", "slice", "buffer"}: self.fail("E103", "for requires an array or slice", n)
+            if ty.name not in {"array", "slice", "buffer"}:
+                from traits import lower_for
+                return lower_for(self, n, ty)
+            n.attrs.pop("trait_scope", None)
             borrowed = self.owning_element(ty.elem)
             if borrowed and self.buffer_element_kind(ty.elem, site=n) is None:
                 self.fail('E122', 'Borrowed iteration requires storable owning elements', n)
@@ -1626,6 +1772,20 @@ class Checker:
             expected = {f.value for f in decl.children}
             if set(fields) != expected: self.fail("E103", f"Expected fields {', '.join(sorted(expected))}", n)
             for f in decl.children: self.expect_type(f.attrs["type"], self.expr(fields[f.value]), fields[f.value])
+            sources = set()
+            for f in decl.children:
+                if decl.kind != "type" or f.attrs["type"].name != "slice": continue
+                value = fields[f.value]
+                source = self.view_source(value)
+                if source is None:
+                    self.fail("E714", f"View field {f.value} must borrow from a slice or array binding", value, "Name the storage: a []T parameter or a local slice or array.")
+                if value.kind == "name" and self.lookup(source, value).ty.name == "array":
+                    # An array name is a value; a slice of it is the borrow.
+                    self.fail("E714", f"View field {f.value} borrows array {source} only through a slice", value, f"Write {source}[0..].")
+                if f.attrs["mutable"] and not self.lookup(source, value).mutable:
+                    self.fail("E714", f"Mutable view field {f.value} requires mutable storage", value)
+                sources.add(source)
+            if sources: n.attrs["view_sources"] = tuple(sorted(sources))
             return ty
         if k == "member":
             source = n.children[0]
@@ -1694,6 +1854,7 @@ class Checker:
                 if self.buffer_element_kind(ty, site=n) is None: self.fail('E172', 'Borrow only stable storable values', n)
                 return Ty('ref', ty)
             if n.value == "move":
+                self.unfrozen(self.root(source), n, "moved")
                 ty = self.expr(source, projection_base=True)
                 if source.attrs.get("borrowed_projection"):
                     self.fail("E160", "Cannot move a borrowed alias", n)
@@ -1736,6 +1897,8 @@ class Checker:
             self.expect_type(at, bt, b)
             if n.value in {"and", "or"}: self.expect_type(BOOL, at, a); return BOOL
             if n.value in {"==", "!="}: return BOOL
+            if at.name in self.current.attrs.get("bounds", {}):
+                self.fail("E225", f"Operator {n.value} is not provided by the bounds of {at.name}", n)
             if n.value in {"<", "<=", ">", ">="}:
                 if at.name not in NUMBERS and at.name not in self.generics: self.fail("E103", "Ordering requires numbers", n)
                 return BOOL
@@ -1773,7 +1936,12 @@ class Checker:
                 if args: self.expect_type(payload,self.expr(args[0]),args[0])
                 n.attrs.update({"enum_constructor":owner_type if owner_type.args else owner,"tag":tag})
                 return owner_type
+        if self.trait_dispatch and callee.kind == "member":
+            from traits import resolve_call
+            resolve_call(self, n)
         name, args = self.call_parts(n)
+        if name in self.place_functions:
+            self.fail("E395", f"{name} returns a mutable alias; bind it with let x = mut {name}(...)", n)
         n.attrs["callee"] = name
         from key_policies import INTRINSICS, check_call
         if name in INTRINSICS: return check_call(self, n, name, args)
@@ -2050,6 +2218,13 @@ class Checker:
                 self.valid_type(argument_type, arg)
                 arg.attrs["comptime_type"] = argument_type
                 mapping[p.value] = argument_type
+                if p.value == "Self" and argument_type.name in self.generics:
+                    for associated in fn.attrs.get("trait_types", ()):
+                        mapping[associated] = Ty(f"{argument_type.name}.{associated}")
+                if fn.attrs.get("bounds"):
+                    from traits import bind_associated, check_bound
+                    check_bound(self, fn, p, argument_type, arg)
+                    bind_associated(self, fn, p.value, argument_type, mapping, arg)
                 continue
             explicit = arg.kind == "prefix" and arg.value == "mut"
             actual = arg.children[0] if explicit else arg
@@ -2083,6 +2258,10 @@ class Checker:
             root = self.root(actual)
             # Include roots nested in expressions so f(mut x, x + 1) is conservative too.
             roots = self.read_roots(actual)
+            # A view-carrying record shares the roots of the parameters it borrows from.
+            for r in list(roots):
+                binding = next((s[r] for s in reversed(self.scopes) if r in s), None)
+                if binding is not None: roots |= binding.view_sources
             for r in roots:
                 if any(old == r and (explicit or was_mut) for old, was_mut in accesses):
                     self.fail("E112", f"Overlapping access to {r!r} in call to {name}", arg, "Make an explicit value copy before the call.")

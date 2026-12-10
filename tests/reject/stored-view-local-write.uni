@@ -1,0 +1,11 @@
+// expect: E715
+type Cursor {
+    text: []u8,
+    at: usize,
+}
+fn main() -> i32 {
+    mut bytes = [2]u8 {1, 2}
+    let c = Cursor {text: bytes[0..], at: 0}
+    bytes[0] = 9
+    return c.text[0] as i32
+}

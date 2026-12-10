@@ -199,9 +199,21 @@ class Lowerer:
         else:
             fn = replayed
         self.ir.functions[key] = fn
-        self.pending.append((fn, mapping, replayed is not None))
+        self.pending.append((fn, self._with_associated_types(original, mapping, site), replayed is not None))
         self._record_reuse_recipe(original, mapping, site, key)
         return key
+
+    def _with_associated_types(self, original, mapping, site):
+        """Bind T.Item of each bounded parameter to the type its impl fixes for this instance."""
+        if not mapping or not original.attrs.get("bounds"): return mapping
+        from traits import associated_types, impl_for
+        found = associated_types(self.checker, original)
+        if not found: return mapping
+        mapping = dict(mapping)
+        for name, (param, trait, method) in found.items():
+            impl, bindings = impl_for(self.checker, (trait, method), mapping[param], site or original.token)
+            mapping[name] = self.subst(self.checker.functions[impl].attrs["return"], bindings)
+        return mapping
 
     def _record_reuse_recipe(self, original, mapping, site, generated_name):
         if self._function_reuse is None or self._active_source_function is None:
@@ -334,6 +346,11 @@ class Lowerer:
                     if param.type == Ty("Type"):
                         bindings[param.value] = self.subst(a.attrs["comptime_type"], mapping)
                     else: bindings[param.value] = affine.concrete(affine.expression(a).substitute(mapping,a.token),a.token)
+                dispatch = self.checker.functions[name].attrs.get("trait_dispatch") if name in self.checker.functions else None
+                if dispatch:
+                    # Static trait dispatch: the bounded call becomes a direct call to the impl.
+                    from traits import impl_for
+                    name, bindings = impl_for(self.checker, dispatch, bindings["Self"], self.active_instantiation or n.token)
                 name = self.specialize(name, bindings, self.active_instantiation or n.token)
                 injections = n.attrs.get("allocator_injections", {})
                 if injections:

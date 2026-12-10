@@ -126,7 +126,7 @@ def resolve_import(importer, module_name, *, observe=None):
     local_is_file = target.is_file()
     if observe is not None:
         observe(target, local_is_file)
-    if not local_is_file and module_name.startswith("core."):
+    if not local_is_file and module_name.startswith(("core.", "base.")):
         target = Path(__file__).parent.joinpath(*module_name.split('.')).with_suffix('.uni')
     return target
 
@@ -180,6 +180,55 @@ class ModuleLoader:
             return
         raise ValueError("Syntax identity has declarations absent from the parsed program")
 
+    def _resolve_traits(self, program, index, entry, decls, renamed, imported, mapping, public):
+        """Give traits and impls declaration identity, as symbols have.
+
+        A trait is m{index}__Name; impl tags, bounds and call scopes carry
+        that id, so two modules' traits of one spelling never meet.
+        """
+        if not hasattr(self, "trait_table"): self.trait_table = {}
+        ids = {}
+        for name, node in program.attrs.get("traits", {}).items():
+            if name in decls or name in imported:
+                self.error("E104", f"Trait {name} conflicts with another declaration", node.token)
+            ids[name] = name if entry else f"m{index}__{name}"
+            self.trait_table[ids[name]] = {}
+            if node.attrs.get("export"): public[name] = ids[name]
+        mapping.update(ids)
+        scope = {name: trait for name, trait in mapping.items() if trait in self.trait_table}
+        def resolve(name, token):
+            if name not in scope: self.error("E220", f"Unknown trait {name}", token)
+            return scope[name]
+        for n in program.children:
+            if n.kind != "fn": continue
+            for key in ("trait_dispatch", "trait_impl"):
+                tag = n.attrs.get(key)
+                if tag:
+                    n.attrs[key] = (ids[tag[0]], tag[1])
+                    if key == "trait_dispatch": self.trait_table[ids[tag[0]]][tag[1]] = n
+            if "trait_supers" in n.attrs:
+                n.attrs["trait_supers"] = [resolve(trait, n.token) for trait in n.attrs["trait_supers"]]
+            if n.attrs.get("bounds"):
+                n.attrs["bounds"] = {parameter: [resolve(trait, n.token) for trait in traits]
+                                     for parameter, traits in n.attrs["bounds"].items()}
+        local_types = {name for name, node in decls.items() if node.kind in {"type", "enum", "context"}}
+        checks = []
+        for trait, self_type, token, methods in program.attrs.get("pending_impls", ()):
+            resolved = resolve(trait, token)
+            # Orphan rule: the trait is imported, so the type must be local.
+            if self_type.name not in local_types:
+                self.error("E227", f"Orphan impl: neither {trait} nor {self_type.name} is declared in this module", token)
+            required = self.trait_table[resolved]
+            for method in methods:
+                name = method.attrs.pop("trait_pending")
+                if name not in required: self.error("E222", f"Trait {trait} has no method {name}", method.token)
+                method.attrs["trait_impl"] = (resolved, name)
+                checks.append((method, required[name], trait))
+            provided = {method.attrs["trait_impl"][1] for method in methods}
+            missing = [name for name in required if name and name not in provided and not required[name].attrs.get("trait_default")]
+            if missing:
+                self.error("E222", f"Impl of {trait} for {self_type.name} is missing {', '.join(missing)}", token)
+        return scope, checks
     def visit(self, path, entry=False, import_token=None):
         path = Path(path).resolve()
         if len(self.active)>128: self.error("E201","Import nesting exceeds 128 modules",import_token)
@@ -275,11 +324,15 @@ class ModuleLoader:
                 symbols = self.visit(self.resolve_import(path, "core.host"), import_token=token)
                 for name in wanted: imported[name] = symbols[name]
         mapping = {**imported, **renamed}
+        trait_scope, trait_checks = self._resolve_traits(program, index, entry, decls, renamed, imported, mapping, public)
+        trait_ids = tuple(sorted(trait_scope.values()))
+        # for-in over a user type resolves the Iter trait this module can see.
+        iter_ids = tuple(trait for trait in trait_ids if trait.split("__", 1)[-1] == "Iter")
         def ty(t, context, parameters, strict=False, argument=False):
             if not isinstance(t,Ty): return t
             name = t.name if t.name in parameters else mapping.get(t.name, t.name)
             known = (t.name in parameters or t.name in mapping or t.name in TYPES | {"IO"}
-                     or t.elem is not None)
+                     or t.elem is not None or t.name.split(".")[0] in parameters)
             if not known and (strict or argument or t.args):
                 code = "E130" if argument or t.args else "E102"
                 self.error(code, f"Unknown type {t.name} in this module", context.token)
@@ -291,9 +344,13 @@ class ModuleLoader:
                 head = operand.children[0]
                 if head.kind == "name" and mapping.get(head.value, "").startswith("@template_"):
                     ty(type_operand(operand), operand, parameters)
+        # Trait methods resolve on the receiver type in the checker.
+        trait_methods = {method for trait in trait_ids for method in self.trait_table[trait]}
+        # A method of a trait this module cannot see must not resolve here.
+        known_methods = {method for methods in self.trait_table.values() for method in methods}
         def check_function_operands(callee, arguments, parameters, strict):
             name = mapping.get(callee.value)
-            if strict and name is None and callee.value not in RESERVED_DECLARATIONS:
+            if strict and name is None and callee.value not in RESERVED_DECLARATIONS and callee.value not in trait_methods:
                 self.error("E101", f"Unknown function {callee.value} in this module", callee.token)
             for index in self.type_operands.get(name, ()):
                 if index < len(arguments):
@@ -309,6 +366,8 @@ class ModuleLoader:
                 strict = True
             elif n.kind == "fn":
                 parameters = {param.value for param in n.attrs["params"] if param.attrs["comptime"]}
+                # A trait's associated types are names of its signatures only.
+                parameters |= set(n.attrs.get("trait_types", ()))
                 strict = not entry or any(param.attrs["comptime"] and param.attrs["type"] == Ty("Type")
                                           for param in n.attrs["params"])
             if strict and n.kind == "record" and "instance_type" not in n.attrs and (
@@ -321,10 +380,12 @@ class ModuleLoader:
             if strict and not entry and n.kind == "with" and n.value not in mapping and n.value != "IO":
                 self.error("E102", f"Unknown context {n.value} in this module", n.token)
             if n.kind == "arm": n.attrs["enum"] = mapping.get(n.attrs["enum"],n.attrs["enum"])
+            if n.kind == "for" and iter_ids: n.attrs["trait_scope"] = iter_ids
             if n.kind == "call":
                 callee, *arguments = n.children
                 if callee.kind == "member":
                     owner = callee.children[0]
+                    if callee.value in known_methods: n.attrs["trait_scope"] = trait_ids
                     head = owner.children[0] if owner.kind == "call" else owner
                     if head.kind == "name" and mapping.get(head.value) in self.enums:
                         check_applied_operand(owner, parameters)
@@ -346,7 +407,7 @@ class ModuleLoader:
             if n.kind == "call" and n.children[0].kind == "member" and not (n.children[0].children[0].kind == "name" and n.children[0].children[0].value in mapping):
                 n.children[0].value=mapping.get(n.children[0].value,n.children[0].value)
             if n.kind == "with": n.value=mapping.get(n.value,n.value)
-            for key in ("type", "resolved", "return", "enum_type", "instance_type", "key_policy_type"):
+            for key in ("type", "resolved", "return", "trait_self", "enum_type", "instance_type", "key_policy_type"):
                 if key in n.attrs: n.attrs[key]=ty(n.attrs[key], n, parameters, strict)
             for policy_member in ("key_policy_hash", "key_policy_equal"):
                 if policy_member in n.attrs:
@@ -400,6 +461,14 @@ class ModuleLoader:
                 if entry and n.attrs.get("export"): n.attrs["public_name"]=original
                 if not entry: n.attrs["export"]=False
             if n.kind not in {"module","import"}: self.units.append(n)
+        from traits import _shape, conforms, impl_parameters, impl_self_type
+        associated = {}
+        for method, dispatcher, trait in trait_checks:
+            self_type = impl_self_type(method)
+            bound = associated.setdefault((method.attrs["trait_impl"][0], str(self_type)), {})
+            if not conforms(_shape(method, self_type, len(impl_parameters(method))), _shape(dispatcher, self_type, 1),
+                            dispatcher.attrs.get("trait_types", ()), bound):
+                self.error("E221", f"{method.attrs['trait_impl'][1]} does not match the signature in trait {trait}", method.token)
         self.active.pop()
         return public
     def adapt_entry(self):

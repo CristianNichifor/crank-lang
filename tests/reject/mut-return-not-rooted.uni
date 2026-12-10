@@ -1,0 +1,10 @@
+// expect: E393
+type P { a: i64, b: i64 }
+fn pick(x: mut P, y: ref P) -> mut i64 {
+    return mut y.a
+}
+fn main() {
+    mut p = P { a: 1, b: 2 }
+    let a = mut pick(mut p, p)
+    a += 1
+}

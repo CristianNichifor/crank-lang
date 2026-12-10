@@ -1,0 +1,9 @@
+// expect: E395
+type P { a: i64, b: i64 }
+fn pick(x: mut P) -> mut i64 {
+    return mut x.a
+}
+fn main() {
+    mut p = P { a: 1, b: 2 }
+    print(pick(mut p))
+}

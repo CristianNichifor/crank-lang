@@ -1,0 +1,5 @@
+// expect: E221
+trait Hash { fn hash(self: ref Self) -> u64 }
+type Key { raw: u32 }
+impl Hash for Key { fn hash(self: ref Key) -> u32 { return self.raw } }
+fn main() {}

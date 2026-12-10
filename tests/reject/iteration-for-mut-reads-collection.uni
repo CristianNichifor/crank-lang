@@ -1,0 +1,22 @@
+// expect: E172
+trait IterMut {
+    type Item
+    type Cursor
+    fn start(self: ref Self) -> Cursor
+    fn has_item(self: ref Self, cursor: Cursor) -> bool
+    fn item(self: mut Self, cursor: Cursor) -> mut Item
+    fn advance(self: ref Self, cursor: Cursor) -> Cursor
+}
+type Ring { data: [8]i32, len: u64 }
+impl IterMut for Ring {
+    fn start(self: ref Ring) -> u64 { return 0 }
+    fn has_item(self: ref Ring, cursor: u64) -> bool { return cursor < self.len }
+    fn item(self: mut Ring, cursor: u64) -> mut i32 { return mut self.data[cursor] }
+    fn advance(self: ref Ring, cursor: u64) -> u64 { return cursor + 1 }
+}
+fn main() {
+    mut r = Ring { data: [8]i32 {1, 2, 3, 4, 5, 6, 7, 8}, len: 6 }
+    for mut x in r {
+        x = x + r.data[0]
+    }
+}

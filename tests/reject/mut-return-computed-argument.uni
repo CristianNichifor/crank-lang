@@ -1,0 +1,11 @@
+// expect: E396
+type P { a: [2]i64 }
+fn at(x: mut P, i: usize) -> mut i64 {
+    return mut x.a[i]
+}
+fn main() {
+    mut p = P { a: [2]i64 {1, 2} }
+    let i: usize = 0
+    let a = mut at(mut p, i + 1)
+    a += 1
+}

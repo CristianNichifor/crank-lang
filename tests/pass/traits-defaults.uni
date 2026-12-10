@@ -1,0 +1,77 @@
+type Key { raw: u32 }
+trait Eq { fn eq(self: ref Self, other: ref Self) -> bool
+  fn ne(self: ref Self, other: ref Self) -> bool { return Eq.eq(self, other) == false } }
+trait Ord: Eq { fn less(self: ref Self, other: ref Self) -> bool
+  fn greater(self: ref Self, other: ref Self) -> bool { return Ord.less(other, self) }
+  fn less_or_equal(self: ref Self, other: ref Self) -> bool { return Ord.less(self, other) or Eq.eq(self, other) } }
+trait Default { fn make() -> Self
+  fn count() -> u32 { return 1 } }
+trait Marker { }
+impl Marker for Key { }
+impl Eq for Key { fn eq(self: ref Key, other: ref Key) -> bool { return self.raw == other.raw } }
+impl Ord for Key { fn less(self: ref Key, other: ref Key) -> bool { return self.raw < other.raw } }
+impl Eq for i32 { fn eq(self: ref i32, other: ref i32) -> bool { return self == other }
+  fn ne(self: ref i32, other: ref i32) -> bool { return self != other } }
+impl Default for Key { fn make() -> Key { return Key { raw: 42 } } }
+impl Default for i32 { fn make() -> i32 { return 7 }
+  fn count() -> u32 { return 2 } }
+fn largest(comptime T: Type, a: ref T, b: ref T) -> T where T: Ord + Default {
+    if Eq.eq(a, b) { return Default.make(T) }
+    return Default.make(T)
+}
+fn above(comptime T: Type, a: ref T, b: ref T) -> bool where T: Ord { return Ord.greater(a, b) and Eq.ne(a, b) }
+fn tagged(comptime T: Type, a: ref T) -> u32 where T: Marker + Default { return Default.count(T) }
+type Wrapper(comptime T: Type) { value: T }
+impl(comptime T: Type) Eq for Wrapper(T) where T: Eq {
+    fn eq(self: ref Wrapper(T), other: ref Wrapper(T)) -> bool { return Eq.eq(self.value, other.value) }
+}
+impl(comptime T: Type) Default for Wrapper(T) where T: Default {
+    fn make() -> Wrapper(T) { return Wrapper(T) { value: Default.make(T) } }
+}
+fn main() {
+    let w = Wrapper(i32) { value: 4 }
+    let v = Wrapper(i32) { value: 5 }
+    print(Eq.ne(w, v))
+    print(Eq.ne(w, w))
+    let made = Default.make(Wrapper(i32))
+    print(made.value)
+    let a = Key { raw: 3 }
+    let b = Key { raw: 5 }
+    print(Eq.ne(a, b))
+    print(Ord.greater(a, b))
+    print(Ord.less_or_equal(a, a))
+    let n: i32 = 4
+    print(Eq.ne(n, 4))
+    let d = Default.make(Key)
+    print(d.raw)
+    let e: i32 = Default.make(i32)
+    print(e)
+    print(Default.count(Key))
+    print(Default.count(i32))
+    let m = largest(Key, a, b)
+    print(m.raw)
+    print(above(Key, b, a))
+    print(tagged(Key, a))
+}
+
+test "default methods run the impl of each type" {
+    let a = Key { raw: 3 }
+    let b = Key { raw: 5 }
+    assert(Eq.ne(a, b))
+    assert(Ord.greater(b, a))
+    assert(Ord.less_or_equal(a, a))
+    assert(above(Key, b, a))
+    let n: i32 = 4
+    assert(Eq.ne(n, 4) == false)
+    print(Eq.ne(a, a))
+}
+test "associated functions are chosen by the type operand" {
+    let d = Default.make(Key)
+    assert(d.raw == 42)
+    let e: i32 = Default.make(i32)
+    assert(e == 7)
+    assert(Default.count(Key) == 1)
+    assert(Default.count(i32) == 2)
+    assert(tagged(Key, d) == 1)
+    print(largest(Key, d, d).raw)
+}
