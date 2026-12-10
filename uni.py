@@ -103,6 +103,7 @@ def evaluate(source, action="run", name="playground.uni", steps=200_000, compile
         except (ValueError, RecursionError, OverflowError) as e:
             result["ok"] = False
             result["diagnostics"].append(str(e))
+    result["warnings"]=[w.render(source, name) for w in getattr(typed, "warnings", [])]
     result["action"]=action
     raw=b"".join(chunks)
     result["stdout"]=raw.decode("utf-8",errors="replace")
@@ -116,6 +117,7 @@ def display(result):
         sys.stdout.buffer.flush()
     else:
         for line in result["output"]: print(line)
+    for line in result.get("warnings", []): print(line, file=sys.stderr)
     for line in result["diagnostics"]: print(line, file=sys.stderr)
     tokens=f"; {result['tokens']} tokens" if result['tokens'] is not None else ""
     print(f"[{result['milliseconds']:.2f} ms{tokens}; {result['steps']} interpreter steps]", file=sys.stderr)

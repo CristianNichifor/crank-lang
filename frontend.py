@@ -168,6 +168,7 @@ class Diagnostic:
     message: str
     token: Token
     hint: str = ""
+    severity: str = "error"
     def render(self, source, filename):
         if self.token.file:
             from pathlib import Path
@@ -176,7 +177,7 @@ class Diagnostic:
         lines = source.splitlines()
         line = lines[self.token.line - 1] if self.token.line <= len(lines) else ""
         caret = " " * (self.token.col - 1) + "^" * max(1, min(len(self.token.text), 30))
-        return (f"{filename}:{self.token.line}:{self.token.col}: error[{self.code}]: {self.message}\n"
+        return (f"{filename}:{self.token.line}:{self.token.col}: {self.severity}[{self.code}]: {self.message}\n"
                 f"  {line}\n  {caret}" + (f"\n  help: {self.hint}" if self.hint else ""))
 
 class Fault(Exception):

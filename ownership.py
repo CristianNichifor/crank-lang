@@ -4,7 +4,7 @@ No partial moves: a move consumes a complete local/parameter binding. Loops may
 borrow owners but may not transfer an owner declared outside the loop. Branches
 join with 'possibly moved'; later use requires a definitely live binding.
 """
-from frontend import Ty, Fault, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS, expression_children
+from frontend import Diagnostic, Node, Ty, Fault, BUFFER_MUTATION_INTRINSICS, BYTEBUF_MUTATION_INTRINSICS, expression_children
 
 def owns(ty, records):
     if ty.name in {"ref", "slice"} or ty.size == "id": return False  # An Id names its element type without holding one.
@@ -105,6 +105,20 @@ def must_consume_predicate(checker, records):
                 or (ty.name in records and any(must_consume(f.attrs["type"]) for f in records[ty.name].children))))
         return known[ty]
     return must_consume
+
+def names_used(node):
+    """Every name a statement reads, including those in nested blocks and deferred calls."""
+    found=set(); stack=[node]; seen=set()
+    while stack:
+        n=stack.pop()
+        if id(n) in seen: continue
+        seen.add(id(n))
+        if isinstance(n,list): stack.extend(n); continue
+        if not isinstance(n,Node): continue
+        if n.kind=="name": found.add(n.value)
+        stack.extend(n.children)
+        stack.extend(v for v in n.attrs.values() if isinstance(v,(list,Node)))
+    return found
 
 class Ownership:
     def __init__(self, ir, analysis_reuse=None, must_consume=None, has_drop=None):
@@ -226,9 +240,14 @@ class Ownership:
     def block(self,body):
         initial=dict(self.env); before=set(self.env); old_deferred=set(self.deferred)
         shadowed=set()
-        for n in body:
+        for index,n in enumerate(body):
             if n.kind=="bind":
                 borrowed = n.attrs.get("borrow_alias", False)
+                if self.has_drop is not None and not borrowed and self.has_drop(n.attrs["resolved"]) \
+                        and not any(n.value in names_used(later) for later in body[index+1:]):
+                    self.warnings.append(Diagnostic("W330",f"{n.value!r} has a Drop impl and is never used after its initialiser, "
+                        "so it is destroyed at once", n.token,
+                        "to keep it until the end of the block, end it with a defer that uses it", "warning"))
                 self.expr(n.children[0], not borrowed and owns(n.attrs["resolved"],self.ir.records))
                 if n.value in self.env and owns(self.env[n.value][0],self.ir.records): self.fail(n,"Shadowing an owning binding is not supported")
                 if n.value in self.env: shadowed.add(n.value)
@@ -295,6 +314,7 @@ class Ownership:
         for name in shadowed: self.env[name]=initial[name]
         self.deferred=old_deferred
     def check(self):
+        self.warnings=self.ir.__dict__.setdefault("warnings",[])
         for fn in self.ir.functions.values():
             if (self.analysis_reuse is not None
                     and self.analysis_reuse.skip_ownership(fn, self.ir)):
