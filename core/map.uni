@@ -37,11 +37,11 @@ fn zero_bytes(x: u64) -> u64 {
     return ((wrapping_add(x & 9187201950435737471, 9187201950435737471) | x) & 9259542123273814144) ^ 9259542123273814144
 }
 
-// n == 0 means one group; more than 1048576 is "map too large".
+// buckets counts slots: groups of 8 cover it, at least one; more than 1048576 is "map too large".
 export fn new(comptime V: Type, buckets: usize) -> !Map(V) {
     if buckets > 1048576 { return fail("map too large") }
     mut size: usize = 1
-    while size < buckets { size *= 2 }
+    while size * 8 < buckets { size *= 2 }
     let empty: u64 = 9259542123273814144
     let zero: usize = 0
     mut ctrl = try buffer_fill(size, empty)
@@ -372,7 +372,7 @@ fn slots_in(a: mut Allocator, count: usize) -> !Buffer(usize) {
 export fn new_in(comptime V: Type, a: mut Allocator, buckets: usize) -> !Map(V) {
     if buckets > 1048576 { return fail("map too large") }
     mut size: usize = 1
-    while size < buckets { size *= 2 }
+    while size * 8 < buckets { size *= 2 }
     mut ctrl = try words_in(mut a, size, 9259542123273814144)
     mut index = try slots_in(mut a, size * 8)
     mut keys = try allocator_reserve(mut a, Text, 0)
