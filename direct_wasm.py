@@ -21,14 +21,13 @@ from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
                               write_profile_evidence)
 import wasm_numeric
-import wasm_inline
 
 IO_INTRINSICS = {"print", "read_stdin", "write_stdout"}
 
 
 class DirectWasmBackend:
     def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None, fuse_try_push=False,
-                 inline_numeric=True, elide_frames=True, inline_calls=True, _owned_lowering=False):
+                 inline_numeric=True, elide_frames=True, _owned_lowering=False):
         from frontend import reject_foreign_features
         reject_foreign_features(checker.program if not hasattr(checker, "exports") else checker, "Direct Wasm")
         if type(fuse_try_push) is not bool:
@@ -44,13 +43,6 @@ class DirectWasmBackend:
         # Internal switch (no CLI flag): False gives every function a frame so
         # tests can compare both lowerings.
         self.elide_frames = elide_frames
-        if type(inline_calls) is not bool:
-            raise ValueError("inline_calls must be a bool")
-        # Internal switch (no CLI flag): False keeps every call to a language
-        # function, and every function, so tests can compare both lowerings.
-        self.inline_calls = inline_calls
-        self.inlined = set()
-        self.removed = set()
         self.frameless = set()
         if hasattr(checker, "exports"):
             self.ir = checker
@@ -294,7 +286,6 @@ class DirectWasmBackend:
         if self.memory and self.elide_frames:
             from direct_wasm_memory import call_cycle_functions
             cyclic = call_cycle_functions(self.ir)
-        emitted = {}
         for name, fn in self.ir.functions.items():
             if self.memory:
                 from direct_wasm_memory import MemoryEmitter
@@ -313,21 +304,7 @@ class DirectWasmBackend:
             # Checker proves returns syntactically; unreachable keeps Wasm stack
             # typing valid for branch-only returns without inventing a value.
             if not self.memory and fn.attrs["return"] != VOID: code += OP["unreachable"]
-            emitted[self.functions[name]] = wasm_inline.Function(*signature(fn), emitter.locals, code)
-        unreferenced = set()
-        if self.inline_calls:
-            # Wrappers and the run entry call these; nothing else outside
-            # language code does.
-            keep = {self.functions[name] for name in self.ir.exports.values()}
-            keep.update(self.functions[fn.value] for fn in self.ir.tests)
-            if "main" in self.functions:
-                keep.add(self.functions["main"])
-            names = {index: name for name, index in self.functions.items()}
-            inlined, unreferenced = wasm_inline.inline_calls(emitted, keep)
-            self.inlined = {names[index] for index in inlined}
-            self.removed = {names[index] for index in unreferenced}
-        for index, function in emitted.items():
-            self.module.define_function(index, tuple(function.locals), function.code)
+            self.module.define_function(self.functions[name], tuple(emitter.locals), code)
         for public, name in self.ir.exports.items():
             fn = self.ir.functions[name]
             self.export(public, "uni_" + name, self.functions[name], fn)
@@ -349,16 +326,7 @@ class DirectWasmBackend:
                 if main.attrs["return"] == VOID: code += const(0, "i32")
             self.module.define_function(index, locals_, code)
             self.manifest["__run"] = {"symbol": "uni_run", "params": [], "return": "i32"}
-        if unreferenced:
-            self.drop_functions(unreferenced)
         return self.module.encode(), self.manifest
-
-    def drop_functions(self, indices):
-        """Remove functions no code reaches and renumber the index maps."""
-        mapping = self.module.remove_functions(indices)
-        self.functions = {name: mapping[index] for name, index in self.functions.items() if index in mapping}
-        self.helpers = {key: mapping[index] for key, index in self.helpers.items()}
-        self.equalities = {key: mapping[index] for key, index in self.equalities.items()}
 
     def export(self, public, symbol, index, fn, **extra):
         if self.memory:

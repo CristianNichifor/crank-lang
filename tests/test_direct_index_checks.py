@@ -38,7 +38,7 @@ class IndexCheckTests(unittest.TestCase):
         cls.ir = lower(scalar.DirectWasmTests.checked(cls(), SOURCE))
 
     def test_each_index_has_one_guard(self):
-        backend = DirectWasmBackend(self.ir, inline_calls=False)
+        backend = DirectWasmBackend(self.ir)
         binary, _ = backend.generate()
         _, blocks, _ = profile.instrument(binary, backend.stack_global)
         # scan also checks its two additions; store_at indexes twice.

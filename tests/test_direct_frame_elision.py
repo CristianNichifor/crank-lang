@@ -75,7 +75,7 @@ class FrameElisionTests(unittest.TestCase):
         return traffic
 
     def test_only_slot_free_acyclic_functions_lose_their_frame(self):
-        backend = DirectWasmBackend(self.ir, inline_calls=False)
+        backend = DirectWasmBackend(self.ir)
         binary, _ = backend.generate()
         self.assertEqual(backend.frameless, FRAMELESS)
         self.assertEqual(set(backend.functions), FRAMELESS | FRAMED)

@@ -244,8 +244,7 @@ class StackOperandShapeTests(unittest.TestCase):
     checked = scalar.DirectWasmTests.checked
 
     def bodies(self, source, **options):
-        # Shapes are those of each function as emitted, before call expansion.
-        backend = DirectWasmBackend(self.checked(source), **{"inline_calls": False, **options})
+        backend = DirectWasmBackend(self.checked(source), **options)
         recorded, define = {}, backend.module.define_function
 
         def record(index, locals_, code):
