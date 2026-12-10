@@ -1,0 +1,11 @@
+// expect: E391
+module main
+import base.iter.{Iter}
+import core.map.{Map,new,add}
+fn main() -> !void {
+    let word = [2]u8 {104, 105}
+    mut map = try new(i32, 2)
+    try add(i32, mut map, word.view(), 1)
+    for mut v in map { v = v + 1 }
+    return
+}

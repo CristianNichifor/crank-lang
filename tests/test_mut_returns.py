@@ -18,6 +18,8 @@ REJECTS = {
     "mut-return-computed-argument.uni": "E396", "mut-return-outlives-borrow.uni": "E172",
     "iteration-for-mut-reads-collection.uni": "E172",
     "iteration-for-mut-item-not-mut.uni": "E397",
+    "mut-return-value-comptime.uni": "E394", "mut-return-generic-type-mismatch.uni": "E103",
+    "iteration-for-mut-map-reads-map.uni": "E172", "iteration-for-mut-map-without-iter-mut.uni": "E391",
 }
 
 
@@ -54,6 +56,18 @@ class MutReturnTests(unittest.TestCase):
         self.assertFalse(fuzz.divergence(results), results)
         self.assertEqual(results["interpreter"]["output"].decode().split(),
                          ["10", "20", "3", "40", "50", "60", "7", "8"])
+
+
+    @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
+    def test_generic_iter_mut_impls_agree_on_four_backends(self):
+        import fuzz_differential as fuzz
+        expected = {"mut-returns-generic.uni": ["1", "42"], "iteration-for-mut-generic.uni": ["11", "21", "31"],
+                    "iteration-map-mut.uni": ["55", "9"], "iteration-buffer-iter.uni": ["3", "15"]}
+        for name, output in expected.items():
+            with self.subTest(fixture=name), tempfile.TemporaryDirectory() as folder:
+                results = fuzz.execute((ROOT / "pass" / name).read_text(), folder)
+                self.assertFalse(fuzz.divergence(results), results)
+                self.assertEqual(results["interpreter"]["output"].decode().split(), output)
 
 
 if __name__ == "__main__":

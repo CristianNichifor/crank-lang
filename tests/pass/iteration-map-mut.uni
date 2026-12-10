@@ -1,0 +1,18 @@
+module main
+import base.iter.{Iter,IterMut}
+import core.map.{Map,new,add,get}
+fn main() -> !void {
+    let word = [5]u8 {104, 101, 108, 108, 111}
+    mut map = try new(i32, 2)
+    mut k: usize = 0
+    while k < 5 {
+        try add(i32, mut map, word[0..k + 1], (k as i32) + 1)
+        k += 1
+    }
+    for mut v in map { v = v * v }
+    mut total: i32 = 0
+    for entry in map { total += entry.value }
+    print(total)
+    print(try get(i32, mut map, word[0..3]))
+    return
+}
