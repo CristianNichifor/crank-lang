@@ -1,6 +1,6 @@
 module core.set
 
-import core.map.{Map,KeySpan,new,len,contains,add,take,find_key,key_bytes}
+import core.map.{Map,new,len,contains,add,take,get_key_ref}
 
 // Set of valid UTF-8 keys, stored as bytes in the key buffer of a private
 // Map(bool). Inherits the Map's bounds, hash and cost (O(chain) per call, no
@@ -54,12 +54,8 @@ export fn insert_in(a: mut Allocator, set: mut Set, key: []u8) -> !bool {
     return true
 }
 
-// Locate the stored member. Missing/invalid query bytes give "key not found".
-export fn find_member(set: ref Set, key: []u8) -> !KeySpan {
-    return find_key(bool,set.members,key)
-}
-
-// Borrow the stored member bytes that find_member located in this set.
-export fn member_bytes(set: ref Set, span: KeySpan) -> []u8 {
-    return key_bytes(bool,set.members,span)
+// Borrow the stored member bytes, not the query slice. Missing/invalid query
+// bytes give "key not found".
+export fn get_ref(set: ref Set, key: []u8) -> ![]u8 {
+    return get_key_ref(bool,set.members,key)
 }

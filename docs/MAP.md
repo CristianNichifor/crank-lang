@@ -106,10 +106,9 @@ See [Arena collections](ARENA-COLLECTIONS.md) for lifetime and budget details.
 
 ## Shared borrowed lookup
 
-`get_ref(V,map,key)` borrows a stored value. A view cannot sit in an error union,
-so the stored key takes two calls: `find_key(V,map,key) -> !KeySpan` locates it
-and `key_bytes(V,map,span) -> []u8` borrows its bytes from the key buffer. Both
-lookups take `ref Map(V)` and report `key not found` on absence. They allocate nothing and do not consume query bytes.
+`get_ref(V,map,key)` borrows a stored value and
+`get_key_ref(V,map,key) -> ![]u8` borrows the stored key bytes from the key
+buffer. Both lookups take `ref Map(V)` and report `key not found` on absence. They allocate nothing and do not consume query bytes.
 Existing mutable/copy-returning APIs remain unchanged. The entire result pins
 the map and its backing domains; mutation and relocation are excluded while
 a dependent reference is live. See [the borrowed lookup contract](BORROWED-LOOKUP.md)

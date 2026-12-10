@@ -86,26 +86,17 @@ export fn get_ref(comptime V: Type, map: ref Map(V), key: []u8) -> !ref V {
     return fail("key not found")
 }
 
-// Where a stored key lives in its map's key buffer. Only find_key makes one.
-// A view cannot sit in an error union, so a fallible lookup of the stored key
-// returns this span and key_bytes turns it into a view.
-export type KeySpan { private start: usize, private length: usize }
-
-// Locate the stored key equal to the query; "key not found" when absent.
-export fn find_key(comptime V: Type, map: ref Map(V), key: []u8) -> !KeySpan {
+// Borrow the stored key bytes (possibly empty) equal to the query from the key
+// buffer, not the query slice; "key not found" when absent. The view retains
+// this map like get_ref.
+export fn get_key_ref(comptime V: Type, map: ref Map(V), key: []u8) -> ![]u8 {
     let h = hash_bytes_unstable(key)
     let b = slot(map.active, h)
     for entry in map.buckets[b].items {
-        if entry.key_length == key.len and map.keys[entry.key_start..entry.key_start + entry.key_length] == key { return KeySpan { start: entry.key_start, length: entry.key_length } }
+        let stored = map.keys[entry.key_start..entry.key_start + entry.key_length]
+        if entry.key_length == key.len and stored == key { return stored }
     }
     return fail("key not found")
-}
-
-// Borrow the stored key bytes (possibly empty) that find_key located in this
-// map, not the query slice. The view retains this map like get_ref. A span
-// from another map traps when it lies outside this key buffer.
-export fn key_bytes(comptime V: Type, map: ref Map(V), span: KeySpan) -> []u8 {
-    return map.keys[span.start..span.start + span.length]
 }
 
 // Doubles the bucket count in place. Invariants: buckets at index >= active are

@@ -1,4 +1,4 @@
-import core.map.{new,new_in,add,add_in,remove,get,len,find_key,key_bytes}
+import core.map.{new,new_in,add,add_in,remove,get,len,get_key_ref}
 // Repeated insert/remove compacts the key buffer; a surviving key stays intact.
 fn main() -> !i32 {
     mut m = try new(u32, 4)
@@ -11,7 +11,7 @@ fn main() -> !i32 {
         i += 1
     }
     assert_eq(try get(u32, mut m, [3]u8{107,101,121}), 7)
-    assert_eq(key_bytes(u32, m, try find_key(u32, m, [3]u8{107,101,121})), [3]u8{107,101,121})
+    assert_eq(try get_key_ref(u32, m, [3]u8{107,101,121}), [3]u8{107,101,121})
     mut space = try arena(1048576)
     mut n = try new_in(u32, mut space, 4)
     try add_in(u32, mut space, mut n, [3]u8{107,101,121}, 8)

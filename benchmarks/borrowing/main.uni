@@ -41,7 +41,7 @@ fn read_phase(map: ref Map(Parcel), list: ref List(Parcel), rounds: usize) -> !u
         // Both result references are simultaneously live, as are their Text views.
         let first = try get_ref(Parcel,map,query)
         let second = try get_ref(Parcel,map,other_query)
-        let stored_key = key_bytes(Parcel,map,try find_key(Parcel,map,query))
+        let stored_key = try get_key_ref(Parcel,map,query)
         digest = fold(digest,first.serial as u64)
         digest = bytes_digest(digest,as_bytes(first.label))
         digest = fold(digest,second.serial as u64)
@@ -84,7 +84,7 @@ fn read_phase_clone(map: ref Map(Parcel), list: ref List(Parcel), rounds: usize)
         // Both result references are simultaneously live, as are their Text views.
         let first = try get_ref(Parcel,map,query)
         let second = try get_ref(Parcel,map,other_query)
-        let stored_key = key_bytes(Parcel,map,try find_key(Parcel,map,query))
+        let stored_key = try get_key_ref(Parcel,map,query)
         digest = fold(digest,first.serial as u64)
         digest = try bytes_digest_clone(digest,as_bytes(first.label))
         digest = fold(digest,second.serial as u64)
