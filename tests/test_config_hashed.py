@@ -32,12 +32,13 @@ def map_hash(data):
     """Independent copy of core.text.hash_bytes_unstable (seeded multiply-mix)."""
     mask, k, h = 2**64 - 1, 11400714819323198485, 2611923443488327891
     n = len(data)
-    if n < 8:
-        for byte in data:
-            h = ((h ^ byte) * k) & mask
-        return h ^ (h >> 32)
     h ^= n
-    words = [data[i:i + 8] for i in range(0, n - 7, 8)] + [data[n - 8:], bytes(8)]
+    if n >= 8:
+        words = [data[i:i + 8] for i in range(0, n - 8, 8)] + [data[n - 8:], bytes(8)]
+    elif n >= 4:
+        words = [data[:4] + data[n - 4:], bytes(8)]
+    else:
+        words = [bytes([data[n - 1], data[n // 2], data[0]]) if n else b'', bytes(8)]
     for word in words:
         h = ((h ^ int.from_bytes(word, 'little')) * k) & mask
         h ^= h >> 32
