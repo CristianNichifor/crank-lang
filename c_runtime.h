@@ -103,25 +103,31 @@ static void uni_task_group(uni_task **tasks, unsigned n) {
     tasks[0]->run(tasks[0]);
     for (unsigned i = 1 + queued; i < n; i++) tasks[i]->run(tasks[i]);
     if (!queued) return;
-    unsigned taken = 0;
-    uni_task *mine[UNI_TASK_QUEUE];
-    pthread_mutex_lock(&uni_pool.lock);
-    for (unsigned i = 1; i <= queued; i++) {
-        if (tasks[i]->state) continue;
-        for (unsigned j = 0; j < uni_pool.count; j++) {
-            unsigned slot = (uni_pool.head + j) % UNI_TASK_QUEUE;
-            if (uni_pool.queue[slot] == tasks[i]) { uni_pool.queue[slot] = 0; break; }
+    /* Take back one unstarted task at a time, last queued first (workers pop from the head): a
+       short first task must not let the caller claim the whole batch before a worker wakes. */
+    for (uni_task *finished = 0;;) {
+        uni_task *mine = 0;
+        pthread_mutex_lock(&uni_pool.lock);
+        if (finished) finished->state = 2;
+        for (unsigned i = queued; i >= 1 && !mine; i--) {
+            if (tasks[i]->state) continue;
+            for (unsigned j = 0; j < uni_pool.count; j++) {
+                unsigned slot = (uni_pool.head + j) % UNI_TASK_QUEUE;
+                if (uni_pool.queue[slot] == tasks[i]) { uni_pool.queue[slot] = 0; break; }
+            }
+            tasks[i]->state = 1;
+            mine = tasks[i];
         }
-        tasks[i]->state = 1;
-        mine[taken++] = tasks[i];
+        if (!mine) {
+            for (unsigned i = 1; i <= queued; i++)
+                while (tasks[i]->state != 2) pthread_cond_wait(&uni_pool.done, &uni_pool.lock);
+            pthread_mutex_unlock(&uni_pool.lock);
+            return;
+        }
+        pthread_mutex_unlock(&uni_pool.lock);
+        mine->run(mine);
+        finished = mine;
     }
-    pthread_mutex_unlock(&uni_pool.lock);
-    for (unsigned i = 0; i < taken; i++) { mine[i]->run(mine[i]); mine[i]->state = 2; }
-    if (taken == queued) return;
-    pthread_mutex_lock(&uni_pool.lock);
-    for (unsigned i = 1; i <= queued; i++)
-        while (tasks[i]->state != 2) pthread_cond_wait(&uni_pool.done, &uni_pool.lock);
-    pthread_mutex_unlock(&uni_pool.lock);
 }
 #endif
 #ifndef __wasm__
