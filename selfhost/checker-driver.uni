@@ -54,7 +54,14 @@ fn drive() -> !void using IO {
         count += 1
         if result.unsupported { break }
     }
-    if count == 0 { print("OK") }
+    if count == 0 {
+        print("OK")
+        mut node_index: usize = 0
+        for code in as_slice(u8, result.node_types) {
+            print("T", node_index, code)
+            node_index += 1
+        }
+    }
     return
 }
 

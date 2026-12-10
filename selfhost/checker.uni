@@ -3,7 +3,7 @@ module selfhost.checker
 import lexer.{Token}
 import parser.{Node,ParseResult}
 import names.{reserved_name,type_name}
-import core.owned_list.{List,with_capacity,push,pop,len,as_slice}
+import core.owned_list.{List,with_capacity,push,pop,replace,len,as_slice}
 
 // Type checker for the scalar subset that parser.uni accepts. It mirrors
 // frontend.Checker for that subset: the same E-codes at the same tokens, in
@@ -23,6 +23,10 @@ export type Diagnostic {
 
 export type CheckResult {
     diagnostics: List(Diagnostic)
+    // Resolved type code per parser node (0 where none was resolved), with
+    // context-typed literals recorded at their contextual type. The emitter
+    // reads this instead of re-deriving literal types.
+    node_types: List(u8)
     // True once any E900 was reported: the result must not be trusted.
     unsupported: bool
 }
@@ -42,8 +46,13 @@ type Checker {
     params: List(Binding)
     locals: List(Binding)
     diagnostics: List(Diagnostic)
+    node_types: List(u8)
     return_type: u8
     unsupported: bool
+}
+
+fn resolve(ck: mut Checker, index: usize, code: u8) {
+    let previous = replace(u8, mut ck.node_types, index, code)
 }
 
 fn numeric(code: u8) -> bool { return code >= 1 and code <= 8 }
@@ -157,12 +166,18 @@ fn expect_type(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
     if nodes[literal_node].kind == 6 and numeric(want) {
         let literal = scan_literal(source, tokens, nodes[literal_node].token_index)
         if !literal.supported { return try report(mut ck, 900, nodes[literal_node].token_index) }
-        if floating(want) { return want }
+        if floating(want) {
+            resolve(mut ck, literal_node, want)
+            resolve(mut ck, node, want)
+            return want
+        }
         if !literal.is_float {
             // Python checks the negated literal, but at the prefix node's token.
             if literal.too_big or literal.magnitude > integer_limit(want, negated) {
                 return try report(mut ck, 103, n.token_index)
             }
+            resolve(mut ck, literal_node, want)
+            resolve(mut ck, node, want)
             return want
         }
     }
@@ -266,6 +281,13 @@ fn binary(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
 
 fn expr(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
         ck: mut Checker, index: usize) -> !u8 {
+    let code = try expr_type(source, tokens, nodes, edges, mut ck, index)
+    if code != 0 { resolve(mut ck, index, code) }
+    return code
+}
+
+fn expr_type(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+             ck: mut Checker, index: usize) -> !u8 {
     let n = nodes[index]
     if n.kind == 6 {
         let literal = scan_literal(source, tokens, n.token_index)
@@ -308,6 +330,7 @@ fn statement(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
             try report(mut ck, 104, n.token_index)
             return
         }
+        resolve(mut ck, index, want)
         try push(Binding, mut ck.locals, Binding { name_token: n.token_index, type_code: want })
         return
     }
@@ -368,7 +391,9 @@ export fn check(source: []u8, tokens: []Token, parsed: ref ParseResult) -> !Chec
     let edges = as_slice(usize, parsed.edges)
     mut ck = Checker { functions: try with_capacity(Function, 16),
         params: try with_capacity(Binding, 8), locals: try with_capacity(Binding, 16),
-        diagnostics: try with_capacity(Diagnostic, 4), return_type: 11, unsupported: false }
+        diagnostics: try with_capacity(Diagnostic, 4), node_types: try with_capacity(u8, nodes.len),
+        return_type: 11, unsupported: false }
+    for node in nodes { try push(u8, mut ck.node_types, node.type_code) }
     let program = nodes[parsed.root]
     // Declarations first, like frontend.Checker.check: reserved and
     // duplicate names are E104 at the fn keyword and are not registered.
@@ -393,6 +418,7 @@ export fn check(source: []u8, tokens: []Token, parsed: ref ParseResult) -> !Chec
     }
     let unsupported = ck.unsupported
     let Checker { functions: old_functions, params: old_params, locals: old_locals,
-        diagnostics: diagnostics, return_type: old_return, unsupported: old_unsupported } = move ck
-    return CheckResult { diagnostics: move diagnostics, unsupported: unsupported }
+        diagnostics: diagnostics, node_types: node_types, return_type: old_return,
+        unsupported: old_unsupported } = move ck
+    return CheckResult { diagnostics: move diagnostics, node_types: move node_types, unsupported: unsupported }
 }
