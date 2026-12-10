@@ -1,0 +1,123 @@
+"""Byte-identity of the self-hosted scalar Direct Wasm emitter with direct_wasm.py.
+
+Builds selfhost/emit-driver.uni natively once, then compares its module with
+the Python direct emitter's for each program. A program the driver reports as
+unported (exit 3) is skipped, not failed: the compiler falls back to Python.
+"""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+DRIVER = ROOT / 'selfhost' / 'emit-driver.uni'
+
+PROGRAMS = {
+    'inline_single_site': """
+fn add(a: i32, b: i32) -> i32 {
+    return a + b
+}
+
+fn main() -> i32 {
+    let x = add(2, 3)
+    return x * 2
+}
+""",
+    'checked_mix': """
+fn mix(a: i64, b: i64) -> i64 {
+    let c = a * b
+    return c - a / b + a % b
+}
+
+fn pick(x: u32, y: u32) -> bool {
+    return x < y and y != 0 or x == 7
+}
+
+fn neg(v: i32) -> i32 {
+    return -v + -3
+}
+
+fn main() -> i32 {
+    let m = mix(10, 3)
+    let ok = pick(1, 2)
+    let n = neg(4)
+    return n
+}
+""",
+    'unsigned_void_main': """
+fn helper(a: u64, b: u64) -> u64 {
+    return a * b + 1
+}
+
+fn small(x: u8, y: u8) -> u8 {
+    return x + y
+}
+
+fn main() {
+    let r = helper(3, 4)
+    let s = small(1, 2)
+    let t = helper(r, 5)
+    return
+}
+""",
+    'exact_ranges': """
+fn main() -> i32 {
+    let a = 100
+    let b = a * 3 - 7
+    let c: i64 = 5
+    let d = c + c * c
+    return b
+}
+""",
+    'no_main': """
+fn twice(x: i32) -> i32 {
+    return x + x
+}
+""",
+}
+
+
+class SelfhostEmitTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.scratch = tempfile.TemporaryDirectory()
+        out = Path(cls.scratch.name) / 'emit-driver'
+        build = subprocess.run(
+            [sys.executable, str(ROOT / 'uni.py'), 'build', '--target', 'native', '--release',
+             '-o', str(out), str(DRIVER)],
+            capture_output=True, cwd=ROOT, timeout=600,
+        )
+        if build.returncode != 0:
+            raise AssertionError(build.stdout.decode('utf-8', 'replace') + build.stderr.decode('utf-8', 'replace'))
+        cls.program = out / 'program'
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.scratch.cleanup()
+
+    def python_module(self, path):
+        out = Path(self.scratch.name) / (path.stem + '.py')
+        build = subprocess.run(
+            [sys.executable, str(ROOT / 'uni.py'), 'build', '--target', 'wasm', '--wasm-backend', 'direct',
+             '-o', str(out), str(path)],
+            capture_output=True, cwd=ROOT, timeout=120,
+        )
+        self.assertEqual(build.returncode, 0, build.stdout.decode('utf-8', 'replace'))
+        return (out / 'module.wasm').read_bytes()
+
+    def test_modules_match_python(self):
+        for name, source in PROGRAMS.items():
+            with self.subTest(name):
+                path = Path(self.scratch.name) / f'{name}.uni'
+                path.write_text(source.lstrip())
+                run = subprocess.run([str(self.program)], input=path.read_bytes(), capture_output=True, timeout=60)
+                if run.returncode == 3:
+                    self.skipTest(f'{name}: construct not ported')
+                self.assertEqual(run.returncode, 0, run.stderr.decode('utf-8', 'replace'))
+                self.assertEqual(run.stdout, self.python_module(path))
+
+
+if __name__ == '__main__':
+    unittest.main()
