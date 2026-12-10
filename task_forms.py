@@ -57,6 +57,7 @@ class _Scope:
         self.probed_first = False  # the first update binds the flag, so it needs no false initializer
         self.tokens = set()  # names bound to task.cancel_token(this scope)
         self.spawn_sites = {}  # handle name -> its spawn token, where the closing-brace join reports
+        self.joined_as_value = set()  # handles whose explicit join is used as a value, so a void handle keeps !void
         self.observed = False  # a cancel token reads the flag, so the last spawn updates it too
 
     def updaters(self):
@@ -108,7 +109,7 @@ class _Rewriter:
                 self.check_scope_name(spawn, scope)
                 call = spawn.children[0]
                 call.children[1:] = [self.expression(argument, scope, top) for argument in call.children[1:]]
-                statement.children[0], probe = self.spawn(spawn, scope)
+                statement.children[0], probe = self.spawn(spawn, scope, statement.value)
                 scope.handles[statement.value] = False
                 scope.spawn_sites[statement.value] = spawn.token
                 if probe is not None: after[index] = self.probe(statement, scope, probe)
@@ -231,6 +232,7 @@ class _Rewriter:
         scope = _Scope(node.value, init.children[2].value == "fail_fast", f"{_FLAG}_{self.count}", outer)
         scope.fallible = [self.spawn_fallible(s.children[0].children[0]) for s in body
                           if s.kind == "bind" and _try_of(s.children[0], "spawn")]
+        scope.joined_as_value = self.joins_used_as_values(body)
         scope.observed = any(s.kind == "bind" and _task_call(s.children[0], "cancel_token", 1) for s in body)
         self.statements(body, scope, True)
         site = scope.spawn_sites
@@ -251,7 +253,25 @@ class _Rewriter:
         callee = self.functions.get(call.children[0].value) if call.kind == "call" and call.children[0].kind == "name" else None
         return callee is None or callee.attrs["return"].name == "error"
 
-    def spawn(self, spawn, scope):
+    def joins_used_as_values(self, body):
+        """Handles joined anywhere but as a statement try task.join(move handle)."""
+        used = set()
+        def visit(node):
+            if not isinstance(node, Node): return
+            if _task_call(node, "join", 1):
+                operand = node.children[1]
+                if operand.kind == "prefix" and operand.children and operand.children[0].kind == "name": used.add(operand.children[0].value)
+            for child in _operands(node): visit(child)
+            for inner in _nested(node):
+                for statement in inner: visit(statement)
+        for statement in body:
+            expression = statement.children[0] if statement.kind == "expr" and statement.children else None
+            if expression is not None and expression.kind == "prefix" and expression.value == "try" and _task_call(expression.children[0], "join", 1):
+                continue
+            visit(statement)
+        return used
+
+    def spawn(self, spawn, scope, handle=None):
         """The call a spawn becomes, and the catch sentinels that probe its handle afterwards, if any.
 
         Only a later spawn reads the flag, so a spawn with no fallible spawn
@@ -275,8 +295,10 @@ class _Rewriter:
         checked = scope.fail_fast and any(scope.fallible[:index])
         updates = index in scope.updaters()
         value_type = callee.attrs["return"].elem if fallible else callee.attrs["return"]
-        probed = updates and value_type.name in _PROBED
-        if probed: mode = "checked" if checked else "plain"
+        signalled = updates and value_type.name == "void" and handle not in scope.joined_as_value
+        probed = updates and (value_type.name in _PROBED or signalled)
+        if signalled: mode = "signalled_checked" if checked else "signalled"
+        elif probed: mode = "checked" if checked else "plain"
         else: mode = ("tracked_checked" if checked else "tracked") if updates else "checked" if checked else "plain"
         token = call.token
         if mode == "plain" and fallible: target = call
@@ -285,16 +307,17 @@ class _Rewriter:
             if key not in self.wrappers: self.wrappers[key] = self.wrapper(callee, mode, fallible)
             flag = []
             if mode.startswith("tracked"): flag = [Node("prefix", token, "mut", [Node("name", token, scope.flag)])]
-            elif mode == "checked": flag = [Node("name", token, scope.flag)]
+            elif mode in {"checked", "signalled_checked"}: flag = [Node("name", token, scope.flag)]
             target = Node("call", token, children=[Node("name", token, self.wrappers[key].value), *flag, *call.children[1:]])
         if not probed: return target, None
-        return target, (False, True) if value_type.name == "bool" else (0, 1)
+        return target, (False, True) if value_type.name == "bool" or signalled else (0, 1)
 
     def wrapper(self, callee, mode, fallible):
         """The spawn of section 5.1: test the scope flag, call; tracked keeps a mut flag set after a failure."""
-        fail_fast = mode != "plain"
+        fail_fast = mode not in {"plain", "signalled"}
         tracked = mode.startswith("tracked")
-        checked = mode in {"checked", "tracked_checked"}
+        checked = mode in {"checked", "tracked_checked", "signalled_checked"}
+        signalled = mode.startswith("signalled")
         token = callee.token
         name = lambda text: Node("name", token, text)
         literal = lambda value: Node("literal", token, value)
@@ -312,7 +335,11 @@ class _Rewriter:
                 body.append(Node("if", token, children=[name(_FLAG)], attrs={"else": [], "body": [
                     Node("return", token, children=[Node("call", token, children=[name("fail"), literal(CANCELLED)])])]}))
             if fallible and tracked: body.append(Node("assign", token, "=", [name(_FLAG), literal(True)]))
-        if value_type.name == "void":
+        if signalled:  # a void task reports success as true, so its handle is probed like a bool
+            body += [Node("expr", token, children=[call])]
+            done = Node("return", token, children=[literal(True)])
+            value_type = BOOL
+        elif value_type.name == "void":
             body += [Node("expr", token, children=[call])]
             done = Node("return", token)
         else:
