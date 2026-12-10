@@ -871,10 +871,14 @@ class Checker:
     def check_private_construction(self, declaration, node):
         if declaration.kind == "type" and any(f.attrs.get("private") for f in declaration.children) \
                 and not self.same_module(declaration):
-            self.fail("E206", f"{self.display(declaration)} has private fields and cannot be constructed here", node,
+            self.fail(self.private_code(declaration), f"{self.display(declaration)} has private fields and cannot be constructed here", node,
                       "Construct it through the declaring module's functions.")
+    @staticmethod
+    def private_code(declaration):
+        """A base:atomic cell's value is reachable only through its operations (E764)."""
+        return "E764" if declaration.attrs.get("base_atomic") else "E206"
     def exposes_private(self, ty):
-        """True if comparing or printing ty would reveal another module's private fields."""
+        """The declaration whose private fields comparing or printing ty would reveal, else None."""
         seen, pending = set(), [ty]
         while pending:
             t = pending.pop()
@@ -886,9 +890,9 @@ class Checker:
                 self.nominal_declaration(t) if t.args and t.name in self.data.templates else None)
             if declaration is None: continue
             if any(f.attrs.get("private") for f in declaration.children) and not self.same_module(declaration):
-                return True
+                return declaration
             pending.extend(f.attrs["type"] for f in declaration.children)
-        return False
+        return None
     def nominal_declaration(self, ty, node=None):
         if ty.args and ty.name in self.data.templates:
             declaration = self.data.symbolic_declaration(ty, node or self.current, self.generics)
@@ -1368,7 +1372,7 @@ class Checker:
         missing = sorted(names - set(pattern))
         if missing: self.fail("E103", f"Expected fields {', '.join(sorted(names))}; missing {', '.join(missing)}", n)
         if any(f.attrs.get("private") for f in declaration.children) and not self.same_module(declaration):
-            self.fail("E206", f"{self.display(declaration)} has private fields and cannot be destructured here", n)
+            self.fail(self.private_code(declaration), f"{self.display(declaration)} has private fields and cannot be destructured here", n)
         root = source.children[0] if source.kind == "prefix" and source.value == "move" else source
         bindings = []
         for field in declaration.children:  # declaration order, whatever the pattern order
@@ -1591,7 +1595,7 @@ class Checker:
                 f = next((f for f in declaration.children if f.value == n.value), None)
                 if f:
                     if f.attrs.get("private") and not self.same_module(declaration):
-                        self.fail("E206", f"Field {n.value} of {self.display(declaration)} is private to its module", n,
+                        self.fail(self.private_code(declaration), f"Field {n.value} of {self.display(declaration)} is private to its module", n,
                                   "Use the module's exported functions instead.")
                     return f.attrs["type"]
             self.fail("E107", f"Type {base} has no field {n.value}", n)
@@ -1666,8 +1670,9 @@ class Checker:
                 self.expect_type(at.elem, bt, b); return at.elem
             if n.value in {"==", "!="} and any(borrowed_type(t) for t in (at, bt)):
                 self.fail('E172', 'Borrowed descriptors have no equality or identity operation; inspect their pointees', n)
-            if n.value in {"==", "!="} and any(self.exposes_private(ty) for ty in (at, bt)):
-                self.fail("E206", "Cannot compare values that expose another module's private fields", n)
+            hidden = self.exposes_private(at) or self.exposes_private(bt) if n.value in {"==", "!="} else None
+            if hidden:
+                self.fail(self.private_code(hidden), "Cannot compare values that expose another module's private fields", n)
             if n.value in {"==", "!="} and any(
                     self.contains_owning_buffer(ty, include_bytebuf=True) for ty in (at, bt)):
                 self.fail("E122", "Cannot compare values containing ByteBuf or owning buffer elements", n)
@@ -1923,8 +1928,9 @@ class Checker:
                 self.fail('E172', 'Inspect a borrowed result before formatting or comparing it', n)
             if name in {"print", "assert_eq"}:
                 for arg, ty in zip(args, types):
-                    if self.exposes_private(ty):
-                        self.fail("E206", "Cannot print or compare values that expose another module's private fields", arg)
+                    hidden = self.exposes_private(ty)
+                    if hidden:
+                        self.fail(self.private_code(hidden), "Cannot print or compare values that expose another module's private fields", arg)
             if name == "print":
                 for arg, ty in zip(args, types):
                     if is_id(ty): self.fail("E249", "An Id is not a number: print id_index(id)", arg)

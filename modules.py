@@ -8,6 +8,7 @@ from collections import OrderedDict
 import copy
 import hashlib
 import re
+_BASE_ATOMIC = (Path(__file__).parent / "base" / "atomic.uni").resolve()
 from frontend import Parser, Checker, Node, Ty, Fault, Diagnostic, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT
 
 _RESERVED_NAME = re.compile(r"m\d+__")
@@ -215,6 +216,9 @@ class ModuleLoader:
                 self._stamp_declaration_identities(program, identity)
         index = len(self.modules)
         for node in program.children: node.attrs["module_id"] = index
+        if Path(path).resolve() == _BASE_ATOMIC:
+            # Cell access outside the atomic operations is E764, not the generic E206.
+            for node in program.children: node.attrs["base_atomic"] = True
         decls = {n.value:n for n in program.children if n.kind in {"fn","foreign_allocator","type","context","enum"}}
         renamed = {
             name: f"@template_{index}_{name}" if node.attrs.get("type_params") else (

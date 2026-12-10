@@ -1,4 +1,4 @@
-// expect: E206
+// expect: E764
 import base.atomic.{Cell,cell}
 fn main() -> i32 {
     let c = cell(u64, 1)
