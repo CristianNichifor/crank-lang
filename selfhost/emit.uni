@@ -13,12 +13,11 @@ import core.owned_list.{List,with_capacity,push,len,as_slice}
 // accepts without E900; constructs outside the port set 'unsupported', so a
 // caller falls back to the Python compiler instead of trusting the output.
 //
-// Divergences from the Python emitter, all conservative (they can only emit a
-// checked operation where Python proves an unchecked one):
-// - Ranges are i64 pairs. Python uses unbounded integers; a range whose
-//   bound leaves i64 (any u64/usize range reaching 2**63, or an i64 product
-//   that overflows) is 'open' here and treated as the whole type, so exact()
-//   answers false for it.
+// Divergences from the Python emitter (each makes the program unsupported,
+// never different):
+// - Ranges use sign-and-u64 bounds that saturate to an infinity where
+//   Python's unbounded integers leave every type (see Bound); no decision
+//   differs from Python's.
 // - Float literals are converted only when they reduce to p / 10**k with
 //   p < 2**64 and k <= 18 (see float_literal); others are unsupported.
 
@@ -27,11 +26,21 @@ import core.owned_list.{List,with_capacity,push,len,as_slice}
 // Type codes (checker.uni): 1 i32 2 i64 3 u8 4 u32 5 u64 6 usize 7 f32
 // 8 f64 9 bool 11 void.
 
+// A range bound: a signed value with a u64 magnitude, or an infinity for a
+// result beyond every integer type. Operand ranges are clamped to their type,
+// so they stay finite; +, - and * of them saturate to an infinity only where
+// Python's unbounded result also lies outside every type, which keeps every
+// clamp and exact() decision equal to Python's.
+type Bound {
+    // -1 below every type, 1 above every type, 0 finite.
+    infinite: i32
+    negative: bool
+    magnitude: u64
+}
+
 type Range {
-    // True when a bound lies outside i64: the range is the whole type.
-    open: bool
-    low: i64
-    high: i64
+    low: Bound
+    high: Bound
 }
 
 type Binding {
@@ -80,9 +89,78 @@ fn i64_min() -> i64 {
     return base - one
 }
 
-fn open_range() -> Range { return Range { open: true, low: 0, high: 0 } }
+fn u64_max() -> u64 { return 18446744073709551615 }
 
-fn known(low: i64, high: i64) -> Range { return Range { open: false, low: low, high: high } }
+fn finite(negative: bool, magnitude: u64) -> Bound {
+    // Zero is never negative, so equal values compare equal.
+    return Bound { infinite: 0, negative: negative and magnitude != 0, magnitude: magnitude }
+}
+
+fn infinity(direction: i32) -> Bound { return Bound { infinite: direction, negative: direction < 0, magnitude: 0 } }
+
+// -1, 0 or 1 as a is below, equal to or above b.
+fn compare(a: Bound, b: Bound) -> i32 {
+    if a.infinite != b.infinite {
+        if a.infinite < b.infinite { return -1 }
+        return 1
+    }
+    if a.infinite != 0 { return 0 }
+    if a.negative != b.negative {
+        if a.negative { return -1 }
+        return 1
+    }
+    if a.magnitude == b.magnitude { return 0 }
+    if (a.magnitude < b.magnitude) != a.negative { return -1 }
+    return 1
+}
+
+fn lower(a: Bound, b: Bound) -> Bound {
+    if compare(a, b) <= 0 { return a }
+    return b
+}
+
+fn higher(a: Bound, b: Bound) -> Bound {
+    if compare(a, b) >= 0 { return a }
+    return b
+}
+
+fn opposite(a: Bound) -> Bound {
+    if a.infinite != 0 { return infinity(0 - a.infinite) }
+    return finite(!a.negative, a.magnitude)
+}
+
+fn add_bounds(a: Bound, b: Bound) -> Bound {
+    if a.infinite != 0 { return a }
+    if b.infinite != 0 { return b }
+    if a.negative == b.negative {
+        if a.magnitude > u64_max() - b.magnitude {
+            if a.negative { return infinity(-1) }
+            return infinity(1)
+        }
+        return finite(a.negative, a.magnitude + b.magnitude)
+    }
+    if a.magnitude >= b.magnitude { return finite(a.negative, a.magnitude - b.magnitude) }
+    return finite(b.negative, b.magnitude - a.magnitude)
+}
+
+fn sub_bounds(a: Bound, b: Bound) -> Bound { return add_bounds(a, opposite(b)) }
+
+fn mul_bounds(a: Bound, b: Bound) -> Bound {
+    let negative = a.negative != b.negative
+    if a.infinite != 0 or b.infinite != 0 {
+        if (a.infinite == 0 and a.magnitude == 0) or (b.infinite == 0 and b.magnitude == 0) { return finite(false, 0) }
+        if negative { return infinity(-1) }
+        return infinity(1)
+    }
+    if a.magnitude == 0 or b.magnitude == 0 { return finite(false, 0) }
+    if a.magnitude > u64_max() / b.magnitude {
+        if negative { return infinity(-1) }
+        return infinity(1)
+    }
+    return finite(negative, a.magnitude * b.magnitude)
+}
+
+fn point(value: Bound) -> Range { return Range { low: value, high: value } }
 
 fn integer(code: u8) -> bool { return code >= 1 and code <= 6 }
 
@@ -93,59 +171,17 @@ fn valtype(code: u8) -> u8 {
 }
 
 fn type_range(code: u8) -> Range {
-    if code == 1 { return known(-2147483648, 2147483647) }
-    if code == 2 { return known(i64_min(), i64_max()) }
-    if code == 3 { return known(0, 255) }
-    if code == 4 { return known(0, 4294967295) }
-    // u64 and usize reach 2**64 - 1.
-    return open_range()
+    if code == 1 { return Range { low: finite(true, 2147483648), high: finite(false, 2147483647) } }
+    if code == 2 { return Range { low: finite(true, 9223372036854775808), high: finite(false, 9223372036854775807) } }
+    if code == 3 { return Range { low: finite(false, 0), high: finite(false, 255) } }
+    if code == 4 { return Range { low: finite(false, 0), high: finite(false, 4294967295) } }
+    return Range { low: finite(false, 0), high: finite(false, u64_max()) }
 }
 
 // max(type.low, found.low), min(type.high, found.high), as value_range does.
 fn clamp(code: u8, found: Range) -> Range {
     let bounds = type_range(code)
-    if found.open { return bounds }
-    if bounds.open {
-        mut low = found.low
-        if low < 0 { low = 0 }
-        if found.high < 0 { return open_range() }
-        return known(low, found.high)
-    }
-    mut low = bounds.low
-    if found.low > low { low = found.low }
-    mut high = bounds.high
-    if found.high < high { high = found.high }
-    return known(low, high)
-}
-
-fn add_fits(x: i64, y: i64) -> bool {
-    if y > 0 { return x <= i64_max() - y }
-    return x >= i64_min() - y
-}
-
-fn sub_fits(x: i64, y: i64) -> bool {
-    if y < 0 { return x <= i64_max() + y }
-    return x >= i64_min() + y
-}
-
-fn mul_fits(x: i64, y: i64) -> bool {
-    if x == 0 or y == 0 { return true }
-    if x == -1 { return y != i64_min() }
-    if y == -1 { return x != i64_min() }
-    if x > 0 and y > 0 { return x <= i64_max() / y }
-    if x > 0 and y < 0 { return y >= i64_min() / x }
-    if x < 0 and y > 0 { return x >= i64_min() / y }
-    return x >= i64_max() / y
-}
-
-type Product {
-    fits: bool
-    value: i64
-}
-
-fn product(x: i64, y: i64) -> Product {
-    if !mul_fits(x, y) { return Product { fits: false, value: 0 } }
-    return Product { fits: true, value: x * y }
+    return Range { low: higher(bounds.low, found.low), high: lower(bounds.high, found.high) }
 }
 
 // Source spelling helpers.
@@ -270,7 +306,7 @@ fn slot_range(em: mut Emitter, slot: u32) -> FoundRange {
         i -= 1
         if ranges[i].slot == slot { return FoundRange { found: true, range: ranges[i].range } }
     }
-    return FoundRange { found: false, range: open_range() }
+    return FoundRange { found: false, range: type_range(1) }
 }
 
 // direct_wasm.FunctionEmitter.value_range for an integer-typed node.
@@ -280,23 +316,14 @@ fn value_range(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, typ
     let code = types[index]
     if n.kind == 6 {
         let parsed = literal_value(source, tokens, n.token_index)
-        if parsed.ok and parsed.magnitude <= i64_max() as u64 {
-            let value = parsed.magnitude as i64
-            return clamp(code, known(value, value))
-        }
+        if parsed.ok { return clamp(code, point(finite(false, parsed.magnitude))) }
         return type_range(code)
     }
     if n.kind == 10 and first_byte(source, tokens, n.token_index) == 45 {
         let inner = child(nodes, edges, index, 0)
         if nodes[inner].kind == 6 {
             let parsed = literal_value(source, tokens, nodes[inner].token_index)
-            if parsed.ok and parsed.magnitude <= i64_max() as u64 {
-                let value = 0 - parsed.magnitude as i64
-                return clamp(code, known(value, value))
-            }
-            if parsed.ok and parsed.magnitude == 9223372036854775808 {
-                return clamp(code, known(i64_min(), i64_min()))
-            }
+            if parsed.ok { return clamp(code, point(finite(true, parsed.magnitude))) }
         }
         return type_range(code)
     }
@@ -317,35 +344,18 @@ fn value_range(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, typ
     return type_range(code)
 }
 
-// Range of the mathematical result of an integer +, - or *; open when a
-// bound leaves i64.
+// Range of the mathematical result of an integer +, - or *.
 fn exact_range(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u8,
                em: mut Emitter, index: usize, operator: u8) -> Range {
     let a = value_range(source, tokens, nodes, edges, types, mut em, child(nodes, edges, index, 0))
     let b = value_range(source, tokens, nodes, edges, types, mut em, child(nodes, edges, index, 1))
-    if a.open or b.open { return open_range() }
-    if operator == 1 {
-        if !add_fits(a.low, b.low) or !add_fits(a.high, b.high) { return open_range() }
-        return known(a.low + b.low, a.high + b.high)
-    }
-    if operator == 2 {
-        if !sub_fits(a.low, b.high) or !sub_fits(a.high, b.low) { return open_range() }
-        return known(a.low - b.high, a.high - b.low)
-    }
-    let p1 = product(a.low, b.low)
-    let p2 = product(a.low, b.high)
-    let p3 = product(a.high, b.low)
-    let p4 = product(a.high, b.high)
-    if !p1.fits or !p2.fits or !p3.fits or !p4.fits { return open_range() }
-    mut low = p1.value
-    mut high = p1.value
-    if p2.value < low { low = p2.value }
-    if p3.value < low { low = p3.value }
-    if p4.value < low { low = p4.value }
-    if p2.value > high { high = p2.value }
-    if p3.value > high { high = p3.value }
-    if p4.value > high { high = p4.value }
-    return known(low, high)
+    if operator == 1 { return Range { low: add_bounds(a.low, b.low), high: add_bounds(a.high, b.high) } }
+    if operator == 2 { return Range { low: sub_bounds(a.low, b.high), high: sub_bounds(a.high, b.low) } }
+    let p1 = mul_bounds(a.low, b.low)
+    let p2 = mul_bounds(a.low, b.high)
+    let p3 = mul_bounds(a.high, b.low)
+    let p4 = mul_bounds(a.high, b.high)
+    return Range { low: lower(lower(p1, p2), lower(p3, p4)), high: higher(higher(p1, p2), higher(p3, p4)) }
 }
 
 // True when a checked +, - or * provably stays inside its result type.
@@ -354,10 +364,8 @@ fn exact(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []
     let code = types[index]
     if !integer(code) or code == 3 { return false }
     let result = exact_range(source, tokens, nodes, edges, types, mut em, index, operator)
-    if result.open { return false }
     let bounds = type_range(code)
-    if bounds.open { return result.low >= 0 }
-    return bounds.low <= result.low and result.high <= bounds.high
+    return compare(bounds.low, result.low) <= 0 and compare(result.high, bounds.high) <= 0
 }
 
 // Typed constant for a literal magnitude, negated when 'negated'.
@@ -705,7 +713,7 @@ fn statement(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types
         // Lets are immutable in this subset, so the local keeps the range of
         // its initializer.
         let has_range = integer(code)
-        mut found = open_range()
+        mut found = type_range(1)
         if has_range { found = value_range(source, tokens, nodes, edges, types, mut em, value) }
         let slot = try new_local(mut em, valtype(code))
         try push(Binding, mut em.env, Binding { name_token: n.token_index, slot: slot })
