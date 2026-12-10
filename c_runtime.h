@@ -226,8 +226,9 @@ static int uni_output(const uni_u8 *data, uni_u32 count) {
 #endif
 /* Native first slab covers typical inputs in one lazily mapped block, so
    growth neither copies nor faults in pages the input never reaches. Wasm
-   memory only grows, so it keeps the small first slab. */
-#ifdef __wasm__
+   memory only grows, so it keeps the small first slab, and so does a
+   --memory-limit build so every backend charges the same slab schedule. */
+#if defined(__wasm__) || defined(UNI_MEMORY_LIMIT)
 #define UNI_INPUT_FIRST_SLAB 4096ULL
 #else
 #define UNI_INPUT_FIRST_SLAB (1024ULL * 1024ULL)

@@ -1,11 +1,13 @@
 """--memory-limit: one live-heap-byte bound with identical outcomes on every backend."""
+import json
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
-from resource_profile import parse_memory_limit
+from resource_profile import memory_limit_pages, parse_memory_limit, resolve_wasm_memory_pages
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures"
@@ -31,11 +33,24 @@ EXPECTED = {
 }
 
 
-def run(fixture, backend, limit):
+# read_stdin follows the compiled slab schedule: a 4096-byte first slab,
+# doubled while the old one is still live, so 5000 bytes peak at 4096 + 8192.
+STDIN_EXPECTED = {
+    (b"abcdefghij", "4095"): ["read -1"],
+    (b"abcdefghij", "4096"): ["read 10"],
+    (b"", "4095"): ["read -1"],
+    (b"", "4096"): ["read 0"],
+    (b"\0" * 5000, "12287"): ["read -1"],
+    (b"\0" * 5000, "12288"): ["read 5000"],
+}
+
+
+def run(fixture, backend, limit, stdin=b""):
     command = [sys.executable, str(ROOT / "uni.py"), "run", str(FIXTURES / fixture), "--backend", backend]
     if limit is not None:
         command += ["--memory-limit", limit]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=120, cwd=ROOT)
+    result = subprocess.run(command, capture_output=True, input=stdin, timeout=120, cwd=ROOT)
+    result.stdout = result.stdout.decode()
     lines = [line for line in result.stdout.splitlines() if not line.startswith("[")]
     return result.returncode, lines
 
@@ -59,6 +74,52 @@ class MemoryLimitDifferential(unittest.TestCase):
             for backend in BACKENDS:
                 with self.subTest(fixture=fixture, limit=limit, backend=backend):
                     self.assertEqual(run(fixture, backend, limit), (0, expected))
+
+    def test_read_stdin_charges_alike_on_every_backend(self):
+        for (data, limit), expected in STDIN_EXPECTED.items():
+            for backend in BACKENDS:
+                with self.subTest(size=len(data), limit=limit, backend=backend):
+                    self.assertEqual(run("memory-limit-stdin.uni", backend, limit, data), (0, expected))
+
+
+class MemoryLimitWasmPages(unittest.TestCase):
+    def test_formula(self):
+        self.assertEqual(memory_limit_pages(1), 3)
+        self.assertEqual(memory_limit_pages(32 << 10), 3)
+        self.assertEqual(memory_limit_pages((32 << 10) + 1), 4)
+        self.assertEqual(memory_limit_pages(1 << 20), 34)
+        self.assertEqual(memory_limit_pages(4 << 30), 65536)
+
+    def test_resolve(self):
+        self.assertEqual(resolve_wasm_memory_pages(7, None, "wasm"), 7)
+        self.assertEqual(resolve_wasm_memory_pages(None, 1 << 20, "wasm"), 34)
+        self.assertIsNone(resolve_wasm_memory_pages(None, 1 << 20, "native"))
+        with self.assertRaises(ValueError):
+            resolve_wasm_memory_pages(7, 1 << 20, "wasm")
+
+    def build(self, *options):
+        with tempfile.TemporaryDirectory() as folder:
+            result = subprocess.run([sys.executable, str(ROOT / "uni.py"), "build", str(FIXTURES / "memory-limit.uni"),
+                                     "--target", "wasm", "--wasm-backend", "direct", "-o", folder, *options],
+                                    capture_output=True, text=True, timeout=120, cwd=ROOT)
+            memory = Path(folder) / "module.memory.json"
+            return result, json.loads(memory.read_text()) if memory.exists() else None
+
+    def test_derived_pages_are_recorded(self):
+        result, memory = self.build("--memory-limit", "1MiB")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((memory["initial_pages"], memory["max_pages"]), (34, 34))
+
+    def test_page_option_is_deprecated(self):
+        result, memory = self.build("--wasm-memory-pages", "4")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--wasm-memory-pages is deprecated", result.stderr)
+        self.assertEqual((memory["initial_pages"], memory["max_pages"]), (4, 4))
+
+    def test_combining_both_is_a_usage_error(self):
+        result, _ = self.build("--wasm-memory-pages", "4", "--memory-limit", "1MiB")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("cannot be combined", result.stderr)
 
 
 if __name__ == "__main__":

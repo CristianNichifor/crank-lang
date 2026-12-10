@@ -53,6 +53,29 @@ def parse_memory_limit(text):
     return limit
 
 
+# --memory-limit on a Wasm target fixes linear memory to
+#   MEMORY_LIMIT_FIXED_PAGES + ceil(2 * limit / 65536) pages (at most 65536):
+# two fixed pages hold the 64 KiB stack and up to 64 KiB of static data, and
+# the heap reserve doubles the limit because every live block of at least 16
+# charged bytes also carries a 16-byte allocator header.
+MEMORY_LIMIT_FIXED_PAGES = 2
+
+
+def memory_limit_pages(limit):
+    """Wasm linear-memory pages derived from a --memory-limit byte bound."""
+    validate_memory_limit(limit)
+    return min(65536, MEMORY_LIMIT_FIXED_PAGES + -(-2 * limit // WASM_PAGE_BYTES))
+
+
+def resolve_wasm_memory_pages(pages, limit, target):
+    """The page count a Wasm build fixes: --wasm-memory-pages as given, or derived from --memory-limit."""
+    if pages is not None and limit is not None:
+        raise ValueError("--wasm-memory-pages and --memory-limit cannot be combined; use --memory-limit")
+    if limit is None or target not in {"wasm", "both"}:
+        return pages
+    return memory_limit_pages(limit)
+
+
 def validate_memory_limit(limit):
     if limit is None:
         return

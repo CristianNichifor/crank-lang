@@ -224,7 +224,7 @@ def main():
     s.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES",
                    help="Bound live heap bytes, e.g. 64MiB; an allocation past it fails through its !T result")
     s.add_argument("--wasm-memory-pages", type=int, metavar="N",
-                   help="Fix initial and maximum Wasm memory to N pages (2–65536), requires --target wasm")
+                   help="Deprecated, use --memory-limit. Fix initial and maximum Wasm memory to N pages (2–65536), requires --target wasm")
     s.add_argument("--native-artifact", choices=["exe", "shared", "both"],
                    help="Select native link products (default: shared library plus executable when main exists)")
     s.add_argument("--foreign-object", action="append", default=[], metavar="PATH",
@@ -294,6 +294,11 @@ def main():
             from resource_profile import validate_profile, validate_wasm_memory_pages
             validate_profile(args.profile, args.target)
             validate_wasm_memory_pages(args.wasm_memory_pages, args.target)
+            if args.wasm_memory_pages is not None:
+                if args.memory_limit is not None:
+                    p.error("--wasm-memory-pages and --memory-limit cannot be combined; use --memory-limit")
+                print("note: --wasm-memory-pages is deprecated; --memory-limit derives the Wasm page count",
+                      file=sys.stderr)
             if args.wasm_fuse_try_push is not None and (args.target != "wasm" or args.wasm_backend != "direct"):
                 raise ValueError("--wasm-fuse-try-push requires --target wasm --wasm-backend direct")
         source = Path(args.file).read_text()

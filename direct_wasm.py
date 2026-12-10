@@ -18,7 +18,7 @@ from wasm_abi import SCALARS, is_aggregate, signature, align, STACK_TOP, MEMORY_
 from backend_cleanup import DestructionPlans
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
                               has_wasm_evidence, prepare_freestanding, validate_profile, validate_wasm_memory_pages,
-                              validate_memory_limit,
+                              validate_memory_limit, resolve_wasm_memory_pages,
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
                               write_profile_evidence)
 import wasm_numeric
@@ -772,6 +772,7 @@ def build(checker, output, *, profile="hosted", wasm_memory_pages=None, memory_l
     validate_profile(profile, "wasm")
     validate_wasm_memory_pages(wasm_memory_pages, "wasm")
     validate_memory_limit(memory_limit)
+    wasm_memory_pages = resolve_wasm_memory_pages(wasm_memory_pages, memory_limit, "wasm")
     emitter = DirectWasmBackend(checker, profile=profile, wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit,
                                 fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering)
     from compiler_profile import phase

@@ -371,6 +371,25 @@ class Interpreter:
         """Whether a heap block of nbytes fits the --memory-limit live-byte bound."""
         return self.memory_limit is None or (nbytes + 15) & ~15 <= self.memory_limit - self.heap_bytes
 
+    def input_slab(self, length):
+        """Replay the compiled read_stdin slab schedule under --memory-limit.
+
+        Compiled code reads into a 4096-byte first slab and doubles it whenever
+        it fills, holding the old slab while it copies, and keeps the last
+        slab; this returns that slab's size, or None when a step would pass the
+        bound. Without a limit nothing is charged."""
+        if self.memory_limit is None: return length
+        capacity = used = 0
+        while True:
+            if used == capacity:
+                following = capacity * 2 if capacity else 4096
+                if following > 64 * 1024 * 1024: return capacity
+                if capacity + following > self.memory_limit - self.heap_bytes: return None
+                capacity = following
+            count = min(capacity - used, length - used)
+            if not count: return capacity
+            used += count
+
     def heap_take(self, owner, nbytes):
         if self.memory_limit is not None:
             owner.heap_charge = (nbytes + 15) & ~15
@@ -716,11 +735,13 @@ class Interpreter:
             if self.input_reader is None: return Result(error="input read failed")
             try: raw=self.input_reader(64*1024*1024+1)
             except OSError: return Result(error="input read failed")
-            if len(raw)>64*1024*1024 or not self.heap_fits(len(raw)): return Result(error="allocation failed")
+            if len(raw)>64*1024*1024: return Result(error="allocation failed")
+            capacity = self.input_slab(len(raw))
+            if capacity is None: return Result(error="allocation failed")
             result=Buffer(list(raw))
             if raw:
                 self.live+=1
-                self.heap_take(result, len(raw))
+                self.heap_take(result, capacity)
             self.transfer(result,self.resource_scopes[-1])
             return Result(result)
         if name == "write_stdout":

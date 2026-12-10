@@ -521,7 +521,33 @@ buffers yet. Mutable fields require `mut`. `IO` is a built-in empty context.
 and `clone` explicitly allocate; their allocator has
 process/Wasm-instance lifetime. A per-allocation 64 MiB ceiling provides predictable
 failure. Native uses malloc/free; Wasm uses a reusable free list over linear memory.
-There is no user allocator interface or total memory quota yet.
+There is no user allocator interface yet.
+
+### Memory limit
+
+`uni.py run`, `test` and `build` take `--memory-limit <bytes>`, one bound on
+live heap bytes with the same outcome on the interpreter, native, Clang Wasm and
+Direct Wasm. The value is an integer with an optional unit: `B`, `KiB`, `MiB`,
+`GiB` (powers of 1024) or `KB`, `MB`, `GB` (powers of 1000), e.g. `64MiB`.
+
+- Accounting: each live heap block is charged its request rounded up to a
+  multiple of 16 bytes, from allocation until release; a reused larger free
+  block is still charged its request. Heap-backed arena budgets count the same
+  way. `read_stdin` reads into a 4096-byte first slab that doubles whenever it
+  fills, so it is charged its slab schedule, including the old and new slab
+  while it copies, and keeps the last slab.
+- Failure: an allocation that would pass the bound fails with
+  `"allocation failed"` through the `!T` result of the allocating call, so it
+  is handled by `try` or `catch` at that line like any other failure. Nothing
+  traps and no failure is deferred.
+- Wasm pages: on a Wasm target the limit fixes linear memory (initial = maximum)
+  to `2 + ceil(2 * limit / 65536)` pages, at most 65536. The two fixed pages hold
+  the 64 KiB stack and up to 64 KiB of static data; the heap reserve doubles the
+  limit because every live block also carries a 16-byte allocator header. The
+  page count is recorded in `module.memory.json`.
+- `--wasm-memory-pages N` is deprecated: it keeps its meaning (fix memory to N
+  pages, with no byte accounting), prints a note pointing to `--memory-limit`,
+  and combining it with `--memory-limit` is a usage error.
 
 ## Modules and target contract
 

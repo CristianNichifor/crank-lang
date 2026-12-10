@@ -24,7 +24,7 @@ from backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast
 from compiler_profile import phase
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
                               has_wasm_evidence, prepare_freestanding, validate_profile, validate_wasm_memory_pages,
-                              validate_memory_limit,
+                              validate_memory_limit, resolve_wasm_memory_pages,
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
                               write_profile_evidence)
 
@@ -1572,6 +1572,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     validate_profile(profile, target)
     validate_wasm_memory_pages(wasm_memory_pages, target)
     validate_memory_limit(memory_limit)
+    wasm_memory_pages = resolve_wasm_memory_pages(wasm_memory_pages, memory_limit, target)
     if native_artifact not in {None, "exe", "shared", "both"}:
         raise ValueError("native_artifact must be exe, shared, or both")
     if native_artifact is not None and target == "wasm":
