@@ -137,9 +137,11 @@ def check_creation(checker, n):
             checker.fail("E232", f"An escaping closure cannot capture with {mode}", capture,
                          "Escaping closures own their environment: capture with copy or move.")
         ty = checker.lookup(capture.value, capture).ty
-        if mode == "copy" and checker.owns_value(ty):
+        # An own fn is an owner even while the probe types it as plain data.
+        owner = checker.owns_value(ty) or _mentions_own(ty)
+        if mode == "copy" and owner:
             checker.fail("E232", f"Cannot copy-capture owner {capture.value}", capture, "Capture it with move.")
-        if mode == "move" and not checker.owns_value(ty):
+        if mode == "move" and not owner:
             checker.fail("E232", f"move capture of {capture.value} needs an owner", capture, "Capture it with copy.")
         captures.append((capture.value, mode, ty))
     params = literal.attrs["params"]
@@ -152,6 +154,7 @@ def check_creation(checker, n):
         if m.kind == "name" and m.value not in declared and any(m.value in scope for scope in checker.scopes):
             checker.fail("E229", f"Closure uses {m.value} without capturing it", m,
                          f"Add it to the capture list, e.g. [copy {m.value}].")
+    _check_body(checker, literal, captures)
     for value, mode, ty in captures:
         if mode == "move":
             # The environment takes the owner; the probe consumes it like a move argument.
@@ -160,6 +163,32 @@ def check_creation(checker, n):
     checker.escaping_records["creations"][n.attrs["escaping_id"]] = {
         "captures": captures, "type": ty}
     return Ty("error", ty)
+
+
+def _check_body(checker, literal, captures):
+    """Type the body as the lifted function will see it, so calls through own
+    fn values and nested creations inside it are recorded for the rewrite."""
+    from frontend import Binding, Fault
+    saved = (checker.scopes, checker.ret, checker.loop, getattr(checker, "active_iteration", None))
+    scope = {}
+    for name, mode, ty in captures:
+        scope[name] = Binding(ty, False, mode == "move" and checker.owns_value(ty))
+    for p in literal.attrs["params"]:
+        checker.valid_type(p.attrs["type"], p, True)
+        scope[p.value] = Binding(p.attrs["type"], False, False)
+    checker.scopes = [scope]
+    checker.ret = literal.attrs["return"]
+    checker.loop = 0
+    if saved[3] is not None:
+        checker.active_iteration = type(saved[3])()
+    try:
+        checker.block(literal.children)
+        if checker.ret != VOID and not checker.returns(literal.children):
+            checker.fail("E105", f"Closure may finish without returning {checker.ret}", literal)
+    finally:
+        checker.scopes, checker.ret, checker.loop = saved[0], saved[1], saved[2]
+        if saved[3] is not None:
+            checker.active_iteration = saved[3]
 
 
 def check_own_call(checker, n, ty):
