@@ -270,6 +270,17 @@ E708 owning or capability type. A parameter, `let`, destructuring, `for` or
 match binding of the same name shadows a local or imported constant for the
 rest of its scope.
 
+A constant may also be a fixed-length array of an integer type or `bool`,
+written with an array initialiser: `const POW5: [4]u64 = [4]u64 { 1, 5, 25, 125 }`.
+Each element folds like a scalar constant. The table is read-only static data
+built once by the compiler (C `static const` storage natively and under Clang
+Wasm, a data segment in Direct Wasm, one shared tuple in the interpreter), so
+a reference never rebuilds it. `POW5[i]` is a load with the usual bounds rule:
+it traps when `i` is out of range and needs no check when the index is proven
+in range. A table can be copied into a local, passed as a read-only `[]T` view
+and exported; writing through it is E110, and using it where an integer
+constant is required (an array length, another constant's initialiser) is E705.
+
 `type Name = Existing` is a transparent alias: it introduces no new type
 identity and is substituted wherever it is named. A cyclic alias is E709.
 Distinct types stay records with one private field.
