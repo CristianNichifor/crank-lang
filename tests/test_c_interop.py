@@ -76,12 +76,12 @@ class LayoutTest(unittest.TestCase):
 
 @unittest.skipUnless(CLANG, 'Clang required for native C interop')
 class NativeCallbackTest(unittest.TestCase):
-    def build(self, c_source):
+    def build(self, c_source, program=PROGRAM):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
         (root / 'foreign.c').write_text(c_source)
-        (root / 'main.uni').write_text(PROGRAM)
+        (root / 'main.uni').write_text(program)
         subprocess.run([CLANG, '-std=c11', '-fPIC', '-c', root / 'foreign.c', '-o', root / 'foreign.o'], check=True)
         subprocess.run([sys.executable, ROOT / 'uni.py', 'build', '--target', 'native',
                         '--foreign-object', root / 'foreign.o', '-o', root / 'out', root / 'main.uni'],
@@ -101,6 +101,46 @@ class NativeCallbackTest(unittest.TestCase):
         out = self.build(CALLBACK_OUTSIDE_FOREIGN_CALL)
         result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
         self.assertNotEqual(result.returncode, 0)
+
+
+NON_NULL_C = r'''
+#include <stdint.h>
+struct H { int32_t id; };
+static struct H one = { 7 };
+struct H *maybe(int32_t x) { return x ? &one : 0; }
+int32_t handle_id(const struct H *h) { return h->id; }
+'''
+
+NON_NULL_PROGRAM = '''import "base:c"
+
+extern "C" type Handle;
+
+extern "C" fn maybe(x: i32) -> NullableMutPtr(Handle);
+extern "C" fn handle_id(h: Ptr(Handle)) -> i32;
+
+fn probe(x: i32) -> !i32 {
+    unsafe {
+        return handle_id(try c.non_null(maybe(x)))
+    }
+}
+
+fn main() {
+    let found = probe(1) catch -1
+    let missing = probe(0) catch -1
+    print(found)
+    print(missing)
+}
+'''
+
+
+@unittest.skipUnless(CLANG, 'Clang required for native C interop')
+class NativeNonNullTest(unittest.TestCase):
+    build = NativeCallbackTest.build
+
+    def test_try_non_null_fails_on_the_null_line(self):
+        out = self.build(NON_NULL_C, NON_NULL_PROGRAM)
+        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.stdout.split(), ['7', '-1'])
 
 
 if __name__ == '__main__':
