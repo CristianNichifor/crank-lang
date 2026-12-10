@@ -70,6 +70,7 @@ unchanged. Native release (`uni.py build --target native --release
 | `main.uni` (Buffer, usize links, checked) | 1,606,846,543 | 1.269 |
 | `main_slab.uni`, brand proof disabled (checked) | 1,800,352,368 | 1.422 |
 | `main_slab.uni`, brand proof (unchecked) | 1,725,684,767 | 1.363 |
+| `main_slab.uni`, brand proof and niche `Child` (slice 7) | 1,495,771,646 | 1.181 |
 
 The proof removes every index check in `build` and `check` (74.7M
 instructions, 4.1%), but the slab program is still 7.4% above the buffer
@@ -78,3 +79,8 @@ was not profiled; the candidates named in the design are the tagged `Child`
 enum (a tag store per link, two tag tests and a payload trap test per
 `match`) and the `slab_push` capacity test with its `!Id` result. The niche
 layout for `enum { None, Some(Id(T)) }` (design slice 7) is the stated fix.
+
+Slice 7 (same day, same command and input, identical output): the niche
+layout makes `Child` one word and `Node` 8 bytes, and the slab program drops
+to 1,495,771,646 instructions, 13.3% below the tagged layout and 6.9% below
+the buffer program; it remains 18.1% above the C port.
