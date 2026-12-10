@@ -162,7 +162,12 @@ def _wide_arithmetic(op, ty):
         too_large = (local_get(2) + local_get(4) + local_get(3)
                      + _op("i64.div_u") + _op("i64.gt_u"))
         code += _if(_compare_const(w, "ne", 3, 0), _trap(too_large))
-        return Helper((w, w), w, (w, w, w), code + _binary(w, "mul"))
+        # Two operands that each fit in i32 cannot overflow i64, so the
+        # common case skips the magnitudes and the division.
+        narrow = b"".join(local_get(i) + local_get(i) + _op("i32.wrap_i64")
+                          + _op("i64.extend_i32_s") + _op("i64.eq") for i in (0, 1))
+        code = _if(narrow + _op("i32.and"), _binary(w, "mul"), code + _binary(w, "mul"), w)
+        return Helper((w, w), w, (w, w, w), code)
     instruction = "add" if op == "+" else "sub"
     if not ty.signed:
         if op == "-":
