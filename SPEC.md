@@ -32,7 +32,7 @@ parameter    = ["comptime"] identifier ":" ["mut"] type ;
 test         = "test" string block ;
 type         = identifier | "[" affine-integer "]" type | "[]" type | "!" type
              | "Buffer" "(" type ")" | identifier "(" type {"," type} ")"
-             | "fn" "(" [type {"," type}] ")" ["->" type] ;
+             | ["own"] "fn" "(" [type {"," type}] ")" ["->" type] ;
 block        = "{" { statement [";"] } "}" ;
 statement    = ("let" | "mut") identifier [":" type] "=" expression
              | lvalue assignment-op expression
@@ -843,6 +843,53 @@ ownership and lifetime follow the existing value rules, a two-word value
 (code, environment) and a decision on allocation authority for escaping
 environments; none of that is in this slice. The decisions are in
 [docs/CLOSURES-DESIGN.md](docs/CLOSURES-DESIGN.md).
+
+## Escaping closures (`own fn`)
+
+`own fn(P1, ..., Pn) -> R` is an owning, escaping callable. It is created
+only by `closure_in(space, literal)`, which charges the environment to the
+named `Arena` and is fallible, so the creating line carries `try`:
+
+```
+fn make_adder(space: mut Arena, k: i32) -> !own fn(i32) -> i32 {
+    return try closure_in(mut space, fn [copy k](x: i32) -> i32 { return x + k })
+}
+```
+
+- A closure literal is `fn [captures](params) -> R { body }`; every
+  enclosing local the body reads is listed (E229).
+- Escaping captures are `copy x` (a copy of a non-owner) or `move x` (the
+  environment takes the owner and the source binding is consumed). `ref` and
+  `mut` captures cannot escape, and `copy` of an owner or `move` of a
+  non-owner is E232. Duplicate captures, captures of non-locals and
+  parameters shadowing a capture are E235.
+- A literal anywhere other than the last argument of `closure_in` (or a
+  `ref fn` argument once slice 1 lands) is E231, as is `closure_in` with a
+  first argument that is not an `Arena`.
+- An `own fn` local or parameter is called with ordinary call syntax
+  `f(x)`; a `ref own fn` parameter borrows one. Values move like any owner,
+  can be returned and stored in record fields; a field is read into a local
+  before it is called.
+- Inside the body, `copy` captures are immutable values and `move` captures
+  are read through a borrow of the environment.
+- Drop: the environment drops its `move` captures exactly once, in capture
+  order, when the last owner of the value goes out of scope.
+
+Lowering is closed-world defunctionalisation on the checked source tree, so
+every backend sees ordinary records, enums, `match` and direct calls and
+no backend has closure-specific code: each `own fn` signature becomes an
+enum whose variants are its closure literals, each environment a record of
+its captures, each body a function taking the captures before its
+parameters, each creation a function that reserves the environment's size
+from the arena and builds the variant, and each call a `match` over the
+signature's variants. The checker runs a probe pass and a check of the
+rewritten program only when the program uses `closure_in` or `own fn`;
+other programs are checked once and compile unchanged.
+
+Not yet enforced: E230 for a closure used after its arena is reset or
+destroyed (the environment is stored inline, so this is a contract for a
+future arena-resident environment, not a memory-safety hole today); an
+`own fn` whose captures are all `copy` is copyable after lowering.
 
 ## Concrete generic data
 
