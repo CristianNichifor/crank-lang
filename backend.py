@@ -198,7 +198,12 @@ class CBackend:
         params = []
         for p in fn.attrs["params"]:
             ty = p.attrs["type"]
-            pointer = " *" if p.attrs["mutable"] and ty.name != "slice" else " "
+            # A mut argument is exclusive for the call (SPEC.md, "Mutable
+            # parameter exclusivity"), so its cell aliases no other parameter.
+            # Scalars only: restrict on aggregate parameters changed Clang's
+            # inlining and cost binary-trees 1.8% instructions.
+            restrict = "restrict " if ty.name in PYCTYPES else ""
+            pointer = f" *{restrict}" if p.attrs["mutable"] and ty.name != "slice" else " "
             if p.attrs.get("readonly"):
                 params.append(f"const {self.ctype(ty)} *arg_{p.value}")
             else:
