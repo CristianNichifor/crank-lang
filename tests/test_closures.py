@@ -38,6 +38,17 @@ class ClosureTests(unittest.TestCase):
                 lines = [line for line in result.stdout.splitlines() if not line.startswith('[')]
                 self.assertEqual(lines, ['rich 46', 'bad -1'])
 
+    def test_template_in_imported_module(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'lib.uni').write_text('export fn each(items: []i32, f: ref fn(i32)) { for x in items { f(x) } }\n')
+            (root / 'main.uni').write_text('import lib.{each}\nfn main() {\n    let items = [2]i32{1, 2}\n'
+                                           '    let k: i32 = 5\n    each(items[0..2], fn [copy k](x: i32) { print("mod", x * k) })\n}\n')
+            result = subprocess.run([sys.executable, 'uni.py', 'run', str(root / 'main.uni')],
+                                    cwd=ROOT, capture_output=True, text=True, check=True)
+        self.assertEqual([line for line in result.stdout.splitlines() if not line.startswith('[')], ['mod 5', 'mod 10'])
+
     def test_rejections(self):
         for name, code in REJECTS.items():
             with self.subTest(name=name):
