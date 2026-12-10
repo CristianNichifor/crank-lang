@@ -603,7 +603,24 @@ shadowing are rejected. Imports are resolved before type checking.
 
 Imported code resolves declaration names only in its defining module, explicit
 imports and builtins. It cannot reach entry-module declarations through the merged
-program. Source identifiers beginning with `m` followed by digits and `__` are
+program.
+
+Collection imports are qualified: `import "core:text"` binds the namespace
+`text` (or the name after `as`), functions are called as `text.from_bytes(b)`
+and types written `text.Text`. `core:` and `base:` resolve only in the bundled
+library, never beside the importer; `base:` admits only the freestanding
+modules. Both import forms may appear in one file and name the same module.
+Malformed imports are E290, unknown collections E291, non-base modules E292,
+namespace conflicts and shadowing E293, and a namespace used as a value or an
+unbound namespace E294. Further roots are named with `--collection name=dir` or
+the `[collections]` table of `crank.toml`; an invalid table is E296. Enum
+variants, match arms, record literals and type operands are qualified the same
+way (`shapes.Shape.Circle(2)`, `shapes.Point { x: 1, y: 2 }`). `pub` and
+`pub(package)` are accepted as synonyms of `export` and `export(core)`;
+`pub(package)` limits importers to the declaring file's directory. A selective
+import of a bundled `core.*` module is deprecated (warning E297, shown with
+`--deprecations`). See [collections](docs/COLLECTIONS.md) for the design,
+the migration from selective imports and the slices not yet implemented. Source identifiers beginning with `m` followed by digits and `__` are
 reserved for compiler-generated names (E207); this closes forged private-symbol
 access and is a source-compatibility restriction.
 

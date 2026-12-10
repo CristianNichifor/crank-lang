@@ -35,6 +35,27 @@ Every job repeats pinned tool setup. This trades more runner work for shorter
 potential elapsed time; queue time and the slowest phase can limit the benefit.
 Do not infer a speedup from the workflow structure alone.
 
+## Docs-only pull requests
+
+A pull request whose merge commit changes only documentation still reports
+every check under its usual name, but skips the heavy steps in seconds.
+`scripts/ci_docs_only.sh` compares the merge commit with its first parent and
+writes `docs-only=true` when every changed path is under `docs/`, ends in
+`.md` (`SPEC.md` included: no test or script reads it), is `LICENSE`, or is
+an issue or pull-request template. Any other path, a push to `dev`, a manual
+dispatch or an unexpected checkout writes `false`, and everything runs.
+
+- `compiler correctness`: a small `detect docs-only change` job passes the
+  result to every phase job (`docs-only` input of `correctness-phase.yml`),
+  which then runs no steps. `correctness (x64)` and `correctness (arm64)`
+  still require the detection and every phase job to succeed, then skip the
+  receipt aggregation.
+- `benchmark changes` and `benchmark cachegrind` run the detection right
+  after checkout and skip every later step.
+
+Workflow-level `paths-ignore` is not used: a required check that never
+reports blocks the merge.
+
 ## Runner and tool contract
 
 
@@ -194,6 +215,19 @@ controls and are never gated; simulated D1/LL misses, branch mispredicts and
 the paired timing are report only. It runs on same-repository pull requests to
 `dev` (never forks), on pushes to `dev` and `bench/**`, and by hand. It is
 not a required check unless the owner makes it one in repository settings.
+
+The paired timing step reports, per program, the child's CPU time (user+sys
+from `os.wait4` rusage) as the primary figure and monotonic wall time
+(`perf_counter_ns`) as secondary, each as base and candidate medians and the
+median of ABBA per-pair ratios. The earlier wall time came from
+`subprocess.run(..., timeout=600)`, whose wait polls with a sleep that doubles
+from 0.5 ms, so a run was only noticed at 3.5, 7.5, 15.5, 31.5 ms and so on: an
+11 ms binary-trees read as 15.6 or 31.6 ms, a false 2x against C. The child is
+now reaped with a blocking `os.wait4`. GitHub's Hyper-V runners also tick at
+64 Hz (15.625 ms), so a program whose median wall time is under 50 ms is therefore run several times back to back inside each
+sample (the `Runs` column, the same for both arms, at most 64) so one sample
+spans many ticks; times are reported per run. Timing stays informational:
+only the instruction count gates.
 
 ### Reference compiler archive cache
 
