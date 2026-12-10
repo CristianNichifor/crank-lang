@@ -7,6 +7,10 @@ already evaluated value argument. Mutable arguments pass the original i32 addres
 Aggregate results use a hidden FIRST i32 output pointer and no Wasm result.
 A plain ref result is a nonowning i32 address; an error/ref result retains the
 aggregate error protocol with an i32 success pointer in its payload.
+A function that is not exported, a test or main returns a !void, !bool or
+integer error result as an i32 failed flag: the payload travels in a result
+global of its Wasm type and the message pointer and length in two failure
+globals, written only on failure. Both are read right after the call.
 A using function receives its context address as a trailing i32 parameter.
 
 Storage is exactly BackendLayouts(records).layout(ty, 'wasm32'), including empty
@@ -46,6 +50,11 @@ def align(value, alignment=ALIGNMENT):
 def is_aggregate(ty):
     """Classify a concrete language type; type support is checked by the emitter."""
     return ty != VOID and ty.name not in SCALARS and ty.name != 'ref'
+
+
+def internal_result(ty):
+    """An error result whose payload fits one integer Wasm value, or none."""
+    return ty.name == 'error' and (ty.elem == VOID or SCALARS.get(ty.elem.name) in ('i32', 'i64'))
 
 
 def value_type(ty):
