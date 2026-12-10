@@ -1076,6 +1076,7 @@ class Checker:
         return False
     def printable(self, ty, visiting=frozenset()):
         """All possible payloads must have a printer, not just the current variant."""
+        if is_id(ty): return False  # An Id prints only through id_index.
         if ty.name in _PRINTABLE_SCALARS or ty.name in self.generics: return True
         if ty.name in {"array", "slice", "buffer"}:
             return (ty.name not in {"buffer", "slice"} or not self.contains_owning_buffer(ty)) and self.printable(ty.elem, visiting)
@@ -1571,6 +1572,7 @@ class Checker:
         if k == "slice":
             base = self.read_through(n.children[0], self.expr(n.children[0], readonly_slice=True), owning=True)
             if base.name not in {"array", "slice", "buffer"}: self.fail("E103", "A range requires an array, buffer, or view", n)
+            if is_slab(base): self.fail("E243", "A Slab has no ranges: a view of its elements would let ids leave their slab unchecked", n)
             self.require_viewable(base, n)
             for bound in n.children[1:]:
                 if self.expr(bound).name not in _INTEGER_NAMES: self.fail("E103", "Range bounds must be integers", bound)
@@ -1582,11 +1584,11 @@ class Checker:
             lowered = n.children[1].kind == "cast" and n.children[1].attrs.get("id_index")
             if is_slab(base):
                 if not lowered:
-                    if idx != id_type(base.elem): self.fail("E223", f"A {base} is indexed by Id({base.elem}), found {idx}", n)
+                    if idx != id_type(base.elem): self.fail("E240", f"A {base} is indexed by Id({base.elem}), found {idx}", n)
                     token = n.children[1].token
                     n.children[1] = Node("cast", token, None, [n.children[1]],
                                          {"type": Ty("usize"), "resolved": Ty("usize"), "id_index": True})
-            elif is_id(idx) or lowered: self.fail("E223", "An Id indexes only its Slab", n)
+            elif is_id(idx) or lowered: self.fail("E240", "An Id indexes only its Slab", n)
             if idx.name not in _INTEGER_NAMES: self.fail("E103", "Index must be an integer", n)
             if source.attrs.get("owning_element_projection") or self.owning_element(base.elem):
                 n.attrs["owning_element_projection"] = True
@@ -1600,7 +1602,7 @@ class Checker:
             source = self.value_expr(n.children[0]); target = n.attrs["type"]
             self.valid_type(target, n)
             if is_id(target) or (is_id(source) and not n.attrs.get("id_index")):
-                self.fail("E224", "An Id is not a number: use id_index to read it; only slab_push creates one", n)
+                self.fail("E249", "An Id is not a number: use id_index to read it; only slab_push creates one", n)
             if source.name not in NUMBERS or target.name not in NUMBERS: self.fail("E103", "Only numeric casts are supported", n)
             return target
         if k == "prefix":
@@ -1632,7 +1634,7 @@ class Checker:
             if n.value != "catch":
                 at = self.read_through(a, at); bt = self.read_through(b, bt)
             if n.value not in {"catch", "==", "!="} and (is_id(at) or is_id(bt)):
-                self.fail("E224", "An Id is not a number: use id_index to read it; only slab_push creates one", n)
+                self.fail("E249", "An Id is not a number: use id_index to read it; only slab_push creates one", n)
             if n.value == "catch":
                 if at.name != "error": self.fail("E151", "catch requires an error union", n)
                 self.expect_type(at.elem, bt, b); return at.elem
@@ -1788,7 +1790,7 @@ class Checker:
                 self.fail("E108", "slab_reserve expects an element type and a capacity", n)
             element = args[0].attrs.get("comptime_type", Ty(args[0].value))
             if self.buffer_element_kind(element, site=args[0]) not in {"copy", "dependent"}:
-                self.fail("E220", "slab_reserve requires a copyable element type", args[0])
+                self.fail("E246", "slab_reserve requires a copyable element type", args[0])
             self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
             return Ty("error", slab_type(element))
         if name in {"slab_push", "slab_clear"}:
@@ -1801,7 +1803,7 @@ class Checker:
             ty = self.expr(place, projection_base=True)
             self.check_projection(place, ty, owning_ok=True)
             if not is_slab(ty):
-                self.fail("E221", f"{name} requires a Slab", place)
+                self.fail("E247", f"{name} requires a Slab", place)
             self.mutable(place, owning_ok=True)
             if name == "slab_clear":
                 return VOID
@@ -1811,7 +1813,7 @@ class Checker:
             if len(args) != 1:
                 self.fail("E108", "id_index expects one Id", n)
             if not is_id(self.value_expr(args[0])):
-                self.fail("E222", "id_index requires an Id", args[0])
+                self.fail("E248", "id_index requires an Id", args[0])
             # An Id has the u32 layout, so every backend lowers this as a widening cast.
             n.kind, n.value, n.children = "cast", None, [args[0]]
             n.attrs["type"] = Ty("usize"); n.attrs["id_index"] = True
@@ -1828,6 +1830,7 @@ class Checker:
             if len(args) != 1:
                 self.fail("E108", "buffer_capacity expects one buffer", n)
             ty = self.read_through(args[0], self.expr(args[0], projection_base=True), owning=True)
+            if is_slab(ty): self.fail("E247", "buffer_capacity requires a Buffer: a Slab reports only its len", args[0])
             if ty.name != "buffer" or self.buffer_element_kind(ty.elem, site=args[0]) not in {"owning", "copy", "dependent"}:
                 self.fail("E122", "buffer_capacity requires a buffer with copyable or eligible owning elements", args[0])
             return Ty("usize")
@@ -1850,7 +1853,7 @@ class Checker:
             if ty.name != "buffer" or self.buffer_element_kind(ty.elem, site=place) not in {"owning", "copy", "dependent"}:
                 self.fail("E122", f"{name} requires a buffer with copyable or eligible owning elements", place)
             if is_slab(ty):
-                self.fail("E221", f"{name} requires a Buffer: a Slab is append-only", place)
+                self.fail("E247", f"{name} requires a Buffer: a Slab is append-only", place)
             self.mutable(place, owning_ok=True)
             if name == "buffer_pop":
                 return Ty("error", ty.elem)
@@ -1866,6 +1869,7 @@ class Checker:
             if len(args) != 1: self.fail("E108", "clone expects one buffer", n)
             ty = self.expr(args[0])
             if ty.name != "buffer": self.fail("E103", "clone requires a Buffer", n)
+            if is_slab(ty): self.fail("E243", "A Slab cannot be cloned: its ids would index the copy unchecked", n)
             if self.contains_owning_buffer(ty):
                 self.fail("E122", "clone requires a buffer of copyable elements", args[0])
             return Ty("error", ty)
@@ -1897,6 +1901,7 @@ class Checker:
                         self.fail("E206", "Cannot print or compare values that expose another module's private fields", arg)
             if name == "print":
                 for arg, ty in zip(args, types):
+                    if is_id(ty): self.fail("E249", "An Id is not a number: print id_index(id)", arg)
                     if not self.printable(ty):
                         self.fail("E193", f"Cannot print {ty}; every field and variant payload must be printable", arg,
                                   "Handle error unions with try/catch, or match the enum and print its handled payload.")
