@@ -275,6 +275,9 @@ class ModuleLoader:
         self._named_collections = None
         # (import token, module spelling, selected names) of legacy core.* imports.
         self.selective_core_imports = []
+        # Set before discover to collect (token, method) of value.method() calls.
+        self.record_method_calls = False
+        self.method_calls = []
         self._certify_source_node = _certify_source_node
         self._closed_source_bodies = set()
         self._certify_source_call = _certify_source_call
@@ -290,7 +293,29 @@ class ModuleLoader:
         """The (name, directory) pairs this build consulted: () when no import named a root."""
         return tuple((name, str(root)) for name, root in (self._named_collections or {}).items())
     def deprecations(self):
-        """E297 warnings: one per legacy selective import of a bundled core.* module."""
+        """Warnings for forms docs/COLLECTIONS.md retires, outside bundled core/.
+
+        E297: a selective import of a bundled core.* module. E298: export and
+        export(core), now spelled pub and pub(package). E299: a value.method()
+        call (collected only when record_method_calls was set before discover).
+        """
+        found = self._import_deprecations()
+        for path, source in self.sources.items():
+            if bundled_core(path): continue
+            tokens = [t for t in Parser(source, file=path).lossless if t.text.strip()]
+            for index, token in enumerate(tokens):
+                if token.kind != "id" or token.text != "export": continue
+                scoped = index + 1 < len(tokens) and tokens[index + 1].text == "("
+                found.append(Diagnostic(
+                    "E298", f"{'export(core)' if scoped else 'export'} is deprecated", token,
+                    f"Write {'pub(package)' if scoped else 'pub'}"))
+        found.extend(Diagnostic(
+            "E299", f"Method call syntax value.{method}(...) is deprecated", token,
+            f"Call the function by name with the value as its first argument: "
+            f"{method}(value, ...) or namespace.{method}(value, ...); uni.py fix-imports rewrites core.* calls")
+            for token, method in self.method_calls)
+        return found
+    def _import_deprecations(self):
         return [Diagnostic(
             "E297", f"Selective import of {module_name} is deprecated", token,
             f'Write import "core:{module_name.removeprefix("core.").replace(".", "/")}" and qualify the names: '
@@ -472,6 +497,7 @@ class ModuleLoader:
                     ty(type_operand(operand), operand, parameters, argument=True)
         certify_node = self._certify_source_node
         certify_call = self._certify_source_call
+        method_calls = self.method_calls if self.record_method_calls and not in_core else None
         certifying = has_calls = False
         def rewrite(n, parameters=frozenset(), strict=not entry, *, _call_head=False):
             nonlocal certifying, has_calls
@@ -510,6 +536,8 @@ class ModuleLoader:
                         check_function_operands(callee, [owner, *arguments], parameters, strict)
                         if strict:
                             n.attrs["force_ufcs"] = True
+                        if method_calls is not None:
+                            method_calls.append((callee.token, callee.value))
                 elif callee.kind == "name":
                     check_function_operands(callee, arguments, parameters, strict)
                     if callee.value in {"key_hash", "key_equal", "key_policy_check"}:

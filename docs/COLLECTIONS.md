@@ -251,6 +251,8 @@ build for freestanding Wasm. The compiler driver stays outside `core:`.
 | E295 | reserved: `value.method()` call syntax |
 | E296 | invalid collection table: a built-in name rebound, a root that is not a directory, two names for one directory, or a malformed `crank.toml` |
 | E297 | warning: legacy selective import of a bundled `core.*` module (`--deprecations`) |
+| E298 | warning: `export` or `export(core)`; write `pub` or `pub(package)` (`--deprecations`) |
+| E299 | warning: a `value.method()` call; call the function by its qualified name (`--deprecations`) |
 
 E2xx blocks by feature: E201-E207 modules, E210-E219 C interop, E220-E239 traits, E240-E249 handles, E250-E269 concurrency, E270-E279 context sets, E280-E289 sticky allocation, E290-E299 collection imports; E300-E309 is the `task_scope` concurrency proposal.
 

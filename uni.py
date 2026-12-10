@@ -201,7 +201,8 @@ def collection_arguments(parser):
     parser.add_argument("--collection", action="append", default=[], metavar="NAME=DIR",
                         help="Name a collection root for import \"NAME:path\"; overrides crank.toml")
     parser.add_argument("--deprecations", action="store_true",
-                        help="Warn (E297) about legacy selective imports of core.* modules")
+                        help="Warn about legacy selective core.* imports (E297), export and export(core) "
+                             "(E298) and value.method() calls (E299)")
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
@@ -306,6 +307,7 @@ def main():
         if args.deprecations:
             from modules import ModuleLoader
             resolver = ModuleLoader()
+            resolver.record_method_calls = True
             try: resolver.discover(args.file)
             except Fault: pass  # The compile below reports it.
             for d in resolver.deprecations(): print("warning: " + d.render(source, args.file), file=sys.stderr)
