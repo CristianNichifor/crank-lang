@@ -517,10 +517,11 @@ class MemoryEmitter(FunctionEmitter):
                 # it where it lies instead of copying it into the frame.
                 self.env[p.value] = local_get(i)
             elif (is_aggregate(ty) and ty.name != "slice" and not p.attrs["mutable"]
-                    and self.owns(ty) and p.attrs["binding"] not in self.address_taken):
+                    and self.owns(ty)):
                 # An owned argument arrives in a slot the caller has handed
                 # over (its staged owner is dropped, or the slot is a snapshot
                 # of a cleared source) and never reads again: own it there.
+                # Taking its address (move, mut) reaches memory either way.
                 address = local_get(i)
                 self.env[p.value] = address
                 self.cleanup.current.add_owner(address, ty)
