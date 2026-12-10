@@ -1,0 +1,13 @@
+// expect: E112
+type Pair { left: Buffer(i32), right: Buffer(i32), count: i32 }
+type Bucket { items: Buffer(i32), seen: i32 }
+type Map { buckets: Buffer(Bucket), keys: Buffer(i32) }
+fn read(p: Pair) -> i32 { return p.count }
+fn main() -> !void {
+    mut buckets = try buffer_reserve(Bucket, 2)
+    try buffer_push(mut buckets, Bucket { items: try buffer_fill(2, 1), seen: 0 })
+    try buffer_push(mut buckets, Bucket { items: try buffer_fill(2, 1), seen: 0 })
+    mut map = Map { buckets: move buckets, keys: try buffer_fill(2, 3) }
+    for mut item in map.buckets[0].items { item += map.buckets[1].seen }
+    return
+}
