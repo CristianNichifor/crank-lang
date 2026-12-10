@@ -823,7 +823,8 @@ class MemoryEmitter(FunctionEmitter):
         return self.zero(address, ty) if self.owns(ty) else b""
 
     def release_temporaries(self, mark):
-        return b"".join(self.destroy(owner.value, owner.ty)
+        # A released temporary's slot is never read again: no zeroing.
+        return b"".join(self.destroy(owner.value, owner.ty, dead=True)
                         for owner in self.cleanup.current.release_temporaries(mark))
 
     def block(self, body):
@@ -854,35 +855,43 @@ class MemoryEmitter(FunctionEmitter):
                 code += self.release_temporaries(mark)
                 self.env, self.capabilities = previous
             else:
-                code += self.destroy(item.value, item.ty)
+                # Unwinding leaves the owner's scope, so its storage is dead.
+                code += self.destroy(item.value, item.ty, dead=True)
         return code
 
-    def destroy(self, address, ty):
+    def destroy(self, address, ty, dead=False):
+        """Release what `address` owns, then zero it unless `dead`.
+
+        Zeroing lets a later destroy of the same place find nothing to free;
+        storage that is never read again (a scope's owners when it exits, a
+        released temporary) skips it, since its next use rewrites it whole."""
         code = b""
         for action in self.backend.destruction.plan(ty).actions:
             if isinstance(action, ReleaseArena):
                 code += address + load(Ty("u64")) + call(self.backend.allocator.arena_destroy)
-                code += self.zero(address, ty)
+                if not dead:
+                    code += self.zero(address, ty)
             elif isinstance(action, ReleaseBuffer):
                 # Moved-out and empty buffers hold null data; testing it here
                 # skips a call that release would return from at once.
                 data = self.scratch_address(0)
                 code += self.data(address, ty) + local_tee(data) + OP["if"] + BLOCK_VOID
                 code += local_get(data) + call(self.backend.allocator.release) + OP["end"]
-                code += self.zero(address, ty)
+                if not dead:
+                    code += self.zero(address, ty)
             elif isinstance(action, DestroyField):
                 field = add_offset(address, self.layout(ty).offset("f_" + action.name))
-                code += self.destroy(field, action.plan.ty)
+                code += self.destroy(field, action.plan.ty, dead)
             elif isinstance(action, OnSuccess):
                 code += address + load(Ty("u32"), self.layout(ty).offset("failed")) + OP["i32.eqz"]
                 code += OP["if"] + BLOCK_VOID
-                code += self.destroy(add_offset(address, self.layout(ty).offset("value")), action.payload.ty)
+                code += self.destroy(add_offset(address, self.layout(ty).offset("value")), action.payload.ty, dead)
                 code += OP["end"]
             elif isinstance(action, OnVariant):
                 code += address + load(Ty("u32")) + const(action.tag, "i32") + OP["i32.eq"]
                 code += OP["if"] + BLOCK_VOID
                 offset = self.layout(ty).offset("payload", "v_" + str(action.tag))
-                code += self.destroy(add_offset(address, offset), action.payload.ty) + OP["end"]
+                code += self.destroy(add_offset(address, offset), action.payload.ty, dead) + OP["end"]
             elif isinstance(action, ClearTag):
                 code += address + const(0, "i32") + store(Ty("u32"))
             elif isinstance(action, (ForEach, ForEachBuffer)):
@@ -891,7 +900,8 @@ class MemoryEmitter(FunctionEmitter):
                 code += OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
                 count = self.length(address, ty) if isinstance(action, ForEachBuffer) else const(action.count, "i64")
                 code += local_get(index) + count + OP["i64.ge_u"] + OP["br_if"] + uleb(1)
-                code += self.destroy(self.element(address, ty, local_get(index)), action.element.ty)
+                # The elements die with the buffer released after this loop.
+                code += self.destroy(self.element(address, ty, local_get(index)), action.element.ty, True)
                 code += local_get(index) + const(1, "i64") + OP["i64.add"] + local_set(index)
                 code += OP["br"] + uleb(0) + OP["end"] + OP["end"]
         return code
