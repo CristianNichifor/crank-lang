@@ -55,7 +55,7 @@ class WasmDifferentialTests(unittest.TestCase):
         self.assert_mismatch(self.compare(reference, direct))
 
     def test_input_consumption_is_observable_even_with_identical_output(self):
-        reader = self.fixture('reader', 'export fn value() { with IO = IO {} { '
+        reader = self.fixture('reader', 'export fn value(host: Host) { with IO = stdio(host) { '
                               'let result: !Buffer(u8) = read_stdin() } }')
         idle = self.fixture('idle', 'export fn value() {}')
         result = self.compare(reader, idle, stdin='hello')

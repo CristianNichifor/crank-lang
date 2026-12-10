@@ -901,24 +901,14 @@ class Checker:
         return ty
     def in_capability_module(self):
         return self.current is not None and bool(self.current.attrs.get("capability_module"))
-    def in_entry_point(self):
-        """main, tests and root-module exports are entered by the host, whose imports are the authority."""
-        if self.current is None or self.current.attrs.get("module_id", 0) != 0: return False
-        return self.current.kind == "test" or self.current.value == "main" \
-            or bool(self.current.attrs.get("test_name") or self.current.attrs.get("export"))
     def check_private_construction(self, declaration, node):
         if declaration.attrs.get("capability") and not self.in_capability_module() \
                 and self.capability_type(Ty(declaration.value)):
             self.fail("E141", f"{self.display(declaration)} is a host capability and cannot be constructed outside core.host", node,
                       "Capabilities descend from the Host argument of main.")
-        if declaration.kind == "context" and declaration.attrs.get("intrinsic") and not self.in_capability_module() \
-                and not self.in_entry_point():
-            self.fail("E141", "IO can only be bound in an entry point or from a Host", node,
-                      "Take using IO, or bind with IO = stdio(host) from fn main(host: Host).")
-        if declaration.kind == "context" and declaration.attrs.get("intrinsic") and not self.in_capability_module() \
-                and self.current is not None and self.current.value == "main":
-            self.warnings.append(Diagnostic("W140", "The IO {} literal in main is deprecated", node.token,
-                                            "Take fn main(host: Host) and bind with IO = stdio(host)."))
+        if declaration.kind == "context" and declaration.attrs.get("intrinsic") and not self.in_capability_module():
+            self.fail("E141", "IO is bound only from a Host: IO = stdio(host)", node,
+                      "Take using IO, or declare fn main(host: Host) and bind with IO = stdio(host).")
         if declaration.kind == "type" and any(f.attrs.get("private") for f in declaration.children) \
                 and not self.same_module(declaration):
             self.fail("E206", f"{self.display(declaration)} has private fields and cannot be constructed here", node,
@@ -2159,8 +2149,25 @@ def compile_source(source):
         except RecursionError:
             parser.diagnostics.append(Diagnostic("E003", "Source nesting exceeds the prototype limit", parser.t))
             program = Node("program", parser.tokens[0])
-    checker = Checker(program)
     diagnostics = list(parser.diagnostics)
+    if not diagnostics and re.search(r"\b(?:Host|stdio)\b", source) \
+            and not any(node.kind == "import" for node in program.children):
+        # The prelude (Host, stdio) lives in core.host, so such sources go
+        # through the module loader with the source as an in-memory entry.
+        from modules import ModuleLoader
+        loader = ModuleLoader()
+        from pathlib import Path
+        entry = Path(__file__).resolve().parent / "<source>.uni"
+        loader.inline_sources[entry] = source
+        try:
+            with phase("checking"):
+                program, checker, diagnostics, _ = loader.load(entry)
+        except Fault as error:
+            return program, parser, Checker(program), [error.diagnostic]
+        except RecursionError:
+            return program, parser, Checker(program), [Diagnostic("E003", "Type or expression nesting exceeds the prototype limit", parser.t)]
+        return program, parser, checker, diagnostics
+    checker = Checker(program)
     for node in program.children:
         if node.kind=="import": diagnostics.append(Diagnostic("E203","Imports require file-based compilation; use the CLI for modules",node.token))
     if not diagnostics:
