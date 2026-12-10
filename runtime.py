@@ -10,6 +10,7 @@ from frontend import (
 )
 from backend_layouts import BackendLayouts
 from ownership import owns
+from call_count_sums import call_count_additions, wrap
 
 @dataclass
 class Cell:
@@ -200,6 +201,7 @@ class Interpreter:
         reject_foreign_features(checker.program if hasattr(checker, "program") and not hasattr(checker, "exports") else checker,
                                 "interpreter", native_evidence)
         self.checker = checker
+        self.count_sums, self.count_sum_cache = frozenset(), {}
         self.layouts = BackendLayouts(checker.records)
         self.output = output
         self.input_reader = input_reader
@@ -557,6 +559,9 @@ class Interpreter:
             if n.value in {"==", "!="}:
                 same = self.equal_values(a, n.children[0].attrs["resolved"], b, right.attrs["resolved"], n)
                 return same if n.value == "==" else not same
+            if n.value == "+" and id(n) in self.count_sums:
+                # Wraps like the compiled backends; unreachable below 2^63 calls.
+                return wrap(a + b, self.resolve(n.attrs["resolved"]).name)
             return self.binary(n.value, a, b, n)
         if k == "call": return self.call(n)
         raise Fault("R099", f"Unsupported runtime expression {k}", n.token)
@@ -958,6 +963,9 @@ class Interpreter:
             declaration = self.checker.records[ty.name]
             return declaration.attrs.get("display_name", ty.name)+" {"+", ".join(f.value+": "+self.format(value[f.value],f.attrs["type"]) for f in declaration.children)+"}"
         return str(value)
+    def call_count_sums(self, fn):
+        if fn.kind != "fn": return frozenset()
+        return call_count_additions(fn, self.checker.functions, self.checker.call_parts, self.resolve)
     def invoke(self, fn, bindings=None, mapping=None):
         self.depth += 1
         if self.depth > 100:
@@ -968,6 +976,12 @@ class Interpreter:
         old_scopes = self.scopes
         self.scopes = [bindings or {}]
         self.type_maps.append(mapping or {})
+        old_sums = self.count_sums
+        if mapping: self.count_sums = self.call_count_sums(fn)
+        else:
+            self.count_sums = self.count_sum_cache.get(id(fn))
+            if self.count_sums is None:
+                self.count_sums = self.count_sum_cache[id(fn)] = self.call_count_sums(fn)
         old_caps = self.capabilities
         required = fn.attrs.get("using")
         try:
@@ -986,6 +1000,7 @@ class Interpreter:
         finally:
             self.scopes = old_scopes
             self.type_maps.pop()
+            self.count_sums = old_sums
             self.capabilities = old_caps
             self.depth -= 1
             self.return_scopes.pop()

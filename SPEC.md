@@ -381,6 +381,35 @@ cannot use `try`, and cannot transfer an existing owner. Runtime traps and proce
 A trap during a defer stops the remaining cleanup. Use a fresh instance when complete reclamation after a trap is required;
 stack reset on reentry does not reclaim abandoned owners.
 
+### Additions bounded by call count
+
+Integer addition is checked: a result outside its type traps. One shape of
+addition is proven unable to overflow and is emitted without the check. It
+applies to a function whose declared return type is plain `i64`, `u64` or
+`usize` when every `return` in it has exactly this shape:
+
+- an integer literal `0` or `1`;
+- a direct call of the same function (the callee resolves to this very
+  declaration, not merely to its name); or
+- a `+` of two such operands,
+
+and the literals of each `return` total at most `1`. Every operand has the
+return type itself. By induction each result is then at most the number of
+calls of the function that have returned, so a sum can only overflow after
+2^63 calls have run to completion. No other bound (slice length, stack depth,
+input size) is assumed.
+
+Any other return anywhere in the function disqualifies all of its additions:
+a parameter, local, field or constant, a literal above `1`, literals totalling
+more than `1`, a negative literal, a call of a different function, any other
+operator, a cast, a bare `return`, a nested declaration, or a narrower or
+non-integer return type. Additions outside `return` statements stay checked.
+
+The interpreter, native C, Clang Wasm and Direct Wasm share one analysis and
+select exactly the same additions. A selected addition is a 64-bit wrapping
+add on every backend, so even the unreachable overflow is defined and
+identical. No observable result, trap or output changes.
+
 ## Errors, capabilities, and allocation
 
 `!T` is either a T or an immutable UTF-8 string error. `fail("reason")` constructs
