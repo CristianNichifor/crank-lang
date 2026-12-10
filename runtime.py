@@ -182,6 +182,7 @@ class Slice:
 
 
 def view_of(value, start=0, end=None):
+    if isinstance(value, str): value = list(value.encode("utf-8"))
     if end is None: end = len(value)
     if isinstance(value, Slice): return Slice(value.storage, value.start + start, end - start)
     return Slice(value, start, end - start)

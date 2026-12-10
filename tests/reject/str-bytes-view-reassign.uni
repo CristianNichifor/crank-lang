@@ -1,0 +1,7 @@
+// expect: E172
+fn main() {
+    mut s = "abc"
+    let v = view(s)
+    s = "xyz"
+    print(v[0])
+}

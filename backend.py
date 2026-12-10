@@ -331,6 +331,11 @@ class CBackend:
             return self.temporary(target, f"({self.ctype(target)}){{(uni_u8 *){raw}, {source.size}ULL}}")
         if source.name == "slice":
             return self.expr(node)
+        if source.name == "str":
+            # Same pointer/length descriptor; the string bytes are not copied.
+            target = Ty("slice", Ty("u8"))
+            text = self.temporary(source, self.expr(node))
+            return self.temporary(target, f"({self.ctype(target)}){{(uni_u8 *){text}.data, {text}.len}}")
         storage = self.base_place(node)
         target = Ty("slice", source.elem)
         if source.name == "array":

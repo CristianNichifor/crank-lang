@@ -117,6 +117,16 @@ that lend it and before returning; emitted C declares scalar `mut` parameters
 `restrict`. A trap aborts the program, so a value not yet written back is never
 observed; an error return writes it back first.
 
+### String bytes
+
+`view(s)` on a `str` returns a `[]u8` over its UTF-8 bytes. It copies only the
+pointer/length descriptor, never the bytes, so `view(s).len == s.len`. Like every
+view it is read-only: a `let` binding cannot be written, `mut` bindings and
+`mut` arguments reject views (E170, E110), a `str` is never a `mut []u8`
+argument (E103), and the source binding cannot be reassigned while the view is
+live (E172). Indexing traps out of bounds as for any slice. A view of a string
+temporary must be passed directly; binding one needs a named `str` (E171).
+
 ### Hash primitives
 
 Four intrinsics exist for hashing and are the only integer operations that
