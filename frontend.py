@@ -1549,6 +1549,8 @@ class Checker:
             got = self.expr(n.children[0], readonly_slice=self.ret.name == "slice") if n.children else VOID
             if n.children: self.expect_type(self.ret, got, n.children[0])
             elif self.ret not in {VOID, Ty("error", VOID)}: self.fail("E103", f"Expected a return value of type {self.ret}", n)
+        elif n.kind == "expr" and self.sequence_ptr_write(n):
+            self.stmt(n)
         elif n.kind in {"expr", "defer"}:
             if n.kind == "defer" and n.children[0].kind != "call": self.fail("E150", "defer requires a function call", n)
             ty = self.expr(n.children[0])
@@ -1944,6 +1946,30 @@ class Checker:
         n.attrs = {"type": Ty(kind, args=(pointee,)), "raw_address": True, "raw_source": operation,
                    "raw_element_size": layout[0], "raw_element_align": layout[1], "raw_aggregate": aggregate}
         return self.expr(n)
+    def sequence_ptr_write(self, n):
+        """Hold a ptr.write pointer in a temporary when its order is observable.
+
+        ptr.write evaluates the pointer, then the value, then the access check
+        (UNSAFE-MODEL-DESIGN section 5). The address-word lowering evaluates
+        the value first, so when both operands can have effects the statement
+        becomes unsafe { let @ptr_write_N = pointer; ptr.write(@ptr_write_N, value) }.
+        Operands without effects keep the statement, so safe code and the
+        common shapes lower byte-identically.
+        """
+        call = n.children[0]
+        if call.kind != "call" or len(call.children) != 3: return False
+        callee = call.children[0]
+        if callee.kind != "name" or callee.value != PTR_INTRINSIC_PREFIX + "write": return False
+        pointer, value = call.children[1], call.children[2]
+        def settled(e): return e.kind in {"name", "literal"}
+        if settled(pointer) or settled(value): return False
+        self.ptr_write_temporaries = getattr(self, "ptr_write_temporaries", 0) + 1
+        name, token = f"@ptr_write_{self.ptr_write_temporaries}", n.token
+        bind = Node("bind", token, name, [pointer], {"mutable": False, "type": None})
+        call.children[1] = Node("name", pointer.token, name)
+        write = Node("expr", token, None, [call])
+        n.kind, n.value, n.children, n.attrs = "unsafe", None, [], {"body": [bind, write]}
+        return True
     def check_ptr_access(self, n, operation, args):
         """Lower ptr.read/ptr.write to the access trap of the allocation model.
 
