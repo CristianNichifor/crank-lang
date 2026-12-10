@@ -177,7 +177,7 @@ class _Rewriter:
         return Node("call", token, children=[Node("name", token, name), Node("name", token, scope.flag)])
 
     def check(self, node):
-        """task.check(cancel) -&gt; !void: an explicit cancellation point (section 4)."""
+        """task.check(cancel) -> !void: an explicit cancellation point (section 4)."""
         def body(t):
             state = lambda value, message: Node("if", t, children=[Node("binary", t, "==", [Node("name", t, "cancel"), Node("literal", t, value)])],
                                                 attrs={"else": [], "body": [Node("return", t, children=[Node("call", t, children=[Node("name", t, "fail"), Node("literal", t, message)])])]})
