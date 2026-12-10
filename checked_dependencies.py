@@ -384,12 +384,18 @@ def _record_layouts(ir):
 
 def _binding_index(ir):
     result, by_instance = {}, {}
+    # Bindings of one function share its instance tuple; validate each
+    # object once. The IR keeps every keyed object alive, so ids are stable.
+    valid_instances = {}
     for identity, info in ir.binding_info.items():
         instance = info.get('function_instance_id') if type(info) is dict else None
         ordinal = info.get('local_ordinal') if type(info) is dict else None
-        if (type(instance) is tuple and len(instance) == 2
-                and _source_id(instance[0]) and _primitive_tree(instance)
-                and type(ordinal) is int and ordinal >= 0):
+        valid = valid_instances.get(id(instance))
+        if valid is None:
+            valid = valid_instances[id(instance)] = bool(
+                type(instance) is tuple and len(instance) == 2
+                and _source_id(instance[0]) and _primitive_tree(instance))
+        if valid and type(ordinal) is int and ordinal >= 0:
             result[identity] = StableBindingRef(instance, ordinal)
             by_instance.setdefault(instance, []).append((identity, info))
     return result, {instance: tuple(entries) for instance, entries in by_instance.items()}
