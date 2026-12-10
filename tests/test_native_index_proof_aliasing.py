@@ -18,8 +18,8 @@ from test_checked_mul64_differential import native_outcomes  # noqa: E402
 from test_direct_index_proof_aliasing import (ARRAY_CASES, ARRAY_EXPORT, CASES, EXPORT,  # noqa: E402
                                               STARTS)
 
-# Native also learns past an exit in the else branch, across constant
-# steps and through copies of the index.
+# Native also learns past an exit in the else branch, past a loop without
+# break, across constant steps and through copies of the index.
 NATIVE_CASES = {
     'else_exit_then_write': """
 fn f(data: []u8, start: usize) -> u8 {
@@ -49,6 +49,21 @@ fn f(data: []u8, start: usize) -> u8 {
     mut last: u8 = 0
     while i < data.len { let j = i  bump(mut i)  last = data[i] + data[j] }
     return last
+}
+""",
+    'loop_exit_test_then_write': """
+fn bump(pos: mut usize) -> bool { pos += 4  return false }
+fn f(data: []u8, start: usize) -> u8 {
+    mut i = start
+    while i >= data.len or bump(mut i) { i -= 1 }
+    return data[i]
+}
+""",
+    'loop_exit_without_break': """
+fn f(data: []u8, start: usize) -> u8 {
+    mut i = start + 3
+    while i >= data.len { i -= 2 }
+    return data[i]
 }
 """,
     'checked_read_then_write': """
