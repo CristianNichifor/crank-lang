@@ -34,5 +34,29 @@ class SelectionTests(unittest.TestCase):
         self.assertIn('NO', text)
 
 
+
+class CountGateTests(unittest.TestCase):
+    def evidence(self, base, cand, key='direct executed total'):
+        return [{'suite': 'direct-wasm', 'key': key, 'base': base, 'candidate': cand, 'same': base == cand}]
+
+    def test_only_executed_counts_past_the_limit_regress(self):
+        self.assertEqual(len(bench_changed.count_regressions(self.evidence(1000, 1011), 1)), 1)
+        self.assertEqual(bench_changed.count_regressions(self.evidence(1000, 1010), 1), [])
+        self.assertEqual(bench_changed.count_regressions(self.evidence(1000, 900), 1), [])
+        self.assertEqual(bench_changed.count_regressions(self.evidence('a', 'b', 'direct module.wasm'), 1), [])
+        self.assertEqual(bench_changed.count_regressions(self.evidence(1000, 2000), None), [])
+        self.assertEqual(bench_changed.count_regressions(self.evidence(40, 52, 'direct executed store'), 1), [])
+
+    def test_markdown_marks_the_regression(self):
+        evidence = self.evidence(1000, 1100)
+        report = {'base': 'a' * 40, 'candidate': 'b' * 40, 'suites': ['direct-wasm'], 'samples': 5,
+                  'loadavg_before': (1.0, 1.0, 1.0), 'loadavg_after': (1.0, 1.0, 1.0), 'evidence': evidence,
+                  'rows': [{'suite': 'direct-wasm', 'metric': 'direct borrowing guest ms', 'base': 2.0,
+                            'candidate': 1.0, 'ratio': 0.5, 'pairs': 5}]}
+        text = bench_changed.render_markdown(report, bench_changed.count_regressions(evidence, 1))
+        self.assertIn('REGRESSED', text)
+        self.assertIn('0.500', text)
+
+
 if __name__ == '__main__':
     unittest.main()
