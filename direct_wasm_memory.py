@@ -384,6 +384,9 @@ class MemoryEmitter(FunctionEmitter):
         # (slice, index, k) triples with `index + k` known below the length,
         # and lets bound to `slice.len - index`.
         self.proven, self.pending_loop_facts, self.remaining = set(), None, {}
+        # (array, index, k) binding triples whose element address is held in a
+        # local: the index is proven in range and unwritten since.
+        self.element_addresses = {}
         loop_slices = loop_slice_bindings(fn)
         self.stable_views = {binding for binding, ty in stable_view_bindings(fn, self.address_taken).items()
                              if not self.owns(ty)}
@@ -810,6 +813,9 @@ class MemoryEmitter(FunctionEmitter):
                 return code + self.cached_element(fields, source_type, local_get(idx))
             proven = self.proven_array_index(index, source_type.size) if source_type.name == "array" else None
             if proven is not None:
+                cached = self.element_addresses.get(self.element_key(source, index))
+                if cached is not None:
+                    return local_get(cached)
                 return self.element(self.base_place(source), source_type, proven)
             code, base = self.reuse(self.base_place(source), source_type)
             evaluated, idx = self.tee(self.index_value(index), Ty("i64"))
@@ -1708,12 +1714,15 @@ class MemoryEmitter(FunctionEmitter):
     def statement(self, n):
         self.proven = {fact for fact in self.proven if not may_write(n, fact[1])}
         self.remaining = {key: span for key, span in self.remaining.items() if not may_write(n, span[1])}
+        self.element_addresses = {key: local for key, local in self.element_addresses.items()
+                                  if not may_write(n, key[1])}
+        code = self.cache_element_addresses(n)
         # Facts found inside a nested body never outlive it.
-        saved = self.proven
+        saved, saved_addresses = self.proven, self.element_addresses
         if n.kind == "while":
             self.pending_loop_facts = (n.children[0], bound_facts(n.children[0], self.slice_fields, self.remaining))
-        code = self.statement_body(n)
-        self.proven, self.pending_loop_facts = saved, None
+        code += self.statement_body(n)
+        self.proven, self.pending_loop_facts, self.element_addresses = saved, None, saved_addresses
         body = n.attrs.get("body") or ()
         if n.kind == "if" and not n.attrs.get("else") and body and body[-1].kind == "return":
             # Past `if c { ...; return }` the condition was false.
@@ -1741,6 +1750,45 @@ class MemoryEmitter(FunctionEmitter):
         code = self.index_value(name)
         return code + const(offset, "i64") + OP["i64.add"] if offset else code
 
+    @staticmethod
+    def element_key(source, index):
+        if source.kind != "name" or "binding" not in source.attrs:
+            return None
+        if index.kind == "name" and "binding" in index.attrs:
+            return source.attrs["binding"], index.attrs["binding"], 0
+        if (index.kind == "binary" and index.value == "+" and index.children[0].kind == "name"
+                and "binding" in index.children[0].attrs and index.children[1].kind == "literal"):
+            return source.attrs["binding"], index.children[0].attrs["binding"], index.children[1].value
+        return None
+
+    def cache_element_addresses(self, n):
+        """Compute once the address of each fixed-array element `n` indexes in range.
+
+        The address is pure, so it may run ahead of the statement; it serves
+        this and later statements until one may write the index. Only
+        statements whose operands cannot introduce a binding are scanned.
+        """
+        if n.kind not in {"bind", "assign", "while"}:
+            return b""
+        code, pending = b"", list(expression_children(n))
+        while pending:
+            item = pending.pop()
+            pending.extend(expression_children(item))
+            if item.kind != "index":
+                continue
+            source, index = item.children
+            ty, key = source.attrs["resolved"], self.element_key(source, index)
+            if (key is None or ty.name != "array" or key in self.element_addresses
+                    or self.cached_slice(source) is not None):
+                continue
+            proven = self.proven_array_index(index, ty.size)
+            if proven is None:
+                continue
+            local = self.local(ty)
+            code += self.element(self.base_place(source), ty, proven) + local_set(local)
+            self.element_addresses = {**self.element_addresses, key: local}
+        return code
+
     def proven_array_index(self, index, size):
         """The unchecked i64 index into a fixed array of `size` elements, else None.
 
@@ -1758,7 +1806,8 @@ class MemoryEmitter(FunctionEmitter):
             name, offset = index.children[0], index.children[1].value
         else:
             return None
-        if name.attrs["resolved"].name != "usize" or offset < 0 or not any(
+        if (name.attrs["resolved"].name != "usize" or offset < 0
+                or name.attrs.get("binding") in self.address_taken) or not any(
                 isinstance(fact[0], tuple) and fact[0][0] == "limit" and fact[1] == name.attrs.get("binding")
                 and fact[0][1] + offset <= size for fact in self.proven):
             return None
