@@ -500,8 +500,20 @@ class CBackend:
             if n.value == "try":
                 self.line(f"if (UNI_UNLIKELY({v}.failed)) {{"); self.indent += 1
                 ret = self.temporary(self.return_type, f"({self.ctype(self.return_type)}){{.failed=1, .error={v}.error}}", track=False)
+                self.deferred_cleanup = False
                 self.cleanup(0)
-                self.line(f"return {self.returned(ret)};"); self.indent -= 1; self.line("}")
+                # The callee left its message in the error slot; unless a
+                # deferred expression may have reused that slot, forward the
+                # failure without copying the message out and back.
+                child = n.children[0]
+                forward = (self.internal_result and not self.deferred_cleanup and child.kind == "call"
+                           and self.ir.call_parts(child)[0] in self.internal_results)
+                if forward:
+                    macro = "UNI_ISFAIL" if self.return_type.elem == VOID else "UNI_IFAIL"
+                    self.line(f"return {macro}({self.ctype(self.return_type)});")
+                else:
+                    self.line(f"return {self.returned(ret)};")
+                self.indent -= 1; self.line("}")
                 result = "0" if ty==VOID else self.temporary(ty, f"{v}.value")
                 self.clear(v,self.ty(n.children[0]))
                 return result
@@ -1108,6 +1120,7 @@ class CBackend:
     def cleanup(self, depth):
         for action in self.scopes.unwind(depth):
             if isinstance(action, Deferred):
+                self.deferred_cleanup = True
                 old_env, old_caps = self.env, self.caps
                 self.env, self.caps = action.environment, action.capabilities
                 current_scope = self.scopes.current
