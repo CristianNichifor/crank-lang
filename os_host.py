@@ -40,26 +40,31 @@ static int uni_host_env(const uni_u8 *name, uni_u32 count, uni_u8 *out, uni_u32 
     return -1;
 }
 #endif
-static uni_str uni_os_collect(uni_u64 authority, int total, const uni_u8 *name, uni_u32 count, uni_u8 **out, uni_u64 *length) {
+/* A host answer that changes between sizing and filling is asked again, at most
+   three times, as in the Direct Wasm collect helper. */
+static uni_str uni_os_collect(uni_u64 authority, const uni_u8 *name, uni_u32 count, uni_u8 **out, uni_u64 *length) {
     *out = 0; *length = 0;
-    if (total == -1) return (uni_str){"environment variable not set", 28};
-    if (total < 0) return (uni_str){"host query failed", 17};
-    if (!total) return (uni_str){0};
-    if ((uni_u64)total > UNI_ALLOCATION_LIMIT) return (uni_str){"allocation failed", 17};
-    uni_u8 *data = uni_allocate_from(authority, (uni_u64)total);
-    if (!data) return (uni_str){"allocation failed", 17};
-    int filled = name ? uni_host_env(name, count, data, (uni_u32)total) : uni_host_args(data, (uni_u32)total);
-    if (filled != total) { uni_release(data); return (uni_str){"host query failed", 17}; }
-    *out = data; *length = (uni_u64)total;
-    return (uni_str){0};
+    for (int attempt = 0; attempt < 3; attempt++) {
+        int total = name ? uni_host_env(name, count, 0, 0) : uni_host_args(0, 0);
+        if (total == -1) return (uni_str){"environment variable not set", 28};
+        if (total < 0) return (uni_str){"host query failed", 17};
+        if (!total) return (uni_str){0};
+        if ((uni_u64)total > UNI_ALLOCATION_LIMIT) return (uni_str){"allocation failed", 17};
+        uni_u8 *data = uni_allocate_from(authority, (uni_u64)total);
+        if (!data) return (uni_str){"allocation failed", 17};
+        int filled = name ? uni_host_env(name, count, data, (uni_u32)total) : uni_host_args(data, (uni_u32)total);
+        if (filled == total) { *out = data; *length = (uni_u64)total; return (uni_str){0}; }
+        uni_release(data);
+    }
+    return (uni_str){"host query failed", 17};
 }
 static uni_str uni_os_args(uni_u64 authority, uni_u8 **out, uni_u64 *length) {
-    return uni_os_collect(authority, uni_host_args(0, 0), 0, 0, out, length);
+    return uni_os_collect(authority, 0, 0, out, length);
 }
 static uni_str uni_os_env(uni_u64 authority, const uni_u8 *name, uni_u32 count, uni_u8 **out, uni_u64 *length) {
     static const uni_u8 empty = 0;
     if (!name) name = &empty;
-    return uni_os_collect(authority, uni_host_env(name, count, 0, 0), name, count, out, length);
+    return uni_os_collect(authority, name, count, out, length);
 }
 """
 
