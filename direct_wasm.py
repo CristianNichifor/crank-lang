@@ -630,7 +630,11 @@ class FunctionEmitter:
                     return self.expr(left) + shift
             operand_type = left.attrs["resolved"].name
             if n.value in {"==", "!=", "<", "<=", ">", ">="}:
-                return self.eager(n.children) + self.numeric("comparison", (n.value, "i32" if operand_type == "bool" else operand_type), n)
+                return self.eager(n.children) + self.numeric("comparison", (n.value, "i32" if operand_type == "bool" else
+                                                                       # A function value is a table slot and an
+                                                                       # environment pointer an address.
+                                                                       "u32" if operand_type in {"fn", "EnvPtr"} else
+                                                                       operand_type), n)
             if n.value == "+" and id(n) in self.backend.call_count_sums():
                 # Counts completed calls (SPEC "Additions bounded by call count").
                 return self.expr(left) + self.expr(right) + OP["i64.add"]
