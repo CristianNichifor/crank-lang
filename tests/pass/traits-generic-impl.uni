@@ -1,9 +1,9 @@
 type Wrapper(comptime T: Type) { value: T }
-type Key { raw: u32 }
+type Uid { raw: u32 }
 trait Eq { fn eq(self: ref Self, other: ref Self) -> bool }
 trait Verify { fn verify(self: ref Self) -> bool }
 impl Eq for i32 { fn eq(self: ref i32, other: ref i32) -> bool { return self == other } }
-impl Eq for Key { fn eq(self: ref Key, other: ref Key) -> bool { return self.raw == other.raw } }
+impl Eq for Uid { fn eq(self: ref Uid, other: ref Uid) -> bool { return self.raw == other.raw } }
 impl(comptime T: Type) Eq for Wrapper(T) where T: Eq {
     fn eq(self: ref Wrapper(T), other: ref Self) -> bool { return Eq.eq(self.value, other.value) }
 }
@@ -16,12 +16,12 @@ fn checked(comptime T: Type, a: ref T) -> bool where T: Verify { return Verify.v
 fn main() -> !void {
     let a = Wrapper(i32) { value: 4 }
     let b = Wrapper(i32) { value: 5 }
-    let c = Wrapper(Key) { value: Key { raw: 7 } }
+    let c = Wrapper(Uid) { value: Uid { raw: 7 } }
     print(Eq.eq(a, a))
     print(Eq.eq(a, b))
     print(Eq.eq(c, c))
     print(same(Wrapper(i32), a, b))
-    print(same(Wrapper(Key), c, c))
+    print(same(Wrapper(Uid), c, c))
     print(wrapped_same(i32, a, a))
     let rows: Buffer(i32) = try buffer_fill(3, 9)
     print(Verify.verify(rows))

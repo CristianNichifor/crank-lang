@@ -1,8 +1,8 @@
 // expect: E222
 trait Hash { fn hash(self: ref Self) -> u64 }
-type Key { raw: u32 }
-impl Hash for Key {
- fn hash(self: ref Key) -> u64 { return 1 }
- fn other(self: ref Key) -> u64 { return 2 }
+type Uid { raw: u32 }
+impl Hash for Uid {
+ fn hash(self: ref Uid) -> u64 { return 1 }
+ fn other(self: ref Uid) -> u64 { return 2 }
 }
 fn main() {}

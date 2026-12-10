@@ -1,7 +1,7 @@
 // expect: E220
 trait Eq { fn eq(self: ref Self, other: ref Self) -> bool }
 type Wrapper(comptime T: Type) { value: T }
-type Key { raw: u32 }
+type Uid { raw: u32 }
 impl Eq for i32 { fn eq(self: ref i32, other: ref i32) -> bool { return self == other } }
 impl(comptime T: Type) Eq for Wrapper(i32) {
     fn eq(self: ref Wrapper(i32), other: ref Wrapper(i32)) -> bool { return true }

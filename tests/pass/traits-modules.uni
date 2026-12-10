@@ -1,8 +1,8 @@
-import support.trait_shapes.{Eq,Area,Tag,same,area_or}
-type Key { raw: u32 }
+import support.trait_shapes.{Eq, Area, Tag, same, area_or}
+type Uid { raw: u32 }
 enum Shape { Dot, Square(i32) }
 trait Hash { fn hash(self: ref Self) -> u64 }
-impl Eq for Key { fn eq(self: ref Key, other: ref Key) -> bool { return self.raw == other.raw } }
+impl Eq for Uid { fn eq(self: ref Uid, other: ref Uid) -> bool { return self.raw == other.raw } }
 impl Hash for Tag { fn hash(self: ref Tag) -> u64 { return self.raw as u64 * 31 } }
 impl Area for Shape {
     fn area(self: ref Shape) -> !i32 {
@@ -14,14 +14,14 @@ impl Area for Shape {
 }
 fn both(comptime T: Type, a: ref T, b: ref T) -> bool where T: Eq { return same(T, a, b) and Eq.eq(b, a) }
 fn main() {
-    let a = Key { raw: 7 }
-    let b = Key { raw: 9 }
+    let a = Uid { raw: 7 }
+    let b = Uid { raw: 9 }
     let t = Tag { raw: 3 }
     let n: i32 = 6
     print(Eq.eq(a, b))
     print(Eq.eq(a, a))
-    print(same(Key, a, a))
-    print(both(Key, a, b))
+    print(same(Uid, a, a))
+    print(both(Uid, a, b))
     print(same(i32, n, n))
     print(Eq.eq(n, 5))
     print(same(Tag, t, t))

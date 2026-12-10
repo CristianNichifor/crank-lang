@@ -1,38 +1,38 @@
 module examples.borrowed_lookup
 
-import core.text.{Text,from_slice,as_bytes}
-import core.map.{Map,new,add,get_ref,get_key_ref}
+import core.text.{Text, from_slice, as_bytes}
+import core.map.{Map, new, add, get_ref, get_key_ref}
 
 fn missing_error() -> !void { return fail("key not found") }
 
 fn check_missing(table: ref Map(Text)) -> !void {
-    let absent = try get_ref(Text,table,[1]u8{120})
+    let absent = try get_ref(Text, table, [1]u8 {120})
     assert(as_bytes(absent).len == 1000)
     return
 }
 
 fn work() -> !usize {
-    mut table = try new(Text,1)
-    let value = try from_slice([5]u8{104,101,108,108,111})
-    try add(Text,mut table,[1]u8{97},move value)
-    let empty = try from_slice([0]u8{})
-    try add(Text,mut table,[1]u8{98},move empty)
+    mut table = try new(Text, 1)
+    let value = try from_slice([5]u8 {104, 101, 108, 108, 111})
+    try add(Text, mut table, [1]u8 {97}, move value)
+    let empty = try from_slice([0]u8 {})
+    try add(Text, mut table, [1]u8 {98}, move empty)
     let before = live_allocations()
-    let first = try get_ref(Text,table,[1]u8{97})
-    let second = try get_ref(Text,table,[1]u8{97})
-    let empty_ref = try get_ref(Text,table,[1]u8{98})
-    let stored_key = try get_key_ref(Text,table,[1]u8{97})
-    assert_eq(live_allocations(),before)
-    assert_eq(as_bytes(first),as_bytes(second))
-    assert_eq(as_bytes(empty_ref).len,0)
-    assert_eq(as_bytes(stored_key),[1]u8{97})
+    let first = try get_ref(Text, table, [1]u8 {97})
+    let second = try get_ref(Text, table, [1]u8 {97})
+    let empty_ref = try get_ref(Text, table, [1]u8 {98})
+    let stored_key = try get_key_ref(Text, table, [1]u8 {97})
+    assert_eq(live_allocations(), before)
+    assert_eq(as_bytes(first), as_bytes(second))
+    assert_eq(as_bytes(empty_ref).len, 0)
+    assert_eq(as_bytes(stored_key), [1]u8 {97})
     assert(check_missing(table) == missing_error())
     return as_bytes(first).len
 }
 
 fn main() -> !void {
     let length = try work()
-    assert_eq(live_allocations(),0)
-    print("borrowed lookup",length)
+    assert_eq(live_allocations(), 0)
+    print("borrowed lookup", length)
     return
 }

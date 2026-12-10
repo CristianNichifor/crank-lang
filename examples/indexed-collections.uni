@@ -1,6 +1,6 @@
-import core.owned_list.{with_capacity,push,pop,replace,swap_remove}
-import core.map.{new,add,update,take,len}
-import core.set.{create,insert,remove,size}
+import core.owned_list.{with_capacity, push, pop, replace, swap_remove}
+import core.map.{new, add, update, take, len}
+import core.set.{create, insert, remove, size}
 
 fn list_changes() -> !void {
     mut items = try with_capacity(Buffer(u8), 2)
