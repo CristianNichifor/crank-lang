@@ -94,13 +94,17 @@ fn parallel_fill(data: mut []u8) -> !void using Spawn {
     }
 }
 
-fn main() -> !void {
-    with Spawn = try spawn_pool(4) {     // or spawn_inline(): no threads
+fn main(host: Host) -> !void {
+    with Spawn = try spawn_pool(host.threads, 4) {  // or spawn_inline(): no threads
         ...
     }
 }
 ```
 
+- `spawn_pool(threads, n)` takes the `Threads` token that D3's `Host` carries
+  (`host.threads`), so a pool's authority comes from `main` like every other
+  host capability (lock 2: no ambient authority). `spawn_inline()` takes no
+  token: it grants nothing.
 - `spawn f(args)` has type `Task(R)` where `R` is the return type of `f`.
   `Task` is an owner: it moves, it cannot leave its scope, and `join(move t)`
   consumes it and yields `R`.
@@ -266,10 +270,11 @@ that rule the lowest-index failing task is never cancelled by a sibling, so
 the scope's reported error is the same under every schedule. A cancellation
 error is never the reported error when another task failed.
 
-Open decision, recommended conservative answer: after a scope fails, data lent
+Decided (2026-12-10, D4-4), the conservative rule: after a scope fails, data lent
 `mut` to a cancelled task holds valid but schedule-dependent values. The
 checker should treat those places as unreadable on the error path until
-reassigned (a new diagnostic in the cancellation slice). Timeouts need a clock
+reassigned (a new diagnostic in the cancellation slice), with the soundness
+argument in SPEC.md before slice 5. Timeouts need a clock
 capability and are phase 2 work; they are inherently non-deterministic.
 
 **Traps.** A trap in any task ends the whole program, as today. No unwinding,
@@ -312,7 +317,7 @@ interpreter strengthen every ordering to `.seq_cst`, which is a valid
 refinement of the weaker orderings.
 
 **Single-threaded fallback.** `spawn_inline()` is available on every target and
-profile. On a Wasm build without the threads profile `spawn_pool(n)` fails with
+profile. On a Wasm build without the threads profile `spawn_pool(threads, n)` fails with
 an ordinary error, so a program can fall back with `catch`. Programs that use
 channels or blocking atomics need a second runnable task, which the inline
 executor cannot provide without stack switching; they are rejected at build
@@ -424,3 +429,20 @@ Risks: the multi-context prerequisite is undesigned; tuple destructuring of
 `channel`'s result and `.relaxed` literals are new syntax; Wasm thread creation
 is outside the standard; a single locked queue may trail Go and Rust on
 fine-grained tasks; the cancellation readability rule needs a SPEC argument.
+
+## Decided (2026-12-10)
+
+From [DESIGN-ORDER.md](DESIGN-ORDER.md) section 5:
+
+- D4-1: threads first, no `async`; revisit for WASI 0.3 with evidence.
+- D4-2: tasks borrow from the enclosing scope, read-only or `mut` to one task;
+  the lexical scope joins before exit, so origins prove it with no annotation.
+- D4-3: a whole arena does not move to another task; arenas stay thread-affine.
+- D4-4: places lent `mut` to a cancelled task are unreadable on the error path.
+- D4-5: Wasm thread creation through a host import is a recorded departure
+  (wasi-threads shape).
+- D4-6: `Spawn` is minted from `Host`: `spawn_pool(host.threads, n)`.
+- D4-7: atomic arithmetic wraps (C11 semantics), documented as the one
+  non-trapping arithmetic.
+- X-1: `using` takes several contexts, as slice X1 before slice 1; tokens are
+  still passed as parameters by default.
