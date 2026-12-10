@@ -57,6 +57,16 @@ def _scalar(ty):
     return isinstance(ty, Ty) and ty.name in _TWO_WORD_SCALARS and ty.elem is None and not ty.args
 
 
+def _plain_capture(ty):
+    """A capture the environment can hold without a drop: a scalar or a fixed
+    array of them. It is read through closure_env_read, never passed through
+    the code word, so it need not be a function-value scalar."""
+    if _scalar(ty):
+        return True
+    return (isinstance(ty, Ty) and ty.name == "array" and type(ty.size) is int
+            and _plain_capture(ty.elem))
+
+
 ESCAPING_MODES = frozenset({"copy", "move"})
 
 
@@ -539,8 +549,9 @@ class _Rewriter:
     def two_word_signatures(self):
         """Signatures lowered to the record {code: fn(EnvPtr, P...) -> R, env: EnvPtr}.
 
-        Every parameter, the result and every capture of every literal of the
-        signature must be a scalar: the code word is a function value, and the
+        Every parameter and the result must be a scalar, and every capture of
+        every literal a scalar or fixed array of them: the code word is a
+        function value, and the
         environment stays in its arena without a drop (arena reset reclaims it;
         E230 rejects a call after the reset). Other signatures keep the enum of
         environment buffers.
@@ -550,7 +561,7 @@ class _Rewriter:
             ty = record["type"]
             key = Ty(ty.name, ty.elem, ty.size, ty.args)
             fits = (all(_scalar(p) for p in ty.args) and (ty.elem == VOID or _scalar(ty.elem))
-                    and all(_scalar(cty) for _, _, cty in record["captures"]))
+                    and all(_plain_capture(cty) for _, _, cty in record["captures"]))
             eligible[key] = eligible.get(key, True) and fits
         return {ty for ty, fits in eligible.items() if fits}
 
