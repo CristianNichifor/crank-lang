@@ -537,10 +537,11 @@ class ElisionGen:
             elif rule == 'index_step': self.index_step()
             elif rule == 'accumulator': self.accumulator()
             else: self.call_count()
-        # Calls predicted to trap run last, so one trap does not hide the others' results.
+        # A trap ends the program, so keep one predicted trap and run it last:
+        # every other probe's result is then printed and compared.
         safe = [line for traps, line in self.calls if not traps]
         risky = [line for traps, line in self.calls if traps]
-        r.shuffle(risky)
+        risky = [r.choice(risky)] if risky else []
         return '\n'.join(self.helpers + ['fn main() {'] + self.lets + safe + risky + ['}']) + '\n'
 
 

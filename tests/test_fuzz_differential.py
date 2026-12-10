@@ -38,6 +38,17 @@ class GeneratorTests(unittest.TestCase):
                 path.write_text(fuzz.generate_elision(seed))
                 checked(path)
 
+    def test_elision_programs_end_with_at_most_one_predicted_trap(self):
+        for seed in range(40):
+            generator = fuzz.ElisionGen(seed)
+            lines = generator.program().splitlines()
+            risky = {line for traps, line in generator.calls if traps}
+            trapping = [index for index, line in enumerate(lines) if line in risky]
+            with self.subTest(seed=seed):
+                self.assertLessEqual(len(trapping), 1)
+                if trapping:
+                    self.assertEqual(trapping[0], len(lines) - 2)
+
 
 @unittest.skipUnless(shutil.which('node') and shutil.which('clang'), 'Node and Clang are required')
 class SeedSetDifferentialTests(unittest.TestCase):
