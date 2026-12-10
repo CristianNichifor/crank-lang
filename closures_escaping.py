@@ -355,8 +355,12 @@ def literal_sets(probe):
     Returns {call escaping_id: frozenset of creation escaping_ids, or None when
     unknown}. Values flow through let bindings, moves, returns of named
     functions and own fn parameters of named functions (the union over every
-    call site); anything else (fields, buffers, assigned locals, captures,
-    calls inside closure bodies) is unknown and keeps the full dispatcher.
+    call site) and record fields; anything else (buffers, assigned locals,
+    captures, calls inside closure bodies) is unknown and keeps the full
+    dispatcher. Record fields are keyed by record
+    type and field name: every record literal and field assignment of that
+    key joins its set. A wrong set only costs speed, never behaviour: the
+    arms a narrowed dispatcher leaves out defer to the full dispatcher.
     """
     records = probe.escaping_records
     creations, calls = records["creations"], records["calls"]
@@ -370,6 +374,21 @@ def literal_sets(probe):
     params = {(name, i): frozenset() for name, fn in fns.items()
               for i in range(len(fn.attrs.get("params", ()))) if own_param(fn, i)}
 
+    def record_key(expr):
+        ty = expr.attrs.get("resolved")
+        while isinstance(ty, Ty) and ty.name == "ref" and ty.elem is not None:
+            ty = ty.elem
+        return ty.name if isinstance(ty, Ty) else None
+
+    fields = {}
+    for fn in fns.values():
+        for n in _walk(fn.children, True):
+            if n.kind == "record":
+                for field in n.attrs.get("fields", {}):
+                    fields[(n.value, field)] = frozenset()
+            elif n.kind == "assign" and n.children and n.children[0].kind == "member":
+                fields[(record_key(n.children[0].children[0]), n.children[0].value)] = frozenset()
+
     def value(expr, env):
         while expr.kind == "prefix" and expr.value in {"try", "move", "ref", "borrow"} and expr.children:
             expr = expr.children[0]
@@ -379,6 +398,8 @@ def literal_sets(probe):
             return returns.get(expr.children[0].value)
         if expr.kind == "name":
             return env.get(expr.value)
+        if expr.kind == "member" and expr.children:
+            return fields.get((record_key(expr.children[0]), expr.value))
         return None
 
     def environment(name, fn):
@@ -405,6 +426,16 @@ def literal_sets(probe):
                 if ret != returns[name]:
                     returns[name], changed = ret, True
             for n in _walk(fn.children, True):
+                stores = []
+                if n.kind == "record":
+                    stores = [((n.value, field), expr) for field, expr in n.attrs.get("fields", {}).items()]
+                elif n.kind == "assign" and n.children and n.children[0].kind == "member":
+                    target = n.children[0]
+                    stores = [((record_key(target.children[0]), target.value), n.children[1])]
+                for key, expr in stores:
+                    got = _union(fields[key], value(expr, {} if id(n) in nested else env))
+                    if got != fields[key]:
+                        fields[key], changed = got, True
                 if not (n.kind == "call" and n.children and n.children[0].kind == "name"
                         and n.children[0].value in fns):
                     continue
