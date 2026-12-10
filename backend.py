@@ -1293,7 +1293,22 @@ class CBackend:
                     if plan.result.signed:
                         low = self.numeric_literal(plan.result.bounds.lower // 2, Ty(ty))
                         bad += f" || a < {low}"
-                    body += f"for ({c} i=0; i<b; ++i) {{ if ({bad}) uni_trap(); a *= 2; }} return a;"
+                    if bounds.lower >= 0 and bounds.upper <= plan.result.bits:
+                        # a * 2**b fits exactly when a lies within the type's
+                        # bounds shifted right by b; no doubling loop needed.
+                        top = self.numeric_literal(plan.result.bounds.upper - 1, Ty(ty))
+                        overflows = f"a > ({top} >> b)"
+                        if plan.result.signed:
+                            overflows += f" || a < -({top} >> b) - 1"
+                        # Clang Wasm keeps the loop: the shorter body shifts
+                        # its inlining of callers and costs more there.
+                        body += ("\n#ifdef __wasm__\n"
+                                 f"for ({c} i=0; i<b; ++i) {{ if ({bad}) uni_trap(); a *= 2; }} return a;"
+                                 "\n#else\n"
+                                 f"if ({overflows}) uni_trap(); return ({c})((unsigned long long)a << b);"
+                                 "\n#endif\n")
+                    else:
+                        body += f"for ({c} i=0; i<b; ++i) {{ if ({bad}) uni_trap(); a *= 2; }} return a;"
                 else:
                     body += "return a >> b;"
             elif CheckKind.DIVISION_ZERO in checks:
