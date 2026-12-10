@@ -916,6 +916,14 @@ class Interpreter:
             if length: self.live+=1
             self.transfer(result,self.resource_scopes[-1])
             return Result(result)
+        if name in {"wrapping_add", "wrapping_mul"}:
+            a, b = [self.expr(arg) for arg in args]
+            return (a + b if name == "wrapping_add" else a * b) & 0xFFFFFFFFFFFFFFFF
+        if name == "load_u64_le":
+            source, at = [self.expr(arg) for arg in args]
+            if not 0 <= at <= len(source) - 8:
+                raise Fault("R004", f"Word at {at} is outside {len(source)} bytes", n.token)
+            return int.from_bytes(bytes(source[at + i] for i in range(8)), "little")
         if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:
             values = [self.expr(a) for a in args]
             if name == "print":

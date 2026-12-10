@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from frontend import BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL
 from ir import lower, _lower_owned_fresh
 from backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
-from wasm_binary import Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call
+from wasm_binary import memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call
 from backend_arena import uses_arena, uses_fixed_regions
 from backend_layouts import BackendLayouts
 from wasm_abi import SCALARS, is_aggregate, signature, align, STACK_TOP, MEMORY_PAGES
@@ -169,7 +169,7 @@ class DirectWasmBackend:
                             "arena", "arena_from_slice", "arena_reserve", "arena_remaining", "arena_reset",
                             "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity"}
         allocation_calls |= BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS
-        supported = {"identity_token", "assert", "assert_eq", "sqrt", "view", "fail", "buffer_capacity"} | allocation_calls
+        supported = {"identity_token", "assert", "assert_eq", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "view", "fail", "buffer_capacity"} | allocation_calls
         def expression(n):
             if n.kind not in expressions:
                 self.fail(n, f"unsupported expression {n.kind}")
@@ -559,7 +559,18 @@ class FunctionEmitter:
             return self.numeric_operands("arithmetic", (n.value, ty.name), n, [self.expr(left), self.expr(right)])
         if n.kind == "call":
             name, args = self.backend.ir.call_parts(n)
+            if name == "load_u64_le":
+                layout = self.backend.layouts.layout(args[0].attrs["resolved"], "wasm32")
+                code, (source, at) = self.eager_slots(args)
+                length = local_get(source) + memory_op("i64.load", offset=layout.offset("len"))
+                # A length never reaches 2**63, so len - 8 wraps only below 8.
+                code += length + const(8, "i64") + OP["i64.lt_u"]
+                code += local_get(at) + length + const(8, "i64") + OP["i64.sub"] + OP["i64.gt_u"] + OP["i32.or"]
+                code += OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
+                code += local_get(source) + memory_op("i32.load", offset=layout.offset("data"))
+                return code + local_get(at) + OP["i32.wrap_i64"] + OP["i32.add"] + memory_op("i64.load")
             code = self.eager(args)
+            if name in {"wrapping_add", "wrapping_mul"}: return code + OP["i64.add" if name == "wrapping_add" else "i64.mul"]
             if name in self.backend.functions: return code + call(self.backend.functions[name])
             if name == "identity_token": return self.backend.emit_identity_token()
             if name == "sqrt": return code + self.numeric("sqrt", (ty.name,), n)
