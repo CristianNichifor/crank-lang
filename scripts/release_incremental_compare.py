@@ -21,7 +21,7 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-MODES = {"one-unit": [], "thin-cached": ["--native-lto", "thin"]}
+MODES = {"one-unit": ["--native-lto", "none"], "thin-cached": ["--native-lto", "thin"]}
 
 
 def build(entry, output, mode):
