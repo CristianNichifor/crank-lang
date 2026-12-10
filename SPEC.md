@@ -718,14 +718,22 @@ docs/STDLIB-DESIGN.md, branch `docs/design-stdlib`). A token is an affine value
 of a `core.host` type whose fields are private: `Stream { handle: i32,
 rights: u32 }`, and `Host { stdin, stdout, stderr: Stream }`.
 
-- **One root.** `fn main(host: Host)` receives the only `Host`. The entry
+- **One root.** `fn main(host: Host)` (or a root export, below) receives the
+  only `Host`. The entry
   adapter rewrites it during module resolution to `fn main()` with a local
   minted by `core.host.mint`, which is `export(core)` (E204 elsewhere). Every
   backend therefore sees an ordinary record value and behaves identically.
   `main` takes `()` or `(host: Host)`; any other parameter list is E143.
 - **Not exportable.** A token in a parameter of a public C or Wasm export
   (an entry-module `export fn`) is E143; a token in its result, including
-  `!Stream`, is E144. Only `main` receives a `Host`.
+  `!Stream`, is E144. The one exception is a leading `host: Host` on an
+  entry-module export: the host enters exports as it enters `main`, so the
+  same adapter mints it and removes it from the exported signature.
+- **Prelude.** `Host` and `stdio` are in scope in every non-core module
+  without an import (an explicit `import core.host.{Host, stdio}` still
+  works). `core.host` is loaded only when a module names one of them, so
+  import-less sources, including the playground and `compile_source`, can
+  declare `fn main(host: Host)`.
 - **Unforgeable.** Outside `core.host` a token cannot be constructed (E141),
   cast (E141), compared (E141), have its fields read (E206) or be stored in
   `Buffer`, array or other element storage (E144).
@@ -741,14 +749,13 @@ rights: u32 }`, and `Host { stdin, stdout, stderr: Stream }`.
   `output: Stream` (the design's `in` and `out`; `in` is a keyword). Only
   `core.host` can fill them, and `stdio(host)` does so from the read right
   of `host.stdin` and the write right of `host.stdout`, so
-  `with IO = stdio(host)` is the only way to bind `IO` without the
-  deprecated literal. The checker type-checks the fields and then erases
+  `with IO = stdio(host)` is the only way to bind `IO`. The checker type-checks the fields and then erases
   them: `read_stdin` and `write_stdout` still use the fixed host imports
   in this slice, so `IO` keeps its empty runtime representation and no
-  backend reads a handle. The literal `IO {}` still compiles, with no
-  fields, and reports warning W140 on stderr from `run`, `test`, `check`
-  and `build`; it does not change the exit status and becomes E141 in a
-  later release. `print` stays capability-free as a diagnostic channel.
+  backend reads a handle. The literal `IO {}` is E141 everywhere outside
+  `core.host`, including `main`, tests and root exports; a test that needs
+  `IO` calls the code through `main` or an export that takes `Host`.
+  `print` stays capability-free as a diagnostic channel.
 - **Cost.** This slice adds no benchmark program: tokens are plain 8-byte
   records with no host call of their own, and programs that do not import
   `core.host` compile as before (`bench_changed.py` count gate against
