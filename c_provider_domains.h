@@ -1,6 +1,7 @@
 /* Native-provider-enabled routing only. The builtin domain runtime has private
    uni_builtin_* dispatch names in this emission; provider-free emission does
    not include this adapter. Header tags route readable live allocations only. */
+#define UNI_NATIVE_AUTHORITY(authority) (uni_provider_kind(authority) == UNI_PROVIDER_KIND_NATIVE)
 UNI_RUNTIME_STORAGE uni_provider_runtime uni_native_provider_runtime;
 static __attribute__((unused)) uni_u64 uni_allocation_authority(const void *payload) {
     if (!payload) return 0;

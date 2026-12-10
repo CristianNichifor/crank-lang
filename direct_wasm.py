@@ -25,7 +25,8 @@ from wasm_code import flatten_or, fold_offsets, forward_loads, mask_tests, tee_p
 import wasm_inline
 from call_count_sums import module_call_count_additions
 
-IO_INTRINSICS = {"print", "read_stdin", "write_stdout"}
+IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file",
+                 "allocator_read_stdin", "allocator_read_host_file"}
 
 
 class DirectWasmBackend:
@@ -168,6 +169,7 @@ class DirectWasmBackend:
         allocation_calls = {"buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
                             "arena", "arena_from_slice", "arena_reserve", "arena_remaining", "arena_reset",
                             "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity",
+                            "allocator_read_stdin", "allocator_read_host_file",
                             "slab_reserve", "slab_push", "slab_clear"}
         allocation_calls |= BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS
         supported = {"identity_token", "assert", "assert_eq", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "view", "fail", "buffer_capacity"} | allocation_calls

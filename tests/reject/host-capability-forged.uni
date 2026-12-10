@@ -1,0 +1,4 @@
+// expect: E141
+import core.host.{Stream}
+fn forge() -> Stream { return Stream { handle: 1, rights: 3 } }
+fn main() {}
