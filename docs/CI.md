@@ -206,3 +206,43 @@ entries are discarded, and replacement downloads must pass the same check.
 This avoids repeated downloads on warm runs. It does not deduplicate sibling
 misses on a cold run, cache LLVM's apt installation, or bypass tool-version and
 binary-hash metadata checks. Timing savings have not yet been measured.
+
+### Changed-path benchmark gate
+
+`benchmark changes` (`.github/workflows/benchmark-changes.yml`) runs
+`bench_changed.py --max-count-increase 1` on pull requests to `dev`. Executed
+Wasm instruction cost and, for the programs suite, native user-space
+instruction counts gate the check; timings are informational. Native counts
+come from `native_instruction_profile.py`, which compiles `tools/icount.c` on
+demand and uses `perf_event_open` on the medium input of each program; the C
+ports (-O3) are counted beside them as a native/C ratio, not gated.
+
+`perf_event_open` needs a hardware PMU and `kernel.perf_event_paranoid` of 2
+or lower. GitHub-hosted runners are Azure VMs whose PMU exposure is not
+documented, and the workflow sets nothing for it; when the counter cannot be
+opened the report says `native counts unavailable: <reason>` and those rows
+are skipped without failing the check. Run the gate locally for native
+evidence:
+
+```sh
+python3 bench_changed.py --base origin/dev --candidate HEAD --suites programs --samples 1 --max-count-increase 1
+python3 native_instruction_profile.py path/to/program --input input.bin --functions
+```
+
+Each programs run also prints a per-function comparison of the native build
+against its C port, report only (never gated): `<workload> medium gap <label>
+native estimate`, `c-port estimate`, `native/c-port` and `native share`.
+`GAP_FUNCTIONS` in `native_instruction_profile.py` maps C port functions to
+Crank functions (binary-trees: `build` to `build`/`bottom_up`/`make`,
+`check` to `check`/`tree_check`); programs the -O3 port inlines into
+`main` compare the whole program. Samples outside the program go to
+`libraries` (libc, the dynamic loader). Each estimate is the group's sampled
+share times the exact instruction count. Shares come from `perf record -e
+instructions:u` when perf is installed, otherwise from `tools/isample.c`
+(`perf_event_open` instruction-pointer sampling, period about 4M
+instructions or a tenth of a short run, up to 50 runs for about 1000
+samples). Accuracy: the `native share` row carries the binomial standard
+error, about 1.5 percentage points of the total at 1000 samples; the
+`gap sampling` row gives the sample, lost and throttled counts. Kernel
+throttling (`kernel.perf_event_max_sample_rate`) drops some samples on short
+runs, so treat groups under a few percent as noise.

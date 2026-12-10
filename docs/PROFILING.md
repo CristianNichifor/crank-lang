@@ -1,0 +1,66 @@
+# Profiling
+
+`uni.py profile` measures a Crank program or the compiler. Every mode prints
+a table, or one JSON document with `--json` (each carries `schema` and
+`version`). Exactly one mode is given per run. The program's own output is
+discarded; standard input is passed to it.
+
+## Allocations: `profile --alloc prog.uni [--backend interpreter|native|both] < input`
+
+Schema `uni.profile.alloc` v1. Rows are the whole run (`totals`), each
+allocation domain (`system` heap, `arena` blocks) and, in the interpreter,
+each call site (file, line, enclosing function, allocating callee, domain).
+
+| column | meaning |
+| --- | --- |
+| `allocations` | fresh allocations |
+| `bytes_allocated` | bytes requested, growth targets included |
+| `frees` | releases |
+| `reallocs` | growths of a live allocation |
+| `peak_live_bytes` | highest live bytes of that row |
+
+**Interpreter (exact, backend independent).** `alloc_profile.py` observes
+every `Buffer` and owned `Arena` the interpreter creates, resizes or releases
+and reconciles them at each call and release. Bytes are payload bytes:
+capacity times the native64 element stride; an owned arena counts its budget
+in `system` and its blocks in `arena`. `consistent` is true when the tracked
+live set equals the interpreter's own `live_allocations()` at exit. A growth
+counts the old and the new block as live together, as the native copy does.
+The step limit defaults to 50,000,000 (`--steps`).
+
+**Native (per-domain totals).** The build adds `-DUNI_ALLOC_PROFILE`, which
+compiles counters into `uni_allocate`, `uni_release` and
+`uni_arena_allocate`; the program writes them at exit. The emitted C is the
+same text with and without the flag and the hook is preprocessed away without
+it, so ordinary builds pay nothing. Differences from the interpreter:
+
+- no call sites, per-domain peak or `reallocs` (`null`); the runtime has no
+  realloc, so native `allocations` = interpreter `allocations + reallocs`, and
+  likewise for `frees`;
+- bytes are block sizes, rounded up to 16 when the arena runtime is linked;
+- a trap ends the process without writing the profile (reported as zeros);
+- custom allocator providers and foreign allocations are not counted.
+
+Clang Wasm and Direct Wasm have no allocation hook; use the interpreter.
+
+## Function cost: `profile --functions prog.uni < input`
+
+Schema `uni.profile.functions` v1, native release build only. Reports
+user-space instructions, branches, branch misses and minor faults
+(`native_instruction_profile.py`, perf_event_open; deterministic to a few
+instructions), peak RSS (`benchmark_rss.py`, wait4) and, when `perf` is
+installed, each function's share of instructions (sampled, so approximate).
+Anything the machine cannot measure is listed under `unavailable`.
+
+Per-function executed Wasm instructions (Direct and Clang Wasm, exact) are
+measured by `wasm_instruction_profile.py` for an exported function taking a
+round count; it is not yet wired into `uni.py profile`.
+
+## Compiler: `profile --compiler file.uni [--memory]`
+
+Schema `uni.profile.compiler` v1. Compiles the file to a native program in a
+scratch directory and aggregates `compiler_profile.py` phases: calls,
+inclusive and exclusive wall time. `--memory` adds each phase's peak Python
+heap from tracemalloc (children included); tracing slows the compile, so read
+times from a run without it. Clang and the linker run as subprocesses: their
+time is in the phase that waits for them, their memory is not counted.
