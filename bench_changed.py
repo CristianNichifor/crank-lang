@@ -22,7 +22,19 @@ division and square root (8), the f32 forms (6), call_indirect (4) and
 memory.grow (100). Everything else weighs 1. The table and its sources are
 wasm_instruction_profile.OP_WEIGHTS. This checkout's profiler counts both
 trees, so both are priced alike. The raw total stays in the report beside the
-cost. Native instruction counts (perf_event_open) are not weighted.
+cost.
+
+The programs suite also counts user-space instructions of the native release
+build of each program on its medium input ("<workload> medium native executed
+total"), with native_instruction_profile.py (perf_event_open, tools/icount.c).
+These are raw counts, not weighted, gated by the same --max-count-increase;
+run-to-run jitter is about 0.01%. Branches, branch-misses and minor page faults
+are reported but not gated. The C port of each program, built at -O3 as in
+benchmark_programs.py, is counted too and shown as "native/c-port
+instructions"; it is not gated. Where perf_event_open is refused
+(kernel.perf_event_paranoid > 2, containers, VMs without a virtual PMU) the
+native rows are skipped with a "native counts unavailable: <reason>" line and
+the gate does not fail.
 
 Base trees are exported once per commit and base deterministic results are
 cached per commit under outputs/bench-changed/. --cached-base reuses the last
@@ -65,7 +77,8 @@ CORE = ('core/*.uni',)
 CONFIG = ('benchmark_config_arena*.py', 'config_arena_counters.py', 'benchmarks/config-arena/*',
           'examples/config-arena*')
 PROGRAMS = ('direct_wasm*.py', 'backend*.py', 'core/*', 'examples/*', 'benchmarks/programs/*',
-            'benchmark_programs*.py', 'benchmark_programs_wasm.mjs', 'wasm_instruction_profile.py')
+            'benchmark_programs*.py', 'benchmark_programs_wasm.mjs', 'wasm_instruction_profile.py',
+            'native_instruction_profile.py', 'tools/icount.c')
 
 
 def _git(*args, cwd=ROOT):
@@ -329,6 +342,77 @@ console.log(JSON.stringify({status, stdout: Buffer.concat(output).toString('base
 """
 
 
+NATIVE_PROGRAM_SIZES = ('medium',)
+# Native release builds and the -O3 C ports, counted with this checkout's
+# native_instruction_profile (perf_event_open), run inside the measured tree.
+NATIVE_PROFILER = ROOT / 'native_instruction_profile.py'
+NATIVE_HELPER = r'''
+import importlib.util, json, shutil, subprocess, sys
+from pathlib import Path
+tree, work, sizes = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3].split(',')
+sys.path.insert(0, str(tree))
+import benchmark_programs as programs
+spec = importlib.util.spec_from_file_location('gate_native_profile', sys.argv[5])
+profile = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(profile)
+clang = shutil.which('clang')
+result = {}
+for workload in sys.argv[4].split(','):
+    cases = {case.name: case for case in programs.GENERATORS[workload]()}
+    out = work / f'{workload}-native'
+    if not (out / 'program').exists():
+        subprocess.run([sys.executable, 'uni.py', 'build', str(programs.source_path(workload)), '--target', 'native',
+                        '--release', '-o', str(out)], cwd=tree, check=True, capture_output=True, timeout=600)
+    port = tree / 'benchmarks/programs' / workload / 'main.c'
+    c_program = work / f'{workload}-c' / 'program'
+    if clang and port.exists() and not c_program.exists():
+        c_program.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run([clang, '-std=c11', '-O3', '-g', str(port), '-o', str(c_program), '-lm'],
+                       check=True, capture_output=True, timeout=600)
+    for size in sizes:
+        case = cases[size]
+        arms = [('native', out / 'program')] + ([('c-port', c_program)] if c_program.exists() else [])
+        for arm, program in arms:
+            counted = profile.count(program, case.data)
+            if (counted['status'], counted['stdout']) != (case.status, case.stdout):
+                raise SystemExit(f'{workload}/{size}/{arm}: output differs from the oracle')
+            if arm == 'native':
+                result[f'{workload} {size} native executed total'] = counted['instructions']
+                for event in ('branches', 'branch-misses', 'minor-faults'):
+                    if event in counted:
+                        result[f'{workload} {size} native {event}'] = counted[event]
+                result[f'{workload} {size} native result'] = f"{counted['status']} {counted['stdout'].decode()[:24].strip()}"
+            else:
+                result[f'{workload} {size} c-port instructions'] = counted['instructions']
+                native = result[f'{workload} {size} native executed total']
+                result[f'{workload} {size} native/c-port instructions'] = round(native / counted['instructions'], 3)
+print(json.dumps(result))
+'''
+
+
+def native_availability():
+    """(True, '') when native instruction counts work on this machine, else (False, reason)."""
+    sys.path.insert(0, str(ROOT))
+    try:
+        import native_instruction_profile
+    finally:
+        sys.path.pop(0)
+    return native_instruction_profile.available()
+
+
+def probe_native_programs(tree, work, workloads=PROGRAM_WORKLOADS, sizes=NATIVE_PROGRAM_SIZES):
+    """User-space instructions of native release runs (gated) and of the C ports (not gated)."""
+    ok, reason = native_availability()
+    if not ok:
+        print(f'native counts unavailable: {reason}', flush=True)
+        return {'native counts': f'unavailable: {reason}'}
+    helper = work / 'native_helper.py'
+    helper.write_text(NATIVE_HELPER)
+    result = _run([sys.executable, helper, tree, work, ','.join(sizes), ','.join(workloads), NATIVE_PROFILER],
+                  tree, timeout=3600)
+    return json.loads(result.stdout)
+
+
 def probe_programs(tree, work, workloads=PROGRAM_WORKLOADS, sizes=PROGRAM_SIZES):
     """Executed Wasm instructions for one whole run of each program on fixed inputs (no timing)."""
     helper, runner = work / 'programs_helper.py', work / 'programs_runner.mjs'
@@ -336,7 +420,9 @@ def probe_programs(tree, work, workloads=PROGRAM_WORKLOADS, sizes=PROGRAM_SIZES)
     runner.write_text(PROGRAM_RUNNER)
     result = _run([sys.executable, helper, tree, work, runner, ','.join(sizes), json.dumps(PROGRAM_ENGINES),
                    ','.join(workloads), PROFILER], tree, timeout=3600)
-    return {}, json.loads(result.stdout)
+    static = json.loads(result.stdout)
+    static.update(probe_native_programs(tree, work, workloads))
+    return {}, static
 
 
 @dataclass(frozen=True)
@@ -627,7 +713,7 @@ def render_markdown(report, regressions):
              '### Deterministic evidence (gates the check)', '',
              f'Gated: executed cost = executed instructions + op_weight + (copy_bytes + fill_bytes) / {BYTES_PER_INSTRUCTION}, '
              'where op_weight is the extra cost of divisions, square roots, indirect calls and memory.grow, '
-             'or the raw total where an arm has no cost.', '',
+             'or the raw total where an arm has no cost (native release runs: user-space instructions from perf_event_open).', '',
              '| suite | metric | base | candidate | |', '| --- | --- | ---: | ---: | --- |']
     flagged = {(item['suite'], item['key']) for item in regressions}
     for item in report['evidence']:
