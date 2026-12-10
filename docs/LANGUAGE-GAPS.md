@@ -506,10 +506,33 @@ existing benchmark set.
 ## 10. Diagnostic codes
 
 DESIGN-ORDER.md section 3 (branch `docs/design-order`) assigns E140-E149,
-E210-E309, E800-E819 and E900-E909; `docs/typed-errors-design` uses
-E310-E319. This document takes **E700-E719 and W700** from the free range
-above E319 and below E800, chosen far from E320 so that designs written in
-parallel and allocating upward do not collide:
+E210-E309, E800-E819 and E900-E909. On 2026-12-10 the coordinator assigned
+the blocks for the designs in flight centrally:
+
+| Block | Design |
+| --- | --- |
+| E290-E299 | collections (`feat/collections`) |
+| E300-E309 | concurrency (`docs/concurrency-design`) |
+| E310-E319 | typed errors (`docs/typed-errors-design`) |
+| E320-E329 | interop |
+| E330-E339 | cleanup / defer |
+| E340-E349 | text formatting |
+| E350-E359 | tooling |
+| E360-E369 | generics and function values |
+| E370-E379 | unsafe / memory model |
+| E380-E389 | numerics |
+| E390-E399 | iteration |
+
+Each block is read as ten codes from its stated start. Two of these differ
+from the registry on `docs/design-order`, which gives interop E210-E219
+(E213-E217 assigned) and tooling E800-E819 (E801-E805 assigned); the
+registry owner decides whether the new blocks extend or replace those.
+
+A gap in section 3 that an in-flight design covers takes its codes from
+that design's block above, not from this document. For the gaps no design
+covers (section 4) this document takes **E700-E719 and W700**, which lie
+outside every assigned block (E400-E799 and E820-E899 are unassigned):
+
 
 | Code | Rule |
 | --- | --- |
@@ -522,9 +545,8 @@ parallel and allocating upward do not collide:
 | E719, W700 | deprecation (4.9) |
 | R011 | stack overflow trap (4.6); extends the trap list, not an E range |
 
-The registry is not edited here. Its owner needs to add these rows, and to
-check them against any design that claimed E700 onwards after this was
-written.
+The registry is not edited here. Its owner needs to add the central blocks
+above and these rows.
 
 ## 11. Open questions for the owner
 
