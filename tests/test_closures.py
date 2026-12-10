@@ -82,6 +82,22 @@ class ClosureTests(unittest.TestCase):
                 if expected.startswith('E'):
                     self.assertEqual(diagnostics[0].code, expected)
 
+    def test_closure_uses_types_of_another_module(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'shapes.uni').write_text('export type Point {\n    x: i32\n    y: i32\n}\n')
+            (root / 'lib.uni').write_text(
+                'import shapes.{Point}\ntype Pair {\n    a: i32\n    b: i32\n}\n'
+                'fn first(ps: []Pair, f: ref fn(Pair) -> Point) -> i32 {\n    mut s: i32 = 0\n'
+                '    for p in ps { s = s + f(p).x }\n    return s\n}\n'
+                'export fn total() -> i32 {\n    let ps = [2]Pair{Pair{a: 1, b: 2}, Pair{a: 3, b: 4}}\n    let k: i32 = 2\n'
+                '    return first(ps[0..2], fn [copy k](p: Pair) -> Point { return Point{x: p.a * k, y: p.b} })\n}\n')
+            (root / 'main.uni').write_text('import lib.{total}\nfn main() {\n    print("total", total())\n}\n')
+            result = subprocess.run([sys.executable, 'uni.py', 'run', str(root / 'main.uni')],
+                                    cwd=ROOT, capture_output=True, text=True, check=True)
+        self.assertEqual([line for line in result.stdout.splitlines() if not line.startswith('[')], ['total 8'])
+
     def test_ref_capture_keeps_overlap_rule(self):
         _, _, _, diagnostics = compile_source(
             'fn bump(n: mut i32, f: ref fn() -> i32) { n = f() }\n'
