@@ -14,8 +14,11 @@ from runtime import Interpreter
 
 ROOT = Path(__file__).resolve().parent
 EXPECTED = ["19", "19", "0", "42", "1512"]
+# base.iter trait, read-only use of the walked collection, text bytes.
+BASE_EXPECTED = ["46", "11", "12", "21", "22", "4"]
 REJECTS = {
-    "iteration-mutates-collection.uni": "E112", "iteration-reads-collection.uni": "E112",
+    "iteration-mutates-collection.uni": "E112", "iteration-moves-collection.uni": "E112",
+    "iteration-mutates-through-call.uni": "E112", "iteration-mutates-outer-collection.uni": "E112",
     "iteration-mutable-item.uni": "E391", "iteration-temporary-collection.uni": "E390",
     "iteration-not-implemented.uni": "E223", "iteration-without-trait.uni": "E103",
     "iteration-cursor-type-differs.uni": "E221",
@@ -97,6 +100,16 @@ class IterationTests(unittest.TestCase):
         self.assertFalse(fuzz.divergence(results), results)
         self.assertEqual(results["interpreter"]["status"], "exit:0")
         self.assertEqual(results["interpreter"]["output"].decode().split(), EXPECTED)
+
+    @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
+    def test_base_iter_module_and_collection_reads_agree_on_four_backends(self):
+        import fuzz_differential as fuzz
+        with tempfile.TemporaryDirectory() as folder:
+            results = fuzz.execute((ROOT / "pass" / "iteration-base.uni").read_text(), folder)
+        self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
+        self.assertFalse(fuzz.divergence(results), results)
+        self.assertEqual(results["interpreter"]["status"], "exit:0")
+        self.assertEqual(results["interpreter"]["output"].decode().split(), BASE_EXPECTED)
 
 
 if __name__ == "__main__":

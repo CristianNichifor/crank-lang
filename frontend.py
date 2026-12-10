@@ -819,6 +819,7 @@ class Checker:
         self.current = None
         self.instances = set()
         self.active_iteration = set()
+        self.frozen_iteration = frozenset()
     def fail(self, code, message, node, hint=""): raise Fault(code, message, node.token, hint)
     def lookup(self, name, node):
         for scope in reversed(self.scopes):
@@ -1195,7 +1196,7 @@ class Checker:
         for n in self.program.children:
             if n.kind in {"fn", "test"}:
                 self.scopes = [{}]; self.caps = []; self.loop = 0; self.unsafe_depth = 0
-                self.active_iteration = set()
+                self.active_iteration = set(); self.frozen_iteration = frozenset()
                 self.current = n
                 self.ret = n.attrs.get("return", VOID)
                 params = n.attrs.get("params", [])
@@ -1262,13 +1263,13 @@ class Checker:
     def block(self, body, iteration_root=None):
         """Check a block. In a lowered Iter loop the statements after the item
         fetch and the cursor step may not name the collection being walked."""
-        old = self.active_iteration.copy()
+        old = self.frozen_iteration
         self.scopes.append({})
         try:
             index = 0
             while index < len(body):
                 n = body[index]
-                if iteration_root is not None and n is body[2]: self.active_iteration = old | {iteration_root}
+                if iteration_root is not None and n is body[2]: self.frozen_iteration = old | {iteration_root}
                 try: self.stmt(n)
                 except Fault as e: self.diagnostics.append(e.diagnostic)
                 # A lowered for-in declares its cursor in this block, before the loop.
@@ -1278,11 +1279,16 @@ class Checker:
                 index += 1
         finally:
             self.scopes.pop()
-            if iteration_root is not None: self.active_iteration = old
+            if iteration_root is not None: self.frozen_iteration = old
     def root(self, n):
         if n.kind == "prefix" and n.value == "mut": return self.root(n.children[0])
         if n.kind in {"member", "index"}: return self.root(n.children[0])
         return n.value if n.kind == "name" else None
+    def unfrozen(self, root, n, action):
+        """A collection walked by for-in over Iter may be read in the body, not changed or moved."""
+        if root in self.frozen_iteration:
+            self.fail("E112", f"Collection {root!r} cannot be {action} while a for loop iterates it", n,
+                      "Read it, or finish the loop first.")
     def borrow_place(self, n):
         if n.kind == 'deref': return
         if n.kind in {'member', 'index', 'enum_borrow'}:
@@ -1302,6 +1308,7 @@ class Checker:
         if n.attrs.get("borrowed_projection") and not n.attrs.get("alias_mut"):
             self.fail("E110", "Borrowed results are read-only", n)
         root = self.root(n)
+        self.unfrozen(root, n, "changed")
         if root == "context":
             if not self.caps: self.fail("E140", "No context is bound", n)
             path = n
@@ -1607,6 +1614,7 @@ class Checker:
                 if self.buffer_element_kind(ty, site=n) is None: self.fail('E172', 'Borrow only stable storable values', n)
                 return Ty('ref', ty)
             if n.value == "move":
+                self.unfrozen(self.root(source), n, "moved")
                 ty = self.expr(source, projection_base=True)
                 if source.attrs.get("borrowed_projection"):
                     self.fail("E160", "Cannot move a borrowed alias", n)
