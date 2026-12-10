@@ -2,8 +2,9 @@
 
 A bounded string-keyed table. Keys are valid UTF-8 bytes copied into one
 map-owned key buffer; each entry records where its key starts, its length and
-its hash. Removing an entry leaves its key bytes in the buffer until the map is
-dropped.
+its hash. Removing an entry leaves its key bytes in the buffer; an insert
+compacts the buffer in place once removed bytes reach both the live key bytes
+and the bucket count, using a scratch copy of the live keys.
 Lookups compare bytes and buckets are chained. There is no iteration or
 ordering guarantee.
 
@@ -13,6 +14,7 @@ ordering guarantee.
 | `new_in(V, mut a, n) -> !Map(V)` | Same bucket bounds as `new`; allocates fresh outer and bucket slabs in `a`. |
 | `add_in(V, mut a, mut m, key, value) -> !void` | Same insert-only contract as `add`; fresh key copies, buckets and rehash scratch use `a`. |
 | `add_bytes_in(V, mut a, mut m, key: Buffer(u8), value) -> !void` | Same insert-only contract as `add_in`, for a key built in a buffer: copies its bytes into the key buffer and consumes `key`. Every error drops the key buffer and the value once. |
+| `add_joined_in(V, mut a, mut m, first: []u8, separator: u8, second: []u8, value) -> !void` | Insert-only for the key `first`, `separator`, `second`, written straight into the key buffer with no joined copy. `separator` must be ASCII. Growth may precede the duplicate check. |
 | `set_in(V, mut a, mut m, key, value) -> !void` | Copyable `V`; same insert-or-overwrite contract as `set`, with fresh allocations in `a`. |
 | `len(V, mut m) -> usize` | Entry count. |
 | `contains(V, mut m, key: []u8) -> bool` | Bytewise lookup, no validation: an invalid slice matches no stored key. |
