@@ -125,6 +125,62 @@ class ArenaConfigTests(unittest.TestCase):
             with self.subTest(name=name):
                 helper.compare((ROOT/'tests/pass'/name).read_text(), value, pages=4)
 
+    def test_invalid_utf8_keeps_diagnostic_four_engines(self):
+        # Whole-input validation still owns the parser diagnostic, the
+        # slice-keyed map entry points still reject invalid keys, and the
+        # owned-key insert the index uses validates its moved buffer.
+        source = '''import core.config_arena.{parse,ParseResult,DiagnosticKind}
+import core.map.{new_in,add_in,set_in,add_bytes_in,get,len}
+fn invalid_utf8()->!void {return fail("invalid UTF-8")}
+fn duplicate()->!void {return fail("duplicate key")}
+fn rejected(space:mut Arena,input:[]u8)->!usize {
+    let parsed=try parse(mut space,input)
+    match move parsed {
+        ParseResult.Parsed(rows) { return fail("accepted invalid UTF-8") }
+        ParseResult.Invalid(problem) {
+            assert_eq(problem.kind,DiagnosticKind.InvalidUtf8())
+            assert_eq(problem.start,0)
+            assert_eq(problem.end,input.len)
+            return 1
+        }
+    }
+}
+fn owned(space:mut Arena,first:u8,second:u8,count:usize)->!Buffer(u8) {
+    mut raw=try arena_reserve(mut space,u8,count)
+    try buffer_push(mut raw,first)
+    if count>1 { try buffer_push(mut raw,second) }
+    return move raw
+}
+fn work()->!i32 {
+    mut space=try arena(8192)
+    mut total:usize=0
+    total+=try rejected(mut space,[1]u8 {255}.view())
+    total+=try rejected(mut space,[7]u8 {97,61,34,192,128,34,10}.view())
+    total+=try rejected(mut space,[12]u8 {91,115,93,10,237,160,128,61,34,120,34,10}.view())
+    total+=try rejected(mut space,[10]u8 {97,61,34,49,34,10,35,32,226,130}.view())
+    total+=try rejected(mut space,[16]u8 {97,61,34,49,34,10,97,61,34,50,34,10,244,144,128,128}.view())
+    mut index=try new_in(usize,mut space,1)
+    assert(add_in(usize,mut space,mut index,[2]u8 {195,40}.view(),1)==invalid_utf8())
+    assert(set_in(usize,mut space,mut index,[1]u8 {128}.view(),2)==invalid_utf8())
+    let bad=try owned(mut space,195,40,2)
+    assert(add_bytes_in(usize,mut space,mut index,move bad,3)==invalid_utf8())
+    assert_eq(len(usize,mut index),0)
+    let first=try owned(mut space,97,0,1)
+    try add_bytes_in(usize,mut space,mut index,move first,7)
+    let again=try owned(mut space,97,0,1)
+    assert(add_bytes_in(usize,mut space,mut index,move again,8)==duplicate())
+    assert(add_in(usize,mut space,mut index,[1]u8 {97}.view(),9)==duplicate())
+    assert_eq(len(usize,mut index),1)
+    assert_eq(try get(usize,mut index,[1]u8 {97}.view()),7)
+    return total as i32
+}
+export fn probe()->i32 {
+    let answer=work() catch -1
+    assert_eq(live_allocations(),0)
+    return answer
+}'''
+        helpers.ArenaDomainTests().compare(source, 5, pages=4)
+
     def test_collection_extraction_and_iteration_keep_arena_dependencies(self):
         helper = helpers.ArenaDomainTests()
         sources = [
