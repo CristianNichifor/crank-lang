@@ -2,6 +2,7 @@
 from __future__ import annotations
 from dataclasses import dataclass, field, asdict
 import difflib
+import os
 import re
 import affine
 from array import array
@@ -824,6 +825,8 @@ class Binding:
     alias_mutable: bool = False
 
 class Checker:
+    # Experimental: accept the sticky forms of STICKY-ALLOC-DESIGN and run the verify typestate.
+    sticky_verify = os.environ.get("UNI_STICKY_VERIFY") == "1"
     def __init__(self, program, *, _analysis_reuse=None, _source_body_reuse=None,
                  _owned_generic_data=False):
         if _analysis_reuse is not None or _source_body_reuse is not None:
@@ -1388,6 +1391,9 @@ class Checker:
             self.scopes[-1][binding.value] = Binding(binding.attrs["type"], False)
         n.attrs.update({"bindings": bindings, "resolved": ty, "type": ty, "owning": owns(ty, self.records)})
     def stmt(self, n):
+        if self.sticky_verify and n.kind in {"bind", "assign", "expr"} and n.children[-1].kind == "call":
+            # Only a statement's own call is a sticky form; an error value used any other way keeps its meaning.
+            n.children[-1].attrs["sticky_form"] = True
         if n.kind == "bind":
             if n.value in self.integer_params or n.value in self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
             declared = n.attrs["type"]
@@ -1827,7 +1833,20 @@ class Checker:
             if name == "slab_clear":
                 return VOID
             self.expect_type(ty.elem, self.expr(args[1]), args[1])
+            if self.sticky_verify and n.attrs.get("sticky_form"):
+                n.attrs["sticky"] = True
+                return id_type(ty.elem)
             return Ty("error", id_type(ty.elem))
+        if name in {"buffer_verify", "slab_verify"} and self.sticky_verify and name not in self.functions:
+            # The verify of STICKY-ALLOC-DESIGN, named by its container like every other
+            # intrinsic: a bare verify would collide with the programs that declare one.
+            if len(args) != 1:
+                self.fail("E108", f"{name} expects one container", n)
+            ty = self.read_through(args[0], self.expr(args[0], projection_base=True), owning=True)
+            if ty.name != "buffer" or is_slab(ty) != (name == "slab_verify"):
+                self.fail("E247", f"{name} requires a {'Slab' if name == 'slab_verify' else 'Buffer'}", args[0])
+            n.attrs["sticky"] = True
+            return Ty("error", VOID)
         if name == "id_index":
             if len(args) != 1:
                 self.fail("E108", "id_index expects one Id", n)
@@ -1883,6 +1902,9 @@ class Checker:
                 if name == "buffer_replace":
                     self.expect_type(ty.elem, self.expr(args[2]), args[2])
                 return ty.elem
+            if name == "buffer_push" and self.sticky_verify and n.attrs.get("sticky_form"):
+                n.attrs["sticky"] = True
+                return VOID
             return Ty("error", VOID)
         if name == "clone":
             if len(args) != 1: self.fail("E108", "clone expects one buffer", n)

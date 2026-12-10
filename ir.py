@@ -447,6 +447,8 @@ class Lowerer:
         with phase("brands"):
             from origins import analyze_brands
             analyze_brands(self.ir)
+        from verify_state import analyze_verify
+        analyze_verify(self.ir)
         from arena_provenance import analyze_arena_provenance, verify_arena_cleanup
         with phase("arena provenance"):
             analyze_arena_provenance(self.ir)
