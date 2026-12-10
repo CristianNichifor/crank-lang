@@ -607,6 +607,16 @@ class MemoryEmitter(FunctionEmitter):
         snapshot = self.slot(ty)
         return self.write(snapshot, address, ty) + snapshot
 
+    def scratch_address(self, which):
+        """One of two i32 scratch locals for self-contained sequences.
+
+        Each use sets the local and reads it back before any other code runs,
+        so every sequence in the function can share the same two locals."""
+        scratch = self.__dict__.setdefault("move_scratch", [])
+        while len(scratch) <= which:
+            scratch.append(self.local(Ty("u32")))
+        return scratch[which]
+
     def zero(self, address, ty, stores=False):
         size = self.layout(ty).size
         code = zero_stores(address, size) if stores else None
@@ -854,7 +864,11 @@ class MemoryEmitter(FunctionEmitter):
                 code += address + load(Ty("u64")) + call(self.backend.allocator.arena_destroy)
                 code += self.zero(address, ty)
             elif isinstance(action, ReleaseBuffer):
-                code += self.data(address, ty) + call(self.backend.allocator.release)
+                # Moved-out and empty buffers hold null data; testing it here
+                # skips a call that release would return from at once.
+                data = self.scratch_address(0)
+                code += self.data(address, ty) + local_tee(data) + OP["if"] + BLOCK_VOID
+                code += local_get(data) + call(self.backend.allocator.release) + OP["end"]
                 code += self.zero(address, ty)
             elif isinstance(action, DestroyField):
                 field = add_offset(address, self.layout(ty).offset("f_" + action.name))
