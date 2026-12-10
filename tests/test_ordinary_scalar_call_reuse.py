@@ -21,7 +21,7 @@ from ir import Lowerer
 
 
 path = root / 'main.uni'
-session = CEmissionSession()
+session = CEmissionSession(reuse_unchanged_bundle=False)
 
 
 def diagnostic(operation):

@@ -6,11 +6,12 @@ of records, owning enums, generic data and a generic function. It is pinned by
 ``WORKLOAD_SHA256``; scripted edits are applied to a private copy.
 
 Each worker process holds one ``CEmissionSession`` and walks the scenarios in
-order. Every request is compared with a fresh stable compile plus C emission
+order. The ``session`` arm disables whole-bundle reuse so unchanged requests
+measure per-function reuse; the ``session+bundle`` arm is the default session. Every request is compared with a fresh stable compile plus C emission
 of the same source state, and a differing bundle fails the run. Bundles embed
 source paths, so they are compared within a worker only. Timings are
 paired within a worker and alternate which side runs first between rounds.
-One extra worker records compiler phases and reuse counters without
+One extra worker per arm records compiler phases and reuse counters without
 contributing timings.
 
     python3 benchmark_edit_reuse.py --output-dir outputs/edit-reuse --rounds 3
@@ -33,7 +34,9 @@ import time
 ROOT = Path(__file__).resolve().parent
 WORKLOAD = ROOT / "benchmarks" / "edit-reuse" / "workload"
 WORKLOAD_SHA256 = "cc19dafd5f90cff9a8d1163741c0c0b8f81fea1774c9bad9d0f4c105939c2c24"
-FORMAT = "unified.edit-reuse-benchmark.v1"
+FORMAT = "unified.edit-reuse-benchmark.v2"
+# Arm name -> CEmissionSession(reuse_unchanged_bundle=...).
+ARMS = {"session": False, "session+bundle": True}
 SCENARIOS = ("cold", "unchanged", "scalar-leaf-body", "leaf-body", "unchanged-after-edit",
              "interface", "layout", "generic-body")
 # (file, old, new) replacements; each old text must occur exactly once.
@@ -155,7 +158,7 @@ def run_worker(config):
     work = Path(config["work_dir"])
     entry = prepare(work / "workload")
     profile = config["mode"] == "profile"
-    session = CEmissionSession()
+    session = CEmissionSession(reuse_unchanged_bundle=ARMS[config["arm"]])
     samples = []
 
     def fresh():
@@ -204,7 +207,8 @@ def run_worker(config):
                       "functions": len(ir.functions),
                       "function_entries": len(session._functions._entries),
                       "c_bodies_reused": emission.body_hits,
-                      "c_bodies_emitted": emission.eligible_bodies_emitted}
+                      "c_bodies_emitted": emission.eligible_bodies_emitted,
+                      "bundle_reused": emission.bundle_reused}
             if profiler is not None:
                 sample["phases"] = _phases(profiler, session_ns)
                 sample["counters"] = dict(profiler.counters)
@@ -213,15 +217,15 @@ def run_worker(config):
             del ir, emission
     finally:
         session.close()
-    return {"format": FORMAT, "mode": config["mode"],
+    return {"format": FORMAT, "mode": config["mode"], "arm": config["arm"],
             "round": config["round"], "samples": samples}
 
 
-def _launch(destination, mode, round_index):
-    work = destination / f"{mode}-{round_index}"
+def _launch(destination, arm, mode, round_index):
+    work = destination / f"{arm}-{mode}-{round_index}"
     work.mkdir(parents=True)
     config = work / "config.json"
-    config.write_text(json.dumps({"work_dir": str(work), "mode": mode,
+    config.write_text(json.dumps({"work_dir": str(work), "mode": mode, "arm": arm,
                                   "round": round_index, "result": str(work / "result.json")}))
     subprocess.run([sys.executable, "-I", "-S", str(ROOT / "semantic_session.py"),
                     str(Path(__file__).resolve()), "--worker", str(config)],
@@ -238,22 +242,28 @@ def run(destination, *, rounds=3):
                             capture_output=True, text=True).stdout
     revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT,
                               capture_output=True, text=True).stdout.strip()
-    workers = [_launch(destination, "measure", index) for index in range(rounds)]
-    profiled_worker = _launch(destination, "profile", 0)
+    # Rounds alternate the arm order so neither arm always runs warmer.
+    workers = {arm: [] for arm in ARMS}
+    for index in range(rounds):
+        for arm in (tuple(ARMS) if index % 2 == 0 else tuple(reversed(ARMS))):
+            workers[arm].append(_launch(destination, arm, "measure", index))
     summary = {}
-    for index, scenario in enumerate(SCENARIOS):
-        timed = [record["samples"][index] for record in workers]
-        fresh = [sample["fresh_ns"] for sample in timed]
-        session = [sample["session_ns"] for sample in timed]
-        profiled = profiled_worker["samples"][index]
-        summary[scenario] = {
-            "fresh_ns": fresh, "session_ns": session,
-            "fresh_median_ns": statistics.median(fresh) if fresh else None,
-            "session_median_ns": statistics.median(session) if session else None,
-            "pair_ratios": [s / f for s, f in zip(session, fresh)],
-            **{name: profiled[name] for name in (
-                "functions", "function_entries", "c_bodies_reused", "c_bodies_emitted",
-                "phases", "counters", "eligibility")}}
+    for arm in ARMS:
+        profiled_worker = _launch(destination, arm, "profile", 0)
+        rows = summary[arm] = {}
+        for index, scenario in enumerate(SCENARIOS):
+            timed = [record["samples"][index] for record in workers[arm]]
+            fresh = [sample["fresh_ns"] for sample in timed]
+            session = [sample["session_ns"] for sample in timed]
+            profiled = profiled_worker["samples"][index]
+            rows[scenario] = {
+                "fresh_ns": fresh, "session_ns": session,
+                "fresh_median_ns": statistics.median(fresh) if fresh else None,
+                "session_median_ns": statistics.median(session) if session else None,
+                "pair_ratios": [s / f for s, f in zip(session, fresh)],
+                **{name: profiled[name] for name in (
+                    "functions", "function_entries", "c_bodies_reused", "c_bodies_emitted",
+                    "bundle_reused", "phases", "counters", "eligibility")}}
     report = {"format": FORMAT, "revision": revision, "git_status": status,
               "workload_sha256": WORKLOAD_SHA256, "rounds": rounds,
               "workload": {"files": len(inventory(WORKLOAD)),
@@ -278,28 +288,30 @@ def render(report):
              f"{workload['lines']} lines; {report['rounds']} paired rounds.",
              "Compile plus C emission in a warmed process; every session bundle "
              "matched a fresh compile.", ""]
-    scenarios = report["summary"]
-    lines += ["| Scenario | Fresh ms | Session ms | Session / fresh pairs | Functions | Entries | "
-              "C bodies reused / emitted |",
-              "| --- | ---: | ---: | --- | ---: | ---: | ---: |"]
-    for scenario, row in scenarios.items():
-        ratios = ", ".join(f"{ratio:.2f}" for ratio in row["pair_ratios"])
-        lines.append(
-            f"| {scenario} | {_ms(row['fresh_median_ns'])} | {_ms(row['session_median_ns'])} "
-            f"| {ratios} | {row['functions']} | {row['function_entries']} | "
-            f"{row['c_bodies_reused']} / {row['c_bodies_emitted']} |")
-    names = []
-    for row in scenarios.values():
-        names += [name for name in row["phases"] if name not in names]
-    lines += ["", "## Session phase time, exclusive ms (one profiled worker)", "",
-              "| Phase | " + " | ".join(scenarios) + " |",
-              "| --- | " + " | ".join("---:" for _ in scenarios) + " |"]
-    for name in names:
-        cells = [(_ms(row["phases"][name]["exclusive_ns"]) if name in row["phases"] else "")
-                 for row in scenarios.values()]
-        lines.append(f"| {name} | " + " | ".join(cells) + " |")
-    lines.append("")
-    eligibility = scenarios["unchanged"]["eligibility"]
+    for arm, scenarios in report["summary"].items():
+        lines += [f"## Arm `{arm}`", "",
+                  "| Scenario | Fresh ms | Session ms | Session / fresh pairs | Functions | "
+                  "Entries | C bodies reused / emitted | Bundle reused |",
+                  "| --- | ---: | ---: | --- | ---: | ---: | ---: | --- |"]
+        for scenario, row in scenarios.items():
+            ratios = ", ".join(f"{ratio:.2f}" for ratio in row["pair_ratios"])
+            lines.append(
+                f"| {scenario} | {_ms(row['fresh_median_ns'])} | "
+                f"{_ms(row['session_median_ns'])} | {ratios} | {row['functions']} | "
+                f"{row['function_entries']} | {row['c_bodies_reused']} / "
+                f"{row['c_bodies_emitted']} | {'yes' if row['bundle_reused'] else 'no'} |")
+        names = []
+        for row in scenarios.values():
+            names += [name for name in row["phases"] if name not in names]
+        lines += ["", f"### `{arm}` phase time, exclusive ms (one profiled worker)", "",
+                  "| Phase | " + " | ".join(scenarios) + " |",
+                  "| --- | " + " | ".join("---:" for _ in scenarios) + " |"]
+        for name in names:
+            cells = [(_ms(row["phases"][name]["exclusive_ns"]) if name in row["phases"] else "")
+                     for row in scenarios.values()]
+            lines.append(f"| {name} | " + " | ".join(cells) + " |")
+        lines.append("")
+    eligibility = report["summary"]["session"]["unchanged"]["eligibility"]
     lines += ["## Function reuse eligibility (unchanged request)", "",
               "| First rule that excludes the function | Functions |", "| --- | ---: |",
               *[f"| {gate} | {count} |" for gate, count in eligibility.items()], ""]

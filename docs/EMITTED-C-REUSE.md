@@ -31,6 +31,19 @@ the same `source`, `manifest`, `native_header`, `native_modules`, `native_entry`
 `compilation` field. Both methods finish checking the program and assembling
 the C bundle before returning.
 
+`emit()` also keeps its last bundle with the dependency manifest that produced
+it. A later `emit()` for the same entry path and profile reads every recorded
+source, repeats every recorded import search and hashes the runtime headers the
+C backend reads. When all of them match, it checks the compiler identity, with
+the session's strict or stat-guarded interpreter digest, and returns a copy of
+that bundle with `bundle_reused` set, without parsing or checking. Any
+difference, including a comment, a new file that shadows a builtin module or an
+unreadable source, runs the ordinary request. `compile()`, `build()` and a
+successful `emit()` of other inputs replace the retained bundle; a failed
+request keeps it. Pass `CEmissionSession(reuse_unchanged_bundle=False)` to
+measure per-function reuse on unchanged sources. `benchmark_edit_reuse.py`
+measures both arms on the aggregate workload in `benchmarks/edit-reuse/workload`.
+
 For repeated hosted native builds in one strict-bootstrap client, use the
 session build path. It keeps the C backend private through linking and returns
 only published artifact paths, the manifest, and reuse counters:

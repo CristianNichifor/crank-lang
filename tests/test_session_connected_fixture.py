@@ -33,7 +33,7 @@ class SessionConnectedFixtureTests(unittest.TestCase):
                 path = root / 'main.uni'
                 source = fixture.read_text()
                 path.write_text(source)
-                session = CEmissionSession()
+                session = CEmissionSession(reuse_unchanged_bundle=False)
 
                 def artifacts(backend):
                     c, manifest = backend.generate()

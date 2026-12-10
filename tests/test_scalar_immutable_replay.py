@@ -31,7 +31,7 @@ source = ('fn alpha(x:i32)->i32 { let n=x-1 return n }\n'
           'fn main()->i32 { return alpha(beta(1)) / 1 }\n')
 leaves = {'alpha', 'beta'}
 path.write_text(source)
-session = CEmissionSession()
+session = CEmissionSession(reuse_unchanged_bundle=False)
 
 
 def bundle(output):

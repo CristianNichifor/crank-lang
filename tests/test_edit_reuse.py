@@ -63,22 +63,27 @@ class EditReuseWorkloadTests(unittest.TestCase):
             self.assertTrue((Path(directory) / "out" / "report.md").read_text()
                             .startswith("# Edit-reuse measurement"))
         self.assertEqual(report["workload_sha256"], harness.WORKLOAD_SHA256)
-        scenarios = report["summary"]
-        self.assertEqual(tuple(scenarios), harness.SCENARIOS)
-        for scenario, row in scenarios.items():
-            self.assertEqual(row["fresh_ns"], [])
-            self.assertIn("resolution", row["phases"], scenario)
-            self.assertIn("unattributed", row["phases"], scenario)
-            self.assertEqual(sum(row["eligibility"].values()), row["functions"])
-        # The workload enables arena and authority emission, which keeps
-        # every C body out of fragment reuse.
-        self.assertEqual(scenarios["scalar-leaf-body"]["c_bodies_emitted"], 0)
-        self.assertEqual(scenarios["leaf-body"]["c_bodies_emitted"], 0)
-        self.assertEqual(scenarios["unchanged"]["c_bodies_reused"],
-                         scenarios["cold"]["c_bodies_emitted"])
-        eligibility = scenarios["unchanged"]["eligibility"]
-        self.assertEqual(eligibility["reusable"], scenarios["unchanged"]["function_entries"])
-        self.assertGreater(eligibility["non-scalar return"], eligibility["reusable"])
+        self.assertEqual(tuple(report["summary"]), tuple(harness.ARMS))
+        unchanged = {"unchanged", "unchanged-after-edit"}
+        for arm, scenarios in report["summary"].items():
+            self.assertEqual(tuple(scenarios), harness.SCENARIOS)
+            for scenario, row in scenarios.items():
+                reused = arm == "session+bundle" and scenario in unchanged
+                self.assertEqual(row["fresh_ns"], [])
+                self.assertEqual(row["bundle_reused"], reused, (arm, scenario))
+                self.assertEqual("resolution" in row["phases"], not reused, (arm, scenario))
+                self.assertEqual(row["counters"].get("session_bundle_hits", 0), int(reused))
+                self.assertIn("unattributed", row["phases"], scenario)
+                self.assertEqual(sum(row["eligibility"].values()), row["functions"])
+            # The workload enables arena and authority emission, which keeps
+            # every C body out of fragment reuse.
+            self.assertEqual(scenarios["scalar-leaf-body"]["c_bodies_emitted"], 0)
+            self.assertEqual(scenarios["leaf-body"]["c_bodies_emitted"], 0)
+            self.assertEqual(scenarios["unchanged"]["c_bodies_reused"],
+                             scenarios["cold"]["c_bodies_emitted"])
+            eligibility = scenarios["unchanged"]["eligibility"]
+            self.assertEqual(eligibility["reusable"], scenarios["unchanged"]["function_entries"])
+            self.assertGreater(eligibility["non-scalar return"], eligibility["reusable"])
 
 
 if __name__ == "__main__":

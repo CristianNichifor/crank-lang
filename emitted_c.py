@@ -3,9 +3,18 @@
 Use ``CEmissionSession`` to emit a C bundle, optionally with inspectable IR.
 Cached C fragments are keyed by trusted function generation identities and the
 complete function-name/mode environment used by emission.
+
+``emit`` also retains the last artifact-only bundle with the dependency
+manifest that produced it. A later ``emit`` whose every recorded input is
+unchanged returns that bundle without parsing or checking. Any difference falls
+back to the ordinary request.
 """
 from contextlib import contextmanager
+import copy
 from dataclasses import dataclass
+from hashlib import sha256
+from io import BytesIO, TextIOWrapper
+from pathlib import Path
 from incremental_functions import FunctionReuseSession, _EmissionIdentity, _SnapshotMode, _scalar
 
 
@@ -68,6 +77,52 @@ class _EmissionTransaction:
         self.eligible_bodies_emitted += 1
 
 
+# The C backend reads its runtime headers from beside its own source on every
+# emission. They are not Python sources, so the compiler identity does not
+# cover them; a retained bundle records every header there instead.
+_BACKEND_DATA = Path(__file__).resolve().parent
+
+
+def _backend_data():
+    return tuple((path.name, sha256(path.read_bytes()).hexdigest())
+                 for path in sorted(_BACKEND_DATA.glob("*.h")))
+
+
+def _inputs_unchanged(manifest, backend_data):
+    """Observe every recorded request input again, without parsing.
+
+    Discovery is a function of the entry path, each selected file's bytes and
+    each search predicate it evaluated. When all of them repeat, a fresh
+    discovery would record this same manifest, which is the identity
+    ``SemanticSession`` already accepts for a whole-program hit. The checks
+    mirror ``semantic_dependencies._manifest_for_loader``; an unreadable or
+    undecodable input is a miss, so the ordinary request reports it. The
+    caller checks the compiler identity afterwards.
+    """
+    try:
+        for probe in manifest.resolution_probes:
+            if Path(probe.path).is_file() != probe.is_file:
+                return False
+        for source in manifest.sources:
+            raw = Path(source.path).read_bytes()
+            if sha256(raw).hexdigest() != source.bytes_sha256:
+                return False
+            with TextIOWrapper(BytesIO(raw)) as stream:
+                text = stream.read()
+            if sha256(text.encode("utf-8")).hexdigest() != source.text_sha256:
+                return False
+        if str(Path(manifest.entry_path).resolve()) != manifest.resolved_entry:
+            return False
+        for edge in manifest.imports:
+            if str(Path(edge.requested_path).resolve()) != edge.resolved_path:
+                return False
+        if _backend_data() != backend_data:
+            return False
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 @dataclass(frozen=True, slots=True)
 class CEmission:
     source: str
@@ -77,6 +132,19 @@ class CEmission:
     native_entry: str
     body_hits: int
     eligible_bodies_emitted: int
+    bundle_reused: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class _Bundle:
+    # The dependency manifest, backend data and profile are the complete input
+    # identity of the request that produced this private copy; the session's
+    # pinned runtime owns the compiler identity.
+    manifest: object
+    backend_data: tuple
+    profile: str
+    emission: CEmission
+    bodies: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,14 +174,19 @@ class CEmissionBuild:
 
 class CEmissionSession:
     """Compile and emit through checked generations before returning mutable IR."""
-    def __init__(self, *, verify_executable_hash=False):
+    def __init__(self, *, verify_executable_hash=False, reuse_unchanged_bundle=True):
+        if type(reuse_unchanged_bundle) is not bool:
+            raise TypeError("reuse_unchanged_bundle must be a boolean")
         self._functions = FunctionReuseSession(verify_executable_hash=verify_executable_hash)
         self._bodies = {}
         self._environment = None
+        self._reuse_unchanged_bundle = reuse_unchanged_bundle
+        self._bundle = None
 
     def clear(self):
         self._bodies.clear()
         self._environment = None
+        self._bundle = None
         self._functions.clear()
 
     def close(self):
@@ -155,15 +228,48 @@ class CEmissionSession:
                 raise
         return stage, backend, source, manifest, transaction
 
-    def _commit_emission(self, transaction, replacement):
+    def _commit_emission(self, transaction, replacement, bundle=None):
         # Publish only after every function, prelude, module and manifest has
         # been generated successfully. Build callers delay this commit until
         # native linking and source/runtime freshness checks also succeed.
+        # Every commit replaces the retained bundle, so it always describes
+        # the program whose function entries are published beside it.
         self._functions._entries = replacement
         self._bodies = transaction.staged
         self._environment = transaction.environment
+        self._bundle = bundle
+
+    def _reuse_bundle(self, entry, profile):
+        from compiler_profile import active, phase
+        bundle = self._bundle
+        if (bundle is None or type(profile) is not str or bundle.profile != profile
+                or str(Path(entry).absolute()) != bundle.manifest.entry_path):
+            return None
+        with phase("session bundle revalidation"):
+            if not _inputs_unchanged(bundle.manifest, bundle.backend_data):
+                return None
+            # The inputs were observed first: a changed compiler invalidates
+            # the session here, exactly as it would at an ordinary request,
+            # with the session's strict or stat-guarded executable digest.
+            with self._guard_runtime():
+                self._functions._validate()
+            emission = bundle.emission
+            result = CEmission(emission.source, copy.deepcopy(emission.manifest),
+                               emission.native_header, dict(emission.native_modules),
+                               emission.native_entry, bundle.bodies, 0, True)
+        profiler = active()
+        if profiler is not None:
+            profiler.add_counter("session_bundle_hits")
+        return result
 
     def _emit_bundle(self, entry, *, profile, snapshot_mode, _allow_parser_replay=False):
+        retain = self._reuse_unchanged_bundle and snapshot_mode is _SnapshotMode.OMIT
+        backend_data = None
+        if retain:
+            try:
+                backend_data = _backend_data()
+            except OSError:
+                retain = False
         stage, backend, source, manifest, transaction = self._emit(
             entry, profile=profile, snapshot_mode=snapshot_mode,
             _allow_parser_replay=_allow_parser_replay)
@@ -176,14 +282,34 @@ class CEmissionSession:
             # refresh compiler identity after emission before publishing caches.
             with self._guard_runtime():
                 self._functions._validate()
-        self._commit_emission(transaction, stage.entries)
+        bundle = None
+        if retain and type(result) is CEmission and stage.manifest is not None:
+            # Stage the private copy before the commit so a failed copy
+            # publishes nothing. The caller keeps its own mutable dicts. A
+            # header that changed while the backend read it retains nothing.
+            try:
+                retain = _backend_data() == backend_data
+            except OSError:
+                retain = False
+            if retain:
+                bundle = _Bundle(stage.manifest, backend_data, profile, CEmission(
+                    source, copy.deepcopy(manifest), backend.native_header,
+                    dict(backend.native_modules), backend.native_entry, 0, 0),
+                    len(transaction.staged))
+        self._commit_emission(transaction, stage.entries, bundle)
         return result
 
     def compile(self, entry, *, profile="hosted"):
         return self._emit_bundle(entry, profile=profile, snapshot_mode=_SnapshotMode.DEFERRED)
 
     def emit(self, entry, *, profile="hosted"):
-        """Return the complete C bundle without exposing IR or capturing new final snapshots."""
+        """Return the complete C bundle without exposing IR or capturing new final snapshots.
+
+        An unchanged request returns the retained bundle with ``bundle_reused``.
+        """
+        reused = self._reuse_bundle(entry, profile)
+        if reused is not None:
+            return reused
         return self._emit_bundle(entry, profile=profile, snapshot_mode=_SnapshotMode.OMIT,
                                  _allow_parser_replay=True)
 

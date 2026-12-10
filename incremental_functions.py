@@ -569,6 +569,7 @@ class _StagedFunctions:
     ir: object
     entries: dict
     compilation: FunctionCompilation | None
+    manifest: object = None
 
 
 class FunctionReuseSession:
@@ -705,7 +706,7 @@ class FunctionReuseSession:
                     len(eligible), transaction.body_checks, transaction.body_skips,
                     transaction.ownership_checks, transaction.ownership_skips,
                     len(missing), transaction.source_body_skips)
-            return _StagedFunctions(ir, replacement, compilation)
+            return _StagedFunctions(ir, replacement, compilation, after)
         except CompilerDrift:
             self.close()
             raise
