@@ -67,6 +67,8 @@ class ExpressionProgramTests(unittest.TestCase):
     def test_native(self):
         dest = self.folder / 'native'
         build(self.ir, dest, target='native', optimize=True)
+        # A scalar mut parameter is exclusive for the call (SPEC.md static rules).
+        self.assertIn('uni_u64 *restrict arg_pos', (dest / 'module.c').read_text())
         self.verify_protocol([dest / 'program'])
 
     @unittest.skipUnless(shutil.which('clang') and shutil.which('node'), 'Clang and Node required')

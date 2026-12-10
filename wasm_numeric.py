@@ -5,9 +5,10 @@ Unsigned values use the corresponding Wasm integer bit pattern. Helpers have no
 imports, memory, or calls. `code` leaves one result on the stack and excludes the
 function's final end; `locals` excludes parameters. Failed checks trap.
 
-Wasm integer arithmetic wraps, shifts mask counts, and float division permits
-zero: these instructions need explicit language checks. Signed rem and trapping
-float conversions already have the desired minimum/-1 and truncation semantics.
+Wasm integer arithmetic wraps and shifts mask counts: these instructions need
+explicit language checks. Float arithmetic is IEEE 754 in both the language and
+Wasm, division by zero included. Signed rem and trapping float conversions
+already have the desired minimum/-1 and truncation semantics.
 Reference: https://webassembly.github.io/spec/core/exec/numerics.html
 """
 from dataclasses import dataclass
@@ -193,13 +194,8 @@ def arithmetic(op: str, type_name: str) -> Helper:
     checks = {check.kind: check for check in plan.checks}
     suffix = "s" if ty.signed else "u"
     if ty.signed is None:
-        code = b""
-        if C.DIVISION_ZERO in checks:
-            code += _trap(_compare_const(w, "eq", 1, 0.0))
         instruction = {"+": "add", "-": "sub", "*": "mul", "/": "div"}[op]
-        if not code:
-            return _plain((w, w), w, _op(f"{w}.{instruction}"))
-        return Helper((w, w), w, (), code + _binary(w, instruction))
+        return _plain((w, w), w, _op(f"{w}.{instruction}"))
     if C.SHIFT_COUNT in checks:
         # Unsigned comparison rejects negative counts as well as width or above.
         code = _trap(_compare_const(w, "ge_u", 1, checks[C.SHIFT_COUNT].bounds.upper))
