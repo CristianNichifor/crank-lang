@@ -1,0 +1,3 @@
+// expect: E220
+trait Default { fn make() -> Self }
+fn main() {}

@@ -196,7 +196,8 @@ class Node:
     def dump(self):
         def clean(v):
             if isinstance(v, Node): return v.dump()
-            if isinstance(v, list): return [clean(x) for x in v]
+            if isinstance(v, (list, tuple)): return [clean(x) for x in v]
+            if isinstance(v, Token): return {"line": v.line, "column": v.col, "file": v.file}
             if isinstance(v, dict): return {k: clean(x) for k, x in v.items()}
             if isinstance(v, (Ty, affine.Affine)): return str(v)
             return v
@@ -237,6 +238,12 @@ BUFFER_TYPE_OPERANDS = {"buffer", "buffer_reserve", "slab_reserve"}
 SLAB_INTRINSICS = {"slab_reserve", "slab_push", "slab_clear", "id_index"}
 # Checker membership tests on hot paths; spelled once instead of per call.
 _SCALAR_NAMES = frozenset(NUMBERS | {"bool"})
+WRAPPING_INTEGERS = frozenset({"i32", "i64", "u8", "u32", "usize"})
+ATOMIC_CELL_TYPES = WRAPPING_INTEGERS | {"bool", "u64"}
+ATOMIC_ORDERS = frozenset({"relaxed", "seq_cst", "acquire", "release", "acq_rel"})
+ATOMIC_SAFE_ORDERS = frozenset({"relaxed", "seq_cst"})
+_ATOMIC_OPERATION_NAME = re.compile(r"(load|store|swap|compare_exchange|wrapping_add)$")
+_ATOMIC_ORDER_TYPE = re.compile(r"(^|_)Order$")
 _PRINTABLE_SCALARS = frozenset(NUMBERS | {"bool", "str"})
 _INTEGER_NAMES = frozenset(NUMBERS - {"f32", "f64"})
 _NUMERIC_LITERAL_TYPES = frozenset({int, float})
@@ -404,7 +411,7 @@ _FIXED_SPELLINGS = (
     "else", "enum", "export", "extern", "false", "fn", "for", "if", "import",
     "in", "keypolicy", "let", "module", "move", "mut", "or", "private", "ref",
     "return", "test", "true", "try", "type", "unsafe", "while",
-    "allocator", "defer", "match", "using", "where", "with",
+    "allocator", "defer", "match", "using", "where", "with", "trait", "impl",
 )
 # The same alternatives without names: findall then returns plain spellings,
 # which are contiguous because "bad" takes any other character. The kind is
@@ -562,13 +569,18 @@ class Parser:
                 self.diagnostics.append(e.diagnostic)
                 nodes.append(Node("error", e.diagnostic.token))
                 if self.pos == start: self.take()
-                while self.t.kind != "eof" and self.t.text not in {"fn", "extern", "export", "type", "enum", "context", "test", "module", "import", "keypolicy"}: self.take()
-        return Node("program", self.tokens[0], children=nodes)
+                while self.t.kind != "eof" and self.t.text not in {"fn", "extern", "export", "type", "enum", "context", "test", "module", "import", "keypolicy", "trait", "impl"}: self.take()
+        from traits import expand
+        attrs = {}
+        return Node("program", self.tokens[0], children=expand(nodes, self.diagnostics, attrs), attrs=attrs)
     def decl(self):
         t = self.take()
         if t.text == "keypolicy":
             from key_policies import parse_declaration
             return parse_declaration(self, t)
+        if t.text in {"trait", "impl"}:
+            import traits
+            return traits.parse_trait(self, t) if t.text == "trait" else traits.parse_impl(self, t)
         if t.text in {"module", "import"}:
             parts = []
             while self.t.kind != "eof" and self.t.line == t.line: parts.append(self.take().text)
@@ -581,7 +593,7 @@ class Parser:
                 if scope.text != "core": raise Fault("E002", "The only export scope is export(core)", scope)
                 self.expect(")")
             n = self.decl()
-            if n.kind not in {"fn", "foreign_allocator", "type", "context", "enum"}: raise Fault("E002", "Only functions, allocator descriptors, types, enums, and contexts can be exported", t)
+            if n.kind not in {"fn", "foreign_allocator", "type", "context", "enum", "trait"}: raise Fault("E002", "Only functions, allocator descriptors, types, enums, contexts, and traits can be exported", t)
             n.attrs["export"] = True
             if scope is not None:
                 if n.kind != "fn": raise Fault("E002", "Only functions can use export(core)", t)
@@ -646,14 +658,23 @@ class Parser:
             self.expect(")")
             ret = self.typ() if self.accept("->") else VOID
             using = self.ident().text if self.accept("using") else None
-            constraints = []
+            constraints, bounds = [], {}
             if self.accept("where"):
-                constraints.append(self.expr(record=False))
-                while self.accept(","): constraints.append(self.expr(record=False))
+                while True:
+                    # Name ":" Trait is a bound; anything else stays an affine constraint.
+                    if self.t.kind == "id" and self.tokens[self.pos + 1].text == ":":
+                        from traits import parse_bound
+                        parse_bound(self, bounds)
+                    else: constraints.append(self.expr(record=False))
+                    if not self.accept(","): break
             attrs = {"params": params, "return": ret, "using": using, "constraints": constraints}
+            if bounds: attrs["bounds"] = bounds
             if foreign:
                 self.expect(";")
                 attrs.update(foreign=True, foreign_abi="C", c_symbol=name)
+                return Node("fn", t, name, attrs=attrs)
+            if getattr(self, "in_trait", False):
+                if self.t.text == "{": raise Fault("E220", "Default trait methods are not supported yet", self.t)
                 return Node("fn", t, name, attrs=attrs)
             return Node("fn", t, name, self.block(), attrs)
         if t.text == "test":
@@ -901,10 +922,37 @@ class Checker:
     def check_private_construction(self, declaration, node):
         if declaration.kind == "type" and any(f.attrs.get("private") for f in declaration.children) \
                 and not self.same_module(declaration):
-            self.fail("E206", f"{self.display(declaration)} has private fields and cannot be constructed here", node,
+            self.fail(self.private_code(declaration), f"{self.display(declaration)} has private fields and cannot be constructed here", node,
                       "Construct it through the declaring module's functions.")
+    @staticmethod
+    def private_code(declaration):
+        """A base:atomic cell's value is reachable only through its operations (E764)."""
+        return "E764" if declaration.attrs.get("base_atomic") else "E206"
+    def reject_cell_copy(self, source, ty):
+        """A copy of a cell would be a non-atomic read of it (E761); move or construct one instead."""
+        if source.kind not in {"name", "field", "index"} or not self.exposes_private(ty): return
+        hidden = self.exposes_private(ty)
+        if hidden.attrs.get("base_atomic"):
+            self.fail("E761", f"{self.display(hidden)} cannot be copied", source,
+                      "Move it with move, or borrow it as a call argument.")
+    def check_atomic_orders(self, fn, params, args):
+        """Orderings are compile-time Order members valid for the operation (E762, E763)."""
+        operation = _ATOMIC_OPERATION_NAME.search(fn.value)
+        for p, arg in zip(params, args):
+            if not _ATOMIC_ORDER_TYPE.search(p.attrs["type"].name) or arg.kind == "variant": continue  # variant: already checked
+            member = arg.children[0] if arg.kind == "call" and len(arg.children) == 1 else None
+            if member is None or member.kind != "member" or member.children[0].kind != "name":
+                self.fail("E762", "An ordering must be written as a constant Order member, such as Order.seq_cst()", arg)
+            order = member.value
+            if order not in ATOMIC_ORDERS: continue  # the enum check reports an unknown member
+            if order not in ATOMIC_SAFE_ORDERS and not self.unsafe_depth:
+                self.fail("E763", f"Order.{order} requires unsafe; safe code uses Order.relaxed() or Order.seq_cst()", arg)
+            invalid = {"load": {"release", "acq_rel"}, "store": {"acquire", "acq_rel"}}.get(operation and operation.group(1), set())
+            if operation and operation.group(1) == "compare_exchange" and p.value == "failure": invalid = {"release", "acq_rel"}
+            if order in invalid:
+                self.fail("E763", f"Order.{order} is not valid for {operation.group(1)}", arg)
     def exposes_private(self, ty):
-        """True if comparing or printing ty would reveal another module's private fields."""
+        """The declaration whose private fields comparing or printing ty would reveal, else None."""
         seen, pending = set(), [ty]
         while pending:
             t = pending.pop()
@@ -916,9 +964,9 @@ class Checker:
                 self.nominal_declaration(t) if t.args and t.name in self.data.templates else None)
             if declaration is None: continue
             if any(f.attrs.get("private") for f in declaration.children) and not self.same_module(declaration):
-                return True
+                return declaration
             pending.extend(f.attrs["type"] for f in declaration.children)
-        return False
+        return None
     def nominal_declaration(self, ty, node=None):
         if ty.args and ty.name in self.data.templates:
             declaration = self.data.symbolic_declaration(ty, node or self.current, self.generics)
@@ -1215,6 +1263,8 @@ class Checker:
                 else:
                     self.records[n.value] = n
                     if n.kind == "context": self.contexts[n.value] = n
+        from traits import index
+        self.trait_methods, self.trait_dispatch = index(self)
         foreign_symbols = {}
         for fn in self.functions.values():
             if not fn.attrs.get("foreign"):
@@ -1291,8 +1341,13 @@ class Checker:
                 self.assumptions = []
                 try:
                     if n.attrs.get("foreign"):
+                        for typed in (*params, n):
+                            hidden = self.exposes_private(typed.attrs["type" if typed is not n else "return"])
+                            if hidden is not None and hidden.attrs.get("base_atomic"):
+                                self.fail("E768", "An atomic cell cannot cross the C ABI", typed)
                         validate_foreign_declaration(n)
                         continue
+                    if n.attrs.get("trait_dispatch"): continue
                     self.assumptions = affine.constraints(n.attrs.get("constraints", []), self.integer_params)
                     for condition in self.assumptions:
                         if not condition.terms and condition.constant < 0: self.fail("E182", "Unsatisfied compile-time constraint", n)
@@ -1424,7 +1479,7 @@ class Checker:
         missing = sorted(names - set(pattern))
         if missing: self.fail("E103", f"Expected fields {', '.join(sorted(names))}; missing {', '.join(missing)}", n)
         if any(f.attrs.get("private") for f in declaration.children) and not self.same_module(declaration):
-            self.fail("E206", f"{self.display(declaration)} has private fields and cannot be destructured here", n)
+            self.fail(self.private_code(declaration), f"{self.display(declaration)} has private fields and cannot be destructured here", n)
         root = source.children[0] if source.kind == "prefix" and source.value == "move" else source
         bindings = []
         for field in declaration.children:  # declaration order, whatever the pattern order
@@ -1458,6 +1513,7 @@ class Checker:
                 self.fail("E170", "Local views are read-only; bind them with let", n)
             if want.name in {"void", "Type"}: self.fail("E103", "A binding must have a runtime value type", n)
             self.expect_type(want, ty, n.children[0])
+            self.reject_cell_copy(init, ty)
             if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
             self.scopes[-1][n.value] = Binding(want, n.attrs["mutable"])
             n.attrs["resolved"] = want
@@ -1467,6 +1523,7 @@ class Checker:
             left, right = n.children
             ty = self.expr(left); self.mutable(left)
             self.expect_type(ty, self.expr(right), right)
+            self.reject_cell_copy(right, ty)
             if n.value != "=" and ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Compound assignment requires numeric operands", n)
         elif n.kind == "return":
             got = (self.typed_constant(n.children[0], self.ret.elem if self.ret.name == "error" else self.ret)
@@ -1648,7 +1705,7 @@ class Checker:
                 f = next((f for f in declaration.children if f.value == n.value), None)
                 if f:
                     if f.attrs.get("private") and not self.same_module(declaration):
-                        self.fail("E206", f"Field {n.value} of {self.display(declaration)} is private to its module", n,
+                        self.fail(self.private_code(declaration), f"Field {n.value} of {self.display(declaration)} is private to its module", n,
                                   "Use the module's exported functions instead.")
                     return f.attrs["type"]
             self.fail("E107", f"Type {base} has no field {n.value}", n)
@@ -1723,8 +1780,9 @@ class Checker:
                 self.expect_type(at.elem, bt, b); return at.elem
             if n.value in {"==", "!="} and any(borrowed_type(t) for t in (at, bt)):
                 self.fail('E172', 'Borrowed descriptors have no equality or identity operation; inspect their pointees', n)
-            if n.value in {"==", "!="} and any(self.exposes_private(ty) for ty in (at, bt)):
-                self.fail("E206", "Cannot compare values that expose another module's private fields", n)
+            hidden = self.exposes_private(at) or self.exposes_private(bt) if n.value in {"==", "!="} else None
+            if hidden:
+                self.fail(self.private_code(hidden), "Cannot compare values that expose another module's private fields", n)
             if n.value in {"==", "!="} and any(
                     self.contains_owning_buffer(ty, include_bytebuf=True) for ty in (at, bt)):
                 self.fail("E122", "Cannot compare values containing ByteBuf or owning buffer elements", n)
@@ -1736,6 +1794,8 @@ class Checker:
             self.expect_type(at, bt, b)
             if n.value in {"and", "or"}: self.expect_type(BOOL, at, a); return BOOL
             if n.value in {"==", "!="}: return BOOL
+            if at.name in self.current.attrs.get("bounds", {}):
+                self.fail("E225", f"Operator {n.value} is not provided by the bounds of {at.name}", n)
             if n.value in {"<", "<=", ">", ">="}:
                 if at.name not in NUMBERS and at.name not in self.generics: self.fail("E103", "Ordering requires numbers", n)
                 return BOOL
@@ -1780,6 +1840,9 @@ class Checker:
                 if args: self.expect_type(payload,self.expr(args[0]),args[0])
                 n.attrs.update({"enum_constructor":owner_type if owner_type.args else owner,"tag":tag})
                 return owner_type
+        if self.trait_dispatch and callee.kind == "member":
+            from traits import resolve_call
+            resolve_call(self, n)
         name, args = self.call_parts(n)
         n.attrs["callee"] = name
         from key_policies import INTRINSICS, check_call
@@ -2010,7 +2073,13 @@ class Checker:
         if name in {"wrapping_add", "wrapping_mul"}:
             # Modular u64 arithmetic for hashing; every other integer operator traps on overflow.
             if len(args) != 2: self.fail("E108", f"{name} expects two u64 operands", n)
-            for arg in args: self.expect_type(Ty("u64"), self.value_expr(arg), arg)
+            first = self.value_expr(args[0])
+            if name == "wrapping_add" and (first.name in WRAPPING_INTEGERS or first.name in self.generics):
+                # Every integer width wraps modulo its own size (atomic.wrapping_add needs i32, u8, ...).
+                self.expect_type(first, self.value_expr(args[1]), args[1])
+                return first
+            self.expect_type(Ty("u64"), first, args[0])
+            self.expect_type(Ty("u64"), self.value_expr(args[1]), args[1])
             return Ty("u64")
         if name in {"load_u64_le", "load_u32_le"}:
             # An unaligned little-endian read; traps unless at + width <= bytes.len.
@@ -2025,8 +2094,9 @@ class Checker:
                 self.fail('E172', 'Inspect a borrowed result before formatting or comparing it', n)
             if name in {"print", "assert_eq"}:
                 for arg, ty in zip(args, types):
-                    if self.exposes_private(ty):
-                        self.fail("E206", "Cannot print or compare values that expose another module's private fields", arg)
+                    hidden = self.exposes_private(ty)
+                    if hidden:
+                        self.fail(self.private_code(hidden), "Cannot print or compare values that expose another module's private fields", arg)
             if name == "print":
                 for arg, ty in zip(args, types):
                     if is_id(ty): self.fail("E249", "An Id is not a number: print id_index(id)", arg)
@@ -2058,6 +2128,7 @@ class Checker:
             self.fail("E112", "Capability call overlaps mutable iteration of a context field", n)
         params = fn.attrs["params"]
         if len(params) != len(args): self.fail("E108", f"{name} expects {len(params)} arguments, found {len(args)}", n)
+        if fn.attrs.get("base_atomic") and not self.same_module(fn): self.check_atomic_orders(fn, params, args)
         mapping, accesses = {}, []
         for p, arg in zip(params, args):
             if p.attrs["comptime"]:
@@ -2073,8 +2144,15 @@ class Checker:
                 self.data.check_argument(argument_type, self.generics, arg)
                 argument_type = self.resolve_data_type(argument_type, arg)
                 self.valid_type(argument_type, arg)
+                if fn.attrs.get("base_atomic") and not self.same_module(fn) \
+                        and argument_type.name not in ATOMIC_CELL_TYPES and argument_type.name not in self.generics:
+                    self.fail("E760", f"atomic.Cell({argument_type}) is not allowed", arg,
+                              "A cell holds bool or an integer of at most 64 bits.")
                 arg.attrs["comptime_type"] = argument_type
                 mapping[p.value] = argument_type
+                if fn.attrs.get("bounds"):
+                    from traits import check_bound
+                    check_bound(self, fn, p, argument_type, arg)
                 continue
             explicit = arg.kind == "prefix" and arg.value == "mut"
             actual = arg.children[0] if explicit else arg

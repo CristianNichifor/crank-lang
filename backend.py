@@ -48,6 +48,9 @@ __int128 __multi3(__int128 a, __int128 b) {
 #endif"""
 PYCTYPES = {"i32": ctypes.c_int32, "u32": ctypes.c_uint32, "i64": ctypes.c_int64, "u64": ctypes.c_uint64, "usize": ctypes.c_uint64, "u8": ctypes.c_uint8, "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
 
+_ATOMIC_OPERATION = re.compile(r"__(load|store|swap|compare_exchange|wrapping_add)__ct_\d+$")
+_WRAP_UNSIGNED = {"i32": "uni_u32", "u32": "uni_u32", "u8": "uni_u8", "i64": "uni_u64", "u64": "uni_u64", "usize": "uni_u64"}
+
 class CBackend:
     def __init__(self, checker, *, profile="hosted", _function_emission_reuse=None,
                  _owned_lowering=False):
@@ -233,6 +236,34 @@ class CBackend:
         result = self.ctype(fn.attrs['return'])
         if fn.value in self.internal_results: result = f"UNI_IRES({result})"
         return f"{linkage}{result} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
+    def atomic_body(self, fn, signature):
+        """Native C11 body of a base:atomic operation on the cell's storage, else None."""
+        match = _ATOMIC_OPERATION.search(fn.value)
+        if not fn.attrs.get("base_atomic") or match is None or fn.value in self.internal_results: return None
+        params = {p.value: p for p in fn.attrs["params"]}
+        target = params["target"]
+        typed = params.get("value") or params.get("expected")
+        value_type = self.ctype(typed.attrs["type"] if typed else fn.attrs["return"])
+        by_pointer = target.attrs["mutable"] or target.attrs.get("readonly")
+        storage = "&arg_target->f_value" if by_pointer else "&arg_target.f_value"
+        cell = f"({'const ' if target.attrs.get('readonly') else ''}_Atomic {value_type} *){storage}"
+        # Order.relaxed is the first variant (tag 1); every other member is at least seq_cst-safe.
+        def order(name): return f"(arg_{name}.tag == 1 ? memory_order_relaxed : memory_order_seq_cst)"
+        operation = match.group(1)
+        if operation == "load": return f"return atomic_load_explicit({cell}, {order('order')});"
+        if operation == "store": return f"atomic_store_explicit({cell}, arg_value, {order('order')});"
+        if operation == "swap": return f"return atomic_exchange_explicit({cell}, arg_value, {order('order')});"
+        if operation == "wrapping_add": return f"return atomic_fetch_add_explicit({cell}, arg_value, {order('order')});"
+        result = self.ctype(fn.attrs["return"])
+        return (f"{value_type} observed = arg_expected; "
+                f"uni_u8 swapped = atomic_compare_exchange_strong_explicit({cell}, &observed, arg_desired, "
+                f"{order('success')}, {order('failure')}); "
+                f"return ({result}){{.f_swapped=swapped, .f_observed=observed}};")
+    def lower_atomic(self, signature, body, atomic):
+        """C11 stdatomic.h on native; Wasm memory is not shared, so it keeps the plain body."""
+        self.atomic_header = True
+        plain = body.removeprefix(signature).lstrip("\n")
+        return f"{signature}\n#ifndef __wasm__\n{{ {atomic} }}\n#else\n{plain}\n#endif"
     def internal_call(self, name, call):
         if name not in self.internal_results: return call
         ty = self.ir.functions[name].attrs["return"]
@@ -894,7 +925,8 @@ class CBackend:
         if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, self.eager(args), ty, args)
         if name in {"wrapping_add", "wrapping_mul"}:
             a, b = self.eager(args)
-            return self.temporary(ty, f"(uni_u64)((uni_u64)({a}) {'+' if name == 'wrapping_add' else '*'} (uni_u64)({b}))")
+            unsigned = _WRAP_UNSIGNED.get(ty.name, "uni_u64") if name == "wrapping_add" else "uni_u64"
+            return self.temporary(ty, f"({self.ctype(ty)})(({unsigned})({a}) {'+' if name == 'wrapping_add' else '*'} ({unsigned})({b}))")
         if name in {"load_u64_le", "load_u32_le"}:
             width = 8 if name == "load_u64_le" else 4
             source, at = self.eager(args)
@@ -1485,6 +1517,7 @@ class CBackend:
 
     def generate(self):
         signatures = [self.signature(fn) + ";" for fn in self.ir.functions.values()]
+        self.atomic_header = False
         bodies = []
         native_modules = {}
         emission_environment = None
@@ -1549,6 +1582,9 @@ class CBackend:
             if self._function_emission_reuse is not None:
                 emitted_helpers = set(self.helpers)
                 self.helpers = helper_accumulator | emitted_helpers
+            atomic = self.atomic_body(fn, signature)
+            if atomic is not None:
+                body = self.lower_atomic(signature, body, atomic)
             bodies.append(body)
             module = str(fn.token.file or "<memory>")
             native_modules.setdefault(module, []).append((fn, body, signature))
@@ -1613,6 +1649,9 @@ class CBackend:
                 parameter_text = ", ".join(parameters) or "void"
                 prototypes[fn.attrs["c_symbol"]] = f"extern {foreign_types[str(fn.attrs['return'])]} {fn.attrs['c_symbol']}({parameter_text});"
             header += "\n".join(prototypes.values()) + "\n"
+        if self.atomic_header:
+            # Only programs that use base:atomic see the C11 header.
+            header += "\n#ifndef __wasm__\n#include <stddef.h>\n#include <stdatomic.h>\n#endif\n"
         if self.provider_enabled:
             header += "\n" + "\n".join(f"extern const uni_allocator_provider_v1 {n.attrs['c_symbol']};" for n in self.native_providers.values()) + "\n"
         prelude=header+"\n"+"\n".join(v[1] for v in self.types.values())+"\n"+self.layout_assertions()+"\n"+self.access_helpers()+"\n"+self.helper_source()+"\n"

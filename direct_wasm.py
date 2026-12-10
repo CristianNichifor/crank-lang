@@ -770,6 +770,8 @@ class FunctionEmitter:
                 return code + local_get(at) + OP["i32.wrap_i64"] + OP["i32.add"] + memory_op("i64.load" if width == 8 else "i32.load")
             if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, args, ty)
             code = self.eager(args)
+            if name == "wrapping_add" and ty.name in {"i32", "u32", "u8"}:
+                return code + OP["i32.add"] + (const(255, "i32") + OP["i32.and"] if ty.name == "u8" else b"")
             if name in {"wrapping_add", "wrapping_mul"}: return code + OP["i64.add" if name == "wrapping_add" else "i64.mul"]
             if name in self.backend.functions: return code + call(self.backend.functions[name])
             if name == "identity_token": return self.backend.emit_identity_token()

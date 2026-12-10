@@ -1,0 +1,55 @@
+module base.atomic
+
+import base.wrapping.{sum}
+
+// Single-threaded S1 surface of docs/ATOMICS-DESIGN.md section 3. With no
+// threads, every ordering is equivalent to a plain access, so these bodies
+// are the reference semantics for all four backends.
+
+// acquire, release and acq_rel need unsafe (E763); natively each one
+// lowers to seq_cst, which is at least as strong.
+export enum Order { relaxed, seq_cst, acquire, release, acq_rel }
+
+// The value is private: only this module's operations may touch it (E764).
+export type Cell(comptime T: Type) {
+    private value: T
+}
+
+export type Exchanged(comptime T: Type) {
+    swapped: bool,
+    observed: T
+}
+
+export fn cell(comptime T: Type, value: T) -> Cell(T) {
+    return Cell(T) { value: value }
+}
+
+export fn load(comptime T: Type, target: ref Cell(T), order: Order) -> T {
+    return target.value
+}
+
+export fn store(comptime T: Type, target: mut Cell(T), value: T, order: Order) {
+    target.value = value
+}
+
+export fn swap(comptime T: Type, target: mut Cell(T), value: T, order: Order) -> T {
+    let previous = target.value
+    target.value = value
+    return previous
+}
+
+export fn compare_exchange(comptime T: Type, target: mut Cell(T), expected: T, desired: T,
+                           success: Order, failure: Order) -> Exchanged(T) {
+    let observed = target.value
+    if observed == expected {
+        target.value = desired
+        return Exchanged(T) { swapped: true, observed: observed }
+    }
+    return Exchanged(T) { swapped: false, observed: observed }
+}
+
+export fn wrapping_add(comptime T: Type, target: mut Cell(T), value: T, order: Order) -> T {
+    let previous = target.value
+    target.value = sum(T, previous, value)
+    return previous
+}
