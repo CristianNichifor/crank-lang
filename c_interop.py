@@ -16,7 +16,7 @@ POINTER_LAYOUT = (8, 8)
 # base:c operations; the import binds the c namespace to these symbols.
 C_INTRINSIC_PREFIX = "@c."
 C_OPERATIONS = ("function_of", "non_null", "null", "size_of", "align_of", "pointer_of", "cast", "read",
-                "write", "offset")
+                "write", "offset", "errno")
 # Operations folded into a cast node that the backend lowers to one C expression.
 C_EXPRESSION_ATTRS = ("c_non_null", "c_pointer_of", "c_cast", "c_read", "c_write", "c_offset")
 _UNSAFE_OPERATIONS = ("pointer_of", "cast", "read", "write", "offset")
@@ -345,12 +345,40 @@ def check_unsafe_c_operation(checker, n, operation, args, c_records):
     return pointee
 
 
+def calls_foreign(checker, statement):
+    """Whether a statement makes a direct foreign call (outside nested blocks)."""
+    pending = [statement]
+    while pending:
+        node = pending.pop()
+        if node.kind == "call":
+            fn = checker.functions.get(node.attrs.get("callee"))
+            if fn is not None and fn.attrs.get("foreign"): return True
+        pending.extend(child for child in node.children if child is not None)
+    return False
+
+
+def check_errno(checker, n, args):
+    """c.errno(): the thread's errno, read right after the call it reports on (E219)."""
+    if args:
+        checker.fail("E108", "c.errno expects no arguments", n)
+    if not checker.unsafe_depth:
+        checker.fail("E375", "c.errno requires a lexical unsafe block", n)
+    previous = checker.previous_statement
+    if previous is None or not calls_foreign(checker, previous):
+        checker.fail("E219", "c.errno must directly follow the foreign call it reports on", n,
+                     "Read it in the statement after the call, or in the first statement of its failure branch.")
+    n.kind, n.value, n.children, n.attrs = "c_errno", None, [], {"type": Ty("i32")}
+    return Ty("i32")
+
+
 def check_c_operation(checker, n, operation, args):
     """Check a base:c call: c.null(T), c.non_null(p), c.function_of(name)."""
     from frontend import type_operand, plain_pointee
     c_records = c_layout_records(checker.records)
     if operation in _UNSAFE_OPERATIONS:
         return check_unsafe_c_operation(checker, n, operation, args, c_records)
+    if operation == "errno":
+        return check_errno(checker, n, args)
     if len(args) != 1:
         checker.fail("E108", f"c.{operation} expects 1 argument", n)
     if operation == "null":

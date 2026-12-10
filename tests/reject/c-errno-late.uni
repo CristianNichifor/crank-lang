@@ -1,0 +1,16 @@
+// expect: E219
+import "base:c"
+
+extern "C" fn fail_with(code: i32) -> i32;
+
+fn probe(code: i32) -> i32 {
+    unsafe {
+        let status = fail_with(code)
+        let doubled = status * 2
+        return c.errno()
+    }
+}
+
+fn main() -> i32 {
+    return 0
+}

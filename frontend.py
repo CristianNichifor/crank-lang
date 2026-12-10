@@ -985,6 +985,7 @@ class Checker:
         self.pointer_operand = 0
         # True while a callback's C signature is checked (c_interop).
         self.c_boundary = False
+        self.previous_statement = None
         self.current = None
         self.instances = set()
         self.active_iteration = set()
@@ -1416,6 +1417,7 @@ class Checker:
         for n in self.program.children:
             if n.kind in {"fn", "test"}:
                 self.scopes = [{}]; self.caps = []; self.loop = 0; self.unsafe_depth = 0
+                self.previous_statement = None
                 self.active_iteration = set()
                 self.current = n
                 self.ret = n.attrs.get("return", VOID)
@@ -1487,8 +1489,12 @@ class Checker:
         return False
     def block(self, body):
         self.scopes.append({})
+        # The statement before this one; a nested block's first statement
+        # inherits it so c.errno can sit on a failure branch (E219).
+        inherited = self.previous_statement
         try:
-            for n in body:
+            for index, n in enumerate(body):
+                self.previous_statement = body[index - 1] if index else inherited
                 try: self.stmt(n)
                 except Fault as e: self.diagnostics.append(e.diagnostic)
         finally: self.scopes.pop()
@@ -1826,6 +1832,7 @@ class Checker:
                 n.attrs["borrowed_projection"] = True
                 if source.attrs.get("alias_mut"): n.attrs["alias_mut"] = True
             return base.elem
+        if k == "c_errno": return n.attrs["type"]
         if k in ("c_null", "c_function"):
             # Folded base:c operands (c_interop.check_c_operation).
             if not self.pointer_operand:

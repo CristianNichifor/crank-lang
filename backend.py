@@ -448,6 +448,7 @@ class CBackend:
     def expr(self, n):
         k, ty = n.kind, n.attrs.get("resolved", VOID)
         if k == "c_null": return "NULL"
+        if k == "c_errno": return "((int32_t)errno)"
         if k == "cast" and n.attrs.get("c_pointer_of"):
             # The place, not a copy: C reads and writes the guest's own elements.
             source_node = n.children[0]
@@ -1590,7 +1591,7 @@ class CBackend:
             header = "#define UNI_FREESTANDING 1\n" + header
         if self.foreign_functions:
             if not self.provider_enabled:
-                header += "\n#include <stdint.h>\nUNI_RUNTIME_STORAGE int uni_foreign_active UNI_RUNTIME_INIT(= 0);\n"
+                header += "\n#include <stdint.h>\n#include <errno.h>\nUNI_RUNTIME_STORAGE int uni_foreign_active UNI_RUNTIME_INIT(= 0);\n"
             if any(p.attrs["type"].name == "slice"
                    for fn in self.foreign_functions.values() for p in fn.attrs["params"]):
                 header += "#include <stddef.h>\n"
