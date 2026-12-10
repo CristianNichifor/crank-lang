@@ -16,6 +16,7 @@ from pathlib import Path
 from frontend import Fault
 
 FREESTANDING_NATIVE_ARTIFACT = "module.freestanding.json"
+NO_TRAP_ARTIFACT = "module.no-trap.json"
 # Symbols the C compiler may emit calls to even under -ffreestanding -fno-builtin.
 COMPILER_ENVIRONMENT_SYMBOLS = frozenset({"memcpy", "memset", "memmove", "memcmp"})
 HOSTED_MAIN = "#ifndef __wasm__\nint main(void) { return uni_run(); }\n#endif"
@@ -40,6 +41,19 @@ def proven_operator(node, type_name):
     return False
 
 
+def literal_count(args, bits):
+    """The count of a base:int shift or rotate when a literal proves it below the width.
+
+    The frontend already rejects a literal count outside 0..bits-1, so the
+    emitted range check could never fail and is left out."""
+    if len(args) != 2:
+        return None
+    count = args[1]
+    if count.kind == "literal" and type(count.value) is int and 0 <= count.value < bits:
+        return str(count.value)
+    return None
+
+
 def reject_trap_site(text, node):
     """Raise E720 when an emitted line holds a check that traps."""
     match = TRAP_SITE.search(text)
@@ -57,6 +71,25 @@ def reject_trap_site(text, node):
     token = node.token if node is not None else None
     raise Fault("E720", f"{operation} can trap in a --no-trap build and is not proven safe; "
                         f"use {spelling}", token)
+
+
+def no_trap_wasm_evidence(output, binary):
+    """Record the trap-capable Wasm instructions left in a no-trap Direct Wasm module.
+
+    The source check already proved every operation; the counts let a reader
+    confirm it from the artifact (0x00 unreachable, apart from the filler
+    directly after a return that no path executes; 0x6d..0x70 and 0x7f..0x82
+    integer div/rem, which trap only on a zero or overflowing divisor)."""
+    from resource_profile import wasm_opcode_counts
+    counts = wasm_opcode_counts(binary)
+    divisions = sum(counts.get(opcode, 0) for opcode in (0x6d, 0x6e, 0x6f, 0x70, 0x7f, 0x80, 0x81, 0x82))
+    path = Path(output) / NO_TRAP_ARTIFACT
+    path.write_text(json.dumps({"format": "unified.no-trap-wasm.v1", "no_trap": True,
+                                "unreachable_instructions": counts.get(0x00, 0)
+                                - counts.get("unreachable_after_return", 0),
+                                "unreachable_after_return": counts.get("unreachable_after_return", 0),
+                                "integer_division_instructions": divisions}, indent=2) + "\n")
+    return path
 
 
 def build_freestanding_native(emitter, source, manifest, compiler, output, optimize, *, no_trap=False):

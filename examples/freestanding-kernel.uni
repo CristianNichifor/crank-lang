@@ -1,6 +1,7 @@
 module demo.freestanding_kernel
 
 // Generate 24-bit samples from the seed and fold them into a 32-bit checksum.
+// Every operation is proven or wrapping, so the object builds with --no-trap.
 export fn checksum(seed: u32, count: u32) -> u32 {
     let mask: u32 = 16777215
     mut remaining = count
@@ -8,11 +9,11 @@ export fn checksum(seed: u32, count: u32) -> u32 {
     mut sample = ((seed ^ (seed >> 24)) & mask) | 1
     mut digest = seed
     while remaining > 0 {
-        sample = (sample ^ (sample << 7)) & mask
+        sample = (sample ^ int.wrapping_shift_left(sample, 7)) & mask
         sample = sample ^ (sample >> 9)
-        sample = (sample ^ (sample << 8)) & mask
-        digest = ((digest >> 3) | ((digest & 7) << 29)) ^ sample ^ remaining
-        remaining -= 1
+        sample = (sample ^ int.wrapping_shift_left(sample, 8)) & mask
+        digest = ((digest >> 3) | int.wrapping_shift_left(digest & 7, 29)) ^ sample ^ remaining
+        remaining = int.wrapping_sub(remaining, 1)
     }
     return digest
 }

@@ -213,7 +213,7 @@ def main():
     s.add_argument("--profile", choices=["hosted", "freestanding"], default="hosted",
                    help="Freestanding requires --target wasm or native and prohibits host I/O and allocation")
     s.add_argument("--no-trap", action="store_true",
-                   help="Reject every operation that could trap unless proven safe (E720); Clang backends")
+                   help="Reject every operation that could trap unless proven safe (E720)")
     s.add_argument("--wasm-memory-pages", type=int, metavar="N",
                    help="Fix initial and maximum Wasm memory to N pages (2–65536), requires --target wasm")
     s.add_argument("--native-artifact", choices=["exe", "shared", "both"],
@@ -301,8 +301,6 @@ def main():
             if args.foreign_object and (args.target != "native" or args.wasm_backend == "direct"):
                 raise ValueError("--foreign-object requires --target native with the Clang backend")
             if args.wasm_backend == "direct":
-                if args.no_trap:
-                    raise ValueError("--no-trap currently requires the Clang backend")
                 if args.target != "wasm" or args.release:
                     raise ValueError("Direct Wasm requires --target wasm and does not support --release")
                 if args.native_artifact is not None:
@@ -315,7 +313,7 @@ def main():
                 artifacts, _ = build(checker, args.output, profile=args.profile,
                                      wasm_memory_pages=args.wasm_memory_pages,
                                      fuse_try_push=args.wasm_fuse_try_push is not False,
-                                     _owned_lowering=True)
+                                     _owned_lowering=True, no_trap=args.no_trap)
             else:
                 from backend import build
                 artifacts, _ = build(checker, args.output, args.target, args.release,

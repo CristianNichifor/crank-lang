@@ -23,12 +23,14 @@ from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES
 import wasm_numeric
 from wasm_code import flatten_or, fold_offsets, forward_loads, mask_tests, tee_pairs
 import wasm_inline
+from native_freestanding import NO_TRAP_ARTIFACT, literal_count, no_trap_wasm_evidence, proven_operator
 from call_count_sums import module_call_count_additions
 
 IO_INTRINSICS = {"print", "read_stdin", "write_stdout"}
 
 
 class DirectWasmBackend:
+    no_trap = False
     def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None, fuse_try_push=True,
                  inline_numeric=True, elide_frames=True, inline_calls=True, _owned_lowering=False):
         from frontend import reject_foreign_features
@@ -498,6 +500,7 @@ class FunctionEmitter:
         return code + wasm_numeric.inline(form, operands, lambda i, ty: self.numeric_local("scratch", i, ty))
 
     EXACT_OPS = {"+": "add", "-": "sub", "*": "mul"}
+    PROVEN_OPS = {">>": "shr", "/": "div", "%": "rem"}
     INTEGERS = frozenset({"i32", "i64", "u8", "u32", "u64", "usize"})
 
     def value_range(self, n):
@@ -602,6 +605,8 @@ class FunctionEmitter:
                 code += local_get(x) + c(shift) + op("shr_u") + c(mask) + op("and")
                 code += local_get(x) + c(mask) + op("and") + c(shift) + op("shl") + op("or") + local_set(x)
             return code + local_get(x) + c(bits // 2) + op("rotl")
+        if name == "int.wrapping_shift_left" and literal_count(args, bits) is not None:
+            return self.eager(args) + op("shl")
         if name == "int.wrapping_shift_left":
             code, (value, count) = self.eager_slots(args)
             code += local_get(count) + c(bits) + op("ge_u") + OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
@@ -656,6 +661,8 @@ class FunctionEmitter:
             overflow = local_get(b) + c(minimum) + OP["i64.eq"] + general + local_get(a) + c(-1) + OP["i64.eq"] + OP["select"]
             clamp = c(minimum) + c(maximum) + local_get(a) + local_get(b) + OP["i64.xor"] + c(0) + OP["i64.lt_s"] + OP["select"]
             return code + clamp + local_get(r) + overflow + OP["select"]
+        if name in {"int.rotate_left", "int.rotate_right"} and literal_count(args, bits) is not None:
+            return self.eager(args) + op("rotl" if name == "int.rotate_left" else "rotr")
         if name in {"int.rotate_left", "int.rotate_right"}:
             code, (value, count) = self.eager_slots(args)
             code += local_get(count) + const(64 if carrier == "i64" else 32, carrier) + OP[f"{carrier}.ge_u"]
@@ -737,6 +744,11 @@ class FunctionEmitter:
             if n.value == "+" and id(n) in self.backend.call_count_sums():
                 # Counts completed calls (SPEC "Additions bounded by call count").
                 return self.expr(left) + self.expr(right) + OP["i64.add"]
+            if self.backend.no_trap and n.value in self.PROVEN_OPS and proven_operator(n, ty.name):
+                # A literal operand proves the check; the instruction cannot trap.
+                width, signed = self.backend.type(ty, n), ty.name.startswith("i")
+                instruction = self.PROVEN_OPS[n.value] + ("" if n.value == "<<" else "_s" if signed else "_u")
+                return self.expr(left) + self.expr(right) + OP[f"{width}.{instruction}"]
             if n.value in {"+", "-", "*"} and self.exact(n):
                 # The operand ranges keep the exact result inside the type,
                 # so the wrapping instruction cannot wrap.
@@ -928,11 +940,16 @@ class FunctionEmitter:
 
 
 def build(checker, output, *, profile="hosted", wasm_memory_pages=None, fuse_try_push=True,
-          _owned_lowering=False):
+          _owned_lowering=False, no_trap=False):
     validate_profile(profile, "wasm")
     validate_wasm_memory_pages(wasm_memory_pages, "wasm")
+    if no_trap:
+        # One no-trap rule for every backend: the C emitter decides what is proven.
+        from backend import reject_trapping_operations
+        reject_trapping_operations(checker, profile)
     emitter = DirectWasmBackend(checker, profile=profile, wasm_memory_pages=wasm_memory_pages,
                                 fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering)
+    emitter.no_trap = no_trap
     from compiler_profile import phase
     with phase("Direct Wasm emission"):
         binary, manifest = emitter.generate()
@@ -953,6 +970,10 @@ def build(checker, output, *, profile="hosted", wasm_memory_pages=None, fuse_try
             artifacts = [artifact.replace(output / artifact.name) for artifact in artifacts]
     else:
         artifacts = _write_artifacts(output, binary, manifest, emitter.ir)
+    if no_trap:
+        artifacts.append(no_trap_wasm_evidence(output, binary))
+    else:
+        (output / NO_TRAP_ARTIFACT).unlink(missing_ok=True)
     if profile == "hosted":
         (output / PROFILE_ARTIFACT).unlink(missing_ok=True)
     if wasm_memory_pages is None:

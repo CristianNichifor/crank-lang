@@ -260,15 +260,22 @@ class _Reader:
 _VALUE_TYPES = {0x7f, 0x7e, 0x7d, 0x7c}
 
 
-def _instructions(body):
+def _instructions(body, seen=None):
+    """Walk one function body; seen, when given, counts each opcode."""
     for _ in range(body.leb()):
         body.leb()  # Count of adjacent locals with this value type.
         if body.byte() not in _VALUE_TYPES:
             raise ValueError("unsupported Wasm local type")
 
-    depth = 1
+    depth, previous = 1, None
     while depth:
         opcode = body.byte()
+        if seen is not None:
+            seen[opcode] = seen.get(opcode, 0) + 1
+            if opcode == 0x00 and previous == 0x0f:
+                # Directly after return: a stack-typing filler no path executes.
+                seen["unreachable_after_return"] = seen.get("unreachable_after_return", 0) + 1
+            previous = opcode
         if opcode in (0x02, 0x03, 0x04):  # block, loop, if
             body.leb(33, signed=True)      # block type (including 0x40)
             depth += 1
@@ -290,7 +297,9 @@ def _instructions(body):
             if body.leb() != 0:
                 raise ValueError("unsupported Wasm memory index")
         elif opcode == 0x40:
-            raise ValueError("Wasm contains memory.grow")
+            if seen is None:
+                raise ValueError("Wasm contains memory.grow")
+            body.leb()
         elif opcode in (0x41, 0x42):
             body.leb(32 if opcode == 0x41 else 64, signed=True)
         elif opcode in (0x43, 0x44):
@@ -306,6 +315,14 @@ def _instructions(body):
             raise ValueError(f"unsupported Wasm opcode 0x{opcode:02x}")
     if body:
         raise ValueError("unexpected bytes after Wasm function end")
+
+
+def wasm_opcode_counts(binary):
+    """Executable opcode counts over every function body of a core Wasm module."""
+    code, seen = _Reader(_sections(binary).get(10, b"\0")), {}
+    for _ in range(code.leb()):
+        _instructions(_Reader(code.take(code.leb())), seen)
+    return seen
 
 
 def _sections(binary):

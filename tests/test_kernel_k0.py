@@ -12,10 +12,25 @@ MIX = ROOT / "examples" / "freestanding-mix-checksum.uni"
 SHIFTING = ROOT / "examples" / "freestanding-kernel.uni"
 
 
-def build(source, output, *extra):
+def build(source, output, *extra, target="native"):
+    backend = ("--wasm-backend", "direct") if target == "wasm" else ()
     return subprocess.run([sys.executable, str(ROOT / "uni.py"), "build", str(source), "-o", str(output),
-                           "--target", "native", "--profile", "freestanding", *extra],
+                           "--target", target, *backend, "--profile", "freestanding", *extra],
                           capture_output=True, text=True, timeout=120)
+
+
+def kernel_checksum(seed, count):
+    mask, word = (1 << 24) - 1, (1 << 32) - 1
+    remaining = min(count, 1048576)
+    sample = ((seed ^ (seed >> 24)) & mask) | 1
+    digest = seed
+    while remaining > 0:
+        sample = (sample ^ ((sample << 7) & word)) & mask
+        sample ^= sample >> 9
+        sample = (sample ^ ((sample << 8) & word)) & mask
+        digest = ((digest >> 3) | (((digest & 7) << 29) & word)) ^ sample ^ remaining
+        remaining -= 1
+    return digest
 
 
 def mix_checksum(seed, rounds):
@@ -55,12 +70,40 @@ class NativeFreestandingTests(unittest.TestCase):
             evidence = json.loads((Path(directory) / "module.freestanding.json").read_text())
             self.assertEqual(evidence["undefined_symbols"], [])
 
-    def test_unproven_shift_is_e720(self):
+    def test_wrapping_shift_kernel_builds_without_traps(self):
         with tempfile.TemporaryDirectory() as directory:
-            result = build(SHIFTING, Path(directory), "--no-trap")
-            self.assertEqual(result.returncode, 1)
-            self.assertIn("error[E720]: checked u32 shl", result.stderr)
-            self.assertIn("freestanding-kernel.uni:11:", result.stderr)
+            output = Path(directory)
+            result = build(SHIFTING, output, "--no-trap")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            evidence = json.loads((output / "module.freestanding.json").read_text())
+            self.assertEqual((evidence["undefined_symbols"], evidence["trap_instructions"]), ([], 0))
+            library = output / "module.so"
+            subprocess.run(["clang", "-shared", "-nostdlib", str(output / "module.o"), "-o", str(library)],
+                           check=True, capture_output=True)
+            function = ctypes.CDLL(str(library)).uni_checksum
+            function.argtypes, function.restype = [ctypes.c_uint32] * 2, ctypes.c_uint32
+            self.assertEqual(kernel_checksum(0, 1), 33152)
+            for seed, count in [(0, 1), (7, 1000), (2**32 - 1, 300), (12345, 2**32 - 1)]:
+                self.assertEqual(function(seed, count), kernel_checksum(seed, count))
+
+    def test_direct_wasm_no_trap_leaves_no_executable_trap(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            result = build(SHIFTING, output, "--no-trap", target="wasm")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            evidence = json.loads((output / "module.no-trap.json").read_text())
+            self.assertEqual(evidence["unreachable_instructions"], 0)
+            self.assertEqual(evidence["integer_division_instructions"], 0)
+
+    def test_unproven_shift_is_e720_at_the_operator(self):
+        source = "module demo.case\nexport fn f(a: u32) -> u32 {\n    return (a ^ 1) << 3\n}\n"
+        for target in ("native", "wasm"):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "case.uni"
+                path.write_text(source)
+                result = build(path, Path(directory) / "out", "--no-trap", target=target)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("case.uni:3:20: error[E720]: checked u32 shl", result.stderr)
 
     def test_unproven_index_and_division_are_e720(self):
         cases = {

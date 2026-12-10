@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
-from frontend import Fault, Ty, VOID, BOOL, NUMBERS, NUMERIC_INTRINSICS
+from frontend import Fault, Ty, VOID, BOOL, NUMBERS, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS
 from ir import lower, _lower_owned_fresh
 from ownership import owns
 from call_count_sums import call_count_additions
@@ -22,7 +22,7 @@ from backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constr
 from backend_access import plan_index, plan_range
 from backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast
 from compiler_profile import phase
-from native_freestanding import build_freestanding_native, proven_operator, reject_trap_site
+from native_freestanding import build_freestanding_native, literal_count, proven_operator, reject_trap_site
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
                               has_wasm_evidence, prepare_freestanding, validate_profile, validate_wasm_memory_pages,
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
@@ -116,6 +116,14 @@ class CBackend:
         return f"u_{prefix.replace('@', '_')}_{self.counter}"
     no_trap = False
     trap_site = None
+    def site_expr(self, n):
+        """expr() for a no-trap build: an emitted check is charged to the
+        innermost expression being lowered, so E720 points at the operator."""
+        outer, self.trap_site = self.trap_site, n
+        try:
+            return CBackend.expr(self, n)
+        finally:
+            self.trap_site = outer
     def line(self, text):
         if self.no_trap: reject_trap_site(text, self.trap_site)
         self.lines.append("    " * self.indent + text)
@@ -697,7 +705,7 @@ class CBackend:
                     self.print_value(f"{value}.f_{f.value}", f.attrs["type"])
                 self.line(f"uni_write({self.text('}')});")
         else: raise ValueError(f"Printing {ty} is not supported; handle errors with try/catch")
-    def numeric_intrinsic(self, name, values, ty):
+    def numeric_intrinsic(self, name, values, ty, args=()):
         """base:int and base:float operations as Clang builtins, so release builds emit no calls."""
         if name == "float.sqrt":
             # The elementwise form has no errno, so glibc's sqrt is never called for a negative input.
@@ -746,13 +754,13 @@ class CBackend:
             self.line(f"if ({remainder} != 0 && (({remainder} ^ {y}) < 0)) {remainder} += {y};")
             return remainder
         b = f"({unsigned})({values[1]})"
-        if name == "int.wrapping_shift_left":
+        count = literal_count(args, bits)
+        if count is None and name in INT_COUNT_INTRINSICS:
             count = self.temporary(Ty(f"u{bits}"), b)
             self.line(f"if ({count} >= {bits}) uni_trap();")
+        if name == "int.wrapping_shift_left":
             return self.temporary(ty, f"({ctype})(({unsigned}){a} << {count})")
         if name in {"int.rotate_left", "int.rotate_right"}:
-            count = self.temporary(Ty(f"u{bits}"), b)
-            self.line(f"if ({count} >= {bits}) uni_trap();")
             direction = "left" if name == "int.rotate_left" else "right"
             return self.temporary(ty, f"({ctype})__builtin_rotate{direction}{bits}({a}, {count})")
         op = {"int.wrapping_add": "+", "int.wrapping_sub": "-", "int.wrapping_mul": "*"}[name]
@@ -883,7 +891,7 @@ class CBackend:
             self.line(f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {result}.value.data[{i}]={initial};")
             self.indent-=1; self.line("}"); self.indent-=1; self.line("}")
             return result
-        if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, self.eager(args), ty)
+        if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, self.eager(args), ty, args)
         if name in {"wrapping_add", "wrapping_mul"}:
             a, b = self.eager(args)
             return self.temporary(ty, f"(uni_u64)((uni_u64)({a}) {'+' if name == 'wrapping_add' else '*'} (uni_u64)({b}))")
@@ -1643,6 +1651,17 @@ class CBackend:
         source="/* Generated from unified.typed-ir.v2. */\n"+prelude+"\n".join(signatures+bodies)+"\n"
         return source,manifest
 
+def reject_trapping_operations(checker, profile):
+    """Raise E720 for the first operation a no-trap build cannot prove safe.
+
+    Other backends call this so one emitter decides what counts as proven."""
+    emitter = CBackend(checker, profile=profile)
+    emitter.no_trap = True
+    emitter.expr = emitter.site_expr
+    with phase("no-trap check"):
+        emitter.generate()
+
+
 def target_cpu_option(target_cpu, target, optimize):
     """Clang flag selecting an opt-in native CPU for release builds, or none."""
     if target_cpu is None:
@@ -1716,6 +1735,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if not compiler: raise ValueError("clang is required for compilation")
     emitter=CBackend(checker, profile=profile, _owned_lowering=_owned_lowering)
     emitter.no_trap = no_trap
+    if no_trap: emitter.expr = emitter.site_expr
     with phase("emission"):
         source,manifest=emitter.generate()
     if native_artifact in {"exe", "both"} and "__run" not in manifest:
