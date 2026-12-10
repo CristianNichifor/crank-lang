@@ -78,6 +78,49 @@ class NativeLTOTests(unittest.TestCase):
         self.assertEqual(len(self.compile(target="both", native_lto="thin")), 4)
         self.assertEqual(self.compile(native_lto="thin"), [])
 
+    def test_thin_link_reuses_cached_backends_of_unchanged_modules(self):
+        self.main.write_text('import dep.{twice}\nfn main()->i32 {return twice(11)}')
+        self.dep.write_text('export fn twice(n:i32)->i32 {return n * 2}\nexport fn other(n:i32)->i32 {return n + 1}')
+        self.compile(optimize=True, native_lto="thin")
+        first = native_build.thinlto_cache_entries(self.output)
+        self.assertTrue(first)
+        self.execute(22)
+        self.compile(optimize=True, native_lto="thin")
+        self.assertEqual(native_build.thinlto_cache_entries(self.output), first)
+        # Editing a function nothing imports rebuilds its module's backend
+        # only; the runtime, entry and importing modules keep their entries.
+        self.dep.write_text('export fn twice(n:i32)->i32 {return n * 2}\nexport fn other(n:i32)->i32 {return n + 2}')
+        self.compile(optimize=True, native_lto="thin")
+        added = native_build.thinlto_cache_entries(self.output) - first
+        self.assertTrue(added)
+        self.assertLess(len(added), len(first))
+        self.execute(22)
+
+    def test_staged_thin_link_publishes_cache_entries_only_on_success(self):
+        self.compile(optimize=True, native_lto="thin")
+        before = native_build.thinlto_cache_entries(self.output)
+        build(self.checker(), self.output, target="wasm", wasm_memory_pages=3)
+        self.dep.write_text('export fn twice(n:i32)->i32 {return n * 3}')
+        real_run = subprocess.run
+        def fail_link(command, **kwargs):
+            if "-shared" in command:
+                raise subprocess.CalledProcessError(1, command, stderr="injected LTO link failure")
+            return real_run(command, **kwargs)
+        with patch("backend.subprocess.run", side_effect=fail_link):
+            with self.assertRaises(subprocess.CalledProcessError):
+                build(self.checker(), self.output, target="both", optimize=True, native_lto="thin")
+        self.assertEqual(native_build.thinlto_cache_entries(self.output), before)
+        self.compile(target="both", optimize=True, native_lto="thin")
+        self.assertLess(before, native_build.thinlto_cache_entries(self.output))
+        self.execute(33)
+
+    def test_thin_cache_options_stay_out_of_object_keys(self):
+        self.compile(optimize=True, native_lto="thin")
+        self.assertFalse(any("thinlto-cache" in option for option in self.report["link"]["options"]))
+        self.assertFalse(any("thinlto-cache" in option for option in self.report["command"]))
+        self.assertEqual(native_build.thinlto_cache_options("full", self.output), [])
+        self.assertEqual(native_build.thinlto_cache_options("none", self.output), [])
+
     def test_invalid_selection_fails_before_creating_output(self):
         for target, mode in (("native", "bad"), ("wasm", "thin")):
             with self.assertRaises(ValueError):
