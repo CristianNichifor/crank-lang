@@ -1,4 +1,4 @@
 // expect: E225
 trait Ord { fn less(self: ref Self, other: ref Self) -> bool
-  fn greater(self: ref Self, other: ref Self) -> bool { return self > other } }
+    fn greater(self: ref Self, other: ref Self) -> bool { return self > other } }
 fn main() {}
