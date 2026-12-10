@@ -656,6 +656,33 @@ def _width_chain(instructions, block):
     return end, prefix, arms, (position, end - 1)
 
 
+def _height(instructions, start, stop):
+    """Net values [start, stop) leaves on the stack, or None when unknown.
+
+    Nested void blocks and ifs count as their condition only; their bodies
+    must leave nothing."""
+    height, depth = 0, 0
+    for op, immediate, _ in instructions[start:stop]:
+        if op in (BLOCK, LOOP, IF):
+            if immediate != 0x40:
+                return None
+            if depth == 0 and op == IF:
+                height -= 1
+            depth += 1
+            continue
+        if op == END:
+            depth -= 1
+            continue
+        if op == UNREACHABLE:
+            continue
+        effect = _stack_effect(op)
+        if effect is None:
+            return None
+        if depth == 0:
+            height += effect[1] - effect[0]
+    return height
+
+
 def _writes(instructions, start, stop, local):
     return any(op in (LOCAL_SET, LOCAL_TEE) and immediate == local for op, immediate, _ in instructions[start:stop])
 
@@ -744,6 +771,15 @@ def _thread_at(instructions, index, reads):
     if result in (value, target) or target == value or _writes(instructions, second_block, end2, value):
         return None
     if _writes(instructions, second_block, end2, result) or _writes(instructions, index, end, target):
+        return None
+
+    # A br out of a block drops extra values; nested if/else would not, so
+    # each arm must leave exactly its one value and each prefix only what
+    # its first compare consumes.
+    spans = [span for *_, span in arms] + [tail] + [span for *_, span in arms2] + [tail2]
+    if any(_height(instructions, *span) != 1 for span in spans):
+        return None
+    if _height(instructions, *prefix) != (1 if arms[0][0] == LOCAL_TEE else 0):
         return None
 
     def body(span):
