@@ -1565,8 +1565,33 @@ class CBackend:
                 if other != name:
                     for _, body, _ in other_parts:
                         shared |= referenced(body) & owned
+        # A small function called across units would stay a real call: units
+        # compile separately and there is no default LTO. Each such function
+        # whose call closure is small is instead defined static inline in the
+        # shared header, so every calling unit can inline it, and dropped from
+        # its own unit. External, prelude-referenced and host-shared
+        # functions keep their single definition.
+        bodies_by_name = {fn.value: (fn, body, signature)
+                          for parts in native_modules.values() for fn, body, signature in parts}
+        callees = {name: referenced(body) - {name} for name, (_, body, _) in bodies_by_name.items()}
+        pinned = set(self.external_functions) | self.native_shared_functions | referenced(prelude)
+        header_inline = set()
+        for name in sorted(shared - pinned):
+            if name not in bodies_by_name:
+                continue
+            closure, pending = {name}, [name]
+            while pending:
+                for callee in callees.get(pending.pop(), ()):
+                    if callee not in closure:
+                        closure.add(callee)
+                        pending.append(callee)
+            if (closure.isdisjoint(pinned) and closure <= bodies_by_name.keys()
+                    and sum(bodies_by_name[c][1].count("\n") for c in closure) <= NATIVE_HEADER_INLINE_LINES):
+                header_inline |= closure
         def native_linkage(fn, text):
             text = text.removeprefix("static inline ").removeprefix("static ")
+            if fn.value in header_inline:
+                return "static inline " + text
             if fn.value in self.external_functions:
                 return text
             if fn.value in shared:
@@ -1574,10 +1599,14 @@ class CBackend:
             return "static " + text
         native_signatures = [native_linkage(fn, signature)
                              for fn, signature in zip(self.ir.functions.values(), signatures)
-                             if fn.value in shared]
-        self.native_header = prelude + "\n".join(native_signatures) + "\n"
+                             if fn.value in shared or fn.value in header_inline]
+        inline_bodies = [native_linkage(fn, body) for fn, body, _ in
+                         (bodies_by_name[fn.value] for fn in self.ir.functions.values()
+                          if fn.value in header_inline)]
+        self.native_header = prelude + "\n".join(native_signatures + inline_bodies) + "\n"
         self.native_modules = {}
         for name, parts in native_modules.items():
+            parts = [part for part in parts if part[0].value not in header_inline]
             local = [native_linkage(fn, signature) + ";" for fn, _, signature in parts if fn.value not in shared]
             self.native_modules[name] = "\n".join(local + [native_linkage(fn, body) for fn, body, _ in parts]) + "\n"
         self.native_entry = native_entry
@@ -1602,6 +1631,9 @@ def target_cpu_option(target_cpu, target, optimize):
 
 # Set only by uni.py profile --alloc; the define selects the runtime hook.
 NATIVE_ALLOC_PROFILE = False
+# Emitted C lines a cross-unit call closure may span and still be defined
+# static inline in the native header (see native_linkage).
+NATIVE_HEADER_INLINE_LINES = 256
 
 
 def build(checker, output, target="both", optimize=False, *, native_artifact=None,
