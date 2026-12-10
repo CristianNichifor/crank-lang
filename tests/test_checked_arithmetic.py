@@ -140,5 +140,40 @@ class ContextTypedConstantTests(unittest.TestCase):
                 self.assertEqual(f(), want, name)
 
 
+class IntrinsicBodyReuseTests(unittest.TestCase):
+    def test_wide_multiply_need_survives_session_body_reuse(self):
+        import subprocess, sys
+        root = Path(__file__).resolve().parents[1]
+        client = textwrap.dedent('''
+            from pathlib import Path
+            from emitted_c import CEmissionSession
+            from modules import ModuleLoader
+            from ir import lower
+            from backend import CBackend
+            import sys
+            path = Path(sys.argv[1])
+            def fresh():
+                _, checker, diagnostics, _ = ModuleLoader(stable_identities=True).load(path)
+                assert not diagnostics, diagnostics
+                return CBackend(lower(checker, stable_bindings=True)).generate()[0]
+            source = 'fn mix(a: u64, b: u64) -> u64 {{ let r = int.saturating_mul(a, b) return int.wrapping_add(r, 1) }}\\nfn other(a: i32) -> i32 {{ return a + {} }}\\nfn main() -> i32 {{ let v = mix(3, 5) return other(1) }}\\n'
+            path.write_text(source.format(1))
+            session = CEmissionSession()
+            cold = session.compile(path)
+            assert cold.body_hits == 0 and cold.eligible_bodies_emitted == 2, (cold.body_hits, cold.eligible_bodies_emitted)
+            path.write_text(source.format(2))
+            edited = session.compile(path)
+            # mix is reused; only other is emitted again.
+            assert edited.body_hits == 1 and edited.eligible_bodies_emitted == 1, (edited.body_hits, edited.eligible_bodies_emitted)
+            assert '__multi3' in edited.source
+            assert edited.source == fresh()
+        ''')
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / 'client.py'
+            script.write_text(client)
+            result = subprocess.run([sys.executable, '-I', '-S', str(root / 'semantic_session.py'), str(script),
+                                     str(Path(directory) / 'program.uni')], capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
 if __name__ == '__main__':
     unittest.main()
