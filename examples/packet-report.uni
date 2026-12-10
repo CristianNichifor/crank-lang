@@ -44,7 +44,7 @@ fn main(host: Host) -> !void {
         let input = try read_stdin()
         let report = try summarize(input)
         print("frames", report.frames, "bytes", report.payload_bytes,
-              "tags", report.by_tag[0], report.by_tag[1], report.by_tag[2], "digest", report.digest)
+            "tags", report.by_tag[0], report.by_tag[1], report.by_tag[2], "digest", report.digest)
     }
     return
 }

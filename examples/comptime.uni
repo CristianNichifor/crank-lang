@@ -21,16 +21,16 @@ fn width(comptime N: usize, values: [2 * N + 1]i32) -> usize {
 }
 
 fn main() {
-    let data = [3]i32 {10,20,30}
+    let data = [3]i32 {10, 20, 30}
     print("sum:", sum(1 + 2, data))
     print("prefix:", forwarded(1, data))
     print("width:", width(1, data))
 }
 
 test "integer specialization, affine shapes, and constrained forwarding" {
-    let data = [3]i32 {10,20,30}
+    let data = [3]i32 {10, 20, 30}
     assert(sum(3, data) == 60)
-    assert(width(1,data) == 3)
-    assert(forwarded(1,data) == [2]i32 {10,20})
-    assert(sum(0,[0]i32 {}) == 0)
+    assert(width(1, data) == 3)
+    assert(forwarded(1, data) == [2]i32 {10, 20})
+    assert(sum(0, [0]i32 {}) == 0)
 }

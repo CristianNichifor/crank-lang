@@ -1,2 +1,2 @@
 // expect: R004
-fn main() { let a = [2]i32 {1,2} print(a[0..3]) }
+fn main() { let a = [2]i32 {1, 2} print(a[0..3]) }

@@ -1,6 +1,6 @@
 module examples.bytebuf_join
 
-import core.bytebuf.{new,append_byte,append_slice,into_bytes}
+import core.bytebuf.{new, append_byte, append_slice, into_bytes}
 import core.host.{Host, stdio}
 
 // Each input chunk starts with a one-byte length. Preserve all payload bytes

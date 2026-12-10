@@ -5,4 +5,4 @@ trait Digest { fn hash(self: ref Self) -> u64 }
 impl Hash for Key { fn hash(self: ref Key) -> u64 { return 1 } }
 impl Digest for Key { fn hash(self: ref Key) -> u64 { return 2 } }
 fn main() { let id = Key { raw: 1 }
- print(id.hash()) }
+    print(id.hash()) }

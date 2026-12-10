@@ -1,5 +1,5 @@
 // Slice 1: core.owned_list over copyable element types.
-import core.owned_list.{List,new,with_capacity,push,pop,len}
+import core.owned_list.{List, new, with_capacity, push, pop, len}
 
 type Pair { left: i32, right: [2]u8 }
 enum Mark { Blank, Count(u32) }

@@ -1,21 +1,21 @@
 module examples.owning_slices
 
-import core.text.{Text,from_slice,as_bytes}
-import core.owned_list.{List,new,push,as_slice}
+import core.text.{Text, from_slice, as_bytes}
+import core.owned_list.{List, new, push, as_slice}
 
 enum Parcel { Empty, Label(Text) }
 
 fn items(list: ref List(Parcel)) -> []Parcel {
-    return as_slice(Parcel,list)
+    return as_slice(Parcel, list)
 }
 
 fn work() -> !usize {
     mut list = try new(Parcel)
-    let label = try from_slice([3]u8{111,110,101})
-    try push(Parcel,mut list,Parcel.Label(move label))
-    try push(Parcel,mut list,Parcel.Empty())
-    let other = try from_slice([3]u8{116,119,111})
-    try push(Parcel,mut list,Parcel.Label(move other))
+    let label = try from_slice([3]u8 {111, 110, 101})
+    try push(Parcel, mut list, Parcel.Label(move label))
+    try push(Parcel, mut list, Parcel.Empty())
+    let other = try from_slice([3]u8 {116, 119, 111})
+    try push(Parcel, mut list, Parcel.Label(move other))
     let before = live_allocations()
     let view = items(list)
     let tail = view[1..3]
@@ -32,14 +32,14 @@ fn work() -> !usize {
             Parcel.Label(text) { length += as_bytes(text).len }
         }
     }
-    assert_eq(live_allocations(),before)
-    assert_eq(view.len,3)
+    assert_eq(live_allocations(), before)
+    assert_eq(view.len, 3)
     return length
 }
 
 fn main() -> !void {
     let length = try work()
-    assert_eq(live_allocations(),0)
-    print("owning slices",length)
+    assert_eq(live_allocations(), 0)
+    print("owning slices", length)
     return
 }

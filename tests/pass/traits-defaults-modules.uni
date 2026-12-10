@@ -1,4 +1,4 @@
-import support.trait_defaults.{Eq,Ord,Default,largest,differs_from_default}
+import support.trait_defaults.{Eq, Ord, Default, largest, differs_from_default}
 type Key { raw: u32 }
 impl Eq for Key { fn eq(self: ref Key, other: ref Key) -> bool { return self.raw == other.raw } }
 impl Ord for Key {
