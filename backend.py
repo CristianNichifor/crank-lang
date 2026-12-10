@@ -214,9 +214,21 @@ class CBackend:
         cap = fn.attrs.get("using")
         if cap: params.append(f"{self.ctype(Ty(cap))} *u_context")
         linkage = "" if fn.value in self.external_functions else "static inline "
+        if linkage and self.grows_storage(fn): linkage += "__attribute__((noinline)) "
         result = self.ctype(fn.attrs['return'])
         if fn.value in self.internal_results: result = f"UNI_IRES({result})"
         return f"{linkage}{result} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
+    def grows_storage(self, fn):
+        # A function that calls buffer_grow is a growth slow path (map insert,
+        # rehash). Inlined, it swells every caller past Clang's inline budget,
+        # so the caller's hit path (core.map increment) keeps a full frame
+        # and out-of-line hash and compare calls. Growth is amortized, so the
+        # extra call costs little.
+        cache = self.__dict__.setdefault("_grows_storage", {})
+        if fn.value not in cache:
+            from arena_provenance import walk
+            cache[fn.value] = any(n.kind == "call" and self.ir.call_parts(n)[0] == "buffer_grow" for n in walk(fn))
+        return cache[fn.value]
     def internal_call(self, name, call):
         if name not in self.internal_results: return call
         ty = self.ir.functions[name].attrs["return"]
@@ -792,6 +804,8 @@ class CBackend:
             return self.take_buffer_slot(ty, args[0].children[0], args[1])
         if name == "buffer_grow":
             return self.grow_buffer(ty, args[0].children[0], args[1])
+        if name == "buffer_append":
+            return self.append_buffer(ty, args[0].children[0], args[1])
         if name in {"buffer", "buffer_fill", "clone"}:
             element = ty.elem.elem
             i = self.fresh("alloc")
@@ -1057,6 +1071,42 @@ class CBackend:
         self.line(f"uni_release({old});")
         self.indent -= 1
         self.line("}")
+        self.indent -= 1
+        self.line("}")
+        return result
+    def append_buffer(self, ty, destination, operand):
+        buffer_type = self.ty(destination)
+        buffer = self.capture_place(self.place(destination), buffer_type, "buffer")
+        source = self.borrow(operand)
+        element = self.ctype(buffer_type.elem)
+        result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
+        failure = f"{result}.failed = 1; {result}.error = {self.text('allocation failed')};"
+        count = self.temporary(Ty("usize"), f"{source}.len")
+        limit = f"(UNI_ALLOCATION_LIMIT / sizeof({element}))"
+        self.line(f"if ({count} > {limit} - {buffer}.len) {{ {failure} }}")
+        self.line(f"else if ({count}) {{")
+        self.indent += 1
+        needed = self.temporary(Ty("usize"), f"{buffer}.len + {count}")
+        self.line(f"if ({needed} > {buffer}.capacity) {{")
+        self.indent += 1
+        # One geometric step amortizes repeated appends; past the limit it falls back to the exact need.
+        capacity = self.temporary(Ty("usize"), f"{buffer}.capacity <= {limit} / 2 && {buffer}.capacity * 2 > {needed} ? {buffer}.capacity * 2 : {needed}")
+        fresh = self.fresh("fresh")
+        allocation = f"uni_allocate_like({buffer}.data, {capacity} * sizeof({element}))" if self.arena_enabled else f"uni_allocate({capacity} * sizeof({element}))"
+        self.line(f"{element} *{fresh} = {allocation};")
+        self.line(f"if (!{fresh}) {{ {failure} }}")
+        self.line("else {")
+        self.indent += 1
+        old = self.fresh("old")
+        self.line(f"{element} *{old} = {buffer}.data;")
+        self.line(f"if ({buffer}.len) memcpy({fresh}, {old}, {buffer}.len * sizeof({element}));")
+        self.line(f"{buffer}.data = {fresh}; {buffer}.capacity = {capacity};")
+        self.line(f"uni_release({old});")
+        self.indent -= 1
+        self.line("}")
+        self.indent -= 1
+        self.line("}")
+        self.line(f"if (!{result}.failed) {{ memcpy({buffer}.data + {buffer}.len, {source}.data, {count} * sizeof({element})); {buffer}.len = {needed}; }}")
         self.indent -= 1
         self.line("}")
         return result
@@ -1793,7 +1843,13 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         if native_lto != "none":
             native_common.append("-flto=" + native_lto)
         with phase("native objects"):
+            # Release builds without LTO compile module.c as one unit: Clang
+            # inlines only within a unit, and small library calls in hot loops
+            # (core.map increment, core.text hashing and comparison) otherwise
+            # cost a frame each. Debug and LTO builds keep per-module objects.
+            whole = optimize and native_lto == "none"
             objects = build_objects(emitter, debug_dir or output, native_common,
+                                    whole_program=source if whole else None,
                                     cache_output=output if debug_dir is not None else None,
                                     link_options=link_options)
         links = []

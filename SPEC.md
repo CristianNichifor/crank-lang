@@ -106,6 +106,18 @@ rejected if one has exclusive access. Mutable iteration blocks the original
 collection root; buffer iteration also blocks root access to keep its storage
 stable. These rules are conservative: disjoint indices are not proven independent.
 
+Disjoint field borrows: the block covers the iterated place's field path, not
+the whole root. A place's field path is the field names from its root binding up
+to the first index or dereference (`map.buckets[b].items` has path `buckets`).
+While a field-path iteration is active, another place of the same root may be
+read, written, mutably borrowed or iterated when the two paths differ at their
+first divergence (`map.keys` beside `map.buckets[b].items`). A path that is a
+prefix of the other overlaps: the root itself, the same field, and any sibling
+reached past an index (`map.buckets[1].seen` beside `map.buckets[0].items`)
+keep E112, and the origin checker keeps E172 for the same overlaps. Iteration
+through a `ref` parameter, and the arguments of one call that mixes the
+iteration element with a `mut` sibling field, still block the whole root.
+
 Mutable parameter exclusivity: for the duration of a call, the storage of a
 `mut` argument is reachable only through that parameter. No other argument of
 the call shares its root (E112, `Checker.call` in `frontend.py`, including roots
@@ -985,3 +997,49 @@ to direct calls; `key_policy_check(P,K)` becomes constant true after validation.
 Invalid registrations/type pairing report E184, forbidden transitive policy
 effects E185. Hash/equality laws remain a documented caller obligation.
 See docs/KEY-POLICIES.md. Owning-key readonly borrowing is not provided yet.
+
+## Static traits (slice 1)
+
+`trait Name { fn m(self: ref Self, ...) -> R }` declares method signatures; the
+first parameter of every method is `Self` in one of the existing modes (`ref`,
+`mut`, by value). `impl Name for Type { ... }` provides exactly those methods
+for a named record, enum or built-in type, with `Self` or the type spelled out.
+`trait` and `impl` are keywords. A call `x.m(y)` resolves on the static type of
+`x`; `Name.m(x, y)` is the qualified form, required when two traits give the
+type the same method name. An ordinary function of the same name takes
+precedence over the unqualified form.
+
+A `where` entry `T: A + B` bounds a compile-time type parameter; other entries
+stay affine constraints. Inside the function a bounded `T` has only the methods
+of its bounds: arithmetic and ordering on it are rejected at the definition.
+A call must prove each bound, by an impl for a concrete argument or by the
+caller's own bound for a symbolic one.
+
+Dispatch is static. Each impl method is an ordinary function named
+`Trait__Type__method`, and every trait call is rewritten to a direct call to
+it before IR emission (bounded calls when the generic function is specialised),
+so the interpreter and the three compiled backends see only functions and
+direct calls.
+
+Traits are module symbols: `export trait` makes one importable, and a trait is
+identified by its declaration, not its spelling, so two modules may each declare
+a trait of the same name. An impl names a trait its module declares or imports
+(E220 otherwise) and is checked against that trait's resolved signature. A
+method is callable where its trait is in scope: declared or imported by the
+calling module. Impls themselves are global and are never imported.
+
+Coherence: a program has at most one impl per `(trait, type)`, both resolved to
+their declarations (E226). Orphan rule: an impl lives in the module that
+declares the trait or the module that declares the type (E227). Built-in types
+count as declared by the language, so only a trait's own module implements it
+for them. Since imports are acyclic, the orphan rule leaves no way for two
+modules to implement one trait for one type; the program-wide E226 check
+remains as a backstop.
+
+Diagnostics: E220 malformed trait, impl or bound, or unknown trait; E221 impl
+method differs from the trait signature; E222 missing or extra impl method;
+E223 type does not implement the trait; E224 ambiguous method; E225 operation
+not provided by the bounds; E226 conflicting impls; E227 orphan impl.
+
+Not provided yet: default methods, supertraits, generic impls, trait parameters, associated functions,
+`= derive`, bounds on data declarations and `dyn`. See docs/TRAITS-DESIGN.md.

@@ -18,8 +18,9 @@ BOM and noncharacters are valid and failures are exactly `invalid UTF-8`.
 
 `copy_valid` and `copy_valid_in` copy a slice into a Text without validating it.
 They are `export(core) fn`: only bundled `core.*` modules can import them, and
-Map, Set and `core.arena_text` call them only after validating the same slice,
-so each key is validated once. User modules get E204.
+`core.arena_text` calls `copy_valid_in` only after validating the same slice.
+Map and Set no longer store keys as Text: they copy validated key bytes into the
+map's key buffer. User modules get E204.
 
 The existing scalar readers take `mut Text`, so call them as `len(mut t)`. A
 `mut` borrow is exclusive and does not move the text. `as_bytes(t)` takes a shared
