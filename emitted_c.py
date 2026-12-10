@@ -106,8 +106,8 @@ class CEmissionBuild:
 
 class CEmissionSession:
     """Compile and emit through checked generations before returning mutable IR."""
-    def __init__(self):
-        self._functions = FunctionReuseSession()
+    def __init__(self, *, verify_executable_hash=False):
+        self._functions = FunctionReuseSession(verify_executable_hash=verify_executable_hash)
         self._bodies = {}
         self._environment = None
 

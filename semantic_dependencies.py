@@ -7,9 +7,11 @@ from dataclasses import asdict, dataclass
 from hashlib import file_digest, sha256
 from io import BytesIO, TextIOWrapper
 import json
+import os
 from pathlib import Path
 import platform
 import sys
+from time import time_ns
 
 from frontend import Fault
 from ir import _lower_owned_fresh, lower
@@ -64,12 +66,68 @@ class CompilerIdentity:
     filesystem_encoding: str
 
 
-def _compiler_identity():
+# Set to 1 to hash the Python executable in full on every identity check,
+# for certification, release verification and compiler drift tests.
+STRICT_REHASH_ENV = "UNI_STRICT_REHASH"
+# ((resolved path, st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns), digest)
+# for the executable this interpreter last hashed in full, or None.
+_EXECUTABLE_DIGEST = None
+# Timestamps can be coarser than the time between two writes. A digest is only
+# reused for a file whose mtime and ctime are older than this when it was hashed,
+# so a later same-size rewrite cannot keep both timestamps (Git's racy check).
+_SETTLED_NS = 2_000_000_000
+
+
+def _file_key(path, status):
+    return (path, status.st_dev, status.st_ino, status.st_size,
+            status.st_mtime_ns, status.st_ctime_ns)
+
+
+def _strict_rehash(verify_executable_hash):
+    return bool(verify_executable_hash) or os.environ.get(STRICT_REHASH_ENV) == "1"
+
+
+def _executable_sha256(executable, *, strict=False):
+    """Hash the interpreter, reusing the last digest while its metadata is unchanged.
+
+    Strict mode always hashes the whole file and neither reads nor stores the
+    reusable digest.
+
+    Rewriting, replacing, truncating, retouching or chmod-ing the file changes at
+    least one key field; ctime cannot be set through utime. Any key difference,
+    a stat failure, or metadata changing while the file is read forces a full
+    rehash, and a key that was not observed stably is never reused.
+    """
+    global _EXECUTABLE_DIGEST
+    if strict:
+        with executable.open('rb') as stream:
+            return file_digest(stream, 'sha256').hexdigest()
+    path = str(executable)
+    started = time_ns()
+    try:
+        key = _file_key(path, os.stat(executable))
+    except OSError:
+        key = None
+    cached = _EXECUTABLE_DIGEST
+    if key is not None and cached is not None and cached[0] == key:
+        return cached[1]
+    _EXECUTABLE_DIGEST = None
+    with executable.open('rb') as stream:
+        before = _file_key(path, os.fstat(stream.fileno()))
+        digest = file_digest(stream, 'sha256').hexdigest()
+        after = _file_key(path, os.fstat(stream.fileno()))
+    if (key is not None and key == before == after
+            and max(key[4], key[5]) + _SETTLED_NS <= started):
+        _EXECUTABLE_DIGEST = (key, digest)
+    return digest
+
+
+def _compiler_identity(*, verify_executable_hash=False):
     # Deliberately over-invalidates: adding/changing any root Python source is a
     # change, including the loader, generic/lifetime passes and this manifest code.
     executable = Path(sys.executable).resolve(strict=True)
-    with executable.open('rb') as stream:
-        executable_sha256 = file_digest(stream, 'sha256').hexdigest()
+    executable_sha256 = _executable_sha256(
+        executable, strict=_strict_rehash(verify_executable_hash))
     with TextIOWrapper(BytesIO()) as stream:
         text_encoding = stream.encoding
     return CompilerIdentity(str(ROOT), tuple((path.name, _digest(path.read_bytes()))
@@ -99,9 +157,10 @@ class DependencyManifest:
         return _digest(json.dumps(self.to_dict(), sort_keys=True,
                                   separators=(",", ":")).encode("utf-8"))
 
-    def revalidate(self, *, parse_cache=None):
+    def revalidate(self, *, parse_cache=None, verify_executable_hash=False):
         """Resolve and run all checks again, including failed/new imports."""
-        current = capture_manifest(self.entry_path, parse_cache=parse_cache)
+        current = capture_manifest(self.entry_path, parse_cache=parse_cache,
+                                   verify_executable_hash=verify_executable_hash)
         if current != self:
             raise DependencyChanged("Program or compiler dependencies changed")
         return current
@@ -187,7 +246,7 @@ class _RecordingLoader(ModuleLoader):
         return super().visit(path, entry=entry, import_token=import_token)
 
 
-def capture_manifest(entry, *, parse_cache=None):
+def capture_manifest(entry, *, parse_cache=None, verify_executable_hash=False):
     """Capture a fully checked closure. Failure publishes no semantic result.
 
     Source hashes include raw bytes and the exact decoded text checked by the
@@ -197,18 +256,19 @@ def capture_manifest(entry, *, parse_cache=None):
     """
     entry_path = str(Path(entry).absolute())
     resolved_entry = str(Path(entry_path).resolve())
-    compiler = _compiler_identity()
+    compiler = _compiler_identity(verify_executable_hash=verify_executable_hash)
     loader = _RecordingLoader(parse_cache=parse_cache)
     _, checker, diagnostics, _ = loader.load(entry_path)
     if diagnostics:
         diagnostic = diagnostics[0]
         raise Fault(diagnostic.code, diagnostic.message, diagnostic.token, diagnostic.hint)
     lower(checker)  # Includes concrete generic recheck and every lifetime pass.
-    return _manifest_for_loader(loader, entry_path, resolved_entry, compiler)
+    return _manifest_for_loader(loader, entry_path, resolved_entry, compiler,
+                                _verify_executable_hash=verify_executable_hash)
 
 
 def _manifest_for_loader(loader, entry_path, resolved_entry, compiler, *,
-                         _check_compiler=True):
+                         _check_compiler=True, _verify_executable_hash=False):
     """Validate loader observations; an outer transaction may own compiler checks."""
     for probe in loader.resolution_probes:
         if Path(probe.path).is_file() != probe.is_file:
@@ -227,7 +287,8 @@ def _manifest_for_loader(loader, entry_path, resolved_entry, compiler, *,
     for edge in loader.import_edges:
         if str(Path(edge.requested_path).resolve()) != edge.resolved_path:
             raise DependencyChanged(f"Import path changed during checking: {edge.requested_path}")
-    if _check_compiler and _compiler_identity() != compiler:
+    if (_check_compiler and
+            _compiler_identity(verify_executable_hash=_verify_executable_hash) != compiler):
         raise DependencyChanged("Compiler implementation changed during checking")
     return DependencyManifest(entry_path, resolved_entry, tuple(identities),
                               tuple(loader.import_edges), tuple(loader.resolution_probes), compiler)
