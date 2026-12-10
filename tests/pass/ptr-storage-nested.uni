@@ -1,0 +1,14 @@
+import "base:ptr"
+
+fn first(table: [2]MutPtr(u8)) -> MutPtr(u8) {
+    return table[0]
+}
+
+fn main() -> i32 {
+    let p = ptr.null(u8)
+    let table = [2]MutPtr(u8) { p, p }
+    let deep: MutPtr(MutPtr(u8)) = ptr.null(MutPtr(u8))
+    print(ptr.is_null(first(table)))
+    print(ptr.is_null(deep))
+    return 0
+}
