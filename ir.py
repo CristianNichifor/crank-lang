@@ -378,6 +378,9 @@ class Lowerer:
                                     f"Previous declaration at {old.token.file}:{old.token.line}")
                     symbols[symbol] = (signature, fn)
                     self.ir.foreign_functions[name] = copy.deepcopy(fn)
+                    # A callback body is also a guest function; the backend wraps it
+                    # in the C symbol (c_interop.callback_wrapper).
+                    if fn.attrs.get("callback"): self.specialize(name, {})
                     continue
                 if not any(p.attrs["comptime"] for p in fn.attrs["params"]):
                     self.specialize(name, {})
@@ -420,7 +423,7 @@ class Lowerer:
         # depends on T (e.g. modulo is invalid for a floating-point instantiation).
         self.ir.records.update(self.data.concrete)
         program = Node("program", self.checker.program.token,
-                       children=[*self.ir.records.values(), *self.ir.native_providers.values(), *self.ir.foreign_functions.values(), *self.ir.functions.values()])
+                       children=[*self.ir.records.values(), *self.ir.native_providers.values(), *(fn for fn in self.ir.foreign_functions.values() if not fn.attrs.get('callback')), *self.ir.functions.values()])
         if self.data.concrete:
             self.data.check_storage_depth(program)
         checked = Checker(program, _analysis_reuse=self._function_reuse)

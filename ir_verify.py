@@ -90,7 +90,7 @@ def verify_ir(ir):
             validate_foreign_declaration(fn, c_records)
         except Fault:
             fail('invalid foreign declaration', fn)
-        if name != fn.value or name in ir.functions or name in ir.exports.values():
+        if name != fn.value or (name in ir.functions and not fn.attrs.get('callback')) or name in ir.exports.values():
             fail('foreign identity collides with guest function or export', fn)
         signature = (tuple((p.attrs['type'], bool(p.attrs.get('mutable')),
                             bool(p.attrs.get('readonly')))

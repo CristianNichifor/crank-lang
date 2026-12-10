@@ -84,7 +84,8 @@ class CBackend:
         self.external_functions = external
         # Internal functions a caller-supplied native entry references; they
         # keep hidden external linkage instead of unit-local static linkage.
-        self.native_shared_functions = set()
+        # Callback bodies are reached from their C symbol wrapper in the entry unit.
+        self.native_shared_functions = {name for name, fn in self.foreign_functions.items() if fn.attrs.get("callback")}
         self.function_symbols = {name: "uni_" + name if name in external else f"u_function_{i}"
                                  for i, name in enumerate(self.ir.functions)}
         integers = {"bool", "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize"}
@@ -113,6 +114,8 @@ class CBackend:
     def line(self, text): self.lines.append("    " * self.indent + text)
     def ctype(self, ty):
         if ty.name in CTYPES: return CTYPES[ty.name]
+        c_spelling = self.c_boundary_ctype(ty)
+        if c_spelling is not None: return c_spelling
         if ty in self.types: return self.types[ty][0]
         name = f"uni_type_{len(self.types)}"
         self.types[ty] = (name, "")
@@ -121,6 +124,23 @@ class CBackend:
         del self.types[ty]
         self.types[ty] = (name, decl)
         return name
+    @property
+    def c_records(self):
+        return {name: r for name, r in self.ir.records.items() if r.attrs.get("c_layout")}
+    def c_boundary_ctype(self, ty):
+        """C spelling of base:c types: pointers, CFn typedefs and C-layout structs."""
+        from c_interop import is_c_pointer, is_c_function, c_type_name
+        if is_c_pointer(ty): return c_type_name(ty, None)
+        if is_c_function(ty):
+            if ty not in self.types:
+                name = f"uni_cfn_{len(self.types)}"
+                signature = ty.args[0]
+                params = ", ".join(self.ctype(p) for p in signature.args) or "void"
+                self.types[ty] = (name, f"typedef {self.ctype(signature.elem)} (*{name})({params});")
+            return self.types[ty][0]
+        record = self.ir.records.get(ty.name) if not ty.args else None
+        if record is not None and record.attrs.get("c_layout"): return f"struct {ty.name}"
+        return None
     def declaration(self, rep, name):
         if isinstance(rep, Scalar): return f"{rep.ctype} {name}"
         if isinstance(rep, Pointer) and rep.pointee.name == "fn" and rep.pointee.size is None:
@@ -425,6 +445,8 @@ class CBackend:
 
     def expr(self, n):
         k, ty = n.kind, n.attrs.get("resolved", VOID)
+        if k == "c_null": return "NULL"
+        if k == "c_function": return n.value
         if k == "deref":
             raw = self.byte_storage(n)
             if raw is not None:
@@ -1395,7 +1417,8 @@ class CBackend:
                 parameters.extend(expanded)
                 has_slices |= is_slice
             parameter_text = ", ".join(parameters) or "void"
-            declarations.append(f"{types[str(fn.attrs['return'])]} {fn.attrs['c_symbol']}({parameter_text});")
+            from c_interop import foreign_c_type
+            declarations.append(f"{foreign_c_type(fn.attrs['return'], types)} {fn.attrs['c_symbol']}({parameter_text});")
         if self.provider_enabled:
             declarations = ['#include "uni_allocator_provider.h"', *declarations,
                             *(f"extern const uni_allocator_provider_v1 {n.attrs['c_symbol']};"
@@ -1410,7 +1433,8 @@ class CBackend:
         if ty == Ty("slice", Ty("u8")):
             return (("uint8_t *" if parameter.attrs["mutable"] else "const uint8_t *",
                      "size_t"), True)
-        return ((scalar_types[str(ty)],), False)
+        from c_interop import foreign_c_type
+        return ((foreign_c_type(ty, scalar_types),), False)
 
     def generate(self):
         signatures = [self.signature(fn) + ";" for fn in self.ir.functions.values()]
@@ -1482,6 +1506,10 @@ class CBackend:
             module = str(fn.token.file or "<memory>")
             native_modules.setdefault(module, []).append((fn, body, signature))
         function_body_count = len(bodies)
+        from c_interop import callback_wrapper
+        for name, fn in self.foreign_functions.items():
+            if fn.attrs.get("callback") and name in self.function_symbols:
+                bodies.append(callback_wrapper(fn, self.function_symbols[name]))
         # Plain scalar exports have a stable public ABI; richer functions remain internal.
         manifest = {}
         for public, name in self.ir.exports.items():
@@ -1540,7 +1568,11 @@ class CBackend:
                     expanded, _ = self.foreign_parameter_types(p, foreign_types)
                     parameters.extend(expanded)
                 parameter_text = ", ".join(parameters) or "void"
-                prototypes[fn.attrs["c_symbol"]] = f"extern {foreign_types[str(fn.attrs['return'])]} {fn.attrs['c_symbol']}({parameter_text});"
+                from c_interop import foreign_c_type
+                prototypes[fn.attrs["c_symbol"]] = f"extern {foreign_c_type(fn.attrs['return'], foreign_types)} {fn.attrs['c_symbol']}({parameter_text});"
+            if self.c_records:
+                from c_interop import c_struct_definitions
+                header += "#include <stddef.h>\n" + "\n".join(c_struct_definitions(self.c_records)) + "\n"
             header += "\n".join(prototypes.values()) + "\n"
         if self.provider_enabled:
             header += "\n" + "\n".join(f"extern const uni_allocator_provider_v1 {n.attrs['c_symbol']};" for n in self.native_providers.values()) + "\n"

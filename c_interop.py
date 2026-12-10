@@ -199,8 +199,34 @@ def c_type_name(ty, c_records):
         signature = ty.args[0]
         params = ", ".join(c_type_name(p, c_records) for p in signature.args) or "void"
         return f"{c_type_name(signature.elem, c_records)} (*)({params})"
-    if ty.name in c_records: return f"struct {ty.name}"
+    if c_records is None or ty.name in c_records: return f"struct {ty.name}"
     raise Fault("E213", f"{ty} has no C spelling", None)
+
+
+def foreign_c_type(ty, scalar_types):
+    """C spelling of a foreign parameter or result outside the scalar table."""
+    return scalar_types.get(str(ty)) or c_type_name(ty, None)
+
+
+def callback_wrapper(fn, inner_symbol):
+    """C definition of a callback: the C symbol enters only from inside a foreign call.
+
+    uni_foreign_active is cleared for the callback body so guest code may make
+    its own foreign calls, and restored for the C caller (INTEROP-DESIGN 1.5).
+    """
+    params = fn.attrs["params"]
+    declarators = ", ".join(c_declarator(p.attrs["type"], f"a{i}", None) for i, p in enumerate(params)) or "void"
+    arguments = ", ".join(f"a{i}" for i in range(len(params)))
+    ret = fn.attrs["return"]
+    lines = [f"{c_type_name(ret, None)} {fn.attrs['c_symbol']}({declarators}) {{",
+             "    if (!uni_foreign_active) uni_trap();",
+             "    uni_foreign_active = 0;"]
+    if ret == VOID:
+        lines += [f"    {inner_symbol}({arguments});", "    uni_foreign_active = 1;", "}"]
+    else:
+        lines += [f"    {c_type_name(ret, None)} result = {inner_symbol}({arguments});",
+                  "    uni_foreign_active = 1;", "    return result;", "}"]
+    return "\n".join(lines)
 
 
 def c_declarator(ty, name, c_records):
@@ -220,14 +246,16 @@ def c_struct_definitions(c_records):
             lines.append(f"struct {name};")
             continue
         layout = c_record_layout(record, c_records)
-        body = " ".join(c_declarator(f.attrs["type"], f.value, c_records) + ";" for f in record.children)
+        # Field names follow the backend record representation (f_<name>);
+        # the C ABI fixes layout, not names.
+        body = " ".join(c_declarator(f.attrs["type"], f"f_{f.value}", c_records) + ";" for f in record.children)
         lines.append(f"struct {name} {{ {body} }};")
         if layout is None: continue
         size, alignment, offsets = layout
         lines.append(f"_Static_assert(sizeof(struct {name}) == {size}, \"{name} size\");")
         lines.append(f"_Static_assert(_Alignof(struct {name}) == {alignment}, \"{name} alignment\");")
         for field, offset in zip(record.children, offsets):
-            lines.append(f"_Static_assert(offsetof(struct {name}, {field.value}) == {offset}, \"{name}.{field.value} offset\");")
+            lines.append(f"_Static_assert(offsetof(struct {name}, f_{field.value}) == {offset}, \"{name}.{field.value} offset\");")
     return lines
 
 
