@@ -338,13 +338,16 @@ Slices 1, 3, 5, 7, 9 and 11 are independent and can run in parallel
 worktrees; per the ROADMAP, phase 6 proper (slice 14+) starts after
 phases 3-5.
 
-## Risks and open questions
+## Risks and decisions
 
-- Whole-program semantic reuse makes LSP edits full rechecks; if slice 7
-  shows check latency above ~200 ms on the 10k program, per-module reuse
-  moves ahead of slices 8-10.
-- `#line` maps lines, not columns or variables of inlined helpers;
-  debugger quality on -O3 will be limited, as in C.
-- The self-host checker is the largest port; diagnostic-span parity may
-  require refactoring the Python checker first so both agree on one pass
-  order.
+Decided (2026-12-10), from [DESIGN-ORDER.md](DESIGN-ORDER.md) section 5:
+
+- D6-1: whole-program semantic reuse makes LSP edits full rechecks; measure in
+  slice 7, and above about 200 ms on the 10k program per-module reuse moves
+  ahead of slices 8-10.
+- D6-2: `#line` limits at -O3 are accepted (lines, not columns or variables
+  of inlined helpers); `--debug` never changes optimisation or counts.
+- D6-3: whether to refactor the Python checker's pass order for span parity is
+  decided at slice 14 entry, from the first mismatch report.
+- D6-4: the bootstrap seed is the Python compiler at a pinned commit, with no
+  checked-in binary; slice 1 locks exact revisions only, no version ranges.
