@@ -869,6 +869,10 @@ like every C form; the types keep the bare spellings already in the tree.
   expression. Reading or writing through a nullable pointer is E218.
 - `c.size_of(T)` and `c.align_of(T)` fold to `usize` constants of the C
   layout; an opaque handle has none (E213).
+- `c.errno()` (in `unsafe`) reads the thread's `errno` as `i32`. It must be
+  in the statement right after the foreign call it reports on, or the first
+  statement of that statement's branch (**E219**), so no other call can
+  overwrite it first.
 - Foreign parameters also take `[]T` / `mut []T` of `i32`/`u32`/`i64`/`u64`/
   `f32`/`f64` or an `extern "C" type`, as a pointer and `size_t` count; C-layout
   records cross by value as parameters and results. Narrow scalars and `bool`
