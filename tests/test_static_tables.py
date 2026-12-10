@@ -9,6 +9,9 @@ const SQUARES: [5]u64 = [5]u64 { 0, 1, 4, 9, 16 }
 const FLAGS: [3]bool = [3]bool { true, false, true }
 const BASE: i32 = 7
 const OFFSETS: [3]i32 = [3]i32 { BASE, BASE * 2, -BASE }
+type Word = u32
+const COUNT: usize = 3
+const SIZED: [COUNT]Word = [COUNT]Word { 1, 2, COUNT * 100 }
 
 fn lookup(i: usize) -> u64 { return SQUARES[i] }
 
@@ -32,6 +35,10 @@ fn main() -> i32 {
     if copy[4] != 16 { return 3 }
     if OFFSETS[2] != -7 { return 4 }
     if sum(SQUARES) != 30 { return 5 }
+    mut changed = SQUARES
+    changed[0] = 9
+    if SQUARES[0] != 0 or changed[0] != 9 { return 6 }
+    if SIZED[2] != 300 { return 7 }
     return 0
 }
 """
@@ -65,6 +72,17 @@ class StaticTableTests(unittest.TestCase):
             with self.subTest(backend=backend):
                 result = run(PROGRAM.replace("LIMIT", "6"), backend)
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_imported_table_reads_on_every_backend(self):
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "table.uni").write_text("module table\nexport const PRIMES: [4]u32 = [4]u32 { 2, 3, 5, 7 }\n")
+            main = Path(directory, "main.uni")
+            main.write_text("import table.{PRIMES}\nfn main() -> i32 {\n    if PRIMES[3] != 7 { return 1 }\n    return 0\n}\n")
+            for backend in BACKENDS:
+                with self.subTest(backend=backend):
+                    result = subprocess.run([sys.executable, str(ROOT / "uni.py"), "run", "--backend", backend, str(main)],
+                                            capture_output=True, text=True, timeout=300)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_write_through_table_is_rejected(self):
         result = check("const T: [2]u8 = [2]u8 { 1, 2 }\nfn main() -> i32 {\n    T[0] = 3\n    return 0\n}\n")
