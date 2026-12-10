@@ -1,0 +1,4 @@
+// expect: E293
+import "core:text"
+import "core:arena_text" as text
+fn main() {}

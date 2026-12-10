@@ -10,6 +10,7 @@ import hashlib
 import importlib.abc
 import importlib.util
 import io
+import os
 from pathlib import Path
 import pickle
 import runpy
@@ -98,10 +99,14 @@ class _Snapshot:
     __slots__ = ('data', 'shared', 'tree')
 
     def __init__(self, result, shared_types):
+        self._freeze(result, shared_types, {})
+
+    def _freeze(self, result, shared_types, paths):
+        """paths maps a source path string to its negative persistent id (see _RelocatableSnapshot)."""
         self.data = self.shared = self.tree = None
         shared, index = [], {}
 
-        def persistent_id(value):
+        def shared_id(value):
             if type(value) not in shared_types:
                 return None
             position = index.get(id(value))
@@ -109,10 +114,15 @@ class _Snapshot:
                 position = index[id(value)] = len(shared)
                 shared.append(value)
             return position
+
+        def shared_or_path_id(value):
+            if type(value) is str:
+                return paths.get(value)
+            return shared_id(value)
         try:
             stream = io.BytesIO()
             pickler = pickle.Pickler(stream, protocol=pickle.HIGHEST_PROTOCOL)
-            pickler.persistent_id = persistent_id
+            pickler.persistent_id = shared_or_path_id if paths else shared_id
             pickler.dump(result)
             self.data, self.shared = stream.getvalue(), tuple(shared)
             self.thaw()  # Publish bytes only when they are known to load.
@@ -126,6 +136,47 @@ class _Snapshot:
             return copy.deepcopy(self.tree)
         unpickler = pickle.Unpickler(io.BytesIO(self.data))
         unpickler.persistent_load = self.shared.__getitem__
+        return unpickler.load()
+
+    def serves(self, roots):
+        """Whether this snapshot can be spelled for a build with this collection table."""
+        return True
+
+    def thaw_at(self, roots):
+        return self.thaw()
+
+
+class _RelocatableSnapshot(_Snapshot):
+    """A snapshot of a program that has sources under named collection roots.
+
+    located is (path, collection, path within it) for each such source and
+    roots the collection table that placed them. Every occurrence of such a
+    path in the IR is stored as its (collection, path) pair and spelled again
+    from the table of the build that thaws it, so the snapshot serves a build
+    whose named root moved. With no located source the snapshot is pinned to
+    roots: it serves only that table.
+    """
+    __slots__ = ('located', 'roots')
+
+    def __init__(self, result, shared_types, located, roots):
+        self.located = tuple((name, inner) for _, name, inner in located)
+        self.roots = roots
+        self._freeze(result, shared_types,
+                     {path: -1 - number for number, (path, _, _) in enumerate(located)})
+
+    def thaw(self):
+        return self.thaw_at(self.roots)
+
+    def serves(self, roots):
+        return roots == self.roots or (self.data is not None and bool(self.located))
+
+    def thaw_at(self, roots):
+        if self.data is None:
+            return copy.deepcopy(self.tree)
+        shared, table = self.shared, dict(roots)
+        paths = [table[name] + os.sep + inner for name, inner in self.located]
+        unpickler = pickle.Unpickler(io.BytesIO(self.data))
+        unpickler.persistent_load = lambda item: shared[item] if item >= 0 else paths[-1 - item]
         return unpickler.load()
 
 
@@ -216,9 +267,9 @@ class SemanticSession:
             self._validate()
             with phase('semantic session dependency key'):
                 key = before.key
-            if key in self._entries:
+            if key in self._entries and self._entries[key].serves(before.collections):
                 with phase('semantic session hit return copy'):
-                    result = self._entries[key].thaw()
+                    result = self._entries[key].thaw_at(before.collections)
                 self._validate()
                 with phase('semantic session dependency manifest'):
                     after = dep._manifest_for_loader(loader, invocation, resolved, self._runtime.identity,
@@ -228,6 +279,9 @@ class SemanticSession:
                 self._validate()
                 with phase('semantic session publication'):
                     self._entries.move_to_end(key)
+                    if before.collections and invocation in self._manifests:
+                        # A named root may have moved: verified reuse checks the current table.
+                        self._manifests[invocation] = after
                     self.hits += 1
                 return result
             with phase('semantic session miss checking/lowering'):
@@ -237,7 +291,13 @@ class SemanticSession:
             with phase('semantic session snapshot copy'):
                 from affine import Affine
                 from frontend import Ty
-                snapshot = _Snapshot(result, (Ty, Affine))
+                located = before.located_sources() if before.collections else ()
+                if not located:
+                    snapshot = _Snapshot(result, (Ty, Affine))
+                else:
+                    if any(path in text for text in loader.sources.values() for path, _, _ in located):
+                        located = ()  # A source spells one of these paths: pin them.
+                    snapshot = _RelocatableSnapshot(result, (Ty, Affine), located, before.collections)
             self._validate()
             with phase('semantic session dependency manifest'):
                 after = dep._manifest_for_loader(loader, invocation, resolved, self._runtime.identity,
@@ -291,7 +351,7 @@ class SemanticSession:
             if not dep.manifest_still_holds(manifest, resolved):
                 return None
         with phase('semantic session hit return copy'):
-            result = self._entries[key].thaw()
+            result = self._entries[key].thaw_at(manifest.collections)
         self._validate()
         with phase('semantic session manifest verification'):
             if not dep.manifest_still_holds(manifest, resolved):
