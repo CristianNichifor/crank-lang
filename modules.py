@@ -358,7 +358,7 @@ class ModuleLoader:
         found.extend(Diagnostic(
             "E808", f"Method call syntax value.{method}(...) is deprecated", token,
             f"Call the function by name with the value as its first argument: "
-            f"{method}(value, ...) or namespace.{method}(value, ...); uni.py fix-imports rewrites core.* calls")
+            f"{method}(value, ...) or namespace.{method}(value, ...); uni.py fix-imports --calls rewrites them")
             for token, method in self.method_calls)
         return found
     def _import_deprecations(self):
