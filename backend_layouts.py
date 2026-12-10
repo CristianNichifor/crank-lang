@@ -10,7 +10,7 @@ Void has a representation but deliberately has no object layout.
 from dataclasses import dataclass
 from typing import TypeAlias
 from backend_cleanup import DestructionPlans
-from frontend import Ty, VOID
+from frontend import Ty, VOID, niche_tag, NICHE_EMPTY
 
 
 @dataclass(frozen=True)
@@ -200,6 +200,7 @@ def _calculate_layout(rep, target, resolve, cache, active):
     raise TypeError(f'Unknown representation: {rep!r}')
 
 
+
 class BackendLayouts:
     """One registry per concrete IR; do not mutate records after constructing it."""
     def __init__(self, records=None):
@@ -251,6 +252,11 @@ class BackendLayouts:
         if ty.name in self.records:
             record = self.records[ty.name]
             if record.kind == 'enum':
+                niche = niche_tag(record)
+                if niche:
+                    # SPEC "Niche enum layout": the id word carries the variant.
+                    payload = Union((Field(f'v_{niche}', Reference(record.children[niche - 1].attrs['type'])),))
+                    return Struct((Field('payload', payload),))
                 fields = tuple(Field(f'v_{i}', Reference(v.attrs['type']))
                                for i, v in enumerate(record.children, 1) if v.attrs['type'] != VOID)
                 payload = Union(fields or (Field('empty', SCALARS['u8']),))
