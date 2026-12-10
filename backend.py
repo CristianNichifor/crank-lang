@@ -1,6 +1,7 @@
 """Typed IR -> checked, sequenced C -> native executable/library and core Wasm."""
 from pathlib import Path
 from hashlib import sha256
+import collections
 import ctypes
 import json
 import platform
@@ -43,6 +44,26 @@ __int128 __multi3(__int128 a, __int128 b) {
 }
 #endif"""
 PYCTYPES = {"i32": ctypes.c_int32, "u32": ctypes.c_uint32, "i64": ctypes.c_int64, "u64": ctypes.c_uint64, "usize": ctypes.c_uint64, "u8": ctypes.c_uint8, "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
+
+
+UNUSED_LOCAL = re.compile(r"^(\s+)(?=[A-Za-z_][\w ]*\**\s*\b(u_\w+) = )", re.M)
+UNUSED_PARAMETER = re.compile(r"\b(arg_\w+)(?=[,)])")
+IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+
+
+def mark_unused_names(body):
+    """Mark locals and parameters the body never reads (-Wunused-*).
+
+    Lowering emits some bindings unconditionally; the attribute keeps GCC and
+    Clang quiet without changing code generation."""
+    counts = collections.Counter(IDENTIFIER.findall(body))
+    def local(match):
+        return match.group(1) + ("__attribute__((unused)) " if counts[match.group(2)] == 1 else "")
+    body = UNUSED_LOCAL.sub(local, body)
+    signature, newline, rest = body.partition("\n")
+    signature = UNUSED_PARAMETER.sub(
+        lambda m: m.group(1) + (" __attribute__((unused))" if counts[m.group(1)] == 1 else ""), signature)
+    return signature + newline + rest
 
 class CBackend:
     def __init__(self, checker, *, profile="hosted", _function_emission_reuse=None,
@@ -1432,7 +1453,7 @@ class CBackend:
                 self.public_entry = fn.value in self.external_functions
                 self.line(signature)
                 self.block(fn.children)
-                body = "\n".join(self.lines)
+                body = mark_unused_names("\n".join(self.lines))
                 if self._function_emission_reuse is not None:
                     self._function_emission_reuse.capture(
                         fn, signature, body, self.helpers,
