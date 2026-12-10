@@ -113,24 +113,28 @@ class SemanticSessionTests(unittest.TestCase):
 
     def test_miss_takes_one_private_snapshot_and_hit_takes_one_return_copy(self):
         self.client('''
-            import copy
             from unittest.mock import patch
-            from ir import ProgramIR
+            from semantic_session import _Snapshot
             path = root / 'main.uni'; path.write_text('fn main()->i32{return 7}')
             session = SemanticSession(max_entries=1)
-            original = copy.deepcopy
-            copied = []
-            def count(value, *args, **kwargs):
-                if type(value) is ProgramIR: copied.append(value)
-                return original(value, *args, **kwargs)
-            with patch('copy.deepcopy', side_effect=count):
-                first = session.compile(path)
-                assert len(copied) == 1, ('miss ProgramIR copies', len(copied))
-                assert copied[0] is first, 'Miss must return the original lowered graph'
-                copied.clear()
-                second = session.compile(path)
-                assert len(copied) == 1, ('hit ProgramIR copies', len(copied))
-                assert copied[0] is not first and copied[0] is not second
+            init, thaw = _Snapshot.__init__, _Snapshot.thaw
+            frozen, thawed = [], []
+            def count_init(self, value, shared):
+                frozen.append(value)
+                init(self, value, shared)
+            def count_thaw(self):
+                thawed.append(self)
+                return thaw(self)
+            with patch.object(_Snapshot, '__init__', count_init):
+                with patch.object(_Snapshot, 'thaw', count_thaw):
+                    first = session.compile(path)
+                    assert len(frozen) == 1, ('miss snapshots', len(frozen))
+                    assert frozen[0] is first, 'Miss must return the original lowered graph'
+                    snapshot = next(iter(session._entries.values()))
+                    assert type(snapshot.data) is bytes and snapshot.tree is None
+                    assert thawed == [snapshot], 'Miss proves its snapshot loads once'
+                    second = session.compile(path)
+                    assert len(frozen) == 1 and thawed == [snapshot, snapshot]
             assert first is not second and first.dump() == second.dump()
             assert (session.hits, session.misses, session.size) == (1, 1, 1)
         ''')
@@ -145,7 +149,10 @@ class SemanticSessionTests(unittest.TestCase):
                             'fn main()->i32 {let pair=Pair{left:7,right:9} return pair.left+pair.right}')
             session = SemanticSession(max_entries=1)
             first = session.compile(path)
-            snapshot = next(iter(session._entries.values()))
+            entry = next(iter(session._entries.values()))
+            frozen = entry.data
+            assert type(frozen) is bytes and entry.tree is None
+            snapshot = entry.thaw()
             def mutable_ids(value, seen=None):
                 if seen is None: seen = set()
                 if isinstance(value, (Ty, Affine)) or value is None or type(value) in (str,int,float,bool,bytes):
@@ -192,31 +199,30 @@ class SemanticSessionTests(unittest.TestCase):
             aliases(third)
             assert canonical_ir_sha256(third) == expected
             assert mutable_ids(third).isdisjoint(mutable_ids(second) | mutable_ids(snapshot))
+            assert next(iter(session._entries.values())) is entry and entry.data is frozen
             assert (session.hits, session.misses, session.size) == (2,1,1)
         ''')
 
     def test_failed_miss_copy_or_edited_compile_keeps_prior_entry_at_capacity_one(self):
         self.client('''
-            import copy
             from unittest.mock import patch
             from frontend import Fault
             from ir import ProgramIR
+            from semantic_session import _Snapshot
             path = root / 'main.uni'; source = 'fn main()->i32{return 7}'
             path.write_text(source)
             session = SemanticSession(max_entries=1)
             expected = session.compile(path).dump()
             before = (session.hits, session.misses, session.size)
             snapshot = next(iter(session._entries.values()))
-            original = copy.deepcopy
             attempts = []
             class SnapshotFailure(Exception): pass
-            def fail_snapshot(value,*args,**kwargs):
-                if type(value) is ProgramIR:
-                    attempts.append(value)
-                    raise SnapshotFailure('snapshot allocation failed')
-                return original(value,*args,**kwargs)
+            def fail_snapshot(self, value, shared):
+                assert type(value) is ProgramIR
+                attempts.append(value)
+                raise SnapshotFailure('snapshot allocation failed')
             path.write_text('fn main()->i32{return 9}')
-            with patch('copy.deepcopy', side_effect=fail_snapshot):
+            with patch.object(_Snapshot, '__init__', fail_snapshot):
                 try: session.compile(path)
                 except SnapshotFailure: pass
                 else: raise AssertionError('failed snapshot was published')
@@ -398,26 +404,59 @@ class SemanticSessionTests(unittest.TestCase):
 
     def test_source_change_during_hit_copy_returns_no_stale_result(self):
         self.client('''
-            import copy
             from unittest.mock import patch
-            from ir import ProgramIR
             from semantic_dependencies import DependencyChanged
+            from semantic_session import _Snapshot
             session = SemanticSession()
             path = root / 'main.uni'; source = 'fn main()->i32{return 1}'
             path.write_text(source); session.compile(path)
-            original = copy.deepcopy
-            def mutate(value, *args, **kwargs):
-                result = original(value, *args, **kwargs)
-                if isinstance(value, ProgramIR):
-                    path.write_text('fn main()->i32{return 2}')
+            original = _Snapshot.thaw
+            def mutate(self):
+                result = original(self)
+                path.write_text('fn main()->i32{return 2}')
                 return result
-            with patch('copy.deepcopy', side_effect=mutate):
+            with patch.object(_Snapshot, 'thaw', mutate):
                 try: session.compile(path)
                 except DependencyChanged: pass
                 else: raise AssertionError('stale result returned')
             assert (session.hits, session.misses, session.size) == (0, 1, 1)
             path.write_text(source); session.compile(path)
             assert session.hits == 1
+        ''')
+
+    def test_unpicklable_snapshot_falls_back_to_private_tree_and_types_stay_shared(self):
+        self.client('''
+            import pickle
+            from unittest.mock import patch
+            import semantic_session
+            from frontend import Ty
+            path = root / 'main.uni'
+            path.write_text('fn main()->i32{let p = 7 return p}')
+            for unpicklable in (False, True):
+                semantic_session._CREATED = False
+                session = SemanticSession(max_entries=1)
+                if unpicklable:
+                    with patch('pickle.Pickler', side_effect=pickle.PicklingError('no')):
+                        first = session.compile(path)
+                else:
+                    first = session.compile(path)
+                snapshot = next(iter(session._entries.values()))
+                assert (snapshot.data is None) == unpicklable
+                assert (snapshot.tree is None) != unpicklable
+                expected = first.dump()
+                hit = session.compile(path)
+                assert hit.dump() == expected
+                main, cached = hit.functions['main'], first.functions['main']
+                assert main is not cached and main.token is not cached.token
+                assert type(main.attrs['return']) is Ty
+                assert main.attrs['return'] is cached.attrs['return']
+                main.value = 'caller-mutated'; main.token.file = 'caller-mutated.uni'
+                main.children.clear(); main.attrs.clear()
+                hit.functions.clear(); hit.binding_info.clear()
+                first.functions.clear()
+                assert session.compile(path).dump() == expected
+                assert (session.hits, session.misses, session.size) == (2, 1, 1)
+                session.close()
         ''')
 
     def test_cached_native_source_restrictions_remain_enforced(self):
