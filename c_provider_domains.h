@@ -1,6 +1,12 @@
 /* Native-provider-enabled routing only. The builtin domain runtime has private
    uni_builtin_* dispatch names in this emission; provider-free emission does
    not include this adapter. Header tags route readable live allocations only. */
+#ifdef UNI_FREESTANDING
+/* The provider runtime needs libc and traps on a broken contract, so the
+   compiler rejects providers in freestanding builds (E212, kernel target
+   E721); this stops any emission that bypasses that check. */
+#error "E721: native allocator providers are hosted and cannot enter a freestanding object"
+#endif
 UNI_RUNTIME_STORAGE uni_provider_runtime uni_native_provider_runtime;
 static uni_u64 uni_allocation_authority(const void *payload) {
     if (!payload) return 0;
