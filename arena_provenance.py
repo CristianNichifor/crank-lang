@@ -736,6 +736,61 @@ class ArenaProvenance:
         else: fail(function, 'Owner/deferred provenance exceeds the bounded work budget', 'E183')
         return self.found
 
+    def scc_order(self, graph):
+        """Strongly connected components, callees first, in a fixed order.
+
+        Roots and edges follow function definition order, so the schedule never
+        depends on string hashing (PYTHONHASHSEED).
+        """
+        order = {name: index for index, name in enumerate(self.ir.functions)}
+        edges = {name: sorted(graph[name], key=order.__getitem__) for name in self.ir.functions}
+        index, low, stack, on_stack, components = {}, {}, [], set(), []
+        for root in self.ir.functions:
+            if root in index: continue
+            work = [(root, iter(edges[root]))]
+            index[root] = low[root] = len(index); stack.append(root); on_stack.add(root)
+            while work:
+                name, successors = work[-1]
+                for callee in successors:
+                    if callee not in index:
+                        index[callee] = low[callee] = len(index); stack.append(callee); on_stack.add(callee)
+                        work.append((callee, iter(edges[callee])))
+                        break
+                    if callee in on_stack: low[name] = min(low[name], index[callee])
+                else:
+                    work.pop()
+                    if work: low[work[-1][0]] = min(low[work[-1][0]], low[name])
+                    if low[name] == index[name]:
+                        component = []
+                        while True:
+                            member = stack.pop(); on_stack.discard(member); component.append(member)
+                            if member == name: break
+                        components.append(sorted(component, key=order.__getitem__))
+        return components
+
+    def converge(self, callers, graph):
+        """Summaries to a fixed point, one call-graph component at a time.
+
+        Components run callees first, so a function outside a recursive
+        component runs once, against final callee summaries.
+        """
+        updates = 0
+        for component in self.scc_order(graph):
+            pending, queued = deque(component), set(component)
+            while pending:
+                name = pending.popleft(); queued.remove(name)
+                if self.summaries[name].grow(self.function(self.ir.functions[name])):
+                    updates += 1
+                    if updates > MAX_UPDATES: fail(self.ir.functions[name], 'Owner summary fixed point exceeds the bounded work budget', 'E183')
+                    for caller in component:
+                        if caller in callers[name] and caller not in queued: pending.append(caller); queued.add(caller)
+        self.enforce = True
+        # All converged contracts are provisional until every member validates.
+        # Marking the whole module together also certifies every recursive SCC
+        # atomically; no recursive call relies on an earlier checked flag.
+        for fn in self.ir.functions.values(): self.function(fn)
+        self.ir.analysis_stats['owner_summary_updates'] = updates
+
     def run(self):
         for record in self.ir.records.values():
             for f in record.children:
@@ -747,18 +802,7 @@ class ArenaProvenance:
                 if contains_arena(p.attrs['type'], self.ir.records) and (p.attrs['type'].name not in AUTHORITY_TYPES or not p.attrs['mutable']): fail(p, 'Arena parameters must be direct mutable borrows')
             graph[name] = self.callees(fn)
             for callee in graph[name]: callers[callee].add(name)
-        pending, queued, updates = deque(self.summaries), set(self.summaries), 0
-        while pending:
-            name = pending.popleft(); queued.remove(name)
-            if self.summaries[name].grow(self.function(self.ir.functions[name])):
-                updates += 1
-                if updates > MAX_UPDATES: fail(self.ir.functions[name], 'Owner summary fixed point exceeds the bounded work budget', 'E183')
-                for caller in callers[name] - queued: pending.append(caller); queued.add(caller)
-        self.enforce = True
-        # All converged contracts are provisional until every member validates.
-        # Marking the whole module together also certifies every recursive SCC
-        # atomically; no recursive call relies on an earlier checked flag.
-        for name, fn in self.ir.functions.items(): self.function(fn)
+        self.converge(callers, graph)
         for name, fn in self.ir.functions.items():
             summary = self.summaries[name]; summary.checked = True
             fn.attrs['owner_effects'] = {'checked': True, 'return_pv': describe(summary.returned),
@@ -776,7 +820,6 @@ class ArenaProvenance:
                 fn.attrs['allocator_effects']['unknown_foreign'] = True
             arena_params = {a.index for a in all_atoms(summary.returned) if a.kind in {'arena', 'allocator'}}
             if arena_params: fn.attrs['arena_return_params'] = sorted(arena_params)
-        self.ir.analysis_stats['owner_summary_updates'] = updates
 
 
 def needs_arena_provenance(ir):

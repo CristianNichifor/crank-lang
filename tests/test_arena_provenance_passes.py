@@ -3,6 +3,7 @@ import copy
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -139,6 +140,14 @@ class SettledPassTests(unittest.TestCase):
         self.assertEqual(differential.mismatches, [])
         self.assertEqual(differential.runs, 2)
         self.assertEqual(differential.faults, 2)
+
+
+class ScheduleTests(unittest.TestCase):
+    def test_components_run_callees_first_in_definition_order(self):
+        analysis = ArenaProvenance.__new__(ArenaProvenance)
+        analysis.ir = SimpleNamespace(functions=dict.fromkeys(['main', 'left', 'right', 'leaf']))
+        graph = {'main': {'right', 'left'}, 'left': {'right', 'leaf'}, 'right': {'left'}, 'leaf': set()}
+        self.assertEqual(analysis.scc_order(graph), [['leaf'], ['left', 'right'], ['main']])
 
 
 if __name__ == '__main__':
