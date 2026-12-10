@@ -45,6 +45,10 @@ __int128 __multi3(__int128 a, __int128 b) {
 PYCTYPES = {"i32": ctypes.c_int32, "u32": ctypes.c_uint32, "i64": ctypes.c_int64, "u64": ctypes.c_uint64, "usize": ctypes.c_uint64, "u8": ctypes.c_uint8, "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
 
 class CBackend:
+    # Debug builds map C statements to .uni lines with #line; release output is unchanged.
+    debug_lines = False
+    source_directive = None
+
     def __init__(self, checker, *, profile="hosted", _function_emission_reuse=None,
                  _owned_lowering=False):
         if _function_emission_reuse is not None:
@@ -110,7 +114,9 @@ class CBackend:
     def fresh(self, prefix="v"):
         self.counter += 1
         return f"u_{prefix.replace('@', '_')}_{self.counter}"
-    def line(self, text): self.lines.append("    " * self.indent + text)
+    def line(self, text):
+        if self.source_directive is not None: self.lines.append(self.source_directive)
+        self.lines.append("    " * self.indent + text)
     def ctype(self, ty):
         if ty.name in CTYPES: return CTYPES[ty.name]
         if ty in self.types: return self.types[ty][0]
@@ -1163,12 +1169,27 @@ class CBackend:
         for owner in scope.release_temporaries(start):
             self.destroy(owner.value, owner.ty)
 
+    def source_line(self, n):
+        """Attribute the C lines emitted next to n's .uni file and line.
+
+        Debug builds only. A #line directive numbers just the line after it,
+        so line() repeats it before every C line of the statement; otherwise
+        a call on the statement's third C line would report the .uni line + 2.
+        """
+        token = getattr(n, "token", None)
+        if not self.debug_lines or token is None or not token.file or token.line < 1: return
+        path = str(token.file).replace("\\", "\\\\").replace('"', '\\"')
+        self.source_directive = f'#line {token.line} "{path}"'
+
     def stmt(self, n):
+        enclosing = self.source_directive
+        self.source_line(n)
         scope = self.scopes.current
         start = scope.mark()
         self.emit_statement(n)
         if n.kind not in {"return", "break", "continue"}:
             self.release_temporaries(scope, start)
+        self.source_directive = enclosing
 
     def emit_statement(self, n):
         k = n.kind
@@ -1410,7 +1431,8 @@ class CBackend:
             emission_environment = (
                 self.profile, self.region_enabled, self.region_only,
                 self.arena_enabled, self.authority_enabled, self.provider_enabled,
-                tuple(self.function_symbols.items()), tuple(sorted(self.external_functions)))
+                tuple(self.function_symbols.items()), tuple(sorted(self.external_functions)),
+                self.debug_lines)
             self._function_emission_reuse.set_environment(emission_environment)
         for index, fn in enumerate(self.ir.functions.values()):
             helper_accumulator = self.helpers
@@ -1456,8 +1478,11 @@ class CBackend:
                     self.env[p.value] = f"(*arg_{p.value})" if p.attrs.get("readonly") or (p.attrs["mutable"] and p.attrs["type"].name != "slice") else f"arg_{p.value}"
                 if fn.attrs.get("using"): self.caps=[(fn.attrs["using"],"u_context")]
                 self.public_entry = fn.value in self.external_functions
+                self.source_directive = None
+                self.source_line(fn)
                 self.line(signature)
                 self.block(fn.children)
+                self.source_directive = None
                 body = "\n".join(self.lines)
                 if self._function_emission_reuse is not None:
                     self._function_emission_reuse.capture(
@@ -1551,6 +1576,12 @@ class CBackend:
                     for _, body, _ in other_parts:
                         shared |= referenced(body) & owned
         def native_linkage(fn, text):
+            directive = ""
+            if text.startswith("#line "):
+                directive, text = text.split("\n", 1)
+                directive += "\n"
+            return directive + function_linkage(fn, text)
+        def function_linkage(fn, text):
             text = text.removeprefix("static inline ").removeprefix("static ")
             if fn.value in self.external_functions:
                 return text
@@ -1640,6 +1671,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     compiler=shutil.which("clang")
     if not compiler: raise ValueError("clang is required for compilation")
     emitter=CBackend(checker, profile=profile, _owned_lowering=_owned_lowering)
+    emitter.debug_lines = not optimize
     with phase("emission"):
         source,manifest=emitter.generate()
     if native_artifact in {"exe", "both"} and "__run" not in manifest:
