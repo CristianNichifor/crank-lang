@@ -29,7 +29,8 @@ depends on a hash value, so iteration order is deterministic.
 Python ids are plain `int` values, so mixing two kinds is an error only for
 a type checker. In Crank it is a compile error.
 
-Byte strings hash with the same fold as `core.text.hash_bytes_unstable`, and
+Byte strings hash with a `(h * 31 + byte) % 1000000007` fold (the former
+`core.text.hash_bytes_unstable`), and
 `u32` keys with one multiply and shift. Neither can overflow `u64`, which
 Crank's checked arithmetic requires.
 

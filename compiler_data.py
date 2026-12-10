@@ -37,7 +37,9 @@ if array("I").itemsize != 4 or array("Q").itemsize != 8:  # pragma: no cover
 
 
 def hash_bytes(data):
-    """Fold bytes exactly like core.text.hash_bytes_unstable; result < 2**30."""
+    """Byte fold for the compiler's own u32 index; result < 2**30.
+
+    core.text.hash_bytes_unstable no longer uses this fold."""
     h = 7
     for byte in data:
         h = (h * 31 + byte) % 1000000007
