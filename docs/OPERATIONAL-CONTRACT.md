@@ -347,7 +347,7 @@ No `restrict`/`noalias`, no layout change.
 
 The library contracts are `docs/MAP.md` and `docs/TEXT.md`, owned by pA. This slice covers `new`, `len`, `contains`, `get` (copyable V), `add` (any V), `set` (copyable V) and rehash. The initial evidence is in `tests/test_map.py`; indexed transfer and removal additions are described in section 17.
 
-- **Hash.** `hash_unstable(Text)` and `hash_bytes_unstable(slice)` equal the oracle `h=7; h=(h*31+b) mod 1000000007` on every `test_utf8` vector of four bytes or fewer.
+- **Hash.** `hash_unstable(Text)` and `hash_bytes_unstable(slice)` equal an independent Python port of the seeded multiply-mix on every `test_utf8` vector of four bytes or fewer.
   - Valid texts hash exactly like their bytes, and the probe leaks nothing.
   - Checked on the interpreter and native, and on a sample on both Wasm guests.
 - **Forced collisions.** 240 ASCII keys share a hash residue mod 1024, so they share one bucket at every size the map reaches (active 128). `add`, `get`, `set` overwrite in place (no allocation), `duplicate key`, and absent congruent keys are checked on the interpreter and through `uni.py run` with a raised step budget. The workload is not reduced.

@@ -29,9 +29,18 @@ OOM = (1, b'allocation failed\n')
 
 
 def map_hash(data):
-    h = 7
-    for b in data:
-        h = (h * 31 + b) % 1000000007
+    """Independent copy of core.text.hash_bytes_unstable (seeded multiply-mix)."""
+    mask, k, h = 2**64 - 1, 11400714819323198485, 2611923443488327891
+    n = len(data)
+    if n < 8:
+        for byte in data:
+            h = ((h ^ byte) * k) & mask
+        return h ^ (h >> 32)
+    h ^= n
+    words = [data[i:i + 8] for i in range(0, n - 7, 8)] + [data[n - 8:], bytes(8)]
+    for word in words:
+        h = ((h ^ int.from_bytes(word, 'little')) * k) & mask
+        h ^= h >> 32
     return h
 
 
