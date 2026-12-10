@@ -183,8 +183,8 @@ class InlineNumericTests(unittest.TestCase):
             op = (ops + COMPARISONS)[j]
             category = "comparison" if op in COMPARISONS else "arithmetic"
             form = inline.numeric_forms[(category, op, ty)]
-            # Operands come from eager copies, then the bare operator: no call.
-            tail = local_get(2) + local_get(3) + form.stack_ops + OP["return"] + OP["unreachable"] + OP["end"]
+            # Operands stay on the stack, then the bare operator: no call.
+            tail = local_get(0) + local_get(1) + form.stack_ops + OP["return"] + OP["unreachable"] + OP["end"]
             self.assertTrue(inline.module._bodies[index].endswith(tail), name)
 
     def test_invalid_backend_option(self):

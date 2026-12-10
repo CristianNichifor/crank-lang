@@ -370,11 +370,20 @@ class FunctionEmitter:
         return call(self.backend.helper(category, *args, node=node))
 
     def eager(self, operands):
+        """Evaluate operands once, left to right, leaving them on the stack.
+
+        The recipe order is the operand order, so the Wasm stack already holds
+        each value in the position its consumer expects; a void operand
+        contributes its effects and no value."""
+        return b"".join([self.expr(operands[step.index])
+                         for step in plan_eager(n.attrs["resolved"] for n in operands)])
+
+    def eager_slots(self, operands):
+        """Evaluate as eager() does, but into locals, for a consumer that
+        interleaves other code between its uses of the values."""
         code, slots = b"", []
-        # Materialize operands once in the shared recipe order.
         for step in plan_eager(n.attrs["resolved"] for n in operands):
-            n = operands[step.index]
-            code += self.expr(n)
+            code += self.expr(operands[step.index])
             if step.source_type != VOID:
                 slot = self.local(step.source_type)
                 code += local_set(slot)
@@ -418,16 +427,14 @@ class FunctionEmitter:
                                                    lambda: self.local(ty))
                 if shift is not None:
                     return self.expr(left) + shift
-            code, slots = self.eager(n.children)
-            code += b"".join(local_get(i) for i in slots)
+            code = self.eager(n.children)
             operand_type = left.attrs["resolved"].name
             if n.value in {"==", "!=", "<", "<=", ">", ">="}:
                 return code + self.numeric("comparison", (n.value, "i32" if operand_type == "bool" else operand_type), n)
             return code + self.numeric("arithmetic", (n.value, ty.name), n)
         if n.kind == "call":
             name, args = self.backend.ir.call_parts(n)
-            code, slots = self.eager(args)
-            code += b"".join(local_get(i) for i in slots)
+            code = self.eager(args)
             if name in self.backend.functions: return code + call(self.backend.functions[name])
             if name == "identity_token": return self.backend.emit_identity_token()
             if name == "sqrt": return code + self.numeric("sqrt", (ty.name,), n)
@@ -456,19 +463,17 @@ class FunctionEmitter:
             return code + local_set(slot)
         if k == "assign":
             lhs, rhs = n.children
-            code, destination, before, value = b"", None, None, None
+            # The snapshot and the evaluated value wait on the Wasm stack: the
+            # destination is a local no expression can write, and the recipe
+            # consumes them in the order it produced them.
+            code, destination = b"", None
             for step in plan_assignment(rhs.attrs["resolved"], lhs.attrs["resolved"], n.value):
                 if step.kind == StepKind.MUTABLE_PLACE: destination = self.env[lhs.value]
-                elif step.kind == StepKind.SNAPSHOT:
-                    before = self.local(step.target_type)
-                    code += local_get(destination) + local_set(before)
-                elif step.kind == StepKind.EVALUATE:
-                    code += self.expr(rhs)
-                    value = self.local(rhs.attrs["resolved"])
-                    code += local_set(value)
+                elif step.kind == StepKind.SNAPSHOT: code += local_get(destination)
+                elif step.kind == StepKind.EVALUATE: code += self.expr(rhs)
                 elif step.kind == StepKind.COMBINE:
-                    code += local_get(before) + local_get(value) + self.numeric("arithmetic", (step.operator, step.target_type.name), n) + local_set(value)
-                elif step.kind == StepKind.STORE: code += local_get(value) + local_set(destination)
+                    code += self.numeric("arithmetic", (step.operator, step.target_type.name), n)
+                elif step.kind == StepKind.STORE: code += local_set(destination)
                 elif step.kind not in {StepKind.CAPTURE_ADDRESS, StepKind.ADAPT}:
                     self.backend.fail(n, f"unsupported assignment step {step.kind}")
             return code
