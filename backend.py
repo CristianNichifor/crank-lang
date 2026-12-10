@@ -521,7 +521,48 @@ class CBackend:
             self.indent -= 1; self.line("}")
             return out
         return f"({a} == {b})"
+    unchecked_sums = frozenset()
+    wrapping_add = 0
+    SUM_BITS = {"u8": 8, "u16": 16, "u32": 32, "u64": 64, "usize": 64}
+    def bounded_accumulators(self, loop, value):
+        """Sums in a slice loop that one entry test can prove overflow-free.
+
+        A sum qualifies when it is a plain unsigned local whose only uses in
+        the body are `sum += narrow as T` statements outside nested loops,
+        so each iteration adds at most the narrow type's maximum per statement.
+        """
+        import re
+        if loop.children[0].kind != "slice" or not re.fullmatch(r"u_v_\d+", value): return None
+        found, spoiled = {}, set()
+        def candidate(n):
+            if n.kind != "assign" or n.value != "+=": return None
+            lhs, rhs = n.children
+            if lhs.kind != "name" or rhs.kind != "cast" or len(rhs.children) != 1: return None
+            narrow = rhs.children[0]
+            wide, small = self.SUM_BITS.get(self.ty(lhs).name), self.SUM_BITS.get(self.ty(narrow).name)
+            if narrow.kind != "name" or self.ty(rhs) != self.ty(lhs) or wide not in (32, 64) or not small or small >= wide: return None
+            if not re.fullmatch(r"u_\w+_\d+", self.env.get(lhs.value, "")): return None
+            return lhs.value, wide, small
+        def visit(n, nested):
+            hit = None if nested else candidate(n)
+            if hit:
+                name, wide, small = hit
+                limit, step, keys = found.get(name, ((1 << wide) - 1, 0, ()))
+                found[name] = (limit, step + (1 << small) - 1, keys + (id(n),))
+                return
+            if isinstance(n.value, str): spoiled.add(n.value)
+            nested = nested or n.kind in {"while", "for"}
+            pending = list(n.children) + list(n.attrs.values())
+            while pending:
+                item = pending.pop()
+                if isinstance(item, (list, tuple)): pending.extend(item)
+                elif isinstance(item, dict): pending.extend(item.values())
+                elif hasattr(item, "kind") and hasattr(item, "attrs"): visit(item, nested)
+        for statement in loop.attrs["body"]: visit(statement, False)
+        spoiled.add(loop.value)
+        return {name: plan for name, plan in found.items() if name not in spoiled}
     def arithmetic(self, op, a, b, ty):
+        if self.wrapping_add and op == "+": return f"({a} + {b})"
         plan = plan_arithmetic(op, ty.name)
         if plan.checks or plan.min_neg_one_result is not None:
             self.helpers.add((ty.name, op))
@@ -1055,6 +1096,11 @@ class CBackend:
                 snapshot = self.temporary(self.ty(lhs), self.adapt(value, self.ty(rhs), self.ty(lhs)), track=False)
                 self.line(f"memcpy({raw}, &{snapshot}, sizeof({self.ctype(self.ty(lhs))}));")
                 return
+            if id(n) in self.unchecked_sums:
+                self.wrapping_add += 1
+                try: self.sequence(plan_assignment(self.ty(rhs), self.ty(lhs), n.value), n.children)
+                finally: self.wrapping_add -= 1
+                return
             self.sequence(plan_assignment(self.ty(rhs), self.ty(lhs), n.value), n.children)
         elif k == "return":
             source = self.ty(n.children[0]) if n.children else None
@@ -1088,14 +1134,33 @@ class CBackend:
             length = self.length(value, ty)
             if alias:
                 length = self.temporary(Ty("usize"), length)
-            i = self.fresh("index")
-            self.line(f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {{"); self.indent += 1
-            element = f"{raw}[{i}]" if raw is not None else f"({value}).data[{i}]"
-            if alias:
-                element = self.capture_place(element, ty.elem, n.value, readonly=not n.attrs["mutable"])
-            elif not n.attrs["mutable"]:
-                element = self.temporary(ty.elem, element)
-            self.loops.append(len(self.scopes)); self.block(n.attrs["body"], {n.value: element}); self.loops.pop()
+            def loop():
+                i = self.fresh("index")
+                self.line(f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {{"); self.indent += 1
+                element = f"{raw}[{i}]" if raw is not None else f"({value}).data[{i}]"
+                if alias:
+                    element = self.capture_place(element, ty.elem, n.value, readonly=not n.attrs["mutable"])
+                elif not n.attrs["mutable"]:
+                    element = self.temporary(ty.elem, element)
+                self.loops.append(len(self.scopes)); self.block(n.attrs["body"], {n.value: element}); self.loops.pop()
+                self.indent -= 1; self.line("}")
+            bounded = None if alias or raw is not None or n.attrs["mutable"] else self.bounded_accumulators(n, value)
+            if not bounded:
+                loop()
+                return
+            # The trip count is fixed at entry and each listed sum grows by a
+            # bounded step, so one entry test proves those additions cannot
+            # overflow; the checked loop still runs whenever the test fails.
+            length = self.temporary(Ty("usize"), length)
+            proof = " && ".join(f"{length} <= ({limit}ULL - (uni_u64){self.env[name]}) / {step}ULL"
+                                for name, (limit, step, _) in bounded.items())
+            self.line(f"if ({proof}) {{"); self.indent += 1
+            outer = self.unchecked_sums
+            self.unchecked_sums = outer | {key for _, _, keys in bounded.values() for key in keys}
+            loop()
+            self.unchecked_sums = outer
+            self.indent -= 1; self.line("} else {"); self.indent += 1
+            loop()
             self.indent -= 1; self.line("}")
         elif k == "unsafe":
             self.block(n.attrs["body"])
