@@ -896,6 +896,10 @@ class Checker:
         binding = self.lookup(n.value, n)
         if binding.borrowed_alias or binding.ty.name not in {"slice", "array"}: return None
         return n.value
+    def readonly_view_record(self, ty):
+        """A view-carrying record with only read-only views: a ref to it borrows
+        the record for the call, and the views it holds already outlive it."""
+        return self.view_record(ty) and not self.mut_view_record(ty)
     def mut_view_record(self, ty):
         """A view-carrying record with a mut []T field: it cannot be returned."""
         return self.view_record(ty) and any(f.attrs["type"].name == "slice" and f.attrs["mutable"]
@@ -1336,7 +1340,8 @@ class Checker:
                         if p.attrs["type"].name=="void" or (p.attrs["type"].name=="Type" and not p.attrs["comptime"]): self.fail("E103", "Parameters must have runtime value types or be comptime Type", p)
                         if p.attrs["comptime"] and p.attrs["type"] not in {Ty("Type"),Ty("usize")}:
                             self.fail("E130", "Compile-time parameters must be Type or usize", p)
-                        if p.attrs.get("readonly") and (p.attrs["comptime"] or p.attrs["mutable"] or self.buffer_element_kind(p.attrs["type"], site=p) is None):
+                        if p.attrs.get("readonly") and (p.attrs["comptime"] or p.attrs["mutable"] or (self.buffer_element_kind(p.attrs["type"], site=p) is None
+                                and not self.readonly_view_record(p.attrs["type"]))):
                             self.fail("E172", "ref parameters require a storable read-only value type", p)
                         self.scopes[0][p.value] = Binding(p.attrs["type"], p.attrs["mutable"],
                             bool(p.attrs.get("readonly") and self.owns_value(p.attrs["type"])))

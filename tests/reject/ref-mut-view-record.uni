@@ -1,0 +1,8 @@
+// expect: E172
+type Writer { out: mut []u8, at: usize }
+fn peek(w: ref Writer) -> u8 { return w.out[w.at] }
+fn main() {
+    mut buf = [2]u8 {1, 2}
+    let w = Writer {out: buf[0..], at: 0}
+    print(peek(w))
+}
