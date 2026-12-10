@@ -19,7 +19,8 @@ One rule decides how native code is split, by build mode:
 | build                    | units                        | cross-module inlining |
 |--------------------------|------------------------------|-----------------------|
 | `--release`, no LTO      | one unit: the whole `module.c` | Clang, within the unit |
-| `--release --native-lto` | per-module objects           | the LTO link          |
+| `--release --native-lto thin` | per-module objects, cached ThinLTO backends | the ThinLTO link |
+| `--release --native-lto full` | per-module objects           | the full LTO link     |
 | debug (`-O0`)            | per-module objects           | none (`-O0` inlines nothing) |
 
 Clang inlines only within a unit, so per-module release objects left every call
@@ -55,8 +56,114 @@ are unchanged. LTO applies only to native outputs in mixed-target builds.
 Wasm-only builds reject a native LTO request. LTO caches contain LLVM bitcode
 objects; the mode, resolved LLD path and linker binary content participate in
 cache identity and are recorded in `.native-cache/build.json`. Changing LTO
-mode or linker invalidates reuse. The linker still executes on every build;
-there is no separate persistent ThinLTO link cache.
+mode or linker invalidates reuse. The linker still executes on every build.
+ThinLTO links also use LLD's persistent backend cache (see below); full LTO has
+no backend cache, since it optimizes the merged program as one module.
+
+## Release builds with both inlining and reuse
+
+A one-unit release build inlines across modules but recompiles the whole
+program after any edit. Per-module objects reuse unchanged modules but, without
+LTO, call across modules through real frames. Three ways to have both were
+considered.
+
+### ThinLTO with a persistent backend cache (implemented)
+
+`--release --native-lto thin` compiles each module to a ThinLTO bitcode object,
+reused through the object cache above. The link runs the thin link (merge the
+module summaries, decide which functions each module imports, resolve symbols)
+and then one optimization and code generation backend job per module. Each
+ThinLTO link passes LLD `--thinlto-cache-dir=OUTPUT/.native-cache/thinlto`.
+LLD keys each backend job on the module's bitcode hash, the hashes of every
+function it imports and of the modules they come from, symbol resolutions and
+linkage after internalization, the LTO configuration (optimization level, CPU,
+options) and the LLVM version, and reuses the native object of a matching job.
+
+After an edit, therefore:
+
+- the edited module's object is recompiled to bitcode (front end and the
+  pre-link pipeline only, the cheaper half of `-O3`);
+- the thin link runs in full; it reads summaries, not bodies, and is linear
+  in the number of modules;
+- backend jobs rerun for the edited module and for every module that imports
+  a function from it; every other module's native code comes from the cache.
+
+Cross-module inlining comes from function import: a callee in another module
+is copied into the caller's backend job as `available_externally` and inlined
+by the normal `-O3` inliner, as in one unit. The import limit
+(`-import-instr-limit`, 100 IR instructions by default, decaying through call
+chains) is the one difference from one unit: a cross-module callee larger than
+that is not imported. Callees the `-O3` inliner would accept are well under
+it (its threshold is about 50 instructions), so the expected result is the same
+inlining for hot library calls (core.map increment, core.text hashing,
+code point cursors) that motivated the one-unit build. It can be raised with
+`-Wl,-mllvm,-import-instr-limit=N` if a measurement shows a missed import.
+
+The cache options are not part of object cache keys: the path differs between
+direct and staged builds and changes no object. Staged builds (mixed native and
+Wasm with retained Wasm evidence, foreign objects, session builds) seed the
+staging cache with hard links to the persistent entries, let LLD write new
+entries in staging, and merge them into the persistent cache only when the
+whole build succeeds, so a failed build still leaves the output directory
+unchanged. LLD prunes the cache while linking: entries unused for 168 hours go
+and the directory stays under 1 GiB. A profile records the number of backend
+jobs that were not reused as `native_thinlto_backends_compiled`.
+
+Smoke check, not a benchmark (`examples/map-words.uni`,
+`uni.py build ... --target native --release --native-lto thin --native-artifact exe -o DIR`
+run twice): the first build left 6 `llvmcache-*` entries, the second build
+added none and took 0.40 s wall against 2.04 s for the first (`time`, one run
+each, warm disk). `python3 native_instruction_profile.py --json DIR/program`
+reported 320,260 instructions for the ThinLTO program and 321,588 for the
+one-unit program; this example is dominated by start-up and says nothing about
+hot-loop inlining. The code point and fmt-ints programs in the table above are
+the comparison still to run (untested).
+
+### Call-graph-driven `available_externally` bodies (not implemented)
+
+The emitter knows the call graph. For each module it could emit, beside its
+own functions, a copy of each cross-module callee it actually calls, marked so
+the copy is used only for inlining: in C, `extern inline` under C99 rules
+(GNU `__attribute__((gnu_inline))`) gives exactly LLVM's
+`available_externally`. There is no line limit: the inliner decides, as in
+one unit. Costs:
+
+- the copy is part of the caller's source, so editing a callee's body changes
+  every caller module's key and recompiles them all at `-O3`, front end
+  included; ThinLTO reruns only their backend jobs from cached bitcode;
+- copies must close over what the callee calls in turn (transitively, or the
+  inliner stops at the first non-copied level), and over the types and
+  helpers it needs, which already live in the common header;
+- every importing module parses and optimizes the copied bodies again, so
+  clean release builds get slower roughly in proportion to fan-in;
+- a hand-written import policy duplicates what the ThinLTO thin link already
+  computes from summaries, with profile-free heuristics of our own.
+
+It works without LLD and keeps plain `.o` files; that is its only advantage.
+Expected outcome: code equal to one unit, edits to widely used library
+functions as slow as today's one-unit rebuild.
+
+### A function-level cache inside one unit (not implemented)
+
+Keep one translation unit but reuse per-function work. Clang has no such
+cache: optimization is module-wide (inlining changes callers, interprocedural
+passes see every function), so a cached optimized function is valid only if
+everything it inlined and every fact derived from its callers is unchanged.
+Building that means implementing a summary-and-import scheme inside our own
+emitter, which is ThinLTO again without LLVM's keys. Reusing only the
+front end (caching emitted C per function, which the semantic session already
+does) saves the cheap part; the `-O3` pipeline over the whole unit remains.
+Expected outcome: little saving for large engineering cost.
+
+### Recommendation
+
+ThinLTO with the persistent cache gives one-unit inlining within the import
+limit and reuses both object compilation and backend code generation for
+unchanged modules. It requires LLD, which the release CI already pins. Once the
+code point and fmt-ints programs confirm instruction counts within noise of
+one unit, `--release` could select ThinLTO by default when LLD is present,
+leaving one unit for toolchains without it; that default change is not made
+here.
 
 `.native-cache/build.json` lists each unit, its object path and content key, and
 whether the latest object build reused it. A native unit contains every concrete
