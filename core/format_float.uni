@@ -140,13 +140,18 @@ export fn append_f64_bits(out: mut Buffer(u8), bits: u64) -> !void {
         f = mantissa + 4503599627370496
         e = biased - 1075
     }
+    // Every intermediate fits in |e| + 96 bits: r, s and the margins stay
+    // within a factor of 2^8 of 2^max(e + 55, 2 - e).
+    mut magnitude_e = e
+    if e < 0 { magnitude_e = 0 - e }
+    let width = ((magnitude_e + 96) / 32 + 1) as usize
     let even = (f & 1) == 0
     let unequal = mantissa == 0 and biased > 1
-    mut r = try buffer_fill(40, 0 as u64)
-    mut s = try buffer_fill(40, 0 as u64)
-    mut mp = try buffer_fill(40, 0 as u64)
-    mut mm = try buffer_fill(40, 0 as u64)
-    mut t = try buffer_fill(40, 0 as u64)
+    mut r = try buffer_fill(width, 0 as u64)
+    mut s = try buffer_fill(width, 0 as u64)
+    mut mp = try buffer_fill(width, 0 as u64)
+    mut mm = try buffer_fill(width, 0 as u64)
+    mut t = try buffer_fill(width, 0 as u64)
     big_set(mut r, f)
     big_set(mut mp, 1)
     big_set(mut mm, 1)
