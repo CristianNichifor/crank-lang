@@ -19,11 +19,11 @@ fn exercise() -> !void {
     })
     say(1)
     let check = try checked(mut space, 10)
+    print("ok", try check(4))
     let wrapped = try closure_in(mut space, fn [move check](x: i32) -> i32 {
         let r = check(x)
         return 1
     })
-    print("ok", try check(4))
     return
 }
 
