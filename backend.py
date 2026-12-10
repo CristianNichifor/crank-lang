@@ -67,6 +67,12 @@ class CBackend:
         self.external_functions = external
         self.function_symbols = {name: "uni_" + name if name in external else f"u_function_{i}"
                                  for i, name in enumerate(self.ir.functions)}
+        integers = {"bool", "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize"}
+        self.internal_results = {
+            name for name, fn in self.ir.functions.items()
+            if name not in external and not fn.attrs.get("c_symbol")
+            and fn.attrs["return"].name == "error"
+            and (fn.attrs["return"].elem == VOID or fn.attrs["return"].elem.name in integers)}
         self.layouts = BackendLayouts(self.ir.records)
         self.destruction = DestructionPlans(self.ir.records)
         self.types = {}
@@ -183,7 +189,15 @@ class CBackend:
         cap = fn.attrs.get("using")
         if cap: params.append(f"{self.ctype(Ty(cap))} *u_context")
         linkage = "" if fn.value in self.external_functions else "static "
-        return f"{linkage}{self.ctype(fn.attrs['return'])} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
+        result = self.ctype(fn.attrs['return'])
+        if fn.value in self.internal_results: result = f"UNI_IRES({result})"
+        return f"{linkage}{result} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
+    def internal_call(self, name, call):
+        if name not in self.internal_results: return call
+        ty = self.ir.functions[name].attrs["return"]
+        return f"UNI_IUNPACK({self.ctype(ty)}, {self.ctype(Ty('u8') if ty.elem == VOID else ty.elem)}, {call})"
+    def returned(self, value):
+        return f"UNI_IPACK({self.ctype(self.return_type)}, {value})" if self.internal_result else value
     def length(self, value, ty): return str(ty.size) + "ULL" if ty.name == "array" else f"({value}).len"
     def byte_storage(self, node):
         """Raw byte arrays never undergo typed struct lvalue conversion."""
@@ -348,7 +362,7 @@ class CBackend:
                 elif k == StepKind.CLEANUP_ALL:
                     self.cleanup(0)
                 elif k == StepKind.RETURN:
-                    self.line(f"return {result};")
+                    self.line(f"return {self.returned(result) if result else result};")
                 elif k == StepKind.INITIALIZE_RESULT:
                     initial = f"{values[i]}.value" if step.operator == "catch" else values[i]
                     result = "0" if step.target_type == VOID else self.temporary(step.target_type, initial)
@@ -447,7 +461,7 @@ class CBackend:
                 self.line(f"if ({v}.failed) {{"); self.indent += 1
                 ret = self.temporary(self.return_type, f"({self.ctype(self.return_type)}){{.failed=1, .error={v}.error}}", track=False)
                 self.cleanup(0)
-                self.line(f"return {ret};"); self.indent -= 1; self.line("}")
+                self.line(f"return {self.returned(ret)};"); self.indent -= 1; self.line("}")
                 result = "0" if ty==VOID else self.temporary(ty, f"{v}.value")
                 self.clear(v,self.ty(n.children[0]))
                 return result
@@ -746,7 +760,7 @@ class CBackend:
                 return result
             cap = fn.attrs.get("using")
             if cap: values.append(next(v for c,v in reversed(self.caps) if c == cap))
-            return self.temporary(ty, f"{self.function_symbols[name]}({', '.join(values)})")
+            return self.temporary(ty, self.internal_call(name, f"{self.function_symbols[name]}({', '.join(values)})"))
         return self.sequence(steps, actuals, invoke=invoke)[0]
     def make_bytebuf(self, ty, count):
         capacity = self.expr(count)
@@ -1238,6 +1252,7 @@ class CBackend:
                             qualifier = "const " if parameter.attrs.get("readonly") else ""
                             self.raw_arrays[parameter.attrs["binding"]] = f"(({qualifier}unsigned char *)arg_{parameter.value})"
                 self.return_type=fn.attrs["return"]
+                self.internal_result = fn.value in self.internal_results
                 self.owned_params=[(f"arg_{p.value}",p.attrs["type"]) for p in fn.attrs["params"] if not p.attrs["mutable"] and not p.attrs.get("readonly") and owns(p.attrs["type"],self.ir.records)]
                 for p in fn.attrs["params"]:
                     self.env[p.value] = f"(*arg_{p.value})" if p.attrs.get("readonly") or (p.attrs["mutable"] and p.attrs["type"].name != "slice") else f"arg_{p.value}"
@@ -1273,7 +1288,7 @@ class CBackend:
             if fn.attrs["params"] or fn.attrs.get("using") or fn.attrs["return"] not in {VOID,Ty("i32"),Ty("error",VOID),Ty("error",Ty("i32"))}:
                 self.fail(fn,"main must take no parameters/capability and return void, i32, !void, or !i32")
             ret=fn.attrs["return"]
-            main_call = self.function_symbols["main"] + "()"
+            main_call = self.internal_call("main", self.function_symbols["main"] + "()")
             if ret == VOID: entry=main_call + "; return 0;"
             elif ret.name=="error":
                 report = "" if self.profile == "freestanding" else f" uni_write(r.error); uni_write({self.text(chr(10))});"
