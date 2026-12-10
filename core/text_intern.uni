@@ -1,0 +1,136 @@
+module core.text_intern
+
+import core.utf8.{validate}
+import core.text.{hash_bytes_unstable}
+
+// Maps valid UTF-8 byte strings to dense u32 symbol ids: the first distinct
+// string interned gets 0, the next 1, and so on. Every byte, slot and hash
+// lives in the allocation domain passed to new; growth stays in that domain,
+// and nothing allocates through a hidden default. Lookup is open addressing
+// with linear probing over a power-of-two slot table kept at most half full.
+// The hash is unstable (see core.text.hash_bytes_unstable): ids depend only on
+// insertion order, never on the hash.
+export type Interner {
+    // All interned bytes, back to back; symbol i spans ends[i-1]..ends[i].
+    private bytes: Buffer(u8),
+    private ends: Buffer(usize),
+    private hashes: Buffer(u64),
+    // 0 is empty; otherwise the symbol id plus one.
+    private slots: Buffer(u32)
+}
+
+// Geometric growth before a push; buffer_push itself never grows.
+fn room(comptime T: Type, items: mut Buffer(T), extra: usize) -> !void {
+    let needed = items.len + extra
+    let capacity = buffer_capacity(items)
+    if needed <= capacity { return }
+    mut target = capacity * 2
+    if target < needed { target = needed }
+    return buffer_grow(mut items, target)
+}
+
+fn fill_empty(slots: mut Buffer(u32), target: usize) -> !void {
+    try buffer_grow(mut slots, target)
+    while slots.len < target { try buffer_push(mut slots, 0 as u32) }
+    return
+}
+
+// expected_symbols and expected_bytes size the first allocations only; the
+// table grows past them in the same domain.
+export fn new(space: mut Allocator, expected_symbols: usize, expected_bytes: usize) -> !Interner {
+    if expected_symbols > 1073741824 { return fail("interner too large") }
+    mut size: usize = 8
+    while size < expected_symbols * 2 { size *= 2 }
+    let bytes = try allocator_reserve(mut space, u8, expected_bytes)
+    let ends = try allocator_reserve(mut space, usize, expected_symbols)
+    let hashes = try allocator_reserve(mut space, u64, expected_symbols)
+    mut slots = try allocator_reserve(mut space, u32, size)
+    try fill_empty(mut slots, size)
+    return Interner { bytes: move bytes, ends: move ends, hashes: move hashes, slots: move slots }
+}
+
+export fn count(table: ref Interner) -> usize {
+    return table.ends.len
+}
+
+// Total bytes of all distinct symbols.
+export fn byte_count(table: ref Interner) -> usize {
+    return table.bytes.len
+}
+
+fn start_of(table: ref Interner, id: usize) -> usize {
+    if id == 0 { return 0 }
+    return table.ends[id - 1]
+}
+
+// Borrow a symbol's bytes. The view retains the interner. An id this table
+// never returned traps on the bounds check.
+export fn symbol_bytes(table: ref Interner, id: u32) -> []u8 {
+    let i = id as usize
+    return table.bytes[start_of(table, i)..table.ends[i]]
+}
+
+// Doubles the slot table in place and reinserts every id from its cached hash;
+// no key bytes are rehashed. Growth reuses the slots' allocation domain.
+fn grow(table: mut Interner) -> !void {
+    let doubled = table.slots.len * 2
+    try fill_empty(mut table.slots, doubled)
+    mut i: usize = 0
+    while i < doubled {
+        table.slots[i] = 0
+        i += 1
+    }
+    let mask = (doubled - 1) as u64
+    mut id: usize = 0
+    while id < table.hashes.len {
+        mut at = (table.hashes[id] & mask) as usize
+        while table.slots[at] != 0 { at = (at + 1) & (doubled - 1) }
+        table.slots[at] = (id + 1) as u32
+        id += 1
+    }
+    return
+}
+
+// Returns the id of name, adding it when absent. Invalid UTF-8 is an error and
+// leaves the table unchanged.
+export fn intern(table: mut Interner, name: []u8) -> !u32 {
+    let h = hash_bytes_unstable(name)
+    let mask = table.slots.len - 1
+    mut at = (h & mask as u64) as usize
+    while table.slots[at] != 0 {
+        let id = (table.slots[at] - 1) as usize
+        if table.hashes[id] == h {
+            if table.bytes[start_of(table, id)..table.ends[id]] == name { return id as u32 }
+        }
+        at = (at + 1) & mask
+    }
+    try validate(name)
+    let id = table.ends.len
+    // The largest id is 4294967294, so id + 1 always fits a slot.
+    if id >= 4294967294 { return fail("interner too large") }
+    try room(u8, mut table.bytes, name.len)
+    try room(u64, mut table.hashes, 1)
+    try room(usize, mut table.ends, 1)
+    for byte in name { try buffer_push(mut table.bytes, byte) }
+    try buffer_push(mut table.hashes, h)
+    let end = table.bytes.len
+    try buffer_push(mut table.ends, end)
+    table.slots[at] = (id + 1) as u32
+    if table.ends.len * 2 > table.slots.len { try grow(mut table) }
+    return id as u32
+}
+
+// Looks up without adding.
+export fn find(table: mut Interner, name: []u8) -> !u32 {
+    let h = hash_bytes_unstable(name)
+    let mask = table.slots.len - 1
+    mut at = (h & mask as u64) as usize
+    while table.slots[at] != 0 {
+        let id = (table.slots[at] - 1) as usize
+        if table.hashes[id] == h {
+            if table.bytes[start_of(table, id)..table.ends[id]] == name { return id as u32 }
+        }
+        at = (at + 1) & mask
+    }
+    return fail("unknown symbol")
+}
