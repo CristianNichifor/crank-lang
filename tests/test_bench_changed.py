@@ -1,6 +1,9 @@
+import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -11,9 +14,11 @@ class SelectionTests(unittest.TestCase):
     def test_paths_select_covering_suites(self):
         cases = {
             ('semantic_session.py',): {'compile', 'edit-reuse'},
-            ('direct_wasm_memory.py',): {'compile', 'direct-wasm', 'config-arena'},
-            ('core/map.uni',): {'compile', 'direct-wasm', 'clang-wasm', 'config-arena'},
-            ('backend_ops.py',): {'compile', 'clang-wasm', 'config-arena'},
+            ('direct_wasm_memory.py',): {'compile', 'direct-wasm', 'config-arena', 'programs'},
+            ('core/map.uni',): {'compile', 'direct-wasm', 'clang-wasm', 'config-arena', 'programs'},
+            ('backend_ops.py',): {'compile', 'clang-wasm', 'config-arena', 'programs'},
+            ('examples/word-count.uni',): {'programs'},
+            ('benchmarks/programs/nbody/main.uni',): {'programs'},
             ('frontend.py',): {'compile', 'edit-reuse', 'direct-wasm', 'clang-wasm'},
             ('docs/CI.md', 'tests/test_map.py'): set(),
         }
@@ -33,6 +38,55 @@ class SelectionTests(unittest.TestCase):
         self.assertIn('0.500', text)
         self.assertIn('NO', text)
 
+
+class EditReuseTests(unittest.TestCase):
+    def test_both_arms_compile_the_same_workload_path(self):
+        seen = []
+
+        def fake_run(command, cwd, env=None, timeout=900):
+            request, response = Path(command[-2]), Path(command[-1])
+            seen.append(json.loads(request.read_text())['work_dir'])
+            response.write_text(json.dumps({'samples': []}))
+
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(bench_changed, '_run', fake_run):
+            for arm in ('base', 'candidate'):
+                work = Path(directory) / 'edit-reuse' / arm
+                work.mkdir(parents=True)
+                bench_changed.probe_edit_reuse(Path(directory), work)
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(seen[0], seen[1])
+
+
+class ConfigCountTests(unittest.TestCase):
+    def test_structural_counts_become_evidence(self):
+        counts = {'baseline': {'input': 'small', 'summary': {'key_hashes': 10, 'entries': 4}},
+                  'candidate': {'input': 'small', 'summary': {'key_hashes': 8, 'entries': 4}}}
+        evidence = {item['key']: item for item in bench_changed.config_counts_evidence(counts)}
+        self.assertEqual(evidence['small key_hashes']['base'], 10)
+        self.assertFalse(evidence['small key_hashes']['same'])
+        self.assertTrue(evidence['small entries']['same'])
+        self.assertEqual(bench_changed.config_counts_evidence({}), [])
+
+
+class ProgramsSuiteTests(unittest.TestCase):
+    def test_untimed_suite_probes_each_arm_once_and_gates_totals(self):
+        calls = []
+
+        def probe(tree, work):
+            calls.append(tree)
+            total = 100 if tree == 'base' else 120
+            return {}, {'nbody small direct executed total': total, 'nbody small direct result': '0 x'}
+
+        suite = bench_changed.Suite(('x',), probe, 'test', timed=False)
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.dict(bench_changed.SUITES, {'programs-test': suite}), \
+                mock.patch.object(bench_changed, 'CACHE', Path(directory)):
+            rows, evidence = bench_changed.run_suite('programs-test', 'base', 'candidate', 'c' * 40, 3, False,
+                                                     Path(directory) / 'work', {})
+        self.assertEqual(calls, ['base', 'candidate'])
+        self.assertEqual(rows, [])
+        self.assertEqual(len(bench_changed.count_regressions(evidence, 1)), 1)
+        self.assertTrue(all(item['same'] for item in evidence if 'result' in item['key']))
 
 
 class CountGateTests(unittest.TestCase):

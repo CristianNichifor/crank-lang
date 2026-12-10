@@ -136,7 +136,7 @@ class SemanticSession:
     still mandatory. Callers must not monkeypatch compiler modules or globals.
     """
     def __init__(self, max_entries=8, *, verify_executable_hash=False,
-                 reuse_verified_discovery=False):
+                 reuse_verified_discovery=True):
         global _CREATED
         if not _BOOTSTRAPPED:
             raise CompilerDrift('Use the strict source bootstrap before compiler imports')
@@ -194,7 +194,7 @@ class SemanticSession:
             raise
 
     def compile(self, entry):
-        """Fresh discovery on every request; successful complete IR only."""
+        """Successful complete IR only, exactly as fresh discovery would produce it."""
         self._validate()
         from compiler_profile import phase
         dep = self._runtime.dependencies

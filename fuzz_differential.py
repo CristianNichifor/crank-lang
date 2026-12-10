@@ -25,8 +25,24 @@ INTS = ('i32', 'i64', 'u8', 'u64')
 BOUNDS = {'i32': (-(1 << 31), (1 << 31) - 1), 'i64': (-(1 << 63), (1 << 63) - 1),
           'u8': (0, 255), 'u64': (0, (1 << 64) - 1), 'usize': (0, (1 << 64) - 1)}
 RECORD = 'type Rec { x: i32, y: i64, z: u8 }'
+ENUM = 'enum Op { Keep, Add(i32), Scale(i64), Mark(Rec) }'
+# A fallible helper (fail/try) and its caller, called from main through catch.
+FALLIBLE = '''fn check(value: i32, limit: i32) -> !i32 {
+    if value > limit { return fail("over limit") }
+    return value
+}
+fn checked_pair(a: i32, b: i32) -> !i64 {
+    let first = try check(a, 100)
+    let second = try check(b, first)
+    return (first as i64) + (second as i64)
+}'''
 FIELDS = {'x': 'i32', 'y': 'i64', 'z': 'u8'}
 ARRAY_LEN = 4
+# Operand masks that keep checked arithmetic in range: sums, differences and
+# products of masked operands cannot overflow, so most programs run to the end.
+ADD_MASK = {'i32': 0xFFFF, 'i64': 0xFFFFFFF, 'u8': 63, 'u64': 0xFFFFFFF}
+MUL_MASK = {'i32': 0x7FFF, 'i64': 0x7FFFFFFF, 'u8': 15, 'u64': 0x7FFFFFFF}
+SAFE = 0.96  # chance that an arithmetic, cast, shift or index site is bounded
 
 
 class Gen:
@@ -75,20 +91,27 @@ class Gen:
             if kind == 'logic':
                 return f'({self.expr(env, "bool", depth - 1)} {r.choice(("and", "or"))} {self.expr(env, "bool", depth - 1)})'
             return f'!({self.expr(env, "bool", depth - 1)})'
-        kind = r.choices(('arith', 'bits', 'shift', 'cast', 'field', 'index', 'len', 'call', 'neg'),
-                         (6, 3, 1, 3, 2, 2, 1, 2, 1))[0]
+        kind = r.choices(('arith', 'bits', 'shift', 'cast', 'field', 'index', 'len', 'call', 'neg', 'catch'),
+                         (6, 3, 1, 3, 2, 2, 1, 2, 1, 1))[0]
         if kind == 'arith':
             op = r.choices(('+', '-', '*', '/', '%'), (5, 4, 2, 1, 1))[0]
-            return f'({self.operand(env, ty, depth - 1)} {op} {self.expr(env, ty, depth - 1)})'
+            return self.arith(self.operand(env, ty, depth - 1), op, self.expr(env, ty, depth - 1), ty)
         if kind == 'bits':
             op = r.choice(('&', '|', '^'))
             return f'({self.operand(env, ty, depth - 1)} {op} {self.expr(env, ty, depth - 1)})'
         if kind == 'shift':
             bits = 8 if ty == 'u8' else 32 if ty == 'i32' else 64
+            left = self.operand(env, ty, depth - 1)
+            op = r.choice(('<<', '>>'))
+            if r.random() < SAFE:
+                count = r.choice((0, 1, 2, 3))
+                return f'(((15 as {ty}) & {left}) {op} {count})' if op == '<<' else f'({left} {op} {count})'
             count = r.choice((0, 1, 1, 3, 3, bits - 1, bits))
-            return f'({self.operand(env, ty, depth - 1)} {r.choice(("<<", ">>"))} {count})'
+            return f'({left} {op} {count})'
         if kind == 'cast':
             source = r.choice([t for t in INTS if t != ty])
+            if r.random() < SAFE:
+                return f'(((127 as {source}) & {self.operand(env, source, depth - 1)}) as {ty})'
             return f'({self.operand(env, source, depth - 1)} as {ty})'
         if kind == 'field':
             records = self.variables(env, 'Rec')
@@ -98,7 +121,10 @@ class Gen:
         if kind == 'index' and ty == 'i32':
             arrays = self.variables(env, 'arr') + self.variables(env, 'slice')
             if arrays:
-                return f'{r.choice(arrays)}[{self.index(env, depth - 1)}]'
+                name = r.choice(arrays)
+                if env[name] == 'slice' and r.random() < SAFE:
+                    return f'{name}[({self.index(env, depth - 1)} % {name}.len)]'
+                return f'{name}[{self.index(env, depth - 1)}]'
         if kind == 'len' and ty == 'u64':
             arrays = self.variables(env, 'slice')
             if arrays:
@@ -110,6 +136,10 @@ class Gen:
                 args = ', '.join(self.argument(env, pty, depth - 1) for _, pty in params)
                 if args is not None:
                     return f'{name}({args})'
+        if kind == 'catch' and ty in ('i32', 'i64'):
+            call = (f'check({self.expr(env, "i32", depth - 1)}, {self.expr(env, "i32", depth - 1)})' if ty == 'i32'
+                    else f'checked_pair({self.expr(env, "i32", depth - 1)}, {self.expr(env, "i32", depth - 1)})')
+            return f'({call} catch {self.literal(ty)})'
         if kind == 'neg' and ty in ('i32', 'i64'):
             return f'-({self.operand(env, ty, depth - 1)})'
         return self.expr(env, ty, 0)
@@ -129,10 +159,24 @@ class Gen:
             return self.operand(env, ty, 0)
         return text
 
+    def arith(self, left, op, right, ty):
+        """A binary arithmetic expression, usually with operands bounded so it cannot trap."""
+        if self.rng.random() >= SAFE:
+            return f'({left} {op} {right})'
+        # Masks lead as typed casts so a bare literal operand still types contextually.
+        if op in ('/', '%'):
+            return f'({left} {op} (((7 as {ty}) & {right}) + 1))'
+        mask = (MUL_MASK if op == '*' else ADD_MASK)[ty]
+        if op == '-' and ty in ('u8', 'u64'):
+            return f'((({mask + 1} as {ty}) | {left}) - (({mask} as {ty}) & {right}))'
+        return f'((({mask} as {ty}) & {left}) {op} (({mask} as {ty}) & {right}))'
+
     def index(self, env, depth):
         r = self.rng
         if r.random() < 0.6:
-            return str(r.choice((0, 1, 2, 3) * 3 + (ARRAY_LEN,)))
+            return str(r.choice((0, 1, 2, 3) * 8 + (ARRAY_LEN,)))
+        if r.random() < SAFE:
+            return f'(((3 as i32) & {self.operand(env, "i32", depth)}) as usize)'
         return f'({self.operand(env, "i32", depth)} as usize)'
 
     def argument(self, env, ty, depth):
@@ -160,8 +204,8 @@ class Gen:
         pad = '    ' * indent
         r = self.rng
         for _ in range(r.randint(1, budget)):
-            kind = r.choices(('let', 'assign', 'if', 'while', 'for', 'field', 'store', 'slice'),
-                             (4, 4, 2 if depth else 0, 1 if depth else 0, 1 if depth else 0, 2, 1, 1))[0]
+            kind = r.choices(('let', 'assign', 'if', 'while', 'for', 'field', 'store', 'slice', 'match'),
+                             (4, 4, 2 if depth else 0, 1 if depth else 0, 1 if depth else 0, 2, 1, 1, 1))[0]
             if kind == 'let':
                 ty = r.choice(INTS + ('bool',))
                 name = self.fresh('v')
@@ -177,7 +221,10 @@ class Gen:
                 name = r.choice(targets)
                 ty = env[name]
                 op = '=' if ty == 'bool' else r.choice(('=', '+=', '-=', '*='))
-                lines.append(f'{pad}{name} {op} {self.expr(env, ty, 2)}')
+                value = self.expr(env, ty, 2)
+                if op != '=' and r.random() < SAFE:
+                    value, op = self.arith(name, op[0], value, ty), '='
+                lines.append(f'{pad}{name} {op} {value}')
             elif kind == 'if':
                 lines.append(f'{pad}if {self.expr(env, "bool", 2)} {{')
                 lines += self.block(env, mutable, 3, depth - 1, indent + 1)
@@ -186,7 +233,7 @@ class Gen:
                     lines += self.block(env, mutable, 3, depth - 1, indent + 1)
                 lines.append(f'{pad}}}')
             elif kind == 'while':
-                counter = self.fresh('i')
+                counter = self.fresh('w')  # 'i' would mint i32 and i64
                 lines.append(f'{pad}mut {counter}: i32 = 0')
                 lines.append(f'{pad}while {counter} < {r.randint(1, 5)} {{')
                 lines.append(f'{pad}    {counter} += 1')
@@ -214,18 +261,42 @@ class Gen:
                     continue
                 field = r.choice(tuple(FIELDS))
                 op = r.choice(('=', '+=', '-='))
-                lines.append(f'{pad}{r.choice(records)}.{field} {op} {self.expr(env, FIELDS[field], 2)}')
+                target = f'{r.choice(records)}.{field}'
+                value = self.expr(env, FIELDS[field], 2)
+                if op != '=' and r.random() < SAFE:
+                    value, op = self.arith(target, op[0], value, FIELDS[field]), '='
+                lines.append(f'{pad}{target} {op} {value}')
             elif kind == 'store':
                 arrays = [n for n in mutable if env[n] == 'arr']
                 if not arrays:
                     continue
                 lines.append(f'{pad}{r.choice(arrays)}[{self.index(env, 1)}] = {self.expr(env, "i32", 2)}')
+            elif kind == 'match':
+                variant = r.choice(('Keep()', 'Add', 'Scale', 'Mark'))
+                if variant == 'Add':
+                    variant = f'Add({self.expr(env, "i32", 2)})'
+                elif variant == 'Scale':
+                    variant = f'Scale({self.expr(env, "i64", 2)})'
+                elif variant == 'Mark':
+                    variant = f'Mark({self.argument(env, "Rec", 1)})'
+                name, a, b, c = self.fresh('op'), self.fresh('n'), self.fresh('k'), self.fresh('pm')
+                lines.append(f'{pad}let {name} = Op.{variant}')
+                lines.append(f'{pad}match {name} {{')
+                lines.append(f'{pad}    Op.Keep {{ print(0) }}')
+                lines.append(f'{pad}    Op.Add({a}) {{ print({a}) }}')
+                lines.append(f'{pad}    Op.Scale({b}) {{ print({b}) }}')
+                lines.append(f'{pad}    Op.Mark({c}) {{ print({c}.x) }}')
+                lines.append(f'{pad}}}')
             elif kind == 'slice':
                 arrays = [n for n in env if env[n] == 'arr' and n not in mutable]
                 if not arrays:
                     continue
-                lo = r.randint(0, ARRAY_LEN)
-                hi = r.randint(lo, ARRAY_LEN) if r.random() < 0.95 else ARRAY_LEN + 1
+                if r.random() < SAFE:  # non-empty, so a wrapped index is in bounds
+                    lo = r.randint(0, ARRAY_LEN - 1)
+                    hi = r.randint(lo + 1, ARRAY_LEN)
+                else:
+                    lo = r.randint(0, ARRAY_LEN)
+                    hi = r.randint(lo, ARRAY_LEN) if r.random() < 0.8 else ARRAY_LEN + 1
                 name = self.fresh('s')
                 lines.append(f'{pad}let {name} = {r.choice(arrays)}[{lo}..{hi}]')
                 env[name] = 'slice'
@@ -256,7 +327,7 @@ class Gen:
 
     def program(self):
         r = self.rng
-        out = [RECORD]
+        out = [RECORD, ENUM, FALLIBLE]
         for index in range(r.randint(1, 4)):
             out += self.helper(index)
         env, mutable = {}, set()
@@ -274,7 +345,7 @@ class Gen:
                 if len(parts) > 2 and parts[0] in ('let', 'mut') and not line.startswith('        '):
                     name = parts[1].rstrip(':')
                     if parts[2] == '=':
-                        env[name] = 'slice'
+                        env[name] = 'Op' if parts[3].startswith('Op.') else 'slice'
                     else:
                         env[name] = parts[2]
                         if parts[0] == 'mut':

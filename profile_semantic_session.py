@@ -82,7 +82,8 @@ def run(output_dir, *, name="small", lines=None, modules=None):
     compiler = asdict(runtime.identity)
     work = destination / "work"
     workload = scaling.generate_workload(work, name, lines=lines, modules=modules)
-    session = semantic_session.SemanticSession(max_entries=1)
+    # Profile the fresh-discovery path; verified reuse skips discovery.
+    session = semantic_session.SemanticSession(max_entries=1, reuse_verified_discovery=False)
     receipts = []
     try:
         for index, scenario in enumerate(SCENARIOS):

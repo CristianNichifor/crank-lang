@@ -131,33 +131,94 @@ def loop_slice_bindings(fn):
     return used
 
 
-def bound_facts(node, slice_fields):
-    """(slice, index) binding pairs that `node` being true proves in range.
+def bound_facts(node, slice_fields, aliases=None, holds=True):
+    """(slice, index, k) binding triples where `node` proves `index + k < slice.len`.
 
-    Only `i < s.len` (or `s.len > i`) conjuncts count, with `i` a usize and
-    `s` a cached stable view whose length cannot change in the function.
+    `node` is taken as true, or as false when `holds` is off. Only
+    comparisons of `i` or `i + k` with `s.len`, and of `k` with `s.len - i`
+    (or a let bound to it, in `aliases`), count, with `i` a usize and `s` a
+    cached stable view whose length cannot change in the function. Every
+    operand is a checked usize, so a comparison that evaluated at all compares
+    the exact values.
     """
+    aliases = aliases or {}
+
+    def usize_name(item):
+        return item.kind == "name" and "binding" in item.attrs and item.attrs["resolved"].name == "usize"
+
+    def literal(item):
+        return item.value if item.kind == "literal" and isinstance(item.value, int) and item.value >= 0 else None
+
+    def view_length(item):
+        return (item.kind == "member" and item.value == "len" and item.children[0].kind == "name"
+                and item.children[0].attrs.get("binding") in slice_fields)
+
+    def offset_index(item):
+        # `i` or `i + k` as (binding, k).
+        if usize_name(item):
+            return item.attrs["binding"], 0
+        if item.kind == "binary" and item.value == "+":
+            left, right = item.children
+            if usize_name(left) and literal(right) is not None:
+                return left.attrs["binding"], literal(right)
+            if usize_name(right) and literal(left) is not None:
+                return right.attrs["binding"], literal(left)
+        return None
+
+    def remaining(item):
+        # `s.len - i` or a let bound to it, as (slice, index).
+        if item.kind == "name" and item.attrs.get("binding") in aliases:
+            return aliases[item.attrs["binding"]]
+        if item.kind == "binary" and item.value == "-" and view_length(item.children[0]) and usize_name(item.children[1]):
+            return item.children[0].children[0].attrs["binding"], item.children[1].attrs["binding"]
+        return None
+
+    def compare(low, high, strict):
+        # `low < high` (strict) or `low <= high`.
+        slack = 0 if strict else 1
+        index = offset_index(low)
+        if index is not None and view_length(high) and index[1] >= slack:
+            return {(high.children[0].attrs["binding"], index[0], index[1] - slack)}
+        span = remaining(high)
+        if span is not None and literal(low) is not None and literal(low) >= slack:
+            return {(span[0], span[1], literal(low) - slack)}
+        return set()
+
     facts = set()
     pending = [node]
     while pending:
         item = pending.pop()
         if item.kind != "binary":
             continue
-        if item.value == "and":
+        if item.value == ("and" if holds else "or"):
             pending.extend(item.children)
             continue
-        if item.value == "<":
-            index, length = item.children
-        elif item.value == ">":
-            length, index = item.children
-        else:
-            continue
-        if (index.kind == "name" and "binding" in index.attrs and index.attrs["resolved"].name == "usize"
-                and length.kind == "member" and length.value == "len"
-                and length.children[0].kind == "name"
-                and length.children[0].attrs.get("binding") in slice_fields):
-            facts.add((length.children[0].attrs["binding"], index.attrs["binding"]))
+        left, right = item.children
+        relation = item.value if holds else {"<": ">=", ">": "<=", "<=": ">", ">=": "<"}.get(item.value)
+        if relation == "<":
+            facts |= compare(left, right, True)
+        elif relation == ">":
+            facts |= compare(right, left, True)
+        elif relation == "<=":
+            facts |= compare(left, right, False)
+        elif relation == ">=":
+            facts |= compare(right, left, False)
     return facts
+
+
+def remaining_alias(node, slice_fields):
+    """(slice, index) when `node` is `let r = s.len - i` over a stable view."""
+    if node.kind != "bind" or node.attrs.get("mutable") or not node.children:
+        return None
+    value = node.children[0]
+    if not (value.kind == "binary" and value.value == "-"):
+        return None
+    length, index = value.children
+    if (length.kind == "member" and length.value == "len" and length.children[0].kind == "name"
+            and length.children[0].attrs.get("binding") in slice_fields
+            and index.kind == "name" and "binding" in index.attrs and index.attrs["resolved"].name == "usize"):
+        return length.children[0].attrs["binding"], index.attrs["binding"]
+    return None
 
 
 def may_write(node, binding):
@@ -290,8 +351,9 @@ class MemoryEmitter(FunctionEmitter):
         # Both survive the shallow environment snapshot used by deferred calls.
         self.address_taken = address_taken_bindings(fn, backend.ir)
         self.slice_fields = {}
-        # (slice, index) binding pairs whose index is known below the length.
-        self.proven, self.pending_loop_facts = set(), None
+        # (slice, index, k) triples with `index + k` known below the length,
+        # and lets bound to `slice.len - index`.
+        self.proven, self.pending_loop_facts, self.remaining = set(), None, {}
         loop_slices = loop_slice_bindings(fn)
         self.stable_views = {binding for binding, ty in stable_view_bindings(fn, self.address_taken).items()
                              if not self.owns(ty)}
@@ -480,12 +542,22 @@ class MemoryEmitter(FunctionEmitter):
         if size >= 1 << 32:
             self.backend.fail(self.fn, "aligned function frame exceeds wasm32 address space")
         prologue = global_get(self.backend.stack_global) + local_tee(self.saved_sp)
-        prologue += trap_if(const(STACK_BOTTOM, "i32") + OP["i32.lt_u"])
-        prologue += trap_if(local_get(self.saved_sp) + const(STACK_BOTTOM, "i32")
-                            + OP["i32.sub"] + const(size, "i32") + OP["i32.lt_u"])
-        prologue += (local_get(self.saved_sp) + const(size, "i32") + OP["i32.sub"]
-                     + local_tee(self.frame) + global_set(self.backend.stack_global))
-        return prologue + self.setup + body
+        if size <= STACK_TOP - STACK_BOTTOM:
+            # Every writer of the stack pointer keeps it in
+            # [STACK_BOTTOM, STACK_TOP]: entries reset it to STACK_TOP, a frame
+            # is only taken after this guard, and epilogues restore the value
+            # read here. So one comparison against a constant that cannot wrap
+            # decides the overflow trap.
+            prologue += trap_if(const(STACK_BOTTOM + size, "i32") + OP["i32.lt_u"])
+        else:
+            prologue += trap_if(const(STACK_BOTTOM, "i32") + OP["i32.lt_u"])
+            prologue += trap_if(local_get(self.saved_sp) + const(STACK_BOTTOM, "i32")
+                                + OP["i32.sub"] + const(size, "i32") + OP["i32.lt_u"])
+        prologue += local_get(self.saved_sp) + const(size, "i32") + OP["i32.sub"]
+        if self.frame_used:
+            # An unused frame only bounds recursion, so nothing reads its base.
+            prologue += local_tee(self.frame)
+        return prologue + global_set(self.backend.stack_global) + self.setup + body
 
     def capture(self, code, ty):
         index = self.local(ty)
@@ -615,9 +687,9 @@ class MemoryEmitter(FunctionEmitter):
             source, index = n.children
             source_type = source.attrs["resolved"]
             fields = self.cached_slice(source)
-            if (fields is not None and index.kind == "name"
-                    and (source.attrs["binding"], index.attrs.get("binding")) in self.proven):
-                return self.cached_element(fields, source_type, self.index_value(index))
+            proven = self.proven_index(source, index) if fields is not None else None
+            if proven is not None:
+                return self.cached_element(fields, source_type, proven)
             if fields is not None:
                 code, idx = self.tee(self.index_value(index), Ty("i64"))
                 code += trap_if(local_get(fields[1]) + OP["i64.ge_u"])
@@ -700,7 +772,7 @@ class MemoryEmitter(FunctionEmitter):
             code = self.expr(left) + OP["if"] + VALTYPE["i32"]
             self.labels.append(None)
             saved = self.proven
-            self.proven = saved | {fact for fact in bound_facts(left, self.slice_fields)
+            self.proven = saved | {fact for fact in bound_facts(left, self.slice_fields, self.remaining)
                                    if not may_write(right, fact[1])}
             code += self.expr(right) + OP["else"] + const(0, "i32")
             self.proven = saved
@@ -1461,13 +1533,39 @@ class MemoryEmitter(FunctionEmitter):
 
     def statement(self, n):
         self.proven = {fact for fact in self.proven if not may_write(n, fact[1])}
+        self.remaining = {key: span for key, span in self.remaining.items() if not may_write(n, span[1])}
+        # Facts found inside a nested body never outlive it.
+        saved = self.proven
         if n.kind == "while":
-            saved = self.proven
-            self.pending_loop_facts = (n.children[0], bound_facts(n.children[0], self.slice_fields))
-            code = self.statement_body(n)
-            self.proven, self.pending_loop_facts = saved, None
-            return code
-        return self.statement_body(n)
+            self.pending_loop_facts = (n.children[0], bound_facts(n.children[0], self.slice_fields, self.remaining))
+        code = self.statement_body(n)
+        self.proven, self.pending_loop_facts = saved, None
+        body = n.attrs.get("body") or ()
+        if n.kind == "if" and not n.attrs.get("else") and body and body[-1].kind == "return":
+            # Past `if c { ...; return }` the condition was false.
+            self.proven = saved | bound_facts(n.children[0], self.slice_fields, self.remaining, holds=False)
+        alias = remaining_alias(n, self.slice_fields)
+        if alias is not None:
+            self.remaining[n.attrs["binding"]] = alias
+        return code
+
+    def proven_index(self, source, index):
+        """The unchecked i64 index when a fact puts it below the length, else None."""
+        slice_binding = source.attrs.get("binding")
+        if index.kind == "name":
+            name, offset = index, 0
+        elif (index.kind == "binary" and index.value == "+" and index.children[0].kind == "name"
+              and index.children[1].kind == "literal" and isinstance(index.children[1].value, int)):
+            name, offset = index.children[0], index.children[1].value
+        else:
+            return None
+        if name.attrs["resolved"].name != "usize" or not any(
+                fact[0] == slice_binding and fact[1] == name.attrs.get("binding") and fact[2] >= offset >= 0
+                for fact in self.proven):
+            return None
+        # `index + offset < len` holds, so the checked addition cannot overflow.
+        code = self.index_value(name)
+        return code + const(offset, "i64") + OP["i64.add"] if offset else code
 
     def statement_body(self, n):
         mark = self.cleanup.current.mark()

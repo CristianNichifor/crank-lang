@@ -1,0 +1,67 @@
+"""A slice loop's byte sums drop their overflow checks only behind an entry proof."""
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = """module tests.bounded_sums
+
+fn total(data: []u8, start: u32) -> u32 {
+    mut sum: u32 = start
+    for byte in data[0..data.len] {
+        sum += byte as u32
+    }
+    return sum
+}
+
+fn watched(data: []u8) -> u32 {
+    mut sum: u32 = 0
+    for byte in data[0..data.len] {
+        sum += byte as u32
+        if sum > 1000 { sum = 0 }
+    }
+    return sum
+}
+
+fn main() -> !void {
+    with IO = IO {} {
+        let input = try read_stdin()
+        print(total(input, 7), watched(input))
+        print(total(input, 4294966995))
+    }
+    return
+}
+"""
+
+
+@unittest.skipUnless(shutil.which('clang'), 'Clang is not installed')
+class BoundedSumTests(unittest.TestCase):
+    def test_entry_proof_keeps_overflow_trap(self):
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp, 'sums.uni')
+            source.write_text(SOURCE)
+            out = Path(tmp, 'out')
+            subprocess.run([sys.executable, str(ROOT / 'uni.py'), 'build', str(source), '--target', 'native',
+                            '--release', '--native-artifact', 'exe', '-o', str(out)],
+                           check=True, capture_output=True, timeout=120)
+            emitted = (out / 'module.c').read_text()
+            self.assertEqual(emitted.count('<= (4294967295ULL - (uni_u64)'), 1)
+            for data, fits in ((b'\xff', True), (b'\xff\xff', False), (b'', True)):
+                with self.subTest(data=data):
+                    native = subprocess.run([str(out / 'program')], input=data, capture_output=True, timeout=30)
+                    reference = subprocess.run([sys.executable, str(ROOT / 'uni.py'), 'run', str(source)],
+                                               input=data, capture_output=True, timeout=60)
+                    first = f'{7 + sum(data)} {sum(data)}\n'.encode()
+                    self.assertTrue(native.stdout.startswith(first), native.stdout)
+                    self.assertEqual(native.returncode == 0, fits)
+                    self.assertEqual(reference.returncode == 0, fits, reference.stderr)
+                    if fits:
+                        self.assertEqual(native.stdout, first + f'{4294966995 + sum(data)}\n'.encode())
+                        self.assertEqual(native.stdout, reference.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()

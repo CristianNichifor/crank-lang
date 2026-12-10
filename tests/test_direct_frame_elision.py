@@ -144,6 +144,10 @@ class FrameElisionTests(unittest.TestCase):
             # 3,000 frames of 16 bytes fit the 64 KiB stack; 5,000 do not.
             self.assertEqual(self.execute(Path(temp), [('depth', ['3000']), ('depth', ['5000']), ('depth', ['3'])]),
                              [{'value': '3001'}, {'trap': True}, {'value': '4'}])
+            # The single-comparison guard traps at the same depth as the
+            # two-step one: (65536 - 1024) / 16 frames less the callers' share.
+            self.assertEqual(self.execute(Path(temp), [('depth', ['4029']), ('depth', ['4030'])]),
+                             [{'value': '4030'}, {'trap': True}])
 
 
 if __name__ == '__main__':
