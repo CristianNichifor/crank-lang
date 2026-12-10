@@ -43,6 +43,47 @@ def store(ty, offset=0):
     return memory_op(op, offset=offset)
 
 
+# Largest error result, in bytes, cleared with stores. memory.fill is an
+# out-of-line engine call at every tier, far costlier than a few stores.
+# Only result construction uses them: elsewhere the smaller fill wins.
+INLINE_ZERO_BYTES = 32
+
+
+def zero_stores(address, size):
+    """Stores clearing `size` bytes at a local plus constant offsets, or None.
+
+    Only an address that is one local.get followed by constant additions is
+    accepted: it is free of effects, so it can be repeated for every store."""
+    if size > INLINE_ZERO_BYTES:
+        return None
+    try:
+        instructions = decode(address)
+    except Unsupported:
+        return None
+    if not instructions or instructions[0][0] != LOCAL_GET or len(instructions) % 2 != 1:
+        return None
+    offset = 0
+    for constant, add in zip(instructions[1::2], instructions[2::2]):
+        if constant[0] != 0x41 or add[0] != 0x6a:
+            return None
+        value = shift = 0
+        for byte in constant[2][1:]:
+            value |= (byte & 0x7f) << shift
+            shift += 7
+        if byte & 0x40:
+            return None
+        offset += value
+    if offset + size >= 1 << 32:
+        return None
+    base, code, done = instructions[0][2], b"", 0
+    for width, op, valtype in ((8, "i64.store", "i64"), (4, "i32.store", "i32"),
+                               (2, "i32.store16", "i32"), (1, "i32.store8", "i32")):
+        while size - done >= width:
+            code += base + const(0, valtype) + memory_op(op, offset=offset + done)
+            done += width
+    return code
+
+
 def trap_if(condition):
     return condition + OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
 
@@ -282,20 +323,24 @@ class MemoryEmitter(FunctionEmitter):
         snapshot = self.slot(ty)
         return self.write(snapshot, address, ty) + snapshot
 
-    def zero(self, address, ty):
-        return address + const(0, "i32") + const(self.layout(ty).size, "i32") + memory_fill()
+    def zero(self, address, ty, stores=False):
+        size = self.layout(ty).size
+        code = zero_stores(address, size) if stores else None
+        if code is not None:
+            return code
+        return address + const(0, "i32") + const(size, "i32") + memory_fill()
 
     def write_success(self, result, ty, payload):
         # Evaluate before touching the destination: the expression can call,
         # propagate an error, or depend on a value that cleanup will mutate.
         if ty.elem == VOID:
-            return payload + self.zero(result, ty)
+            return payload + self.zero(result, ty, stores=True)
         value = add_offset(result, self.layout(ty).offset("value"))
         if len(payload) == 2 and payload[0] == LOCAL_GET:
             # A bare local read has no effects and nothing here writes locals.
-            return self.zero(result, ty) + self.write(value, payload, ty.elem)
+            return self.zero(result, ty, stores=True) + self.write(value, payload, ty.elem)
         code, slot = self.capture(payload, ty.elem)
-        return code + self.zero(result, ty) + self.write(value, local_get(slot), ty.elem)
+        return code + self.zero(result, ty, stores=True) + self.write(value, local_get(slot), ty.elem)
 
     def adapt(self, value, source, target):
         """Adapt a pre-evaluated value, preserving recursively typed successes."""
@@ -620,7 +665,7 @@ class MemoryEmitter(FunctionEmitter):
                 if name == "fail":
                     if args[0].kind == "literal":
                         # The interned text needs no frame slot of its own.
-                        return (self.zero(destination, ty)
+                        return (self.zero(destination, ty, stores=True)
                                 + self.write_static_failure(destination, ty, args[0].value, args[0]))
                     return self.write_failure(destination, ty, self.expr(args[0]))
         return self.transfer(destination, node, ty)
