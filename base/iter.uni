@@ -1,0 +1,12 @@
+module base.iter
+
+// The for-in protocol. Freestanding: no allocation, no OS, no failure.
+// for x in PLACE lowers to the cursor loop over these four calls (docs/ITERATION.md).
+export trait Iter {
+    type Item
+    type Cursor
+    fn start(self: ref Self) -> Cursor
+    fn has_item(self: ref Self, cursor: Cursor) -> bool
+    fn item(self: ref Self, cursor: Cursor) -> Item
+    fn advance(self: ref Self, cursor: Cursor) -> Cursor
+}
