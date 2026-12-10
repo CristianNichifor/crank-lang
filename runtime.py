@@ -12,6 +12,21 @@ from backend_layouts import BackendLayouts
 from ownership import owns
 from call_count_sums import call_count_additions, wrap
 
+
+def shortest_float_text(value, width):
+    """Shortest round-trip decimal text, laid out like Python repr, as core/format_float prints."""
+    if math.isnan(value): return "nan"
+    if width == 64 or math.isinf(value) or value == 0: return repr(float(value))
+    packed = struct.pack("<f", value)
+    for digits in range(1, 10):
+        text = "%.*e" % (digits - 1, value)
+        try:
+            if struct.pack("<f", float(text)) == packed: return repr(float(text))
+        except OverflowError:
+            continue
+    return repr(float(value))
+
+
 @dataclass
 class Cell:
     value: object
@@ -981,7 +996,7 @@ class Interpreter:
     def format(self, value, ty):
         ty=self.resolve(ty)
         if ty.name=="bool": return "true" if value else "false"
-        if ty.name in {"f32","f64"}: return format(value,".9g" if ty.name=="f32" else ".17g")
+        if ty.name in {"f32","f64"}: return shortest_float_text(value, 32 if ty.name=="f32" else 64)
         if ty.name in {"array","slice","buffer"}: return "["+", ".join(self.format(v,ty.elem) for v in value)+"]"
         if ty.name in self.checker.records and self.checker.records[ty.name].kind == "enum":
             declaration = self.checker.records[ty.name]

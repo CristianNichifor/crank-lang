@@ -1,13 +1,9 @@
 // Host boundary for core Wasm: no JS representation of language objects.
-function formatFloat(value, precision) {
-  if (Number.isNaN(value)) return 'nan';
-  if (!Number.isFinite(value)) return value < 0 ? '-inf' : 'inf';
-  if (Object.is(value, -0)) return '-0';
-  if (value === 0) return '0';
-  // printf %g rounds the exact binary value to significant decimal digits,
-  // with ties to even. JS toFixed/toExponential round halfway cases upward.
+// value rounded to precision significant digits, ties to even, as printf %e
+// rounds the exact binary value; JS toExponential rounds ties upward.
+function roundDigits(value, precision) {
   const bits = new DataView(new ArrayBuffer(8));
-  bits.setFloat64(0, Math.abs(value));
+  bits.setFloat64(0, value);
   const raw = bits.getBigUint64(0);
   const biased = Number(raw >> 52n);
   let significand = raw & ((1n << 52n) - 1n);
@@ -23,17 +19,31 @@ function formatFloat(value, precision) {
     const twiceRemainder = (exact % divisor) * 2n;
     if (twiceRemainder > divisor || (twiceRemainder === divisor && rounded % 2n === 1n)) ++rounded;
     digits = String(rounded);
-    if (digits.length > precision) ++exponent;
+    if (digits.length > precision) { ++exponent; digits = digits.slice(0, precision); }
   }
-  digits = digits.replace(/0+$/, '');
-  const sign = value < 0 ? '-' : '';
-  if (exponent < -4 || exponent >= precision) {
-    const mantissa = digits.length > 1 ? digits[0] + '.' + digits.slice(1) : digits;
-    return sign + mantissa + 'e' + (exponent < 0 ? '-' : '+') + String(Math.abs(exponent)).padStart(2, '0');
+  return [digits.replace(/0+$/, '') || '0', exponent];
+}
+function formatFloat(value, width) {
+  // The shortest digits that read back to value, laid out as core/format_float
+  // prints them, so every backend writes the same text.
+  if (Number.isNaN(value)) return 'nan';
+  const sign = value < 0 || Object.is(value, -0) ? '-' : '';
+  value = Math.abs(value);
+  if (!Number.isFinite(value)) return sign + 'inf';
+  if (value === 0) return sign + '0.0';
+  let digits, exponent;
+  for (let precision = 1; precision <= 17; ++precision) {
+    [digits, exponent] = roundDigits(value, precision);
+    const back = Number(digits[0] + '.' + digits.slice(1) + 'e' + exponent);
+    if (width === 32 ? Math.fround(back) === value : back === value) break;
   }
   const point = exponent + 1;
+  if (point < -3 || point > 16) {
+    const lead = digits.length > 1 ? digits[0] + '.' + digits.slice(1) : digits;
+    return sign + lead + 'e' + (exponent < 0 ? '-' : '+') + String(Math.abs(exponent)).padStart(2, '0');
+  }
   if (point <= 0) return sign + '0.' + '0'.repeat(-point) + digits;
-  if (point >= digits.length) return sign + digits.padEnd(point, '0');
+  if (point >= digits.length) return sign + digits.padEnd(point, '0') + '.0';
   return sign + digits.slice(0, point) + '.' + digits.slice(point);
 }
 // IO callbacks borrow their byte view only for the synchronous call. The next
@@ -79,7 +89,7 @@ export async function instantiate(bytes, write = text => console.log(text), io =
       return io.write ? status(io.write(view(ptr, length))) : -1;
     },
     write(ptr, len) { synchronous(write(decodeOutput(view(ptr, len)))); },
-    number(value, precision) { synchronous(write(formatFloat(value, precision === 32 ? 9 : 17))); },
+    number(value, precision) { synchronous(write(formatFloat(value, precision))); },
     integer(value, unsigned) { synchronous(write(String(unsigned ? BigInt.asUintN(64, value) : value))); },
   }};
   const result = await WebAssembly.instantiate(bytes, imports);

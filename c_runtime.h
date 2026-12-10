@@ -103,9 +103,35 @@ static void uni_alloc_profile_release(int domain, uni_u64 bytes) {
 #endif
 static void uni_write(uni_str s) { fwrite(s.data, 1, (size_t)s.len, stdout); }
 static void uni_float(double x, int precision) {
-    // printf gives a NaN its sign bit; every backend prints a NaN as "nan".
+    // The shortest digits that read back to x, laid out as core/format_float
+    // prints them, so every backend writes the same text.
     if (x != x) { fputs("nan", stdout); return; }
-    printf(precision == 32 ? "%.9g" : "%.17g", x);
+    if (signbit(x)) { fputc('-', stdout); x = -x; }
+    if (isinf(x)) { fputs("inf", stdout); return; }
+    if (x == 0) { fputs("0.0", stdout); return; }
+    char text[40], digits[24]; int count = 0, exponent = 0;
+    for (int places = 0; places < 17; ++places) {
+        snprintf(text, sizeof text, "%.*e", places, x);
+        double back = strtod(text, 0);
+        if (precision == 32 ? (float)back == (float)x : back == x) break;
+    }
+    char *at = text;
+    for (; *at && *at != 'e'; ++at) if (*at != '.') digits[count++] = *at;
+    exponent = atoi(at + 1);
+    while (count > 1 && digits[count - 1] == '0') --count;
+    digits[count] = 0;
+    int point = exponent + 1;
+    if (point < -3 || point > 16) {
+        fputc(digits[0], stdout);
+        if (count > 1) { fputc('.', stdout); fputs(digits + 1, stdout); }
+        printf("e%c%02d", exponent < 0 ? '-' : '+', exponent < 0 ? -exponent : exponent);
+    } else if (point <= 0) {
+        fputs("0.", stdout); for (int i = point; i < 0; ++i) fputc('0', stdout); fputs(digits, stdout);
+    } else if (point >= count) {
+        fputs(digits, stdout); for (int i = count; i < point; ++i) fputc('0', stdout); fputs(".0", stdout);
+    } else {
+        fwrite(digits, 1, (size_t)point, stdout); fputc('.', stdout); fputs(digits + point, stdout);
+    }
 }
 static void uni_integer(uni_i64 x, int is_unsigned) {
     if (is_unsigned) printf("%llu", (uni_u64)x); else printf("%lld", x);

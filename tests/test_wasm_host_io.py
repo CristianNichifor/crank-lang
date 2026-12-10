@@ -9,7 +9,7 @@ import unittest
 from backend import build as build_clang
 from conformance import checked
 from direct_wasm import build as build_direct
-from runtime import Interpreter
+from runtime import Interpreter, shortest_float_text
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / 'tests/pass/wasm-host-io.uni'
@@ -19,7 +19,7 @@ GJS = shutil.which('gjs')
 EXPECTED_TEXT = (
     '\ufeffhé\0🙂 true false 255 -2147483648 4294967295\n'
     '-9223372036854775808 18446744073709551615 42\n'
-    '-0 1.5 1e-08 1e+20 1.00195312 1.0000076293945312\n'
+    '-0.0 1.5 1e-08 1e+20 1.0019531 1.0000076293945312\n'
     '[] [0, 255] [0, 255] Entry {flag: true, nums: [-7, 42]} Item.Empty() '
     'Item.Value(Entry {flag: true, nums: [-7, 42]})\n\n'
 )
@@ -221,8 +221,8 @@ class WasmHostIOTests(unittest.TestCase):
                 elif 'integer' in event:
                     chunks.append(event['integer'].encode('ascii'))
                 else:
-                    precision = {32: '.9g', 64: '.17g'}[event['precision']]
-                    chunks.append(format(float(event['float']), precision).encode('ascii'))
+                    text = shortest_float_text(float(event['float']), event['precision'])
+                    chunks.append(text.encode('ascii'))
             return b''.join(chunks)
 
         for directory in self.paths:
