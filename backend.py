@@ -13,7 +13,7 @@ from ir import lower, _lower_owned_fresh
 from ownership import owns
 from call_count_sums import call_count_additions
 from backend_arena import uses_arena, uses_regions_and_authority, uses_native_providers
-from backend_layouts import BackendLayouts, Scalar, Pointer, Reference, Array, Struct, Union, SCALARS
+from backend_layouts import BackendLayouts, Scalar, Pointer, Reference, Array, Struct, Union, SCALARS, niche_tag, NICHE_EMPTY
 from backend_cleanup import (DestructionPlans, ReleaseArena, ReleaseNativeProvider, ReleaseBuffer, OnSuccess, ForEach, ForEachBuffer,
                              DestroyField, OnVariant, ClearTag, CleanupScheduler, Deferred)
 from backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constructor,
@@ -260,7 +260,7 @@ class CBackend:
         if n.kind == "enum_borrow":
             source = self.place(n.children[0])
             tag = n.attrs["tag"]
-            self.line(f"if (({source}).tag != {tag}) uni_trap();")
+            self.line(f"if (!({self.tag_is(source, self.ty(n.children[0]), tag)})) uni_trap();")
             return f"({source}).payload.v_{tag}"
         if n.kind == "index":
             base, index = n.children
@@ -271,6 +271,9 @@ class CBackend:
                 return f"{raw}[{checked}]"
             value = self.base_place(base)
             idx = self.expr(index)
+            if n.attrs.get("proof") == "slab-brand":
+                # The brand proof gives id < len (SPEC "Proven check elision").
+                return f"({value}).data[(uni_u64){idx}]"
             if id(n) in self.repeated_indexes:
                 return f"({value}).data[(uni_u64)(uni_i64){idx}]"
             checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(value, self.ty(base))})")
@@ -443,13 +446,19 @@ class CBackend:
                 f"({self.ctype(ty)}){{.data={{{', '.join(self.adapt(v,self.ty(c),ty.elem) for v,c in zip(values,n.children)) or '0'}}}}}")
         if k == "variant":
             payload = self.ir.records[ty.name].children[n.attrs['tag']-1].attrs['type']
+            niche = niche_tag(self.ir.records[ty.name])
+            if niche:
+                return self.constructor(n.children, ty, lambda values:
+                    f"({self.ctype(ty)}){{.payload.v_{niche}=" +
+                    (self.adapt(values[0],self.ty(n.children[0]),payload) if values else f"{NICHE_EMPTY}u") + "}")
             return self.constructor(n.children, ty, lambda values:
                 f"({self.ctype(ty)}){{.tag={n.attrs['tag']}" +
                 (f", .payload.v_{n.attrs['tag']}={self.adapt(values[0],self.ty(n.children[0]),payload)}" if values else "") + "}")
         if k in {"enum_is", "enum_take"}:
             source = self.place(n.children[0]); tag = n.attrs["tag"]
-            if k == "enum_is": return self.temporary(BOOL,f"({source}).tag == {tag}")
-            self.line(f"if (({source}).tag != {tag}) uni_trap();")
+            test = self.tag_is(source, self.ty(n.children[0]), tag)
+            if k == "enum_is": return self.temporary(BOOL,test)
+            self.line(f"if (!({test})) uni_trap();")
             result = self.temporary(ty,f"({source}).payload.v_{tag}")
             self.clear(source,self.ty(n.children[0]))
             return result
@@ -521,8 +530,26 @@ class CBackend:
             if byte_slices:
                 self.line("#ifndef __wasm__")
                 self.line('_Static_assert(sizeof(size_t) >= sizeof(uni_u64), "slice length does not fit size_t");')
-                self.line(f"{out} = {out} && ({length} == 0 || "
-                          f"memcmp(({a}).data, ({b}).data, (size_t){length}) == 0);")
+                # Keys are mostly short: up to 16 bytes compare as two
+                # overlapping words inline instead of calling libc.
+                self.line(f"if ({out} && {length} != 0) {{")
+                self.line(f"    const uni_u8 *uni_p = ({a}).data, *uni_q = ({b}).data; size_t uni_n = (size_t){length};")
+                self.line("    if (uni_n > 16) {")
+                self.line(f"        {out} = memcmp(uni_p, uni_q, uni_n) == 0;")
+                self.line("    } else if (uni_n >= 8) {")
+                self.line("        uni_u64 uni_a, uni_b, uni_c, uni_d;")
+                self.line("        __builtin_memcpy(&uni_a, uni_p, 8); __builtin_memcpy(&uni_b, uni_q, 8);")
+                self.line("        __builtin_memcpy(&uni_c, uni_p + uni_n - 8, 8); __builtin_memcpy(&uni_d, uni_q + uni_n - 8, 8);")
+                self.line(f"        {out} = ((uni_a ^ uni_b) | (uni_c ^ uni_d)) == 0;")
+                self.line("    } else if (uni_n >= 4) {")
+                self.line("        uni_u32 uni_a, uni_b, uni_c, uni_d;")
+                self.line("        __builtin_memcpy(&uni_a, uni_p, 4); __builtin_memcpy(&uni_b, uni_q, 4);")
+                self.line("        __builtin_memcpy(&uni_c, uni_p + uni_n - 4, 4); __builtin_memcpy(&uni_d, uni_q + uni_n - 4, 4);")
+                self.line(f"        {out} = ((uni_a ^ uni_b) | (uni_c ^ uni_d)) == 0;")
+                self.line("    } else {")
+                self.line(f"        {out} = uni_p[0] == uni_q[0] && uni_p[uni_n >> 1] == uni_q[uni_n >> 1] && uni_p[uni_n - 1] == uni_q[uni_n - 1];")
+                self.line("    }")
+                self.line("}")
                 self.line("#else")
             index = self.fresh("eq")
             self.line(f"for (uni_u64 {index}=0; {out} && {index}<{length}; ++{index}) {{")
@@ -546,6 +573,8 @@ class CBackend:
             self.line(f"{out} = {test};"); self.indent -= 1; self.line("}")
             return out
         if ty.name in self.ir.records and self.ir.records[ty.name].kind == "enum":
+            niche = niche_tag(self.ir.records[ty.name])
+            if niche: return f"({a}).payload.v_{niche} == ({b}).payload.v_{niche}"
             out = self.temporary(BOOL,"0")
             for i,v in enumerate(self.ir.records[ty.name].children,1):
                 self.line(f"if (({a}).tag == {i} && ({b}).tag == {i}) {{"); self.indent += 1
@@ -648,7 +677,7 @@ class CBackend:
             name = record.attrs.get("display_name", ty.name)
             if record.kind == "enum":
                 for i,v in enumerate(record.children,1):
-                    self.line(f"if (({value}).tag == {i}) {{"); self.indent += 1
+                    self.line(f"if ({self.tag_is(value, ty, i)}) {{"); self.indent += 1
                     self.line(f"uni_write({self.text(name + '.' + v.value + '(')});")
                     if v.attrs["type"] != VOID: self.print_value(f"({value}).payload.v_{i}",v.attrs["type"])
                     self.line(f"uni_write({self.text(')')});"); self.indent -= 1; self.line("}")
@@ -744,8 +773,13 @@ class CBackend:
         if name == "buffer_capacity":
             buffer = self.base_place(args[0])
             return self.temporary(ty, f"({buffer}).capacity")
-        if name == "buffer_reserve":
+        if name in {"buffer_reserve", "slab_reserve"}:
             return self.reserve_buffer(ty, args[1])
+        if name == "slab_push":
+            return self.push_buffer(ty, args[0].children[0], args[1], full="slab full")
+        if name == "slab_clear":
+            self.line(f"({self.place(args[0].children[0])}).len = 0;")
+            return "0"
         if name == "buffer_push":
             return self.push_buffer(ty, args[0].children[0], args[1])
         if name == "buffer_pop":
@@ -932,7 +966,7 @@ class CBackend:
         self.indent -= 1
         self.line("}")
         return result
-    def push_buffer(self, ty, destination, item):
+    def push_buffer(self, ty, destination, item, full="buffer full"):
         buffer = self.fresh("buffer")
         place = self.place(destination)
         self.line(f"{self.ctype(self.ty(destination))} *{buffer} = &({place});")
@@ -943,13 +977,20 @@ class CBackend:
         self.indent += 1
         self.destroy(offered, element)
         self.clear(offered, element)
-        self.line(f"{result}.failed = 1; {result}.error = {self.text('buffer full')};")
+        self.line(f"{result}.failed = 1; {result}.error = {self.text(full)};")
         self.indent -= 1
         self.line("} else {")
         self.indent += 1
-        self.line(f"{buffer}->data[{buffer}->len] = {offered};")
+        length = f"{buffer}->len"
+        if full == "slab full":
+            # One read serves the store, the id and the increment; the store
+            # could otherwise alias the length. Measured slower for buffer_push.
+            length = self.temporary(Ty("usize"), length)
+        self.line(f"{buffer}->data[{length}] = {offered};")
         self.clear(offered, element)
-        self.line(f"++{buffer}->len;")
+        if ty.elem != VOID:
+            self.line(f"{result}.value = ({self.ctype(ty.elem)}){length};")
+        self.line(f"{buffer}->len = {length} + 1;" if full == "slab full" else f"++{buffer}->len;")
         self.indent -= 1
         self.line("}")
         return result
@@ -1017,6 +1058,11 @@ class CBackend:
         self.indent -= 1
         self.line("}")
         return result
+    def tag_is(self, value, ty, tag):
+        """A C test that the enum value holds the variant with this tag."""
+        niche = niche_tag(self.ir.records[ty.name])
+        if not niche: return f"({value}).tag == {tag}"
+        return f"({value}).payload.v_{niche} {'!=' if tag == niche else '=='} {NICHE_EMPTY}u"
     def clear(self, value, ty):
         if self.destruction.plan(ty).owns:
             self.line(f"{value} = ({self.ctype(ty)}){{0}};")
@@ -1296,7 +1342,22 @@ class CBackend:
                     if plan.result.signed:
                         low = self.numeric_literal(plan.result.bounds.lower // 2, Ty(ty))
                         bad += f" || a < {low}"
-                    body += f"for ({c} i=0; i<b; ++i) {{ if ({bad}) uni_trap(); a *= 2; }} return a;"
+                    if bounds.lower >= 0 and bounds.upper <= plan.result.bits:
+                        # a * 2**b fits exactly when a lies within the type's
+                        # bounds shifted right by b; no doubling loop needed.
+                        top = self.numeric_literal(plan.result.bounds.upper - 1, Ty(ty))
+                        overflows = f"a > ({top} >> b)"
+                        if plan.result.signed:
+                            overflows += f" || a < -({top} >> b) - 1"
+                        # Clang Wasm keeps the loop: the shorter body shifts
+                        # its inlining of callers and costs more there.
+                        body += ("\n#ifdef __wasm__\n"
+                                 f"for ({c} i=0; i<b; ++i) {{ if ({bad}) uni_trap(); a *= 2; }} return a;"
+                                 "\n#else\n"
+                                 f"if ({overflows}) uni_trap(); return ({c})((unsigned long long)a << b);"
+                                 "\n#endif\n")
+                    else:
+                        body += f"for ({c} i=0; i<b; ++i) {{ if ({bad}) uni_trap(); a *= 2; }} return a;"
                 else:
                     body += "return a >> b;"
             elif CheckKind.DIVISION_ZERO in checks:

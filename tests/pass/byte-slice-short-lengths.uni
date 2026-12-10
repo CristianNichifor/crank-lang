@@ -1,0 +1,57 @@
+fn same(left: []u8, right: []u8) -> bool { return left == right }
+
+fn byte_loop(left: []u8, right: []u8) -> bool {
+    if left.len != right.len { return false }
+    mut i: usize = 0
+    while i < left.len {
+        if left[i] != right[i] { return false }
+        i += 1
+    }
+    return true
+}
+
+fn lengths() -> !i32 {
+    mut a = try buffer(u8, 32)
+    mut b = try buffer(u8, 32)
+    mut i: usize = 0
+    while i < 32 {
+        a[i] = ((i * 37 + 11) % 256) as u8
+        b[i] = a[i]
+        i += 1
+    }
+    mut checks = 0
+    mut n: usize = 0
+    while n <= 24 {
+        mut m: usize = 0
+        while m <= 24 {
+            mut shift: usize = 0
+            while shift < 3 {
+                let left = a[0..n]
+                let right = b[shift..shift + m]
+                assert(same(left, right) == byte_loop(left, right))
+                checks += 1
+                shift += 1
+            }
+            m += 1
+        }
+        mut d: usize = 0
+        while d < n {
+            b[d] = b[d] ^ 128
+            assert(!same(a[0..n], b[0..n]))
+            assert(same(a[0..n], b[0..n]) == byte_loop(a[0..n], b[0..n]))
+            b[d] = a[d]
+            checks += 1
+            d += 1
+        }
+        assert(same(a[0..n], b[0..n]))
+        n += 1
+    }
+    return checks
+}
+
+fn main() {
+    let checks = lengths() catch 0
+    assert(checks == 2175)
+    assert(live_allocations() == 0)
+}
+test "short byte slices compare like a byte loop" { main() }

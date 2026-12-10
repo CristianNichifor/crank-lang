@@ -1,16 +1,15 @@
-# Experimental Direct Wasm immediate try-push fusion
+# Direct Wasm immediate try-push fusion
 
-Fusion is **off by default**. Paired runtime measurements found workload-dependent
-results, including a warmed medium-input regression despite the reduced fill
-counts below. It remains available for explicit experiments:
+Fusion is **on by default** for Direct Wasm builds. `--no-wasm-fuse-try-push`
+(or `fuse_try_push=False` in the Python constructor and build API) restores the
+unfused lowering for A/B comparison. Both spellings of the CLI flag are rejected
+for native, mixed-target and Clang Wasm builds before output mutation.
 
-```sh
-python uni.py build examples/config-arena-report.uni --target wasm --wasm-backend direct --wasm-fuse-try-push -o outputs/try-push-experiment
-```
-
-The Python constructor and build API accept `fuse_try_push=True`; their default
-is `False`. The CLI flag is rejected for native, mixed-target and Clang Wasm
-builds before output mutation. Normal Direct builds retain the baseline lowering.
+It was first shipped off by default: paired timings on the baseline of that
+time showed a warmed medium-input regression. On the current emitter the
+fourth config-arena call on the medium workload executes 7,373,772 -> 7,010,149
+Wasm instructions and 64,545 -> 36,574 `memory.fill` calls, and 40 alternating
+fourth-call timings were level (median 3.85 ms against 3.86 ms).
 
 When enabled, the Direct emitter specializes exactly `try buffer_push(mut buffer, item)` when
 the call returns `!void` and the enclosing function returns an error union.

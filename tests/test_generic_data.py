@@ -11,7 +11,10 @@ from ir import lower
 from modules import compile_path
 from ownership import owns
 from runtime import Interpreter
-import test_direct_wasm as scalar
+try:
+    import test_direct_wasm as scalar
+except ModuleNotFoundError:  # imported as tests.test_generic_data
+    from tests import test_direct_wasm as scalar
 
 
 ROOT = Path(__file__).resolve().parents[1]
