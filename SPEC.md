@@ -208,6 +208,14 @@ including after generic specialization. Copyable aggregates retain independent v
 Consumed parameters own their values; slice parameters and mutable parameters
 borrow. A borrowed parameter cannot be moved out.
 
+An owning field of a record, reached from a live local, a mutable parameter or
+a mutable alias, possibly through buffer elements (`h.bytes = move fresh`,
+`rows[i].bytes = try fill(n)`), may be replaced with `=`. The right-hand side
+is evaluated first, so a failing `try` leaves the record intact; then the old
+owner is destroyed exactly once and the new one is stored. The new owner must be
+fresh or moved. Replacing a whole owning binding, or a field through a read-only
+place or view, stays rejected (E160/E110).
+
 No partial moves, implicit owner duplication, replacement of owning bindings,
 stored slices (record/array fields, enum payloads, or error payloads), or owning contexts.
 Owning-element iteration is limited to the scoped read-only buffer aliases described
@@ -504,7 +512,10 @@ slab brand proof covers it. Copying an owner, or an aggregate that contains
 one, out of a borrowed place stays E122, as does any projection of an owning
 buffer element that is not plain. A plain field of an owning element
 (`rows[0].inner`) copies out like the same field read through a `for` alias
-of that element; both are read-only, so assigning through them stays E110.
+of that element. Through a mutable buffer place the field is also written in
+place (`rows[0].count += 1`), so a group-by over `core.owned_list` needs one
+key lookup per row; through a read-only place or a `for` alias assigning
+stays E110.
 Read-only `for` iteration over a borrowed collection of plain elements copies
 each element out.
 
