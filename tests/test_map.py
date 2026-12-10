@@ -35,7 +35,15 @@ def oracle(data):
     return h
 
 
-def congruent_keys(count, modulus=1024):
+def map_group(data):
+    """The bits core.map takes its group from."""
+    h = 7
+    for b in data:
+        h = ((h ^ b) * 11400714819323198485) & 0xFFFFFFFFFFFFFFFF
+    return h >> 32
+
+
+def congruent_keys(count, modulus=1024, oracle=oracle):
     """ASCII keys whose oracle hash agrees modulo `modulus`, so they share a
     bucket at every power-of-two size up to it."""
     keys, residue = [], None
@@ -243,8 +251,8 @@ fn main() {}
             self.assertEqual(got, expected, engine)
 
     def test_forced_collisions_keep_every_entry_correct(self):
-        keys = congruent_keys(240)
-        absent = congruent_keys(241)[-1]
+        keys = congruent_keys(240, oracle=map_group)
+        absent = congruent_keys(241, oracle=map_group)[-1]
         decls = ''.join(f'fn k{i}() -> [{len(k)}]u8 {{ return {array(k)} }}\n' for i, k in enumerate(keys))
         adds = ''.join(f'    let a{i} = k{i}()\n    try add(i32, mut m, a{i}, {i})\n' for i in range(len(keys)))
         checks = ''.join(f'    let g{i} = k{i}()\n    if (try get(i32, mut m, g{i})) != {i} * mult {{ return {1000 + i} }}\n'
@@ -533,7 +541,7 @@ fn main() -> !void {{
                 self.assertEqual(vm.calls['core.utf8.validate'], 9)
 
     def test_increment_counts_in_one_lookup(self):
-        keys = congruent_keys(40)
+        keys = congruent_keys(40, oracle=map_group)
         decls = ''.join(f'fn k{i}() -> [{len(k)}]u8 {{ return {array(k)} }}\n' for i, k in enumerate(keys))
         first = ''.join(f'    let a{i} = k{i}()\n    if (try increment(u32, mut m, a{i}, {i + 1})) != {i + 1} {{ return {100 + i} }}\n'
                         for i in range(len(keys)))

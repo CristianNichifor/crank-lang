@@ -8,7 +8,7 @@ from backend import build, native_call
 from conformance import checked
 from direct_wasm import build as build_direct
 from runtime import Cell, Interpreter
-from test_map import congruent_keys, array
+from test_map import congruent_keys, array, map_group
 import test_direct_wasm as scalar
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,7 +41,7 @@ class CollectionRemovalTests(unittest.TestCase):
                 self.compare(checked(ROOT / 'tests/pass' / path), want, pages=2)
 
     def test_collisions_survive_update_and_swapped_removal(self):
-        keys = congruent_keys(32)
+        keys = congruent_keys(32, oracle=map_group)
         declarations = ''.join(f'fn key{i}() -> [{len(k)}]u8 {{ return {array(k)} }}\n'
                                for i, k in enumerate(keys))
         body = ''.join(f'try add(i32, mut table, key{i}().view(), {i})\n' for i in range(len(keys)))

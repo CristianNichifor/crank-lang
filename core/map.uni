@@ -1,6 +1,6 @@
 module core.map
 
-import core.text.{Text,copy_valid,eq_slice,hash_bytes_unstable,as_bytes}
+import core.text.{Text,copy_valid,eq_slice,as_bytes}
 import core.utf8.{validate}
 
 // Bounded string-keyed table: keys are validated UTF-8 stored as Text, lookup is
@@ -23,13 +23,25 @@ export type Map(comptime V: Type) {
     private used: usize
 }
 
+// Multiplicative fold over all 64 bits. The high bits mix best: the top seven
+// are the tag and bits 32 and up pick the group.
+fn hash(bytes: []u8) -> u64 {
+    mut h: u64 = 7
+    for byte in bytes { h = wrapping_mul(h ^ (byte as u64), 11400714819323198485) }
+    return h
+}
+
 fn tag_of(h: u64) -> u64 {
-    return (h >> 21) & 127
+    return h >> 57
+}
+
+fn group_of(h: u64, mask: usize) -> usize {
+    return ((h >> 32) & (mask as u64)) as usize
 }
 
 // High bit of each byte that is zero in x; exact, and no byte carries.
 fn zero_bytes(x: u64) -> u64 {
-    return ((((x & 9187201950435737471) + 9187201950435737471) | x) & 9259542123273814144) ^ 9259542123273814144
+    return ((wrapping_add(x & 9187201950435737471, 9187201950435737471) | x) & 9259542123273814144) ^ 9259542123273814144
 }
 
 // n == 0 means one group; more than 1048576 is "map too large".
@@ -55,76 +67,58 @@ export fn len(comptime V: Type, map: mut Map(V)) -> usize {
 // `mut`, so they hold an exclusive borrow. They never validate: an invalid
 // slice equals no stored (valid) key.
 fn find(comptime V: Type, map: mut Map(V), h: u64, key: []u8) -> usize {
-    let mask = map.active - 1
-    let rep = tag_of(h) * 72340172838076673
-    mut g: usize = (h & (mask as u64)) as usize
+    // Group arithmetic is modular u64: active is at least 1 and g stays below it,
+    // so nothing here can overflow and the indexing still checks every bound.
+    let mask = wrapping_add(map.active as u64, 18446744073709551615)
+    let rep = wrapping_mul(tag_of(h), 72340172838076673)
+    mut g = (h >> 32) & mask
     mut done = false
     while done == false {
-        let w = map.ctrl[g]
+        let w = map.ctrl[g as usize]
         mut bits = zero_bytes(w ^ rep)
-        mut s = g * 8
         while bits != 0 {
-            if (bits & 2155905152) == 0 {
-                bits = bits >> 32
-                s += 4
-            }
-            if (bits & 32896) == 0 {
-                bits = bits >> 16
-                s += 2
-            }
-            if (bits & 128) == 0 {
-                bits = bits >> 8
-                s += 1
-            }
+            let s = wrapping_add(wrapping_mul(g, 8), (count_trailing_zeros(bits) >> 3) as u64) as usize
             let e = map.index[s]
             if as_bytes(map.keys[e]) == key { return s }
-            bits = bits >> 8
-            s += 1
+            // Clears the lowest set bit; bits is not zero, so this cannot wrap past it.
+            bits = bits & wrapping_add(bits, 18446744073709551615)
         }
-        if zero_bytes(w ^ 9259542123273814144) != 0 { done = true } else { g = (g + 1) & mask }
+        // An empty byte is 128: high bit set, bit 1 clear (deleted is 255).
+        if (w & wrapping_mul(w ^ 18446744073709551615, 64) & 9259542123273814144) != 0 { done = true } else { g = wrapping_add(g, 1) & mask }
     }
     return 18446744073709551615
 }
 
 fn find_ref(comptime V: Type, map: ref Map(V), h: u64, key: []u8) -> usize {
-    let mask = map.active - 1
-    let rep = tag_of(h) * 72340172838076673
-    mut g: usize = (h & (mask as u64)) as usize
+    // Group arithmetic is modular u64: active is at least 1 and g stays below it,
+    // so nothing here can overflow and the indexing still checks every bound.
+    let mask = wrapping_add(map.active as u64, 18446744073709551615)
+    let rep = wrapping_mul(tag_of(h), 72340172838076673)
+    mut g = (h >> 32) & mask
     mut done = false
     while done == false {
-        let w = map.ctrl[g]
+        let w = map.ctrl[g as usize]
         mut bits = zero_bytes(w ^ rep)
-        mut s = g * 8
         while bits != 0 {
-            if (bits & 2155905152) == 0 {
-                bits = bits >> 32
-                s += 4
-            }
-            if (bits & 32896) == 0 {
-                bits = bits >> 16
-                s += 2
-            }
-            if (bits & 128) == 0 {
-                bits = bits >> 8
-                s += 1
-            }
+            let s = wrapping_add(wrapping_mul(g, 8), (count_trailing_zeros(bits) >> 3) as u64) as usize
             let e = map.index[s]
             if as_bytes(map.keys[e]) == key { return s }
-            bits = bits >> 8
-            s += 1
+            // Clears the lowest set bit; bits is not zero, so this cannot wrap past it.
+            bits = bits & wrapping_add(bits, 18446744073709551615)
         }
-        if zero_bytes(w ^ 9259542123273814144) != 0 { done = true } else { g = (g + 1) & mask }
+        // An empty byte is 128: high bit set, bit 1 clear (deleted is 255).
+        if (w & wrapping_mul(w ^ 18446744073709551615, 64) & 9259542123273814144) != 0 { done = true } else { g = wrapping_add(g, 1) & mask }
     }
     return 18446744073709551615
 }
 
 export fn contains(comptime V: Type, map: mut Map(V), key: []u8) -> bool {
-    return find(V, mut map, hash_bytes_unstable(key), key) != 18446744073709551615
+    return find(V, mut map, hash(key), key) != 18446744073709551615
 }
 
 // Copyable V only: an owning value cannot be copied out.
 export fn get(comptime V: Type, map: mut Map(V), key: []u8) -> !V {
-    let s = find(V, mut map, hash_bytes_unstable(key), key)
+    let s = find(V, mut map, hash(key), key)
     if s == 18446744073709551615 { return fail("key not found") }
     let e = map.index[s]
     return map.values[e]
@@ -132,7 +126,7 @@ export fn get(comptime V: Type, map: mut Map(V), key: []u8) -> !V {
 
 // Shared lookup; no value copy or allocation. The result retains this map.
 export fn get_ref(comptime V: Type, map: ref Map(V), key: []u8) -> !ref V {
-    let s = find_ref(V, map, hash_bytes_unstable(key), key)
+    let s = find_ref(V, map, hash(key), key)
     if s == 18446744073709551615 { return fail("key not found") }
     let e = map.index[s]
     return ref map.values[e]
@@ -140,7 +134,7 @@ export fn get_ref(comptime V: Type, map: ref Map(V), key: []u8) -> !ref V {
 
 // Borrow the stored key (including an empty Text), not the query slice.
 export fn get_key_ref(comptime V: Type, map: ref Map(V), key: []u8) -> !ref Text {
-    let s = find_ref(V, map, hash_bytes_unstable(key), key)
+    let s = find_ref(V, map, hash(key), key)
     if s == 18446744073709551615 { return fail("key not found") }
     let e = map.index[s]
     return ref map.keys[e]
@@ -149,23 +143,16 @@ export fn get_key_ref(comptime V: Type, map: ref Map(V), key: []u8) -> !ref Text
 // Claims the first empty or deleted slot on h's probe path for entry e.
 fn place(comptime V: Type, map: mut Map(V), h: u64, e: usize) -> usize {
     let mask = map.active - 1
-    mut g: usize = (h & (mask as u64)) as usize
+    mut g: usize = group_of(h, mask)
     mut free = map.ctrl[g] & 9259542123273814144
     while free == 0 {
         g = (g + 1) & mask
         free = map.ctrl[g] & 9259542123273814144
     }
-    mut p: u64 = 1
-    mut s = g * 8
-    while (free & 128) == 0 {
-        free = free >> 8
-        p *= 256
-        s += 1
-    }
-    // Byte masks only: a checked u64 product of two variables needs a 128-bit
-    // multiply that freestanding Wasm cannot link.
+    let bit = (count_trailing_zeros(free) - 7) as u64
+    let s = g * 8 + ((bit >> 3) as usize)
     let w = map.ctrl[g]
-    let byte = 255 * p
+    let byte = 255 << bit
     if (w & byte) == (9259542123273814144 & byte) { map.used += 1 }
     map.ctrl[g] = (w & (byte ^ 18446744073709551615)) | ((tag_of(h) * 72340172838076673) & byte)
     map.index[s] = e
@@ -176,7 +163,7 @@ fn place(comptime V: Type, map: mut Map(V), h: u64, e: usize) -> usize {
 fn relocate(comptime V: Type, map: mut Map(V), h: u64, from: usize, to: usize) -> usize {
     let mask = map.active - 1
     let rep = tag_of(h) * 72340172838076673
-    mut g: usize = (h & (mask as u64)) as usize
+    mut g: usize = group_of(h, mask)
     mut done = false
     while done == false {
         let w = map.ctrl[g]
@@ -302,7 +289,7 @@ fn store(comptime V: Type, map: mut Map(V), h: u64, text: Text, value: V) -> !vo
 // Insert only: an existing key is an error and the value is dropped once.
 export fn add(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> !void {
     try validate(key)
-    let h = hash_bytes_unstable(key)
+    let h = hash(key)
     if find(V, mut map, h, key) != 18446744073709551615 { return fail("duplicate key") }
     return append(V, mut map, h, key, move value)
 }
@@ -310,7 +297,7 @@ export fn add(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> !void {
 // Insert or overwrite, copyable V only.
 export fn set(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> !void {
     try validate(key)
-    let h = hash_bytes_unstable(key)
+    let h = hash(key)
     let s = find(V, mut map, h, key)
     if s != 18446744073709551615 {
         let e = map.index[s]
@@ -324,7 +311,7 @@ export fn set(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> !void {
 // and returns the new count. One hash and one probe; only a new key is
 // validated and copied (a stored key is valid, so an equal slice is too).
 export fn increment(comptime V: Type, map: mut Map(V), key: []u8, by: V) -> !V {
-    let h = hash_bytes_unstable(key)
+    let h = hash(key)
     let s = find(V, mut map, h, key)
     if s != 18446744073709551615 {
         let e = map.index[s]
@@ -338,7 +325,7 @@ export fn increment(comptime V: Type, map: mut Map(V), key: []u8, by: V) -> !V {
 
 // Remove and transfer the value. The owned key is dropped; no capacity changes.
 export fn take(comptime V: Type, map: mut Map(V), key: []u8) -> !V {
-    let h = hash_bytes_unstable(key)
+    let h = hash(key)
     let s = find(V, mut map, h, key)
     if s == 18446744073709551615 { return fail("key not found") }
     return erase(V, mut map, s)
@@ -348,7 +335,7 @@ export fn take(comptime V: Type, map: mut Map(V), key: []u8) -> !V {
 // the offered value and leave the map unchanged.
 export fn update(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> !V {
     try validate(key)
-    let h = hash_bytes_unstable(key)
+    let h = hash(key)
     let s = find(V, mut map, h, key)
     if s == 18446744073709551615 { return fail("key not found") }
     let e = map.index[s]
@@ -357,7 +344,7 @@ export fn update(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> !V {
 
 // Remove and drop the key and value, or return false when absent.
 export fn remove(comptime V: Type, map: mut Map(V), key: []u8) -> bool {
-    let h = hash_bytes_unstable(key)
+    let h = hash(key)
     let s = find(V, mut map, h, key)
     if s == 18446744073709551615 { return false }
     erase(V, mut map, s)
@@ -419,7 +406,7 @@ fn append_in(comptime V: Type, a: mut Allocator, map: mut Map(V), h: u64, key: [
 
 export fn add_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key: []u8, value: V) -> !void {
     try validate(key)
-    let h = hash_bytes_unstable(key)
+    let h = hash(key)
     if find(V, mut map, h, key) != 18446744073709551615 { return fail("duplicate key") }
     return append_in(V, mut a, mut map, h, key, move value)
 }
@@ -429,7 +416,7 @@ export fn add_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key: []u8,
 // duplicate and allocation errors drop it and the value once.
 export fn add_bytes_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key: Buffer(u8), value: V) -> !void {
     let text = try from_bytes(move key)
-    let h = hash_bytes_unstable(as_bytes(text))
+    let h = hash(as_bytes(text))
     if find(V, mut map, h, as_bytes(text)) != 18446744073709551615 { return fail("duplicate key") }
     try prepare_in(V, mut a, mut map)
     return store(V, mut map, h, move text, move value)
@@ -437,7 +424,7 @@ export fn add_bytes_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key:
 
 export fn set_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key: []u8, value: V) -> !void {
     try validate(key)
-    let h = hash_bytes_unstable(key)
+    let h = hash(key)
     let s = find(V, mut map, h, key)
     if s != 18446744073709551615 {
         let e = map.index[s]
