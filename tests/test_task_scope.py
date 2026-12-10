@@ -13,6 +13,7 @@ CANCEL = ROOT / "tests" / "pass" / "task-cancel.uni"
 REQUEST = ROOT / "tests" / "pass" / "task-request-cancel.uni"
 SHADOW = ROOT / "tests" / "pass" / "task-cancel-shadow.uni"
 DEADLINE = ROOT / "tests" / "pass" / "task-deadline.uni"
+LIVE_DEADLINE = ROOT / "tests" / "pass" / "task-deadline-live.uni"
 ARGUMENTS = ROOT / "tests" / "pass" / "task-spawn-arguments.uni"
 PARALLEL = ROOT / "tests" / "pass" / "task-parallel.uni"
 ALLOCATING = ROOT / "tests" / "pass" / "task-parallel-alloc.uni"
@@ -50,6 +51,9 @@ class TaskScopeTest(unittest.TestCase):
 
     def test_deadline_agrees_on_four_backends(self):
         self.agree(DEADLINE, ["0", "-1", "-5", "13", "true", "-1", "13"])
+
+    def test_running_task_notices_deadline_on_four_backends(self):
+        self.agree(LIVE_DEADLINE, ["-3", "-3", "7"])
 
     def test_deadline_failure_reads_deadline_exceeded(self):
         with tempfile.TemporaryDirectory() as folder:
