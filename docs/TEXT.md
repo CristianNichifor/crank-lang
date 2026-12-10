@@ -77,9 +77,10 @@ constructor and out-of-range read, then at the one returned buffer after
 
 `hash_unstable(text: mut Text) -> u64` and `hash_bytes_unstable(bytes: []u8) -> u64`
 exist so library tables (see [MAP.md](MAP.md)) can hash keys they cannot read.
-They fold the bytes with `h = (h * 31 + byte) % 1000000007` from `h = 7`. Because
-`h` stays below 1000000007, the largest intermediate value is 31000000441, far
-below 2^64, so checked arithmetic never traps. A `Text` and an equal byte slice
+They use a seeded multiply-mix built on the wrapping `u64` intrinsics: a key
+under eight bytes takes one wrapping multiply per byte, a longer key takes
+eight bytes per step with `load_u64_le` and ends on its last eight bytes. The seed is a fixed default; a host-provided seed is a follow-up
+([KEYED-HASH.md](KEYED-HASH.md)). A `Text` and an equal byte slice
 hash alike. The result is **unstable**: no compatibility, distribution, ordering
 or security guarantee, not part of any ABI or serialization format; do not
 persist it or use it against adversarial input.

@@ -68,20 +68,36 @@ export fn eq_slice(text: mut Text, other: []u8) -> bool {
     return text.bytes.view() == other
 }
 
-// One fold step. h stays below 1000000007, so h * 31 + 255 < 2^64 and the
-// checked arithmetic never traps.
-fn mix(h: u64, byte: u8) -> u64 {
-    return (h * 31 + byte as u64) % 1000000007
+// Seeded multiply-mix. The seed is a fixed default until the host seed import
+// of docs/KEYED-HASH.md lands. A multiply only carries upwards, so each step
+// folds the high product bits into the low ones that pick a bucket.
+fn mix(h: u64, word: u64) -> u64 {
+    let x = wrapping_mul(h ^ word, 11400714819323198485)
+    return x ^ (x >> 32)
+}
+
+// Eight bytes per step, then the last eight bytes, which may overlap the
+// previous word.
+fn hash_words(bytes: []u8) -> u64 {
+    let n = bytes.len
+    mut h: u64 = 2611923443488327891 ^ n as u64
+    mut i: usize = 0
+    while n - i >= 8 {
+        h = mix(h, load_u64_le(bytes, i))
+        i += 8
+    }
+    return mix(mix(h, load_u64_le(bytes, n - 8)), 0)
 }
 
 // Internal hashing for library tables. Unstable: no compatibility, distribution,
 // ordering or security guarantee, not an ABI, and callers must not persist it.
-// Both functions fold the same bytes through the same step, so a Text and an
-// equal byte slice always hash alike.
+// A Text and an equal byte slice always hash alike. Keys under eight bytes
+// take one wrapping multiply per byte and one fold.
 export fn hash_bytes_unstable(bytes: []u8) -> u64 {
-    mut h: u64 = 7
-    for byte in bytes { h = mix(h, byte) }
-    return h
+    if bytes.len >= 8 { return hash_words(bytes) }
+    mut word: u64 = 2611923443488327891
+    for byte in bytes { word = wrapping_mul(word ^ byte as u64, 11400714819323198485) }
+    return word ^ (word >> 32)
 }
 
 export fn hash_unstable(text: mut Text) -> u64 {

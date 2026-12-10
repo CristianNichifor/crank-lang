@@ -1,12 +1,15 @@
 # Keyed table hash (design note)
 
-Status: proposal. Hashing semantics are unchanged on `dev`.
+Status: partly landed. `hash_bytes_unstable` is a seeded multiply-mix with a
+fixed default seed and tables pick a bucket with `hash & (buckets - 1)`. The
+host seed, per-table keys and the keyed finalizer below are still proposals, so
+the collision attack in the next section still applies to the fixed seed.
 
 ## Problem
 
 `core.map`, `core.set` and the config tables bucket keys with
-`hash_bytes_unstable` ([core/text.uni](../core/text.uni)): a fixed fold
-`h = (h * 31 + byte) % 1000000007` from `h = 7`, then `hash % buckets`.
+`hash_bytes_unstable` ([core/text.uni](../core/text.uni)): a public function
+with public constants (originally the fold `h = (h * 31 + byte) % 1000000007`).
 The function and its constants are public, so anyone who controls keys can
 choose a set that lands in one bucket for every table size
 ([examples/map-words.uni](../examples/map-words.uni) does it for sizes up to
@@ -60,5 +63,4 @@ applied to all keys) and accept weaker guarantees, documented as such.
 
 ## Not in scope
 
-No change to `hash_bytes_unstable`, table layout or `KEY-POLICIES` in
-this branch. Ordered or persistent hashing stays out of the core library.
+No change to table layout or `KEY-POLICIES`. Ordered or persistent hashing stays out of the core library.
