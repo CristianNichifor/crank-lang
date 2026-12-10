@@ -14,7 +14,7 @@ fn pow5_inverse(index: usize) -> Pow5 {
         if index < 80 {
             if index < 32 {
                 if index < 16 {
-                    return pow5_inverse_0(index - 0)
+                    return pow5_inverse_0(index)
                 }
                 return pow5_inverse_1(index - 16)
             }
@@ -385,7 +385,7 @@ fn pow5_split(index: usize) -> Pow5 {
         if index < 80 {
             if index < 32 {
                 if index < 16 {
-                    return pow5_split_0(index - 0)
+                    return pow5_split_0(index)
                 }
                 return pow5_split_1(index - 16)
             }
