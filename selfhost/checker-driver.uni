@@ -24,7 +24,7 @@ fn code_name(code: u32) -> str {
 // order. Parse errors keep parser-driver's line format.
 fn drive() -> !void using IO {
     let source = try read_stdin()
-    let parsed = try parse(source.view())
+    let parsed = try parse(view(source))
     if !parsed.ok {
         mut parse_code: u32 = 2
         if parsed.error_code == 1 { parse_code = 1 }
@@ -35,15 +35,15 @@ fn drive() -> !void using IO {
             print("ERR", code_name(parse_code), parsed.error_token, parsed.error_start, parsed.error_end,
                   parsed.error_line, parsed.error_col)
         } else {
-            let tokens = try lex(source.view())
+            let tokens = try lex(view(source))
             let token = as_slice(Token, tokens)[parsed.error_token]
             print("ERR", code_name(parse_code), parsed.error_token, token.start, token.end, token.line, token.col)
         }
         return
     }
-    let tokens = try lex(source.view())
+    let tokens = try lex(view(source))
     let token_view = as_slice(Token, tokens)
-    let result = try check(source.view(), token_view, ref parsed)
+    let result = try check(view(source), token_view, ref parsed)
     mut count: usize = 0
     for diagnostic in as_slice(Diagnostic, result.diagnostics) {
         // An unported path makes every other diagnostic untrustworthy.
