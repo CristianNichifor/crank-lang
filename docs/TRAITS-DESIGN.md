@@ -49,8 +49,8 @@ type UserId { raw: u32 }
 impl Hash for UserId { fn hash(self: ref UserId) -> u64 { return self.raw as u64 } }
 impl Eq for UserId = derive                         // built-in structural ==
 
-impl(comptime T: Type) Eq for Box(T) where T: Eq {  // generic impl
-    fn eq(self: ref Box(T), other: ref Box(T)) -> bool { return self.value.eq(other.value) }
+impl(comptime T: Type) Eq for Wrapper(T) where T: Eq {  // generic impl
+    fn eq(self: ref Wrapper(T), other: ref Wrapper(T)) -> bool { return self.value.eq(other.value) }
 }
 
 fn index_of(comptime T: Type, items: []T, wanted: ref T) -> !usize where T: Eq {
@@ -101,7 +101,8 @@ fn index_of(comptime T: Type, items: []T, wanted: ref T) -> !usize where T: Eq {
 6. `= derive` is accepted only for `Eq` on types whose fields all implement
    it, and lowers to the existing structural equality.
 
-New diagnostics (provisional numbers; E220-E239 are unused today):
+New diagnostics (E220-E239 is the traits and closures range in the
+diagnostic registry of docs/DESIGN-ORDER.md, branch `docs/design-order`):
 
 | Code | Message |
 | --- | --- |
@@ -124,7 +125,7 @@ New diagnostics (provisional numbers; E220-E239 are unused today):
   Identity is the resolved declaration, as for generic data
   ([GENERIC-DATA-CONTRACT.md](GENERIC-DATA-CONTRACT.md)), not the spelling.
 - A generic impl's head is one nominal constructor applied to distinct
-  parameters (`Box(T)`, never `T` or `Box(i32)`). With no blanket impls and
+  parameters (`Wrapper(T)`, never `T` or `Wrapper(i32)`). With no blanket impls and
   no specialisation, overlap cannot occur and lookup needs no solver.
 - **Orphan rule:** an impl lives in the module that declares the trait or
   the type (E227). Built-in types count as declared by `core`, so only the
