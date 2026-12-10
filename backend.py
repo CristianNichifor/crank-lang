@@ -1609,18 +1609,26 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         objects = [*objects, *foreign_objects]
         if native_artifact != "exe":
             dest=output/"module.so"
-            command = [*native_common,*link_options,*map(str,objects),"-shared","-fPIC",*(["-Wl,--no-undefined"] if foreign_inputs else []),"-lm","-o",str(dest)]
-            with phase("link"):
-                subprocess.run(command,check=True,capture_output=True,text=True,timeout=60)
-            links.append(command)
+            links.append([*native_common,*link_options,*map(str,objects),"-shared","-fPIC",*(["-Wl,--no-undefined"] if foreign_inputs else []),"-lm","-o",str(dest)])
             artifacts.append(dest)
         if native_artifact != "shared" and "__run" in manifest:
             dest=output/"program"
-            command = [*native_common,*link_options,*map(str,objects),"-lm","-o",str(dest)]
-            with phase("link"):
-                subprocess.run(command,check=True,capture_output=True,text=True,timeout=60)
-            links.append(command)
+            links.append([*native_common,*link_options,*map(str,objects),"-lm","-o",str(dest)])
             artifacts.append(dest)
+        # The shared and executable links read the same objects and write
+        # distinct files, so they run concurrently; errors surface in order.
+        with phase("link"):
+            def link(command):
+                return subprocess.run(command,check=True,capture_output=True,text=True,timeout=60)
+            if len(links) > 1:
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(max_workers=len(links)) as pool:
+                    pending = [pool.submit(link, command) for command in links]
+                for future in pending:
+                    future.result()
+            else:
+                for command in links:
+                    link(command)
         if foreign_inputs:
             from native_build import tool_identity, link_tool_identity, content_key, digest_file
             receipt = {"format": "unified.native-foreign.v1", "foreign_objects": list(foreign_inputs),
