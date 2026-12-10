@@ -24,7 +24,37 @@ def _category(cls):
     return _SKIP
 
 
+def _signature_uses_arena(ir):
+    """Whether a parameter or return type reaches an arena type.
+
+    Signature types are reachable from their function, so a hit here is a
+    hit of the full walk; a miss proves nothing.
+    """
+    pending = []
+    for function in ir.functions.values():
+        attrs = function.attrs
+        pending.append(attrs.get('return'))
+        for parameter in attrs.get('params', ()):
+            if type(parameter) is Node:
+                pending.append(parameter.attrs.get('type'))
+    seen = set()
+    while pending:
+        value = pending.pop()
+        if type(value) is not Ty or id(value) in seen:
+            continue
+        seen.add(id(value))
+        if value.name in _ARENA_TYPES:
+            return True
+        if value.elem is not None:
+            pending.append(value.elem)
+        pending.extend(value.args)
+    return False
+
+
 def uses_arena(ir):
+    # Arena programs usually pass an arena or allocator through a signature.
+    if _signature_uses_arena(ir):
+        return True
     # Reachability is order-independent, so each type, node and container
     # is visited once; scalars are skipped by class.
     pending = list(ir.functions.values())
