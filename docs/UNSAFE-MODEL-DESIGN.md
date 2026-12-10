@@ -173,6 +173,15 @@ A pointer is one machine word: 8 bytes native, 4 bytes wasm32, matching the
 asserted layouts (`backend.py:162`). `MutPtr(T)` converts to `Ptr(T)`
 implicitly at a call; nothing converts back.
 
+`ptr.size_of` and `ptr.align_of` of a pointer, or of a fixed array of
+pointers, count target words: emitted C uses `sizeof(void *)` (8 native,
+4 on Clang Wasm), Direct Wasm uses 4 and the interpreter, which models
+native64, uses 8. *Implemented (feat/unsafe-u4).* Pointer storage itself
+(locals, fields, parameters) is still one 64-bit `usize` word on every
+target, with wasm32 addresses zero-extended into it; narrowing it to
+`i32` on the two Wasm backends is open work, so the 4-byte word above is
+the layout the size operations report, not yet the storage width.
+
 Pointers are values with no origin, so the checker cannot reason about them.
 D5 E214 therefore keeps them out of safe signatures, owner fields, contexts
 and buffer elements. This design adds: a pointer is not in the spawn type
@@ -192,8 +201,8 @@ semantics are D5's unless stated.
 | `ptr.address(p) -> usize` | no | the address; does not expose provenance for later use |
 | `ptr.equal(a, b) -> bool` | no | addresses are equal |
 | `ptr.size_of(T)`, `ptr.align_of(T) -> usize` | no | target layout of plain data; compile-time constants |
-| `ptr.of(s: []T) -> Ptr(T)` | yes | first element of a slice; provenance is the slice's elements |
-| `ptr.of_mut(s: mut []T) -> MutPtr(T)` | yes | same, writable; needs writable backing |
+| `ptr.of(ref place) -> Ptr(T)` | yes | a scalar place of type `T`, or the first element of an array or slice place of `T`; provenance is that place's bytes |
+| `ptr.of_mut(mut place) -> MutPtr(T)` | yes | same, writable; the place must be mutable (E110) |
 | `ptr.read(p: Ptr(T)) -> T` | yes | aligned typed read, validated |
 | `ptr.write(p: MutPtr(T), v: T)` | yes | aligned typed write |
 | `ptr.read_unaligned`, `ptr.write_unaligned` | yes | same without the alignment precondition |
@@ -203,11 +212,25 @@ semantics are D5's unless stated.
 | `ptr.slice_from_raw(p, n) -> []T` | yes | borrowed view, origin = enclosing `unsafe` block |
 | `ptr.mut_slice_from_raw(p, n) -> mut []T` | yes | same, exclusive |
 
-`ptr.of` takes a slice, never a local or a field. There is no address-of
-for locals: a scalar local lives in a C automatic or a Wasm local and the
-Direct Wasm caching of `mut` scalars (`SPEC.md:114-116`) depends on that.
-Code that needs the address of one value makes a one-element array and
-slices it.
+`ptr.of` takes a borrowed place written `ref place` (`mut place` for
+`ptr.of_mut`): a local, parameter, field or element of plain data, or an
+array or slice whose elements the pointer then addresses. Anything else is
+E103 (not a borrow), E122 (not a stable place) or E370 (not plain data).
+This replaces the earlier slice-only rule so pointers can address real
+storage, at a cost on the compiled backends: a scalar local lives in a C
+automatic or a Wasm local, and the Direct Wasm caching of `mut` scalars
+(`SPEC.md:114-116`) depends on that. A local whose address is taken must
+move to memory (a C automatic whose address escapes; a shadow-stack slot
+on Wasm) and lose that caching. Until that lowering lands, `ptr.of` and
+`ptr.of_mut` run on the interpreter only and the compiled backends reject
+them with E130. *Implemented on the interpreter (feat/unsafe-u4).*
+
+`ptr.write(p, v)` evaluates `v`, then `p`, then checks the access, so the
+value's effects happen even when the access traps. The lowering is
+`assert((v or true) and 1 / address(p) == 0)`: `and` sequences its
+operands on every backend. Strict left-to-right (`p` before `v`) needs a
+temporary the checker lowering cannot introduce yet; the interpreter follows
+the same order as the compiled backends so differential runs agree.
 
 There is no `ptr.from_address` in hosted profiles. An integer becomes a
 pointer only through `mmio.region` (section 8). This is the "strict
@@ -220,7 +243,7 @@ and how a pointer acquires them:
 
 | Source | Allocation | Ends |
 | --- | --- | --- |
-| `ptr.of(s)`, `ptr.of_mut(s)` | exactly the element bytes `s[0..len]` | when the loan that produced `s` ends, or its backing is freed, reset or grown |
+| `ptr.of(ref x)`, `ptr.of_mut(mut x)` | exactly the bytes of `x`, or of its elements `x[0..len]` for an array or slice | when the scope that owns `x` ends, or the backing of a slice is freed, reset or grown |
 | result of an `extern "C"` call | whatever the C contract says | per the C contract |
 | `ptr.offset`, `ptr.cast`, copies | inherited | inherited |
 | `ptr.null` | none | never valid for access |
@@ -369,6 +392,22 @@ R010 and R099 (`runtime.py:225-579`); R030-R035 are proposed here and take
 the R030-R039 block in the registry (`docs/DESIGN-ORDER.md` section 3).
 R020-R029 stays unassigned because the superseded concurrency design used
 it for its deadlock trap.
+
+*Implemented (feat/unsafe-u4).* The interpreter gives each place passed to
+`ptr.of` or `ptr.of_mut` one allocation: a base address (from 0x10000,
+16-byte aligned, with a gap so one past the end never lands in the next
+allocation), the element size and one place per element. The same place
+yields the same address while it lives. `read` and `write` trap R030 at
+null or an address outside every allocation, R031 at one past the end or
+between elements, and R032 once the owning local's scope has ended;
+`offset` traps R031 when it leaves `[base, end]` and R032 on an ended
+allocation. A by-reference parameter aliases its caller's storage, so
+taking its address never ends with the callee. Not yet modelled: R033
+(alignment is trivially met by element-wise places), R034 (places are
+always initialised values), R035, byte-level reinterpretation (`ptr.cast`)
+and allocations behind slices of arena or buffer backing that is later
+reset. The compiled backends keep the null-only lowering of S1: an address
+that is not zero passes their access check.
 
 The interpreter still rejects `extern "C"` (E212): it cannot execute native
 objects. Foreign allocations are therefore covered by the sanitiser, not the
