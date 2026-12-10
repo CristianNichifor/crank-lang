@@ -516,3 +516,59 @@ def reuse_checked_byte_loads(code):
             facts.clear()
     return bytes(out) if changed else code
 
+
+def _signed_leb(raw):
+    """Value of the signed LEB128 immediate of an i32.const or i64.const."""
+    value = shift = 0
+    for byte in raw[1:]:
+        value |= (byte & 0x7f) << shift
+        shift += 7
+        if byte < 0x80:
+            if byte & 0x40:
+                value -= 1 << shift
+            return value
+    raise Unsupported('Truncated constant')
+
+
+# (const, and, ge_u) opcodes of i32 and i64.
+_MASK_RANGE_OPS = ((0x41, 0x71, 0x4f), (0x42, 0x83, 0x5a))
+
+
+def drop_masked_range_checks(code):
+    """code without a trap guard that a mask already rules out.
+
+        const K; and; local.set S; (local.set A)*;
+        local.get S; const C; ge_u; if unreachable end
+
+    S is x & K, so it is at most K; when 0 <= K < C the guard never traps and
+    the four instructions from local.get S go. A variable shift such as
+    WIDTHS >> ((lead >> 3) & 30) carries exactly this guard (the amount must
+    be below the bit width), so a masked shift amount costs no check."""
+    try:
+        instructions = decode(code)
+    except Unsupported:
+        return code
+    out, index, count, changed = bytearray(), 0, len(instructions), False
+    while index < count:
+        op, immediate, raw = instructions[index]
+        out += raw
+        index += 1
+        shape = next((s for s in _MASK_RANGE_OPS if s[0] == op), None)
+        if (shape is None or index + 1 >= count or instructions[index][0] != shape[1]
+                or instructions[index + 1][0] != LOCAL_SET):
+            continue
+        mask, local = _signed_leb(raw), instructions[index + 1][1]
+        cursor = index + 2
+        while cursor < count and instructions[cursor][0] == LOCAL_SET and instructions[cursor][1] != local:
+            cursor += 1
+        guard = instructions[cursor:cursor + 6]
+        if (len(guard) < 6 or guard[0][0] != LOCAL_GET or guard[0][1] != local or guard[1][0] != shape[0]
+                or guard[2][0] != shape[2] or guard[3][0] != IF or guard[3][1] != 0x40
+                or guard[4][0] != UNREACHABLE or guard[5][0] != END):
+            continue
+        if not 0 <= mask < _signed_leb(guard[1][2]):
+            continue
+        out += b''.join(item[2] for item in instructions[index:cursor])
+        index = cursor + 6
+        changed = True
+    return bytes(out) if changed else code
