@@ -68,6 +68,23 @@ class DropTests(unittest.TestCase):
         self.assertEqual(results["interpreter"]["output"].decode().split(), ["4", "1"])
 
 
+class UnusedDropWarningTests(unittest.TestCase):
+    def test_w330_names_only_the_binding_never_used_after_its_initialiser(self):
+        source = ("import base.drop.{Drop}\ntype Handle { fd: i32 }\n" + IMPL +
+                  "fn main() {\n  let a = Handle { fd: 1 }\n  let b = Handle { fd: 2 }\n  defer print(b.fd)\n"
+                  "  let c = Handle { fd: 3 }\n  print(c.fd)\n}\n")
+        import subprocess
+        with tempfile.TemporaryDirectory() as folder:
+            main = Path(folder) / "main.crk"
+            main.write_text(source)
+            run = subprocess.run([sys.executable, str(ROOT / "crank.py"), "run", str(main)], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stderr.count("W330"), 1, run.stderr)
+        self.assertIn("warning[W330]: 'a'", run.stderr)
+        self.assertIn("defer", run.stderr)
+        self.assertEqual(run.stdout.split(), ["1", "3", "3", "2", "2"])
+
+
 PRELUDE = ("import base.drop.{Drop}\ntype Handle { fd: i32 }\n" + IMPL +
            "fn take(h: Handle) { print(100 + h.fd) }\n"
            "fn checked(v: i32) -> !i32 {\n    if v < 0 { return fail(\"negative\") }\n    return v\n}\n")

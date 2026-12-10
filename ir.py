@@ -491,8 +491,9 @@ class Lowerer:
         with phase("ownership"):
             from ownership import must_consume_predicate, drop_predicate
             has_drop = drop_predicate(self.checker, self.ir.records)
-            check_ownership(self.ir, _analysis_reuse=self._function_reuse,
-                            must_consume=must_consume_predicate(self.checker, self.ir.records), has_drop=has_drop)
+            self.checker.warnings += check_ownership(
+                self.ir, _analysis_reuse=self._function_reuse,
+                must_consume=must_consume_predicate(self.checker, self.ir.records), has_drop=has_drop)
             if has_drop is not None:
                 from ownership import bind_drop_functions
                 bind_drop_functions(self.checker, self.ir)
