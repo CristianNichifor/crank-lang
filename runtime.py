@@ -861,7 +861,19 @@ class Interpreter:
             buffer = self.expr(args[0])
             # Legacy constructors reserve exactly their logical length.
             return buffer.logical_capacity() if buffer.element_type is not None else len(buffer)
-        if name == "buffer_reserve":
+        if name in {"slab_push", "slab_clear"}:
+            destination = self.ref(args[0].children[0]).get()
+            if name == "slab_clear":
+                destination.initialized = 0
+                return None
+            item = copy.deepcopy(self.expr(args[1]))
+            slot = destination.initialized
+            if slot == destination.logical_capacity():
+                return Result(error="slab full")
+            destination.data[slot] = item
+            destination.initialized += 1
+            return Result(slot)
+        if name in {"buffer_reserve", "slab_reserve"}:
             element = self.resolve(n.attrs["resolved"].elem.elem)
             capacity = self.expr(args[1])
             stride = self.layouts.layout(element, "native64").size

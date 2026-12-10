@@ -16,6 +16,7 @@ from wasm_binary import (OP, BLOCK_VOID, VALTYPE, uleb, const, call, local_get,
                          local_set, local_tee, global_get, global_set, memory_op,
                          memory_copy, memory_fill)
 from direct_wasm import FunctionEmitter, IO_INTRINSICS
+from backend_layouts import niche_tag
 from backend_cleanup import (CleanupScheduler, Deferred, ReleaseArena, ReleaseBuffer, OnSuccess,
                              ForEach, ForEachBuffer, DestroyField, OnVariant, ClearTag)
 from wasm_allocator import CAP
@@ -47,6 +48,9 @@ def store(ty, offset=0):
 # out-of-line engine call at every tier, far costlier than a few stores.
 # Only result construction uses them: elsewhere the smaller fill wins.
 INLINE_ZERO_BYTES = 32
+# Aggregate sizes copied as one load and one store instead of memory.copy.
+WORD_COPIES = {1: ("i32.load8_u", "i32.store8"), 2: ("i32.load16_u", "i32.store16"),
+               4: ("i32.load", "i32.store"), 8: ("i64.load", "i64.store")}
 
 
 def zero_stores(address, size):
@@ -82,6 +86,15 @@ def zero_stores(address, size):
             code += base + const(0, valtype) + memory_op(op, offset=offset + done)
             done += width
     return code
+
+
+def tag_is(records, ty, tag):
+    """Code that turns an enum address on the stack into its variant test."""
+    niche = niche_tag(records[ty.name])
+    if not niche:
+        return load(Ty("u32")) + const(tag, "i32") + OP["i32.eq"]
+    # SPEC "Niche enum layout": the all-ones id word is the empty variant.
+    return load(Ty("u32")) + const(-1, "i32") + OP["i32.ne" if tag == niche else "i32.eq"]
 
 
 def trap_if(condition):
@@ -449,6 +462,11 @@ class MemoryEmitter(FunctionEmitter):
         self.shared_params = {p.attrs["binding"] for p in self.params
                               if p.attrs["type"].name == "slice" and not p.attrs["mutable"]
                               and not p.attrs.get("readonly") and p.attrs["binding"] not in self.address_taken}
+        quiet = not fn.attrs.get("using") and all(
+            p.attrs.get("readonly") or not (p.attrs["mutable"] or is_aggregate(p.attrs["type"])) for p in self.params)
+        self.quiet_refs = {p.attrs["binding"] for p in self.params
+                           if quiet and p.attrs.get("readonly") and not p.attrs["mutable"]}
+        self.frozen = set()
         self.frame_size = 0
         self.frame = self.local(Ty("u32"))
         self.setup = b""
@@ -510,6 +528,43 @@ class MemoryEmitter(FunctionEmitter):
         source = init.children[0]
         return source.kind == "name" and source.attrs.get("binding") in self.shared_params
 
+    def plain_alias(self, binding, ty):
+        """An immutable plain aggregate read from storage that cannot change in this call.
+
+        The storage is an element of a ref parameter of a function whose other
+        parameters are all scalars and that uses no capability, so neither the
+        body nor any callee holds a writable path to it, or a field of a
+        binding already bound this way.
+        """
+        init = binding.children[0]
+        if (binding.attrs.get("mutable") or not is_aggregate(ty) or self.owns(ty)
+                or binding.attrs.get("arena_backing_storage") or binding.attrs["binding"] in self.address_taken
+                or init.kind not in {"index", "member"} or init.attrs.get("resolved") != ty):
+            return False
+        source = init.children[0]
+        if source.kind != "name":
+            return False
+        if init.kind == "member":
+            return source.attrs.get("binding") in self.frozen
+        return source.attrs.get("binding") in self.quiet_refs
+
+    def niche_literal(self, n, target):
+        """Whether n is a niche enum literal of type target, which is one u32 word."""
+        if n.kind != "variant" or n.attrs["resolved"] != target or target.name not in self.backend.ir.records:
+            return False
+        record = self.backend.ir.records[target.name]
+        niche = niche_tag(record)
+        if not niche or self.layout(target).size != 4 or self.layout(target).offset("payload", "v_" + str(niche)):
+            return False
+        return n.attrs["tag"] != niche or (
+            len(n.children) == 1 and n.children[0].attrs["resolved"] == record.children[niche - 1].attrs["type"]
+            and not is_aggregate(n.children[0].attrs["resolved"]))
+
+    def niche_word(self, n):
+        """The word of a niche enum literal accepted by niche_literal."""
+        niche = niche_tag(self.backend.ir.records[n.attrs["resolved"].name])
+        return self.expr(n.children[0]) if n.attrs["tag"] == niche else const(-1, "i32")
+
     def can_promote(self, binding, ty):
         return not binding.attrs.get("readonly") and ty.name in SCALARS and binding.attrs["binding"] not in self.address_taken
 
@@ -533,7 +588,12 @@ class MemoryEmitter(FunctionEmitter):
     def store_value(self, ty):
         """Write the value on the stack to the address beneath it."""
         if is_aggregate(ty):
-            return const(self.layout(ty).size, "i32") + memory_copy()
+            size = self.layout(ty).size
+            # A word-sized aggregate moves as one load and one store; the
+            # source address on the stack becomes the loaded word.
+            if size in WORD_COPIES:
+                return memory_op(WORD_COPIES[size][0]) + memory_op(WORD_COPIES[size][1])
+            return const(size, "i32") + memory_copy()
         return store(ty)
 
     def write(self, destination, value, ty):
@@ -830,6 +890,18 @@ class MemoryEmitter(FunctionEmitter):
             return self.capabilities[-1][1]
         return self.env[name]
 
+    def tag_known(self, n):
+        """Whether the match arm around a payload access already proved its tag.
+
+        The arm's own enum_is test proves it. The last arm has only the failed
+        tests of the other arms, which decide a niche enum because its word has
+        two states (SPEC "Niche enum layout").
+        """
+        known = n.attrs.get("tag_known")
+        if known == "rest":
+            return bool(niche_tag(self.backend.ir.records[n.children[0].attrs["resolved"].name]))
+        return known == "tested"
+
     def place(self, n):
         if n.kind == "deref":
             return self.expr(n.children[0])
@@ -847,16 +919,27 @@ class MemoryEmitter(FunctionEmitter):
         if n.kind == "enum_borrow":
             source = n.children[0]
             source_type = source.attrs["resolved"]
+            tag = n.attrs["tag"]
+            if self.tag_known(n):
+                return add_offset(self.place(source), self.layout(source_type).offset("payload", f"v_{tag}"))
             code, base = self.tee(self.place(source), source_type)
             address = local_get(base)
-            tag = n.attrs["tag"]
-            code += trap_if(load(Ty("u32")) + const(tag, "i32") + OP["i32.ne"])
+            code += trap_if(tag_is(self.backend.ir.records, source_type, tag) + OP["i32.eqz"])
             offset = self.layout(source_type).offset("payload", f"v_{tag}")
             return code + add_offset(address, offset)
         if n.kind == "index":
             source, index = n.children
             source_type = source.attrs["resolved"]
             fields = self.cached_slice(source)
+            if n.attrs.get("proof") == "slab-brand":
+                # The brand proof gives id < len (SPEC "Proven check elision").
+                data = local_get(fields[0]) if fields is not None else self.data(self.base_place(source), source_type)
+                stride = self.layout(source_type.elem).size
+                if not (index.kind == "cast" and index.attrs.get("id_index")):
+                    return data + indexed_offset(self.index_value(index), stride) + OP["i32.add"]
+                # An id is one u32 word: widening it to usize only to wrap it again is the identity.
+                scale = const(stride, "i32") + OP["i32.mul"] if stride != 1 else b""
+                return data + self.expr(index.children[0]) + scale + OP["i32.add"]
             proven = self.proven_index(source, index) if fields is not None else None
             if proven is not None:
                 return self.cached_element(fields, source_type, proven)
@@ -1040,11 +1123,19 @@ class MemoryEmitter(FunctionEmitter):
         if k == "prefix" and n.value == "try":
             source = n.children[0]
             source_type = source.attrs["resolved"]
+            if (source.kind == "call" and self.fn.attrs["return"].name == "error"
+                    and source_type == Ty("error", ty) and not is_aggregate(ty)):
+                name, args = self.backend.ir.call_parts(source)
+                if name == "slab_push" and self.scalar_record_fields(args[1]) is not None:
+                    # The full slab propagates straight from the push, so no
+                    # result is built for the id to be read back from.
+                    return self.push_buffer(source, args[0].children[0], args[1], propagate=True, full="slab full")
             if (self.backend.fuse_try_push and ty == VOID and source_type == Ty("error", VOID) and source.kind == "call"
                     and self.fn.attrs["return"].name == "error"):
                 name, args = self.backend.ir.call_parts(source)
                 if name == "buffer_push":
                     return self.push_buffer(source, args[0].children[0], args[1], propagate=True)
+
             if source.kind == "call" and self.backend.ir.call_parts(source)[0] in self.backend.internal_results:
                 self.raw_call = source
                 code = self.invoke(source)
@@ -1073,6 +1164,11 @@ class MemoryEmitter(FunctionEmitter):
                     code += self.emit_unwind(0) + self.epilogue() + OP["return"]
                 code += OP["end"]
                 return code + (b"" if ty == VOID else global_get(self.backend.result_globals[value_type(ty)]))
+            if (ty == VOID and source_type == Ty("error", VOID) and source.kind == "call"
+                    and self.backend.ir.call_parts(source)[0] == "buffer_push"):
+                # This try reads the status, and the error only after a
+                # failure, so the push may leave the rest of a success unset.
+                self.status_only_push = source
             code, original = self.tee(self.expr(source), source_type)
             code += load(Ty("i32"), self.layout(source_type).offset("failed"))
             code += OP["if"] + BLOCK_VOID
@@ -1153,7 +1249,7 @@ class MemoryEmitter(FunctionEmitter):
                 if not (k == "record" and sum(self.layout(t).size for t in targets) == layout.size):
                     code += self.zero(destination, ty)
                 if k == "variant":
-                    code += destination + const(n.attrs["tag"], "i32") + store(Ty("u32"))
+                    code += self.store_tag(destination, ty, n.attrs["tag"])
                 code += b"".join([self.store_value(target) for target in reversed(targets)])
                 return code + destination
             code, slots = b"", []
@@ -1165,7 +1261,7 @@ class MemoryEmitter(FunctionEmitter):
             # Zero padding/inactive payloads, but equality never reads them.
             code += self.zero(destination, ty)
             if k == "variant":
-                code += destination + const(n.attrs["tag"], "i32") + store(Ty("u32"))
+                code += self.store_tag(destination, ty, n.attrs["tag"])
             for i, (operand, slot) in enumerate(zip(operands, slots)):
                 if k == "array":
                     offset = i * self.layout(ty.elem).size
@@ -1211,10 +1307,11 @@ class MemoryEmitter(FunctionEmitter):
             source = n.children[0]
             source_type = source.attrs["resolved"]
             code, base = self.capture(self.base_place(source), source_type)
-            test = local_get(base) + load(Ty("u32")) + const(n.attrs["tag"], "i32") + OP["i32.eq"]
+            test = local_get(base) + tag_is(self.backend.ir.records, source_type, n.attrs["tag"])
             if k == "enum_is":
                 return code + test
-            code += trap_if(test + OP["i32.eqz"])
+            if not self.tag_known(n):
+                code += trap_if(test + OP["i32.eqz"])
             payload = add_offset(local_get(base), self.layout(source_type).offset("payload", "v_" + str(n.attrs["tag"])))
             return code + self.read(payload, ty) + self.clear(local_get(base), source_type)
         if k == "binary" and n.value in {"==", "!="} and is_aggregate(n.children[0].attrs["resolved"]):
@@ -1255,7 +1352,7 @@ class MemoryEmitter(FunctionEmitter):
         code += local_get(pointer) + OP["if"] + BLOCK_VOID
         code += payload + local_get(pointer) + memory_op("i32.store", offset=self.layout(buffer_ty).offset("data"))
         code += payload + local_get(length) + store(Ty("usize"), self.layout(buffer_ty).offset("capacity"))
-        if name != "buffer_reserve":
+        if name not in {"buffer_reserve", "slab_reserve"}:
             code += payload + local_get(length) + store(Ty("usize"), self.layout(buffer_ty).offset("len"))
         if name == "clone":
             code += local_get(pointer) + self.data(local_get(source), buffer_ty) + size + OP["i32.wrap_i64"] + memory_copy()
@@ -1291,10 +1388,19 @@ class MemoryEmitter(FunctionEmitter):
         code += error + const(length_bytes, "i64") + store(Ty("usize"), string.offset("len"))
         return code
 
-    def push_buffer(self, n, destination, item, *, propagate=False):
+    def store_tag(self, destination, ty, tag):
+        niche = niche_tag(self.backend.ir.records[ty.name])
+        if not niche:
+            return destination + const(tag, "i32") + store(Ty("u32"))
+        # The payload store that follows writes the id of the other variant.
+        return b"" if tag == niche else destination + const(-1, "i32") + store(Ty("u32"))
+
+    def push_buffer(self, n, destination, item, *, propagate=False, full="buffer full"):
         buffer_ty = destination.attrs["resolved"]
         element = item.attrs["resolved"]
         ty = n.attrs["resolved"]
+        status_only = getattr(self, "status_only_push", None) is n
+        self.status_only_push = None
         code, address = self.reuse(self.place(destination), buffer_ty)
         fields = self.scalar_record_fields(item)
         if fields is None:
@@ -1306,7 +1412,8 @@ class MemoryEmitter(FunctionEmitter):
             # is stored straight into the new element: no frame snapshot.
             captured = []
             for operand, offset, target in fields:
-                part, local = self.capture(self.expr(operand), target)
+                word = self.niche_word(operand) if is_aggregate(operand.attrs["resolved"]) else self.expr(operand)
+                part, local = self.capture(word, target)
                 code += part
                 captured.append((local, offset, target))
             value = None
@@ -1317,7 +1424,7 @@ class MemoryEmitter(FunctionEmitter):
         layout = self.layout(buffer_ty)
         capacity = buffer + load(Ty("usize"), layout.offset("capacity"))
         result = None if propagate else self.slot(ty)
-        if result is not None:
+        if result is not None and not status_only:
             code += self.zero(result, ty)
         code += length + capacity + OP["i64.eq"] + OP["if"] + BLOCK_VOID
         if value is not None:
@@ -1325,14 +1432,18 @@ class MemoryEmitter(FunctionEmitter):
         if propagate:
             target = self.fn.attrs["return"]
             if self.ires:
-                code += self.ires_finish(self.ires_static("buffer full", n), const(1, "i32"))
+                code += self.ires_finish(self.ires_static(full, n), const(1, "i32"))
             else:
                 code += self.zero(local_get(0), target)
-                code += self.write_static_failure(local_get(0), target, "buffer full", n)
+                code += self.write_static_failure(local_get(0), target, full, n)
                 code += self.emit_unwind(0) + self.epilogue() + OP["return"]
         else:
-            code += self.write_static_failure(result, ty, "buffer full", n)
+            if status_only:
+                code += self.zero(result, ty)
+            code += self.write_static_failure(result, ty, full, n)
         code += OP["else"]
+        if status_only:
+            code += result + const(0, "i32") + store(Ty("u32"), self.layout(ty).offset("failed"))
         if value is None:
             part, slot = self.capture(self.element(buffer, buffer_ty, length), Ty("u32"))
             code += part
@@ -1341,7 +1452,12 @@ class MemoryEmitter(FunctionEmitter):
         else:
             code += self.write(self.element(buffer, buffer_ty, length), value, element)
             code += self.clear(value, element)
+        if result is not None and ty.elem != VOID:
+            code += result + length + OP["i32.wrap_i64"] + store(ty.elem, self.layout(ty).offset("value"))
         code += buffer + length + const(1, "i64") + OP["i64.add"] + store(Ty("usize"), layout.offset("len"))
+        if result is None and ty.elem != VOID:
+            # A propagated slab push yields the new id, the old length.
+            return code + OP["end"] + length + OP["i32.wrap_i64"]
         return code + OP["end"] + (b"" if result is None else result)
 
     def scalar_record_fields(self, n):
@@ -1353,6 +1469,9 @@ class MemoryEmitter(FunctionEmitter):
         layout, out = self.layout(ty), []
         for name, operand in n.attrs["fields"].items():
             target = fields[name]
+            if self.niche_literal(operand, target):
+                out.append((operand, layout.offset("f_" + name), Ty("u32")))
+                continue
             if operand.attrs["resolved"] != target or is_aggregate(target) or self.owns(target):
                 return None
             out.append((operand, layout.offset("f_" + name), target))
@@ -1665,8 +1784,13 @@ class MemoryEmitter(FunctionEmitter):
         if name == "buffer_capacity":
             buffer_type = args[0].attrs["resolved"]
             return self.base_place(args[0]) + load(ty, self.layout(buffer_type).offset("capacity"))
-        if name in {"buffer", "buffer_fill", "buffer_reserve", "clone"}:
+        if name in {"buffer", "buffer_fill", "buffer_reserve", "slab_reserve", "clone"}:
             return self.allocate_buffer(n, args, name)
+        if name == "slab_push":
+            return self.push_buffer(n, args[0].children[0], args[1], full="slab full")
+        if name == "slab_clear":
+            value = args[0].children[0]
+            return self.place(value) + const(0, "i64") + store(Ty("usize"), self.layout(value.attrs["resolved"]).offset("len"))
         if name == "buffer_push":
             return self.push_buffer(n, args[0].children[0], args[1])
         if name == "buffer_pop":
@@ -1968,6 +2092,11 @@ class MemoryEmitter(FunctionEmitter):
                 code, pointer = self.capture(self.place(n.children[0]), Ty("u32"))
                 self.env[n.value] = local_get(pointer)
                 return code
+            if self.plain_alias(n, ty):
+                code, pointer = self.capture(self.place(n.children[0]), Ty("u32"))
+                self.env[n.value] = local_get(pointer)
+                self.frozen.add(n.attrs["binding"])
+                return code
             address = self.slot(ty, alignment=16 if n.attrs.get("arena_backing_storage") else None)
             code = self.transfer(address, n.children[0], ty)
             # Generate initializer before shadowing its name.
@@ -1981,6 +2110,8 @@ class MemoryEmitter(FunctionEmitter):
             if lhs.kind == "name" and isinstance(self.name_storage(lhs.value), int):
                 return super().statement(n)
             ty = lhs.attrs["resolved"]
+            if n.value == "=" and self.niche_literal(rhs, ty):
+                return self.place(lhs) + self.niche_word(rhs) + store(Ty("u32"))
             # The resolved address, the snapshot and the evaluated value wait
             # on the Wasm stack in the order the store consumes them.
             code = self.place(lhs)
@@ -2122,7 +2253,7 @@ def equality_helper(backend, left, right, node):
         record = backend.ir.records[left.name]
         if record.kind == "enum":
             code += local_get(0) + load(Ty("u32")) + local_get(1) + load(Ty("u32")) + OP["i32.eq"] + local_set(result)
-            for tag, variant in enumerate(record.children, 1):
+            for tag, variant in enumerate(() if niche_tag(record) else record.children, 1):
                 ty = variant.attrs["type"]
                 if ty == VOID: continue
                 code += local_get(result) + OP["if"] + BLOCK_VOID
