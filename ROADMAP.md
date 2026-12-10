@@ -158,7 +158,18 @@ measured compiler and runtime costs over language expansion:
    0.884 (range 0.837–0.936). Clang Wasm runs about 1,269 instructions per
    iteration against Direct's 9,212. Most of the remaining gap is about 413
    out-of-line checked-arithmetic and comparison helper calls with their
-   frames, so inlining those helpers is the next candidate.
+   frames. Inlining them was tried and rejected. It cuts helper calls per
+   `benchmark` iteration from 224 to 57 and is faster when V8 cannot use call
+   feedback (Liftoff only: `clone_benchmark` 0.70×; TurboFan without
+   feedback: 0.94×). Under default dynamic tiering, V8 already inlines the
+   small helpers from Liftoff feedback, and removing 32 small functions
+   shrinks its per-caller inlining budget. In `bytes_digest_clone` the
+   budget fell from min(3274, 6212) to min(1438, 790) TurboFan nodes, so V8
+   inlined 12 instead of 137 callees, and `clone_benchmark` ran 1.14× slower
+   (`benchmark` 0.99×). Plain numeric operators are emitted inline;
+   checked helpers stay out of line. Judge Direct Wasm runtime changes under
+   default tiering, and record `--trace-wasm-inlining` decisions with the
+   timings.
    The module-compilation variance is a one-time V8 cost of about 3.4 ms. It
    hits the first module in a fresh process that V8 compiles in parallel,
    which happens only under forced eager compilation of modules with many
