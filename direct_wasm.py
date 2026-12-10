@@ -205,7 +205,8 @@ class DirectWasmBackend:
                 elif name == "buffer_pop":
                     self.intern_string("buffer empty", n)
                 runtime_args = ([args[0], args[2]] if name in {"arena_reserve", "allocator_reserve"} else
-                                args[1:] if name in BUFFER_TYPE_OPERANDS else args)
+                                args[1:] if name in BUFFER_TYPE_OPERANDS else
+                                args[:1] if name == "closure_env_read" else args)
                 for arg in runtime_args: expression(arg)
             else:
                 for child in n.children: expression(child)
