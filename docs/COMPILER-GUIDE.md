@@ -430,7 +430,8 @@ fn main() {
 The compiler infers **all possible origins** of returned views and prevents their
 backing storage from being moved, mutated, or freed while those views are live.
 Returning a view into a local array, temporary, or consumed buffer is rejected.
-Read-only slice and `ref` parameters can supply returned views. Stored or returned ref-backed
+Read-only slice and `ref` parameters can supply returned views, including the
+success view of a fallible `![]T` result. Stored or returned ref-backed
 views require an exact-type stable argument place. `core.text.as_bytes(text)`
 borrows Text bytes without allocation, including Arena-backed Text. Local views use `let`;
 stored views and mutable returned views remain unsupported. Admitted owning

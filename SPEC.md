@@ -163,7 +163,9 @@ borrow. A borrowed parameter cannot be moved out.
 No partial moves, implicit owner duplication, replacement of owning bindings,
 stored slices (record/array fields, enum payloads, or error payloads), or owning contexts.
 Owning-element iteration is limited to the scoped read-only buffer aliases described
-below. Mutable returned views are not supported.
+below. Mutable returned views are not supported. A function result may be a
+fallible view `![]T` (as `!ref T`): its success view follows the origin rules of
+a `[]T` result, and `try`/`catch` keep those origins; `![]T` stays E120 elsewhere.
 `clone(buffer)` explicitly allocates an independent owner of copyable elements
 and returns `!Buffer(T)`.
 
