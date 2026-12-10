@@ -408,7 +408,10 @@ There is no user allocator interface or total memory quota yet.
 ## Modules and target contract
 
 Selective imports resolve relative to the importer, with bundled `core.*` fallback.
-Only exported functions/types/enums/contexts are importable. Private names are qualified
+Only exported functions/types/enums/contexts are importable. A function declared
+`export(core) fn` in a bundled `core.*` module is importable only by other bundled
+core modules (E204 elsewhere); the scope is rejected on other declarations and
+outside the bundled library (E002). Private names are qualified
 by module identity. Cycles, missing exports, conflicts, and local/module-name
 shadowing are rejected. Imports are resolved before type checking.
 

@@ -358,9 +358,18 @@ class Parser:
             while self.t.kind != "eof" and self.t.line == t.line: parts.append(self.take().text)
             return Node(t.text, t, "".join(parts))
         if t.text == "export":
+            # export(core) limits importers to the bundled core.* library.
+            scope = None
+            if self.accept("("):
+                scope = self.ident()
+                if scope.text != "core": raise Fault("E002", "The only export scope is export(core)", scope)
+                self.expect(")")
             n = self.decl()
             if n.kind not in {"fn", "foreign_allocator", "type", "context", "enum"}: raise Fault("E002", "Only functions, allocator descriptors, types, enums, and contexts can be exported", t)
             n.attrs["export"] = True
+            if scope is not None:
+                if n.kind != "fn": raise Fault("E002", "Only functions can use export(core)", t)
+                n.attrs["export_core"] = True
             return n
         if t.text == "enum":
             name = self.ident().text

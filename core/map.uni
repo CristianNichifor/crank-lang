@@ -1,6 +1,6 @@
 module core.map
 
-import core.text.{Text,from_slice,eq_slice,hash_unstable,hash_bytes_unstable,as_bytes}
+import core.text.{Text,copy_valid,eq_slice,hash_unstable,hash_bytes_unstable,as_bytes}
 import core.utf8.{validate}
 
 // Bounded string-keyed table: keys are validated UTF-8 stored as Text, lookup is
@@ -151,7 +151,8 @@ fn append(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> !void {
         rehash(V, mut map) catch assert(true)
     }
     let b = bucket_of(map.active, key)
-    let text = try from_slice(key)
+    // add and set validated key before the duplicate check and growth.
+    let text = try copy_valid(key)
     let length = map.buckets[b].items.len
     let capacity = buffer_capacity(map.buckets[b].items)
     if length == capacity {
@@ -229,7 +230,7 @@ export fn remove(comptime V: Type, map: mut Map(V), key: []u8) -> bool {
 // Explicit-arena insertion controls fresh keys, buckets and scratch storage.
 // Growing an existing slab follows that slab's original domain; mixed domains
 // are permitted. These mirror the default table's growth and failure algorithm.
-import core.text.{from_bytes}
+import core.text.{from_bytes,copy_valid_in}
 
 fn empty_bucket_in(comptime V: Type, a: mut Allocator) -> !Bucket(V) {
     return Bucket(V) { items: try allocator_reserve(mut a, Entry(V), 0) }
@@ -302,9 +303,8 @@ fn prepare_in(comptime V: Type, a: mut Allocator, map: mut Map(V)) -> !void {
 fn append_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key: []u8, value: V) -> !void {
     try prepare_in(V, mut a, mut map)
     let b = bucket_of(map.active, key)
-    mut bytes = try allocator_reserve(mut a, u8, key.len)
-    for byte in key { try buffer_push(mut bytes, byte) }
-    let text = try from_bytes(move bytes)
+    // add_in and set_in validated key before the duplicate check and growth.
+    let text = try copy_valid_in(mut a, key)
     return place_in(V, mut map, b, move text, move value)
 }
 

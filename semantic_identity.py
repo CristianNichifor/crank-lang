@@ -214,8 +214,13 @@ def build_module_identity(path, source, program, *, source_sha256=None, _tokens=
     for node in program.children:
         index = bisect_left(positions, node.token.start)
         # Export wrappers do not replace the declaration's original AST token.
-        while index and tokens[index - 1].text == 'export':
-            index -= 1
+        while index:
+            if tokens[index - 1].text == 'export':
+                index -= 1
+            elif [t.text for t in tokens[max(index - 4, 0):index]] == ['export', '(', 'core', ')']:
+                index -= 4  # export(core) belongs to this declaration's signature
+            else:
+                break
         starts.append(index)
     starts.append(len(tokens))
     names = Counter(('test' if n.kind == 'test' else 'declaration', n.value)
