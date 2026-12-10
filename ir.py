@@ -260,30 +260,17 @@ class Lowerer:
                     pending.extend(item for item in value.values() if type(item) is Node)
 
     def _can_transfer_owned_function(self, fn, signature, mapping):
-        if (not self._transfer_owned_functions or mapping
-                or self.ir.source_native_only_token is not None
-                or type(fn) is not Node or fn.kind != "fn"
-                or fn.token is self.checker.program.token
-                or signature.foreign or any(param.comptime for param in signature.params)
-                or fn.attrs.get("constraints") or fn.attrs.get("using") is not None):
-            return False
-        scalar_names = NUMBERS | {"bool"}
-
-        def scalar(ty):
-            return (type(ty) is Ty and ty.name in scalar_names
-                    and ty.elem is None and ty.size is None and not ty.args)
-
-        return (all(scalar(param.type)
-                    and not fn.attrs["params"][index].attrs.get("mutable")
-                    and not fn.attrs["params"][index].attrs.get("readonly")
-                    for index, param in enumerate(signature.params))
-                and (scalar(signature.return_type)
-                     or (type(signature.return_type) is Ty
-                         and signature.return_type.name == "error"
-                         and signature.return_type.size is None
-                         and not signature.return_type.args
-                         and scalar(signature.return_type.elem))
-                     or signature.return_type == VOID))
+        # The same boundary GenericData applies when it hands the declaration
+        # over: a concrete, non-foreign function without a capability whose
+        # token is not the program root's. Parser declarations share no other
+        # mutable state, so the signature's types do not affect ownership.
+        return (self._transfer_owned_functions and not mapping
+                and self.ir.source_native_only_token is None
+                and type(fn) is Node and fn.kind == "fn"
+                and fn.token is not self.checker.program.token
+                and not signature.foreign
+                and not any(param.comptime for param in signature.params)
+                and not fn.attrs.get("constraints") and fn.attrs.get("using") is None)
 
     def _attach_function_instance_id(self, target, source, signature, mapping):
         source_id = source.attrs.get("source_declaration_id")
