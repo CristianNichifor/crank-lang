@@ -90,6 +90,16 @@ def foreign_call_type(ty, c_records, *, allow_void=False):
     return foreign_value_type(ty, c_records)
 
 
+def foreign_slice(ty, c_records):
+    """[]T / mut []T crossing as pointer plus size_t count (A.1): u8, call
+    scalars and C-layout records."""
+    if not isinstance(ty, Ty) or ty.name != "slice" or ty.elem is None: return False
+    elem = ty.elem
+    if elem == Ty("u8") or (elem.name in _C_CALL_SCALARS and not elem.args and elem.elem is None): return True
+    record = c_records.get(elem.name)
+    return record is not None and not elem.args and not record.attrs.get("c_opaque")
+
+
 def c_pointee(ty, c_records):
     """Opaque, an opaque handle, a C-layout record, or plain data."""
     if not isinstance(ty, Ty): return False

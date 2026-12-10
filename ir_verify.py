@@ -246,8 +246,8 @@ def verify_ir(ir):
                         got, want = actual.attrs.get('resolved'), parameter.attrs['type']
                         byte_slice = Ty('slice', Ty('u8'))
                         byte_storage = (got is not None and got.name in {'array', 'buffer', 'slice'}
-                                        and got.elem == Ty('u8'))
-                        if got != want and not (want == byte_slice and byte_storage) and not pointer_converts(want, got):
+                                        and got.elem == want.elem)
+                        if got != want and not (want.name == 'slice' and byte_storage) and not pointer_converts(want, got):
                             fail('foreign call operand type mismatch', actual)
                 if target:
                     params = target.attrs['params']

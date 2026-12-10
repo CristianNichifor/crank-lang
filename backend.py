@@ -899,7 +899,7 @@ class CBackend:
                                         and next_step.index == step.index)
                     if not already_captured:
                         captured.append(replace(step, kind=StepKind.CAPTURE_VALUE))
-                elif step.kind == StepKind.BORROW and step.target_type == Ty("slice", Ty("u8")):
+                elif step.kind == StepKind.BORROW and step.target_type is not None and step.target_type.name == "slice":
                     # BORROW of an existing slice can otherwise remain a live
                     # descriptor expression until INVOKE; capture it now.
                     captured.append(replace(step, kind=StepKind.CAPTURE_VALUE))
@@ -908,8 +908,10 @@ class CBackend:
             if foreign:
                 arguments = []
                 for parameter, value in zip(parameters, values):
-                    if parameter.ty == Ty("slice", Ty("u8")):
-                        pointer = "uint8_t *" if parameter.mutable else "const uint8_t *"
+                    if parameter.ty.name == "slice":
+                        from c_interop import c_type_name
+                        element = c_type_name(parameter.ty.elem, None)
+                        pointer = f"{element} *" if parameter.mutable else f"const {element} *"
                         arguments.extend((f"({pointer})({value}.data)",
                                           f"(size_t)({value}.len)"))
                     else:
@@ -1439,8 +1441,10 @@ class CBackend:
     @staticmethod
     def foreign_parameter_types(parameter, scalar_types):
         ty = parameter.attrs["type"]
-        if ty == Ty("slice", Ty("u8")):
-            return (("uint8_t *" if parameter.attrs["mutable"] else "const uint8_t *",
+        if ty.name == "slice":
+            from c_interop import c_type_name
+            element = c_type_name(ty.elem, None)
+            return ((f"{element} *" if parameter.attrs["mutable"] else f"const {element} *",
                      "size_t"), True)
         from c_interop import foreign_c_type
         return ((foreign_c_type(ty, scalar_types),), False)
@@ -1565,7 +1569,7 @@ class CBackend:
         if self.foreign_functions:
             if not self.provider_enabled:
                 header += "\n#include <stdint.h>\nUNI_RUNTIME_STORAGE int uni_foreign_active UNI_RUNTIME_INIT(= 0);\n"
-            if any(p.attrs["type"] == Ty("slice", Ty("u8"))
+            if any(p.attrs["type"].name == "slice"
                    for fn in self.foreign_functions.values() for p in fn.attrs["params"]):
                 header += "#include <stddef.h>\n"
             foreign_types = {"i32": "int32_t", "u32": "uint32_t", "i64": "int64_t",

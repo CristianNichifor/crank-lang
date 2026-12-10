@@ -2393,7 +2393,7 @@ _C_KEYWORDS = frozenset("auto break case char const continue default do double e
 
 def validate_foreign_declaration(fn, c_records=None):
     """The C ABI is closed: scalars, []u8, and with base:c pointers, CFn and extern "C" types."""
-    from c_interop import foreign_call_type
+    from c_interop import foreign_call_type, foreign_slice
     c_records = c_records or {}
     def reject(message, node=fn): raise Fault("E210", message, node.token)
     symbol = fn.attrs.get("c_symbol", "")
@@ -2407,11 +2407,11 @@ def validate_foreign_declaration(fn, c_records=None):
         if param.value in names: reject(f"Duplicate foreign parameter {param.value}", param)
         names.add(param.value)
         ty = param.attrs["type"]
-        byte_slice = ty == Ty("slice", Ty("u8"))
+        byte_slice = ty == Ty("slice", Ty("u8")) or foreign_slice(ty, c_records)
         if (param.attrs.get("comptime") or param.attrs.get("readonly")
                 or not (ty in FOREIGN_SCALARS or byte_slice or foreign_call_type(ty, c_records))
                 or (param.attrs.get("mutable") and not byte_slice)):
-            reject("Foreign parameters require i32/u32/i64/u64/f32/f64 or []u8/mut []u8", param)
+            reject("Foreign parameters require i32/u32/i64/u64/f32/f64, []u8/mut []u8, or base:c pointer, CFn and extern C types", param)
     if fn.attrs["return"] not in FOREIGN_SCALARS | {VOID} and not foreign_call_type(fn.attrs["return"], c_records):
         reject("Foreign results require i32/u32/i64/u64/f32/f64 or void")
 
