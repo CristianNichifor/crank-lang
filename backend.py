@@ -1196,6 +1196,7 @@ class CBackend(NativeBoundsFacts):
             self.destroy(owner.value, owner.ty)
 
     def stmt(self, n):
+        stepped = self.stepped_facts(n)
         kept = self.drop_written_facts(n)
         outer = self.enter_statement(n)
         scope = self.scopes.current
@@ -1207,7 +1208,7 @@ class CBackend(NativeBoundsFacts):
         finally:
             learned = self.leave_statement(n, outer)
         # Facts found inside a nested body never outlive it.
-        self.learn_after_statement(n, kept | learned)
+        self.learn_after_statement(n, kept | learned | stepped)
 
     def emit_statement(self, n):
         k = n.kind

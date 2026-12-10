@@ -84,6 +84,28 @@ class NativeBoundsFacts:
             return True
         return native_may_write(node, binding)
 
+    def stepped_facts(self, n):
+        """Facts that still hold after `n` when it is `i += k` or `i -= k`.
+
+        From `i + j < len`: after `i += k` with k <= j, `i + (j - k) < len`;
+        after `i -= k`, `i + (j + k) < len`. Both steps are checked, so a
+        step that wraps traps before the fact is used."""
+        if not (n.kind == "assign" and n.value in {"+=", "-="} and self.proven):
+            return frozenset()
+        target, step = n.children
+        if (target.kind != "name" or target.attrs.get("resolved") is None
+                or target.attrs["resolved"].name != "usize"
+                or step.kind != "literal" or type(step.value) is not int or step.value < 0):
+            return frozenset()
+        binding = target.attrs.get("binding")
+        if binding in getattr(self, "address_taken", ()):
+            return frozenset()
+        k = step.value
+        if n.value == "+=":
+            return frozenset((view, index, j - k) for view, index, j in self.proven
+                             if index == binding and j >= k)
+        return frozenset((view, index, j + k) for view, index, j in self.proven if index == binding)
+
     def drop_written_facts(self, n):
         """Forget facts whose index `n` may write; returns the facts kept."""
         if self.proven:
