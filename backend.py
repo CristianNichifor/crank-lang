@@ -45,6 +45,14 @@ __int128 __multi3(__int128 a, __int128 b) {
 PYCTYPES = {"i32": ctypes.c_int32, "u32": ctypes.c_uint32, "i64": ctypes.c_int64, "u64": ctypes.c_uint64, "usize": ctypes.c_uint64, "u8": ctypes.c_uint8, "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
 
 _ATOMIC_OPERATION = re.compile(r"__(load|store|swap|compare_exchange|wrapping_add)__ct_\d+$")
+# base:atomic Order members by name; the variant tags are never assumed.
+_C_MEMORY_ORDERS = {"relaxed": "memory_order_relaxed", "acquire": "memory_order_acquire",
+                    "release": "memory_order_release", "acq_rel": "memory_order_acq_rel",
+                    "seq_cst": "memory_order_seq_cst"}
+# Orderings C11 forbids for an operation. The checker rejects them (E763); if
+# one still arrives, seq_cst is valid everywhere and at least as strong.
+_C_INVALID_ORDERS = {"load": frozenset({"release", "acq_rel"}), "store": frozenset({"acquire", "acq_rel"}),
+                     "failure": frozenset({"release", "acq_rel"})}
 _WRAP_UNSIGNED = {"i32": "uni_u32", "u32": "uni_u32", "u8": "uni_u8", "i64": "uni_u64", "u64": "uni_u64", "usize": "uni_u64"}
 
 class CBackend:
@@ -231,9 +239,18 @@ class CBackend:
         by_pointer = target.attrs["mutable"] or target.attrs.get("readonly")
         storage = "&arg_target->f_value" if by_pointer else "&arg_target.f_value"
         cell = f"({'const ' if target.attrs.get('readonly') else ''}_Atomic {value_type} *){storage}"
-        # Order.relaxed is the first variant (tag 1); every other member is at least seq_cst-safe.
-        def order(name): return f"(arg_{name}.tag == 1 ? memory_order_relaxed : memory_order_seq_cst)"
         operation = match.group(1)
+        def order(name):
+            """Each Order member by name, so the C mapping never depends on declaration order."""
+            invalid = _C_INVALID_ORDERS.get("failure" if name == "failure" else operation, frozenset())
+            declaration = self.ir.records[params[name].attrs["type"].name]
+            choices = []
+            for tag, variant in enumerate(declaration.children, 1):
+                if variant.value not in _C_MEMORY_ORDERS:
+                    raise ValueError(f"base:atomic Order.{variant.value} has no C11 memory order")
+                memory_order = "memory_order_seq_cst" if variant.value in invalid else _C_MEMORY_ORDERS[variant.value]
+                if memory_order != "memory_order_seq_cst": choices.append(f"arg_{name}.tag == {tag} ? {memory_order} : ")
+            return f"({''.join(choices)}memory_order_seq_cst)"
         if operation == "load": return f"return atomic_load_explicit({cell}, {order('order')});"
         if operation == "store": return f"atomic_store_explicit({cell}, arg_value, {order('order')});"
         if operation == "swap": return f"return atomic_exchange_explicit({cell}, arg_value, {order('order')});"

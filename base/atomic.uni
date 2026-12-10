@@ -6,8 +6,8 @@ import base.wrapping.{sum}
 // threads, every ordering is equivalent to a plain access, so these bodies
 // are the reference semantics for all four backends.
 
-// acquire, release and acq_rel need unsafe (E763); natively each one
-// lowers to seq_cst, which is at least as strong.
+// acquire, release and acq_rel need unsafe (E763). Natively each member
+// lowers by name to the C11 memory order of the same name.
 export enum Order { relaxed, seq_cst, acquire, release, acq_rel }
 
 // The value is private: only this module's operations may touch it (E764).
