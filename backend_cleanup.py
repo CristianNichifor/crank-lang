@@ -7,7 +7,7 @@ may need the same scopes for several control-flow exits. Deferred evaluation and
 restoring its captured environment/capabilities remain the caller's responsibility.
 """
 from copy import copy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TypeAlias
 
 from frontend import Ty, niche_tag
@@ -158,12 +158,23 @@ class DestructionPlans:
             return DestructionPlan(ty, False)
         raise ValueError(f'Unknown destruction type: {ty}')
 
+    def calls_drop(self, ty) -> bool:
+        """True when destroying ty runs a Drop body, so a second destruction is observable."""
+        def visit(actions):
+            for action in actions:
+                if isinstance(action, CallDrop): return True
+                nested = getattr(action, 'plan', None) or getattr(action, 'element', None) or getattr(action, 'payload', None) or getattr(action, 'child', None)
+                if nested is not None and visit(nested.actions): return True
+            return False
+        return visit(self.plan(ty).actions)
+
 
 @dataclass(frozen=True)
 class Owner:
     value: object
     ty: Ty
     temporary: bool = False
+    forgotten: bool = False
 
 
 @dataclass(frozen=True)
@@ -198,7 +209,12 @@ class Scope:
             raise ValueError(f'Invalid owner mark: {start}')
         suffix = self.owners[start:]
         self.owners[start:] = [owner for owner in suffix if not owner.temporary]
-        return tuple(owner for owner in reversed(suffix) if owner.temporary)
+        return tuple(owner for owner in reversed(suffix) if owner.temporary and not owner.forgotten)
+
+
+def join_owners(first, second):
+    """Owners still tracked after both branches: a branch that moved one forgot it."""
+    return [[x if x.forgotten else y for x, y in zip(a, b)] + b[len(a):] for a, b in zip(first, second)]
 
 
 class CleanupScheduler:
@@ -221,6 +237,25 @@ class CleanupScheduler:
         """Remove a scope after the caller has emitted its cleanup."""
         return self.scopes.pop()
 
+    def forget(self, value) -> None:
+        """Stop tracking an owner the frontend proved moved or already destroyed.
+
+        Only Drop owners are forgotten: E332 rules out conditional moves, so the
+        emission point of the move or last-use drop decides it statically.
+        """
+        for scope in self.scopes:
+            scope.owners = [replace(owner, forgotten=True) if owner.value == value else owner for owner in scope.owners]
+
+    def forgotten(self, value) -> bool:
+        return any(owner.forgotten and owner.value == value for scope in self.scopes for owner in scope.owners)
+
+    def snapshot(self):
+        return [list(scope.owners) for scope in self.scopes]
+
+    def restore(self, saved) -> None:
+        for scope, owners in zip(self.scopes, saved):
+            scope.owners = list(owners)
+
     def unwind(self, depth: int):
         """Yield inner-to-outer cleanup, without popping scopes or consuming entries.
 
@@ -232,4 +267,4 @@ class CleanupScheduler:
             raise ValueError(f'Invalid cleanup depth: {depth}')
         for scope in reversed(self.scopes[depth:]):
             yield from reversed(scope.defers)
-            yield from reversed(scope.owners)
+            yield from (owner for owner in reversed(scope.owners) if not owner.forgotten)
