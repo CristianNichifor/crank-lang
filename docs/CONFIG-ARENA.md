@@ -18,8 +18,15 @@ errors clean up owners, while traps do not unwind.
 
 Whole-input UTF-8 validation comes first. Each line is completely scanned before
 allocating its composite duplicate key, so syntax/escape diagnostics precede
-allocation on that line. Duplicate detection uses the existing chained Map with
-eight initial buckets and composite `section + NUL + key` bytes.
+allocation on that line. Duplicate detection uses the existing chained Map keyed by composite
+`section + NUL + key` bytes. Before the line loop, one byte pass counts lines
+that start with a name byte, space or tab, an upper bound on assignments, and
+the index is created with half that many buckets (at least eight, at most
+1048576), so it never rehashes while parsing. Section headers, comments and
+blank lines are not counted; indented comments and invalid lines are, so the
+reservation can exceed the final need. If that reservation fails, the parser
+falls back to the eight-bucket index and its ordinary growth path, as a failed
+rehash does; the failed attempt may already have consumed bump budget.
 
 The entries List uses `with_capacity_in`; the index uses `Map.new_in` and
 `Map.add_in`. Accepted entry section/key/value slabs and composite temporaries

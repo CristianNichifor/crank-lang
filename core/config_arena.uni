@@ -156,6 +156,27 @@ fn decode_value(space: mut Allocator, input: []u8, length: usize) -> !Buffer(u8)
     return move output
 }
 
+// Upper bound on Pair lines: every Pair line starts with a name byte or blank,
+// so section headers, comments and empty lines are not counted.
+fn pair_candidates(input: []u8) -> usize {
+    mut count: usize = 0
+    mut at_line_start = true
+    for byte in input {
+        if at_line_start and (name_start(byte) or byte == 32 or byte == 9) { count += 1 }
+        at_line_start = byte == 10 or byte == 13
+    }
+    return count
+}
+
+// Bucket request that keeps the index from growing for `pairs` inserts: growth
+// starts at two entries per active bucket. At least the default eight buckets.
+fn index_buckets(pairs: usize) -> usize {
+    let needed = pairs / 2 + pairs % 2
+    if needed < 8 { return 8 }
+    if needed > 1048576 { return 1048576 }
+    return needed
+}
+
 fn invalid_utf8() -> !void { return fail("invalid UTF-8") }
 fn duplicate_key() -> !void { return fail("duplicate key") }
 
@@ -183,7 +204,10 @@ export fn parse(space: mut Allocator, input: []u8) -> !ParseResult {
     }
     mut entries = try with_capacity_in(Entry, mut space, 0)
     // Duplicate index: composite key -> entry position. Local to this call.
-    mut index = try new_in(usize, mut space, 8)
+    // Pre-sized so parsing does not rehash; if that reservation fails, the
+    // default eight-bucket index and its growth path are used instead.
+    let buckets = index_buckets(pair_candidates(input))
+    mut index = new_in(usize, mut space, buckets) catch try new_in(usize, mut space, 8)
     mut section = Span {start: 0, end: 0}
     mut offset: usize = 0
     while offset < input.len {
