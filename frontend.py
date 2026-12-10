@@ -225,7 +225,7 @@ def new_symbol_table():
     return _BASE_SYMBOLS.clone()
 
 
-def lex(source, *, symbols=None, _view=None):
+def lex(source, *, symbols=None, file="", _view=None):
     """Return the lossless token stream and lexical diagnostics.
 
     "id" and "op" spellings are interned in `symbols`: equal spellings share
@@ -247,21 +247,21 @@ def lex(source, *, symbols=None, _view=None):
         if kind == "id" or kind == "op":
             symbol = find(m.group())
             if symbol is None: symbol = intern(m.group())
-            t = Token(kind, texts[symbol], start, end, line, col)
+            t = Token(kind, texts[symbol], start, end, line, col, file)
             add_token(t); add_significant(t); add_symbol(symbol)
             col += end - start
         elif kind == "space" or kind == "comment":
-            add_token(Token(kind, m.group(), start, end, line, col))
+            add_token(Token(kind, m.group(), start, end, line, col, file))
             col += end - start
         elif kind == "nl":
-            add_token(Token(kind, m.group(), start, end, line, col))
+            add_token(Token(kind, m.group(), start, end, line, col, file))
             line, col = line + 1, 1
         else:
-            t = Token(kind, m.group(), start, end, line, col)
+            t = Token(kind, m.group(), start, end, line, col, file)
             add_token(t); add_significant(t); add_symbol(NO_SYMBOL)
             if kind == "bad": diagnostics.append(Diagnostic("E001", f"Unexpected character {t.text!r}", t))
             col += end - start
-    t = Token("eof", "<eof>", len(source), len(source), line, col)
+    t = Token("eof", "<eof>", len(source), len(source), line, col, file)
     tokens.append(t)
     significant.append(t)
     significant_symbols.append(NO_SYMBOL)
@@ -271,14 +271,15 @@ class Parser:
     PRECEDENCE = {"catch": 1, "or": 2, "and": 3, "|": 4, "^": 5, "&": 6,
                   "==": 7, "!=": 7, "<": 8, ">": 8, "<=": 8, ">=": 8,
                   "<<": 9, ">>": 9, "+": 10, "-": 10, "*": 11, "/": 11, "%": 11}
-    def __init__(self, source, *, symbols=None):
+    def __init__(self, source, *, symbols=None, file=""):
         if symbols is None: symbols = new_symbol_table()
         elif type(symbols) is not Interner or not symbols.extends(_BASE_SYMBOLS):
             raise ValueError("Parser symbols must come from new_symbol_table()")
+        if type(file) is not str: raise TypeError("file must be a string")
         # token_symbols[i] is the SymbolId of tokens[i], or NO_SYMBOL.
         self.symbols = symbols
         self.tokens, self.token_symbols = [], array("I")
-        self.lossless, self.diagnostics = lex(source, symbols=symbols,
+        self.lossless, self.diagnostics = lex(source, symbols=symbols, file=file,
                                               _view=(self.tokens, self.token_symbols))
         self.pos = 0
     @property

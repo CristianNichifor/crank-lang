@@ -263,15 +263,26 @@ class ParserParityTests(unittest.TestCase):
         from unittest.mock import Mock
         spy = Mock(wraps=frontend.lex)
         with patch.object(frontend, "lex", spy):
-            parser = Parser("fn f() { }")
+            parser = Parser("fn f() { }", file="unit.uni")
             parser.program()
         self.assertEqual(spy.call_count, 1)
-        tokens, diagnostics = lex("fn f() { }")
+        tokens, diagnostics = lex("fn f() { }", file="unit.uni")
         self.assertEqual(token_states(parser.lossless), token_states(tokens))
         self.assertEqual(diagnostics, [])
         table = new_symbol_table()
         lex("fn shared() { }", symbols=table)
         self.assertEqual(table.find("shared"), frontend.FIXED_SYMBOL_COUNT)
+
+    def test_file_names_are_stamped_while_lexing(self):
+        parser = Parser("fn f() { $ }", file="dir/unit.uni")
+        self.assertEqual({token.file for token in parser.lossless}, {"dir/unit.uni"})
+        self.assertEqual(parser.lossless[-1].kind, "eof")
+        self.assertEqual([d.token.file for d in parser.diagnostics], ["dir/unit.uni"])
+        self.assertEqual({token.file for token in Parser("fn f() { }").lossless}, {""})
+        self.assertEqual({token.file for token in lex("fn f() { }")[0]}, {""})
+        for bad in (None, Path("unit.uni"), 1):
+            with self.subTest(bad=bad), self.assertRaises(TypeError):
+                Parser("", file=bad)
 
     def test_reserved_identifiers_are_reported_at_their_first_token(self):
         def outcome(source, parse_module):

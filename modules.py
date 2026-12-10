@@ -88,9 +88,7 @@ class ParseCache:
 
 
 def _parse_module(path, source, *, _identity_sink=None):
-    parser = Parser(source)
-    for token in parser.lossless:
-        token.file = str(path)
+    parser = Parser(source, file=str(path))
     try:
         program = parser.program()
     except RecursionError:
