@@ -118,7 +118,7 @@ def verify_ir(ir):
                 for index, arg in enumerate(args):
                     if arg.kind == 'prefix' and arg.value == 'mut' and arg.children[0].attrs.get('resolved') == Ty('NativeAllocator'):
                         if deferred: fail('deferred native authority', arg)
-                        valid = name in {'allocator_reserve', 'allocator_bytebuf_with_capacity', 'allocator_read_stdin', 'allocator_read_host_file'} and index == 0
+                        valid = name in {'allocator_reserve', 'allocator_bytebuf_with_capacity', 'allocator_read_stdin', 'allocator_read_host_file', 'os.args', 'os.env'} and index == 0
                         if target and index < len(target.attrs['params']):
                             param = target.attrs['params'][index]
                             valid = param.attrs.get('mutable') and param.attrs['type'] in {Ty('NativeAllocator'), Ty('Allocator')}

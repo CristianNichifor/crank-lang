@@ -13,21 +13,24 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from check_wasi import wasi_command  # noqa: E402
 
-PROGRAM = """fn unset() -> !Buffer(u8) { return fail("environment variable not set") }
-fn show() -> !void using IO {
-    let args = try os.args()
+PROGRAM = """import core.host.{Host, stdio}
+fn unset() -> !Buffer(u8) { return fail("environment variable not set") }
+fn show(host: ref Host) -> !void using IO {
+    mut system = system_allocator()
+    let args = try os.args(host, mut system)
     print("args", args.len)
     try write_stdout(args)
-    let value = try os.env("UNI_OS_TEST")
+    mut space = try arena(256)
+    let value = try os.env(host, mut space, "UNI_OS_TEST")
     print("env", value.len)
     try write_stdout(value)
     print("")
     let key = [3]u8 {85, 78, 73}
-    if os.env(key) == unset() { print("missing") }
+    if os.env(host, mut system, key) == unset() { print("missing") }
     return
 }
-fn main() -> !void {
-    with IO = IO {} { try show() }
+fn main(host: Host) -> !void {
+    with IO = stdio(host) { try show(host) }
     assert_eq(live_allocations(), 0)
     return
 }
@@ -101,9 +104,9 @@ class OsHost(unittest.TestCase):
                 run = subprocess.run(wasi_command(out / "module.wasm", ARGS, ENV), capture_output=True)
                 self.assertEqual((run.returncode, run.stdout), (0, EXPECTED), run.stderr)
 
-    def test_requires_io_capability(self):
-        source = self.dir / "noio.uni"
-        source.write_text("fn main() -> !void {\n    let a = try os.args()\n    return\n}\n")
+    def test_requires_host_capability(self):
+        source = self.dir / "nohost.uni"
+        source.write_text("fn main() -> !void {\n    mut system = system_allocator()\n    let a = try os.args(1, mut system)\n    return\n}\n")
         result = subprocess.run([sys.executable, str(ROOT / "uni.py"), "check", str(source)],
                                 capture_output=True, text=True, timeout=120)
         self.assertNotEqual(result.returncode, 0)

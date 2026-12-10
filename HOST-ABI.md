@@ -39,8 +39,12 @@ The four `file_*` imports exist only in modules that call `core.fs`.
 | `args` | `(i32 pointer, i32 capacity) -> i32` | Program arguments after the program name, each followed by NUL; return the full length (negative for failure) and copy at most capacity bytes. |
 | `env` | `(i32 name, i32 name_length, i32 pointer, i32 capacity) -> i32` | Value of the named environment variable; return its full length, -1 when unset, -2 for failure, and copy at most capacity bytes. |
 
-`os.args()` and `os.env(name)` require the `IO` capability like `read_stdin` and
-return `!Buffer(u8)` in the default allocation domain. The guest asks for the
+`os.args(host, mut alloc)` and `os.env(host, mut alloc, name)` take the `Host`
+capability of `main` and an explicit allocator (`SystemAllocator`, `Arena` or a
+borrowed `Allocator`), and return `!Buffer(u8)` owned by that allocator. The
+`Host` argument is checked and erased; it has no run-time representation.
+`read_stdin(mut alloc)` likewise reads into the caller's allocator, and the
+`read_host_file` intrinsic is gone: use `fs.read_file(files, mut alloc, path)`. The guest asks for the
 length with capacity zero, allocates exactly that many bytes and fills them with a
 second call; a length change between the calls is `host query failed`. An unset
 variable is `environment variable not set`. Programs that do not call them import

@@ -179,7 +179,8 @@ def set_error(backend, out, ty, message):
 
 
 def install_os_helpers(backend):
-    """collect(out, name, count): size the host payload, allocate it exactly, then fill it."""
+    """collect(out, name, count, token): size the host payload, allocate it exactly from the
+    caller's allocator, then fill it."""
     if getattr(backend, "wasi", False) and backend.wasi_os_needed:
         from wasi_os import install_wasi_os
         backend.io_imports.update(install_wasi_os(backend, backend.wasi_os_needed))
@@ -191,7 +192,7 @@ def install_os_helpers(backend):
     for kind in ("args", "env"):
         if kind not in backend.io_imports:
             continue
-        out, name, count, total, data = range(5)
+        out, name, count, token, total, data = range(6)
         prefix = local_get(name) + local_get(count) if kind == "env" else b""
         query = call(backend.io_imports[kind])
 
@@ -203,14 +204,16 @@ def install_os_helpers(backend):
         code += local_get(total) + const(0, "i32") + OP["i32.lt_s"] + OP["if"] + BLOCK_VOID + fail(OS_MESSAGES[1]) + OP["end"]
         code += local_get(total) + OP["i32.eqz"] + OP["if"] + BLOCK_VOID + OP["return"] + OP["end"]
         code += local_get(total) + const(CAP, "i32") + OP["i32.gt_u"] + OP["if"] + BLOCK_VOID + fail(OS_MESSAGES[2]) + OP["end"]
-        code += local_get(total) + OP["i64.extend_i32_u"] + call(alloc.allocate) + local_tee(data)
+        code += local_get(token) + local_get(total) + OP["i64.extend_i32_u"] + call(alloc.allocate_from) + local_tee(data)
         code += OP["i32.eqz"] + OP["if"] + BLOCK_VOID + fail(OS_MESSAGES[2]) + OP["end"]
         code += prefix + local_get(data) + local_get(total) + query + local_get(total) + OP["i32.ne"]
-        code += OP["if"] + BLOCK_VOID + local_get(data) + call(alloc.release) + fail(OS_MESSAGES[1]) + OP["end"]
+        # An arena block stays until the arena resets; a system block is released.
+        code += OP["if"] + BLOCK_VOID + local_get(token) + OP["i64.eqz"] + OP["if"] + BLOCK_VOID + local_get(data) + call(alloc.release) + OP["end"]
+        code += fail(OS_MESSAGES[1]) + OP["end"]
         code += local_get(out) + local_get(data) + memory_op("i32.store", offset=payload + layout.offset("data"))
         code += local_get(out) + local_get(total) + OP["i64.extend_i32_u"] + memory_op("i64.store", offset=payload + layout.offset("len"))
         code += local_get(out) + local_get(total) + OP["i64.extend_i32_u"] + memory_op("i64.store", offset=payload + layout.offset("capacity"))
-        index = backend.module.declare_function(("i32", "i32", "i32"), None)
+        index = backend.module.declare_function(("i32", "i32", "i32", "i64"), None)
         backend.module.define_function(index, ("i32", "i32"), code)
         backend.os_collect[kind] = index
 
@@ -411,13 +414,14 @@ def emit_io(emitter, node):
         return emitter.zero(result, ty) + result + emitter.slot(Ty("u8")) + call(backend.read_all) + result
     if name in OS_QUERIES:
         collect = call(backend.os_collect[OS_QUERIES[name]])
+        code, token = allocator_token(emitter, args[0])
         if name == "os.args":
-            return emitter.zero(result, ty) + result + const(0, "i32") + const(0, "i32") + collect + result
-        source = args[0].attrs["resolved"]
-        code, value = emitter.capture(emitter.expr(args[0]), source)
-        code += emitter.zero(result, ty) + result + emitter.data(local_get(value), source)
+            return code + emitter.zero(result, ty) + result + const(0, "i32") + const(0, "i32") + local_get(token) + collect + result
+        source = args[1].attrs["resolved"]
+        part, value = emitter.capture(emitter.expr(args[1]), source)
+        code += part + emitter.zero(result, ty) + result + emitter.data(local_get(value), source)
         code += emitter.length(local_get(value), source) + OP["i32.wrap_i64"]
-        return code + collect + result
+        return code + local_get(token) + collect + result
     if name == "allocator_read_stdin":
         code, token = allocator_token(emitter, args[0])
         code += emitter.zero(result, ty) + local_get(token) + OP["i64.eqz"] + OP["if"] + BLOCK_VOID
