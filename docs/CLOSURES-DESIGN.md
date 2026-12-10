@@ -149,8 +149,9 @@ direct calls and none has closure-specific code:
   parameter and not the last argument of `closure_in`) is E233; E231 is only
   `closure_in` without an `Arena`.
 
-**Two-word values (`feat/closures-env-ptr`).** A signature whose parameters,
-result and captures are all scalars is lowered to the record
+**Two-word values (`feat/closures-env-ptr`).** A signature whose parameters
+and result are scalars and whose captures are scalars or fixed arrays of them
+is lowered to the record
 `ClosureFn_k { code: fn(EnvPtr, P...) -> R, env: EnvPtr }`:
 
 - `EnvPtr` is an internal type: an untyped address of the captures in the
@@ -165,11 +166,12 @@ result and captures are all scalars is lowered to the record
   body: a Wasm table slot and `call_indirect` on Direct and Clang Wasm, a C
   function pointer natively, the callee in the interpreter.
 - `closure_call_k` is the real indirect call. Sites reached by at most
-  `DIRECT_LITERALS` literals compare the code word with each literal's
-  adapter and call it directly, falling back to the indirect call.
+  `DIRECT_LITERALS` literals (all of the signature's included) compare the
+  code word with each literal's adapter and call it directly, falling back
+  to the indirect call.
 - The environment buffer is dropped when `closure_make_n` returns; its bytes
   stay in the arena until `arena_reset`, which E230 orders after every call.
-  Nothing needs dropping because every capture is a scalar.
+  Nothing needs dropping because no capture owns anything.
 
 Signatures with a non-scalar parameter, result or capture keep the enum of
 environment buffers above: an owning capture needs a drop the code word cannot
@@ -295,8 +297,9 @@ Command (to run after 23:00 Copenhagen):
 `DIRECT_LITERALS` patched to 0 for B; for D against C,
 `python3 bench_changed.py --base 8adf685 --candidate HEAD --samples 1
 --exclude-suites config-arena --max-count-increase 1` on `feat/closures-env-ptr`.
-Record each number with its command and artifact path. `moves.uni` captures
-an array, so it keeps the enum lowering under D and should not move.
+Record each number with its command and artifact path. Under D all three
+programs take the two-word form (`moves.uni`'s 256-byte array capture
+included), so metric 2 is two words against C's tag plus buffer handle.
 
 Smoke parity only (not a benchmark), 2026-12-10: `python3 uni.py run
 [--backend native|wasm|direct-wasm] benchmarks/closures-escaping/dispatch.uni`
