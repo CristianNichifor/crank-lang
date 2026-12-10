@@ -227,6 +227,8 @@ def main():
                    help="Select native link products (default: shared library plus executable when main exists)")
     s.add_argument("--foreign-object", action="append", default=[], metavar="PATH",
                    help="Link a trusted native ELF .o or regular .a archive (repeatable, ordered, native only)")
+    s.add_argument("--foreign-header", action="append", default=[], metavar="PATH",
+                   help="Check the generated C declarations against this C header (repeatable, native only)")
     s.add_argument("--release", action="store_true", help="Optimize: Clang -O3 native, -O2 Wasm, instead of -O0")
     s.add_argument("--target-cpu", metavar="NAME",
                    help="Native release only: tune for a CPU (Clang -march/-mcpu, e.g. native, x86-64-v3); default portable")
@@ -328,6 +330,8 @@ def main():
             if diagnostics:
                 for d in diagnostics: print(d.render(source, args.file), file=sys.stderr)
                 return 1
+            if args.foreign_header and args.target != "native":
+                raise ValueError("--foreign-header requires --target native")
             if args.foreign_object and (args.target != "native" or args.wasm_backend == "direct"):
                 raise ValueError("--foreign-object requires --target native with the Clang backend")
             if args.wasm_backend == "direct":
@@ -350,7 +354,8 @@ def main():
                                      native_artifact=args.native_artifact, profile=args.profile,
                                      wasm_memory_pages=args.wasm_memory_pages, native_lto=args.native_lto,
                                      foreign_objects=args.foreign_object, source_inputs=source_inputs,
-                                     _owned_lowering=True, target_cpu=args.target_cpu)
+                                     _owned_lowering=True, target_cpu=args.target_cpu,
+                                     foreign_headers=args.foreign_header)
             for path in artifacts: print(path)
             return 0
         ast, checker, diagnostics, _ = compile_path(args.file)

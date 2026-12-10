@@ -332,5 +332,42 @@ class NativeRecordResultTest(unittest.TestCase):
         self.assertEqual(result.stdout.split(), ['3'])
 
 
+HEADER_PROBE_C = r'''
+struct Point { double x, y; };
+struct Point make_point(double x) { struct Point p = { x, x * 2 }; return p; }
+'''
+
+
+@unittest.skipUnless(CLANG, 'Clang required for native C interop')
+class ForeignHeaderProbeTest(unittest.TestCase):
+    def build(self, header):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        (root / 'foreign.c').write_text(HEADER_PROBE_C)
+        (root / 'main.uni').write_text(RECORD_RESULT_PROGRAM)
+        (root / 'point.h').write_text(header)
+        subprocess.run([CLANG, '-std=c11', '-fPIC', '-c', root / 'foreign.c', '-o', root / 'foreign.o'], check=True)
+        return subprocess.run([sys.executable, ROOT / 'uni.py', 'build', '--target', 'native',
+                               '--foreign-object', root / 'foreign.o', '--foreign-header', root / 'point.h',
+                               '-o', root / 'out', root / 'main.uni'], capture_output=True, text=True)
+
+    def test_matching_header_builds(self):
+        result = self.build('struct Point { double x; double y; };\nstruct Point make_point(double x);\n')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_layout_mismatch_names_the_field(self):
+        result = self.build('struct Point { float x; float y; };\nstruct Point make_point(double x);\n')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('E213', result.stderr + result.stdout)
+        self.assertIn('Point.y offset differs from the header', result.stderr + result.stdout)
+
+    def test_renamed_field_and_signature_are_reported(self):
+        result = self.build('struct Point { double px; double y; };\nstruct Point make_point(float x);\n')
+        output = result.stderr + result.stdout
+        self.assertIn("Point.x is not a field of the header's struct Point", output)
+        self.assertIn('make_point is declared with a different signature in the header', output)
+
+
 if __name__ == '__main__':
     unittest.main()

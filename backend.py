@@ -1675,7 +1675,8 @@ NATIVE_ALLOC_PROFILE = False
 
 def build(checker, output, target="both", optimize=False, *, native_artifact=None,
           profile="hosted", wasm_memory_pages=None, native_lto="none",
-          foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None):
+          foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
+          foreign_headers=()):
     if target not in {"both", "native", "wasm"}:
         raise ValueError(f"Unknown build target: {target}")
     target_cpu_option(target_cpu, target, optimize)
@@ -1738,7 +1739,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
             staged = _build_artifacts(emitter, source, manifest, compiler, Path(staging),
                                       target, optimize, native_artifact, debug_dir=output,
                                       native_lto=native_lto, foreign_objects=staged_inputs,
-                                      foreign_inputs=foreign_inputs, target_cpu=target_cpu)
+                                      foreign_inputs=foreign_inputs, target_cpu=target_cpu,
+                                      foreign_headers=foreign_headers)
             verify_foreign_inputs(foreign_inputs)
             for path, digest in snapshots.items():
                 if digest_file(path) != digest:
@@ -1835,7 +1837,7 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
 
 def _build_artifacts(emitter, source, manifest, compiler, output, target, optimize,
                      native_artifact, *, debug_dir=None, wasm_memory_pages=None, native_lto="none",
-                     foreign_objects=(), foreign_inputs=(), target_cpu=None):
+                     foreign_objects=(), foreign_inputs=(), target_cpu=None, foreign_headers=()):
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
     (output/"module.ir.json").write_text(json.dumps(emitter.ir.dump(),indent=2)+"\n")
@@ -1849,6 +1851,12 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
     (output/"module.h").write_text("#ifndef UNIFIED_MODULE_H\n#define UNIFIED_MODULE_H\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n"+"\n".join(declarations)+"\n#ifdef __cplusplus\n}\n#endif\n#endif\n")
     if emitter.foreign_functions or emitter.provider_enabled:
         (output / "module.imports.h").write_text(emitter.foreign_header())
+    if foreign_headers:
+        if not emitter.foreign_functions:
+            raise ValueError("--foreign-header checks extern \"C\" declarations; the program has none")
+        from c_interop import run_foreign_header_probe
+        run_foreign_header_probe(compiler, (output / "module.imports.h").read_text(), emitter.c_records,
+                                 foreign_headers, output)
     common=[compiler,"-std=c11","-O2" if optimize else "-O0","-g","-ffp-contract=off","-fno-fast-math","-Wall","-Werror","-Wno-unused-variable","-Wno-unused-function",str(cfile)]
     if debug_dir is not None:
         common.append(f"-fdebug-prefix-map={output}={debug_dir}")

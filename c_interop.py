@@ -317,6 +317,59 @@ def c_layout_asserts(name, record, c_records):
     return lines
 
 
+def foreign_header_probe(imports_header, c_records, headers):
+    """C source that checks Crank's declarations against the user's headers.
+
+    The headers define the structs, so the generated struct definitions are
+    dropped and only the prototypes and layout asserts remain: a prototype
+    that disagrees is a conflicting declaration, a layout that disagrees fails
+    its named assert (INTEROP-DESIGN 1, A.1).
+    """
+    from pathlib import Path
+    generated = {line for line in c_struct_definitions(c_records) if line.startswith("struct ")}
+    lines = ["#include <stddef.h>", "#include <stdint.h>"]
+    lines += [f'#include "{Path(header).resolve()}"' for header in headers]
+    lines += [line for line in imports_header.splitlines()
+              if line not in generated and line != "#pragma once"]
+    return "\n".join(lines) + "\n"
+
+
+def foreign_header_mismatches(diagnostics):
+    """Readable mismatches from the probe's compiler output, one per error."""
+    import re
+    found = []
+    for line in diagnostics.splitlines():
+        if "error:" not in line: continue
+        message = line.split("error:", 1)[1].strip()
+        assertion = re.search(r'"?([A-Za-z_]\w*)(?:\.([A-Za-z_]\w*))? (size|alignment|offset)"?$', message)
+        member = re.search(r"no member named '(\w+)' in '(?:struct )?(\w+)'", message)
+        conflict = re.search(r"conflicting types for '(\w+)'", message)
+        if "static assert" in message and assertion:
+            record, field, what = assertion.groups()
+            found.append(f"{record}.{field} {what} differs from the header" if field else f"{record} {what} differs from the header")
+        elif member:
+            found.append(f"{member.group(2)}.{member.group(1)} is not a field of the header's struct {member.group(2)}")
+        elif conflict:
+            found.append(f"{conflict.group(1)} is declared with a different signature in the header")
+        else:
+            found.append(message)
+    return list(dict.fromkeys(found))
+
+
+def run_foreign_header_probe(compiler, imports_header, c_records, headers, directory):
+    """Compile the probe; a mismatch is E213 naming the record field or function."""
+    import subprocess
+    from pathlib import Path
+    probe = Path(directory) / "foreign-header-probe.c"
+    probe.write_text(foreign_header_probe(imports_header, c_records, headers))
+    result = subprocess.run([compiler, "-std=c11", "-fsyntax-only", "-Wno-unused", str(probe)],
+                            capture_output=True, text=True)
+    if result.returncode == 0: return
+    mismatches = foreign_header_mismatches(result.stderr) or [result.stderr.strip()]
+    raise ValueError("error[E213]: generated C declarations do not match --foreign-header:\n  "
+                     + "\n  ".join(mismatches))
+
+
 def check_unsafe_c_operation(checker, n, operation, args, c_records):
     """c.pointer_of(slice), c.cast(p, U), c.read(p): unsafe, one C expression each."""
     from frontend import type_operand, plain_pointee
