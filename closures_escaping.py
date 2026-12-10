@@ -725,7 +725,7 @@ def _param_attrs(ty, readonly):
 
 
 def _parse(text):
-    parser = Parser(text)
+    parser = Parser(text, internal=True)
     program = parser.program()
     if parser.diagnostics:
         raise ValueError(f"synthesised closure declaration does not parse: {parser.diagnostics[0]}\n{text}")

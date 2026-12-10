@@ -480,7 +480,10 @@ class Parser:
     PRECEDENCE = {"catch": 1, "or": 2, "and": 3, "|": 4, "^": 5, "&": 6,
                   "==": 7, "!=": 7, "<": 8, ">": 8, "<=": 8, ">=": 8,
                   "<<": 9, ">>": 9, "+": 10, "-": 10, "*": 11, "/": 11, "%": 11}
-    def __init__(self, source, *, symbols=None, file=""):
+    def __init__(self, source, *, symbols=None, file="", internal=False):
+        # internal: source synthesised by the closure lowering, the only
+        # place EnvPtr may be named.
+        self.internal = internal
         if symbols is None: symbols = new_symbol_table()
         elif type(symbols) is not Interner or not symbols.extends(_BASE_SYMBOLS):
             raise ValueError("Parser symbols must come from new_symbol_table()")
@@ -491,6 +494,11 @@ class Parser:
         self.lossless, self.diagnostics = lex(source, symbols=symbols, file=file,
                                               _view=(self.tokens, self.token_symbols))
         self.pos = 0
+        if not internal and ("EnvPtr" in source or "closure_env_" in source):
+            for token in self.tokens:
+                if token.kind == "id" and (token.text == ENV_POINTER or token.text in CLOSURE_ENV_INTRINSICS):
+                    raise Fault("E236", f"{token.text} is internal to the closure lowering", token,
+                                "An own fn value's environment pointer is not source syntax.")
     @property
     def t(self): return self.tokens[self.pos]
     def take(self):
