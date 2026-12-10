@@ -149,11 +149,15 @@ Code points of a 70-byte mixed-width `Text` (`points_for.uni` against
 | Direct Wasm | 3920      | 5020   |
 | Clang Wasm  | 2137      | 2100   |
 
-Native, `verify(1000000)`, same native command: hand 1,257,242,910, for-in
-2,900,244,944. Not yet zero cost outside Clang Wasm: `advance` reads the lead
-byte again and branches on it a second time. A cursor that holds the decoded
-point (decode once in `advance`) cost 12,394 on Direct Wasm because the
-record-returning decoder is not inlined there. Open.
+Native, `verify(1000000)`, same native command: hand 1,200,242,550, for-in
+1,254,242,553 (it was 2.3x before small leaves called from another module
+were defined inline in the shared native header: each module compiles to its
+own object, so the impl methods were real calls). Clang folds the second read
+of the lead byte in `advance`; Direct Wasm does not, which is the remaining
+28%. A cursor that packs the decoded point with the next offset in one `u64`
+(decode once) is slower on every Wasm engine: Direct Wasm 6368 with shifts,
+6752 with multiplies, 6854 even with the decoder forced inline; Clang Wasm
+2787. Open: Direct Wasm needs to reuse the lead byte load itself.
 
 ## Slices
 
