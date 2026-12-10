@@ -4,7 +4,31 @@ fn is_continuation(byte: u8) -> bool {
     return byte >= 128 and byte <= 191
 }
 
+// Whether every byte is below 128, tested a word at a time. Keys and short
+// texts are usually ASCII; then validation needs no per-byte decoding.
+fn all_ascii(bytes: []u8) -> bool {
+    let n = bytes.len
+    if n >= 8 {
+        mut i: usize = 0
+        while i < n - 8 {
+            if (load_u64_le(bytes, i) & 9259542123273814144) != 0 { return false }
+            i += 8
+        }
+        return (load_u64_le(bytes, n - 8) & 9259542123273814144) == 0
+    }
+    if n >= 4 {
+        return ((load_u32_le(bytes, 0) | load_u32_le(bytes, n - 4)) & 2155905152) == 0
+    }
+    mut i: usize = 0
+    while i < n {
+        if bytes[i] >= 128 { return false }
+        i += 1
+    }
+    return true
+}
+
 export fn validate(bytes: []u8) -> !void {
+    if all_ascii(bytes) { return }
     mut index: usize = 0
     while index < bytes.len {
         let lead = bytes[index]
