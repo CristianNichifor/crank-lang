@@ -226,6 +226,8 @@ class _Rewriter:
             self.creation(node, number)
         for node in calls:
             self.call(node)
+        for node in nodes(self.program.children):
+            node.attrs.pop("escaping_id", None)
         self.rename_attrs()
         self.emit_enums()
         for node in self.decls:
