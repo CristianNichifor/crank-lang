@@ -32,13 +32,26 @@ class PointerAllocationModelTests(unittest.TestCase):
             with self.subTest(fixture=path.name):
                 self.assertEqual(run(path), expected)
 
-    def test_compiled_backends_reject_ptr_of(self):
-        source = FIXTURES / "ptr-of-local.uni"
+    def build(self, source, *options):
         import tempfile
         with tempfile.TemporaryDirectory() as scratch:
-            done = subprocess.run([sys.executable, str(ROOT / "uni.py"), "build", str(source),
-                                   "--target", "native", "-o", scratch],
+            done = subprocess.run([sys.executable, str(ROOT / "uni.py"), "build", str(source), *options, "-o", scratch],
                                   capture_output=True, text=True, cwd=ROOT, timeout=300)
+            program = Path(scratch) / "program"
+            ran = (subprocess.run([str(program)], capture_output=True, text=True, timeout=60)
+                   if done.returncode == 0 and program.exists() else None)
+        return done, ran
+
+    def test_native_matches_the_interpreter(self):
+        for name in ("ptr-of-local", "ptr-of-elements", "ptr-size-of-pointer"):
+            source = FIXTURES / f"{name}.uni"
+            with self.subTest(fixture=name):
+                done, ran = self.build(source, "--target", "native")
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(ran.stdout.split(), run(source))
+
+    def test_direct_wasm_rejects_ptr_of(self):
+        done, _ = self.build(FIXTURES / "ptr-of-local.uni", "--target", "wasm", "--wasm-backend", "direct")
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("E130", done.stdout + done.stderr)
 
