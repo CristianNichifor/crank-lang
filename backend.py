@@ -483,6 +483,9 @@ class CBackend:
             return self.temporary(ty, result)
         if k == "index": return self.place(n) if owns(ty,self.ir.records) else self.temporary(ty, self.place(n))
         if k == "cast":
+            if "target_pointer_words" in n.attrs:
+                # A pointer is one target word: sizeof(void *) is 4 on wasm32, 8 on native.
+                return self.temporary(ty, f"((uni_u64){n.attrs['target_pointer_words']} * (uni_u64)sizeof(void *))")
             v = self.expr(n.children[0]); source = self.ty(n.children[0])
             return self.temporary(ty, self.cast(v, source, ty))
         if k == "prefix":

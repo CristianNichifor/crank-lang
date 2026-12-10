@@ -516,6 +516,8 @@ class FunctionEmitter:
         elif n.kind == "name":
             slot = self.env.get(n.value)
             if type(slot) is int: found = self.__dict__.get("slot_ranges", {}).get(slot)
+        elif n.kind == "cast" and "target_pointer_words" in n.attrs:
+            found = (4 * n.attrs["target_pointer_words"],) * 2
         elif n.kind == "cast":
             found = self.value_range(n.children[0])
         elif n.kind == "binary" and n.value in self.EXACT_OPS:
@@ -575,6 +577,9 @@ class FunctionEmitter:
             return self.literal(n.value, ty, n)
         if n.kind == "name": return local_get(self.env[n.value])
         if n.kind == "cast":
+            if "target_pointer_words" in n.attrs:
+                # wasm32: a pointer is one 4-byte word.
+                return self.literal(4 * n.attrs["target_pointer_words"], ty, n)
             source = n.children[0]
             fits = self.value_range(source) if ty.name in self.INTEGERS else None
             if fits is not None:

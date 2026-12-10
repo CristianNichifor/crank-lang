@@ -332,6 +332,18 @@ def plain_layout(ty):
     return size and (size, size)
 
 
+def pointer_words(ty):
+    """(words, alignment in words) of data made only of raw pointers, or None.
+
+    A pointer is one target word: 4 bytes on wasm32, 8 on native. Its size is
+    therefore a count of words that each backend scales by its own word.
+    """
+    if ty.name == "array" and isinstance(ty.size, int):
+        element = pointer_words(ty.elem)
+        return element and (element[0] * ty.size, element[1])
+    return (1, 1) if ty.name in RAW_POINTER_TYPES else None
+
+
 def plain_pointee(ty):
     """Plain data a raw pointer may address (UNSAFE-MODEL-DESIGN section 5.1)."""
     if not isinstance(ty, Ty): return False
@@ -1836,6 +1848,13 @@ class Checker:
                 n.kind, n.value, n.children, n.attrs = "cast", None, [zero], {"type": result, "raw_address": True}
                 return self.expr(n)
             layout = plain_layout(ty)
+            words = pointer_words(ty) if layout is None else None
+            if words is not None:
+                # Target-sized: each backend scales the word count by its word.
+                count = words[0 if operation == "size_of" else 1]
+                n.kind, n.value, n.children = "cast", None, [Node("literal", n.token, 8 * count)]
+                n.attrs = {"type": Ty("usize"), "target_pointer_words": count}
+                return self.expr(n)
             if layout is None:
                 self.fail("E130", f"ptr.{operation}({ty}) depends on the target layout", args[0])
             value, result = layout[0 if operation == "size_of" else 1], Ty("usize")
