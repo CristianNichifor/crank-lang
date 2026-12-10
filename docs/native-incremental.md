@@ -146,10 +146,13 @@ and every backend job (10 of 10 in the same check, adding a private function
 for a specialization by its function and compile-time arguments
 (`native_build.internal_function_symbol`); the same edit then reran 2 of the
 10 backend jobs (the evaluator and `main`, which inlines its single-call
-`evaluate`). Adding or changing a function that another module calls still
-changes the common header and recompiles every object; the backend cache does
-not help there either, since each object is compiled from a file named by its
-content key and that name is part of the bitcode.
+`evaluate`). Shared function signatures were also all in the common header, so
+adding or changing a function another module calls recompiled every object;
+each unit now declares the shared functions it defines or calls, and the
+common header keeps the layouts, helpers and the declarations the prelude
+itself names. When the common header does change, the backend cache does not
+help: every module's debug info records the header's name and MD5 checksum,
+so its bitcode, and with it the backend key, changes too.
 
 ### Single-call functions across units (implemented)
 
@@ -247,9 +250,10 @@ resolved contents of included headers, including system headers. Include paths
 are resolved afresh each build so a newly shadowed header also invalidates reuse.
 The compiler identity probe and include scan still run in full on every build;
 they run concurrently because neither depends on the other.
-The emitted common header includes all concrete signatures, layouts, access
-helpers and checked-operation helpers. Changing it conservatively invalidates
-every object. A body-only edit that leaves this common header unchanged rebuilds
+The emitted common header includes all layouts, access helpers,
+checked-operation helpers and the declarations of functions the runtime prelude
+names; each unit declares the other shared functions it defines or calls.
+Changing the common header conservatively invalidates every object. A body-only edit that leaves this common header unchanged rebuilds
 only its source module. Temporary names restart per function so earlier function
 body edits do not renumber temporaries in otherwise unchanged modules, and
 internal function symbols are derived from function names (see above), so
@@ -284,9 +288,8 @@ requested artifacts. Linked artifacts are not reused: the system linker also
 reads startup objects, libraries and linker scripts found by search, and resolves
 shared-library dependencies through paths it does not report, so an unchanged
 link cannot be proven without running it. Shared header invalidation is
-deliberately conservative; adding a helper, changing an aggregate layout or
-changing monomorphization order may rebuild modules whose own source bodies did
-not change.
+deliberately conservative; adding a helper or changing an aggregate layout may
+rebuild modules whose own source bodies did not change.
 
 Focused validation:
 
