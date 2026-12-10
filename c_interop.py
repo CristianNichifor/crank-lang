@@ -15,9 +15,11 @@ C_FUNCTION_TYPE = "CFn"
 POINTER_LAYOUT = (8, 8)
 # base:c operations; the import binds the c namespace to these symbols.
 C_INTRINSIC_PREFIX = "@c."
-C_OPERATIONS = ("function_of", "non_null", "null", "size_of", "align_of", "pointer_of", "cast", "read")
+C_OPERATIONS = ("function_of", "non_null", "null", "size_of", "align_of", "pointer_of", "cast", "read",
+                "write", "offset")
 # Operations folded into a cast node that the backend lowers to one C expression.
-C_EXPRESSION_ATTRS = ("c_non_null", "c_pointer_of", "c_cast", "c_read")
+C_EXPRESSION_ATTRS = ("c_non_null", "c_pointer_of", "c_cast", "c_read", "c_write", "c_offset")
+_UNSAFE_OPERATIONS = ("pointer_of", "cast", "read", "write", "offset")
 _C_FIELD_SCALARS = frozenset(_SCALAR_LAYOUT) - {"isize", "usize"}
 _C_SCALAR_NAMES = {"i8": "int8_t", "i16": "int16_t", "i32": "int32_t", "i64": "int64_t",
                    "u8": "uint8_t", "u16": "uint16_t", "u32": "uint32_t", "u64": "uint64_t",
@@ -290,7 +292,7 @@ def c_struct_definitions(c_records):
 def check_unsafe_c_operation(checker, n, operation, args, c_records):
     """c.pointer_of(slice), c.cast(p, U), c.read(p): unsafe, one C expression each."""
     from frontend import type_operand, plain_pointee
-    arity = 2 if operation == "cast" else 1
+    arity = 2 if operation in ("cast", "write", "offset") else 1
     if len(args) != arity:
         checker.fail("E108", f"c.{operation} expects {arity} argument{'s' if arity > 1 else ''}", n)
     if not checker.unsafe_depth:
@@ -321,10 +323,23 @@ def check_unsafe_c_operation(checker, n, operation, args, c_records):
         n.attrs = {"type": result, "c_cast": True}
         return result
     if pointer.name in NULLABLE_POINTER_TYPES:
-        checker.fail("E218", f"c.read of {pointer}: test it with try c.non_null first", args[0])
+        checker.fail("E218", f"c.{operation} of {pointer}: test it with try c.non_null first", args[0])
     pointee = pointer.args[0]
+    if operation == "offset":
+        # Unchecked element arithmetic: in bounds or one past is the author's contract (U4).
+        checker.expect_type(Ty("i64"), checker.expr(args[1]), args[1])
+        n.kind, n.value, n.children = "cast", None, [args[0], args[1]]
+        n.attrs = {"type": pointer, "c_offset": True}
+        return pointer
     if pointee.name == "Opaque" or (c_records.get(pointee.name) and c_records[pointee.name].attrs.get("c_opaque")):
         checker.fail("E370", f"c.read cannot load {pointee}: it has no size", args[0])
+    if operation == "write":
+        if pointer.name not in WRITABLE_POINTER_TYPES:
+            checker.fail("E103", f"c.write needs a MutPtr, found {pointer}", args[0])
+        checker.expect_type(pointee, checker.expr(args[1]), args[1])
+        n.kind, n.value, n.children = "cast", None, [args[0], args[1]]
+        n.attrs = {"type": VOID, "c_write": True, "pointee": pointee}
+        return VOID
     n.kind, n.value, n.children = "cast", None, [args[0]]
     n.attrs = {"type": pointee, "c_read": True}
     return pointee
@@ -334,7 +349,7 @@ def check_c_operation(checker, n, operation, args):
     """Check a base:c call: c.null(T), c.non_null(p), c.function_of(name)."""
     from frontend import type_operand, plain_pointee
     c_records = c_layout_records(checker.records)
-    if operation in ("pointer_of", "cast", "read"):
+    if operation in _UNSAFE_OPERATIONS:
         return check_unsafe_c_operation(checker, n, operation, args, c_records)
     if len(args) != 1:
         checker.fail("E108", f"c.{operation} expects 1 argument", n)

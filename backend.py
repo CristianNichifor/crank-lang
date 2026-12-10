@@ -454,6 +454,14 @@ class CBackend:
             return f"(({self.ctype(n.attrs['type'])})({source}.data))"
         if k == "cast" and n.attrs.get("c_cast"):
             return f"(({self.ctype(n.attrs['type'])})({self.expr(n.children[0])}))"
+        if k == "cast" and n.attrs.get("c_write"):
+            pointee = n.attrs["pointee"]
+            pointer, value = self.expr(n.children[0]), self.expr(n.children[1])
+            self.line(f"*({self.ctype(pointee)} *)({pointer}) = {value};")
+            return "0"
+        if k == "cast" and n.attrs.get("c_offset"):
+            pointer, count = self.expr(n.children[0]), self.expr(n.children[1])
+            return f"(({self.ctype(n.attrs['type'])})({pointer}) + ({count}))"
         if k == "cast" and n.attrs.get("c_read"):
             pointee = n.attrs["type"]
             pointer = self.expr(n.children[0])
