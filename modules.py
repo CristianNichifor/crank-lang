@@ -8,7 +8,7 @@ from collections import OrderedDict
 import copy
 import hashlib
 import re
-from frontend import Parser, Checker, Node, Ty, Fault, Diagnostic, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT
+from frontend import BOOL, Parser, Checker, Node, Ty, Fault, Diagnostic, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT
 
 _RESERVED_NAME = re.compile(r"m\d+__")
 
@@ -138,6 +138,8 @@ class ModuleLoader:
         self.stable_identities = stable_identities
         self.modules = {}
         self.core_only = {}
+        self.exported_constants = {}
+        self.exported_aliases = {}
         self.active = []
         self.units = []
         self.sources = {}
@@ -222,6 +224,10 @@ class ModuleLoader:
             for name, node in decls.items()
         }
         public = {name:renamed[name] for name,n in decls.items() if n.attrs.get("export")}
+        exported_constants = program.attrs.get("exported_constants", {})
+        for name in (*exported_constants, *program.attrs.get("exported_aliases", {})):
+            public[name] = f"@constant_{index}_{name}"
+        self.exported_constants[path] = exported_constants
         in_core = bundled_core(path)
         for n in decls.values():
             if n.attrs.get("export_core") and not in_core:
@@ -235,7 +241,7 @@ class ModuleLoader:
                 self.enums.add(renamed[name])
         self.modules[path] = public
         self.active.append(path)
-        imported = {}
+        imported = {}; constant_imports = {}; alias_imports = {}
         for n in program.children:
             if n.kind != "import": continue
             match = re.fullmatch(r"([A-Za-z_][\w.]*)\.\{([A-Za-z_][\w,]*)\};?", n.value)
@@ -247,11 +253,19 @@ class ModuleLoader:
                 if name not in symbols: self.error("E204", f"{name} is not exported by {module_name}", n.token)
                 if not in_core and name in self.core_only[Path(target).resolve()]:
                     self.error("E204", f"{name} is exported by {module_name} only to core.* modules", n.token)
-                if name in imported or name in renamed: self.error("E104", f"Import conflicts with declaration {name}", n.token)
-                imported[name] = symbols[name]
+                if name in imported or name in renamed or name in constant_imports or name in alias_imports:
+                    self.error("E104", f"Import conflicts with declaration {name}", n.token)
+                resolved_target = Path(target).resolve()
+                if name in self.exported_constants.get(resolved_target, {}):
+                    constant_imports[name] = self.exported_constants[resolved_target][name]
+                elif name in self.exported_aliases.get(resolved_target, {}):
+                    alias_imports[name] = self.exported_aliases[resolved_target][name]
+                else: imported[name] = symbols[name]
         mapping = {**imported, **renamed}
         def ty(t, context, parameters, strict=False, argument=False):
             if not isinstance(t,Ty): return t
+            if t.name in alias_imports and t.name not in parameters and t.elem is None and t.size is None and not t.args:
+                return alias_imports[t.name]
             name = t.name if t.name in parameters else mapping.get(t.name, t.name)
             known = (t.name in parameters or t.name in mapping or t.name in TYPES | {"IO"}
                      or t.elem is not None)
@@ -261,6 +275,9 @@ class ModuleLoader:
             element = ty(t.elem, context, parameters, strict, argument)
             args = tuple(ty(arg, context, parameters, strict, argument=True) for arg in t.args)
             return Ty(name, element, t.size, args)
+        # An exported alias names its target in this module's spelling.
+        self.exported_aliases[path] = {name: ty(target, program, frozenset())
+                                       for name, target in program.attrs.get("exported_aliases", {}).items()}
         def check_applied_operand(operand, parameters):
             if operand.kind == "call":
                 head = operand.children[0]
@@ -290,6 +307,10 @@ class ModuleLoader:
                     n.value not in mapping and n.value != "IO"):
                 self.error("E102", f"Unknown record {n.value} in this module", n.token)
             if n.kind in {"fn","foreign_allocator","type","context","enum","record"}: n.value=mapping.get(n.value,n.value)
+            if n.kind == "name" and n.value in constant_imports and n.value not in mapping:
+                value, constant_type = constant_imports[n.value]
+                n.kind, n.value, n.children = "literal", value, []
+                if constant_type != BOOL: n.attrs["constant_type"] = constant_type
             if n.kind == "name": n.value=mapping.get(n.value,n.value)
             if strict and not entry and n.kind == "arm" and n.attrs["enum"] not in mapping and n.attrs["enum"] not in parameters:
                 self.error("E102", f"Unknown enum {n.attrs['enum']} in this module", n.token)

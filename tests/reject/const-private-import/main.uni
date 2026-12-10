@@ -1,0 +1,3 @@
+import lib.{HIDDEN}
+
+fn main() { print(HIDDEN) }

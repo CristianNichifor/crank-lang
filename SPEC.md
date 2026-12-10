@@ -259,8 +259,11 @@ cleanup. See [operational contract](docs/OPERATIONAL-CONTRACT.md).
 integer type or `bool`; the initialiser uses literals, other constants and
 arithmetic, folded by the compiler with checked semantics, so a constant never
 fails at run time and emits no initialiser code. A reference reads as a literal
-of that value: it is context-typed like any literal and usable as an array
-length. Constants are private to their module. Errors: E705 initialiser or type
+of that value with the declared type `T` (so `let x = BIG` has type `T`, and
+a use where another type is expected is E103), and an integer constant is
+usable as an array length. Constants and aliases are private to their module
+unless declared with `export`; an importer names them in a selective import
+like any other export. Errors: E705 initialiser or type
 not constant, E706 overflow, division by zero or shift out of range, E707 cycle,
 E708 owning or capability type. A local binding of the same name shadows it.
 

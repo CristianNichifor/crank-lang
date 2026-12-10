@@ -501,7 +501,7 @@ def _evaluate_constant(node, ty, values, evaluate):
     return value
 
 
-def resolve_aliases_and_constants(nodes, diagnostics):
+def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
     """Replace transparent type aliases and module constants in one module.
 
     Aliases are substituted into every type; constant references become
@@ -603,6 +603,15 @@ def resolve_aliases_and_constants(nodes, diagnostics):
     for node in kept:
         try: rewrite(node, frozenset())
         except Fault as e: diagnostics.append(e.diagnostic)
+    if exports is not None:
+        # Importers read exported constants as typed literals and exported
+        # aliases as their target type; nothing reaches a backend.
+        constants = {name: (values[name], declarations[name].attrs["type"]) for name, node in declarations.items()
+                     if node.attrs.get("export") and name in values}
+        aliases = {name: resolved_aliases[name] for name, node in aliases.items()
+                   if node.attrs.get("export") and name in resolved_aliases}
+        if constants: exports["exported_constants"] = constants
+        if aliases: exports["exported_aliases"] = aliases
     return kept
 
 
@@ -689,9 +698,12 @@ class Parser:
                 nodes.append(Node("error", e.diagnostic.token))
                 if self.pos == start: self.take()
                 while self.t.kind != "eof" and self.t.text not in {"fn", "extern", "export", "type", "enum", "context", "test", "module", "import", "keypolicy", "const"}: self.take()
+        exports = {}
         if any(n.kind in _MODULE_CONSTANT_KINDS for n in nodes):
-            nodes = resolve_aliases_and_constants(nodes, self.diagnostics)
-        return Node("program", self.tokens[0], children=nodes)
+            nodes = resolve_aliases_and_constants(nodes, self.diagnostics, exports)
+        program = Node("program", self.tokens[0], children=nodes)
+        if exports: program.attrs.update(exports)
+        return program
     def decl(self):
         t = self.take()
         if t.text == "keypolicy":
@@ -709,7 +721,7 @@ class Parser:
                 if scope.text != "core": raise Fault("E002", "The only export scope is export(core)", scope)
                 self.expect(")")
             n = self.decl()
-            if n.kind not in {"fn", "foreign_allocator", "type", "context", "enum"}: raise Fault("E002", "Only functions, allocator descriptors, types, enums, and contexts can be exported", t)
+            if n.kind not in {"fn", "foreign_allocator", "type", "context", "enum", "const", "type_alias"}: raise Fault("E002", "Only functions, allocator descriptors, types, enums, contexts, constants and type aliases can be exported", t)
             n.attrs["export"] = True
             if scope is not None:
                 if n.kind != "fn": raise Fault("E002", "Only functions can use export(core)", t)

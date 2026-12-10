@@ -9,7 +9,7 @@ import unittest
 from frontend import compile_source
 
 ROOT = Path(__file__).resolve().parent.parent
-FIXTURE = ROOT / "tests/pass/const-alias.uni"
+FIXTURES = (ROOT / "tests/pass/const-alias.uni", ROOT / "tests/pass/const-export/main.uni")
 REJECTS = {
     "const-call-initialiser.uni": "E705",
     "const-string-type.uni": "E705",
@@ -41,7 +41,16 @@ class ConstantAliasTests(unittest.TestCase):
         self.assertEqual((returned.kind, returned.value), ("literal", 3))
 
     @unittest.skipUnless(shutil.which("clang") and shutil.which("node"), "needs clang and node")
-    def test_fixture_agrees_on_four_backends(self):
+    def test_fixtures_agree_on_four_backends(self):
+        for fixture in FIXTURES:
+            with self.subTest(fixture.name):
+                self.check_four_backends(fixture)
+
+    def test_private_constant_is_not_importable(self):
+        checked = run(sys.executable, "uni.py", "check", ROOT / "tests/reject/const-private-import/main.uni")
+        self.assertIn("E204", checked.stdout + checked.stderr)
+
+    def check_four_backends(self, FIXTURE):
         with tempfile.TemporaryDirectory() as temp:
             interpreter = run(sys.executable, "uni.py", "run", FIXTURE)
             self.assertEqual(interpreter.returncode, 0, interpreter.stdout + interpreter.stderr)
