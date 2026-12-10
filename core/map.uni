@@ -458,7 +458,7 @@ export fn add_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key: []u8,
 // copied into the map's key buffer and the buffer is consumed: it is dropped on
 // return, and validation, duplicate and allocation errors drop the value once.
 export fn add_bytes_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key: Buffer(u8), value: V) -> !void {
-    let bytes = key.view()
+    let bytes = key[0..]
     try validate(bytes)
     let h = hash_bytes_unstable(bytes)
     let b = slot(map.active, h)
