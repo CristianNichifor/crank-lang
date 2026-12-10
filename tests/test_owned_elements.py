@@ -254,6 +254,11 @@ export fn probe()->usize {let n=keep() catch 1 return n*10+(live_allocations() a
         self.assertTrue(replaced)
         for node in replaced:
             self.assertIn(arena, node.attrs.get('replaced_arena_roots', ()))
+        # regrow destroys the caller's old owner: its calls are destruction points.
+        calls = [n for n in walk(ir.functions['run']) if n.kind == 'call' and n.children[0].value == 'regrow']
+        self.assertEqual(len(calls), 2)
+        for node in calls:
+            self.assertIn(arena, node.attrs.get('replaced_arena_roots', ()))
         # A replacement after its Arena was invalidated is refused.
         with self.assertRaises(Fault) as caught:
             ArenaCleanupVerifier(ir).replace(replaced[0], set())
