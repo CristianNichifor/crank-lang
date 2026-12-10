@@ -1818,10 +1818,11 @@ class Checker:
             return closures_escaping.check_creation(self, n)
         if callee.kind == "name" and any(callee.value in scope for scope in self.scopes):
             binding = self.lookup(callee.value, callee)
-            if binding.ty.name == "fn" and binding.ty.size == "own":
+            owned = binding.ty.elem if binding.ty.name == "ref" and binding.ty.elem is not None else binding.ty
+            if owned.name == "fn" and owned.size == "own":
                 import closures_escaping
-                callee.attrs["resolved"] = binding.ty
-                return closures_escaping.check_own_call(self, n, binding.ty)
+                callee.attrs["resolved"] = owned
+                return closures_escaping.check_own_call(self, n, owned)
             if is_function_type(binding.ty):
                 callee.attrs["resolved"] = binding.ty
                 return self.indirect_call(n, binding.ty)

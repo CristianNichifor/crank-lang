@@ -28,6 +28,7 @@ DIRECT_REQUIRED = {
     "examples/config-arena-report.uni", "tests/pass/arena-collections.uni", "tests/pass/config-arena.uni",
     "examples/arena-bytebuf.uni",
     "examples/closures-escaping.uni", "examples/closures-escaping-move.uni",
+    "examples/closures-escaping-fields.uni",
     "examples/freestanding-kernel.uni", "examples/bounded-memory.uni",
     "examples/expression-evaluator.uni", "examples/packet-report.uni",
     "tests/pass/private-runtime-names.uni",
