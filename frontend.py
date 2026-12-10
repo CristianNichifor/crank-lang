@@ -453,6 +453,155 @@ def lex(source, *, symbols=None, file="", _view=None):
     significant_symbols.append(NO_SYMBOL)
     return tokens, diagnostics
 
+
+_MODULE_CONSTANT_KINDS = frozenset({"const", "type_alias"})
+_CONSTANT_OWNING_NAMES = frozenset({"buffer", "ByteBuf", "Slab", "IO"}) | ALLOCATOR_TYPES
+
+
+def _evaluate_constant(node, ty, values, evaluate):
+    """Fold a constant initialiser with checked semantics in type ty."""
+    kind = node.kind
+    if kind == "literal" and type(node.value) in (int, bool):
+        value = node.value
+    elif kind == "name" and node.value in values:
+        value = evaluate(node.value, node)
+    elif kind == "prefix" and node.value == "-" and len(node.children) == 1:
+        value = -_evaluate_constant(node.children[0], ty, values, evaluate)
+    elif kind == "binary" and len(node.children) == 2:
+        left = _evaluate_constant(node.children[0], ty, values, evaluate)
+        right = _evaluate_constant(node.children[1], ty, values, evaluate)
+        op = node.value
+        if type(left) is bool or type(right) is bool:
+            if type(left) is not type(right) or op not in {"and", "or", "==", "!="}:
+                raise Fault("E705", f"Operator {op} is not a constant bool operation", node.token)
+            value = {"and": left and right, "or": left or right, "==": left == right, "!=": left != right}[op]
+            return value
+        if op in {"/", "%"} and right == 0:
+            raise Fault("E706", "Constant evaluation divides by zero", node.token)
+        if op in {"==", "!=", "<", ">", "<=", ">="}:
+            raise Fault("E705", "A comparison does not produce a constant of an integer type", node.token)
+        if op in {"<<", ">>"} and not 0 <= right < (64 if ty.name in {"i64", "u64", "usize"} else 8 if ty.name == "u8" else 32):
+            raise Fault("E706", f"Constant shift by {right} is outside {ty}", node.token)
+        if op == "/": value = abs(left) // abs(right) * (1 if (left < 0) == (right < 0) else -1)
+        elif op == "%": value = left - right * (abs(left) // abs(right) * (1 if (left < 0) == (right < 0) else -1))
+        elif op in {"+", "-", "*", "&", "|", "^", "<<", ">>"}:
+            value = {"+": left + right, "-": left - right, "*": left * right, "&": left & right,
+                     "|": left | right, "^": left ^ right, "<<": left << right, ">>": left >> right}[op]
+        else:
+            raise Fault("E705", f"Operator {op} is not allowed in a constant", node.token)
+    else:
+        raise Fault("E705", "A constant initialiser takes literals, other constants and arithmetic only", node.token)
+    if type(value) is int:
+        if ty == BOOL: raise Fault("E705", "A bool constant needs a bool initialiser", node.token)
+        low, high = _INTEGER_RANGES[ty.name]
+        if not low <= value <= high:
+            raise Fault("E706", f"Constant evaluation gives {value}, outside {ty}", node.token)
+    elif ty != BOOL:
+        raise Fault("E705", f"A {ty} constant needs an integer initialiser", node.token)
+    return value
+
+
+def resolve_aliases_and_constants(nodes, diagnostics):
+    """Replace transparent type aliases and module constants in one module.
+
+    Aliases are substituted into every type; constant references become
+    literals, so no initialiser code reaches a backend.
+    """
+    aliases = {n.value: n for n in nodes if n.kind == "type_alias"}
+    declarations = {n.value: n for n in nodes if n.kind == "const"}
+    resolved_aliases, resolving = {}, []
+
+    def alias(name, token):
+        if name in resolved_aliases: return resolved_aliases[name]
+        if name in resolving:
+            raise Fault("E709", f"Type alias {name} refers to itself", token)
+        resolving.append(name)
+        try: resolved_aliases[name] = substitute_type(aliases[name].attrs["type"], aliases[name].token)
+        finally: resolving.pop()
+        return resolved_aliases[name]
+
+    values, evaluating = {}, []
+
+    def evaluate(name, site):
+        if name in values: return values[name]
+        if name in evaluating:
+            raise Fault("E707", f"Constant {name} depends on itself", site.token)
+        declaration = declarations[name]
+        evaluating.append(name)
+        try:
+            values[name] = _evaluate_constant(declaration.children[0], declaration.attrs["type"], declarations, evaluate)
+        finally: evaluating.pop()
+        return values[name]
+
+    def substitute_type(ty, token):
+        if not isinstance(ty, Ty): return ty
+        if ty.name in aliases and ty.elem is None and ty.size is None and not ty.args:
+            return alias(ty.name, token)
+        elem = substitute_type(ty.elem, token) if ty.elem is not None else None
+        args = tuple(substitute_type(a, token) for a in ty.args)
+        size = ty.size
+        if isinstance(size, affine.Affine) and size.symbols & declarations.keys():
+            mapping = {}
+            for symbol in size.symbols & declarations.keys():
+                if declarations[symbol].attrs["type"] == BOOL:
+                    raise Fault("E705", f"Constant {symbol} is not an integer", token)
+                mapping[symbol] = evaluate(symbol, declarations[symbol])
+            size = size.substitute(mapping, token)
+            if not size.symbols: size = size.constant
+        if elem is ty.elem and args == ty.args and size is ty.size: return ty
+        return Ty(ty.name, elem, size, args)
+
+    for name, declaration in aliases.items():
+        try:
+            if name in TYPES or name in declarations: raise Fault("E709", f"Type alias {name} redeclares a name", declaration.token)
+            alias(name, declaration.token)
+        except Fault as e: diagnostics.append(e.diagnostic)
+    for name, declaration in declarations.items():
+        try:
+            ty = substitute_type(declaration.attrs["type"], declaration.token)
+            declaration.attrs["type"] = ty
+            if ty.name in _CONSTANT_OWNING_NAMES or ty.name in {"slice", "ref"}:
+                raise Fault("E708", f"A constant cannot hold the owning or capability type {ty}", declaration.token)
+            if ty != BOOL and ty.name not in _INTEGER_NAMES or is_id(ty):
+                raise Fault("E705", f"Constants of type {ty} are not supported; use an integer or bool", declaration.token)
+            evaluate(name, declaration)
+        except Fault as e: diagnostics.append(e.diagnostic)
+
+    def rewrite(value, shadowed):
+        if isinstance(value, Ty): return substitute_type(value, None)
+        if isinstance(value, list):
+            scope = shadowed
+            out = []
+            for item in value:
+                out.append(rewrite(item, scope))
+                if isinstance(item, Node) and item.kind in {"bind", "param"} and item.value in values:
+                    scope = scope | {item.value}
+            return out
+        if isinstance(value, tuple): return tuple(rewrite(v, shadowed) for v in value)
+        if isinstance(value, dict): return {k: rewrite(v, shadowed) for k, v in value.items()}
+        if not isinstance(value, Node): return value
+        node = value
+        if node.kind == "name" and node.value in values and node.value not in shadowed:
+            # A constant reads as its literal value: context-typed like any
+            # literal, already range-checked against its declared type.
+            node.kind, node.value, node.children = "literal", values[node.value], []
+            return node
+        inner = shadowed
+        if node.kind == "fn":
+            inner = shadowed | {p.value for p in node.attrs.get("params", ()) if p.value in values}
+        if node.kind == "for" and node.value in values: inner = shadowed | {node.value}
+        if node.attrs.get("payload_name") in values: inner = shadowed | {node.attrs["payload_name"]}
+        node.children = rewrite(node.children, inner)
+        node.attrs = rewrite(node.attrs, inner)
+        return node
+
+    kept = [n for n in nodes if n.kind not in _MODULE_CONSTANT_KINDS]
+    for node in kept:
+        try: rewrite(node, frozenset())
+        except Fault as e: diagnostics.append(e.diagnostic)
+    return kept
+
+
 class Parser:
     PRECEDENCE = {"catch": 1, "or": 2, "and": 3, "|": 4, "^": 5, "&": 6,
                   "==": 7, "!=": 7, "<": 8, ">": 8, "<=": 8, ">=": 8,
@@ -535,7 +684,9 @@ class Parser:
                 self.diagnostics.append(e.diagnostic)
                 nodes.append(Node("error", e.diagnostic.token))
                 if self.pos == start: self.take()
-                while self.t.kind != "eof" and self.t.text not in {"fn", "extern", "export", "type", "enum", "context", "test", "module", "import", "keypolicy"}: self.take()
+                while self.t.kind != "eof" and self.t.text not in {"fn", "extern", "export", "type", "enum", "context", "test", "module", "import", "keypolicy", "const"}: self.take()
+        if any(n.kind in _MODULE_CONSTANT_KINDS for n in nodes):
+            nodes = resolve_aliases_and_constants(nodes, self.diagnostics)
         return Node("program", self.tokens[0], children=nodes)
     def decl(self):
         t = self.take()
@@ -575,8 +726,16 @@ class Parser:
                 self.accept(","); self.accept(";")
             self.expect("}")
             return Node("enum",t,name,variants,attrs)
+        if t.text == "const":
+            name = self.ident()
+            self.expect(":"); ty = self.typ(); self.expect("=")
+            value = self.expr(); self.accept(";")
+            return Node("const", name, name.text, [value], {"type": ty})
         if t.text in {"type", "context"}:
             name = self.ident().text
+            if t.text == "type" and self.accept("="):
+                target = self.typ(); self.accept(";")
+                return Node("type_alias", t, name, attrs={"type": target})
             attrs = self.type_parameters() if t.text == "type" else {}
             self.expect("{")
             fields = []

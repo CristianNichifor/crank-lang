@@ -1,0 +1,34 @@
+const WIDTH: i32 = 8
+const AREA: i32 = WIDTH * WIDTH - 1
+const BIG: i64 = 1 << 40
+const SMALL: u8 = 200 + 55
+const ENABLED: bool = true
+const NEGATIVE: i32 = -17 / 5
+type Row = [WIDTH]i32
+type Wide = i64
+
+fn sum(row: Row) -> i32 {
+    mut total: i32 = 0
+    for value in row { total = total + value }
+    return total
+}
+
+fn widen(value: Wide) -> Wide { return value + BIG }
+
+fn shadow(WIDTH: i32) -> i32 { return WIDTH + 1 }
+
+fn main() {
+    let row: Row = [WIDTH]i32 {1, 2, 3, 4, 5, 6, 7, AREA}
+    assert_eq(sum(row), 91)
+    assert_eq(widen(2), 1099511627778)
+    let byte: u8 = SMALL
+    assert_eq(byte, 255)
+    assert_eq(NEGATIVE, -3)
+    assert_eq(shadow(1), 2)
+    let AREA = 5
+    assert_eq(AREA, 5)
+    mut flag = false
+    if ENABLED { flag = true }
+    assert(flag)
+    print(sum(row) + shadow(WIDTH) * 1000)
+}
