@@ -377,7 +377,7 @@ SPEC.md when its slice lands:
 
 E760-E769 have no user on any `origin` branch (checked with
 `git grep -E "E76[0-9]"` over every remote branch on 2026-12-10).
-E760-E761 belong to the trap handler, KERNEL-SUITABILITY.md takes
+E750-E751 belong to the trap handler, KERNEL-SUITABILITY.md takes
 E720-E739 and LANGUAGE-GAPS.md E700-E719. This design takes E760-E769;
 the registry is not edited here.
 
