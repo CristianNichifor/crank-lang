@@ -1,5 +1,7 @@
 module base.atomic
 
+import base.wrapping.{sum}
+
 // Single-threaded S1 surface of docs/ATOMICS-DESIGN.md section 3. With no
 // threads, every ordering is equivalent to a plain access, so these bodies
 // are the reference semantics for all four backends.
@@ -44,13 +46,8 @@ export fn compare_exchange(comptime T: Type, target: mut Cell(T), expected: T, d
     return Exchanged(T) { swapped: false, observed: observed }
 }
 
-export fn wrapping_add(target: mut Cell(u64), value: u64, order: Order) -> u64 {
+export fn wrapping_add(comptime T: Type, target: mut Cell(T), value: T, order: Order) -> T {
     let previous = target.value
-    // Two's-complement wrap without the u64 intrinsic, which this name shadows.
-    if value > 18446744073709551615 - previous {
-        target.value = value - (18446744073709551615 - previous) - 1
-    } else {
-        target.value = previous + value
-    }
+    target.value = sum(T, previous, value)
     return previous
 }
