@@ -186,14 +186,18 @@ class GenericData:
         pending = list(program.children)
         while pending:
             node = pending.pop()
+            attrs = node.attrs
+            if not attrs:  # most expression nodes carry no attributes
+                pending.extend(node.children)
+                continue
             for key in ("type", "return", "key_policy_type"):
-                ty = node.attrs.get(key)
+                ty = attrs.get(key)
                 if ty is not None:
                     require_fit(*depth(ty), node)
             pending.extend(node.children)
             for key in ("params", "body", "else", "arms"):
-                pending.extend(node.attrs.get(key, ()))
-            pending.extend(node.attrs.get("fields", {}).values())
+                pending.extend(attrs.get(key, ()))
+            pending.extend(attrs.get("fields", {}).values())
 
     def source_name(self, declaration):
         return self.program.attrs.get("type_spellings", {}).get(declaration.value, declaration.value)
@@ -269,10 +273,11 @@ class GenericData:
         if node.kind == "fn":
             symbolic = {p.value for p in node.attrs["params"]
                         if p.attrs["comptime"] and p.attrs["type"] == Ty("Type")}
-        for key in ("type", "return", "key_policy_type"):
-            ty = node.attrs.get(key)
-            if ty is not None:
-                node.attrs[key] = self.resolve(ty, node, {}, symbolic)
+        if node.attrs:  # most expression nodes carry no attributes
+            for key in ("type", "return", "key_policy_type"):
+                ty = node.attrs.get(key)
+                if ty is not None:
+                    node.attrs[key] = self.resolve(ty, node, {}, symbolic)
         if node.kind == "record":
             instance = node.attrs.pop("instance_type", None)
             if instance is not None or node.value in self.templates:
@@ -291,6 +296,8 @@ class GenericData:
             self.rewrite_call(node, symbolic)
         for child in node.children:
             self.rewrite(child, symbolic)
+        if not node.attrs:
+            return
         for key in ("params", "body", "else", "arms"):
             for child in node.attrs.get(key, ()):
                 self.rewrite(child, symbolic)
