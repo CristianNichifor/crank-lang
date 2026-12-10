@@ -44,6 +44,9 @@ __int128 __multi3(__int128 a, __int128 b) {
 #endif"""
 PYCTYPES = {"i32": ctypes.c_int32, "u32": ctypes.c_uint32, "i64": ctypes.c_int64, "u64": ctypes.c_uint64, "usize": ctypes.c_uint64, "u8": ctypes.c_uint8, "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
 
+ALWAYS_INLINE = "static inline __attribute__((always_inline)) "
+
+
 class CBackend:
     def __init__(self, checker, *, profile="hosted", _function_emission_reuse=None,
                  _owned_lowering=False):
@@ -217,7 +220,7 @@ class CBackend:
         if linkage and self.small_fallible_leaf(fn):
             # Inlined, the caller's try tests the callee's own failure
             # condition, and no status word or error slot is written.
-            linkage = "static inline __attribute__((always_inline)) "
+            linkage = ALWAYS_INLINE
         result = self.ctype(fn.attrs['return'])
         if fn.value in self.internal_results:
             result = "uni_istatus" if fn.attrs['return'].elem == VOID else f"UNI_IRES({result})"
@@ -1575,12 +1578,15 @@ class CBackend:
                     for _, body, _ in other_parts:
                         shared |= referenced(body) & owned
         def native_linkage(fn, text):
-            text = text.removeprefix("static inline ").removeprefix("static ")
+            # Only a unit-local copy can be forced inline; a symbol another
+            # unit links against keeps an ordinary definition.
+            forced = text.startswith(ALWAYS_INLINE)
+            text = text.removeprefix(ALWAYS_INLINE).removeprefix("static inline ").removeprefix("static ")
             if fn.value in self.external_functions:
                 return text
             if fn.value in shared:
                 return '__attribute__((visibility("hidden"))) ' + text
-            return "static " + text
+            return (ALWAYS_INLINE if forced else "static ") + text
         native_signatures = [native_linkage(fn, signature)
                              for fn, signature in zip(self.ir.functions.values(), signatures)
                              if fn.value in shared]
