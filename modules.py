@@ -223,6 +223,17 @@ class ModuleLoader:
         }
         public = {name:renamed[name] for name,n in decls.items() if n.attrs.get("export")}
         in_core = bundled_core(path)
+        if in_core and Path(path).name == "host.uni":
+            # Host tokens are affine without owning storage (ownership.affine).
+            for n in decls.values():
+                if n.kind == "type": n.attrs["capability"] = True
+                n.attrs["capability_module"] = True
+            self.host_symbols = dict(renamed)
+        if in_core:
+            # Bundled core.* functions may reach the host streams directly:
+            # their Stream argument, not the IO context, carries the authority.
+            for n in decls.values():
+                if n.kind == "fn": n.attrs["core_module"] = True
         for n in decls.values():
             if n.attrs.get("export_core") and not in_core:
                 self.error("E002", "export(core) is only allowed in bundled core.* modules", n.token)
@@ -377,11 +388,39 @@ class ModuleLoader:
             if n.kind not in {"module","import"}: self.units.append(n)
         self.active.pop()
         return public
+    def adapt_entry(self):
+        """Mint the Host token: main(host: Host) becomes main() with a minted local.
+
+        The adapter is the only caller of core.host.mint outside core.*, so every
+        backend sees an ordinary record value and no token exists without main.
+        """
+        host = getattr(self, "host_symbols", {})
+        for unit in self.units:
+            if unit.kind != "fn" or unit.value != "main" or unit.attrs.get("module_id", 0) != 0:
+                continue
+            params = unit.attrs["params"]
+            if not params: return
+            p = params[0]
+            if (len(params) != 1 or "Host" not in host or p.attrs["type"] != Ty(host["Host"])
+                    or p.attrs.get("comptime")):
+                self.error("E143", "main takes no parameters or exactly (host: Host) from core.host", p.token,
+                           "Declare fn main() or fn main(host: Host).")
+            minted = Parser(f"fn m() {{ let {p.value} = {host['mint']}() }}").program().children[0].children[0]
+            from frontend import expression_children
+            def restamp(n):
+                n.token = p.token
+                for c in expression_children(n): restamp(c)
+                for c in n.children: restamp(c)
+            restamp(minted)
+            unit.attrs["params"] = []
+            unit.children.insert(0, minted)
+            return
     def discover(self, path):
         """Resolve and rewrite fresh module trees without running the checker."""
         from compiler_profile import phase
         with phase("resolution"):
             self.visit(path,entry=True)
+            self.adapt_entry()
         token = self.units[0].token if self.units else Parser("").t
         program=Node("program",token,children=self.units)
         if any(node.attrs.get("type_params") for node in self.units):
