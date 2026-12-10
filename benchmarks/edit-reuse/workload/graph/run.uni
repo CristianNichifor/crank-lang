@@ -1,11 +1,11 @@
 module workload.graph.run
 import parser.{parse}
 import analysis.{has_cycle}
-import model.{node_count,edge_count}
+import model.{node_count, edge_count}
 
 // b'a -> b\na -> b\nb->c\nx->x\n'
 export fn graph_digest() -> !u64 {
-    let graph = try parse([24]u8 {97,32,45,62,32,98,10,97,32,45,62,32,98,10,98,45,62,99,10,120,45,62,120,10})
+    let graph = try parse([24]u8 {97, 32, 45, 62, 32, 98, 10, 97, 32, 45, 62, 32, 98, 10, 98, 45, 62, 99, 10, 120, 45, 62, 120, 10})
     let cycle = try has_cycle(graph)
     mut digest: u64 = node_count(graph) as u64 * 100 + edge_count(graph) as u64 * 10
     if cycle { digest += 1 }
