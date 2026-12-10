@@ -356,17 +356,19 @@ value. Each operation checks, and raises a runtime fault on failure:
 
 | Trap | Condition |
 | --- | --- |
-| R020 | access through null or a pointer with no allocation |
-| R021 | access or `offset` outside the allocation (P1, P3) |
-| R022 | access after the allocation ended (P2) |
-| R023 | misaligned `read`/`write`/`slice_from_raw` (U7), using the target layout selected for the run |
-| R024 | read of an unwritten byte (I1) or invalid `bool` (I2) |
-| R025 | raw access that conflicts with a live checked loan (A1, A2) |
+| R030 | access through null or a pointer with no allocation |
+| R031 | access or `offset` outside the allocation (P1, P3) |
+| R032 | access after the allocation ended (P2) |
+| R033 | misaligned `read`/`write`/`slice_from_raw` (U7), using the target layout selected for the run |
+| R034 | read of an unwritten byte (I1) or invalid `bool` (I2) |
+| R035 | raw access that conflicts with a live checked loan (A1, A2) |
 
-R025 reuses the dynamic lend check that `docs/CONCURRENCY-DESIGN.md`
+R035 reuses the dynamic lend check that `docs/CONCURRENCY-DESIGN.md`
 section 5.4 specifies as a test oracle. Trap codes in the tree are R001-R006,
-R010 and R099 (`runtime.py:225-579`); R020-R025 are proposed here and are
-not in any registry.
+R010 and R099 (`runtime.py:225-579`); R030-R035 are proposed here and take
+the R030-R039 block in the registry (`docs/DESIGN-ORDER.md` section 3).
+R020-R029 stays unassigned because the superseded concurrency design used
+it for its deadlock trap.
 
 The interpreter still rejects `extern "C"` (E212): it cannot execute native
 objects. Foreign allocations are therefore covered by the sanitiser, not the
@@ -374,8 +376,8 @@ interpreter.
 
 **Compiled backends.** Default builds emit no check for raw operations; that
 is what the author bought with `unsafe`. `--check-unsafe` (all three
-compiled backends) adds the checks that need no shadow state: R020 null and
-R023 alignment before each access, and I2 `bool` validation (always on,
+compiled backends) adds the checks that need no shadow state: R030 null and
+R033 alignment before each access, and I2 `bool` validation (always on,
 D5-1). Bounds, liveness and initialisation need shadow memory and come from:
 
 - **Native**: the existing ASan+UBSan conformance build
@@ -453,12 +455,12 @@ independent of this document.
 | `unsafe { }` | plain block | plain block (today, `backend.py:1266`) | plain block | plain block |
 | `Ptr(T)` value | `(allocation, offset, mutable)` | `const T *` / `T *`; `Opaque` is `void` | same C, 4-byte pointer | `i32` |
 | `ptr.read` / `write` | checked byte copy plus decode | `__builtin_memcpy(&tmp, p, sizeof tmp)`; aligned form adds `__builtin_assume_aligned` | same | `T.load`/`T.store` with natural alignment hint |
-| `_unaligned` | same without R023 | plain `__builtin_memcpy` | same | load/store with alignment hint 0 |
-| `ptr.offset` | offset add, R021 | `p + n` | same | `i32.add` of `n * size` |
+| `_unaligned` | same without R033 | plain `__builtin_memcpy` | same | load/store with alignment hint 0 |
+| `ptr.offset` | offset add, R031 | `p + n` | same | `i32.add` of `n * size` |
 | `ptr.cast`, `address`, `is_null` | retag / offset / test | C cast, `(uintptr_t)p`, `p == 0` | same | no-op, no-op, `i32.eqz` |
 | `ptr.copy` | checked byte move | `__builtin_memmove` | same (runtime `memmove`) | `memory.copy` |
 | `slice_from_raw` | slice over the allocation | slice descriptor `{p, n}` | same | pointer and length locals |
-| `bool` read | R024 | compare and trap | same | compare and `unreachable` |
+| `bool` read | R034 | compare and trap | same | compare and `unreachable` |
 | `--check-unsafe` | always on | null and alignment tests before access | same | same |
 | `extern "C"` call | E212 | direct call (today) | E212 | E212 |
 | `mmio.read_uN` / `write_uN` | device model: byte array plus an ordered access log | `*(volatile uintN_t *)(base + off)` | E372 | E372 |
@@ -487,7 +489,7 @@ Notes:
   allocating call; no pointer operation allocates.
 - **Concurrency (`docs/CONCURRENCY-DESIGN.md`).** Pointers and `mmio.Region`
   do not cross `spawn` (not in its type table, section 2.4). A1 and A2 are
-  the single-task form of its lend rule; R025 shares its oracle. Atomics stay
+  the single-task form of its lend rule; R035 shares its oracle. Atomics stay
   deferred there, so this model defines no atomic or racy access: a data race
   through raw pointers is a violation of A1.
 - **Collections (`docs/COLLECTIONS.md`, branch `feat/collections`).** The
@@ -584,10 +586,10 @@ count-gated benchmark, and changes no count in programs that do not use it
 | Slice | Scope | Depends on | Measurable exit |
 | --- | --- | --- | --- |
 | S0 | SPEC text for U1, the may/may-not list, W370; no behaviour change except the warning | none | W370 fixture; `python3 bench_changed.py --base origin/dev --candidate HEAD --samples 1 --max-count-increase 1` reports zero changed counts |
-| S1 | `Ptr`/`MutPtr`/`Opaque` types, E370, safe `base:ptr` functions, interpreter allocation model with R020-R022; E212 narrowed to `extern` | S0, collections roots | one rejection fixture per code; emitted C and Wasm byte-identical for every existing example (hash comparison in the fixture) |
-| S2 | `ptr.of`, `of_mut`, `read`, `write`, `offset`, `cast`, `copy`, the `_unaligned` pair on four backends; loan taken by `of_mut`; R023-R025 | S1 | benchmark `ptr-sum` (sum a `[]u32` through `ptr.read` + `ptr.offset`) executes no more instructions than the indexed C loop on native and no more than Clang Wasm on Direct Wasm, by `bench_changed.py` and `wasm_instruction_profile.py`; emitted native loop contains one load and no `memcpy` call (`objdump` check in the fixture) |
+| S1 | `Ptr`/`MutPtr`/`Opaque` types, E370, safe `base:ptr` functions, interpreter allocation model with R030-R032; E212 narrowed to `extern` | S0, collections roots | one rejection fixture per code; emitted C and Wasm byte-identical for every existing example (hash comparison in the fixture) |
+| S2 | `ptr.of`, `of_mut`, `read`, `write`, `offset`, `cast`, `copy`, the `_unaligned` pair on four backends; loan taken by `of_mut`; R033-R035 | S1 | benchmark `ptr-sum` (sum a `[]u32` through `ptr.read` + `ptr.offset`) executes no more instructions than the indexed C loop on native and no more than Clang Wasm on Direct Wasm, by `bench_changed.py` and `wasm_instruction_profile.py`; emitted native loop contains one load and no `memcpy` call (`objdump` check in the fixture) |
 | S3 | `slice_from_raw`, `mut_slice_from_raw`, block origin, E371; unblocks D5 slice 3 | S2 | escape fixtures rejected; D5 `checksum` example passes native and the sanitised build |
-| S4 | `--check-unsafe` on the three compiled backends; conformance runs unsafe fixtures under it with ASan/UBSan | S2 | each of R020 and R023 has a fixture that traps identically on four backends; default-build counts unchanged by the flag's existence |
+| S4 | `--check-unsafe` on the three compiled backends; conformance runs unsafe fixtures under it with ASan/UBSan | S2 | each of R030 and R033 has a fixture that traps identically on four backends; default-build counts unchanged by the flag's existence |
 | S5 | E374 (`core:` has no `unsafe`), E377, Safety-comment listing in tooling | S1, D6 | `rg -n "unsafe" core/` is empty and enforced by a test |
 | S6 | `base:mmio`: `Region`, E372, E373, interpreter device model, native volatile lowering | S1, a native freestanding target | fixture asserts the ordered access log in the interpreter equals the count of volatile loads and stores in the emitted object (one per call, none merged at `-O3`) |
 
@@ -617,7 +619,7 @@ registry is not edited here; the owner adds the row.
 
 Existing codes kept as they are: E210, E211, E212 (narrowed in S1 to
 `extern` and `native_allocator`), and D5's E213-E217. Runtime traps
-R020-R025 are in section 7.
+R030-R035 are in section 7.
 
 ## 15. Open questions for the owner
 
@@ -633,7 +635,7 @@ R020-R025 are in section 7.
    byte"?** Recommendation: forbid. A "frozen byte" rule needs LLVM `freeze`
    on every raw load in emitted C, which C cannot express, and the interpreter
    would have to invent values. Forbidding costs nothing and is checkable
-   (R024).
+   (R034).
 4. **E214 scope versus E375.** Recommendation: land D5's E214 with S2 instead
    of introducing E375, if the owner accepts pulling that one diagnostic
    forward from D5 slice 3. E375 exists only so S1-S2 do not depend on D5.
