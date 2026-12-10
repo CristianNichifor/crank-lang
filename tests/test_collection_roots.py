@@ -159,7 +159,7 @@ class CollectionRootTests(unittest.TestCase):
         loud = self.run_cli('check', '--deprecations', entry=entry)
         self.assertEqual((loud.returncode, loud.stderr.count('E297')), (0, 1), loud.stderr)
 
-    def test_semantic_session_keys_on_the_collection_table(self):
+    def test_semantic_session_hits_after_a_named_root_moves(self):
         self.write('app/crank.toml', '[collections]\ngeo = "../packages"\n')
         self.write('moved/shapes.uni', SHAPES)
         self.write('moved/nested/inner.uni', INNER)
@@ -173,17 +173,39 @@ class CollectionRootTests(unittest.TestCase):
             first = canonical_ir_sha256(session.compile(entry))
             assert canonical_ir_sha256(session.compile(entry)) == first
             assert (session.hits, session.misses) == (1, 1), (session.hits, session.misses)
+            import json
+            from conformance import checked
+            spelled = lambda ir: json.dumps(ir.dump(), sort_keys=True, default=str)
             (folder / 'app/crank.toml').write_text('[collections]\\ngeo = "../moved"\\n')
+            moved = session.compile(entry)
+            assert (session.hits, session.misses) == (2, 1), (session.hits, session.misses)
+            assert str(folder / 'moved') in spelled(moved) and str(folder / 'packages') not in spelled(moved)
+            assert spelled(moved) == spelled(checked(entry))
+            assert spelled(session.compile(entry)) == spelled(moved)
+            assert (session.hits, session.misses) == (3, 1), (session.hits, session.misses)
+            (folder / 'moved/shapes.uni').write_text((folder / 'moved/shapes.uni').read_text() + '\\n')
             session.compile(entry)
-            assert (session.hits, session.misses) == (1, 2), (session.hits, session.misses)
+            assert (session.hits, session.misses) == (3, 2), (session.hits, session.misses)
+            # A source that spells the path of a module under a named root pins the snapshot.
+            import shutil
+            shutil.copytree(folder / 'moved', folder / 'third')
+            pinned = folder / 'app/src/pinned.uni'
+            pinned.write_text('import "geo:shapes"\\nfn main() -> i32 {\\n    let spelled_path = "'
+                              + str(folder / 'moved/shapes.uni') + '"\\n    return shapes.via_helper()\\n}\\n')
+            session.compile(pinned)
+            session.compile(pinned)
+            assert (session.hits, session.misses) == (4, 3), (session.hits, session.misses)
+            (folder / 'app/crank.toml').write_text('[collections]\\ngeo = "../third"\\n')
+            session.compile(pinned)
+            assert (session.hits, session.misses) == (4, 4), (session.hits, session.misses)
             session.compile(entry)
-            assert (session.hits, session.misses) == (2, 2), (session.hits, session.misses)
+            assert (session.hits, session.misses) == (5, 4), (session.hits, session.misses)
             plain = folder / 'plain.uni'
             plain.write_text('import "core:text"\\nfn main() {}\\n')
             session.compile(plain)
             assert session._manifests[str(plain)].collections == ()
             assert session._manifests[str(entry)].collections == (
-                ('geo', str(folder / 'moved')), ('project', str(folder / 'app')))
+                ('geo', str(folder / 'third')), ('project', str(folder / 'app')))
         '''))
         run = subprocess.run([sys.executable, '-I', '-S', str(ROOT / 'semantic_session.py'), str(client)],
                              capture_output=True, text=True, timeout=120)

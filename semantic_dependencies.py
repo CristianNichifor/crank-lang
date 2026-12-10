@@ -15,7 +15,7 @@ from time import time_ns
 
 from frontend import Fault
 from ir import _lower_owned_fresh, lower
-from modules import ModuleLoader, named_collections, resolve_import
+from modules import ModuleLoader, PROJECT_COLLECTION, named_collections, resolve_import
 
 FORMAT = "unified.semantic-dependencies.v2"
 ROOT = Path(__file__).resolve().parent
@@ -157,8 +157,39 @@ class DependencyManifest:
 
     @property
     def key(self):
-        return _digest(json.dumps(self.to_dict(), sort_keys=True,
+        """Digest of the manifest, with modules under a named root keyed by
+        (collection, path within it) so that relocating the root keeps the key.
+
+        The implicit project root stays absolute: the entry path already is.
+        A manifest that consulted no collection table hashes as it always did.
+        """
+        data = self.to_dict()
+        roots = _named_roots(self.collections)
+        if roots:
+            def place(path):
+                located = _locate(path, roots)
+                return path if located is None else f"{located[0]}:{located[1]}"
+            for source in data["sources"]:
+                source["path"] = place(source["path"])
+            for edge in data["imports"]:
+                for field in ("importer", "requested_path", "resolved_path"):
+                    edge[field] = place(edge[field])
+            for probe in data["resolution_probes"]:
+                probe["path"] = place(probe["path"])
+            data["collections"] = [[name, root if name == PROJECT_COLLECTION else ""]
+                                   for name, root in self.collections]
+        return _digest(json.dumps(data, sort_keys=True,
                                   separators=(",", ":")).encode("utf-8"))
+
+    def located_sources(self):
+        """(path, collection, path within the collection) of each source under a named root."""
+        roots = _named_roots(self.collections)
+        found = []
+        for source in self.sources:
+            located = _locate(source.path, roots) if roots else None
+            if located is not None:
+                found.append((source.path, *located))
+        return tuple(found)
 
     def revalidate(self, *, parse_cache=None, verify_executable_hash=False):
         """Resolve and run all checks again, including failed/new imports."""
@@ -167,6 +198,19 @@ class DependencyManifest:
         if current != self:
             raise DependencyChanged("Program or compiler dependencies changed")
         return current
+
+
+def _named_roots(collections):
+    """(root, name) of the named collections, longest root first; project: is not relocatable."""
+    return tuple(sorted(((root, name) for name, root in collections if name != PROJECT_COLLECTION),
+                        key=lambda item: (-len(item[0]), item[1])))
+
+
+def _locate(path, roots):
+    for root, name in roots:
+        if path.startswith(root) and path[len(root):len(root) + 1] == os.sep:
+            return name, path[len(root) + 1:]
+    return None
 
 
 class DependencyChanged(ValueError):

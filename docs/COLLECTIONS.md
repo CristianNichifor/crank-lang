@@ -120,6 +120,13 @@ shared = "../shared"
 - **Identity today:** the resolved absolute path of the file. Slice 1 keeps it,
   so `"core:text"`, `"base:pool"` and the legacy `core.text` spelling all name
   one loaded module, one set of generated names and one cache entry.
+- **Identity with named roots (semantic session, implemented):** the
+  dependency manifest key spells every source, import edge and search probe
+  under a named root as `collection:path`, and the cached IR stores those
+  paths as that pair. A build whose named root moved to a directory with the
+  same contents is a session hit, and the IR it returns names the new
+  location. `project:` stays absolute, as the entry path is. A source that
+  spells such a path in its own text pins the snapshot to its table.
 - **Identity with named roots:** `(collection, path)` plus the source digest.
   Generated names and incremental keys derive from that pair, not from the
   absolute path, so a checkout can move without invalidating its artifacts.
