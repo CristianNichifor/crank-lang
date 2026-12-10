@@ -1,0 +1,6 @@
+// expect: W701
+import base_leak.{padded}
+fn main() -> !i32 {
+    print(try padded(3))
+    return 0
+}

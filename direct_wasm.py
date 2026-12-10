@@ -17,7 +17,8 @@ from backend_layouts import BackendLayouts
 from wasm_abi import SCALARS, is_aggregate, signature, align, STACK_TOP, MEMORY_PAGES
 from backend_cleanup import DestructionPlans
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
-                              has_wasm_evidence, prepare_freestanding, validate_profile, validate_wasm_memory_pages,
+                              check_base_modules, has_wasm_evidence, prepare_freestanding, validate_memory_bound,
+                              validate_profile, validate_wasm_memory_pages, write_bounded_evidence,
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
                               write_profile_evidence)
 import wasm_numeric
@@ -66,6 +67,7 @@ class DirectWasmBackend:
         self.profile = profile
         self.wasm_memory_pages = wasm_memory_pages
         self.reachability = None
+        check_base_modules(self.ir)
         if profile == "freestanding":
             self.ir, self.reachability = prepare_freestanding(self.ir)
         self.arena_enabled = uses_arena(self.ir)
@@ -771,7 +773,9 @@ def build(checker, output, *, profile="hosted", wasm_memory_pages=None, fuse_try
           _owned_lowering=False):
     validate_profile(profile, "wasm")
     validate_wasm_memory_pages(wasm_memory_pages, "wasm")
-    emitter = DirectWasmBackend(checker, profile=profile, wasm_memory_pages=wasm_memory_pages,
+    validate_memory_bound(profile, wasm_memory_pages)
+    # Bounded is the hosted allocator under fixed linear memory.
+    emitter = DirectWasmBackend(checker, profile="hosted" if profile == "bounded" else profile, wasm_memory_pages=wasm_memory_pages,
                                 fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering)
     from compiler_profile import phase
     with phase("Direct Wasm emission"):
@@ -787,7 +791,10 @@ def build(checker, output, *, profile="hosted", wasm_memory_pages=None, fuse_try
             staging = Path(staging)
             artifacts = _write_artifacts(staging, binary, manifest, emitter.ir)
             if profile == "freestanding":
-                artifacts.append(write_profile_evidence(staging, "direct", emitter.reachability, binary, profile_verified))
+                artifacts.append(write_profile_evidence(staging, "direct", emitter.reachability, binary,
+                                                        profile_verified, wasm_memory_pages))
+            if profile == "bounded":
+                artifacts.append(write_bounded_evidence(staging, "direct", binary, memory_verified, wasm_memory_pages))
             if wasm_memory_pages is not None:
                 artifacts.append(write_memory_evidence(staging, binary, memory_verified))
             artifacts = [artifact.replace(output / artifact.name) for artifact in artifacts]

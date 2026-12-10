@@ -1,0 +1,22 @@
+fn total(count: usize) -> !usize {
+    mut values = try buffer_reserve(usize, count)
+    mut index: usize = 0
+    while index < count {
+        try buffer_push(mut values, index * 3)
+        index += 1
+    }
+    mut sum: usize = 0
+    index = 0
+    while index < values.len {
+        sum += values[index]
+        index += 1
+    }
+    return sum
+}
+
+fn main() -> !i32 {
+    print(try total(1000))
+    let copy = try buffer_fill(4096, 7 as u8)
+    print(copy.len)
+    return 0
+}

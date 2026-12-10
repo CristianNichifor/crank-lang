@@ -24,6 +24,12 @@ def format_value(value):
     if isinstance(value, Result): return f'error: {value.error}' if value.error is not None else str(value.value)
     return str(value)
 
+def memory_limit_argument(text):
+    from resource_profile import parse_memory_limit
+    try: return parse_memory_limit(text)
+    except ValueError as error: raise argparse.ArgumentTypeError(str(error))
+
+
 def evaluate(source, action="run", name="playground.uni", steps=200_000, compiled=None, input_reader=None):
     # The interpreter is only needed to run code; builds skip its import.
     from runtime import Interpreter, Result
@@ -210,8 +216,11 @@ def main():
     s = sub.add_parser("build", help="Compile a complete program and scalar exports through C/Clang")
     s.add_argument("file"); s.add_argument("-o", "--output", default=str(ROOT / "outputs"))
     s.add_argument("--target", choices=["both", "native", "wasm"], default="both")
-    s.add_argument("--profile", choices=["hosted", "freestanding"], default="hosted",
-                   help="Freestanding requires --target wasm and prohibits host I/O and allocation")
+    s.add_argument("--profile", choices=["hosted", "bounded", "freestanding"], default="hosted",
+                   help="Bounded requires --memory-limit; freestanding requires --target wasm and "
+                        "prohibits host I/O and allocation")
+    s.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES",
+                   help="Fix total memory, e.g. 64MiB; on Wasm it rounds up to whole 64 KiB pages")
     s.add_argument("--wasm-memory-pages", type=int, metavar="N",
                    help="Fix initial and maximum Wasm memory to N pages (2–65536), requires --target wasm")
     s.add_argument("--native-artifact", choices=["exe", "shared", "both"],
@@ -280,9 +289,12 @@ def main():
             # One-shot process: its trees live until exit, so collections only re-traverse them.
             import gc
             gc.disable()
-            from resource_profile import validate_profile, validate_wasm_memory_pages
+            from resource_profile import (memory_limit_to_wasm_pages, validate_memory_bound, validate_profile,
+                                          validate_wasm_memory_pages)
             validate_profile(args.profile, args.target)
+            args.wasm_memory_pages = memory_limit_to_wasm_pages(args.memory_limit, args.wasm_memory_pages, args.target)
             validate_wasm_memory_pages(args.wasm_memory_pages, args.target)
+            validate_memory_bound(args.profile, args.wasm_memory_pages)
             if args.wasm_fuse_try_push is not None and (args.target != "wasm" or args.wasm_backend != "direct"):
                 raise ValueError("--wasm-fuse-try-push requires --target wasm --wasm-backend direct")
         source = Path(args.file).read_text()

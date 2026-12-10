@@ -23,7 +23,8 @@ from backend_access import plan_index, plan_range
 from backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast
 from compiler_profile import phase
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
-                              has_wasm_evidence, prepare_freestanding, validate_profile, validate_wasm_memory_pages,
+                              check_base_modules, has_wasm_evidence, prepare_freestanding, validate_memory_bound,
+                              validate_profile, validate_wasm_memory_pages, write_bounded_evidence,
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
                               write_profile_evidence)
 
@@ -70,6 +71,7 @@ class CBackend:
         self.provider_enabled = uses_native_providers(self.ir)
         self.profile = profile
         self.reachability = None
+        check_base_modules(self.ir)
         if profile == "freestanding":
             self.ir, self.reachability = prepare_freestanding(self.ir)
         self.arena_enabled = uses_arena(self.ir) or self.provider_enabled
@@ -1597,6 +1599,11 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     target_cpu_option(target_cpu, target, optimize)
     validate_profile(profile, target)
     validate_wasm_memory_pages(wasm_memory_pages, target)
+    validate_memory_bound(profile, wasm_memory_pages)
+    bounded = profile == "bounded"
+    if bounded:
+        # Bounded is the hosted allocator under fixed linear memory.
+        profile = "hosted"
     if native_artifact not in {None, "exe", "shared", "both"}:
         raise ValueError("native_artifact must be exe, shared, or both")
     if native_artifact is not None and target == "wasm":
@@ -1671,7 +1678,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
             staged = _build_artifacts(emitter, source, manifest, compiler, Path(staging),
                                       target, optimize, native_artifact, debug_dir=output,
                                       wasm_memory_pages=wasm_memory_pages, native_lto=native_lto,
-                                      target_cpu=target_cpu)
+                                      target_cpu=target_cpu, bounded=bounded)
             from native_build import publish_cache
             publish_cache(staging, output)
             artifacts = [artifact.replace(output / artifact.name) for artifact in staged]
@@ -1680,7 +1687,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
                                      target, optimize, native_artifact, native_lto=native_lto,
                                      target_cpu=target_cpu)
     if target in {"wasm", "both"}:
-        if profile == "hosted":
+        if profile == "hosted" and not bounded:
             (output / PROFILE_ARTIFACT).unlink(missing_ok=True)
         if wasm_memory_pages is None:
             (output / MEMORY_ARTIFACT).unlink(missing_ok=True)
@@ -1751,7 +1758,7 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
 
 def _build_artifacts(emitter, source, manifest, compiler, output, target, optimize,
                      native_artifact, *, debug_dir=None, wasm_memory_pages=None, native_lto="none",
-                     foreign_objects=(), foreign_inputs=(), target_cpu=None):
+                     foreign_objects=(), foreign_inputs=(), target_cpu=None, bounded=False):
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
     (output/"module.ir.json").write_text(json.dumps(emitter.ir.dump(),indent=2)+"\n")
@@ -1861,9 +1868,12 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
             binary = dest.read_bytes()
         if emitter.profile == "freestanding":
             verified = verify_freestanding_wasm(binary, fixed_memory=emitter.region_only)
-            artifacts.append(write_profile_evidence(output, "clang", emitter.reachability, binary, verified))
+            artifacts.append(write_profile_evidence(output, "clang", emitter.reachability, binary, verified,
+                                                    wasm_memory_pages))
         if wasm_memory_pages is not None:
             verified = verify_wasm_memory(binary, wasm_memory_pages)
+            if bounded:
+                artifacts.append(write_bounded_evidence(output, "clang", binary, verified, wasm_memory_pages))
             artifacts.append(write_memory_evidence(output, binary, verified))
     return artifacts
 
