@@ -1,0 +1,25 @@
+module support.trait_defaults
+export trait Eq {
+    fn eq(self: ref Self, other: ref Self) -> bool
+    fn ne(self: ref Self, other: ref Self) -> bool { return Eq.eq(self, other) == false }
+}
+export trait Ord: Eq {
+    fn less(self: ref Self, other: ref Self) -> bool
+    fn greater(self: ref Self, other: ref Self) -> bool { return Ord.less(other, self) }
+    fn at_most(self: ref Self, other: ref Self) -> bool { return Ord.less(self, other) or Eq.eq(self, other) }
+}
+export trait Default {
+    fn make() -> Self
+    fn scale() -> i32 { return 10 }
+}
+impl Eq for i32 { fn eq(self: ref i32, other: ref i32) -> bool { return self == other } }
+impl Ord for i32 { fn less(self: ref i32, other: ref i32) -> bool { return self < other } }
+impl Default for i32 { fn make() -> i32 { return 7 } }
+export fn largest(comptime T: Type, a: T, b: T) -> T where T: Ord {
+    if Ord.greater(a, b) { return a }
+    return b
+}
+export fn differs_from_default(comptime T: Type, a: ref T) -> bool where T: Eq + Default {
+    let fresh: T = Default.make(T)
+    return Eq.ne(a, fresh)
+}

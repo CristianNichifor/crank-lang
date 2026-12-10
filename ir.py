@@ -334,6 +334,11 @@ class Lowerer:
                     if param.type == Ty("Type"):
                         bindings[param.value] = self.subst(a.attrs["comptime_type"], mapping)
                     else: bindings[param.value] = affine.concrete(affine.expression(a).substitute(mapping,a.token),a.token)
+                dispatch = self.checker.functions[name].attrs.get("trait_dispatch") if name in self.checker.functions else None
+                if dispatch:
+                    # Static trait dispatch: the bounded call becomes a direct call to the impl.
+                    from traits import impl_for
+                    name, bindings = impl_for(self.checker, dispatch, bindings["Self"], self.active_instantiation or n.token)
                 name = self.specialize(name, bindings, self.active_instantiation or n.token)
                 injections = n.attrs.get("allocator_injections", {})
                 if injections:
@@ -444,6 +449,9 @@ class Lowerer:
             analyze_liveness(self.ir, stable=self.stable_bindings)
         with phase("origins"):
             analyze_origins(self.ir, _analysis_reuse=self._function_reuse)
+        with phase("brands"):
+            from origins import analyze_brands
+            analyze_brands(self.ir)
         from arena_provenance import analyze_arena_provenance, verify_arena_cleanup
         with phase("arena provenance"):
             analyze_arena_provenance(self.ir)
