@@ -17,7 +17,9 @@ The emitter allocates addressable frames statically, descending from STACK_TOP.
 Round frame sizes up with align(), preserve the incoming stack pointer, and trap
 before subtraction when the frame exceeds (stack_pointer - STACK_BOTTOM). Check
 stack_pointer >= STACK_BOTTOM first to prevent unsigned subtraction wrapping.
-Every normal return restores the incoming pointer. Exported entry wrappers reset
+Every normal return restores the incoming pointer. A function that requests no
+frame slot and cannot reach a call cycle reserves no frame and leaves the
+stack pointer untouched. Exported entry wrappers reset
 the stack pointer to STACK_TOP before entering internal functions, allowing instance
 reuse after a trap. Internal calls/recursion bypass that wrapper and never reset it.
 The emitter owns frame construction and instructions; this module emits no code.

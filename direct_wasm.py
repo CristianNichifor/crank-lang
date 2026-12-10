@@ -27,7 +27,7 @@ IO_INTRINSICS = {"print", "read_stdin", "write_stdout"}
 
 class DirectWasmBackend:
     def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None, fuse_try_push=False,
-                 inline_numeric=True):
+                 inline_numeric=True, elide_frames=True):
         from frontend import reject_foreign_features
         reject_foreign_features(checker.program if not hasattr(checker, "exports") else checker, "Direct Wasm")
         if type(fuse_try_push) is not bool:
@@ -38,6 +38,12 @@ class DirectWasmBackend:
         # Internal switch (no CLI flag): False keeps every numeric operation as
         # a call to its out-of-line helper so tests can compare both lowerings.
         self.inline_numeric = inline_numeric
+        if type(elide_frames) is not bool:
+            raise ValueError("elide_frames must be a bool")
+        # Internal switch (no CLI flag): False gives every function a frame so
+        # tests can compare both lowerings.
+        self.elide_frames = elide_frames
+        self.frameless = set()
         self.ir = checker if hasattr(checker, "exports") else lower(checker)
         if hasattr(checker, "exports"):
             from ir_verify import verify_ir
@@ -273,11 +279,21 @@ class DirectWasmBackend:
         for name, fn in self.ir.functions.items():
             params, result = signature(fn)
             self.functions[name] = self.module.declare_function(params, result)
+        if self.memory and self.elide_frames:
+            from direct_wasm_memory import call_cycle_functions
+            cyclic = call_cycle_functions(self.ir)
         for name, fn in self.ir.functions.items():
             if self.memory:
                 from direct_wasm_memory import MemoryEmitter
                 emitter = MemoryEmitter(self, fn)
+                # A function that requests no frame slot holds no address into
+                # its frame and passes none to a callee, so the frame is dead.
+                # One on a call cycle keeps its frame: the overflow guard is
+                # what turns unbounded recursion into a checked trap.
+                emitter.elide_frame = self.elide_frames and name not in cyclic
                 code = emitter.generate()
+                if emitter.frameless:
+                    self.frameless.add(name)
             else:
                 emitter = FunctionEmitter(self, fn)
                 code = emitter.block(fn.children)
