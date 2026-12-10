@@ -317,7 +317,7 @@ class GenericData:
                 callee.value = callee.token.text  # Variant names are local to the enum.
                 callee.children[0] = Node("name", owner.token, ty.name,
                                           attrs={"applied_type": ty} if ty.args else {})
-        if callee.kind == "name" and callee.value in {"buffer_reserve", "arena_reserve", "allocator_reserve"} and len(node.children) > TYPE_OPERAND_POSITIONS[callee.value] + 1:
+        if callee.kind == "name" and callee.value in {"buffer_reserve", "slab_reserve", "arena_reserve", "allocator_reserve"} and len(node.children) > TYPE_OPERAND_POSITIONS[callee.value] + 1:
             position = TYPE_OPERAND_POSITIONS[callee.value] + 1
             argument = node.children[position]
             if argument.kind == "call" and argument.children[0].value in self.templates:

@@ -741,8 +741,13 @@ class CBackend:
         if name == "buffer_capacity":
             buffer = self.base_place(args[0])
             return self.temporary(ty, f"({buffer}).capacity")
-        if name == "buffer_reserve":
+        if name in {"buffer_reserve", "slab_reserve"}:
             return self.reserve_buffer(ty, args[1])
+        if name == "slab_push":
+            return self.push_buffer(ty, args[0].children[0], args[1], full="slab full")
+        if name == "slab_clear":
+            self.line(f"({self.place(args[0].children[0])}).len = 0;")
+            return "0"
         if name == "buffer_push":
             return self.push_buffer(ty, args[0].children[0], args[1])
         if name == "buffer_pop":
@@ -929,7 +934,7 @@ class CBackend:
         self.indent -= 1
         self.line("}")
         return result
-    def push_buffer(self, ty, destination, item):
+    def push_buffer(self, ty, destination, item, full="buffer full"):
         buffer = self.fresh("buffer")
         place = self.place(destination)
         self.line(f"{self.ctype(self.ty(destination))} *{buffer} = &({place});")
@@ -940,12 +945,14 @@ class CBackend:
         self.indent += 1
         self.destroy(offered, element)
         self.clear(offered, element)
-        self.line(f"{result}.failed = 1; {result}.error = {self.text('buffer full')};")
+        self.line(f"{result}.failed = 1; {result}.error = {self.text(full)};")
         self.indent -= 1
         self.line("} else {")
         self.indent += 1
         self.line(f"{buffer}->data[{buffer}->len] = {offered};")
         self.clear(offered, element)
+        if ty.elem != VOID:
+            self.line(f"{result}.value = ({self.ctype(ty.elem)}){buffer}->len;")
         self.line(f"++{buffer}->len;")
         self.indent -= 1
         self.line("}")
