@@ -22,3 +22,11 @@ export trait IterMut {
     fn advance(self: ref Self, cursor: Cursor) -> Cursor
 }
 
+// The built-in for already walks a Buffer directly; this impl lets a function
+// bounded by T: Iter take a Buffer. Items are borrowed, so any element type works.
+impl(comptime T: Type) Iter for Buffer(T) {
+    fn start(self: ref Buffer(T)) -> usize { return 0 }
+    fn has_item(self: ref Buffer(T), cursor: usize) -> bool { return cursor < self.len }
+    fn item(self: ref Buffer(T), cursor: usize) -> ref T { return ref self[cursor] }
+    fn advance(self: ref Buffer(T), cursor: usize) -> usize { return cursor + 1 }
+}
