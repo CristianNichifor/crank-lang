@@ -182,7 +182,7 @@ export fn sample()->i32 { if yes() {return read()} return 0 }''',
             with self.subTest(arg=arg):
                 self.assertIn(self.diagnostic(source + f'fn main(){{token({arg})}}').code,
                               ('E102','E108','E130'))
-        self.assertEqual(self.diagnostic(IDENTITY + 'fn main(){keep(7)}').code,'E108')
+        self.assertEqual(self.diagnostic(IDENTITY + 'fn main(){keep(7)}').code,'E360')
 
     def test_fixed_buffer_owner_rejections_require_concrete_specialization(self):
         for body in (

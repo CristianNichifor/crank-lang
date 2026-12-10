@@ -205,6 +205,8 @@ def main():
         s.add_argument("file")
         s.add_argument("--json", action="store_true", help="Emit machine-readable diagnostics and results")
         s.add_argument("--steps", type=int, default=200_000)
+        s.add_argument("--explain-generics", action="store_true",
+                       help="Print each call whose comptime arguments were inferred, in its explicit form")
         if command in {"run","test"}:
             s.add_argument("--backend",choices=["interpreter","native","wasm","direct-wasm","all"] if command=="test" else ["interpreter","native","wasm","direct-wasm"],default="interpreter")
     s = sub.add_parser("build", help="Compile a complete program and scalar exports through C/Clang")
@@ -352,6 +354,8 @@ def main():
                     print(f"{'PASS' if result.returncode==0 else 'FAIL'} [{backend}] {spec['test_name']}")
             return 1 if failures else 0
         result = evaluate(source, args.command, args.file, args.steps, (ast,checker,diagnostics), sys.stdin.buffer.read)
+        if getattr(args, "explain_generics", False):
+            result["output"][:0] = [f"{token.file or args.file}:{token.line}: {call}" for token, call in getattr(checker, "inferred_calls", ())]
         if args.json: print(json.dumps(result)); return 0 if result["ok"] else 1
         return display(result)
     except Fault as e:

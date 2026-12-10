@@ -144,6 +144,7 @@ class ModuleLoader:
         self.module_identities = {}
         self.type_spellings = {}
         self.type_operands = {}
+        self.runtime_arity = {}
         self.enums = set()
         self._certify_source_node = _certify_source_node
         self._closed_source_bodies = set()
@@ -231,6 +232,7 @@ class ModuleLoader:
             if node.kind == "fn":
                 self.type_operands[renamed[name]] = [i for i, p in enumerate(node.attrs["params"])
                                                      if p.attrs["comptime"] and p.attrs["type"] == Ty("Type")]
+                self.runtime_arity[renamed[name]] = sum(not p.attrs["comptime"] for p in node.attrs["params"])
             elif node.kind == "enum":
                 self.enums.add(renamed[name])
         self.modules[path] = public
@@ -270,7 +272,10 @@ class ModuleLoader:
             name = mapping.get(callee.value)
             if strict and name is None and callee.value not in RESERVED_DECLARATIONS:
                 self.error("E101", f"Unknown function {callee.value} in this module", callee.token)
-            for index in self.type_operands.get(name, ()):
+            operands = self.type_operands.get(name, ())
+            # A call that omits its whole comptime block has no type operands to resolve.
+            if operands and len(arguments) == self.runtime_arity[name]: return
+            for index in operands:
                 if index < len(arguments):
                     operand = arguments[index]
                     ty(type_operand(operand), operand, parameters, argument=True)
