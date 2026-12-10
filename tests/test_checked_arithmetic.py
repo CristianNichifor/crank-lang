@@ -117,17 +117,24 @@ class ContextTypedConstantTests(unittest.TestCase):
                 self.assertEqual([d.code for d in diagnostics][:1], ['E382'], (ty, expression))
             diagnostics = compile_source(f'fn f() -> {ty} {{ return {expression} }}\nfn main() -> i32 {{ return 0 }}')[-1]
             self.assertEqual([d.code for d in diagnostics][:1], ['E382'], (ty, expression))
+            diagnostics = compile_source(f'fn main() -> i32 {{ mut x: {ty} = 0 x = {expression} return 0 }}')[-1]
+            self.assertEqual([d.code for d in diagnostics][:1], ['E382'], ('assign', ty, expression))
+            diagnostics = compile_source(f'fn g(v: {ty}) -> i32 {{ return 0 }}\nfn main() -> i32 {{ return g({expression}) }}')[-1]
+            self.assertEqual([d.code for d in diagnostics][:1], ['E382'], ('argument', ty, expression))
 
     def test_wide_constants_at_the_limits_agree_on_four_backends(self):
         source = ''.join(f'export fn c{i}() -> {ty} {{ let x: {ty} = {e} return x }}\n'
-                         f'export fn r{i}() -> {ty} {{ return {e} }}\n' for i, (ty, e) in enumerate(CONSTANTS))
+                         f'export fn r{i}() -> {ty} {{ return {e} }}\n'
+                         f'export fn a{i}() -> {ty} {{ mut x: {ty} = 0 x = {e} return x }}\n'
+                         f'fn same{i}(v: {ty}) -> {ty} {{ return v }}\n'
+                         f'export fn p{i}() -> {ty} {{ return same{i}({e}) }}\n' for i, (ty, e) in enumerate(CONSTANTS))
         checker = scalar.DirectWasmTests.checked(self, source)
         ir = lower(checker)
         vm = Interpreter(ir, limit=1000)
-        names = [f'{p}{i}' for i in range(len(CONSTANTS)) for p in 'cr']
+        names = [f'{p}{i}' for i in range(len(CONSTANTS)) for p in 'crap']
         wanted = [vm.invoke(ir.functions[ir.exports[name]], {}) for name in names]
         exact = [eval(e) for _, e in CONSTANTS]
-        self.assertEqual(wanted, [v for v in exact for _ in 'cr'])
+        self.assertEqual(wanted, [v for v in exact for _ in 'crap'])
         got = self.differential(checker, [(name, []) for name in names])
         self.assertEqual(got, [{'value': str(w)} for w in wanted])
         with tempfile.TemporaryDirectory() as temp:

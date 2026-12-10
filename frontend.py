@@ -1486,7 +1486,7 @@ class Checker:
         elif n.kind == "assign":
             left, right = n.children
             ty = self.expr(left); self.mutable(left)
-            self.expect_type(ty, self.expr(right), right)
+            self.expect_type(ty, self.typed_constant(right, ty) or self.expr(right), right)
             if n.value != "=" and ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Compound assignment requires numeric operands", n)
         elif n.kind == "return":
             got = (self.typed_constant(n.children[0], self.ret.elem if self.ret.name == "error" else self.ret)
@@ -2120,7 +2120,7 @@ class Checker:
                 got = self.expr(actual, projection_base=True)
                 self.check_projection(actual, got, owning_ok=True)
             else:
-                got = self.expr(actual, readonly_slice=want.name == "slice")
+                got = self.typed_constant(actual, want) or self.expr(actual, readonly_slice=want.name == "slice")
             injected = explicit and want == Ty("Allocator") and got.name in ALLOCATOR_TYPES
             if injected:
                 if actual.kind != "name": self.fail("E172", "Allocator injection requires a direct mutable provider name", actual)
