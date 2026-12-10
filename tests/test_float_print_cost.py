@@ -60,6 +60,24 @@ class FloatPrintCostTests(unittest.TestCase):
             self.assertIn("append_f64_bits", ir)
             self.assertNotIn("append_f32_finite", ir)
 
+    def test_native_ryu_matches_the_python_mirror_on_random_doubles(self):
+        import random, struct
+        from float_text import float_text
+        rng = random.Random(20261210)
+        values = []
+        while len(values) < 300:
+            value = struct.unpack("<d", struct.pack("<Q", rng.getrandbits(64)))[0]
+            if value == value and abs(value) != float("inf"):
+                values.append(value)
+        body = "".join(f"    print({value!r})\n" for value in values)
+        with tempfile.TemporaryDirectory() as scratch:
+            scratch = Path(scratch)
+            (scratch / "r.uni").write_text("fn main() -> i32 {\n" + body + "    return 0\n}\n")
+            result = build(scratch / "r.uni", scratch / "out", "--target", "native")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            run = subprocess.run([str(scratch / "out" / "program")], capture_output=True, text=True)
+        self.assertEqual(run.stdout.splitlines(), [float_text(value, 64) for value in values])
+
     def test_c_tables_match_their_generator(self):
         result = subprocess.run([sys.executable, str(ROOT / "tools" / "gen_pow5_tables.py"), "--check"])
         self.assertEqual(result.returncode, 0)
