@@ -687,9 +687,11 @@ class FunctionReuseSession:
                             _EmissionIdentity(name) if for_emission else None)
                 replacement[key[0]] = _Entry(body_key, body, finals.get(name), dependency,
                                               identity, transaction.recipes.get(key[0], ()))
+            # The runtime validation right after this owns the compiler check;
+            # nothing between the two can change the interpreter or sources.
             after = dep._manifest_for_loader(loader, invocation, resolved,
                                              self._guard._runtime.identity,
-                                             _check_compiler=not _defer_compiler_validation)
+                                             _check_compiler=False)
             if after != before:
                 raise dep.DependencyChanged('Dependencies changed during function reuse')
             self._validate(_check_compiler=not _defer_compiler_validation)

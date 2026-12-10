@@ -149,7 +149,10 @@ class SemanticSession:
             with phase('semantic session discovery'):
                 program = loader.discover(invocation)
             with phase('semantic session dependency manifest'):
-                before = dep._manifest_for_loader(loader, invocation, resolved, self._runtime.identity)
+                # Each manifest is followed directly by a full runtime validation,
+                # which owns the compiler identity check.
+                before = dep._manifest_for_loader(loader, invocation, resolved, self._runtime.identity,
+                                                  _check_compiler=False)
             self._validate()
             with phase('semantic session dependency key'):
                 key = before.key
@@ -158,7 +161,8 @@ class SemanticSession:
                     result = copy.deepcopy(self._entries[key])
                 self._validate()
                 with phase('semantic session dependency manifest'):
-                    after = dep._manifest_for_loader(loader, invocation, resolved, self._runtime.identity)
+                    after = dep._manifest_for_loader(loader, invocation, resolved, self._runtime.identity,
+                                                     _check_compiler=False)
                 if after != before:
                     raise dep.DependencyChanged('Dependencies changed during snapshot copying')
                 self._validate()
@@ -174,7 +178,8 @@ class SemanticSession:
                 snapshot = copy.deepcopy(result)
             self._validate()
             with phase('semantic session dependency manifest'):
-                after = dep._manifest_for_loader(loader, invocation, resolved, self._runtime.identity)
+                after = dep._manifest_for_loader(loader, invocation, resolved, self._runtime.identity,
+                                                     _check_compiler=False)
             if after != before:
                 raise dep.DependencyChanged('Dependencies changed during semantic checking')
             self._validate()

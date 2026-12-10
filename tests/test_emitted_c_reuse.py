@@ -489,6 +489,8 @@ class EmittedCReuseTests(unittest.TestCase):
             assert (checks, hashes) == (2, 0), (checks, hashes)
             assert warm.body_hits > 0 and warm.eligible_bodies_emitted == 0
             assert (warm.source, warm.manifest) == (cold.source, cold.manifest)
+            # Inspecting compilation drops only the check adjacent to another.
+            assert request(session.compile)[1:] == (3, 0)
 
             class retouched:
                 def __init__(self, status):

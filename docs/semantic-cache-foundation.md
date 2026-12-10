@@ -81,6 +81,11 @@ every call, including warm parse-cache calls, and discards all mutable results.
   timestamps were at least two seconds old when hashing started, so a same-size
   rewrite within one timestamp tick cannot reuse it. Root Python sources are
   still read and hashed on every check.
+- A persistent session checks compiler identity at each request's entry and
+  again before it publishes. Where a dependency manifest is followed directly
+  by a full runtime validation, only the validation checks compiler identity;
+  nothing runs between them that could change it. Artifact-only emission
+  checks twice per request and `CEmissionSession.compile` three times.
 - `compile_path` currently has no frontend semantic option overrides. Backend
   target, optimization, LTO, profile and emission options are not inputs to this
   frontend-only identity; they still require their existing later checks and
