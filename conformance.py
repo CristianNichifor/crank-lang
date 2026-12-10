@@ -48,6 +48,7 @@ DIRECT_REQUIRED = {
     "examples/generic-data.uni", "tests/pass/generic-data-ownership.uni",
     "tests/pass/generic-data-values.uni",
     "tests/pass/generic-function-specialization.uni",
+    "tests/pass/atomic-cell.uni",
     "examples/generic-functions.uni",
     "examples/borrowed-visitor.uni",
     "tests/pass/borrowed-access-exits.uni",
