@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from frontend import BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL
 from ir import lower, _lower_owned_fresh
 from backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
-from wasm_binary import Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call
+from wasm_binary import memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call
 from backend_arena import uses_arena, uses_fixed_regions
 from backend_layouts import BackendLayouts
 from wasm_abi import SCALARS, is_aggregate, signature, align, STACK_TOP, MEMORY_PAGES
@@ -21,7 +21,7 @@ from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
                               write_profile_evidence)
 import wasm_numeric
-from wasm_code import fold_offsets, tee_pairs
+from wasm_code import flatten_or, fold_offsets, forward_loads, mask_tests, tee_pairs
 import wasm_inline
 from call_count_sums import module_call_count_additions
 
@@ -29,7 +29,7 @@ IO_INTRINSICS = {"print", "read_stdin", "write_stdout"}
 
 
 class DirectWasmBackend:
-    def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None, fuse_try_push=False,
+    def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None, fuse_try_push=True,
                  inline_numeric=True, elide_frames=True, inline_calls=True, _owned_lowering=False):
         from frontend import reject_foreign_features
         reject_foreign_features(checker.program if not hasattr(checker, "exports") else checker, "Direct Wasm")
@@ -167,9 +167,10 @@ class DirectWasmBackend:
                        "enum_is", "enum_take", "enum_borrow", "deref"}
         allocation_calls = {"buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
                             "arena", "arena_from_slice", "arena_reserve", "arena_remaining", "arena_reset",
-                            "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity"}
+                            "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity",
+                            "slab_reserve", "slab_push", "slab_clear"}
         allocation_calls |= BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS
-        supported = {"identity_token", "assert", "assert_eq", "sqrt", "view", "fail", "buffer_capacity"} | allocation_calls
+        supported = {"identity_token", "assert", "assert_eq", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "view", "fail", "buffer_capacity"} | allocation_calls
         def expression(n):
             if n.kind not in expressions:
                 self.fail(n, f"unsupported expression {n.kind}")
@@ -195,6 +196,8 @@ class DirectWasmBackend:
                     self.memory = True
                 if name == "buffer_push":
                     self.intern_string("buffer full", n)
+                elif name == "slab_push":
+                    self.intern_string("slab full", n)
                 elif name == "buffer_pop":
                     self.intern_string("buffer empty", n)
                 runtime_args = ([args[0], args[2]] if name in {"arena_reserve", "allocator_reserve"} else
@@ -344,7 +347,7 @@ class DirectWasmBackend:
             self.inlined = {names[index] for index in inlined}
             self.removed = {names[index] for index in unreferenced}
         for index, function in emitted.items():
-            self.module.define_function(index, tuple(function.locals), tee_pairs(fold_offsets(function.code)))
+            self.module.define_function(index, tuple(function.locals), tee_pairs(mask_tests(flatten_or(forward_loads(fold_offsets(function.code))))))
         for public, name in self.ir.exports.items():
             fn = self.ir.functions[name]
             self.export(public, "uni_" + name, self.functions[name], fn)
@@ -619,7 +622,19 @@ class FunctionEmitter:
             return self.numeric_operands("arithmetic", (n.value, ty.name), n, [self.expr(left), self.expr(right)])
         if n.kind == "call":
             name, args = self.backend.ir.call_parts(n)
+            if name in {"load_u64_le", "load_u32_le"}:
+                width = 8 if name == "load_u64_le" else 4
+                layout = self.backend.layouts.layout(args[0].attrs["resolved"], "wasm32")
+                code, (source, at) = self.eager_slots(args)
+                length = local_get(source) + memory_op("i64.load", offset=layout.offset("len"))
+                # A length never reaches 2**63, so len - width wraps only below width.
+                code += length + const(width, "i64") + OP["i64.lt_u"]
+                code += local_get(at) + length + const(width, "i64") + OP["i64.sub"] + OP["i64.gt_u"] + OP["i32.or"]
+                code += OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
+                code += local_get(source) + memory_op("i32.load", offset=layout.offset("data"))
+                return code + local_get(at) + OP["i32.wrap_i64"] + OP["i32.add"] + memory_op("i64.load" if width == 8 else "i32.load")
             code = self.eager(args)
+            if name in {"wrapping_add", "wrapping_mul"}: return code + OP["i64.add" if name == "wrapping_add" else "i64.mul"]
             if name in self.backend.functions: return code + call(self.backend.functions[name])
             if name == "identity_token": return self.backend.emit_identity_token()
             if name == "sqrt": return code + self.numeric("sqrt", (ty.name,), n)
@@ -683,6 +698,37 @@ class FunctionEmitter:
         self.slot_ranges[slot] = (known[0] if low is None else max(known[0], low),
                                   known[1] if high is None else min(known[1], high))
 
+    def branch_range(self, condition):
+        """(slot, range) an immutable local holds inside "if x < A { ... }", or None.
+
+        Covers one comparison of the local with a literal. Nothing can write
+        the local, so the range holds for the whole body."""
+        if (condition.kind != "binary" or condition.value not in {"<", "<=", ">", ">="}
+                or condition.children[0].kind != "name"):
+            return None
+        name, limit = condition.children
+        if limit.kind == "literal" and type(limit.value) is int: value = limit.value
+        elif (limit.kind == "prefix" and limit.value == "-" and limit.children[0].kind == "literal"
+              and type(limit.children[0].value) is int): value = -limit.children[0].value
+        else: return None
+        slot = self.env.get(name.value)
+        if type(slot) is not int: return None
+        known = self.slot_ranges.get(slot)
+        if known is None:
+            # Only an immutable scalar parameter is as stable as an immutable local.
+            if not any(p.value == name.value and not p.attrs["mutable"] and not p.attrs.get("readonly")
+                       and self.env.get(p.value) == slot and p.attrs["type"].name in self.INTEGERS
+                       for p in self.params):
+                return None
+            bounds = wasm_numeric.numeric_type(name.attrs["resolved"].name).bounds
+            known = (bounds.lower, bounds.upper - 1)
+        low, high = known
+        if condition.value == ">": low = max(low, value + 1)
+        elif condition.value == ">=": low = max(low, value)
+        elif condition.value == "<": high = min(high, value - 1)
+        else: high = min(high, value)
+        return None if low > high else (slot, (low, high))
+
     def statement(self, n):
         k = n.kind
         if k == "bind":
@@ -731,7 +777,12 @@ class FunctionEmitter:
         if k == "if":
             code = self.expr(n.children[0]) + OP["if"] + BLOCK_VOID
             self.labels.append(None)
+            outer = self.__dict__.setdefault("slot_ranges", {})
+            narrowed = self.branch_range(n.children[0])
+            if narrowed is not None:
+                self.slot_ranges = {**outer, narrowed[0]: narrowed[1]}
             code += self.block(n.attrs["body"])
+            self.slot_ranges = outer
             if n.attrs["else"]: code += OP["else"] + self.block(n.attrs["else"])
             self.labels.pop()
             return code + OP["end"]
@@ -752,7 +803,7 @@ class FunctionEmitter:
         self.backend.fail(n, f"unsupported statement {k}")
 
 
-def build(checker, output, *, profile="hosted", wasm_memory_pages=None, fuse_try_push=False,
+def build(checker, output, *, profile="hosted", wasm_memory_pages=None, fuse_try_push=True,
           _owned_lowering=False):
     validate_profile(profile, "wasm")
     validate_wasm_memory_pages(wasm_memory_pages, "wasm")

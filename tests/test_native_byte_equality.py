@@ -2,6 +2,7 @@
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -10,6 +11,8 @@ from conformance import checked
 
 
 FIXTURE = Path(__file__).parent / 'pass/native-byte-equality.uni'
+SHORT_LENGTHS = Path(__file__).parent / 'pass/byte-slice-short-lengths.uni'
+UNI = Path(__file__).parents[1] / 'uni.py'
 
 
 class NativeByteEqualityTests(unittest.TestCase):
@@ -21,7 +24,7 @@ class NativeByteEqualityTests(unittest.TestCase):
     def function_body(self, source, name):
         symbol = self.emitter.function_symbols[name]
         # Generated private functions have a prototype followed by a definition.
-        match = re.search(rf'^static \w+ {symbol}\([^;\n]*\)\s*\{{(.*?)^\}}',
+        match = re.search(rf'^static (?:inline )?\w+ {symbol}\([^;\n]*\)\s*\{{(.*?)^\}}',
                           source, flags=re.MULTILINE | re.DOTALL)
         self.assertIsNotNone(match, name)
         return match[1]
@@ -70,3 +73,14 @@ int main(void) {{
                     subprocess.run(['clang', '-std=c11', opt, path, '-lm', '-o', exe],
                                    capture_output=True, check=True)
                     subprocess.run([exe], capture_output=True, check=True)
+
+    def test_short_lengths_match_byte_loop_on_every_backend(self):
+        # Native compares up to 16 bytes as overlapping words; every length
+        # pair from 0 to 24 must agree with a byte loop on all backends.
+        for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+            with self.subTest(backend=backend):
+                run = subprocess.run([sys.executable, UNI, 'test', '--backend', backend, SHORT_LENGTHS],
+                                     capture_output=True, text=True)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                self.assertIn('PASS ', run.stdout)
+                self.assertNotIn('FAIL', run.stdout)

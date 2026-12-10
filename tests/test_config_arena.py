@@ -57,7 +57,7 @@ class ArenaConfigTests(unittest.TestCase):
         cases = oracle_harness.verification_cases()
         self.assertEqual(len(cases), 223)
         self.assertEqual(oracle_harness.verification_fingerprint(),
-                         '1d780ca12fb954a6206604d27a835f39c87e95c5c28da07cc043821a31a30ac5')
+                         '41565a6048fdb4579d10df0e6765e5531f26bc4b0db9c30b4c0507bb1f0138b7')
         for wire, expected in cases.items():
             with self.subTest(length=len(wire), prefix=wire[:35]):
                 result = subprocess.run([self.native / 'program'], input=wire,

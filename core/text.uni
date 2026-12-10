@@ -68,20 +68,43 @@ export fn eq_slice(text: mut Text, other: []u8) -> bool {
     return text.bytes.view() == other
 }
 
-// One fold step. h stays below 1000000007, so h * 31 + 255 < 2^64 and the
-// checked arithmetic never traps.
-fn mix(h: u64, byte: u8) -> u64 {
-    return (h * 31 + byte as u64) % 1000000007
+// Seeded multiply-mix. The seed is a fixed default until the host seed import
+// of docs/KEYED-HASH.md lands. A multiply only carries upwards, so each step
+// folds the high product bits into the low ones that pick a bucket.
+fn mix(h: u64, word: u64) -> u64 {
+    let x = wrapping_mul(h ^ word, 11400714819323198485)
+    return x ^ (x >> 32)
 }
 
 // Internal hashing for library tables. Unstable: no compatibility, distribution,
 // ordering or security guarantee, not an ABI, and callers must not persist it.
-// Both functions fold the same bytes through the same step, so a Text and an
-// equal byte slice always hash alike.
+// A Text and an equal byte slice always hash alike. Every length ends on the
+// same two steps over one last word, so the body stays small enough to inline
+// into a lookup: eight bytes per step and then the last eight, which may
+// overlap the previous word; two u32 reads that may overlap for four to seven
+// bytes; the first, middle and last byte below that.
 export fn hash_bytes_unstable(bytes: []u8) -> u64 {
-    mut h: u64 = 7
-    for byte in bytes { h = mix(h, byte) }
-    return h
+    let n = bytes.len
+    mut h: u64 = 2611923443488327891 ^ n as u64
+    mut word: u64 = 0
+    if n >= 8 {
+        let last = n - 8
+        // i < last <= n - 8, so the wrapping step cannot wrap.
+        mut i: u64 = 0
+        while i < last as u64 {
+            h = mix(h, load_u64_le(bytes, i as usize))
+            i = wrapping_add(i, 8)
+        }
+        word = load_u64_le(bytes, last)
+    } else {
+        if n >= 4 {
+            word = (load_u32_le(bytes, n - 4) as u64 << 32) | load_u32_le(bytes, 0) as u64
+        } else {
+            if n > 0 { word = (bytes[0] as u64 << 16) | (bytes[n / 2] as u64 << 8) | bytes[n - 1] as u64 }
+        }
+    }
+    // The second step brings the top bytes of the word down into the bucket bits.
+    return mix(mix(h, word), 0)
 }
 
 export fn hash_unstable(text: mut Text) -> u64 {

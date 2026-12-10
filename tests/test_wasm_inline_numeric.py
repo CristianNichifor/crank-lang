@@ -20,7 +20,7 @@ ARITHMETIC = ("+", "-", "*", "/", "%", "<<", ">>", "&", "|", "^")
 COMPARISONS = ("==", "!=", "<", "<=", ">", ">=")
 # SHA-256 of every helper request below. A helper body is the one source of
 # its check, inline or called, so it changes only on purpose.
-HELPER_DIGEST = "e7530f1eef5d00cbb942e97a7413a5503591fab2e84f951413620957ef91f33f"
+HELPER_DIGEST = "181995642d368d2be5e92b30aae95f2d2c4966749f03b6fdfb3922006ded19bb"
 
 
 def helper_requests():

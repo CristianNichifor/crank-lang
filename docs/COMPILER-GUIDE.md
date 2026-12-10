@@ -514,9 +514,12 @@ assignment captures its original left value before evaluating the right operand.
 Boolean operators and `catch` short-circuit. Return values are captured before
 cleanup.
 
-Integer arithmetic and casts are checked; indexing is bounds-checked. Division
-truncates toward zero; remainder has the dividend's sign. Non-finite/out-of-range
-float-to-integer conversions trap. `f32` rounds at operation boundaries. Numeric
+Integer arithmetic and casts are checked; indexing is bounds-checked. Integer
+division truncates toward zero and remainder has the dividend's sign; a zero
+divisor traps in both. `f32` and `f64` arithmetic follows IEEE 754 and never
+traps: division by either signed zero gives an infinity, or NaN for `0.0 / 0.0`,
+identically on every backend. Non-finite/out-of-range float-to-integer
+conversions trap. `f32` rounds at operation boundaries. Numeric
 casts use `as`. Out-of-range literals are rejected during compilation.
 
 Native traps terminate the child process; Wasm traps raise a host error. Automatic
@@ -580,7 +583,8 @@ links only `program`. Use `shared` for `module.so` or `both` for both native bin
 Explicit `exe` and `both` require `main`. By default, native builds link the shared library
 and add the executable when `main` exists. With `--target both`, Wasm is built as well.
 The CLI lists the artifacts produced by the current build. Use a fresh output directory
-to exclude artifacts from earlier builds. `--release` enables Clang `-O2`.
+to exclude artifacts from earlier builds. `--release` enables Clang `-O3` for native and `-O2` for Wasm;
+fast-math and floating-point contraction stay off.
 Both modes use Clang; there is no separate fast debug backend. Storage schemas
 drive the C declarations and compile-time layout assertions. Native builds currently
 require 8-byte pointer size/alignment and the modeled scalar alignments; unsupported

@@ -208,3 +208,220 @@ def fold_offsets(code):
     if not changed:
         return code
     return b''.join(raw for _, _, raw in kept)
+
+
+_FULL_STORES = {0x36: 0x28, 0x37: 0x29}
+_CALL_INDIRECT = 0x11
+_I32_EQZ, _I32_LOAD8_U, _I32_WRAP = 0x45, 0x2d, 0xa7
+
+
+def forward_loads(code):
+    """code with a full-width i32 or i64 load through a local replaced by a
+    read of the local known to hold that memory value.
+
+    `local.get p; local.get v; store` and `local.get p; load; local.set x`
+    each record what the cell at p plus the memarg offset holds. The record
+    dies at any other store, call or bulk memory instruction, since those may
+    write the cell, and at a write of either local. A loop starts with no
+    records. A block or if ends with the records it started with when none of
+    them died inside it, which covers every branch to its end, and with none
+    otherwise. The replaced load cannot trap: an access of the same address
+    and width already succeeded.
+
+    A byte load at `local.get a; local.get b; i32.wrap_i64; i32.add` kept in
+    a local is reused the same way while a, b and that local are unwritten.
+    `if (result i32) T else i32.const 0 end; i32.eqz; br_if` falls through
+    only after T ran to its end, so when T holds no branch the records at the
+    end of T hold after it."""
+    try:
+        instructions = decode(code)
+    except Unsupported:
+        return code
+    facts, frames, out, changed = {}, [], bytearray(), False
+
+    def kill(dead):
+        for key in dead:
+            del facts[key]
+        if dead:
+            for frame in frames:
+                frame[1] = True
+
+    count, index = len(instructions), 0
+    while index < count:
+        op, immediate, raw = instructions[index]
+        following = instructions[index + 1] if index + 1 < count else None
+        span = 0
+        if op == LOCAL_GET and following is not None and following[0] in (0x28, 0x29):
+            span, bases = 2, (immediate,)
+        elif (op == LOCAL_GET and index + 4 < count and following[0] == LOCAL_GET
+              and instructions[index + 2][0] == _I32_WRAP and instructions[index + 3][0] == _I32_ADD
+              and instructions[index + 4][0] == _I32_LOAD8_U):
+            span, bases = 5, (immediate, following[1])
+        if span:
+            load = instructions[index + span - 1]
+            key = (bases, load[0], load[2][1:])
+            source = facts.get(key)
+            if source is not None:
+                out += bytes([LOCAL_GET]) + _encode_u32(source)
+                changed = True
+            else:
+                out += b''.join(item[2] for item in instructions[index:index + span])
+            index += span
+            target = instructions[index] if index < count else None
+            if target is not None and target[0] in (LOCAL_SET, LOCAL_TEE):
+                out += target[2]
+                index += 1
+                kill([known for known, value in facts.items() if target[1] in known[0] or target[1] == value])
+                if target[1] not in bases and key not in facts:
+                    facts[key] = target[1]
+            continue
+        out += raw
+        index += 1
+        if op == BLOCK or op == IF:
+            frames.append([dict(facts), False, False, None, immediate if op == IF else None])
+        elif op == LOOP:
+            kill(list(facts))
+            frames.append([{}, False, False, None, None])
+        elif op in (BR, BR_IF, BR_TABLE):
+            for frame in frames:
+                frame[2] = True
+        elif op == ELSE:
+            if not frames:
+                return code
+            if not frames[-1][2]:
+                frames[-1][3] = (dict(facts), index)
+            facts.clear()
+            facts.update(frames[-1][0])
+        elif op == END:
+            if frames:
+                entry, dirty, _, taken, kind = frames.pop()
+                facts.clear()
+                if (kind == 0x7f and taken is not None and taken[1] == index - 2
+                        and instructions[index - 2][2] == b'\x41\x00' and index + 1 < count
+                        and instructions[index][0] == _I32_EQZ and instructions[index + 1][0] == BR_IF):
+                    facts.update(taken[0])
+                elif not dirty:
+                    facts.update(entry)
+        elif 0x36 <= op <= 0x3e or op in (CALL, _CALL_INDIRECT) or op > 0xff:
+            kill(list(facts))
+            if (op in _FULL_STORES and index >= 3 and instructions[index - 2][0] == LOCAL_GET
+                    and instructions[index - 3][0] == LOCAL_GET):
+                facts[((instructions[index - 3][1],), _FULL_STORES[op], raw[1:])] = instructions[index - 2][1]
+        elif op == LOCAL_SET or op == LOCAL_TEE:
+            kill([known for known, value in facts.items() if immediate in known[0] or immediate == value])
+    return bytes(out) if changed else code
+
+
+_OR_ARM = 4
+
+
+def flatten_or(code):
+    """code with `a; if (result i32) i32.const 1 else b end` rewritten to
+    `a; b; i32.or` when a and b are comparisons and b is a short run of
+    local reads, constants and comparisons.
+
+    Both sides are 0 or 1, so the or is the same value. b reads no memory and
+    cannot trap, so evaluating it when a holds is unobservable, and it holds
+    no branch or label, so removing the if moves no branch target."""
+    try:
+        instructions = decode(code)
+    except Unsupported:
+        return code
+    out, flags, changed = [], [], False
+    count, index = len(instructions), 0
+    while index < count:
+        op, immediate, raw = instructions[index]
+        if (op == IF and immediate == 0x7f and flags and flags[-1] and index + 2 < count
+                and instructions[index + 1][2] == b'\x41\x01' and instructions[index + 2][0] == ELSE):
+            end = index + 3
+            while (end < count and end - index - 3 <= _OR_ARM
+                   and (instructions[end][0] in (LOCAL_GET, 0x41, 0x42) or 0x45 <= instructions[end][0] <= 0x5a)):
+                end += 1
+            arm = instructions[index + 3:end]
+            depth = 0
+            for item in arm:
+                pops, pushes = _stack_effect(item[0])
+                depth = depth - pops + pushes if depth >= pops else -count
+            if (end < count and instructions[end][0] == END and arm and 0x45 <= arm[-1][0] <= 0x5a
+                    and depth == 1):
+                out += [item[2] for item in arm] + [b'\x72']
+                flags += [False] * len(arm) + [True]
+                index = end + 1
+                changed = True
+                continue
+        out.append(raw)
+        flags.append(0x45 <= op <= 0x66)
+        index += 1
+    return b''.join(out) if changed else code
+
+
+_I32_EQ, _I32_OR, _MASK_TERMS = 0x46, 0x72, 3
+
+
+def _encode_s64(value):
+    if value >= 1 << 63:
+        value -= 1 << 64
+    out = bytearray()
+    while True:
+        byte = value & 0x7f
+        value >>= 7
+        if (value == 0 and not byte & 0x40) or (value == -1 and byte & 0x40):
+            out.append(byte)
+            return bytes(out)
+        out.append(byte | 0x80)
+
+
+def mask_tests(code):
+    """code with `x == c1 or x == c2 or ...` over one i32 local and three or
+    more constants below 64 rewritten to one bit test:
+    `(mask >> x) & (x < 64)`, where bit c of mask is set for each constant.
+
+    The input is the i32.or chain flatten_or leaves. i64.shr_u takes its count
+    modulo 64, so the low bit of the shifted mask is the answer only for x
+    below 64; the comparison is 0 above it, as every equality was, and its 0
+    or 1 also selects that low bit. The local is read, never written, except
+    that a leading local.tee becomes local.set followed by the reads."""
+    try:
+        instructions = decode(code)
+    except Unsupported:
+        return code
+
+    def term(at, local):
+        """The constant of `[local.get local;] i32.const c; i32.eq` at at."""
+        if local is not None:
+            if at >= count or instructions[at][0] != LOCAL_GET or instructions[at][1] != local:
+                return None
+            at += 1
+        if at + 1 >= count or instructions[at][0] != _I32_CONST or instructions[at + 1][0] != _I32_EQ:
+            return None
+        raw = instructions[at][2]
+        return raw[1] if len(raw) == 2 and raw[1] < 0x40 else None
+
+    out, changed = [], False
+    count, index = len(instructions), 0
+    while index < count:
+        op, immediate, raw = instructions[index]
+        if op in (LOCAL_GET, LOCAL_TEE):
+            first = term(index + 1, None)
+            constants, at = [first], index + 3
+            while first is not None:
+                constant = term(at, immediate)
+                if constant is None or at + 3 >= count or instructions[at + 3][0] != _I32_OR:
+                    break
+                constants.append(constant)
+                at += 4
+            if len(constants) >= _MASK_TERMS:
+                mask = 0
+                for constant in constants:
+                    mask |= 1 << constant
+                local = _encode_u32(immediate)
+                if op == LOCAL_TEE:
+                    out.append(bytes([LOCAL_SET]) + local)
+                out.append(b'\x42' + _encode_s64(mask) + bytes([LOCAL_GET]) + local + b'\xad\x88\xa7'
+                           + bytes([LOCAL_GET]) + local + b'\x41\xc0\x00\x49\x71')
+                index = at
+                changed = True
+                continue
+        out.append(raw)
+        index += 1
+    return b''.join(out) if changed else code

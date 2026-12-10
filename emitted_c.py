@@ -321,7 +321,7 @@ class CEmissionSession:
                                      _allow_parser_replay=True)
 
     def build(self, entry, output, *, native_artifact, optimize=False,
-              native_lto="none"):
+              native_lto="none", target_cpu=None):
         """Build hosted native artifacts while keeping the emitter private.
 
         This entry is intended for repeated builds in one strict-bootstrap
@@ -337,7 +337,7 @@ class CEmissionSession:
             artifacts, native_objects_reused = _build_emitted_native(
                 backend, source, manifest, output,
                 native_artifact=native_artifact, optimize=optimize,
-                native_lto=native_lto,
+                native_lto=native_lto, target_cpu=target_cpu,
                 source_inputs=getattr(stage.ir, "source_inputs", None),
                 validate_runtime=self._functions._validate)
         self._commit_emission(transaction, stage.entries)

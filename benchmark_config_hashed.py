@@ -49,9 +49,9 @@ def build_commands(dest, tools):
     for key in result:
         result[key] += ['-o', str(dest/key)]
     result.update({
-        'c': [tools['clang'], '-std=c11', '-O2', '-g', '-Wall', '-Wextra', '-Werror',
+        'c': [tools['clang'], '-std=c11', '-O3', '-g', '-Wall', '-Wextra', '-Werror',
               str(ports/'main.c'), '-o', str(dest/'c/program')],
-        'rust': [tools['rustc'], '--edition=2021', '-C', 'opt-level=2', '-C', 'overflow-checks=yes',
+        'rust': [tools['rustc'], '--edition=2021', '-C', 'opt-level=3', '-C', 'overflow-checks=yes',
                  str(ports/'main.rs'), '-o', str(dest/'rust/program')],
         'go': [tools['go'], 'build', '-trimpath', '-o', str(dest/'go/program'), str(ports/'main.go')],
         'zig': [tools['zig'], 'build-exe', '-O', 'ReleaseSafe', str(ports/'main.zig'),
@@ -169,6 +169,23 @@ def execute(dest, key, tools, wire, expected, warmups=0):
     return metrics
 
 
+def text_hash(data):
+    """Independent copy of core.text.hash_bytes_unstable (seeded multiply-mix)."""
+    mask, k, h = 2**64 - 1, 11400714819323198485, 2611923443488327891
+    n = len(data)
+    h ^= n
+    if n >= 8:
+        words = [data[i:i + 8] for i in range(0, n - 8, 8)] + [data[n - 8:], bytes(8)]
+    elif n >= 4:
+        words = [data[:4] + data[n - 4:], bytes(8)]
+    else:
+        words = [bytes([data[n - 1], data[n // 2], data[0]]) if n else b'', bytes(8)]
+    for word in words:
+        h = ((h ^ int.from_bytes(word, 'little')) * k) & mask
+        h ^= h >> 32
+    return h
+
+
 @lru_cache(maxsize=1)
 def collision_cases():
     """Independent Python generation; adversarial correctness, not timed inputs."""
@@ -177,10 +194,7 @@ def collision_cases():
     candidate = 0
     while len(keys) < 240:
         key = f'k{candidate:08d}'.encode()
-        value = 7
-        for byte in section + b'\0' + key:
-            value = (value * 31 + byte) % 1000000007
-        if value % 1024 == 0:
+        if text_hash(section + b'\0' + key) % 1024 == 0:
             keys.append(key)
         candidate += 1
     wire = b'[collision]\n' + b'\n'.join(k+b'="value"' for k in keys)

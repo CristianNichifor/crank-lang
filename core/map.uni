@@ -44,7 +44,7 @@ export fn len(comptime V: Type, map: mut Map(V)) -> usize {
 }
 
 fn slot(active: usize, h: u64) -> usize {
-    return (h % (active as u64)) as usize
+    return (h & ((active - 1) as u64)) as usize
 }
 
 // Lookups take the map as `mut`, so they hold an exclusive borrow: they cannot
@@ -91,8 +91,8 @@ export fn get_key_ref(comptime V: Type, map: ref Map(V), key: []u8) -> !ref Text
 
 // Doubles the bucket count in place. Invariants: buckets at index >= active are
 // empty and unreachable, the outer buffer holds at most 2 * active buckets, and a
-// target bucket reserves exactly the capacity it needs (a repeat request for the
-// same need does not grow again). A failed attempt costs one hash scan per entry
+// target bucket reserves the capacity it needs, at least four entries when it
+// receives any (a repeat request for the same need does not grow again). A failed attempt costs one hash scan per entry
 // and is retried by the next insert, so a persistently failing table pays that
 // scan on every insert until growth succeeds; correctness is unaffected. Passes 1-2 only reserve capacity and are
 // safe to repeat: an error leaves every entry where it was and `active` unchanged
@@ -113,9 +113,13 @@ fn rehash(comptime V: Type, map: mut Map(V)) -> !void {
     while i < n {
         mut moving: usize = 0
         for mut entry in map.buckets[i].items {
-            if entry.hash % (doubled as u64) >= (n as u64) { moving += 1 }
+            if (entry.hash & (n as u64)) != 0 { moving += 1 }
         }
-        try buffer_grow(mut map.buckets[i + n].items, moving)
+        // A non-empty target takes the insert path's first capacity, so its
+        // next insert does not reallocate the slab it just received.
+        mut room = moving
+        if moving > 0 and moving < 4 { room = 4 }
+        try buffer_grow(mut map.buckets[i + n].items, room)
         if map.buckets[i].items.len > longest { longest = map.buckets[i].items.len }
         i += 1
     }
@@ -130,7 +134,7 @@ fn rehash(comptime V: Type, map: mut Map(V)) -> !void {
         while scratch.len > 0 {
             assert(scratch.len > 0)
             mut entry = try buffer_pop(mut scratch)
-            let to = (entry.hash % (doubled as u64)) as usize
+            let to = (entry.hash & ((doubled - 1) as u64)) as usize
             assert(to == i or to == i + n)
             buffer_push(mut map.buckets[to].items, move entry) catch assert(false)
         }
@@ -293,9 +297,11 @@ fn rehash_in(comptime V: Type, a: mut Allocator, map: mut Map(V)) -> !void {
     while i < n {
         mut moving: usize = 0
         for mut entry in map.buckets[i].items {
-            if entry.hash % (doubled as u64) >= (n as u64) { moving += 1 }
+            if (entry.hash & (n as u64)) != 0 { moving += 1 }
         }
-        try buffer_grow(mut map.buckets[i + n].items, moving)
+        mut room = moving
+        if moving > 0 and moving < 4 { room = 4 }
+        try buffer_grow(mut map.buckets[i + n].items, room)
         if map.buckets[i].items.len > longest { longest = map.buckets[i].items.len }
         i += 1
     }
@@ -310,7 +316,7 @@ fn rehash_in(comptime V: Type, a: mut Allocator, map: mut Map(V)) -> !void {
         while scratch.len > 0 {
             assert(scratch.len > 0)
             mut entry = try buffer_pop(mut scratch)
-            let to = (entry.hash % (doubled as u64)) as usize
+            let to = (entry.hash & ((doubled - 1) as u64)) as usize
             assert(to == i or to == i + n)
             buffer_push(mut map.buckets[to].items, move entry) catch assert(false)
         }

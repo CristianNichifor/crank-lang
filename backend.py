@@ -3,6 +3,8 @@ from pathlib import Path
 from hashlib import sha256
 import ctypes
 import json
+import platform
+import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
@@ -11,7 +13,7 @@ from ir import lower, _lower_owned_fresh
 from ownership import owns
 from call_count_sums import call_count_additions
 from backend_arena import uses_arena, uses_regions_and_authority, uses_native_providers
-from backend_layouts import BackendLayouts, Scalar, Pointer, Reference, Array, Struct, Union, SCALARS
+from backend_layouts import BackendLayouts, Scalar, Pointer, Reference, Array, Struct, Union, SCALARS, niche_tag, NICHE_EMPTY
 from backend_cleanup import (DestructionPlans, ReleaseArena, ReleaseNativeProvider, ReleaseBuffer, OnSuccess, ForEach, ForEachBuffer,
                              DestroyField, OnVariant, ClearTag, CleanupScheduler, Deferred)
 from backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constructor,
@@ -80,6 +82,9 @@ class CBackend:
         self.region_only = profile == "freestanding" and self.region_enabled
         external = set(self.ir.exports.values()) | {fn.value for fn in self.ir.tests}
         self.external_functions = external
+        # Internal functions a caller-supplied native entry references; they
+        # keep hidden external linkage instead of unit-local static linkage.
+        self.native_shared_functions = set()
         self.function_symbols = {name: "uni_" + name if name in external else f"u_function_{i}"
                                  for i, name in enumerate(self.ir.functions)}
         integers = {"bool", "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize"}
@@ -196,14 +201,19 @@ class CBackend:
         params = []
         for p in fn.attrs["params"]:
             ty = p.attrs["type"]
-            pointer = " *" if p.attrs["mutable"] and ty.name != "slice" else " "
+            # A mut argument is exclusive for the call (SPEC.md, "Mutable
+            # parameter exclusivity"), so its cell aliases no other parameter.
+            # Scalars only: restrict on aggregate parameters changed Clang's
+            # inlining and cost binary-trees 1.8% instructions.
+            restrict = "restrict " if ty.name in PYCTYPES else ""
+            pointer = f" *{restrict}" if p.attrs["mutable"] and ty.name != "slice" else " "
             if p.attrs.get("readonly"):
                 params.append(f"const {self.ctype(ty)} *arg_{p.value}")
             else:
                 params.append(f"{self.ctype(ty)}{pointer}arg_{p.value}")
         cap = fn.attrs.get("using")
         if cap: params.append(f"{self.ctype(Ty(cap))} *u_context")
-        linkage = "" if fn.value in self.external_functions else "static "
+        linkage = "" if fn.value in self.external_functions else "static inline "
         result = self.ctype(fn.attrs['return'])
         if fn.value in self.internal_results: result = f"UNI_IRES({result})"
         return f"{linkage}{result} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
@@ -250,7 +260,7 @@ class CBackend:
         if n.kind == "enum_borrow":
             source = self.place(n.children[0])
             tag = n.attrs["tag"]
-            self.line(f"if (({source}).tag != {tag}) uni_trap();")
+            self.line(f"if (!({self.tag_is(source, self.ty(n.children[0]), tag)})) uni_trap();")
             return f"({source}).payload.v_{tag}"
         if n.kind == "index":
             base, index = n.children
@@ -261,6 +271,9 @@ class CBackend:
                 return f"{raw}[{checked}]"
             value = self.base_place(base)
             idx = self.expr(index)
+            if n.attrs.get("proof") == "slab-brand":
+                # The brand proof gives id < len (SPEC "Proven check elision").
+                return f"({value}).data[(uni_u64){idx}]"
             if id(n) in self.repeated_indexes:
                 return f"({value}).data[(uni_u64)(uni_i64){idx}]"
             checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(value, self.ty(base))})")
@@ -433,13 +446,19 @@ class CBackend:
                 f"({self.ctype(ty)}){{.data={{{', '.join(self.adapt(v,self.ty(c),ty.elem) for v,c in zip(values,n.children)) or '0'}}}}}")
         if k == "variant":
             payload = self.ir.records[ty.name].children[n.attrs['tag']-1].attrs['type']
+            niche = niche_tag(self.ir.records[ty.name])
+            if niche:
+                return self.constructor(n.children, ty, lambda values:
+                    f"({self.ctype(ty)}){{.payload.v_{niche}=" +
+                    (self.adapt(values[0],self.ty(n.children[0]),payload) if values else f"{NICHE_EMPTY}u") + "}")
             return self.constructor(n.children, ty, lambda values:
                 f"({self.ctype(ty)}){{.tag={n.attrs['tag']}" +
                 (f", .payload.v_{n.attrs['tag']}={self.adapt(values[0],self.ty(n.children[0]),payload)}" if values else "") + "}")
         if k in {"enum_is", "enum_take"}:
             source = self.place(n.children[0]); tag = n.attrs["tag"]
-            if k == "enum_is": return self.temporary(BOOL,f"({source}).tag == {tag}")
-            self.line(f"if (({source}).tag != {tag}) uni_trap();")
+            test = self.tag_is(source, self.ty(n.children[0]), tag)
+            if k == "enum_is": return self.temporary(BOOL,test)
+            self.line(f"if (!({test})) uni_trap();")
             result = self.temporary(ty,f"({source}).payload.v_{tag}")
             self.clear(source,self.ty(n.children[0]))
             return result
@@ -511,8 +530,26 @@ class CBackend:
             if byte_slices:
                 self.line("#ifndef __wasm__")
                 self.line('_Static_assert(sizeof(size_t) >= sizeof(uni_u64), "slice length does not fit size_t");')
-                self.line(f"{out} = {out} && ({length} == 0 || "
-                          f"memcmp(({a}).data, ({b}).data, (size_t){length}) == 0);")
+                # Keys are mostly short: up to 16 bytes compare as two
+                # overlapping words inline instead of calling libc.
+                self.line(f"if ({out} && {length} != 0) {{")
+                self.line(f"    const uni_u8 *uni_p = ({a}).data, *uni_q = ({b}).data; size_t uni_n = (size_t){length};")
+                self.line("    if (uni_n > 16) {")
+                self.line(f"        {out} = memcmp(uni_p, uni_q, uni_n) == 0;")
+                self.line("    } else if (uni_n >= 8) {")
+                self.line("        uni_u64 uni_a, uni_b, uni_c, uni_d;")
+                self.line("        __builtin_memcpy(&uni_a, uni_p, 8); __builtin_memcpy(&uni_b, uni_q, 8);")
+                self.line("        __builtin_memcpy(&uni_c, uni_p + uni_n - 8, 8); __builtin_memcpy(&uni_d, uni_q + uni_n - 8, 8);")
+                self.line(f"        {out} = ((uni_a ^ uni_b) | (uni_c ^ uni_d)) == 0;")
+                self.line("    } else if (uni_n >= 4) {")
+                self.line("        uni_u32 uni_a, uni_b, uni_c, uni_d;")
+                self.line("        __builtin_memcpy(&uni_a, uni_p, 4); __builtin_memcpy(&uni_b, uni_q, 4);")
+                self.line("        __builtin_memcpy(&uni_c, uni_p + uni_n - 4, 4); __builtin_memcpy(&uni_d, uni_q + uni_n - 4, 4);")
+                self.line(f"        {out} = ((uni_a ^ uni_b) | (uni_c ^ uni_d)) == 0;")
+                self.line("    } else {")
+                self.line(f"        {out} = uni_p[0] == uni_q[0] && uni_p[uni_n >> 1] == uni_q[uni_n >> 1] && uni_p[uni_n - 1] == uni_q[uni_n - 1];")
+                self.line("    }")
+                self.line("}")
                 self.line("#else")
             index = self.fresh("eq")
             self.line(f"for (uni_u64 {index}=0; {out} && {index}<{length}; ++{index}) {{")
@@ -536,6 +573,8 @@ class CBackend:
             self.line(f"{out} = {test};"); self.indent -= 1; self.line("}")
             return out
         if ty.name in self.ir.records and self.ir.records[ty.name].kind == "enum":
+            niche = niche_tag(self.ir.records[ty.name])
+            if niche: return f"({a}).payload.v_{niche} == ({b}).payload.v_{niche}"
             out = self.temporary(BOOL,"0")
             for i,v in enumerate(self.ir.records[ty.name].children,1):
                 self.line(f"if (({a}).tag == {i} && ({b}).tag == {i}) {{"); self.indent += 1
@@ -638,7 +677,7 @@ class CBackend:
             name = record.attrs.get("display_name", ty.name)
             if record.kind == "enum":
                 for i,v in enumerate(record.children,1):
-                    self.line(f"if (({value}).tag == {i}) {{"); self.indent += 1
+                    self.line(f"if ({self.tag_is(value, ty, i)}) {{"); self.indent += 1
                     self.line(f"uni_write({self.text(name + '.' + v.value + '(')});")
                     if v.attrs["type"] != VOID: self.print_value(f"({value}).payload.v_{i}",v.attrs["type"])
                     self.line(f"uni_write({self.text(')')});"); self.indent -= 1; self.line("}")
@@ -734,8 +773,13 @@ class CBackend:
         if name == "buffer_capacity":
             buffer = self.base_place(args[0])
             return self.temporary(ty, f"({buffer}).capacity")
-        if name == "buffer_reserve":
+        if name in {"buffer_reserve", "slab_reserve"}:
             return self.reserve_buffer(ty, args[1])
+        if name == "slab_push":
+            return self.push_buffer(ty, args[0].children[0], args[1], full="slab full")
+        if name == "slab_clear":
+            self.line(f"({self.place(args[0].children[0])}).len = 0;")
+            return "0"
         if name == "buffer_push":
             return self.push_buffer(ty, args[0].children[0], args[1])
         if name == "buffer_pop":
@@ -768,6 +812,21 @@ class CBackend:
             self.line(f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {result}.value.data[{i}]={initial};")
             self.indent-=1; self.line("}"); self.indent-=1; self.line("}")
             return result
+        if name in {"wrapping_add", "wrapping_mul"}:
+            a, b = self.eager(args)
+            return self.temporary(ty, f"(uni_u64)((uni_u64)({a}) {'+' if name == 'wrapping_add' else '*'} (uni_u64)({b}))")
+        if name in {"load_u64_le", "load_u32_le"}:
+            width = 8 if name == "load_u64_le" else 4
+            source, at = self.eager(args)
+            source, at = self.temporary(self.ty(args[0]), source), self.temporary(Ty("u64"), f"(uni_u64)({at})")
+            # Subtracting first cannot wrap, unlike at + width.
+            self.line(f"if (({source}).len < {width} || {at} > (uni_u64)({source}).len - {width}) uni_trap();")
+            word = self.temporary(ty, "0")
+            self.line(f"__builtin_memcpy(&{word}, ({source}).data + {at}, {width});")
+            self.line("#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__")
+            self.line(f"{word} = __builtin_bswap{width * 8}({word});")
+            self.line("#endif")
+            return word
         if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:
             values = self.eager(args)
             if name == "print":
@@ -907,7 +966,7 @@ class CBackend:
         self.indent -= 1
         self.line("}")
         return result
-    def push_buffer(self, ty, destination, item):
+    def push_buffer(self, ty, destination, item, full="buffer full"):
         buffer = self.fresh("buffer")
         place = self.place(destination)
         self.line(f"{self.ctype(self.ty(destination))} *{buffer} = &({place});")
@@ -918,13 +977,20 @@ class CBackend:
         self.indent += 1
         self.destroy(offered, element)
         self.clear(offered, element)
-        self.line(f"{result}.failed = 1; {result}.error = {self.text('buffer full')};")
+        self.line(f"{result}.failed = 1; {result}.error = {self.text(full)};")
         self.indent -= 1
         self.line("} else {")
         self.indent += 1
-        self.line(f"{buffer}->data[{buffer}->len] = {offered};")
+        length = f"{buffer}->len"
+        if full == "slab full":
+            # One read serves the store, the id and the increment; the store
+            # could otherwise alias the length. Measured slower for buffer_push.
+            length = self.temporary(Ty("usize"), length)
+        self.line(f"{buffer}->data[{length}] = {offered};")
         self.clear(offered, element)
-        self.line(f"++{buffer}->len;")
+        if ty.elem != VOID:
+            self.line(f"{result}.value = ({self.ctype(ty.elem)}){length};")
+        self.line(f"{buffer}->len = {length} + 1;" if full == "slab full" else f"++{buffer}->len;")
         self.indent -= 1
         self.line("}")
         return result
@@ -992,6 +1058,11 @@ class CBackend:
         self.indent -= 1
         self.line("}")
         return result
+    def tag_is(self, value, ty, tag):
+        """A C test that the enum value holds the variant with this tag."""
+        niche = niche_tag(self.ir.records[ty.name])
+        if not niche: return f"({value}).tag == {tag}"
+        return f"({value}).payload.v_{niche} {'!=' if tag == niche else '=='} {NICHE_EMPTY}u"
     def clear(self, value, ty):
         if self.destruction.plan(ty).owns:
             self.line(f"{value} = ({self.ctype(ty)}){{0}};")
@@ -1271,7 +1342,22 @@ class CBackend:
                     if plan.result.signed:
                         low = self.numeric_literal(plan.result.bounds.lower // 2, Ty(ty))
                         bad += f" || a < {low}"
-                    body += f"for ({c} i=0; i<b; ++i) {{ if ({bad}) uni_trap(); a *= 2; }} return a;"
+                    if bounds.lower >= 0 and bounds.upper <= plan.result.bits:
+                        # a * 2**b fits exactly when a lies within the type's
+                        # bounds shifted right by b; no doubling loop needed.
+                        top = self.numeric_literal(plan.result.bounds.upper - 1, Ty(ty))
+                        overflows = f"a > ({top} >> b)"
+                        if plan.result.signed:
+                            overflows += f" || a < -({top} >> b) - 1"
+                        # Clang Wasm keeps the loop: the shorter body shifts
+                        # its inlining of callers and costs more there.
+                        body += ("\n#ifdef __wasm__\n"
+                                 f"for ({c} i=0; i<b; ++i) {{ if ({bad}) uni_trap(); a *= 2; }} return a;"
+                                 "\n#else\n"
+                                 f"if ({overflows}) uni_trap(); return ({c})((unsigned long long)a << b);"
+                                 "\n#endif\n")
+                    else:
+                        body += f"for ({c} i=0; i<b; ++i) {{ if ({bad}) uni_trap(); a *= 2; }} return a;"
                 else:
                     body += "return a >> b;"
             elif CheckKind.DIVISION_ZERO in checks:
@@ -1383,10 +1469,7 @@ class CBackend:
                 self.helpers = helper_accumulator | emitted_helpers
             bodies.append(body)
             module = str(fn.token.file or "<memory>")
-            native_body = body.removeprefix("static ")
-            if fn.value not in self.external_functions:
-                native_body = '__attribute__((visibility("hidden"))) ' + native_body
-            native_modules.setdefault(module, []).append(native_body)
+            native_modules.setdefault(module, []).append((fn, body, signature))
         function_body_count = len(bodies)
         # Plain scalar exports have a stable public ABI; richer functions remain internal.
         manifest = {}
@@ -1451,20 +1534,67 @@ class CBackend:
         if self.provider_enabled:
             header += "\n" + "\n".join(f"extern const uni_allocator_provider_v1 {n.attrs['c_symbol']};" for n in self.native_providers.values()) + "\n"
         prelude=header+"\n"+"\n".join(v[1] for v in self.types.values())+"\n"+self.layout_assertions()+"\n"+self.access_helpers()+"\n"+self.helper_source()+"\n"
-        native_signatures = [('__attribute__((visibility("hidden"))) ' if fn.value not in self.external_functions else '')
-                             + signature.removeprefix("static ")
-                             for fn, signature in zip(self.ir.functions.values(), signatures)]
+        # Native units are split per source module. A function referenced only
+        # inside its own unit keeps static linkage so Clang can inline and drop
+        # it; one referenced from another unit, the shared prelude or the entry
+        # stays hidden with external linkage.
+        native_entry = "\n".join(bodies[function_body_count:]) + "\n"
+        symbol_names = {self.function_symbols[fn.value]: fn.value for fn in self.ir.functions.values()}
+        identifier = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+        def referenced(text):
+            return {symbol_names[word] for word in identifier.findall(text) if word in symbol_names}
+        shared = set(self.external_functions) | self.native_shared_functions | referenced(prelude) | referenced(native_entry)
+        for name, parts in native_modules.items():
+            owned = {fn.value for fn, _, _ in parts}
+            for other, other_parts in native_modules.items():
+                if other != name:
+                    for _, body, _ in other_parts:
+                        shared |= referenced(body) & owned
+        def native_linkage(fn, text):
+            text = text.removeprefix("static inline ").removeprefix("static ")
+            if fn.value in self.external_functions:
+                return text
+            if fn.value in shared:
+                return '__attribute__((visibility("hidden"))) ' + text
+            return "static " + text
+        native_signatures = [native_linkage(fn, signature)
+                             for fn, signature in zip(self.ir.functions.values(), signatures)
+                             if fn.value in shared]
         self.native_header = prelude + "\n".join(native_signatures) + "\n"
-        self.native_modules = {name: "\n".join(parts) + "\n" for name, parts in native_modules.items()}
-        self.native_entry = "\n".join(bodies[function_body_count:]) + "\n"
+        self.native_modules = {}
+        for name, parts in native_modules.items():
+            local = [native_linkage(fn, signature) + ";" for fn, _, signature in parts if fn.value not in shared]
+            self.native_modules[name] = "\n".join(local + [native_linkage(fn, body) for fn, body, _ in parts]) + "\n"
+        self.native_entry = native_entry
         source="/* Generated from unified.typed-ir.v2. */\n"+prelude+"\n".join(signatures+bodies)+"\n"
         return source,manifest
 
+def target_cpu_option(target_cpu, target, optimize):
+    """Clang flag selecting an opt-in native CPU for release builds, or none."""
+    if target_cpu is None:
+        return []
+    if not isinstance(target_cpu, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]*", target_cpu):
+        raise ValueError(f"Invalid --target-cpu name: {target_cpu!r}")
+    if target == "wasm" or not optimize:
+        raise ValueError("--target-cpu requires --release and --target native or both")
+    machine = platform.machine().lower()
+    if machine in {"x86_64", "amd64", "i386", "i686"}:
+        return ["-march=" + target_cpu]
+    if machine in {"aarch64", "arm64"}:
+        return ["-mcpu=" + target_cpu]
+    raise ValueError(f"--target-cpu is not supported on host architecture {machine}")
+
+
+# Set only by uni.py profile --alloc; the define selects the runtime hook.
+NATIVE_ALLOC_PROFILE = False
+
+
 def build(checker, output, target="both", optimize=False, *, native_artifact=None,
           profile="hosted", wasm_memory_pages=None, native_lto="none",
-          foreign_objects=(), source_inputs=None, _owned_lowering=False):
+          foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None):
     if target not in {"both", "native", "wasm"}:
         raise ValueError(f"Unknown build target: {target}")
+    target_cpu_option(target_cpu, target, optimize)
     validate_profile(profile, target)
     validate_wasm_memory_pages(wasm_memory_pages, target)
     if native_artifact not in {None, "exe", "shared", "both"}:
@@ -1524,7 +1654,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
             staged = _build_artifacts(emitter, source, manifest, compiler, Path(staging),
                                       target, optimize, native_artifact, debug_dir=output,
                                       native_lto=native_lto, foreign_objects=staged_inputs,
-                                      foreign_inputs=foreign_inputs)
+                                      foreign_inputs=foreign_inputs, target_cpu=target_cpu)
             verify_foreign_inputs(foreign_inputs)
             for path, digest in snapshots.items():
                 if digest_file(path) != digest:
@@ -1540,13 +1670,15 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         with TemporaryDirectory(dir=output, prefix=".wasm-build-") as staging:
             staged = _build_artifacts(emitter, source, manifest, compiler, Path(staging),
                                       target, optimize, native_artifact, debug_dir=output,
-                                      wasm_memory_pages=wasm_memory_pages, native_lto=native_lto)
+                                      wasm_memory_pages=wasm_memory_pages, native_lto=native_lto,
+                                      target_cpu=target_cpu)
             from native_build import publish_cache
             publish_cache(staging, output)
             artifacts = [artifact.replace(output / artifact.name) for artifact in staged]
     else:
         artifacts = _build_artifacts(emitter, source, manifest, compiler, output,
-                                     target, optimize, native_artifact, native_lto=native_lto)
+                                     target, optimize, native_artifact, native_lto=native_lto,
+                                     target_cpu=target_cpu)
     if target in {"wasm", "both"}:
         if profile == "hosted":
             (output / PROFILE_ARTIFACT).unlink(missing_ok=True)
@@ -1556,7 +1688,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
 
 
 def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
-                          optimize, native_lto, source_inputs, validate_runtime):
+                          optimize, native_lto, source_inputs, validate_runtime,
+                          target_cpu=None):
     """Publish a session-produced C emission through a staged hosted-native build.
 
     This private path is called only by CEmissionSession while it still owns the
@@ -1591,6 +1724,7 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
     verify_sources()
     validate_runtime()
     lto_link_options(native_lto)
+    target_cpu_option(target_cpu, "native", optimize)
     compiler = shutil.which("clang")
     if not compiler:
         raise ValueError("clang is required for compilation")
@@ -1601,7 +1735,7 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
     with TemporaryDirectory(dir=staging_parent, prefix=".uni-session-native-build-") as staging:
         staged = _build_artifacts(
             emitter, source, manifest, compiler, Path(staging), "native", optimize,
-            native_artifact, debug_dir=output, native_lto=native_lto)
+            native_artifact, debug_dir=output, native_lto=native_lto, target_cpu=target_cpu)
         verify_sources()
         validate_runtime()
         cache_report = json.loads((Path(staging) / ".native-cache" / "build.json").read_text())
@@ -1617,7 +1751,7 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
 
 def _build_artifacts(emitter, source, manifest, compiler, output, target, optimize,
                      native_artifact, *, debug_dir=None, wasm_memory_pages=None, native_lto="none",
-                     foreign_objects=(), foreign_inputs=()):
+                     foreign_objects=(), foreign_inputs=(), target_cpu=None):
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
     (output/"module.ir.json").write_text(json.dumps(emitter.ir.dump(),indent=2)+"\n")
@@ -1645,6 +1779,14 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         from native_build import build_objects, lto_link_options
         native_common = common.copy()
         native_common.remove(str(cfile))
+        if optimize:
+            # -O3 fully unrolls short fixed-count loops (n-body pairs); IEEE results
+            # are unchanged because fast-math and contraction stay off.
+            native_common[native_common.index("-O2")] = "-O3"
+        # The flag is part of every object's compile command, so it is part of
+        # every object cache key; the default stays a portable build.
+        native_common += target_cpu_option(target_cpu, target, optimize)
+        if NATIVE_ALLOC_PROFILE: native_common.append("-DUNI_ALLOC_PROFILE")
         link_options = lto_link_options(native_lto)
         if native_lto != "none":
             native_common.append("-flto=" + native_lto)

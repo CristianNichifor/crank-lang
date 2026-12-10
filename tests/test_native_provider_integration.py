@@ -240,10 +240,10 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         fn work()->!i32 {unsafe {
             mut p=try native_allocator(custom_storage)
             mut m=try new_in(Buffer(u8),mut p,4)
-            // All four byte keys hash into the same bucket modulo four.
+            // These four keys and 113 share a bucket under the seeded text hash.
             try add_in(Buffer(u8),mut p,mut m,[1]u8{97},try buffer_fill(1,7 as u8))
-            try add_in(Buffer(u8),mut p,mut m,[1]u8{101},try buffer_fill(1,8 as u8))
-            try add_in(Buffer(u8),mut p,mut m,[1]u8{105},try buffer_fill(1,9 as u8))
+            try add_in(Buffer(u8),mut p,mut m,[1]u8{99},try buffer_fill(1,8 as u8))
+            try add_in(Buffer(u8),mut p,mut m,[1]u8{103},try buffer_fill(1,9 as u8))
             try add_in(Buffer(u8),mut p,mut m,[1]u8{109},try buffer_fill(1,10 as u8))
             fixture_set_limit(208)
             let before=live_allocations()

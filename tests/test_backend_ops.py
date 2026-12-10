@@ -71,11 +71,11 @@ class NumericPlanTests(unittest.TestCase):
         self.assertTrue(bounds.contains(-1 * 2 ** 31))
         self.assertFalse(bounds.contains(1 * 2 ** 31))
 
-    def test_float_arithmetic_only_checks_division_zero(self):
+    def test_float_arithmetic_has_no_checks(self):
+        # IEEE 754: float division by zero gives an infinity or NaN, not a trap.
         for name in ("f32", "f64"):
             for op in ("+", "-", "*", "/"):
-                self.assertEqual(self.kinds(plan_arithmetic(op, name)),
-                                 (C.DIVISION_ZERO,) if op == "/" else ())
+                self.assertEqual(plan_arithmetic(op, name).checks, ())
         for op in ("&", "|", "^"):
             self.assertEqual(plan_arithmetic(op, "i64").checks, ())
 

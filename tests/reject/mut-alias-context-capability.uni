@@ -1,0 +1,7 @@
+// expect: E112
+context Counter { count: mut i32 }
+fn add(target: mut i32) using Counter { target += context.count }
+fn run() using Counter { add(mut context.count) }
+fn main() {
+    with Counter = Counter { count: 1 } { run() }
+}

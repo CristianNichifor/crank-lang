@@ -42,7 +42,7 @@ Counters and offsets are bounded by the input limit. Before computing a frame en
 From the repository root, build a port and pipe the same capture into it.
 
 ```sh
-cc -std=c11 -O2 benchmarks/programs/packets/main.c -o /tmp/packets-c
+cc -std=c11 -O3 benchmarks/programs/packets/main.c -o /tmp/packets-c
 rustc -O benchmarks/programs/packets/main.rs -o /tmp/packets-rust
 go build -o /tmp/packets-go benchmarks/programs/packets/main.go
 zig build-exe benchmarks/programs/packets/main.zig -O ReleaseSafe -femit-bin=/tmp/packets-zig

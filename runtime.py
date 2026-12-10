@@ -566,7 +566,12 @@ class Interpreter:
         if k == "call": return self.call(n)
         raise Fault("R099", f"Unsupported runtime expression {k}", n.token)
     def binary(self, op, a, b, n):
-        if op in {"/", "%"} and b == 0: raise Fault("R005", "Division by zero", n.token)
+        if op in {"/", "%"} and b == 0:
+            if type(a) is float or type(b) is float:
+                # IEEE 754: Python raises instead of giving an infinity or NaN.
+                if a != a or a == 0: return math.nan
+                return math.copysign(math.inf, a) * math.copysign(1.0, b)
+            raise Fault("R005", "Division by zero", n.token)
         if op in {"<<", ">>"}:
             ty = self.resolve(n.children[0].attrs["resolved"])
             bits = 64 if ty.name == "usize" else int(ty.name[1:])
@@ -795,7 +800,19 @@ class Interpreter:
             buffer = self.expr(args[0])
             # Legacy constructors reserve exactly their logical length.
             return buffer.logical_capacity() if buffer.element_type is not None else len(buffer)
-        if name == "buffer_reserve":
+        if name in {"slab_push", "slab_clear"}:
+            destination = self.ref(args[0].children[0]).get()
+            if name == "slab_clear":
+                destination.initialized = 0
+                return None
+            item = copy.deepcopy(self.expr(args[1]))
+            slot = destination.initialized
+            if slot == destination.logical_capacity():
+                return Result(error="slab full")
+            destination.data[slot] = item
+            destination.initialized += 1
+            return Result(slot)
+        if name in {"buffer_reserve", "slab_reserve"}:
             element = self.resolve(n.attrs["resolved"].elem.elem)
             capacity = self.expr(args[1])
             stride = self.layouts.layout(element, "native64").size
@@ -916,6 +933,15 @@ class Interpreter:
             if length: self.live+=1
             self.transfer(result,self.resource_scopes[-1])
             return Result(result)
+        if name in {"wrapping_add", "wrapping_mul"}:
+            a, b = [self.expr(arg) for arg in args]
+            return (a + b if name == "wrapping_add" else a * b) & 0xFFFFFFFFFFFFFFFF
+        if name in {"load_u64_le", "load_u32_le"}:
+            source, at = [self.expr(arg) for arg in args]
+            width = 8 if name == "load_u64_le" else 4
+            if not 0 <= at <= len(source) - width:
+                raise Fault("R004", f"Word at {at} is outside {len(source)} bytes", n.token)
+            return int.from_bytes(bytes(source[at + i] for i in range(width)), "little")
         if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:
             values = [self.expr(a) for a in args]
             if name == "print":

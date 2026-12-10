@@ -106,6 +106,29 @@ rejected if one has exclusive access. Mutable iteration blocks the original
 collection root; buffer iteration also blocks root access to keep its storage
 stable. These rules are conservative: disjoint indices are not proven independent.
 
+Mutable parameter exclusivity: for the duration of a call, the storage of a
+`mut` argument is reachable only through that parameter. No other argument of
+the call shares its root (E112, `Checker.call` in `frontend.py`, including roots
+nested in argument expressions and the `using` context), no read-only view of the
+root is live (E172), views cannot be stored in records or mutable bindings (E120,
+E170), and there are no mutable globals. Backends rely on this: Direct Wasm
+keeps a scalar `mut` parameter in a local and writes it back only around calls
+that lend it and before returning; emitted C declares scalar `mut` parameters
+`restrict`. A trap aborts the program, so a value not yet written back is never
+observed; an error return writes it back first.
+
+### Hash primitives
+
+Four intrinsics exist for hashing and are the only integer operations that
+do not trap on overflow. `wrapping_add(a: u64, b: u64) -> u64` and
+`wrapping_mul(a: u64, b: u64) -> u64` compute modulo 2^64.
+`load_u64_le(bytes: []u8, at: usize) -> u64` reads eight bytes at any
+alignment as a little-endian word and traps unless `at + 8 <= bytes.len`.
+`load_u32_le(bytes: []u8, at: usize) -> u32` reads four bytes the same way
+and traps unless `at + 4 <= bytes.len`.
+The operands are exactly `u64`, `[]u8` and `usize`; all four backends
+agree on every result and trap.
+
 ## Ownership
 
 Copyable `Buffer(T)` storage admits numeric scalars, bool,
@@ -278,10 +301,11 @@ is contextual: existing calls `match borrow(...)` and an enum variable used as
 The active payload is an immutable non-owning alias for the arm. It never clears
 the enum tag, transfers a payload or acquires a destruction obligation. The
 original containing root is frozen against mutation and moves until the match
-scope and its local defers finish. Numeric and bool reads/copies, nested borrowed matching,
-and read-only views of copyable inner arrays/buffers are supported. Whole
-aggregate extraction, mutable access and owner transfers through aliases are
-rejected. A returned derived view must satisfy the existing origin rule: it may
+scope and its local defers finish. Numeric and bool reads/copies, copies of plain
+aggregates (defined under borrowed references below), nested borrowed matching,
+and read-only views of copyable inner arrays/buffers are supported. Extraction of
+an aggregate that is not plain, mutable access and owner transfers through aliases
+are rejected. A returned derived view must satisfy the existing origin rule: it may
 originate only in a read-only slice or `ref` parameter, including a projected
 enum payload. Views rooted in callee-local, by-value owned or mutable parameter
 storage cannot escape through a helper or a return. See [borrowed access](docs/BORROWED-ACCESS-CONTRACT.md).
@@ -349,6 +373,28 @@ exports are excluded. The sole borrowed error payload is one `!ref T` wrapper.
 A bare reference extraction with no possible successful backing is conservatively
 E171, even if a failure-only helper would always propagate an error.
 
+A plain value may be copied out of a borrowed place: a `ref` parameter or
+local, a place projected from one (`r.field`, `r[i]`, `r[id]` for a
+`ref Slab(T)`), or a read-only alias. A type is plain when the storage
+classifier (`buffer_element_kind`) gives it kind copy and the ownership
+predicate (`owns_value`) is false: a numeric scalar, bool, `Id(T)`, or a fixed
+array, record or enum built only from plain types. The definition is closed, so
+a plain value reaches no `Buffer`, `Slab`, `ByteBuf`, arena or allocator, no
+view or reference, no `str`, error union or context. The copy is sound for two
+reasons. No ownership is duplicated: a plain value holds no owner, so the copy
+acquires no destruction obligation and the borrowed place keeps every one it
+had. No borrow escapes: a plain value holds no view or reference, so the copy
+has independent value semantics, carries no root of the borrowed place and may
+be mutated, stored or returned without reaching it. An `Id(T)` copied this way
+is a number with a type, not a pointer; indexing with it is checked unless the
+slab brand proof covers it. Copying an owner, or an aggregate that contains
+one, out of a borrowed place stays E122, as does any projection of an owning
+buffer element that is not plain. A plain field of an owning element
+(`rows[0].inner`) copies out like the same field read through a `for` alias
+of that element; both are read-only, so assigning through them stays E110.
+Read-only `for` iteration over a borrowed collection of plain elements copies
+each element out.
+
 Views into locals, value/owning parameters, mutable parameters, temporaries, or
 contexts cannot escape through a return. Local views of temporaries or contexts
 are also rejected. Views cannot be stored in aggregates or error payloads. Analysis
@@ -409,6 +455,111 @@ The interpreter, native C, Clang Wasm and Direct Wasm share one analysis and
 select exactly the same additions. A selected addition is a 64-bit wrapping
 add on every backend, so even the unreachable overflow is defined and
 identical. No observable result, trap or output changes.
+
+### Proven check elision
+
+A backend may drop a bounds or overflow check only when the check provably
+cannot fail; the program then behaves exactly as with the check. Every proof
+below states the fact it records and the rule that withdraws it. A fact is
+withdrawn when any statement or later operand *may write* the index or local
+it names (`may_write`: assignment, `mut` lending, address capture), so a
+fact never survives a write it cannot see.
+
+Index proofs (Direct Wasm, `direct_wasm_memory.py`) record `(view, i, k)`,
+meaning `i + k < view.len`, for a usize local `i` and a cached stable view
+whose length cannot change in the function; or `(("limit", L), i, 0)`,
+meaning `i < L`.
+
+- Dominating length tests (`bound_facts`): a condition `i < s.len`,
+  `i + k < s.len`, `i + k <= s.len` (with `k >= 1`), or `k < s.len - i`
+  (directly or through a `let` bound to `s.len - i`) proves the fact inside
+  the guarded region: the right operand of `and`, a `while` body, and the
+  code after `if c { ...; return }` with the comparison negated. Operands are
+  checked usize values, so a comparison that evaluated compares exact
+  values. `s[i + k']` is then unchecked for `0 <= k' <= k`, and the
+  addition cannot overflow because it stays below a length. A fact is
+  dropped when another operand of the same condition may write the index.
+- Literal loop bounds for fixed arrays (`proven_array_index`): `i + k < L`
+  with a literal `L` proves `i < L - k`; an index `i + k'` into a fixed
+  array of `n >= limit + k'` elements needs no check. A literal index below
+  the array size needs none either. An index whose address was taken never
+  qualifies. Element addresses computed under such a fact are cached until a
+  statement may write the index.
+- Passed-check reuse (`sure_indexes`): a checked `s[i]` that the statement
+  evaluates on every path (operands that always run, only the left side of
+  `and`/`or`) leaves `(s, i, 0)` behind once the statement completes,
+  provided the statement cannot write `i`.
+- Refuted disjunctions (`refuted_indexes`): a false `a or b or c` evaluated
+  every disjunct, so an index check each disjunct always runs has passed. This
+  holds in the right operand of `or` and after `if a or b { ...; return }`.
+- Condition-undo rule: a fact learned from a condition holds only inside the
+  region the condition guards. The proven set is saved before the region and
+  restored after it (`and`/`or` operands, nested statement bodies, loop
+  bodies), except for facts every path through the statement established
+  and the negated condition of an early-returning `if`. A `while` condition's
+  facts enter the body only after the condition held in that iteration.
+- Exact steps: `i += k` with a fact `i + k' < len`, `0 <= k <= k' + 1`,
+  cannot overflow, because the result is at most a length.
+
+Slab brand proofs (all compiled backends; `origins.py` `Brands`, marked
+`proof="slab-brand"` on the IR index node, checked by `ir_verify.py`) record
+that the id indexing `s[id]` was minted by the slab place `s`.
+
+- Claim: at every accepted `s[id]`, `id_index(id) < s.len`.
+  1. Only `slab_push` creates an id (no literal, cast or arithmetic), and at
+     creation its index is `s.len - 1`.
+  2. `s.len` never decreases while an id branded `s` can be used: only
+     `slab_clear`, moving, reassigning and destroying the slab lower it, and
+     each ends the brand (invalidation below). A slab never reallocates.
+  3. An id reaches a use through locals, parameters and results, whose
+     brands are tracked, or out of an element of `s`, where the closure rule
+     admitted only ids branded `s`.
+  4. So the id was minted by this `s`, and by 1 and 2 it is below the length.
+- Brands: a brand is a slab named by a parameter or an owning local and its
+  fields; a slab reached any other way (alias, view, container element) has
+  no brand and its ids are rejected. A local's brand is the union over every
+  value it is ever given, so a branch merge of two slabs is rejected (E240).
+  An id parameter is bound to the one slab parameter it is used with, a
+  result to the slab parameters it comes from, and each call checks the
+  actual arguments against that summary; summaries reach a fixed point over
+  recursion. An id whose source the analysis does not model is rejected.
+- Closure: `slab_push(mut s, v)` and assignment through `s[id]` accept only
+  values whose ids are all branded `s` (E241). Ids are not stored through
+  `mut` parameters, aliases, contexts or `Buffer` elements, and do not cross
+  foreign calls or exports (E243, E244).
+- Invalidation: `slab_clear(mut s)`, `move s`, assignment to `s`, the end
+  of the scope that owns `s`, and a call whose callee does any of these to
+  the slab parameter bound to `s` withdraw the fact. Every binding whose
+  brand includes `s` is then dead: any later read is rejected (E242), as is
+  a value computed in the same statement before the clear, and a returned id
+  branded by a local slab. A loop body is analysed twice so a clear reaches
+  the uses of the next iteration; a clear inside `defer` is rejected. Ids
+  from before a clear are therefore rejected at compile time, never trapped.
+- Elision: native C and Clang Wasm emit `data[id]` without `uni_index`;
+  Direct Wasm emits `base + id * stride` without the compare. The
+  interpreter keeps the R004 check. It cannot fire in an accepted program,
+  by the claim, so all four backends return the same results and traps.
+
+Range proofs (Direct Wasm, `direct_wasm.py`) compute an inclusive
+`(low, high)` per integer expression from types alone.
+
+- Operand type ranges (`value_range`, `exact`): a value lies inside its type,
+  a completed checked cast or operation inside its result type, and a literal
+  is its own range. `+`, `-` and `*` whose mathematical range fits the result
+  type run without overflow checks; a cast whose source range fits the target
+  runs without a check.
+- Immutable locals keep the range of their initializer. A mutable local
+  never has a recorded range, so no write can invalidate one.
+- Guard-narrowed casts (`learn_range`): after `if x < A or x > B { ...;
+  return }` the rest of the block sees `A <= x <= B`, for an immutable local or
+  an immutable scalar parameter; control only continues when every
+  comparison was false, and nothing can write the local.
+- Bounded steps (native, `bounded_accumulators` in `backend.py`): in a slice
+  loop, an unsigned sum whose only uses are `sum += narrow as T` grows by at
+  most the narrow maximum per statement and the trip count is fixed at entry.
+  One entry test `len <= (max - sum) / step` selects an unchecked copy of the
+  loop; when it fails the fully checked loop runs. Any other use of the sum,
+  or a nested loop around the statement, disqualifies it.
 
 ## Errors, capabilities, and allocation
 
@@ -477,6 +628,11 @@ one physical sentinel element, and empty records retain one byte.
 Immutable numeric operation plans specify arithmetic and cast checks before C
 emission. Shift counts must be nonnegative and smaller than the operand bit width.
 Integer left shifts use checked multiplication; signed right shifts are arithmetic.
+Integer division and remainder trap on a zero divisor. `f32` and `f64` arithmetic
+follows IEEE 754 and never traps: `x / 0.0` is an infinity with the sign of `x`
+times the sign of the zero, `0.0 / 0.0` is NaN, NaN operands give NaN, and signed
+zeros are preserved. The interpreter, native, Clang Wasm and Direct Wasm agree,
+and all print a NaN as `nan`. Casting a NaN or an infinity to an integer traps.
 Access plans specify ordered index/range guards. Evaluation recipes sequence eager
 operands and constructors, stage owning arguments until all arguments finish,
 capture assignment destinations and original values before the RHS, capture returns
@@ -515,8 +671,9 @@ Supported types include bool, void results, and all numeric scalar types, preser
 64-bit usize. Supported operations include literals, local bindings/assignment,
 function calls and recursion, concrete generic specializations, if/while,
 break/continue, short-circuit and/or, checked arithmetic/casts, scalar comparisons,
-assert/assert_eq, and sqrt. Integer arithmetic never silently wraps; float division
+assert/assert_eq, and sqrt. Integer arithmetic never silently wraps; integer division
 by zero, invalid shifts, and invalid casts trap under the ordinary language rules.
+Float division is IEEE 754 and never traps.
 
 Stage 2 adds fixed arrays, records, non-owning enums, exhaustive matching,
 structural equality, mutable parameters, slice views/ranges, inferred-origin view
@@ -672,6 +829,69 @@ copyable T copies without consuming its source, and an owning T requires explici
 [generic function contract](docs/GENERIC-FUNCTIONS.md).
 
 A compilation admits 256 distinct instances, at most 64 concrete storage levels for a layout involving generic data, and 4096 characters per generic display name. Exceeding these bounds produces E183. Declaration cycles, including expanding dependencies in unused templates, are rejected. The [generic data contract](docs/GENERIC-DATA-CONTRACT.md) specifies identity, admission and storage behavior.
+
+## Slabs and ids
+
+`Slab(T)` is an owning, append-only sequence of copyable `T`; `Id(T)` is a
+copyable 32-bit index into a slab. Both are compiler-known types. A slab has
+the `Buffer(T)` layout and an id the `u32` layout on every backend.
+
+- `slab_reserve(T, capacity) -> !Slab(T)` allocates;
+  `slab_push(mut slab, value) -> !Id(T)` appends and fails with "slab full"
+  at capacity, leaving the length and every existing id unchanged.
+- `slab[id]` is a place (read, write, field access); `slab.len` is a
+  `usize`; `slab_clear(mut slab)` sets the length to zero.
+- Only `slab_push` creates an id. An id has no literal, no cast and no
+  arithmetic; `==` and `!=` compare ids, and `id_index(id) -> usize` reads
+  the index for printing and hashing. `print` rejects an id and any value
+  that contains one (E249, E193).
+- A slab is indexed only by an `Id` of its element type, and an id indexes
+  only a slab (E240). A type may mention itself through `Id`: the id is
+  fixed-size, so E121 does not apply.
+- A slab is not a buffer: buffer mutation intrinsics and `buffer_capacity`
+  reject it (E247). It has no ranges and no `clone` (E243): a view or a
+  copy would let ids reach elements outside the slab that minted them.
+
+**Niche enum layout.** An enum with exactly two variants, one without a
+payload and one whose payload is an `Id(T)`, in either order (for example
+`enum Child { None, Some(Id(Node)) }`), is one `u32` word with no tag on the
+native, Clang Wasm and Direct Wasm backends: size and alignment 4. The word
+`4294967295` (2^32 - 1) is the payload-less variant and any other word is the
+id of the payload variant. Construction stores the word, `match` is one
+compare against the reserved word, and `==` compares the two words. Every
+other enum keeps the tag-and-payload layout. The interpreter keeps its tagged
+value; the layout is not observable, since an id has no cast and no literal.
+
+- Claim: no id equals the reserved word.
+  1. Only `slab_push` creates an id, and its index is the length before the
+     push, which is below the slab's capacity.
+  2. `slab_reserve` is the only source of a capacity and fails with
+     "allocation failed" when `capacity * size(T)` exceeds the 64 MiB
+     allocation limit (`UNI_ALLOCATION_LIMIT`, `wasm_allocator.CAP`, the
+     interpreter's limit). Every element type occupies at least one byte.
+  3. So an id is below 2^26, far from 2^32 - 1. Raising the allocation limit
+     to 4 GiB or adding a second source of ids would need a capacity check.
+- The all-zero word is the payload variant holding id 0, not an empty value.
+  A niche enum owns nothing, so no backend clears or destroys one.
+
+Diagnostics use the handles range E240 to E249 of the diagnostic registry
+(docs/DESIGN-ORDER.md section 3, branch `docs/design-order`): E240 wrong
+index or slab type, id of another slab, or ambiguous brand; E241 stored
+value links outside its own slab; E242 id used after its slab was cleared,
+moved or destroyed; E243 ids or slab storage leaving the slab; E244 exported
+function with an `Id` parameter or result (the `in name` declaration is not
+implemented, so such exports are rejected); E245 reserved for view-carrying
+records. Slice 2a assigned the rest of the range: E246 non-copyable slab
+element, E247 slab or buffer operand mismatch, E248 `id_index` operand,
+E249 id used as a number.
+
+**Bounds check.** Every `slab[id]` must be proven by the brand rules H1 to
+H7 of docs/HANDLES-DESIGN.md (branch `docs/design-handles`); a program with
+an unproven one is rejected. The compiled backends then omit the bounds
+check and the interpreter keeps it; "Proven check elision" gives the
+soundness argument and the invalidation rules. An id that outlives
+`slab_clear` or indexes another slab is a compile error (E242, E240), not
+a trap.
 
 ## Owned byte builder
 
