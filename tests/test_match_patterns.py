@@ -1,4 +1,4 @@
-"""Wildcard, literal and range match arms agree on all four backends."""
+"""Wildcard, literal, range and nested match arms agree on all four backends."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -9,13 +9,14 @@ import unittest
 from frontend import compile_source
 
 ROOT = Path(__file__).resolve().parent.parent
-FIXTURES = ("match-wildcard-literals.uni", "match-wildcard-owner.uni")
+FIXTURES = ("match-wildcard-literals.uni", "match-wildcard-owner.uni", "match-nested.uni")
 REJECTS = {
     "match-wildcard-not-last.uni": "E700", "match-wildcard-duplicate.uni": "E700",
     "match-literal-overlap.uni": "E701", "match-literal-type.uni": "E701",
     "match-literal-out-of-range.uni": "E701", "match-literal-non-exhaustive.uni": "E702",
     "match-bool-non-exhaustive.uni": "E702", "match-string-scrutinee.uni": "E704",
-    "match-float-scrutinee.uni": "E704",
+    "match-float-scrutinee.uni": "E704", "match-nested-too-deep.uni": "E703",
+    "match-nested-non-exhaustive.uni": "E192",
 }
 
 

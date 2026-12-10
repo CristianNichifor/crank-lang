@@ -1,6 +1,7 @@
 """Experimental language frontend: lossless tokens, AST, structured diagnostics."""
 from __future__ import annotations
 from dataclasses import dataclass, field, asdict
+import copy
 import difflib
 import re
 import affine
@@ -876,15 +877,22 @@ class Parser:
                     raise Fault("E701", "Literal arms cannot be mixed with variant arms", owner)
                 enum_type = self.typ()
                 self.expect("."); variant = self.ident()
-                binding = None
+                binding = None; nested = None
                 if self.accept("("):
-                    binding = self.ident().text; self.expect(")")
+                    if self.t.kind == "id" and self.tokens[self.pos + 1].text == ".":
+                        nested = self.nested_pattern()
+                    else: binding = self.ident().text
+                    self.expect(")")
                 attrs = {"enum": owner.text, "payload_name": binding}
                 if enum_type != Ty(owner.text):
                     attrs["enum_type"] = enum_type
-                arms.append(Node("arm", variant, variant.text, self.block(), attrs))
+                arm = Node("arm", variant, variant.text, self.block(), attrs)
+                if nested is not None: arm.attrs["nested"] = nested
+                arms.append(arm)
                 self.accept(",")
             self.expect("}")
+            if any("nested" in arm.attrs for arm in arms):
+                arms = self.group_nested_arms(arms, wildcard, borrowed)
             n = Node("match",t,children=[value],attrs={"arms":arms})
             if wildcard is not None: n.attrs.update({"wildcard": True, "else": wildcard})
             if borrowed: n.attrs["borrowed"] = True
@@ -937,6 +945,39 @@ class Parser:
         if instance is not None:
             attrs["instance_type"] = instance
         return Node("record", token, token.text, attrs=attrs)
+    def nested_pattern(self):
+        """Parse the inner variant of a one-level nested arm (Expr.Unary(Op.Neg))."""
+        owner = self.t; inner_type = self.typ()
+        self.expect("."); variant = self.ident(); binding = None
+        if self.accept("("):
+            if self.t.kind == "id" and self.tokens[self.pos + 1].text == ".":
+                raise Fault("E703", "A match pattern may nest one level only", self.t)
+            binding = self.ident().text; self.expect(")")
+        attrs = {"enum": owner.text, "payload_name": binding}
+        if inner_type != Ty(owner.text): attrs["enum_type"] = inner_type
+        return Node("arm", variant, variant.text, [], attrs)
+    def group_nested_arms(self, arms, wildcard, borrowed):
+        """Fold the nested arms of one outer variant into one arm holding an inner match.
+
+        Each nesting level stays a visible tag test; a variant the inner arms
+        leave out runs the outer wildcard body, copied into the inner match.
+        """
+        grouped = []; inner_matches = {}
+        for arm in arms:
+            nested = arm.attrs.pop("nested", None)
+            if nested is None: grouped.append(arm); continue
+            nested.children = arm.children
+            key = (arm.attrs["enum"], arm.value)
+            if key not in inner_matches:
+                payload = f"@nested_{arm.token.start}"
+                inner = Node("match", arm.token, children=[Node("name", arm.token, payload)], attrs={"arms": []})
+                if wildcard is not None: inner.attrs.update({"wildcard": True, "else": copy.deepcopy(wildcard)})
+                if borrowed: inner.attrs["borrowed"] = True
+                inner_matches[key] = inner
+                arm.attrs["payload_name"] = payload; arm.children = [inner]
+                grouped.append(arm)
+            inner_matches[key].attrs["arms"].append(nested)
+        return grouped
     def literal_match(self, t, value):
         """Parse literal and range arms into one scrutinee binding and an if chain.
 
