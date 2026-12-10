@@ -24,8 +24,20 @@ typedef struct { const char *data; uni_u64 len; } uni_str;
 #endif
 #if UNI_THREADS
 #define UNI_THREAD_LOCAL _Thread_local
+/* Process-wide counters a pool worker may change while the caller runs
+   another task: relaxed atomics, since only the count matters, never the
+   order. The system heap itself is malloc, whose per-thread caches already
+   make a worker's allocation contention-free. */
+#define UNI_COUNT_UP(x) __atomic_add_fetch(&(x), 1, __ATOMIC_RELAXED)
+#define UNI_COUNT_DOWN(x) __atomic_sub_fetch(&(x), 1, __ATOMIC_RELAXED)
+#define UNI_COUNT_ADD(x, n) __atomic_add_fetch(&(x), (n), __ATOMIC_RELAXED)
+#define UNI_COUNT_SUB(x, n) __atomic_sub_fetch(&(x), (n), __ATOMIC_RELAXED)
 #else
 #define UNI_THREAD_LOCAL
+#define UNI_COUNT_UP(x) (++(x))
+#define UNI_COUNT_DOWN(x) (--(x))
+#define UNI_COUNT_ADD(x, n) ((x) += (n))
+#define UNI_COUNT_SUB(x, n) ((x) -= (n))
 #endif
 __attribute__((weak, visibility("hidden"))) UNI_THREAD_LOCAL uni_str uni_ires_error;
 #if UNI_THREADS
@@ -183,15 +195,29 @@ static void uni_alloc_profile_dump(void) {
         uni_alloc_profile_peak,uni_alloc_profile_live);
     if (path) fclose(f);
 }
+/* A threaded build serialises the profile with a spin lock: the peak needs
+   the live total and the maximum updated together. */
+#if UNI_THREADS
+static volatile char uni_alloc_profile_busy;
+#define UNI_ALLOC_PROFILE_LOCK() while (__atomic_test_and_set(&uni_alloc_profile_busy, __ATOMIC_ACQUIRE)) {}
+#define UNI_ALLOC_PROFILE_UNLOCK() __atomic_clear(&uni_alloc_profile_busy, __ATOMIC_RELEASE)
+#else
+#define UNI_ALLOC_PROFILE_LOCK()
+#define UNI_ALLOC_PROFILE_UNLOCK()
+#endif
 static void uni_alloc_profile_allocate(int domain, uni_u64 bytes) {
     static int registered;
+    UNI_ALLOC_PROFILE_LOCK();
     if (!registered) { registered=1; atexit(uni_alloc_profile_dump); }
     ++uni_alloc_profile_counts[domain][0]; uni_alloc_profile_counts[domain][1]+=bytes;
     uni_alloc_profile_live+=bytes;
     if (uni_alloc_profile_live>uni_alloc_profile_peak) uni_alloc_profile_peak=uni_alloc_profile_live;
+    UNI_ALLOC_PROFILE_UNLOCK();
 }
 static void uni_alloc_profile_release(int domain, uni_u64 bytes) {
+    UNI_ALLOC_PROFILE_LOCK();
     ++uni_alloc_profile_counts[domain][2]; uni_alloc_profile_live-=bytes;
+    UNI_ALLOC_PROFILE_UNLOCK();
 }
 #endif
 static void uni_write(uni_str s) { fwrite(s.data, 1, (size_t)s.len, stdout); }
@@ -210,11 +236,13 @@ static void uni_trap(void) { __builtin_trap(); }
 /* Output printed before a trap stays observable, as in Wasm and the interpreter. */
 static void uni_trap(void) { fflush(stdout); __builtin_trap(); }
 #endif
-/* Single-threaded runtime identity namespace; tokens never recycle. */
+/* Runtime identity namespace; tokens never recycle. A threaded build counts
+   atomically, and the wrap to 0 is the exhaustion trap. */
 UNI_RUNTIME_STORAGE uni_u64 uni_identity_counter UNI_RUNTIME_INIT(= 0);
 static uni_u64 uni_identity_token(void) {
-    if (uni_identity_counter == ~0ULL) uni_trap();
-    return ++uni_identity_counter;
+    uni_u64 token = UNI_COUNT_UP(uni_identity_counter);
+    if (!token) uni_trap();
+    return token;
 }
 static int uni_str_eq(uni_str a, uni_str b) {
     if (a.len != b.len) return 0;
@@ -266,23 +294,23 @@ static void *uni_allocate(uni_u64 bytes) {
     if (!bytes || bytes > UNI_ALLOCATION_LIMIT) return 0;
     uni_u64 *p=malloc((size_t)bytes+16);
     if (!p) return 0;
-    p[0]=bytes; ++uni_live_allocations; uni_alloc_profile_allocate(0,bytes);
+    p[0]=bytes; UNI_COUNT_UP(uni_live_allocations); uni_alloc_profile_allocate(0,bytes);
     return p+2;
 }
 static void uni_release(void *ptr) {
     if (!ptr) return;
     uni_u64 *p=((uni_u64 *)ptr)-2;
-    uni_alloc_profile_release(0,p[0]); free(p); --uni_live_allocations;
+    uni_alloc_profile_release(0,p[0]); free(p); UNI_COUNT_DOWN(uni_live_allocations);
 }
 #else
 static void *uni_allocate(uni_u64 bytes) {
     if (!bytes || bytes > UNI_ALLOCATION_LIMIT) return 0;
     void *p=malloc((size_t)bytes);
-    if (p) ++uni_live_allocations;
+    if (p) UNI_COUNT_UP(uni_live_allocations);
     return p;
 }
 static void uni_release(void *ptr) {
-    if (ptr) { free(ptr); --uni_live_allocations; }
+    if (ptr) { free(ptr); UNI_COUNT_DOWN(uni_live_allocations); }
 }
 #endif
 #endif
