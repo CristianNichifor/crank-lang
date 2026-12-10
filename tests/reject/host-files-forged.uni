@@ -1,0 +1,4 @@
+// expect: E141
+import core.host.{Files}
+fn forge() -> Files { return Files { rights: 3 } }
+fn main() {}

@@ -1,0 +1,3 @@
+// expect: E141
+import core.host.{Host}
+fn main(host: Host) { assert(host.stdin == host.stdout) }
