@@ -7,12 +7,13 @@ forms into statements every backend already compiles. A Task(T) handle is an
 unjoined handles in spawn order. A program that uses none of the forms never
 reaches this module.
 """
-from frontend import BOOL, Fault, Node, Ty
+from frontend import BOOL, NUMBERS, Fault, Node, Ty
 
 CANCELLED = "task cancelled"
 _FLAG = "__task_cancelled"
 _VALUE = "__task_value"
 _LOOPS = {"while", "for"}
+_PROBED = frozenset(NUMBERS - {"f32", "f64"} | {"bool"})  # a failure is the only way two catch fallbacks differ
 
 
 def _nested(statement):
@@ -45,6 +46,13 @@ class _Scope:
     def __init__(self, name, fail_fast, flag, outer):
         self.name, self.fail_fast, self.flag, self.outer = name, fail_fast, flag, outer
         self.handles = {}  # handle name -> joined explicitly; insertion order is spawn order
+        self.fallible = []  # per top-level spawn, in order: whether its callee can fail
+        self.spawned = 0
+        self.probed_first = False  # the first update binds the flag, so it needs no false initializer
+
+    def updaters(self):
+        """Indices of the spawns whose failure can cancel a later spawn: they set the scope flag."""
+        return [i for i, fallible in enumerate(self.fallible[:-1]) if fallible] if self.fail_fast else []
 
     def owns(self, name):
         """Whether name is a scope or a handle of this block or of one around it."""
@@ -65,6 +73,7 @@ class _Rewriter:
         self.program.children.extend(self.wrappers.values())
 
     def statements(self, body, scope, top):
+        after = {}
         for index, statement in enumerate(body):
             if statement.kind == "expr" and _try_of(statement.children[0], "task_scope"):
                 body[index] = self.scope(statement.children[0].children[0], scope)
@@ -75,11 +84,23 @@ class _Rewriter:
                     self.misplaced_spawn(spawn, scope)
                 self.check_scope_name(spawn, scope)
                 for argument in spawn.children[0].children[1:]: self.expression(argument, scope, top)
-                statement.children[0] = self.spawn(spawn, scope)
+                statement.children[0], probe = self.spawn(spawn, scope)
                 scope.handles[statement.value] = False
+                if probe is not None: after[index] = self.probe(statement, scope, probe)
                 continue
             statement.children = [self.expression(child, scope, top) for child in statement.children]
             for inner in _nested(statement): self.statements(inner, scope, False)
+        for index in sorted(after, reverse=True): body.insert(index + 1, after[index])
+
+    def probe(self, statement, scope, sentinels):
+        """flag = (handle catch 0) != (handle catch 1): two fallbacks differ only when the handle holds a failure."""
+        token = statement.token
+        fallback = lambda value: Node("binary", token, "catch", [Node("name", token, statement.value), Node("literal", token, value)])
+        failed = Node("binary", token, "!=", [fallback(sentinels[0]), fallback(sentinels[1])])
+        if scope.spawned - 1 == scope.updaters()[0]:
+            scope.probed_first = True
+            return Node("bind", token, scope.flag, [failed], {"mutable": len(scope.updaters()) > 1, "type": None})
+        return Node("assign", token, "=", [Node("name", token, scope.flag), failed])
 
     def misplaced_spawn(self, spawn, scope):
         if scope is None:
@@ -131,11 +152,13 @@ class _Rewriter:
         self.check_exits(body, False)
         self.count += 1
         scope = _Scope(node.value, init.children[2].value == "fail_fast", f"{_FLAG}_{self.count}", outer)
+        scope.fallible = [self.spawn_fallible(s.children[0].children[0]) for s in body
+                          if s.kind == "bind" and _try_of(s.children[0], "spawn")]
         self.statements(body, scope, True)
         joins = [Node("expr", token, children=[Node("prefix", token, "try", [Node("prefix", token, "move", [Node("name", token, name)])])])
                  for name, joined in scope.handles.items() if not joined]
-        flag = [Node("bind", token, scope.flag, [Node("literal", token, False)], {"mutable": True, "type": None})] if scope.fail_fast else []
-        return Node("if", token, children=[Node("literal", token, True)], attrs={"body": [*flag, *body, *joins], "else": []})
+        flag = [Node("bind", token, scope.flag, [Node("literal", token, False)], {"mutable": True, "type": None})] if scope.updaters() and not scope.probed_first else []
+        return Node("if", token, children=[Node("literal", token, True)], attrs={"body": [*flag, *body, *joins], "else": [], "match_scope": True})
 
     def check_exits(self, body, in_loop):
         for statement in body:
@@ -144,7 +167,18 @@ class _Rewriter:
                             "Assign to an outer mut binding and leave after the scope.")
             for inner in _nested(statement): self.check_exits(inner, in_loop or statement.kind in _LOOPS)
 
+    def spawn_fallible(self, spawn):
+        call = spawn.children[0]
+        callee = self.functions.get(call.children[0].value) if call.kind == "call" and call.children[0].kind == "name" else None
+        return callee is None or callee.attrs["return"].name == "error"
+
     def spawn(self, spawn, scope):
+        """The call a spawn becomes, and the catch sentinels that probe its handle afterwards, if any.
+
+        Only a later spawn reads the flag, so a spawn with no fallible spawn
+        before it skips the test and the last spawn skips the update. An integer
+        or bool handle is probed in place, so the flag stays a plain local;
+        another handle type passes the flag by mut to a tracking wrapper."""
         call = spawn.children[0]
         callee = self.functions.get(call.children[0].value) if call.kind == "call" and call.children[0].kind == "name" else None
         if callee is None:
@@ -155,15 +189,31 @@ class _Rewriter:
             raise Fault("E302", f"{callee.value} declares using {callee.attrs['using']}: a task does not inherit with bindings",
                         call.token, "Pass the capability as an explicit argument.")
         fallible = callee.attrs["return"].name == "error"
-        if fallible and not scope.fail_fast: return call
-        key = (callee.value, scope.fail_fast)
-        if key not in self.wrappers: self.wrappers[key] = self.wrapper(callee, scope.fail_fast, fallible)
+        index = scope.spawned
+        scope.spawned += 1
+        checked = scope.fail_fast and any(scope.fallible[:index])
+        updates = scope.fail_fast and fallible and index < len(scope.fallible) - 1
+        value_type = callee.attrs["return"].elem if fallible else callee.attrs["return"]
+        probed = updates and value_type.name in _PROBED
+        if probed: mode = "checked" if checked else "plain"
+        else: mode = ("tracked_checked" if checked else "tracked") if updates else "checked" if checked else "plain"
         token = call.token
-        flag = [Node("prefix", token, "mut", [Node("name", token, scope.flag)])] if scope.fail_fast else []
-        return Node("call", token, children=[Node("name", token, self.wrappers[key].value), *flag, *call.children[1:]])
+        if mode == "plain" and fallible: target = call
+        else:
+            key = (callee.value, mode)
+            if key not in self.wrappers: self.wrappers[key] = self.wrapper(callee, mode, fallible)
+            flag = []
+            if mode.startswith("tracked"): flag = [Node("prefix", token, "mut", [Node("name", token, scope.flag)])]
+            elif mode == "checked": flag = [Node("name", token, scope.flag)]
+            target = Node("call", token, children=[Node("name", token, self.wrappers[key].value), *flag, *call.children[1:]])
+        if not probed: return target, None
+        return target, (False, True) if value_type.name == "bool" else (0, 1)
 
-    def wrapper(self, callee, fail_fast, fallible):
-        """The spawn of section 5.1: test the scope flag, call, keep the flag set after a failure."""
+    def wrapper(self, callee, mode, fallible):
+        """The spawn of section 5.1: test the scope flag, call; tracked keeps a mut flag set after a failure."""
+        fail_fast = mode != "plain"
+        tracked = mode.startswith("tracked")
+        checked = mode in {"checked", "tracked_checked"}
         token = callee.token
         name = lambda text: Node("name", token, text)
         literal = lambda value: Node("literal", token, value)
@@ -175,19 +225,20 @@ class _Rewriter:
         if fallible: call = Node("prefix", token, "try", [call])
         body = []
         if fail_fast:
-            params.insert(0, Node("param", token, _FLAG, attrs={"type": BOOL, "mutable": True, "comptime": False}))
-            body.append(Node("if", token, children=[name(_FLAG)], attrs={"else": [], "body": [
-                Node("return", token, children=[Node("call", token, children=[name("fail"), literal(CANCELLED)])])]}))
-            if fallible: body.append(Node("assign", token, "=", [name(_FLAG), literal(True)]))
+            params.insert(0, Node("param", token, _FLAG, attrs={"type": BOOL, "mutable": tracked, "comptime": False}))
+            if checked:
+                body.append(Node("if", token, children=[name(_FLAG)], attrs={"else": [], "body": [
+                    Node("return", token, children=[Node("call", token, children=[name("fail"), literal(CANCELLED)])])]}))
+            if fallible and tracked: body.append(Node("assign", token, "=", [name(_FLAG), literal(True)]))
         if value_type.name == "void":
             body += [Node("expr", token, children=[call])]
             done = Node("return", token)
         else:
             body.append(Node("bind", token, _VALUE, [call], {"mutable": False, "type": None}))
             done = Node("return", token, children=[name(_VALUE)])
-        if fail_fast and fallible: body.append(Node("assign", token, "=", [name(_FLAG), literal(False)]))
+        if tracked and fallible: body.append(Node("assign", token, "=", [name(_FLAG), literal(False)]))
         body.append(done)
-        return Node("fn", token, f"__task_spawn_{'fail_fast' if fail_fast else 'join_all'}_{callee.value}", body,
+        return Node("fn", token, f"__task_spawn_{mode}_{callee.value}", body,
                     {"params": params, "return": Ty("error", value_type), "using": None, "constraints": []})
 
 

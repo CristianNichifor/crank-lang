@@ -21,6 +21,27 @@ fn add(total: mut i64, n: i64) -> !void {
     return
 }
 
+fn flag(n: i64) -> !bool {
+    if n == 2 { return fail("flag two failed") }
+    print("flag", n)
+    return n > 2
+}
+
+// A bool and an i64 handle are probed in place: the first binds the scope
+// flag, the second updates it, the last spawn only reads it.
+fn probed(first: i64) -> !i64 {
+    mut total: i64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
+        let a = try spawn tasks, flag(first)
+        let b = try spawn tasks, value(first)
+        let c = try spawn tasks, value(first + 1)
+        if try task.join(move a) { total += 100 }
+        total += try task.join(move b)
+        total += try task.join(move c)
+    }
+    return total
+}
+
 // Explicit joins deliver each result at its own line.
 fn joined(first: i64) -> !i64 {
     mut total: i64 = 0
@@ -118,6 +139,10 @@ fn main() {
     print("caught", caught(false) catch -1)
     print("body", body_error() catch -1)
     print("lends", lends() catch -1)
+    print("probed", probed(1) catch -1)
+    print("probed", probed(2) catch -1)
+    print("probed", probed(3) catch -1)
+    print("probed", probed(5) catch -1)
 }
 
 test "scope results follow spawn order" {
@@ -128,4 +153,8 @@ test "scope results follow spawn order" {
     assert((caught(true) catch -1) == -3)
     assert((caught(false) catch -1) == -1)
     assert((lends() catch -1) == 411)
+    assert((probed(1) catch -1) == 30)
+    assert((probed(2) catch -1) == -1)
+    assert((probed(3) catch -1) == -1)
+    assert((probed(5) catch -1) == 210)
 }
