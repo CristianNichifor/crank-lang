@@ -8,7 +8,6 @@ import subprocess
 import sys
 import time
 from frontend import compile_source, Fault
-from runtime import Interpreter, Result
 from ir import lower_with_native_evidence
 from modules import compile_path
 
@@ -21,10 +20,13 @@ def load(path):
     return source, ast, None, checker, diagnostics
 
 def format_value(value):
+    from runtime import Result
     if isinstance(value, Result): return f'error: {value.error}' if value.error is not None else str(value.value)
     return str(value)
 
 def evaluate(source, action="run", name="playground.uni", steps=200_000, compiled=None, input_reader=None):
+    # The interpreter is only needed to run code; builds skip its import.
+    from runtime import Interpreter, Result
     start = time.perf_counter()
     if compiled is None: ast, parser, checker, diagnostics = compile_source(source)
     else:
