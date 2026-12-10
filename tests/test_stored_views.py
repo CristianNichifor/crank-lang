@@ -14,7 +14,8 @@ FIXTURES = ('stored-view-return', 'stored-view-nested', 'stored-view-temporary-s
             'stored-view-outlive', 'stored-view-returned-outlives', 'stored-view-array-value',
             'stored-view-readonly-into-mut', 'stored-view-field-assign',
             'stored-view-readonly-write', 'stored-view-mut-alias', 'mutable-subslice-overlap',
-            'mutable-subslice-mutable-bound', 'mutable-subslice-unrelated-bounds')
+            'mutable-subslice-mutable-bound', 'mutable-subslice-unrelated-bounds',
+            'stored-view-return-mut-pinned', 'stored-view-return-mut-alias', 'stored-view-return-mut-local')
 
 SUBSLICE = '''
 fn put_digits(out: mut []u8, value: u32) -> usize {
@@ -161,6 +162,33 @@ export fn probe() -> usize {
 }
 '''
 
+RETURNED_MUT_VIEW = '''
+type Writer {
+    out: mut []u8,
+    label: []u8,
+    at: usize,
+}
+
+fn writer_at(out: mut []u8, label: []u8, at: usize) -> Writer {
+    return Writer {out: out[at..], label: label, at: 0}
+}
+
+fn put(w: mut Writer, b: u8) {
+    w.out[w.at] = b + w.label[0]
+    w.at += 1
+}
+
+export fn probe() -> usize {
+    mut buf = [6]u8 {0, 0, 0, 0, 0, 0}
+    let label = [1]u8 {10}
+    mut w = writer_at(mut buf[0..], label[0..], 2)
+    put(mut w, 1)
+    put(mut w, 2)
+    let n = w.at
+    return n * 1000000 + (buf[1] as usize) * 10000 + (buf[2] as usize) * 100 + buf[3] as usize
+}
+'''
+
 
 class StoredViewTests(unittest.TestCase):
     compile = helpers.ArenaDomainTests.compile
@@ -178,6 +206,9 @@ class StoredViewTests(unittest.TestCase):
 
     def test_disjoint_subslices_pass_together(self):
         self.compare(DISJOINT_SUBSLICES, 653126)
+
+    def test_returned_mut_view_record(self):
+        self.compare(RETURNED_MUT_VIEW, 2001112)
 
     def test_unsound_stored_views_are_rejected(self):
         for name in FIXTURES:

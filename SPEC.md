@@ -113,7 +113,7 @@ nested in argument expressions and the `using` context), no read-only view of th
 root is live (E172), views cannot be stored in mutable bindings (E170) or
 in records except as view fields borrowed from named slice or array bindings,
 pinned while the record is live and returned only when they borrow read-only
-slice parameters (E120, E245, E713, E714, E715; docs/STORED-VIEWS.md), and there are no mutable globals. Backends rely on this: Direct Wasm
+slice parameters or the function's single `mut []T` parameter (E120, E245, E713, E714, E715; docs/STORED-VIEWS.md), and there are no mutable globals. Backends rely on this: Direct Wasm
 keeps a scalar `mut` parameter in a local and writes it back only around calls
 that lend it and before returning; emitted C declares scalar `mut` parameters
 `restrict`. A trap aborts the program, so a value not yet written back is never

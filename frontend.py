@@ -1327,7 +1327,10 @@ class Checker:
                             bool(p.attrs.get("readonly") and self.owns_value(p.attrs["type"])))
                     self.valid_type(self.ret, n, allow_slice=True)
                     if self.mut_view_record(self.ret):
-                        self.fail("E713", f"View-carrying record {self.ret} has a mut view field and cannot be returned", n, "Keep it in a local or pass it as a parameter.")
+                        # The caller's one exclusive argument becomes the record's only writable source.
+                        mutable = [p for p in params if p.attrs["mutable"]]
+                        if len(mutable) != 1 or mutable[0].attrs["type"].name != "slice":
+                            self.fail("E713", f"View-carrying record {self.ret} has a mut view field and can be returned only from a function with exactly one mut parameter, a mut []T", n, "Keep it in a local or pass it as a parameter.")
                     if self.ret.name in ALLOCATOR_TYPES:
                         self.fail("E172", "Arena cannot be returned", n)
                     cap = n.attrs.get("using")
