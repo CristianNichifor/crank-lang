@@ -9,11 +9,19 @@ Design only. The designs live on their own branches until merged:
 | D1 | TRAITS-DESIGN.md (traits, closures) | `docs/design-traits` | 3 |
 | D2 | HANDLES-DESIGN.md (slabs, pools, boxes, stored views) | `docs/design-handles` | next actions 5, 3 |
 | D3 | STDLIB-DESIGN.md (host capabilities, library) | `docs/design-stdlib` | 2, 3 |
-| D4 | CONCURRENCY-DESIGN.md | `docs/design-concurrency` | 4 |
+| D4 | CONCURRENCY-DESIGN.md (structured tasks, `task_scope`) | `docs/concurrency-design` | 4 |
 | D5 | INTEROP-DESIGN.md (C layer, WASI, components) | `docs/design-interop` | 5 |
 | D6 | TOOLING-SELFHOST-PLAN.md | `docs/design-tooling` | 6 |
 
 `Dn.m` below means slice `m` of the implementation plan in design `n`.
+D4 was first written on `docs/design-concurrency` (65a0f03, `scope`/`spawn`
+with `using Spawn`). That design is **superseded** by the one on
+`docs/concurrency-design`, which keeps decisions D4-1 to D4-7 where they
+still apply and lists each kept, changed or dropped point in its section 10.
+Slice numbers `D4.n` below refer to the superseded plan; the new plan's
+slices are C0-C8, and C1-C3 need neither X1 nor D3.1 because capabilities
+and the executor are explicit arguments.
+
 `X1` is a slice no design owns yet: several contexts per function
 (`using A, B`), which D4 names as a prerequisite and D3 leaves out.
 
@@ -98,7 +106,10 @@ Owner-approved. A slice that needs to break one stops and asks.
 5. **C interop only behind `extern "C"` and lexical `unsafe`.** Raw pointers
    do not appear in safe signatures (E214). The C layer is native only
    (E212). Errors and closures do not cross the C boundary.
-6. **Arenas are thread-affine.** An `Arena`, an `Allocator` and any owner
+6. **Arenas are thread-affine.** (Amendment proposed by the new D4, section 3,
+   not yet approved: an arena never moves to another task but may be lent
+   `mut` to exactly one task for the rest of a `task_scope`. Slice C4 waits
+   for the owner's answer.) An `Arena`, an `Allocator` and any owner
    with arena provenance stay on the task that created them. Channels carry
    only owned, default-domain values. Tasks may borrow from the enclosing
    scope (shared, or `mut` to one task) because `scope` is lexical and joins
@@ -116,7 +127,8 @@ Owner-approved. A slice that needs to break one stops and asks.
 
 Codes in the tree today (`rg -o "E[0-9]{3}" *.py`): E001-E003, E101-E108,
 E110-E112, E120-E122, E130, E140, E150, E151, E160, E170-E172, E180-E185,
-E190-E193, E199, E201-E207, E210-E212, W001; traps R001-R006, R010, R099. `selfhost/parser.uni` uses
+E190-E193, E199, E201-E207, E210-E212, W001, and E290-E294 on
+`feat/collections`; traps R001-R006, R010, R099. `selfhost/parser.uni` uses
 E900. D1, D2 and D4 each proposed E220 onwards; the ranges below remove the
 overlap. A design takes new codes only from its own range.
 
@@ -126,11 +138,14 @@ overlap. A design takes new codes only from its own range.
 | E210-E219 | C and component interop (D5) | E213-E217 | none (E210-E212 exist) |
 | E220-E239 | traits and closures (D1) | E220-E231 | none |
 | E240-E249 | handles, boxes, stored views (D2) | E240-E245 | was E220-E225 |
-| E250-E269 | concurrency (D4) | E250-E260 | was E220-E230 |
+| E250-E269 | superseded D4 (`docs/design-concurrency`) | none | **superseded**; left unassigned so old notes keep their meaning |
 | E270-E279 | context sets (X1) | none yet | reserved |
+| E280-E289 | sticky allocation (`docs/design-sticky-alloc`) | none | withdrawn: owner decision "one failure rule" drops deferred failure |
+| E290-E299 | collection imports (`feat/collections`) | E290-E295 | new |
+| E300-E309 | concurrency (D4, `docs/concurrency-design`) | E300-E308 | new; replaces E250-E269 |
 | E800-E819 | packages and tooling (D6) | E801-E805 | none |
 | E900-E909 | self-hosted compiler limits | E900 | none |
-| R020-R029 | concurrency traps (D4) | R020 | was R010, which the tree already uses (R001-R006, R010, R099) |
+| R020-R029 | superseded D4 concurrency traps | none | **superseded**; the new D4 has no deadlock trap (no channels) |
 
 | Design | Codes |
 | --- | --- |
@@ -138,11 +153,13 @@ overlap. A design takes new codes only from its own range.
 | D5 | E213 invalid C layout; E214 raw pointer outside `unsafe` or in a safe signature; E215 invalid callback; E216 `take`/`give` contract violation; E217 WIT construct with no mapping |
 | D1 | E220 malformed trait or impl; E221 impl signature mismatch; E222 missing or extra impl method; E223 type does not implement trait; E224 ambiguous method; E225 operation not provided by bounds; E226 conflicting impls; E227 orphan impl; E228 not object-safe; E229 local missing from capture list; E230 closure or `dyn` view outlives a capture's origin; E231 erased owning closure or `dyn` needs an allocator |
 | D2 | E240 id not of this slab or brand ambiguous (was E220); E241 stored value links outside its slab or arena (E221); E242 id used after slab cleared, moved or destroyed (E222); E243 ids cannot be stored here (E223); E244 export must declare each id's slab (E224); E245 view-carrying record mutated (E225) |
-| D4 | E250 `spawn` outside `scope` (was E220); E251 `scope` requires `using Spawn` (E221); E252 `Task` leaves its scope (E222); E253 value borrowed by a task until scope end (E223); E254 type cannot be moved into or lent to a task (E224); E255 unshareable context or foreign call in a spawned function (E225); E256 atomic needs explicit ordering (E226); E257 invalid ordering (E227); E258 `Atomic` copied, moved, returned or passed `mut` (E228); E259 needs the Wasm threads profile (E229); E260 borrowed or arena provenance crosses a task boundary (E230); R020 deadlock trap (was R010) |
+| Collections | E290 malformed collection import, including a selective form; E291 unknown collection; E292 module is not part of `base:`; E293 namespace conflicts with a declaration, a selected name or another namespace, or a local shadows it; E294 namespace used as a value, or `ns.Type` names an unbound namespace; E295 reserved: `value.method()` call syntax (calls are qualified) |
+| D4 | E300 `spawn` outside a `task_scope` block or naming a scope not in lexical scope; E301 `spawn` of anything but a direct call to a named function; E302 spawned function declares `using C`; E303 `Task(T)` handle or `task.Scope` escapes its block; E304 `spawn` argument not copyable, moved, a read-only view, an exclusive `mut` lend nor a capability; E305 spawned function reaches an `extern "C"` function not declared safe for concurrent calls; E306 ignored `task_scope` result; E307 `return`, `break` or `continue` leaving a `task_scope` block; E308 (reserved, slice C2) place lent `mut` to a task of a failed scope read before reassignment |
+| D4, superseded | E250 `spawn` outside `scope` (was E220); E251 `scope` requires `using Spawn` (E221); E252 `Task` leaves its scope (E222); E253 value borrowed by a task until scope end (E223); E254 type cannot be moved into or lent to a task (E224); E255 unshareable context or foreign call in a spawned function (E225); E256 atomic needs explicit ordering (E226); E257 invalid ordering (E227); E258 `Atomic` copied, moved, returned or passed `mut` (E228); E259 needs the Wasm threads profile (E229); E260 borrowed or arena provenance crosses a task boundary (E230); R020 deadlock trap (was R010) |
 | D6 | E801 unknown dependency; E802 lockfile missing, stale or hash mismatch; E803 dependency name collision; E804 two versions of a package; E805 undeclared `unsafe` in a dependency |
 
 E120 (narrowed) and E121 (relaxed) keep their numbers in D2. D4's
-unnumbered "unreadable after a failed scope" rule takes E261 when D4.5
+"unreadable after a failed scope" rule (D4-4) takes E308 when slice C2
 specifies it.
 
 ## 4. Cross-design inconsistencies
@@ -217,7 +234,10 @@ the decision. Each names the principle (P1-P8) that decides it.
 | D3-5 | `print` stays capability-free | Accept as a diagnostic channel only, as HOST-ABI.md states; freestanding keeps rejecting it (recorded exception to P5) |
 | D3-6 | Start D3.1 before the performance close-out ends | After the performance close-out, as ROADMAP says |
 
-**D4 concurrency**
+**D4 concurrency** (decided on the superseded design; the new D4 on
+`docs/concurrency-design`, section 10, keeps D4-1 to D4-6 in substance and
+defers D4-7 with atomics; D4-3's lock 6 wording needs the amendment noted in
+section 2)
 
 | # | Question | Decision |
 | --- | --- | --- |
