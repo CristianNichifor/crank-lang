@@ -271,6 +271,35 @@ def sure_indexes(statement):
     return found
 
 
+def refuted_indexes(condition, statement, slice_fields):
+    """(slice, index, 0) facts that hold once `condition` evaluated to false.
+
+    A false `a or b or c` evaluated every disjunct, so an index check that a
+    disjunct always runs has passed. Only a usize name indexing a stable view
+    counts, and only when the statement cannot write the index."""
+    disjuncts, pending = [], [condition]
+    while pending:
+        item = pending.pop()
+        if item.kind == "binary" and item.value == "or":
+            pending.extend(item.children)
+        else:
+            disjuncts.append(item)
+    facts = set()
+    while disjuncts:
+        item = disjuncts.pop()
+        if item.kind == "index":
+            source, index = item.children
+            if (source.kind == "name" and source.attrs.get("binding") in slice_fields and index.kind == "name"
+                    and "binding" in index.attrs and index.attrs["resolved"].name == "usize"
+                    and not may_write(statement, index.attrs["binding"])):
+                facts.add((source.attrs["binding"], index.attrs["binding"], 0))
+        elif item.kind == "binary":
+            disjuncts.extend(item.children[:1] if item.value in {"and", "or"} else item.children)
+        elif item.kind == "cast" or (item.kind == "prefix" and item.value in {"-", "!", "not"}):
+            disjuncts.extend(item.children)
+    return facts
+
+
 def may_write(node, binding):
     """Whether `binding` appears anywhere other than as a plain read.
 
@@ -928,6 +957,20 @@ class MemoryEmitter(FunctionEmitter):
             self.proven = saved | {fact for fact in bound_facts(left, self.slice_fields, self.remaining)
                                    if not may_write(right, fact[1])}
             code += self.expr(right) + OP["else"] + const(0, "i32")
+            self.proven = saved
+            self.labels.pop()
+            return code + OP["end"]
+        if n.kind == "binary" and n.value == "or":
+            # The right side runs only after the left was false, so index
+            # checks the left always runs have passed.
+            left, right = n.children
+            code = self.expr(left) + OP["if"] + VALTYPE["i32"] + const(1, "i32") + OP["else"]
+            self.labels.append(None)
+            saved = self.proven
+            self.proven = saved | refuted_indexes(left, n, self.slice_fields)
+            self.cleanup.push()
+            code += self.expr(right) + self.emit_unwind(len(self.cleanup) - 1)
+            self.cleanup.pop()
             self.proven = saved
             self.labels.pop()
             return code + OP["end"]
@@ -1771,7 +1814,8 @@ class MemoryEmitter(FunctionEmitter):
         body = n.attrs.get("body") or ()
         if n.kind == "if" and not n.attrs.get("else") and body and body[-1].kind == "return":
             # Past `if c { ...; return }` the condition was false.
-            self.proven = saved | bound_facts(n.children[0], self.slice_fields, self.remaining, holds=False)
+            self.proven = (saved | learned | refuted_indexes(n.children[0], n, self.slice_fields)
+                           | bound_facts(n.children[0], self.slice_fields, self.remaining, holds=False))
         alias = remaining_alias(n, self.slice_fields)
         if alias is not None:
             self.remaining[n.attrs["binding"]] = alias
