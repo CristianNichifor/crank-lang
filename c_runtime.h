@@ -48,8 +48,8 @@ __attribute__((weak, visibility("hidden"))) uni_u32 uni_ires_failed;
     else uni_r.value = (V)uni_i; uni_r; })
 #endif
 
-/* uni_format_float writes at most 48 bytes. A C rendering of core/format_float: Steele-White free-format digits on
-   exact 32-bit-limb big integers, so WASI output matches every backend. */
+/* uni_format_float writes at most 48 bytes: the text core/format_float writes, from Steele-White free-format digits on
+   exact 32-bit-limb big integers rather than its Ryu tables, so tests/test_format_float.py holds the two equal. */
 #define UNI_BIG 40
 typedef struct { uni_u64 w[UNI_BIG]; int n; } uni_big;
 __attribute__((unused)) static void uni_big_set(uni_big *a, uni_u64 v) { for (int i = 0; i < a->n; ++i) a->w[i] = 0; a->w[0] = v & 0xffffffffu; a->w[1] = v >> 32; }
