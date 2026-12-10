@@ -245,7 +245,9 @@ def main():
             _, parser, _, diagnostics = compile_source(source)
             print(json.dumps([vars(t) for t in parser.lossless], indent=2)); return 1 if diagnostics else 0
         if args.command == "build":
-            ast, checker, diagnostics, source_inputs = compile_path(args.file)
+            # The build never reads the AST and lowers the checker once.
+            from modules import _compile_path_owned
+            checker, diagnostics, source_inputs = _compile_path_owned(args.file)
             if diagnostics:
                 for d in diagnostics: print(d.render(source, args.file), file=sys.stderr)
                 return 1
@@ -261,13 +263,15 @@ def main():
                 from direct_wasm import build
                 artifacts, _ = build(checker, args.output, profile=args.profile,
                                      wasm_memory_pages=args.wasm_memory_pages,
-                                     fuse_try_push=args.wasm_fuse_try_push)
+                                     fuse_try_push=args.wasm_fuse_try_push,
+                                     _owned_lowering=True)
             else:
                 from backend import build
                 artifacts, _ = build(checker, args.output, args.target, args.release,
                                      native_artifact=args.native_artifact, profile=args.profile,
                                      wasm_memory_pages=args.wasm_memory_pages, native_lto=args.native_lto,
-                                     foreign_objects=args.foreign_object, source_inputs=source_inputs)
+                                     foreign_objects=args.foreign_object, source_inputs=source_inputs,
+                                     _owned_lowering=True)
             for path in artifacts: print(path)
             return 0
         ast, checker, diagnostics, _ = compile_path(args.file)

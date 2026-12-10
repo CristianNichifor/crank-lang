@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 from frontend import Fault, Ty, VOID, BOOL, NUMBERS
-from ir import lower
+from ir import lower, _lower_owned_fresh
 from ownership import owns
 from backend_arena import uses_arena, uses_fixed_regions, uses_allocator_authority, uses_native_providers
 from backend_layouts import BackendLayouts, Scalar, Pointer, Reference, Array, Struct, Union, SCALARS
@@ -28,7 +28,8 @@ CTYPES = {name: scalar.ctype for name, scalar in SCALARS.items()} | {"str": "uni
 PYCTYPES = {"i32": ctypes.c_int32, "u32": ctypes.c_uint32, "i64": ctypes.c_int64, "u64": ctypes.c_uint64, "usize": ctypes.c_uint64, "u8": ctypes.c_uint8, "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
 
 class CBackend:
-    def __init__(self, checker, *, profile="hosted", _function_emission_reuse=None):
+    def __init__(self, checker, *, profile="hosted", _function_emission_reuse=None,
+                 _owned_lowering=False):
         if _function_emission_reuse is not None:
             from emitted_c import _EmissionTransaction
             if type(_function_emission_reuse) is not _EmissionTransaction:
@@ -38,7 +39,8 @@ class CBackend:
             ir = checker
             verify_ir(ir)
         else:
-            ir = lower(checker)
+            # Owned lowering consumes the checker's function ASTs.
+            ir = _lower_owned_fresh(checker) if _owned_lowering else lower(checker)
         self._initialize(ir, profile=profile, _function_emission_reuse=_function_emission_reuse)
 
     def _initialize(self, ir, *, profile, _function_emission_reuse, _producer_owned=False):
@@ -1334,7 +1336,7 @@ class CBackend:
 
 def build(checker, output, target="both", optimize=False, *, native_artifact=None,
           profile="hosted", wasm_memory_pages=None, native_lto="none",
-          foreign_objects=(), source_inputs=None):
+          foreign_objects=(), source_inputs=None, _owned_lowering=False):
     if target not in {"both", "native", "wasm"}:
         raise ValueError(f"Unknown build target: {target}")
     validate_profile(profile, target)
@@ -1381,7 +1383,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     lto_link_options(native_lto)
     compiler=shutil.which("clang")
     if not compiler: raise ValueError("clang is required for compilation")
-    emitter=CBackend(checker, profile=profile)
+    emitter=CBackend(checker, profile=profile, _owned_lowering=_owned_lowering)
     with phase("emission"):
         source,manifest=emitter.generate()
     if native_artifact in {"exe", "both"} and "__run" not in manifest:

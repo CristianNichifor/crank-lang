@@ -9,7 +9,7 @@ import math
 import struct
 from tempfile import TemporaryDirectory
 from frontend import BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL
-from ir import lower
+from ir import lower, _lower_owned_fresh
 from backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
 from wasm_binary import Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, global_get, global_set, const, call
 from backend_arena import uses_arena, uses_fixed_regions
@@ -27,7 +27,7 @@ IO_INTRINSICS = {"print", "read_stdin", "write_stdout"}
 
 class DirectWasmBackend:
     def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None, fuse_try_push=False,
-                 inline_numeric=True, elide_frames=True):
+                 inline_numeric=True, elide_frames=True, _owned_lowering=False):
         from frontend import reject_foreign_features
         reject_foreign_features(checker.program if not hasattr(checker, "exports") else checker, "Direct Wasm")
         if type(fuse_try_push) is not bool:
@@ -44,7 +44,11 @@ class DirectWasmBackend:
         # tests can compare both lowerings.
         self.elide_frames = elide_frames
         self.frameless = set()
-        self.ir = checker if hasattr(checker, "exports") else lower(checker)
+        if hasattr(checker, "exports"):
+            self.ir = checker
+        else:
+            # Owned lowering consumes the checker's function ASTs.
+            self.ir = _lower_owned_fresh(checker) if _owned_lowering else lower(checker)
         if hasattr(checker, "exports"):
             from ir_verify import verify_ir
             verify_ir(self.ir)
@@ -533,11 +537,12 @@ class FunctionEmitter:
         self.backend.fail(n, f"unsupported statement {k}")
 
 
-def build(checker, output, *, profile="hosted", wasm_memory_pages=None, fuse_try_push=False):
+def build(checker, output, *, profile="hosted", wasm_memory_pages=None, fuse_try_push=False,
+          _owned_lowering=False):
     validate_profile(profile, "wasm")
     validate_wasm_memory_pages(wasm_memory_pages, "wasm")
     emitter = DirectWasmBackend(checker, profile=profile, wasm_memory_pages=wasm_memory_pages,
-                                fuse_try_push=fuse_try_push)
+                                fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering)
     from compiler_profile import phase
     with phase("Direct Wasm emission"):
         binary, manifest = emitter.generate()
