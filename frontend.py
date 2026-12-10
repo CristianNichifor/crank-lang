@@ -533,16 +533,16 @@ def resolve_aliases_and_constants(nodes, diagnostics):
         finally: evaluating.pop()
         return values[name]
 
-    def substitute_type(ty, token):
+    def substitute_type(ty, token, shadowed=frozenset()):
         if not isinstance(ty, Ty): return ty
         if ty.name in aliases and ty.elem is None and ty.size is None and not ty.args:
             return alias(ty.name, token)
-        elem = substitute_type(ty.elem, token) if ty.elem is not None else None
-        args = tuple(substitute_type(a, token) for a in ty.args)
+        elem = substitute_type(ty.elem, token, shadowed) if ty.elem is not None else None
+        args = tuple(substitute_type(a, token, shadowed) for a in ty.args)
         size = ty.size
-        if isinstance(size, affine.Affine) and size.symbols & declarations.keys():
+        if isinstance(size, affine.Affine) and (size.symbols & declarations.keys()) - shadowed:
             mapping = {}
-            for symbol in size.symbols & declarations.keys():
+            for symbol in (size.symbols & declarations.keys()) - shadowed:
                 if declarations[symbol].attrs["type"] == BOOL:
                     raise Fault("E705", f"Constant {symbol} is not an integer", token)
                 mapping[symbol] = evaluate(symbol, declarations[symbol])
@@ -568,7 +568,7 @@ def resolve_aliases_and_constants(nodes, diagnostics):
         except Fault as e: diagnostics.append(e.diagnostic)
 
     def rewrite(value, shadowed):
-        if isinstance(value, Ty): return substitute_type(value, None)
+        if isinstance(value, Ty): return substitute_type(value, None, shadowed)
         if isinstance(value, list):
             scope = shadowed
             out = []
@@ -587,8 +587,8 @@ def resolve_aliases_and_constants(nodes, diagnostics):
             node.kind, node.value, node.children = "literal", values[node.value], []
             return node
         inner = shadowed
-        if node.kind == "fn":
-            inner = shadowed | {p.value for p in node.attrs.get("params", ()) if p.value in values}
+        if node.kind in {"fn", "type", "enum"}:
+            inner = shadowed | {p.value for p in [*node.attrs.get("params", ()), *node.attrs.get("type_params", ())] if p.value in declarations}
         if node.kind == "for" and node.value in values: inner = shadowed | {node.value}
         if node.attrs.get("payload_name") in values: inner = shadowed | {node.attrs["payload_name"]}
         node.children = rewrite(node.children, inner)

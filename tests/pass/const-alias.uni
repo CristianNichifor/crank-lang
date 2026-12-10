@@ -32,3 +32,9 @@ fn main() {
     assert(flag)
     print(sum(row) + shadow(WIDTH) * 1000)
 }
+
+fn first(comptime WIDTH: usize, data: [WIDTH]i32) -> i32 { return data[0] }
+
+test "a comptime parameter shadows a constant of the same name" {
+    assert_eq(first(3, [3]i32 {4, 5, 6}), 4)
+}
