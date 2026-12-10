@@ -45,6 +45,9 @@ __int128 __multi3(__int128 a, __int128 b) {
     return (__int128)(((unsigned __int128)hi << 64) | lo);
 }
 #endif"""
+# Largest leaf body, in emitted C lines, copied into the shared native header so
+# callers in other units can inline it.
+NATIVE_HEADER_INLINE_LINES = 200
 PYCTYPES = {"i32": ctypes.c_int32, "u32": ctypes.c_uint32, "i64": ctypes.c_int64, "u64": ctypes.c_uint64, "usize": ctypes.c_uint64, "u8": ctypes.c_uint8, "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
 
 class CBackend:
@@ -1591,10 +1594,10 @@ class CBackend:
         # Host capability functions (core.host) are a few field copies and
         # masks called once per process from main; separate units would keep
         # Clang from inlining them, so every unit gets them as static inline.
-        header_inline = [(fn, body, signature) for parts in native_modules.values()
-                         for fn, body, signature in parts
-                         if fn.attrs.get("capability_module") and fn.value not in self.external_functions]
-        inlined = {fn.value for fn, _, _ in header_inline}
+        capability_inline = [(fn, body, signature) for parts in native_modules.values()
+                             for fn, body, signature in parts
+                             if fn.attrs.get("capability_module") and fn.value not in self.external_functions]
+        inlined = {fn.value for fn, _, _ in capability_inline}
         native_modules = {name: kept for name, parts in native_modules.items()
                           if (kept := [part for part in parts if part[0].value not in inlined])}
         shared = set(self.external_functions) | self.native_shared_functions | referenced(prelude) | referenced(native_entry)
@@ -1605,8 +1608,19 @@ class CBackend:
                 if other != name:
                     for _, body, _ in other_parts:
                         shared |= referenced(body) & owned
+        # Each unit is compiled alone (no LTO by default), so a call into another
+        # unit cannot be inlined. A small leaf that other units call is instead
+        # defined static inline in the shared header: every caller can inline
+        # it and Clang drops the copies nobody uses.
+        pinned = set(self.external_functions) | self.native_shared_functions | referenced(prelude) | referenced(native_entry)
+        leaf_bodies = {fn.value: body for parts in native_modules.values() for fn, body, _ in parts
+                       if fn.value in shared and fn.value not in pinned}
+        header_inline = {name for name, body in leaf_bodies.items()
+                         if referenced(body) <= {name} and body.count("\n") <= NATIVE_HEADER_INLINE_LINES}
         def native_linkage(fn, text):
             text = text.removeprefix("static inline ").removeprefix("static ")
+            if fn.value in header_inline:
+                return "static inline " + text
             if fn.value in self.external_functions:
                 return text
             if fn.value in shared:
@@ -1614,14 +1628,17 @@ class CBackend:
             return "static " + text
         native_signatures = [native_linkage(fn, signature)
                              for fn, signature in zip(self.ir.functions.values(), signatures)
-                             if fn.value in shared]
-        native_signatures += [signature + ";" for _, _, signature in header_inline]
-        native_signatures += [body for _, body, _ in header_inline]
-        self.native_header = prelude + "\n".join(native_signatures) + "\n"
+                             if fn.value in shared and fn.value not in header_inline]
+        native_signatures += [signature + ";" for _, _, signature in capability_inline]
+        native_signatures += [body for _, body, _ in capability_inline]
+        inline_bodies = [native_linkage(fn, body) for parts in native_modules.values()
+                         for fn, body, _ in parts if fn.value in header_inline]
+        self.native_header = prelude + "\n".join(native_signatures + inline_bodies) + "\n"
         self.native_modules = {}
         for name, parts in native_modules.items():
             local = [native_linkage(fn, signature) + ";" for fn, _, signature in parts if fn.value not in shared]
-            self.native_modules[name] = "\n".join(local + [native_linkage(fn, body) for fn, body, _ in parts]) + "\n"
+            self.native_modules[name] = "\n".join(local + [native_linkage(fn, body) for fn, body, _ in parts
+                                                          if fn.value not in header_inline]) + "\n"
         self.native_entry = native_entry
         source="/* Generated from unified.typed-ir.v2. */\n"+prelude+"\n".join(signatures+bodies)+"\n"
         return source,manifest
