@@ -334,7 +334,7 @@ _FIXED_SPELLINGS = (
     "else", "enum", "export", "extern", "false", "fn", "for", "if", "import",
     "in", "keypolicy", "let", "module", "move", "mut", "or", "private", "ref",
     "return", "test", "true", "try", "type", "unsafe", "while",
-    "allocator", "defer", "match", "using", "where", "with",
+    "allocator", "defer", "match", "using", "where", "with", "trait", "impl",
 )
 # The same alternatives without names: findall then returns plain spellings,
 # which are contiguous because "bad" takes any other character. The kind is
@@ -489,13 +489,17 @@ class Parser:
                 self.diagnostics.append(e.diagnostic)
                 nodes.append(Node("error", e.diagnostic.token))
                 if self.pos == start: self.take()
-                while self.t.kind != "eof" and self.t.text not in {"fn", "extern", "export", "type", "enum", "context", "test", "module", "import", "keypolicy"}: self.take()
-        return Node("program", self.tokens[0], children=nodes)
+                while self.t.kind != "eof" and self.t.text not in {"fn", "extern", "export", "type", "enum", "context", "test", "module", "import", "keypolicy", "trait", "impl"}: self.take()
+        from traits import expand
+        return Node("program", self.tokens[0], children=expand(nodes, self.diagnostics))
     def decl(self):
         t = self.take()
         if t.text == "keypolicy":
             from key_policies import parse_declaration
             return parse_declaration(self, t)
+        if t.text in {"trait", "impl"}:
+            import traits
+            return traits.parse_trait(self, t) if t.text == "trait" else traits.parse_impl(self, t)
         if t.text in {"module", "import"}:
             parts = []
             while self.t.kind != "eof" and self.t.line == t.line: parts.append(self.take().text)
@@ -508,7 +512,7 @@ class Parser:
                 if scope.text != "core": raise Fault("E002", "The only export scope is export(core)", scope)
                 self.expect(")")
             n = self.decl()
-            if n.kind not in {"fn", "foreign_allocator", "type", "context", "enum"}: raise Fault("E002", "Only functions, allocator descriptors, types, enums, and contexts can be exported", t)
+            if n.kind not in {"fn", "foreign_allocator", "type", "context", "enum", "trait"}: raise Fault("E002", "Only functions, allocator descriptors, types, enums, contexts, and traits can be exported", t)
             n.attrs["export"] = True
             if scope is not None:
                 if n.kind != "fn": raise Fault("E002", "Only functions can use export(core)", t)
@@ -573,14 +577,23 @@ class Parser:
             self.expect(")")
             ret = self.typ() if self.accept("->") else VOID
             using = self.ident().text if self.accept("using") else None
-            constraints = []
+            constraints, bounds = [], {}
             if self.accept("where"):
-                constraints.append(self.expr(record=False))
-                while self.accept(","): constraints.append(self.expr(record=False))
+                while True:
+                    # Name ":" Trait is a bound; anything else stays an affine constraint.
+                    if self.t.kind == "id" and self.tokens[self.pos + 1].text == ":":
+                        from traits import parse_bound
+                        parse_bound(self, bounds)
+                    else: constraints.append(self.expr(record=False))
+                    if not self.accept(","): break
             attrs = {"params": params, "return": ret, "using": using, "constraints": constraints}
+            if bounds: attrs["bounds"] = bounds
             if foreign:
                 self.expect(";")
                 attrs.update(foreign=True, foreign_abi="C", c_symbol=name)
+                return Node("fn", t, name, attrs=attrs)
+            if getattr(self, "in_trait", False):
+                if self.t.text == "{": raise Fault("E220", "Default trait methods are not supported yet", self.t)
                 return Node("fn", t, name, attrs=attrs)
             return Node("fn", t, name, self.block(), attrs)
         if t.text == "test":
@@ -1112,6 +1125,8 @@ class Checker:
                 else:
                     self.records[n.value] = n
                     if n.kind == "context": self.contexts[n.value] = n
+        from traits import index
+        self.trait_methods, self.trait_dispatch = index(self)
         foreign_symbols = {}
         for fn in self.functions.values():
             if not fn.attrs.get("foreign"):
@@ -1189,6 +1204,7 @@ class Checker:
                     if n.attrs.get("foreign"):
                         validate_foreign_declaration(n)
                         continue
+                    if n.attrs.get("trait_dispatch"): continue
                     self.assumptions = affine.constraints(n.attrs.get("constraints", []), self.integer_params)
                     for condition in self.assumptions:
                         if not condition.terms and condition.constant < 0: self.fail("E182", "Unsatisfied compile-time constraint", n)
@@ -1611,6 +1627,8 @@ class Checker:
             self.expect_type(at, bt, b)
             if n.value in {"and", "or"}: self.expect_type(BOOL, at, a); return BOOL
             if n.value in {"==", "!="}: return BOOL
+            if at.name in self.current.attrs.get("bounds", {}):
+                self.fail("E225", f"Operator {n.value} is not provided by the bounds of {at.name}", n)
             if n.value in {"<", "<=", ">", ">="}:
                 if at.name not in NUMBERS and at.name not in self.generics: self.fail("E103", "Ordering requires numbers", n)
                 return BOOL
@@ -1648,6 +1666,9 @@ class Checker:
                 if args: self.expect_type(payload,self.expr(args[0]),args[0])
                 n.attrs.update({"enum_constructor":owner_type if owner_type.args else owner,"tag":tag})
                 return owner_type
+        if self.trait_dispatch and callee.kind == "member":
+            from traits import resolve_call
+            resolve_call(self, n)
         name, args = self.call_parts(n)
         n.attrs["callee"] = name
         from key_policies import INTRINSICS, check_call
@@ -1867,6 +1888,9 @@ class Checker:
                 self.valid_type(argument_type, arg)
                 arg.attrs["comptime_type"] = argument_type
                 mapping[p.value] = argument_type
+                if fn.attrs.get("bounds"):
+                    from traits import check_bound
+                    check_bound(self, fn, p, argument_type, arg)
                 continue
             explicit = arg.kind == "prefix" and arg.value == "mut"
             actual = arg.children[0] if explicit else arg

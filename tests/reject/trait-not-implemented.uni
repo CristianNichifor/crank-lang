@@ -1,0 +1,6 @@
+// expect: E223
+trait Hash { fn hash(self: ref Self) -> u64 }
+type Id { raw: u32 }
+impl Hash for Id { fn hash(self: ref Id) -> u64 { return 1 } }
+fn main() { let n: i32 = 3
+ print(n.hash()) }

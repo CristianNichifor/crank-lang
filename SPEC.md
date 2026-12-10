@@ -771,3 +771,36 @@ to direct calls; `key_policy_check(P,K)` becomes constant true after validation.
 Invalid registrations/type pairing report E184, forbidden transitive policy
 effects E185. Hash/equality laws remain a documented caller obligation.
 See docs/KEY-POLICIES.md. Owning-key readonly borrowing is not provided yet.
+
+## Static traits (slice 1)
+
+`trait Name { fn m(self: ref Self, ...) -> R }` declares method signatures; the
+first parameter of every method is `Self` in one of the existing modes (`ref`,
+`mut`, by value). `impl Name for Type { ... }` provides exactly those methods
+for a named record, enum or built-in type, with `Self` or the type spelled out.
+`trait` and `impl` are keywords. A call `x.m(y)` resolves on the static type of
+`x`; `Name.m(x, y)` is the qualified form, required when two traits give the
+type the same method name. An ordinary function of the same name takes
+precedence over the unqualified form.
+
+A `where` entry `T: A + B` bounds a compile-time type parameter; other entries
+stay affine constraints. Inside the function a bounded `T` has only the methods
+of its bounds: arithmetic and ordering on it are rejected at the definition.
+A call must prove each bound, by an impl for a concrete argument or by the
+caller's own bound for a symbolic one.
+
+Dispatch is static. Each impl method is an ordinary function named
+`Trait__Type__method`, and every trait call is rewritten to a direct call to
+it before IR emission (bounded calls when the generic function is specialised),
+so the interpreter and the three compiled backends see only functions and
+direct calls. There is at most one impl per `(trait, type)`.
+
+Diagnostics: E220 malformed trait, impl or bound, or unknown trait; E221 impl
+method differs from the trait signature; E222 missing or extra impl method;
+E223 type does not implement the trait; E224 ambiguous method; E225 operation
+not provided by the bounds; E226 conflicting impls.
+
+Not provided yet: traits and impls across modules (a trait is visible only in
+its declaring module, so the orphan rule E227 cannot yet arise), default
+methods, supertraits, generic impls, trait parameters, associated functions,
+`= derive`, bounds on data declarations and `dyn`. See docs/TRAITS-DESIGN.md.

@@ -266,9 +266,11 @@ class ModuleLoader:
                 head = operand.children[0]
                 if head.kind == "name" and mapping.get(head.value, "").startswith("@template_"):
                     ty(type_operand(operand), operand, parameters)
+        # Trait methods resolve on the receiver type in the checker.
+        trait_methods = {n.attrs["trait_dispatch"][1] for n in program.children if n.attrs.get("trait_dispatch")}
         def check_function_operands(callee, arguments, parameters, strict):
             name = mapping.get(callee.value)
-            if strict and name is None and callee.value not in RESERVED_DECLARATIONS:
+            if strict and name is None and callee.value not in RESERVED_DECLARATIONS and callee.value not in trait_methods:
                 self.error("E101", f"Unknown function {callee.value} in this module", callee.token)
             for index in self.type_operands.get(name, ()):
                 if index < len(arguments):
