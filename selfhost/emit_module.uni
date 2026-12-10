@@ -4,7 +4,7 @@ import lexer.{Token}
 import parser.{Node,ParseResult}
 import emit.{EmittedFunction,emit_function}
 import wasm_inline.{Entry,Functions,new_functions,add_function,inline_calls}
-import wasm_passes.{Instruction,decode,flatten_or,tee_pairs}
+import wasm_passes.{Instruction,decode,flatten_or,mask_tests,tee_pairs}
 import wasm_binary.{Module,new_module,append,uleb,call,i32_const,declare_function,declare_signature,define_function,export_function,encode}
 import core.owned_list.{List,with_capacity,push,len,as_slice}
 
@@ -107,8 +107,10 @@ export fn emit_module(source: []u8, tokens: []Token, parsed: ref ParseResult, no
             try renumber(code[e.code_start..e.code_start + e.code_count], map_view, mut renumbered)
             mut flat = try with_capacity(u8, e.code_count)
             try flatten_or(as_slice(u8, renumbered), mut flat)
+            mut masked = try with_capacity(u8, e.code_count)
+            try mask_tests(as_slice(u8, flat), mut masked)
             mut teed = try with_capacity(u8, e.code_count)
-            try tee_pairs(as_slice(u8, flat), mut teed)
+            try tee_pairs(as_slice(u8, masked), mut teed)
             try define_function(mut module, map_view[i] as usize,
                                 locals[e.locals_start..e.locals_start + e.locals_count], as_slice(u8, teed))
         }

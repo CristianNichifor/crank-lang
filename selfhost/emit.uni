@@ -21,9 +21,9 @@ import core.owned_list.{List,with_capacity,push,len,as_slice}
 //   answers false for it.
 // - Float literals are not converted (no decimal-to-IEEE port yet): a
 //   program with one is unsupported.
-// - call_count_sums (SPEC "Additions bounded by call count") and the
-//   mask_tests rewrite are not ported: a program where they would fire is
-//   emitted with the checked/branching form instead.
+// - call_count_sums (SPEC "Additions bounded by call count") is not
+//   ported: a function whose every return is a sum of self-calls and
+//   literals keeps its checked additions here.
 
 // Node kinds (parser.uni): 1 program, 2 fn, 3 param, 4 let, 5 return,
 // 6 number, 7 bool, 8 name, 9 call, 10 prefix, 11 binary.
