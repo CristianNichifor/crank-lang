@@ -48,7 +48,7 @@ export fn validate(bytes: []u8) -> !void {
         // E0 and F0 reject overlong forms. ED excludes surrogates.
         // F4 stops at U+10FFFF.
         if (lead == 224 and second < 160) or (lead == 237 and second > 159)
-            or (lead == 240 and second < 144) or (lead == 244 and second > 143) {
+        or (lead == 240 and second < 144) or (lead == 244 and second > 143) {
             return fail("invalid UTF-8")
         }
         let end = index + width

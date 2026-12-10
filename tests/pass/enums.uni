@@ -1,4 +1,4 @@
-import support.events.{Signal,Ready}
+import support.events.{Signal, Ready}
 
 enum Mode { Off, On }
 enum Value { Nothing, Number(i32), Text(str), List([3]i32) }
@@ -40,20 +40,20 @@ fn deferred(packet: Packet) {
     }
 }
 fn owning() -> !void {
-    let buffer_one = try buffer(u8,3)
+    let buffer_one = try buffer(u8, 3)
     let packet = Packet.Bytes(move buffer_one)
     let extracted = try take(move packet)
     inspect(extracted)
     assert(live_allocations() == 0)
 
-    let a = try buffer(u8,2)
-    let b = try buffer(u8,5)
-    let pair_packet = Packet.Pair(Pair {first:move a,second:move b})
-    let fallback = take(move pair_packet) catch try buffer(u8,3)
+    let a = try buffer(u8, 2)
+    let b = try buffer(u8, 5)
+    let pair_packet = Packet.Pair(Pair {first: move a, second: move b})
+    let fallback = take(move pair_packet) catch try buffer(u8, 3)
     inspect(fallback)
     assert(live_allocations() == 0)
 
-    deferred(Packet.Bytes(try buffer(u8,3)))
+    deferred(Packet.Bytes(try buffer(u8, 3)))
     assert(live_allocations() == 0)
     return
 }
@@ -61,7 +61,7 @@ fn loop_cleanup() -> !void {
     mut count = 0
     while count < 4 {
         count += 1
-        let packet = Packet.Bytes(try buffer(u8,3))
+        let packet = Packet.Bytes(try buffer(u8, 3))
         match move packet {
             Packet.Empty { break }
             Packet.Bytes(bytes) {
@@ -78,7 +78,7 @@ fn loop_cleanup() -> !void {
     return
 }
 fn nested() -> !void {
-    let wrapped = Envelope.Inner(Packet.Bytes(try buffer(u8,3)))
+    let wrapped = Envelope.Inner(Packet.Bytes(try buffer(u8, 3)))
     match move wrapped {
         Envelope.Inner(inner) { deferred(move inner) }
         Envelope.None {}
@@ -87,8 +87,8 @@ fn nested() -> !void {
     return
 }
 fn compare_owners() -> !void {
-    let first = Packet.Bytes(try buffer(u8,3))
-    let second = Packet.Bytes(try buffer(u8,3))
+    let first = Packet.Bytes(try buffer(u8, 3))
+    let second = Packet.Bytes(try buffer(u8, 3))
     assert(first == second)
     assert(first != Packet.Empty())
     assert(Packet.Count(5) != second)
@@ -96,7 +96,7 @@ fn compare_owners() -> !void {
     return
 }
 fn main() {
-    print(Value.Nothing(), Value.Number(7), Value.Text("ok"), Value.List([3]i32 {1,2,3}))
+    print(Value.Nothing(), Value.Number(7), Value.Text("ok"), Value.List([3]i32 {1, 2, 3}))
     print(Signal.Ready(8))
 }
 
@@ -106,11 +106,11 @@ test "plain enums copy and compare active payloads structurally" {
     assert(choose(mode) == 1)
     assert(read(Value.Number(17)) == 17)
     assert(read(Value.Text("abc")) == 3)
-    assert(read(Value.List([3]i32 {1,2,3})) == 2)
-    assert(Value.List([3]i32 {1,2,3}) == Value.List([3]i32 {1,2,3}))
-    assert(Value.Nothing() != Value.List([3]i32 {1,2,3}))
-    assert(Holder {value:Value.Number(3)} == Holder {value:Value.Number(3)})
-    let states = [2]Mode {Mode.Off(),Mode.On()}
+    assert(read(Value.List([3]i32 {1, 2, 3})) == 2)
+    assert(Value.List([3]i32 {1, 2, 3}) == Value.List([3]i32 {1, 2, 3}))
+    assert(Value.Nothing() != Value.List([3]i32 {1, 2, 3}))
+    assert(Holder {value: Value.Number(3)} == Holder {value: Value.Number(3)})
+    let states = [2]Mode {Mode.Off(), Mode.On()}
     for state in states { assert(choose(state) >= 0) }
 }
 test "imported enum variants do not collide with function names" {
@@ -150,7 +150,7 @@ fn choose_view(mode: Mode, a: []i32, b: []i32) -> []i32 {
 }
 fn shadow() -> !void {
     let bytes = 9
-    let packet = Packet.Bytes(try buffer(u8,3))
+    let packet = Packet.Bytes(try buffer(u8, 3))
     match move packet {
         Packet.Empty {}
         Packet.Bytes(bytes) {
@@ -160,22 +160,22 @@ fn shadow() -> !void {
         Packet.Count(_) {}
     }
     assert(bytes == 9)
-    Packet.Bytes(try buffer(u8,3))
+    Packet.Bytes(try buffer(u8, 3))
     assert(live_allocations() == 0)
     return
 }
 test "matches preserve generic specialization and returned view origins" {
-    assert(arms(3,Mode.On()) == 4)
-    mut a = [2]i32 {1,2}
-    let b = [2]i32 {3,4}
-    let selected = choose_view(Mode.Off(),a,b)
-    assert(selected == [2]i32 {1,2})
+    assert(arms(3, Mode.On()) == 4)
+    mut a = [2]i32 {1, 2}
+    let b = [2]i32 {3, 4}
+    let selected = choose_view(Mode.Off(), a, b)
+    assert(selected == [2]i32 {1, 2})
     a[0] = 9
     assert(a[0] == 9)
 }
 test "owning error payloads and shadowed pattern bindings clean correctly" {
-    consume_attempt(Attempt.Data(buffer(u8,3))) catch assert(false)
-    consume_attempt(Attempt.Data(buffer(u8,67108865))) catch assert(true)
+    consume_attempt(Attempt.Data(buffer(u8, 3))) catch assert(false)
+    consume_attempt(Attempt.Data(buffer(u8, 67108865))) catch assert(true)
     shadow() catch assert(false)
     assert(live_allocations() == 0)
 }

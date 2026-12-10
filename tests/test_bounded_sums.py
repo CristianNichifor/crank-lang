@@ -62,6 +62,50 @@ class BoundedSumTests(unittest.TestCase):
                         self.assertEqual(native.stdout, first + f'{4294966995 + sum(data)}\n'.encode())
                         self.assertEqual(native.stdout, reference.stdout)
 
+    def test_proven_branch_adds_without_checks(self):
+        # Only a slice-expression loop gets the entry proof; `for b in s` stays checked.
+        source = """module tests.bounded_sums_shapes
+
+fn sliced(data: []u8, start: u64) -> u64 {
+    mut sum: u64 = start
+    for b in data[0..data.len] { sum += b as u64 }
+    return sum
+}
+
+fn plain(data: []u8, start: u64) -> u64 {
+    mut sum: u64 = start
+    for b in data { sum += b as u64 }
+    return sum
+}
+
+fn main() {
+    let a = [3]u8 {255, 1, 2}
+    print(sliced(a, 5), plain(a, 5))
+    print(sliced(a, 18446744073709551357))
+}
+"""
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp, 'shapes.uni')
+            path.write_text(source)
+            out = Path(tmp, 'out')
+            subprocess.run([sys.executable, str(ROOT / 'uni.py'), 'build', str(path), '--target', 'native',
+                            '--release', '--native-artifact', 'exe', '-o', str(out)],
+                           check=True, capture_output=True, timeout=120)
+            emitted = (out / 'module.c').read_text()
+            proof = '<= (18446744073709551615ULL - (uni_u64)'
+            self.assertEqual(emitted.count(proof), 1)
+            start = emitted.index(proof)
+            fallback = emitted.index('} else {', start)
+            proven = emitted[start:fallback]
+            self.assertNotIn('uni_checked_u64_add', proven)
+            self.assertRegex(proven, r'= \(u_v_\d+ \+ u_v_\d+\);')
+            self.assertIn('uni_checked_u64_add', emitted[fallback:emitted.index('return', fallback)])
+            # One checked add in the fallback loop, one in `plain`.
+            self.assertEqual(emitted.count('= uni_checked_u64_add('), 2)
+            run = subprocess.run([str(out / 'program')], capture_output=True, timeout=30)
+            self.assertEqual(run.stdout, b'263 263\n18446744073709551615\n')
+            self.assertEqual(run.returncode, 0)
+
 
 if __name__ == '__main__':
     unittest.main()

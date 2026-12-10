@@ -1,4 +1,4 @@
 // expect: E227
-import shapes.{Eq,Tag}
+import shapes.{Eq, Tag}
 impl Eq for Tag { fn eq(self: ref Tag, other: ref Tag) -> bool { return self.raw == other.raw } }
 fn main() {}

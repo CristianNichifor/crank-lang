@@ -501,7 +501,7 @@ export fn add_joined_in(comptime V: Type, a: mut Allocator, map: mut Map(V), fir
 // caller truncates whatever part was appended.
 fn append_joined_key(comptime V: Type, map: mut Map(V), first: []u8, separator: u8, second: []u8) -> !void {
     try buffer_append(mut map.keys, first)
-    let joint = [1]u8{separator}
+    let joint = [1]u8 {separator}
     try buffer_append(mut map.keys, joint)
     try buffer_append(mut map.keys, second)
     return
