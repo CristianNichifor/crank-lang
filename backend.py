@@ -26,6 +26,20 @@ from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES
                               write_profile_evidence)
 
 CTYPES = {name: scalar.ctype for name, scalar in SCALARS.items()} | {"str": "uni_str"}
+WASM_MULTI3 = r"""#ifdef __wasm__
+/* Clang folds the checked 64-bit product test into a 128-bit multiply that
+   wasm32 lowers to compiler-rt's __multi3, which this freestanding link lacks. */
+__int128 __multi3(__int128 a, __int128 b) {
+    unsigned long long al = (unsigned long long)a, bl = (unsigned long long)b;
+    unsigned long long a0 = al & 0xffffffffu, a1 = al >> 32, b0 = bl & 0xffffffffu, b1 = bl >> 32;
+    unsigned long long p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+    unsigned long long mid = (p00 >> 32) + (p01 & 0xffffffffu) + (p10 & 0xffffffffu);
+    unsigned long long lo = (p00 & 0xffffffffu) | (mid << 32);
+    unsigned long long hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32)
+        + (unsigned long long)(a >> 64) * bl + al * (unsigned long long)(b >> 64);
+    return (__int128)(((unsigned __int128)hi << 64) | lo);
+}
+#endif"""
 PYCTYPES = {"i32": ctypes.c_int32, "u32": ctypes.c_uint32, "i64": ctypes.c_int64, "u64": ctypes.c_uint64, "usize": ctypes.c_uint64, "u8": ctypes.c_uint8, "bool": ctypes.c_uint8, "f32": ctypes.c_float, "f64": ctypes.c_double, "void": None}
 
 class CBackend:
@@ -1206,6 +1220,8 @@ class CBackend:
         return "\n".join(lines)
     def helper_source(self):
         lines = []
+        if any(operator == "*" and plan_arithmetic(operator, ty).result.bits == 64 for ty, operator in self.helpers):
+            lines.append(WASM_MULTI3)
         for ty, operator in sorted(self.helpers):
             plan = plan_arithmetic(operator, ty)
             op, c = plan.kind.value, CTYPES[ty]
