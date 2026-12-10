@@ -73,6 +73,20 @@ fn main() {
     return
 }
 """,
+    'learn_range_guard': """
+fn clamp_mul(x: i32) -> i32 {
+    if x < 0 or x > 1000 {
+        return 0
+    }
+    let y = x * 1000
+    return y + 1
+}
+
+fn main() -> i32 {
+    let r = clamp_mul(5)
+    return r
+}
+""",
     'inline_single_site': """
 fn add(a: i32, b: i32) -> i32 {
     return a + b

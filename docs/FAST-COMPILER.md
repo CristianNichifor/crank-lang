@@ -281,10 +281,10 @@ inside nested blocks and a missing return when the body holds a branch or
 loop. The emitter ports `statement` for `if`, `while` (constant-true
 condition without the exit test), `break`/`continue` label depths, plain and
 compound assignment (`plan_assignment`'s snapshot, evaluate, combine,
-store) and `branch_range` narrowing inside an `if`. Not ported, so the
-driver exits 3: `learn_range` (an `if` without else ending in `return` that
-could narrow) and the inliner's hot loop leaf rule (any caller of a call-free
-loop of at most 192 bytes). `tests/selfhost_emit_fuzz.py --loops` adds mut
+store), `branch_range` narrowing inside an `if` and `learn_range` after
+an `if` that ends in `return` (ported after the smoke runs; not yet run).
+Not ported, so the driver exits 3: the inliner's hot loop leaf rule (any
+caller of a call-free loop of at most 192 bytes). `tests/selfhost_emit_fuzz.py --loops` adds mut
 counters, `while` with `if`/`else`, compound assignment and `break`; the
 parser oracle in `tests/test_selfhost_parser.py` covers the new nodes.
 Evidence: two smoke programs (a fuzz program with `--loops`, seed 7; a

@@ -767,7 +767,9 @@ fn block(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []
     let saved_ranges = len(SlotRange, mut em.ranges)
     mut i: usize = 0
     while i < n.child_count and !em.unsupported {
-        try statement(source, tokens, nodes, edges, types, functions, mut em, child(nodes, edges, index, i), mut out)
+        let item = child(nodes, edges, index, i)
+        try statement(source, tokens, nodes, edges, types, functions, mut em, item, mut out)
+        if nodes[item].kind == 13 { try learn_range(source, tokens, nodes, edges, types, mut em, item) }
         i += 1
     }
     while len(Binding, mut em.env) > saved_env { let dropped = try pop(Binding, mut em.env) }
@@ -847,26 +849,67 @@ fn branch_range(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, ty
     return Narrowed { found: true, slot: slot, range: Range { low: low, high: high } }
 }
 
-// True when a comparison term could narrow a range in direct_wasm's
-// learn_range: an ordering of a name whose slot has a known range or is a
-// parameter. learn_range is not ported yet, so the caller falls back rather
-// than emit code that ignores the learned range.
-fn may_narrow(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
-              em: mut Emitter, index: usize) -> bool {
+type Learned {
+    ok: bool
+    slot: u32
+    name: usize
+    has_low: bool
+    low: Bound
+    has_high: bool
+    high: Bound
+}
+
+// The or-terms of a learn_range condition: each 'x < A' or 'x > B' of one
+// local with an integer literal. False when a term has another shape.
+fn learn_terms(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+               em: mut Emitter, index: usize, learned: mut Learned) -> bool {
     let n = nodes[index]
     if n.kind != 11 { return false }
     let operator = binary_operator(source, tokens, n.token_index)
     if operator == 22 {
-        return may_narrow(source, tokens, nodes, edges, mut em, child(nodes, edges, index, 0)) or
-            may_narrow(source, tokens, nodes, edges, mut em, child(nodes, edges, index, 1))
+        if !learn_terms(source, tokens, nodes, edges, mut em, child(nodes, edges, index, 0), mut learned) { return false }
+        return learn_terms(source, tokens, nodes, edges, mut em, child(nodes, edges, index, 1), mut learned)
     }
-    if operator < 13 or operator > 16 { return false }
+    if operator != 13 and operator != 15 { return false }
     let name = child(nodes, edges, index, 0)
     if nodes[name].kind != 8 { return false }
-    let slot = lookup(source, tokens, mut em, nodes[name].token_index)
-    if slot < 0 { return false }
-    if (slot as u32) < em.param_count { return true }
-    return slot_range(mut em, slot as u32).found
+    let limit = limit_bound(source, tokens, nodes, edges, child(nodes, edges, index, 1))
+    if !limit.ok { return false }
+    let found = lookup(source, tokens, mut em, nodes[name].token_index)
+    if found < 0 { return false }
+    let slot = found as u32
+    if learned.ok and learned.slot != slot { return false }
+    learned.ok = true
+    learned.slot = slot
+    learned.name = name
+    if operator == 13 {
+        if !learned.has_low or compare(limit.value, learned.low) > 0 { learned.low = limit.value; learned.has_low = true }
+    } else {
+        if !learned.has_high or compare(limit.value, learned.high) < 0 { learned.high = limit.value; learned.has_high = true }
+    }
+    return true
+}
+
+// direct_wasm.FunctionEmitter.learn_range: after "if x < A or x > B { ...
+// return }" the rest of the block sees A <= x <= B.
+fn learn_range(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u8,
+               em: mut Emitter, index: usize) -> !void {
+    if !learns_range(nodes, edges, index) { return }
+    mut learned = Learned { ok: false, slot: 0, name: 0, has_low: false, low: finite(false, 0),
+        has_high: false, high: finite(false, 0) }
+    if !learn_terms(source, tokens, nodes, edges, mut em, child(nodes, edges, index, 0), mut learned) { return }
+    let known = slot_range(mut em, learned.slot)
+    mut range = known.range
+    if !known.found {
+        if learned.slot >= em.param_count or !integer(types[learned.name]) { return }
+        range = type_range(types[learned.name])
+    }
+    mut low = range.low
+    mut high = range.high
+    if learned.has_low { low = higher(low, learned.low) }
+    if learned.has_high { high = lower(high, learned.high) }
+    try push(SlotRange, mut em.ranges, SlotRange { slot: learned.slot, range: Range { low: low, high: high } })
+    return
 }
 
 // name = value stores the value; name op= value combines a snapshot of the
@@ -899,10 +942,6 @@ fn if_statement(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, ty
                 em: mut Emitter, index: usize, out: mut List(u8)) -> !void {
     let n = nodes[index]
     let condition = child(nodes, edges, index, 0)
-    if learns_range(nodes, edges, index) and may_narrow(source, tokens, nodes, edges, mut em, condition) {
-        em.unsupported = true
-        return
-    }
     let narrowed = branch_range(source, tokens, nodes, edges, types, mut em, condition)
     try expr(source, tokens, nodes, edges, types, functions, mut em, condition, mut out)
     // if with an empty block type (0x40).
@@ -984,7 +1023,10 @@ export fn emit_function(source: []u8, tokens: []Token, nodes: []Node, edges: []u
     try call_count_additions(source, tokens, nodes, edges, types, functions, self_index, mut em.count_sums)
     mut code = try with_capacity(u8, 64)
     while i < f.child_count {
-        try statement(source, tokens, nodes, edges, types, functions, mut em, child(nodes, edges, fn_node, i), mut code)
+        // The body is direct_wasm's top-level block: learn_range runs after each if.
+        let item = child(nodes, edges, fn_node, i)
+        try statement(source, tokens, nodes, edges, types, functions, mut em, item, mut code)
+        if nodes[item].kind == 13 { try learn_range(source, tokens, nodes, edges, types, mut em, item) }
         i += 1
     }
     mut result: u8 = 0
