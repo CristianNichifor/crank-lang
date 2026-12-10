@@ -1,0 +1,107 @@
+"""Closure literals, slice 1: four-backend parity, rejections and zero cost."""
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+
+from frontend import compile_source
+
+ROOT = Path(__file__).resolve().parents[1]
+EXAMPLE = ROOT / 'examples' / 'closures.uni'
+EXPECTED = ['each 3', 'each 6', 'each 9', 'each 12', 'each 15', 'kept 7', 'even 6', 'fold 171', 'none 15', 'mut 45 5', 'down 9', 'down 6', 'down 3', 'nest 9', 'forward 6']
+REJECTS = {
+    'closure-uncaptured.uni': 'E229',
+    'closure-mut-capture.uni': 'E232',
+    'closure-stored.uni': 'E233',
+    'closure-signature.uni': 'E234',
+    'closure-duplicate-capture.uni': 'E235',
+    'closure-global-capture.uni': 'E235',
+    'closure-generic-callee.uni': 'E233',
+}
+
+
+class ClosureTests(unittest.TestCase):
+    def test_four_backends_agree(self):
+        for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+            with self.subTest(backend=backend):
+                result = subprocess.run([sys.executable, 'uni.py', 'run', '--backend', backend, str(EXAMPLE)],
+                                        cwd=ROOT, capture_output=True, text=True, check=True)
+                lines = [line for line in result.stdout.splitlines() if not line.startswith('[')]
+                self.assertEqual(lines, EXPECTED)
+
+    def test_aggregate_and_error_signatures(self):
+        for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+            with self.subTest(backend=backend):
+                result = subprocess.run([sys.executable, 'uni.py', 'run', '--backend', backend,
+                                         str(ROOT / 'examples' / 'closures-values.uni')],
+                                        cwd=ROOT, capture_output=True, text=True, check=True)
+                lines = [line for line in result.stdout.splitlines() if not line.startswith('[')]
+                self.assertEqual(lines, ['rich 46', 'bad -1'])
+
+    def test_template_in_imported_module(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'lib.uni').write_text('export fn each(items: []i32, f: ref fn(i32)) { for x in items { f(x) } }\n')
+            (root / 'main.uni').write_text('import lib.{each}\nfn main() {\n    let items = [2]i32{1, 2}\n'
+                                           '    let k: i32 = 5\n    each(items[0..2], fn [copy k](x: i32) { print("mod", x * k) })\n}\n')
+            result = subprocess.run([sys.executable, 'uni.py', 'run', str(root / 'main.uni')],
+                                    cwd=ROOT, capture_output=True, text=True, check=True)
+        self.assertEqual([line for line in result.stdout.splitlines() if not line.startswith('[')], ['mod 5', 'mod 10'])
+
+    def test_rejections(self):
+        for name, code in REJECTS.items():
+            with self.subTest(name=name):
+                _, _, _, diagnostics = compile_source((ROOT / 'tests' / 'reject' / name).read_text())
+                self.assertEqual([d.code for d in diagnostics][:1], [code])
+
+    def test_literal_becomes_direct_calls(self):
+        _, _, checker, diagnostics = compile_source(
+            'fn apply(x: i32, f: ref fn(i32) -> i32) -> i32 { return f(x) }\n'
+            'export fn run(x: i32) -> i32 { let k: i32 = 2\n return apply(x, fn [copy k](y: i32) -> i32 { return y * k }) }\n')
+        self.assertEqual(diagnostics, [])
+        names = [n.value for n in checker.program.children if n.kind == 'fn']
+        self.assertNotIn('apply', names)
+        self.assertIn('apply__closure1', names)
+        self.assertIn('closure1__run', names)
+        spec = checker.functions['apply__closure1']
+        self.assertEqual([p.value for p in spec.attrs['params']], ['x', 'f__k'])
+        self.assertFalse(any(node.attrs.get('indirect') for node in _calls(spec.children)))
+
+    def test_mut_capture_rules(self):
+        cases = {
+            'fn each(xs: []i32, f: ref fn(i32)) { for x in xs { f(x) } }\n'
+            'fn main() { let items = [2]i32{1, 2}\n let t: i32 = 0\n each(items[0..2], fn [mut t](x: i32) { t += x }) }\n': 'immutable',
+            'fn fill(xs: mut [2]i32, f: ref fn(i32)) { f(xs[0]) }\n'
+            'fn main() { mut items = [2]i32{1, 2}\n fill(mut items, fn [mut items](x: i32) { items[1] = x }) }\n': 'E112',
+        }
+        for source, expected in cases.items():
+            with self.subTest(expected=expected):
+                _, _, _, diagnostics = compile_source(source)
+                self.assertTrue(diagnostics)
+                if expected.startswith('E'):
+                    self.assertEqual(diagnostics[0].code, expected)
+
+    def test_ref_capture_keeps_overlap_rule(self):
+        _, _, _, diagnostics = compile_source(
+            'fn bump(n: mut i32, f: ref fn() -> i32) { n = f() }\n'
+            'fn main() { mut n: i32 = 1\n bump(mut n, fn [ref n]() -> i32 { return n + 1 }) }\n')
+        self.assertEqual([d.code for d in diagnostics], ['E112'])
+
+
+def _calls(nodes):
+    stack = list(nodes)
+    while stack:
+        node = stack.pop()
+        if not hasattr(node, 'kind'):
+            continue
+        if node.kind == 'call':
+            yield node
+        stack.extend(node.children)
+        for value in node.attrs.values():
+            if isinstance(value, list): stack.extend(value)
+            elif hasattr(value, 'kind'): stack.append(value)
+
+
+if __name__ == '__main__':
+    unittest.main()

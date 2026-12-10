@@ -1295,6 +1295,8 @@ class Checker:
             except Fault as e: self.diagnostics.append(e.diagnostic); visiting.clear()
         from key_policies import validate_declarations
         validate_declarations(self)
+        import closures
+        closures.collect_templates(self)
         for n in self.program.children:
             if n.kind in {"fn", "test"}:
                 self.scopes = [{}]; self.caps = []; self.loop = 0; self.unsafe_depth = 0
@@ -1319,7 +1321,15 @@ class Checker:
                             if p.attrs["mutable"]: self.fail("E180", "Compile-time parameters are immutable", p)
                         else: seen_runtime = True
                         if p.value in self.scopes[0]: self.fail("E104", f"Duplicate parameter {p.value}", p)
-                        self.valid_type(p.attrs["type"], p, True)
+                        if p.attrs.get("readonly") and is_function_type(p.attrs["type"]) and any(q.attrs["comptime"] for q in params):
+                            self.fail("E233", "Generic functions cannot take ref fn parameters yet", p,
+                                      "Write the function for one element type.")
+                        if p.attrs.get("readonly") and is_function_type(p.attrs["type"]):
+                            # A ref fn is specialised to direct calls, so the scalar-only
+                            # rule of thin function values (E711) does not apply.
+                            for part in (*p.attrs["type"].args, p.attrs["type"].elem):
+                                if part != VOID: self.valid_type(part, p, True)
+                        else: self.valid_type(p.attrs["type"], p, True)
                         if p.attrs['type'].name == 'slice' and p.attrs['mutable'] and self.owning_element(p.attrs['type'].elem):
                             self.fail('E172', 'Views of owning elements are read-only', p)
                         if borrowed_type(p.attrs["type"]) and p.attrs["mutable"]:
@@ -1342,7 +1352,7 @@ class Checker:
                     if cap:
                         if cap not in self.contexts: self.fail("E140", f"Unknown context {cap}", n)
                         self.caps.append(cap)
-                    reused = ((self._source_body_reuse is not None
+                    reused = not closures.must_check(self, n) and ((self._source_body_reuse is not None
                                and self._source_body_reuse.skip_source_body_check(n, self))
                               or (self._analysis_reuse is not None
                                   and self._analysis_reuse.skip_body_check(n, self)))
@@ -1353,6 +1363,7 @@ class Checker:
                         if self.ret != VOID and not self.returns(n.children):
                             self.fail("E105", f"Function {n.value} may finish without returning {self.ret}", n)
                 except Fault as e: self.diagnostics.append(e.diagnostic)
+        closures.drop_templates(self)
         return self.diagnostics
     def returns(self, body):
         for n in body:
@@ -1615,8 +1626,8 @@ class Checker:
         if k == "function_ref":
             return self.function_value(n)
         if k == "closure":
-            self.fail("E231", "A closure literal outside a call needs an explicit allocator", n,
-                      "Create an escaping closure with try closure_in(mut space, fn [...](...) { ... }).")
+            self.fail("E233", "A closure literal must be an argument to a ref fn parameter or the last argument of closure_in", n,
+                      "Pass it to a ref fn parameter, or create an escaping closure with try closure_in(mut space, fn [...](...) { ... }).")
         if k == "name":
             if n.value in self.active_iteration:
                 self.fail("E112", f"Collection {n.value!r} is exclusively accessed by mutable iteration", n, "Access the current loop element instead.")
@@ -1819,6 +1830,12 @@ class Checker:
             if not getattr(self, "escaping_probe", False):
                 self.fail("E231", "closure_in is only available while checking escaping closures", n)
             return closures_escaping.check_creation(self, n)
+        if (callee.kind == "name" and callee.value in getattr(self, "closure_templates", ())
+                and not any(callee.value in scope for scope in self.scopes)):
+            import closures
+            checked = closures.specialise_call(self, n)
+            if checked is not None: return checked
+            callee = n.children[0]
         if callee.kind == "name" and any(callee.value in scope for scope in self.scopes):
             binding = self.lookup(callee.value, callee)
             owned = binding.ty.elem if binding.ty.name == "ref" and binding.ty.elem is not None else binding.ty

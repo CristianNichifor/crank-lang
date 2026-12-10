@@ -844,6 +844,37 @@ ownership and lifetime follow the existing value rules, a two-word value
 environments; none of that is in this slice. The decisions are in
 [docs/CLOSURES-DESIGN.md](docs/CLOSURES-DESIGN.md).
 
+## Closures (slice 1: non-escaping literals)
+
+`fn [mode name, ...](p: P, ...) -> R { body }` is a closure literal. Its
+capture list is always written (`[]` for none); a capture is `copy x` (the
+value at creation), `ref x` (a read-only borrow of the enclosing place) or
+`mut x` (an exclusive borrow, passed as an explicit `mut` argument). `copy`
+and `ref` captures are read-only inside the body. `ref fn(P...) -> R` is a parameter
+type: a borrowed callable that the callee may call or pass on to another
+`ref fn` parameter, never store or return.
+
+- A literal is allowed only as an argument to a `ref fn` parameter of a
+  named function (E233); a named top-level function is also accepted there.
+- Captures are checked as extra arguments of that call, so the argument
+  overlap rule (E112) covers them.
+- Each literal specialises the callee: its body becomes a function whose
+  leading parameters are the captures, the callee is cloned with the
+  `ref fn` parameter replaced by those captures, and `f(x)` in the clone is
+  a direct call. The environment is the call's own arguments: no allocation
+  and no indirect call. A `ref` capture of a number or `bool` is passed by
+  value, since the borrow already forbids writes during the call.
+- Unlike thin `fn` values (E711), a `ref fn` type may take and return any
+  value type, including records, slices and `!T`, since every call is direct.
+- `try` in the body returns from the closure.
+- A `ref fn` parameter passed on to another `ref fn` parameter becomes, in
+  each specialisation, a literal with the same captures that calls the
+  original target, so the next callee is specialised in turn.
+- E229: the body uses an enclosing local it did not capture. E232: `move`
+  capture (escaping slice), or `copy` of an owner. E234: parameters or
+  result differ from the `ref fn` type. E235: duplicate capture, capture of a
+  non-local, or a parameter shadowing a capture.
+
 ## Escaping closures (`own fn`)
 
 `own fn(P1, ..., Pn) -> R` is an owning, escaping callable. It is created
@@ -863,9 +894,9 @@ fn make_adder(space: mut Arena, k: i32) -> !own fn(i32) -> i32 {
   `mut` captures cannot escape, and `copy` of an owner or `move` of a
   non-owner is E232. Duplicate captures, captures of non-locals and
   parameters shadowing a capture are E235.
-- A literal anywhere other than the last argument of `closure_in` (or a
-  `ref fn` argument once slice 1 lands) is E231, as is `closure_in` with a
-  first argument that is not an `Arena`.
+- A literal anywhere other than the last argument of `closure_in` or a
+  `ref fn` argument is E233 (one code for every stray literal); `closure_in`
+  with a first argument that is not an `Arena` is E231.
 - An `own fn` local or parameter is called with ordinary call syntax
   `f(x)`; a `ref own fn` parameter borrows one. Values move like any owner,
   can be returned and stored in record fields; a field is read into a local
