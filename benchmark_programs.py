@@ -436,17 +436,17 @@ def run(phase, dest, samples, workloads=tuple(WORKLOADS)):
                 command(args, env=env)
             checks = {case.name: {key: execute(base, key, case, tools)[0] for key in commands}
                       for case in cases}
-            interpreted = {}
+            interpreter_checks = {}
             source = source_path(workload)
             for case in cases:
                 if interpreted(workload, case):
                     result = command([sys.executable, ROOT / 'uni.py', 'run', source, '--steps', '200000'],
                                      data=case.data, check=False)
                     check_outcome(case, result.returncode, result.stdout, 'interpreter')
-                    interpreted[case.name] = {'status': result.returncode, 'stdout': result.stdout.decode('ascii')}
-            report['workloads'][workload] = {'commands': commands, 'checks': checks, 'interpreter': interpreted,
+                    interpreter_checks[case.name] = {'status': result.returncode, 'stdout': result.stdout.decode('ascii')}
+            report['workloads'][workload] = {'commands': commands, 'checks': checks, 'interpreter': interpreter_checks,
                                              'artifacts': artifact_inventory(base, commands)}
-            print(f'{workload}: {len(cases)*len(commands)} compiled and {len(interpreted)} interpreter checks passed', flush=True)
+            print(f'{workload}: {len(cases)*len(commands)} compiled and {len(interpreter_checks)} interpreter checks passed', flush=True)
         report['complete'] = True
         write_json(manifest, report)
         return
