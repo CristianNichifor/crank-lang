@@ -48,6 +48,9 @@ def _template(helper):
 def inline(helper, operands, scratch):
     """The helper body for a caller whose locals `operands` hold the arguments.
 
+    An operand may instead be the code of one constant or local.get, which
+    then replaces every read of that parameter.
+
     scratch(i, type) names the caller local standing in for helper local i.
     The operand locals are only read, so the caller may keep using them. The
     code leaves the result on the stack and traps exactly where the call would.
@@ -59,7 +62,8 @@ def inline(helper, operands, scratch):
     out = []
     for i in range(0, len(parts), 2):
         op, index = parts[i + 1]
-        out += [parts[i], op, uleb(mapping[index])]
+        source = mapping[index]
+        out += [parts[i], source] if isinstance(source, bytes) else [parts[i], op, uleb(source)]
     return b"".join(out) + tail
 
 
@@ -162,7 +166,12 @@ def _wide_arithmetic(op, ty):
         too_large = (local_get(2) + local_get(4) + local_get(3)
                      + _op("i64.div_u") + _op("i64.gt_u"))
         code += _if(_compare_const(w, "ne", 3, 0), _trap(too_large))
-        return Helper((w, w), w, (w, w, w), code + _binary(w, "mul"))
+        # Two operands that each fit in i32 cannot overflow i64, so the
+        # common case skips the magnitudes and the division.
+        narrow = b"".join(local_get(i) + local_get(i) + _op("i32.wrap_i64")
+                          + _op("i64.extend_i32_s") + _op("i64.eq") for i in (0, 1))
+        code = _if(narrow + _op("i32.and"), _binary(w, "mul"), code + _binary(w, "mul"), w)
+        return Helper((w, w), w, (w, w, w), code)
     instruction = "add" if op == "+" else "sub"
     if not ty.signed:
         if op == "-":

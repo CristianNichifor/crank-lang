@@ -111,6 +111,26 @@ def address_taken_bindings(fn, ir):
     return taken
 
 
+def cacheable_mutable_scalar(fn, binding):
+    """Whether a mutable scalar parameter is only read, assigned, or lent to a call.
+
+    Then its value can live in a local between calls: no other place in this
+    function holds its address."""
+    pending = [(node, None) for node in fn.children]
+    while pending:
+        node, parent = pending.pop()
+        if node.attrs.get("borrow_alias"):
+            return False
+        if node.kind == "prefix" and node.value in {"mut", "move", "ref"}:
+            target = node.children[0]
+            if target.attrs.get("binding") == binding and not (
+                    node.value == "mut" and parent is not None and parent.kind == "call"):
+                return False
+        for child in (*expression_children(node), *node.attrs.get("body", ()), *node.attrs.get("else", ())):
+            pending.append((child, node))
+    return True
+
+
 def loop_slice_bindings(fn):
     """Find direct slice descriptor reads repeated by a lexical loop."""
     used = set()
@@ -371,12 +391,22 @@ class MemoryEmitter(FunctionEmitter):
         self.loop_depths = []
         self.bindings = {}
         self.capabilities = []
+        self.param_caches = {}
         if fn.attrs.get("using"):
             self.capabilities.append((fn.attrs["using"], local_get(self.param_count - 1)))
         first = int(is_aggregate(fn.attrs["return"]))
         for i, p in enumerate(self.params, first):
             ty = p.attrs["type"]
-            if p.attrs.get("readonly") or (p.attrs["mutable"] and ty.name != "slice"):
+            if (p.attrs["mutable"] and not p.attrs.get("readonly") and ty.name in SCALARS
+                    and cacheable_mutable_scalar(fn, p.attrs["binding"])):
+                # The checker rejects aliasing mutable access, so only a call
+                # can observe or change the caller's storage: keep the value
+                # in a local and synchronise around calls and before returning.
+                cache = self.local(ty)
+                self.env[p.value] = cache
+                self.param_caches[cache] = (i, ty)
+                self.setup += local_get(i) + load(ty) + local_set(cache)
+            elif p.attrs.get("readonly") or (p.attrs["mutable"] and ty.name != "slice"):
                 self.env[p.value] = local_get(i)
             elif self.can_promote(p, ty):
                 self.env[p.value] = i
@@ -522,7 +552,11 @@ class MemoryEmitter(FunctionEmitter):
     def epilogue(self):
         # Size is patched after all expression slots have been reserved.
         # Use a dedicated local holding the original incoming pointer instead.
-        return local_get(self.saved_sp) + global_set(self.backend.stack_global)
+        return self.flush_params(self.param_caches) + local_get(self.saved_sp) + global_set(self.backend.stack_global)
+
+    def flush_params(self, caches):
+        return b"".join(local_get(self.param_caches[cache][0]) + local_get(cache) + store(self.param_caches[cache][1])
+                        for cache in caches)
 
     def generate(self):
         self.saved_sp = self.local(Ty("u32"))
@@ -668,6 +702,8 @@ class MemoryEmitter(FunctionEmitter):
         if n.kind == "name":
             address = self.name_storage(n.value)
             if isinstance(address, int):
+                if address in self.param_caches:
+                    return local_get(self.param_caches[address][0])
                 self.backend.fail(n, "expected addressable storage for a scalar local")
             return address
         if n.kind == "member":
@@ -1318,6 +1354,23 @@ class MemoryEmitter(FunctionEmitter):
         return code + OP["end"] + self.clear(address, source_ty) + result
 
     def invoke(self, n):
+        code = self.invoke_call(n)
+        if not self.param_caches:
+            return code
+        # The borrow is exclusive: a callee reaches the caller's storage only
+        # when this call lends it.
+        lent = []
+        for argument in self.backend.ir.call_parts(n)[1]:
+            if argument.kind == "prefix" and argument.children:
+                argument = argument.children[0]
+            cache = self.env.get(argument.value) if argument.kind == "name" else None
+            if isinstance(cache, int) and cache in self.param_caches and cache not in lent:
+                lent.append(cache)
+        reload = b"".join(local_get(self.param_caches[cache][0]) + load(self.param_caches[cache][1]) + local_set(cache)
+                          for cache in lent)
+        return self.flush_params(lent) + code + reload
+
+    def invoke_call(self, n):
         name, args = self.backend.ir.call_parts(n)
         ty = n.attrs["resolved"]
         if name in IO_INTRINSICS:
@@ -1653,9 +1706,11 @@ class MemoryEmitter(FunctionEmitter):
             # A slice assignment replaces the descriptor, not its backing data.
             # Borrow arrays before capture so writes through the new view reach
             # the original RHS storage rather than an aggregate snapshot.
-            code += self.expression_as(rhs, ty)
+            value = self.expression_as(rhs, ty)
             if n.value != "=":
-                code += self.numeric("arithmetic", (n.value[:-1], ty.name), n)
+                code += self.numeric_operands("arithmetic", (n.value[:-1], ty.name), n, [value], stacked=1)
+            else:
+                code += value
             return code + self.store_value(ty)
         if k == "return":
             ty = self.fn.attrs["return"]

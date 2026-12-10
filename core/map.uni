@@ -202,6 +202,23 @@ export fn set(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> !void {
     return append(V, mut map, h, key, value)
 }
 
+// Adds `by` to the count under key, inserting the key with `by` when absent,
+// and returns the new count. One hash and one bucket scan; only a new key is
+// validated and copied (a stored key is valid, so an equal slice is too).
+export fn increment(comptime V: Type, map: mut Map(V), key: []u8, by: V) -> !V {
+    let h = hash_bytes_unstable(key)
+    let b = slot(map.active, h)
+    for mut entry in map.buckets[b].items {
+        if entry.hash == h and eq_slice(mut entry.key, key) {
+            entry.value += by
+            return entry.value
+        }
+    }
+    try validate(key)
+    try append(V, mut map, h, key, by)
+    return by
+}
+
 // Remove and transfer the value. The owned key is dropped; no capacity changes.
 export fn take(comptime V: Type, map: mut Map(V), key: []u8) -> !V {
     let h = hash_bytes_unstable(key)

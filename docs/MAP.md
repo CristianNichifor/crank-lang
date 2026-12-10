@@ -16,6 +16,7 @@ ordering guarantee.
 | `get(V, mut m, key) -> !V` | Copyable `V` only. `key not found` when absent. |
 | `add(V, mut m, key, value) -> !void` | Any `V`. Validates the key first (`invalid UTF-8`); an existing key is `duplicate key`. The value is dropped once on every error. |
 | `set(V, mut m, key, value) -> !void` | Copyable `V`. Insert or overwrite. |
+| `increment(V, mut m: Map(V), key, by: V) -> !V` | Counting maps with an integer value type. Adds `by` to the stored count, or inserts the key with `by`, and returns the new count. One hash and one lookup; a key that is already stored is neither validated nor copied, and allocates nothing. An absent invalid key is `invalid UTF-8`. Overflow traps like any checked `u32` addition. |
 | `update(V, mut m, key, value) -> !V` | Any `V`. Replaces only an existing value and returns the previous value. The key and count stay unchanged. Returns `invalid UTF-8` or `key not found` and drops the offered value on error. |
 | `take(V, mut m, key) -> !V` | Any `V`. Removes the entry, drops the stored key and returns its value. Returns `key not found` when absent. |
 | `remove(V, mut m, key) -> bool` | Any `V`. Removes the entry and drops both its key and value. Returns `true` when removed or `false` when absent. |

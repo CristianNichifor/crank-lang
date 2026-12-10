@@ -17,7 +17,8 @@ Counting rules, identical for every module so two compilers can be compared:
 - When a function starts by reading the stack-pointer global, everything up to
   and including the first write of that global is frame_setup, including its
   overflow guards. Later stack-pointer accesses are sp_get and sp_set.
-- Every memory.copy adds its dynamic byte count to copy_bytes.
+- Every memory.copy adds its dynamic byte count to copy_bytes, and every
+  memory.fill adds its dynamic byte count to fill_bytes.
 v8_summary() runs the unmodified module under default tiering and reports
 which functions reached TurboFan and what --trace-wasm-inlining decided.
 Unknown opcodes (SIMD, GC, exceptions) raise instead of being guessed.
@@ -43,6 +44,7 @@ CLASSES = ('memory_copy', 'memory_fill', 'load', 'store', 'frame_setup', 'sp_get
            'conversion', 'other')
 COUNTER_PREFIX = '__profile_block_'
 BYTES_PREFIX = '__profile_copy_bytes_'
+FILL_PREFIX = '__profile_fill_bytes_'
 
 
 class Reader:
@@ -222,7 +224,7 @@ def _bump(index):
     return b'\x23' + uleb(index) + b'\x42\x01\x7c\x24' + uleb(index)
 
 
-def _instrument_body(body, function, params, first_global, bytes_global, stack_global, blocks):
+def _instrument_body(body, function, params, first_global, bytes_global, fill_global, stack_global, blocks):
     reader = Reader(body)
     local_count = params
     for _ in range(reader.leb()):
@@ -276,10 +278,12 @@ def _instrument_body(body, function, params, first_global, bytes_global, stack_g
             if op == 0x10: current['calls'][immediate] += 1
         if ends_setup or (setup and op in (0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11)):
             setup = False
-        if kind == 'memory_copy' and current is not None:
+        if kind in ('memory_copy', 'memory_fill') and current is not None:
+            # Both take the byte count last, so tee it and add it to the function's counter.
             copies = True
-            out.extend(b'\x22' + uleb(scratch) + b'\x23' + uleb(bytes_global) + b'\x20' + uleb(scratch)
-                       + b'\xad\x7c\x24' + uleb(bytes_global))
+            target = bytes_global if kind == 'memory_copy' else fill_global
+            out.extend(b'\x22' + uleb(scratch) + b'\x23' + uleb(target) + b'\x20' + uleb(scratch)
+                       + b'\xad\x7c\x24' + uleb(target))
         out.extend(raw)
         if op == 0x0d and current is not None:
             start()
@@ -311,7 +315,8 @@ def instrument(binary, stack_global=0):
     existing_globals = globals_payload[reader.position:]
     first_global = imported_globals + existing
     bytes_globals = first_global
-    first_block = first_global + len(declared)
+    fill_globals = first_global + len(declared)
+    first_block = first_global + 2 * len(declared)
     blocks, bodies = [], []
     code = next((payload for identifier, payload in parts if identifier == 10), b'\x00')
     count, reader = _vector_count(code)
@@ -320,11 +325,12 @@ def instrument(binary, stack_global=0):
         body = reader.take(reader.leb())
         function = len(imported) + offset
         rewritten = _instrument_body(body, function, types[declared[offset]], first_block,
-                                     bytes_globals + offset, stack_global, blocks)
+                                     bytes_globals + offset, fill_globals + offset, stack_global, blocks)
         bodies.append(uleb(len(rewritten)) + rewritten)
-    added = len(declared) + len(blocks)
+    added = 2 * len(declared) + len(blocks)
     new_globals = uleb(existing + added) + existing_globals + b'\x7e\x01\x42\x00\x0b' * added
     names = [BYTES_PREFIX + str(len(imported) + i) for i in range(len(declared))]
+    names += [FILL_PREFIX + str(len(imported) + i) for i in range(len(declared))]
     names += [COUNTER_PREFIX + str(i) for i in range(len(blocks))]
     entries = b''.join(uleb(len(name)) + name.encode() + b'\x03' + uleb(first_global + i)
                        for i, name in enumerate(names))
@@ -368,7 +374,7 @@ def run(binary, symbol, rounds, *, stack_global=0, node=None, names=None):
         per_function = {}
         def entry(function):
             return per_function.setdefault(function, {'name': names.get(function, f'func[{function}]'),
-                'entries': 0, 'copy_bytes': 0, 'classes': Counter(), 'callees': Counter()})
+                'entries': 0, 'copy_bytes': 0, 'fill_bytes': 0, 'classes': Counter(), 'callees': Counter()})
         opened = set()
         for block, executed in zip(blocks, map(int, record['blocks'])):
             item = entry(block['function'])
@@ -378,6 +384,8 @@ def run(binary, symbol, rounds, *, stack_global=0, node=None, names=None):
             for callee, count in block['calls'].items(): item['callees'][callee] += count * executed
         for function, copied in zip(functions, map(int, record['copy_bytes'])):
             entry(function)['copy_bytes'] = copied
+        for function, filled in zip(functions, map(int, record['fill_bytes'])):
+            entry(function)['fill_bytes'] = filled
         profiles.append({'rounds': record['rounds'], 'value': record['value'], 'functions': per_function})
     return profiles
 
@@ -393,17 +401,18 @@ def per_iteration(low, high):
         row['total'] = sum(row.values())
         row['entries'] = Fraction(item['entries'] - base['entries'], span)
         row['copy_bytes'] = Fraction(item['copy_bytes'] - base['copy_bytes'], span)
+        row['fill_bytes'] = Fraction(item['fill_bytes'] - base['fill_bytes'], span)
         if any(row.values()): result[function] = {'name': item['name'], **row}
     return result
 
 
 def totals(rows):
-    keys = (*CLASSES, 'total', 'entries', 'copy_bytes')
+    keys = (*CLASSES, 'total', 'entries', 'copy_bytes', 'fill_bytes')
     return {key: sum((row[key] for row in rows.values()), Fraction(0)) for key in keys}
 
 
 def render(title, rows, limit=None):
-    columns = ('total', 'entries', *CLASSES, 'copy_bytes')
+    columns = ('total', 'entries', *CLASSES, 'copy_bytes', 'fill_bytes')
     ordered = sorted(rows.values(), key=lambda row: (-row['total'], row['name']))
     summary = {'name': 'TOTAL', **totals(rows)}
     shown = ordered if limit is None else ordered[:limit]
