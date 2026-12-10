@@ -244,10 +244,8 @@ def set_error(backend, out, ty, message):
 def install_os_helpers(backend):
     """collect(out, name, count, token): size the host payload, allocate it exactly from the
     caller's allocator, then fill it."""
-    if getattr(backend, "wasi", False) and backend.wasi_os_needed:
-        from wasi_os import install_wasi_os
-        backend.io_imports.update(install_wasi_os(backend, backend.wasi_os_needed))
-    kinds = backend.io_imports
+    wasi = bool(getattr(backend, "wasi", False) and backend.wasi_os_needed)
+    kinds = backend.wasi_os_needed if wasi else backend.io_imports
     ty = Ty("error", Ty("buffer", Ty("u8")))
     layout = backend.layouts.layout(Ty("buffer", Ty("u8")), "wasm32")
     payload = backend.layouts.layout(ty, "wasm32").offset("value")
@@ -260,6 +258,10 @@ def install_os_helpers(backend):
         def fail(message):
             return set_error(backend, local_get(out), ty, message) + OP["return"]
 
+        if wasi:
+            from wasi_os import install_wasi_collect
+            backend.os_collect[kind] = install_wasi_collect(backend, kind, fail, payload, layout, OS_MESSAGES, CAP)
+            continue
         prefix = local_get(name) + local_get(count) if kind == "env" else b""
         query = call(backend.io_imports[kind])
         # A host whose answer changes between the sizing and the filling call is

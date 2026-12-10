@@ -1,15 +1,18 @@
 """WASI preview 1 program arguments and environment for the direct Wasm backend.
 
-args(ptr, cap) -> i32: arguments after argv[0], each followed by one NUL byte,
-concatenated; returns the total payload length and writes min(total, cap) bytes.
-env(name_ptr, name_len, ptr, cap) -> i32: the value of the first "KEY=VALUE"
-entry whose key equals the name bytes; returns its length (no NUL) and writes
-min(length, cap) bytes, or -1 when absent. Both return -2 on host failure.
+collect(out, name, count, token) fills the os.args / os.env result at out with
+no scratch heap: args_sizes_get / environ_sizes_get write their two counts into
+the zeroed result itself, one block of exactly count pointers plus the string
+bytes comes from the caller's allocator (token 0 is the system allocator), the
+vector call fills it with the strings first and the pointers after them, and the
+payload is compacted to the block start. os.args is the arguments after argv[0],
+each followed by one NUL byte; os.env is the value of the first "KEY=VALUE"
+entry whose key equals the name bytes. A hosted arena block is trimmed to the
+payload, which is the newest block of that arena.
 
 Module refuses function imports after the first declare_function(), so the
 WASI imports come from import_wasi_os(), which must run where install_wasi_imports
-runs. install_wasi_os() runs after the shared allocator is installed and takes
-its scratch from it, releasing it before returning.
+runs.
 """
 from wasm_binary import BLOCK_VOID, OP, call, const, local_get, local_set, local_tee, memory_copy, memory_op
 
@@ -18,7 +21,7 @@ WASI_OS_IMPORTS = {
     "args": {"args_sizes_get": (("i32", "i32"), "i32"), "args_get": (("i32", "i32"), "i32")},
     "env": {"environ_sizes_get": (("i32", "i32"), "i32"), "environ_get": (("i32", "i32"), "i32")},
 }
-HOST_FAILURE, NOT_FOUND, EQUALS = -2, -1, 0x3D
+EQUALS = 0x3D
 
 
 def import_wasi_os(backend, needed):
@@ -42,107 +45,101 @@ def _strlen(start, length):
             + OP["br"] + b"\x00" + OP["end"] + OP["end"])
 
 
-def _fail(release, block=None):
-    code = b"" if block is None else local_get(block) + call(release)
-    return OP["if"] + BLOCK_VOID + code + const(HOST_FAILURE, "i32") + OP["return"] + OP["end"]
+def install_wasi_collect(backend, kind, fail, payload, layout, messages, cap):
+    """Define collect(out, name, count, token) for kind; returns its function index.
 
-
-def _load_vector(allocate, release, sizes_get, vector_get, sizes, block, count, size_tmp, empty):
-    """Fetch the WASI string vector: block holds count pointers then the strings."""
-    return (const(8, "i64") + call(allocate) + local_tee(sizes) + OP["i32.eqz"] + _fail(release)
-            + local_get(sizes) + local_get(sizes) + const(4, "i32") + OP["i32.add"]
-            + call(sizes_get) + _fail(release, sizes)
-            + local_get(sizes) + memory_op("i32.load", 2) + local_set(count)
-            + local_get(sizes) + memory_op("i32.load", 2, 4) + local_set(size_tmp)
-            + local_get(sizes) + call(release)
-            + local_get(count) + OP["i32.eqz"]
-            + OP["if"] + BLOCK_VOID + const(empty, "i32") + OP["return"] + OP["end"]
-            + local_get(count) + OP["i64.extend_i32_u"] + const(4, "i64") + OP["i64.mul"]
-            + local_get(size_tmp) + OP["i64.extend_i32_u"] + OP["i64.add"]
-            + call(allocate) + local_tee(block) + OP["i32.eqz"] + _fail(release)
-            + local_get(block) + local_get(block) + local_get(count) + const(4, "i32") + OP["i32.mul"]
-            + OP["i32.add"] + call(vector_get) + _fail(release, block))
-
-
-def _install_args(backend, allocate, release, imports):
-    index = backend.module.declare_function(("i32", "i32"), "i32")
-    ptr, cap = 0, 1
-    sizes, block, argc, i, start, length, out, n = range(2, 10)
-    code = (_load_vector(allocate, release, imports["args_sizes_get"], imports["args_get"],
-                         sizes, block, argc, length, 0)
-            + const(1, "i32") + local_set(i) + const(0, "i32") + local_set(out)
-            + OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
-            + local_get(i) + local_get(argc) + OP["i32.ge_u"] + OP["br_if"] + b"\x01"
-            + local_get(block) + local_get(i) + const(4, "i32") + OP["i32.mul"] + OP["i32.add"]
-            + memory_op("i32.load", 2) + local_set(start)
-            + _strlen(start, length)
-            + local_get(length) + const(1, "i32") + OP["i32.add"] + local_set(length)
-            # Copy what still fits: n = min(length, cap - out).
-            + local_get(out) + local_get(cap) + OP["i32.lt_u"] + OP["if"] + BLOCK_VOID
-            + local_get(length) + local_get(cap) + local_get(out) + OP["i32.sub"] + local_tee(n)
-            + local_get(length) + local_get(n) + OP["i32.lt_u"] + OP["select"] + local_set(n)
-            + local_get(ptr) + local_get(out) + OP["i32.add"] + local_get(start) + local_get(n) + memory_copy()
-            + OP["end"]
-            + local_get(out) + local_get(length) + OP["i32.add"] + local_set(out)
-            + local_get(i) + const(1, "i32") + OP["i32.add"] + local_set(i)
-            + OP["br"] + b"\x00" + OP["end"] + OP["end"]
-            + local_get(block) + call(release) + local_get(out))
-    backend.module.define_function(index, ("i32",) * 8, code)
-    return index
-
-
-def _install_env(backend, allocate, release, imports):
-    index = backend.module.declare_function(("i32", "i32", "i32", "i32"), "i32")
-    name, name_len, ptr, cap = 0, 1, 2, 3
-    sizes, block, count, i, start, j, length, n = range(4, 12)
-    code = (_load_vector(allocate, release, imports["environ_sizes_get"], imports["environ_get"],
-                         sizes, block, count, length, NOT_FOUND)
-            + const(0, "i32") + local_set(i)
-            + OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
-            + local_get(i) + local_get(count) + OP["i32.ge_u"] + OP["br_if"] + b"\x01"
-            + local_get(block) + local_get(i) + const(4, "i32") + OP["i32.mul"] + OP["i32.add"]
-            + memory_op("i32.load", 2) + local_set(start)
-            + local_get(i) + const(1, "i32") + OP["i32.add"] + local_set(i)
-            # Key bytes must match; an entry's NUL ends it, so it never matches a name byte.
-            + const(0, "i32") + local_set(j)
-            + OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
-            + local_get(j) + local_get(name_len) + OP["i32.ge_u"] + OP["br_if"] + b"\x01"
-            + local_get(start) + local_get(j) + OP["i32.add"] + memory_op("i32.load8_u") + local_tee(length)
-            + OP["i32.eqz"] + OP["br_if"] + b"\x02"
-            + local_get(length) + local_get(name) + local_get(j) + OP["i32.add"] + memory_op("i32.load8_u")
-            + OP["i32.ne"] + OP["br_if"] + b"\x02"
-            + local_get(j) + const(1, "i32") + OP["i32.add"] + local_set(j)
-            + OP["br"] + b"\x00" + OP["end"] + OP["end"]
-            + local_get(start) + local_get(name_len) + OP["i32.add"] + memory_op("i32.load8_u")
-            + const(EQUALS, "i32") + OP["i32.ne"] + OP["br_if"] + b"\x00"
-            + local_get(start) + local_get(name_len) + OP["i32.add"] + const(1, "i32") + OP["i32.add"]
-            + local_set(start)
-            + _strlen(start, length)
-            + local_get(length) + local_get(cap) + local_get(length) + local_get(cap) + OP["i32.lt_u"]
-            + OP["select"] + local_set(n)
-            + local_get(ptr) + local_get(start) + local_get(n) + memory_copy()
-            + local_get(block) + call(release) + local_get(length) + OP["return"]
-            + OP["end"] + OP["end"]
-            + local_get(block) + call(release) + const(NOT_FOUND, "i32"))
-    backend.module.define_function(index, ("i32",) * 8, code)
-    return index
-
-
-def install_wasi_os(backend, needed):
-    """Define the WASI args/env host functions in needed; returns {name: function index}."""
-    unknown = set(needed) - set(WASI_OS_IMPORTS)
-    if unknown:
-        raise ValueError(f"unknown WASI OS functions: {sorted(unknown)}")
+    fail(message) sets the error at out and returns; messages are (not set,
+    host query failed, allocation failed)."""
     imports = getattr(backend, "wasi_imports", None) or {}
-    missing = [name for kind in needed for name in WASI_OS_IMPORTS[kind] if name not in imports]
+    missing = [name for name in WASI_OS_IMPORTS[kind] if name not in imports]
     if missing:
         raise AssertionError(f"import_wasi_os() must run before declare_function(); missing {missing}")
-    allocator = backend.allocator
-    if allocator is None or allocator.allocate is None:
-        raise AssertionError("WASI args/env need the general allocator")
-    functions = {}
-    if "args" in needed:
-        functions["args"] = _install_args(backend, allocator.allocate, allocator.release, imports)
-    if "env" in needed:
-        functions["env"] = _install_env(backend, allocator.allocate, allocator.release, imports)
-    return functions
+    alloc = backend.allocator
+    if alloc is None or getattr(alloc, "allocate_from", None) is None:
+        raise AssertionError("WASI args/env need an allocator with allocate_from")
+    sizes_get, vector_get = (imports[name] for name in WASI_OS_IMPORTS[kind])
+    not_set, host_failed, no_memory = messages
+    out, name, name_len, token = range(4)
+    entries, size, block, i, start, j, length, used, old, slot = range(4, 14)
+    data_at, len_at, cap_at = (payload + layout.offset(field) for field in ("data", "len", "capacity"))
+    # The two i32 counts land in the zeroed len field of the result, then it is zeroed again.
+    code = local_get(out) + const(len_at, "i32") + OP["i32.add"]
+    code += local_get(out) + const(len_at + 4, "i32") + OP["i32.add"] + call(sizes_get)
+    code += OP["if"] + BLOCK_VOID + fail(host_failed) + OP["end"]
+    code += local_get(out) + memory_op("i32.load", 0, len_at) + local_set(entries)
+    code += local_get(out) + memory_op("i32.load", 0, len_at + 4) + local_set(size)
+    code += local_get(out) + const(0, "i64") + memory_op("i64.store", 0, len_at)
+    if kind == "args":
+        code += local_get(entries) + const(1, "i32") + OP["i32.le_u"] + OP["if"] + BLOCK_VOID + OP["return"] + OP["end"]
+    else:
+        code += local_get(entries) + OP["i32.eqz"] + OP["if"] + BLOCK_VOID + fail(not_set) + OP["end"]
+    # Size first: exactly the pointers and the strings, nothing hidden.
+    code += local_get(entries) + OP["i64.extend_i32_u"] + const(4, "i64") + OP["i64.mul"]
+    code += local_get(size) + OP["i64.extend_i32_u"] + OP["i64.add"]
+    code += const(cap, "i64") + OP["i64.gt_u"] + OP["if"] + BLOCK_VOID + fail(no_memory) + OP["end"]
+    code += local_get(token) + local_get(entries) + const(4, "i32") + OP["i32.mul"] + local_get(size) + OP["i32.add"]
+    code += OP["i64.extend_i32_u"] + call(alloc.allocate_from) + local_tee(block)
+    code += OP["i32.eqz"] + OP["if"] + BLOCK_VOID + fail(no_memory) + OP["end"]
+    # Strings at the block start, pointers after them: compaction never overwrites a pointer.
+    code += local_get(block) + local_get(size) + OP["i32.add"] + local_get(block) + call(vector_get)
+    code += OP["if"] + BLOCK_VOID + local_get(block) + call(alloc.release) + fail(host_failed) + OP["end"]
+
+    def entry(index):
+        return (local_get(block) + local_get(size) + OP["i32.add"] + local_get(index) + const(4, "i32")
+                + OP["i32.mul"] + OP["i32.add"] + memory_op("i32.load", 0) + local_set(start))
+
+    if kind == "args":
+        code += const(1, "i32") + local_set(i) + const(0, "i32") + local_set(used)
+        code += OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
+        code += local_get(i) + local_get(entries) + OP["i32.ge_u"] + OP["br_if"] + b"\x01"
+        code += entry(i) + _strlen(start, length)
+        code += local_get(length) + const(1, "i32") + OP["i32.add"] + local_set(length)
+        code += local_get(block) + local_get(used) + OP["i32.add"] + local_get(start) + local_get(length) + memory_copy()
+        code += local_get(used) + local_get(length) + OP["i32.add"] + local_set(used)
+        code += local_get(i) + const(1, "i32") + OP["i32.add"] + local_set(i)
+        code += OP["br"] + b"\x00" + OP["end"] + OP["end"]
+    else:
+        code += OP["block"] + BLOCK_VOID
+        code += const(0, "i32") + local_set(i)
+        code += OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
+        code += local_get(i) + local_get(entries) + OP["i32.ge_u"] + OP["br_if"] + b"\x01"
+        code += entry(i) + local_get(i) + const(1, "i32") + OP["i32.add"] + local_set(i)
+        # Key bytes must match; an entry's NUL ends it, so it never matches a name byte.
+        code += const(0, "i32") + local_set(j)
+        code += OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
+        code += local_get(j) + local_get(name_len) + OP["i32.ge_u"] + OP["br_if"] + b"\x01"
+        code += local_get(start) + local_get(j) + OP["i32.add"] + memory_op("i32.load8_u") + local_tee(length)
+        code += OP["i32.eqz"] + OP["br_if"] + b"\x02"
+        code += local_get(length) + local_get(name) + local_get(j) + OP["i32.add"] + memory_op("i32.load8_u")
+        code += OP["i32.ne"] + OP["br_if"] + b"\x02"
+        code += local_get(j) + const(1, "i32") + OP["i32.add"] + local_set(j)
+        code += OP["br"] + b"\x00" + OP["end"] + OP["end"]
+        code += local_get(start) + local_get(name_len) + OP["i32.add"] + memory_op("i32.load8_u")
+        code += const(EQUALS, "i32") + OP["i32.ne"] + OP["br_if"] + b"\x00"
+        code += local_get(start) + local_get(name_len) + OP["i32.add"] + const(1, "i32") + OP["i32.add"] + local_set(start)
+        code += _strlen(start, used)
+        code += local_get(block) + local_get(start) + local_get(used) + memory_copy()
+        code += OP["br"] + b"\x02" + OP["end"] + OP["end"]
+        code += local_get(block) + call(alloc.release) + fail(not_set)
+        code += OP["end"]
+    # An empty payload owns no block, as on the other backends.
+    code += local_get(used) + OP["i32.eqz"] + OP["if"] + BLOCK_VOID + local_get(block) + call(alloc.release) + OP["return"] + OP["end"]
+    arena_lookup = getattr(alloc, "arena_lookup", None)
+    if arena_lookup is not None:
+        # Give the arena back what the payload does not use: header word 1 holds the
+        # rounded payload size and slot word 16 the bytes carved so far.
+        code += local_get(token) + OP["i64.eqz"] + OP["i32.eqz"] + OP["if"] + BLOCK_VOID
+        code += local_get(token) + call(arena_lookup) + local_set(slot)
+        code += local_get(block) + const(12, "i32") + OP["i32.sub"] + memory_op("i32.load", 2) + local_set(old)
+        code += local_get(used) + const(15, "i32") + OP["i32.add"] + const(-16, "i32") + OP["i32.and"] + local_set(length)
+        code += local_get(slot) + local_get(slot) + memory_op("i64.load", 3, 16)
+        code += local_get(old) + local_get(length) + OP["i32.sub"] + OP["i64.extend_i32_u"] + OP["i64.sub"]
+        code += memory_op("i64.store", 3, 16)
+        code += local_get(block) + const(12, "i32") + OP["i32.sub"] + local_get(length) + memory_op("i32.store", 2)
+        code += OP["end"]
+    code += local_get(out) + local_get(block) + memory_op("i32.store", 0, data_at)
+    code += local_get(out) + local_get(used) + OP["i64.extend_i32_u"] + memory_op("i64.store", 0, len_at)
+    code += local_get(out) + local_get(used) + OP["i64.extend_i32_u"] + memory_op("i64.store", 0, cap_at)
+    index = backend.module.declare_function(("i32", "i32", "i32", "i64"), None)
+    backend.module.define_function(index, ("i32",) * 10, code)
+    return index
