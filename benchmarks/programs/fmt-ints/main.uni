@@ -1,0 +1,42 @@
+// fmt-ints: 10^6 u64 of mixed magnitude, decimal, newline separated, into a
+// 4 KiB scratch that is folded into a checksum whenever it cannot hold one
+// more number. Twin: main.c (hand-written kernel and snprintf). The masked
+// multiplies equal the twin's shifts; a checked shift by a constant still
+// loops in emitted C, which would charge the driver, not the kernel.
+import core.format_digits.{decimal_u64,u64_decimal_max}
+
+fn fold(scratch: []u8, used: usize, checksum: u64) -> u64 {
+    mut sum = checksum
+    mut index: usize = 0
+    while index < used {
+        sum += (scratch[index] as u64) * ((index % 7) as u64 + 1)
+        index += 1
+    }
+    return sum
+}
+
+fn run(count: usize) -> !u64 {
+    mut scratch = try buffer(u8, 4096)
+    mut used: usize = 0
+    mut checksum: u64 = 0
+    mut state: u64 = 88172645463325252
+    mut round: usize = 0
+    while round < count {
+        state = state ^ ((state & 2251799813685247) * 8192)
+        state = state ^ (state >> 7)
+        state = state ^ ((state & 140737488355327) * 131072)
+        if scratch.len - used < u64_decimal_max() + 1 {
+            checksum = fold(scratch, used, checksum)
+            used = 0
+        }
+        used += try decimal_u64(mut scratch, used, state >> ((round % 64) as u64))
+        scratch[used] = 10
+        used += 1
+        round += 1
+    }
+    return fold(scratch, used, checksum)
+}
+
+fn main() {
+    print(run(1000000) catch 0)
+}
