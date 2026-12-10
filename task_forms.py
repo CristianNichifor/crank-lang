@@ -49,16 +49,25 @@ def _owned(ty):
 
 
 def _argument_names(call):
-    """Every name a spawn's arguments mention, closure captures included."""
-    names, pending = set(), list(call.children[1:])
+    """The names a spawn's arguments read and the names they take over: a move, a mut lend or a
+    mut capture. Two spawns of one batch conflict only when one takes over a name the other uses."""
+    reads, takes, pending = set(), set(), list(call.children[1:])
     while pending:
         node = pending.pop()
         if not isinstance(node, Node): continue
-        if node.kind in {"name", "capture"} and isinstance(node.value, str): names.add(node.value)
+        if node.kind == "prefix" and node.value in {"move", "mut"} and node.children and node.children[0].kind == "name":
+            takes.add(node.children[0].value)
+        if node.kind == "capture" and node.attrs.get("mode") in {"mut", "move"}: takes.add(node.value)
+        if node.kind in {"name", "capture"} and isinstance(node.value, str): reads.add(node.value)
         pending.extend(node.children)
         pending.extend(node.attrs.get("captures") or [])
         pending.extend((node.attrs.get("fields") or {}).values())
-    return names
+    return reads, takes
+
+
+def _conflict(first, second):
+    (first_reads, first_takes), (second_reads, second_takes) = first, second
+    return bool(first_takes & second_reads or second_takes & first_reads)
 
 
 def _moved_name(argument):
@@ -170,7 +179,7 @@ class _Rewriter:
                 call.children[1:] = [self.expression(argument, scope, top) for argument in call.children[1:]]
                 names = _argument_names(call)
                 statement.children[0], probe = self.spawn(spawn, scope, statement.value)
-                if top and any(names & scope.parallel_names[handle] for handle in scope.parallel):
+                if top and any(_conflict(names, scope.parallel_names[handle]) for handle in scope.parallel):
                     # A pending pool task still reads or owns a name this spawn uses: a later move,
                     # mut lend or release must not overtake it, so the batch ends here.
                     statement.attrs["task_wait"] = scope.parallel
