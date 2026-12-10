@@ -20,7 +20,14 @@ environment, which lives in the arena:
   which reserves the environment in the arena (the fallible step), stores
   the captures there and builds the variant;
 - a call `f(x)` through an `own fn` local becomes
-  `closure_call_k(f, x)`, a match over the signature's variants.
+  `closure_call_k(f, x)`, a match over the code word whose arms call the
+  lifted bodies directly;
+- devirtualisation: a whole-program flow pass (`literal_sets`) finds the
+  literals that can reach each call site through bindings, moves, returns and
+  `own fn` parameters. One literal, or a few (DIRECT_LITERALS), call
+  `closure_call_k_only_...`, whose arms for those literals call the body
+  directly and whose other arms are unreachable and defer to the full
+  dispatcher out of line, so the small dispatcher inlines at the site.
 
 Drop of the environment is the enum's own drop: `move` captures are owned
 fields of the arena-resident record and drop exactly once, in field (capture-list)
@@ -35,6 +42,10 @@ compile to byte-identical output.
 from frontend import Node, Parser, Ty, VOID, clone_ast
 
 INTRINSIC = "closure_in"
+# A site reached by at most this many literals gets a dispatcher that calls
+# those bodies directly; above it the full dispatcher (a match on the code
+# word, a jump table in C and Direct Wasm) is used.
+DIRECT_LITERALS = 4
 ESCAPING_MODES = frozenset({"copy", "move"})
 
 
@@ -103,6 +114,7 @@ def check_two_pass(checker):
     if diagnostics:
         checker.__dict__.update(probe.__dict__)
         return diagnostics
+    probe.escaping_records["sites"] = literal_sets(probe)
     rewritten = rewrite(pristine, probe.escaping_records)
     final = Checker(rewritten)
     final.escaping_done = True
@@ -316,6 +328,106 @@ def implicit_copies(probe):
     return diagnostics
 
 
+# ------------------------------------------------------------ literal flow
+
+def _walk(roots, into_closures):
+    """Nodes in source order; closure literal bodies only when asked."""
+    for node in roots:
+        if not isinstance(node, Node):
+            continue
+        yield node
+        if node.kind == "closure" and not into_closures:
+            continue
+        yield from _walk(node.children, into_closures)
+        for value in node.attrs.values():
+            if isinstance(value, Node): yield from _walk([value], into_closures)
+            elif isinstance(value, list): yield from _walk([v for v in value if isinstance(v, Node)], into_closures)
+
+
+def _union(a, b):
+    return None if a is None or b is None else a | b
+
+
+def literal_sets(probe):
+    """Whole-program flow of closure literals into own fn call sites.
+
+    Returns {call escaping_id: frozenset of creation escaping_ids, or None when
+    unknown}. Values flow through let bindings, moves, returns of named
+    functions and own fn parameters of named functions (the union over every
+    call site); anything else (fields, buffers, assigned locals, captures,
+    calls inside closure bodies) is unknown and keeps the full dispatcher.
+    """
+    records = probe.escaping_records
+    creations, calls = records["creations"], records["calls"]
+    fns = {fn.value: fn for fn in probe.program.children if fn.kind == "fn"}
+
+    def own_param(fn, index):
+        params = fn.attrs.get("params", ())
+        return index < len(params) and _mentions_own(params[index].attrs.get("type"))
+
+    returns = {name: frozenset() for name, fn in fns.items() if _mentions_own(fn.attrs.get("return"))}
+    params = {(name, i): frozenset() for name, fn in fns.items()
+              for i in range(len(fn.attrs.get("params", ()))) if own_param(fn, i)}
+
+    def value(expr, env):
+        while expr.kind == "prefix" and expr.value in {"try", "move", "ref", "borrow"} and expr.children:
+            expr = expr.children[0]
+        if expr.kind == "call" and expr.attrs.get("escaping_id") in creations:
+            return frozenset({expr.attrs["escaping_id"]})
+        if expr.kind == "call" and expr.children and expr.children[0].kind == "name":
+            return returns.get(expr.children[0].value)
+        if expr.kind == "name":
+            return env.get(expr.value)
+        return None
+
+    def environment(name, fn):
+        env = {p.value: params[(name, i)] for i, p in enumerate(fn.attrs.get("params", ())) if (name, i) in params}
+        assigned = {n.children[0].value for n in _walk(fn.children, False)
+                    if n.kind == "assign" and n.children and n.children[0].kind == "name"}
+        for n in _walk(fn.children, False):
+            if n.kind == "bind" and n.children and isinstance(n.value, str):
+                got = None if n.value in assigned else value(n.children[0], env)
+                env[n.value] = _union(env[n.value], got) if n.value in env else got
+        return env
+
+    for _ in range(64):
+        changed = False
+        for name, fn in fns.items():
+            env = environment(name, fn)
+            nested = {id(m) for c in _walk(fn.children, True) if c.kind == "closure"
+                      for m in _walk(c.children, True)}
+            if name in returns:
+                ret = returns[name]
+                for n in _walk(fn.children, False):
+                    if n.kind == "return" and n.children:
+                        ret = _union(ret, value(n.children[0], env))
+                if ret != returns[name]:
+                    returns[name], changed = ret, True
+            for n in _walk(fn.children, True):
+                if not (n.kind == "call" and n.children and n.children[0].kind == "name"
+                        and n.children[0].value in fns):
+                    continue
+                inside = id(n) in nested
+                callee = n.children[0].value
+                for i, arg in enumerate(n.children[1:]):
+                    if (callee, i) not in params:
+                        continue
+                    got = _union(params[(callee, i)], None if inside else value(arg, env))
+                    if got != params[(callee, i)]:
+                        params[(callee, i)], changed = got, True
+        if not changed:
+            break
+    else:
+        return {}
+    sites = {}
+    for name, fn in fns.items():
+        env = environment(name, fn)
+        for n in _walk(fn.children, False):
+            if n.kind == "call" and n.attrs.get("escaping_id") in calls and n.children[0].kind == "name":
+                sites[n.attrs["escaping_id"]] = env.get(n.children[0].value)
+    return sites
+
+
 # --------------------------------------------------------------------- rewrite
 
 def _spell(ty):
@@ -332,6 +444,8 @@ class _Rewriter:
         self.signatures = {}      # own fn Ty -> enum name
         self.variants = {}        # enum name -> [(variant, env, captures)]
         self.decls = []
+        self.numbers = {}         # creation escaping_id -> literal number
+        self.partial = {}         # enum name -> {tuple of literal numbers}
 
     def enum_for(self, ty):
         if ty not in self.signatures:
@@ -405,6 +519,7 @@ class _Rewriter:
             f"    try buffer_push(mut environment, {env}{{{values}}})\n"
             f"    return {enum}.{variant}(move environment)\n"
             f"}}\n"))
+        self.numbers[node.attrs["escaping_id"]] = number
         arguments = [place if place.kind == "prefix" and place.value == "mut"
                      else Node("prefix", place.token, "mut", [place])]
         for name, mode, _ in captures:
@@ -417,7 +532,16 @@ class _Rewriter:
         ty = self.records["calls"][node.attrs["escaping_id"]]
         enum = self.enum_for(ty)
         head = node.children[0]
-        node.children = [Node("name", head.token, f"closure_call_{enum[len('ClosureFn_'):]}"),
+        index = enum[len('ClosureFn_'):]
+        target = f"closure_call_{index}"
+        known = self.records.get("sites", {}).get(node.attrs["escaping_id"])
+        if known:
+            literals = tuple(sorted(self.numbers[c] for c in known if c in self.numbers))
+            every = {number for _, _, _, number in self.variants[enum]}
+            if literals and len(literals) == len(known) and set(literals) < every and len(literals) <= DIRECT_LITERALS:
+                self.partial.setdefault(enum, set()).add(literals)
+                target = f"closure_call_{index}_only_{'_'.join(map(str, literals))}"
+        node.children = [Node("name", head.token, target),
                          Node("name", head.token, head.value), *node.children[1:]]
         node.attrs.pop("escaping_id", None)
 
@@ -445,7 +569,24 @@ class _Rewriter:
             self.decls.extend(_parse(
                 f"fn closure_call_{index}(f: ref {enum}{params}){result} {{\n"
                 f"    match borrow f {{\n" + "\n".join(arms) + "\n    }\n}\n"))
-
+            # Devirtualised dispatchers: arms for the literals the flow analysis
+            # proved can reach a site call the lifted body directly; every other
+            # arm is unreachable there and defers to the full dispatcher out of
+            # line, so the dispatcher stays small enough to inline.
+            for literals in sorted(self.partial.get(enum, ())):
+                partial_arms = []
+                for (variant, env, captures, number), arm in zip(variants, arms):
+                    if number in literals:
+                        partial_arms.append(arm)
+                        continue
+                    fallback = f"closure_call_{index}(f{', ' + forwarded if forwarded else ''})"
+                    partial_arms.append(f"        {enum}.{variant}(environment) {{ return {fallback} }}"
+                                        if ty.elem != VOID else
+                                        f"        {enum}.{variant}(environment) {{ {fallback} }}")
+                name = f"closure_call_{index}_only_{'_'.join(map(str, literals))}"
+                self.decls.extend(_parse(
+                    f"fn {name}(f: ref {enum}{params}){result} {{\n"
+                    f"    match borrow f {{\n" + "\n".join(partial_arms) + "\n    }\n}\n"))
 
 
 def _param_attrs(ty, readonly):
