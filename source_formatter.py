@@ -1,0 +1,98 @@
+"""Canonical source formatter: one layout, no options, printed from lossless tokens.
+
+The formatter keeps every significant token and comment in order and only
+rewrites whitespace, so it cannot change what the parser sees: lines are
+kept (the parser reads some line breaks), each line is indented four spaces
+per open bracket, runs of spaces collapse to one, a space follows `,` and
+`:` and surrounds `->` and assignments, trailing whitespace goes, blank
+lines collapse to at most one and the file ends with one newline.
+"""
+from frontend import Parser, lex
+
+INDENT = "    "
+OPENERS = {"{": "}", "(": ")", "[": "]"}
+CLOSERS = {"}", ")", "]"}
+# Operators that get one space on each side.
+SPACED = {"->", "=", "+=", "-=", "*=", "/=", "==", "!="}
+
+
+def _significant_lines(tokens):
+    """Yield, per source line, the non-whitespace tokens and whether a space preceded each."""
+    line, spaced = [], False
+    for t in tokens:
+        if t.kind == "eof": break
+        if t.kind == "nl":
+            yield line
+            line, spaced = [], False
+        elif t.kind == "space": spaced = True
+        else:
+            line.append((t, spaced))
+            spaced = False
+    yield line
+
+
+def _gap(prev, cur, had_space):
+    """The text between two tokens on one line."""
+    a, b = prev.text, cur.text
+    if cur.kind == "comment": return " "
+    if a in SPACED or b in SPACED: return " "
+    if a in {",", ":"}: return "" if b in CLOSERS else " "
+    if b == "{" and a not in OPENERS: return " "
+    if b in {",", ":", ";"} or a in OPENERS or b in CLOSERS: return "" if not had_space else " "
+    return " " if had_space else ""
+
+
+def format_source(source):
+    """Return the formatted text, or None when the source does not lex or parse."""
+    tokens, diagnostics = lex(source)
+    if diagnostics: return None
+    if any("\n" in t.text for t in tokens if t.kind != "nl"): return None
+    parser = Parser(source)
+    try: parser.program()
+    except RecursionError: return None
+    if parser.diagnostics: return None
+    out, depth, blank = [], 0, False
+    for line in _significant_lines(tokens):
+        if not line:
+            blank = bool(out)
+            continue
+        if blank: out.append("")
+        blank = False
+        leading = 0
+        while leading < len(line) and line[leading][0].text in CLOSERS: leading += 1
+        parts = [INDENT * max(depth - leading, 0)]
+        prev = None
+        for t, had_space in line:
+            if prev is not None: parts.append(_gap(prev, t, had_space))
+            parts.append(t.text)
+            if t.text in OPENERS: depth += 1
+            elif t.text in CLOSERS: depth = max(depth - 1, 0)
+            prev = t
+        out.append("".join(parts))
+    return "\n".join(out) + "\n" if out else ""
+
+
+def format_file(path, *, check=False):
+    """Format one file in place, or with `check` only report it; return the exit status."""
+    import sys
+    from pathlib import Path
+    from frontend import compile_source
+    p = Path(path)
+    source = p.read_text()
+    formatted = format_source(source)
+    if formatted is None:
+        _, _, _, diagnostics = compile_source(source)
+        for d in diagnostics[:1]: print(d.render(source, path), file=sys.stderr)
+        print(f"{path}: not formatted (lexical or parse error)", file=sys.stderr)
+        return 1
+    if formatted == source: return 0
+    if check:
+        print(f"{path}: needs formatting", file=sys.stderr)
+        return 1
+    p.write_text(formatted)
+    return 0
+
+
+def significant(source):
+    """Contract (a): the token stream without whitespace."""
+    return [(t.kind, t.text) for t in lex(source)[0] if t.kind not in {"space", "nl"}]

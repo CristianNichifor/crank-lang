@@ -216,8 +216,14 @@ def main():
     sub.add_parser("play", help="Interactive terminal explorer")
     s = sub.add_parser("playground", help="Serve an editor on localhost")
     s.add_argument("--port", type=int, default=8765)
+    s = sub.add_parser("fmt", help="Rewrite files in the canonical layout")
+    s.add_argument("files", nargs="+")
+    s.add_argument("--check", action="store_true", help="Change nothing; exit 1 when a file is not formatted")
     args = p.parse_args()
     try:
+        if args.command == "fmt":
+            from source_formatter import format_file
+            return max(format_file(f, check=args.check) for f in args.files)
         if args.command == "verify":
             if args.parallel:
                 if args.shard_index is not None or args.shard_count is not None or args.output_dir:

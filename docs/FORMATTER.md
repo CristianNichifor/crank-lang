@@ -1,0 +1,52 @@
+# Formatter (`uni.py fmt`)
+
+Slice 1 of [the tooling plan](TOOLING-SELFHOST-PLAN.md) section 2: one layout,
+no options, printed from the lossless token stream of `frontend.lex`.
+Implementation: `source_formatter.py`.
+
+```sh
+python3 uni.py fmt a.uni b.uni        # rewrite in place
+python3 uni.py fmt --check a.uni      # change nothing; exit 1 if a file differs
+```
+
+## Layout
+
+The formatter only rewrites whitespace between tokens:
+
+- every source line is kept; the parser reads some line breaks (`return`
+  followed by a newline), so lines are never joined or split;
+- indentation is four spaces per open `{`, `(` or `[`; a line starting
+  with closers is dedented by them;
+- runs of spaces and tabs collapse to one, trailing whitespace goes;
+- one space after `,` and `:` (none before a closer), around `->`, `=`,
+  `+=`, `-=`, `*=`, `/=`, `==`, `!=`, and before `{`; none after an
+  opener or before a closer, `,`, `:` or `;` unless the source had one;
+- a trailing comment is separated by one space;
+- blank lines collapse to at most one; none at the start or end; the file
+  ends with one newline.
+
+A file with a lexical or parse error is left unchanged and its first
+diagnostic is printed; `fmt` then exits 1.
+
+## Contract
+
+`tests/test_formatter.py` checks, for every tracked `.uni` file that parses
+(396 of 406; the rest are syntax-rejection fixtures):
+
+1. the token stream without whitespace is identical before and after;
+2. `fmt(fmt(s)) == fmt(s)`;
+3. the lowered `ProgramIR.dump` is identical once source positions (line,
+   column, start, end) are removed, or both sides give the same diagnostic
+   codes. Positions necessarily move when whitespace changes.
+
+The test formats in memory; the repository's files are not reformatted yet
+(slice 2: format the tree and add `fmt --check` to CI).
+
+## Not yet
+
+- Operator spacing inside expressions (`a+b` stays `a+b`): a token-only
+  printer cannot tell unary from binary `-`; that needs the AST nesting.
+- Breaking one-line blocks (`fn f() { return 1 }`) onto separate lines, as
+  in the plan's example, and line-length wrapping.
+- Multi-module IR comparison: `compile_source` rejects imports (E203), so
+  files with imports are compared by tokens and diagnostics only.

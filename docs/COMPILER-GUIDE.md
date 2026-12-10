@@ -82,7 +82,11 @@ python3 uni.py ast examples/telemetry.uni
 python3 uni.py ir examples/telemetry.uni
 python3 uni.py tokens examples/telemetry.uni
 python3 uni.py demo
+python3 uni.py fmt --check examples/telemetry.uni
 ```
+
+`fmt` rewrites files in the one canonical layout and `fmt --check` only
+reports files that differ (exit 1); see [FORMATTER.md](FORMATTER.md).
 
 `test --backend all` executes embedded tests through the interpreter, native
 library, and Wasm module. `verify` checks output agreement in debug and optimized
