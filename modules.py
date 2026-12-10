@@ -377,11 +377,19 @@ class ModuleLoader:
             if n.kind not in {"module","import"}: self.units.append(n)
         self.active.pop()
         return public
-    def discover(self, path):
-        """Resolve and rewrite fresh module trees without running the checker."""
+    def discover(self, path, implicit_modules=()):
+        """Resolve and rewrite fresh module trees without running the checker.
+
+        implicit_modules names bundled core.* modules a backend compiles into
+        the program although no source imports them; their export maps land
+        in implicit_symbols.
+        """
         from compiler_profile import phase
         with phase("resolution"):
             self.visit(path,entry=True)
+            self.implicit_symbols = {
+                name: self.visit(BUNDLED_CORE.parent.joinpath(*name.split('.')).with_suffix('.uni'))
+                for name in implicit_modules}
         token = self.units[0].token if self.units else Parser("").t
         program=Node("program",token,children=self.units)
         if any(node.attrs.get("type_params") for node in self.units):
@@ -404,7 +412,7 @@ def compile_path(path, *, parse_cache=None):
     return ModuleLoader(parse_cache=parse_cache).load(path)
 
 
-def _compile_path_owned(path):
+def _compile_path_owned(path, implicit_modules=()):
     """Check a fresh no-cache parse whose AST the caller never sees.
 
     Generic data expansion may consume the parser's declaration graphs, as
@@ -412,6 +420,7 @@ def _compile_path_owned(path):
     with owned lowering and then discard it.
     """
     loader = ModuleLoader()
-    program = loader.discover(path)
+    program = loader.discover(path, implicit_modules)
     checker, diagnostics = loader.check(program, _owned_generic_data=True)
+    checker.implicit_symbols = loader.implicit_symbols
     return checker, diagnostics, loader.sources
