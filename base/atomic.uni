@@ -24,7 +24,7 @@ export fn cell(comptime T: Type, value: T) -> Cell(T) {
     return Cell(T) { value: value }
 }
 
-export fn load(comptime T: Type, target: Cell(T), order: Order) -> T {
+export fn load(comptime T: Type, target: ref Cell(T), order: Order) -> T {
     return target.value
 }
 

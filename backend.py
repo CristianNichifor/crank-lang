@@ -228,8 +228,9 @@ class CBackend:
         target = params["target"]
         typed = params.get("value") or params.get("expected")
         value_type = self.ctype(typed.attrs["type"] if typed else fn.attrs["return"])
-        storage = "&arg_target->f_value" if target.attrs["mutable"] else "&arg_target.f_value"
-        cell = f"(_Atomic {value_type} *){storage}"
+        by_pointer = target.attrs["mutable"] or target.attrs.get("readonly")
+        storage = "&arg_target->f_value" if by_pointer else "&arg_target.f_value"
+        cell = f"({'const ' if target.attrs.get('readonly') else ''}_Atomic {value_type} *){storage}"
         # Order.relaxed is the first variant (tag 1); every other member is at least seq_cst-safe.
         def order(name): return f"(arg_{name}.tag == 1 ? memory_order_relaxed : memory_order_seq_cst)"
         operation = match.group(1)
