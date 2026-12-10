@@ -23,5 +23,6 @@ fn main() -> i32 {
     let hit = compare_exchange(i32, mut word, 5, 9, Order.seq_cst(), Order.relaxed())
     assert(hit.swapped)
     assert_eq(load(i32, word, Order.seq_cst()), 9)
-    return load(i32, word, Order.relaxed())
+    assert_eq(load(i32, word, Order.relaxed()), 9)
+    return 0
 }
