@@ -365,7 +365,7 @@ class Interpreter:
             finally:
                 self.resource_scopes.pop()
                 ended = self.scopes.pop()
-                if self.raw_allocations: self.end_raw_allocations(ended)
+                if self.__dict__.get("_raw_allocations"): self.end_raw_allocations(ended)
     def mark_bound(self, value, bound):
         if isinstance(value, (Buffer, Arena)):
             value.bound = bound
