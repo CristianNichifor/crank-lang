@@ -61,7 +61,7 @@ class NativeArtifactTests(unittest.TestCase):
                                 if '-o' in c.args[0] and '-c' not in c.args[0]]
                     self.assertCountEqual([Path(c[c.index('-o') + 1]).name for c in commands], expected)
                     for args in commands:
-                        self.assertIn('-O2', args)
+                        self.assertIn('-O2' if '--target=wasm32' in args else '-O3', args)
                         self.assertEqual('-shared' in args, Path(args[-1]).name == 'module.so')
                     if 'module.so' in expected:
                         self.assertEqual(native_call(tmp, 'twice', ['5']), 10)

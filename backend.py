@@ -1660,6 +1660,10 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         from native_build import build_objects, lto_link_options
         native_common = common.copy()
         native_common.remove(str(cfile))
+        if optimize:
+            # -O3 fully unrolls short fixed-count loops (n-body pairs); IEEE results
+            # are unchanged because fast-math and contraction stay off.
+            native_common[native_common.index("-O2")] = "-O3"
         link_options = lto_link_options(native_lto)
         if native_lto != "none":
             native_common.append("-flto=" + native_lto)
