@@ -8,8 +8,8 @@ fn read_len() -> !usize using IO {
 }
 fn expected_input_error() -> !usize { return fail("input read failed") }
 fn expected_limit_error() -> !usize { return fail("allocation failed") }
-export fn length() -> i64 {
-    with IO = IO {} {
+export fn length(host: Host) -> i64 {
+    with IO = stdio(host) {
         let n = read_len()
         assert_eq(live_allocations(), 0)
         if n == expected_input_error() { return -1 }
@@ -21,8 +21,8 @@ export fn probe() -> i32 { return 73 }
 export fn text() { print("ready") }
 fn write_result() -> !void using IO { return write_stdout([1]u8 {42}) }
 fn expected_write_error() -> !void { return fail("output write failed") }
-export fn write_failed() -> bool {
-    with IO = IO {} { return write_result() == expected_write_error() }
+export fn write_failed(host: Host) -> bool {
+    with IO = stdio(host) { return write_result() == expected_write_error() }
 }
 fn echo() -> !void using IO {
     let bytes = try read_stdin()
@@ -52,8 +52,8 @@ fn main(host: Host) -> !void {
     return
 }
 test "format numeric and aggregate values in evaluation order" { format_values() }
-export fn split_text() {
-    with IO = IO {} {
+export fn split_text(host: Host) {
+    with IO = stdio(host) {
         write_stdout([2]u8 {239, 187}) catch assert(false)
         write_stdout([2]u8 {191, 240}) catch assert(false)
         write_stdout([3]u8 {159, 153, 130}) catch assert(false)

@@ -14,6 +14,8 @@ from c_interop import C_INTRINSIC_PREFIX, C_OPERATIONS
 from frontend import Parser, Checker, Node, Ty, Fault, Diagnostic, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, NUMERIC_INTRINSICS
 
 _RESERVED_NAME = re.compile(r"m\d+__")
+# Names every non-core module sees without an import (core.host).
+PRELUDE_NAMES = ("Host", "stdio")
 
 class ParseCache:
     """Bounded, process-local cache of unmodified parse trees.
@@ -288,6 +290,8 @@ class ModuleLoader:
         self.type_spellings = {}
         self.type_operands = {}
         self.enums = set()
+        # path -> source text for entries that are not files (compile_source).
+        self.inline_sources = {}
         self._entry = None
         self._named_collections = None
         # (import token, module spelling, selected names) of legacy core.* imports.
@@ -419,8 +423,9 @@ class ModuleLoader:
         if len(self.active)>128: self.error("E201","Import nesting exceeds 128 modules",import_token)
         if path in self.active: self.error("E201", "Import cycle: " + " -> ".join(p.name for p in [*self.active, path]), import_token)
         if path in self.modules: return self.modules[path]
-        if not path.is_file(): self.error("E202", f"Module file not found: {path}", import_token)
-        source = path.read_text()
+        if path in self.inline_sources: source = self.inline_sources[path]
+        elif not path.is_file(): self.error("E202", f"Module file not found: {path}", import_token)
+        else: source = path.read_text()
         self.sources[str(path)] = source
         from compiler_profile import phase
         with phase("parse"):
@@ -520,6 +525,15 @@ class ModuleLoader:
                 if name in namespaces:
                     self.error("E293", f"Namespace {name} conflicts with another module symbol", n.token)
                 imported[name] = symbols[name]
+        if not in_core:
+            # Prelude: Host and stdio need no import. Bound only when the module
+            # names them, so modules that do not use them load nothing extra.
+            wanted = [name for name in PRELUDE_NAMES if name not in imported and name not in renamed
+                      and re.search(rf"\b{name}\b", source)]
+            if wanted:
+                token = program.children[0].token if program.children else None
+                symbols = self.visit(self.resolve_import(path, "core.host"), import_token=token)
+                for name in wanted: imported[name] = symbols[name]
         mapping = {**imported, **renamed}
         def qualified(namespace, member, token):
             if namespace not in namespaces:
@@ -728,20 +742,32 @@ class ModuleLoader:
     def adapt_entry(self):
         """Mint the Host token: main(host: Host) becomes main() with a minted local.
 
-        The adapter is the only caller of core.host.mint outside core.*, so every
-        backend sees an ordinary record value and no token exists without main.
+        Root-module exports whose first parameter is host: Host get the same
+        adapter. It is the only caller of core.host.mint outside core.*, so every
+        backend sees an ordinary record value and no token exists without an entry.
         """
         host = getattr(self, "host_symbols", {})
         for unit in self.units:
-            if unit.kind != "fn" or unit.value != "main" or unit.attrs.get("module_id", 0) != 0:
+            if unit.kind != "fn" or unit.attrs.get("module_id", 0) != 0:
                 continue
-            params = unit.attrs["params"]
-            if not params: return
-            p = params[0]
-            if (len(params) != 1 or "Host" not in host or p.attrs["type"] != Ty(host["Host"])
-                    or p.attrs.get("comptime")):
-                self.error("E143", "main takes no parameters or exactly (host: Host) from core.host", p.token,
-                           "Declare fn main() or fn main(host: Host).")
+            if unit.value == "main":
+                params = unit.attrs["params"]
+                if not params: continue
+                p = params[0]
+                if (len(params) != 1 or "Host" not in host or p.attrs["type"] != Ty(host["Host"])
+                        or p.attrs.get("comptime")):
+                    self.error("E143", "main takes no parameters or exactly (host: Host) from core.host", p.token,
+                               "Declare fn main() or fn main(host: Host).")
+            elif unit.attrs.get("export"):
+                # Root exports are entered by the host too: a leading host: Host
+                # is minted here and is not part of the exported signature.
+                params = unit.attrs["params"]
+                if (not params or "Host" not in host or params[0].attrs["type"] != Ty(host["Host"])
+                        or params[0].attrs.get("comptime")):
+                    continue
+                p = params[0]
+            else:
+                continue
             minted = Parser(f"fn m() {{ let {p.value} = {host['mint']}() }}").program().children[0].children[0]
             from frontend import expression_children
             def restamp(n):
@@ -749,9 +775,8 @@ class ModuleLoader:
                 for c in expression_children(n): restamp(c)
                 for c in n.children: restamp(c)
             restamp(minted)
-            unit.attrs["params"] = []
+            unit.attrs["params"] = unit.attrs["params"][1:]
             unit.children.insert(0, minted)
-            return
     def discover(self, path):
         """Resolve and rewrite fresh module trees without running the checker."""
         from compiler_profile import phase
