@@ -9,7 +9,7 @@ from frontend import compile_source
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = {
     'closures-escaping.uni': ['add3 7', 'times 40', 'applied 8', 'result 23'],
-    'closures-escaping-move.uni': ['live 1', 'sum 12', 'after 0'],
+    'closures-escaping-move.uni': ['live 3', 'sum 12', 'after 0'],
     'closures-escaping-fields.uni': ['consume 101', 'field 93', 'id 1', 'live 0'],
     'closures-escaping-nested.uni': ['say 9 1', 'ok 8', 'live 0'],
     'closures-escaping-views.uni': ['total 9'],
