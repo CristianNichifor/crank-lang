@@ -253,6 +253,21 @@ cleanup against the current backing. Intervening growth is allowed; moving a roo
 with a pending deferred use is rejected. A shortened prefix can therefore trap at
 cleanup. See [operational contract](docs/OPERATIONAL-CONTRACT.md).
 
+## Constants and type aliases
+
+`const NAME: T = expression` declares an immutable module constant. `T` is an
+integer type or `bool`; the initialiser uses literals, other constants and
+arithmetic, folded by the compiler with checked semantics, so a constant never
+fails at run time and emits no initialiser code. A reference reads as a literal
+of that value: it is context-typed like any literal and usable as an array
+length. Constants are private to their module. Errors: E705 initialiser or type
+not constant, E706 overflow, division by zero or shift out of range, E707 cycle,
+E708 owning or capability type. A local binding of the same name shadows it.
+
+`type Name = Existing` is a transparent alias: it introduces no new type
+identity and is substituted wherever it is named. A cyclic alias is E709.
+Distinct types stay records with one private field.
+
 ## Enums and exhaustive matching
 
 An enum declares one or more distinct variants, each with no payload or one typed
