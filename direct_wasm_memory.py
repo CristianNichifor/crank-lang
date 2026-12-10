@@ -285,6 +285,63 @@ def without_frame(code, saved_sp, frame, stack_global):
     return bytes(out)
 
 
+
+def _all_nodes(root):
+    """Every node under root: children plus nodes held in attrs (with/for bodies)."""
+    seen, pending = set(), [root]
+    while pending:
+        item = pending.pop()
+        if id(item) in seen:
+            continue
+        seen.add(id(item))
+        yield item
+        pending.extend(item.children)
+        for value in item.attrs.values():
+            if isinstance(value, list):
+                pending.extend(v for v in value if hasattr(v, "kind") and hasattr(v, "children"))
+            elif hasattr(value, "kind") and hasattr(value, "children"):
+                pending.append(value)
+
+
+def erased_capability_call(ir, node, context):
+    """Whether node is a core.host call building an erased context.
+
+    stdio(host) fills only IO's private capability fields, which the checker
+    erases, so the snapshot holds no bytes and no callee reads its address.
+    Its arguments are plain names, so skipping the call drops no effect."""
+    if node.kind != "call" or not node.children or node.children[0].kind != "name":
+        return False
+    callee = ir.functions.get(node.children[0].value)
+    if callee is None or not callee.attrs.get("capability_module"):
+        return False
+    record = ir.records.get(context)
+    if record is None or record.kind != "context" or not record.attrs.get("intrinsic"):
+        return False
+    return (callee.attrs["return"] == Ty(context)
+            and all(arg.kind == "name" for arg in node.children[1:]))
+
+
+def erased_host_bindings(ir, fn):
+    """Bindings of a minted Host read only by erased capability calls.
+
+    The entry adapter binds host = mint(); when every read feeds an erased
+    stdio(host), the Host record is never observed and its stores are dead,
+    as Clang finds for the native unit."""
+    candidates, reads, erased_args = set(), {}, set()
+    for node in _all_nodes(fn):
+        if node.kind == "with" and node.children and erased_capability_call(ir, node.children[0], node.value):
+            erased_args.update(id(arg) for arg in node.children[0].children[1:])
+        if (node.kind == "bind" and node.children and node.children[0].kind == "call"
+                and len(node.children[0].children) == 1 and node.children[0].children[0].kind == "name"
+                and "binding" in node.attrs):
+            callee = ir.functions.get(node.children[0].children[0].value)
+            if callee is not None and callee.attrs.get("capability_module"):
+                candidates.add(node.attrs["binding"])
+        if node.kind in {"name", "drop"} and "binding" in node.attrs:
+            reads.setdefault(node.attrs["binding"], []).append(node)
+    return {binding for binding in candidates
+            if all(node.kind == "name" and id(node) in erased_args for node in reads.get(binding, ()))}
+
 class MemoryEmitter(FunctionEmitter):
     def __init__(self, backend, fn):
         self.backend, self.fn = backend, fn
@@ -612,6 +669,7 @@ class MemoryEmitter(FunctionEmitter):
                         for cache in caches)
 
     def generate(self):
+        self.erased_hosts = erased_host_bindings(self.backend.ir, self.fn)
         self.saved_sp = self.local(Ty("u32"))
         body = super().block(self.fn.children)
         body += self.emit_unwind(0)
@@ -1977,6 +2035,13 @@ class MemoryEmitter(FunctionEmitter):
             self.loop_depths.pop()
             return code
         if k == "with":
+            if erased_capability_call(self.backend.ir, n.children[0], n.value):
+                # An erased context has no bytes: callees get a null address
+                # they never read, and no snapshot is built.
+                self.capabilities.append((n.value, const(0, "i32")))
+                code = self.block(n.attrs["body"])
+                self.capabilities.pop()
+                return code
             # The initializer produces an aggregate snapshot in this frame, even
             # for "with C = context". Calls borrow that snapshot for the block.
             code, address = self.capture(self.expr(n.children[0]), Ty(n.value))
@@ -2010,6 +2075,10 @@ class MemoryEmitter(FunctionEmitter):
             return code
         if k == "bind":
             ty = n.attrs["resolved"]
+            if n.attrs.get("binding") in self.erased_hosts:
+                # Read only by erased stdio(host) calls: nothing observes it.
+                self.env[n.value] = const(0, "i32")
+                return b""
             if n.attrs.get("borrow_alias"):
                 code, pointer = self.capture(self.place(n.children[0]), Ty("u32"))
                 self.env[n.value] = local_get(pointer)
