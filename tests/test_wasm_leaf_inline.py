@@ -1,0 +1,164 @@
+import json
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from conformance import checked
+from direct_wasm import DirectWasmBackend
+from wasm_binary import OP, const, local_get, local_set, uleb
+from wasm_code import CALL, decode
+from wasm_inline import Function, inline_calls
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = """
+fn space(byte: u8) -> bool { return byte == 32 or byte == 9 }
+
+fn narrow(value: i64) -> !i32 {
+    if value > 1000 { return fail("big") }
+    return value as i32
+}
+
+fn count(limit: u8) -> u64 {
+    mut total: u64 = 0
+    mut byte: u8 = 0
+    while byte < limit {
+        if space(byte) { total += 1 }
+        byte += 1
+    }
+    return total
+}
+
+fn down(value: u64) -> u64 {
+    if value == 0 { return 0 }
+    return down(value - 1) + 1
+}
+
+export fn run(value: i64) -> i64 {
+    let small = narrow(value * 3) catch -1
+    let spaces = count(40)
+    return (small as i64) * 10 + (spaces as i64) + (down(4) as i64)
+}
+
+export fn trap(value: i64) -> i32 {
+    let small = narrow(value / (value - 7)) catch -1
+    return small
+}
+"""
+
+
+def calls(code):
+    return [immediate for op, immediate, _ in decode(code) if op == CALL]
+
+
+class InlineLeavesUnit(unittest.TestCase):
+    def test_return_becomes_branch_and_arguments_keep_order(self):
+        leaf = Function(("i32", "i64"), "i32", ["i32"],
+                        local_get(0) + OP["if"] + b"\x40" + const(7, "i32") + OP["return"] + OP["end"]
+                        + local_get(1) + OP["i32.wrap_i64"] + local_set(2) + local_get(2))
+        caller = Function(("i32",), "i32", [],
+                          local_get(0) + const(5, "i64") + OP["call"] + uleb(0)
+                          + local_get(0) + const(6, "i64") + OP["call"] + uleb(0) + OP["i32.add"])
+        functions = {0: leaf, 1: caller}
+        self.assertEqual(inline_calls(functions, {1}), ({0}, {0}))
+        self.assertEqual(calls(caller.code), [])
+        # Both expansions share one set of locals.
+        self.assertEqual(caller.locals, ["i32", "i64", "i32"])
+        site = local_set(2) + local_set(1) + OP["block"] + b"\x7f" + local_get(1) + OP["if"] + b"\x40"
+        site += const(7, "i32") + OP["br"] + uleb(1) + OP["end"]
+        self.assertEqual(caller.code.count(site), 2)
+        self.assertEqual(leaf.locals, ["i32"])
+
+    def test_local_read_before_write_is_cleared(self):
+        leaf = Function((), "i32", ["i32"], local_get(0) + const(1, "i32") + OP["i32.add"] + local_set(0) + local_get(0))
+        caller = Function((), "i32", [], OP["call"] + uleb(0))
+        inline_calls({0: leaf, 1: caller}, {0, 1})
+        self.assertTrue(caller.code.startswith(const(0, "i32") + local_set(0) + OP["block"]))
+
+    def test_write_in_one_arm_does_not_cover_the_other(self):
+        leaf = Function(("i32",), "i32", ["i32"],
+                        local_get(0) + OP["if"] + b"\x40" + const(1, "i32") + local_set(1) + OP["end"] + local_get(1))
+        caller = Function(("i32",), "i32", [], local_get(0) + OP["call"] + uleb(0))
+        inline_calls({0: leaf, 1: caller}, {0, 1})
+        self.assertIn(local_set(1) + const(0, "i32") + local_set(2) + OP["block"], caller.code)
+
+    def test_loops_calls_and_large_functions_stay_calls(self):
+        loop = Function((), None, [], OP["loop"] + b"\x40" + OP["end"])
+        calling = Function((), None, [], OP["call"] + uleb(0))
+        large = Function((), None, [], OP["nop"] * 300)
+        recursive = Function((), None, [], OP["call"] + uleb(3))
+        caller = Function((), None, [], b"".join(OP["call"] + uleb(i) for i in range(4)) * 2)
+        functions = {0: loop, 1: calling, 2: large, 3: recursive, 4: caller}
+        self.assertEqual(inline_calls(functions, {4}), (set(), set()))
+        self.assertEqual(calls(caller.code), [0, 1, 2, 3] * 2)
+
+    def test_single_call_site_moves_and_is_unreferenced(self):
+        large = Function(("i32",), "i32", [], local_get(0) + OP["nop"] * 300 + OP["call"] + uleb(2))
+        loop = Function((), None, [], OP["loop"] + b"\x40" + OP["end"])
+        caller = Function(("i32",), "i32", [], local_get(0) + OP["call"] + uleb(0))
+        exported = Function(("i32",), "i32", [], OP["nop"] * 300 + local_get(0))
+        functions = {0: large, 1: caller, 2: loop, 3: exported}
+        # exported is kept, so its one call site does not make it movable.
+        large.code += OP["drop"] + local_get(0) + OP["call"] + uleb(3)
+        self.assertEqual(inline_calls(functions, {1, 3}), ({0}, {0}))
+        self.assertEqual(calls(caller.code), [2, 3])
+
+    def test_unreachable_functions_are_reported(self):
+        dead = Function((), None, [], OP["call"] + uleb(1))
+        leaf = Function((), None, [], OP["nop"])
+        root = Function((), None, [], OP["nop"])
+        self.assertEqual(inline_calls({0: dead, 1: leaf, 2: root}, {2}), (set(), {0, 1}))
+
+    def test_caller_becomes_a_leaf_after_expansion(self):
+        inner = Function(("i32",), "i32", [], local_get(0) + OP["i32.eqz"])
+        middle = Function(("i32",), "i32", [], local_get(0) + OP["call"] + uleb(0) + OP["i32.eqz"])
+        outer = Function(("i32",), "i32", [], OP["loop"] + b"\x40" + OP["end"] + local_get(0) + OP["call"] + uleb(1))
+        self.assertEqual(inline_calls({0: inner, 1: middle, 2: outer}, {2}), ({0, 1}, {0, 1}))
+        self.assertEqual(calls(outer.code), [])
+
+
+@unittest.skipUnless(shutil.which("node"), "Node.js is required")
+class InlineLeavesModule(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "main.uni"
+            path.write_text(SOURCE)
+            cls.ir = DirectWasmBackend(checked(path)).ir
+
+    def test_switch_is_validated(self):
+        with self.assertRaisesRegex(ValueError, "inline_calls must be a bool"):
+            DirectWasmBackend(self.ir, inline_calls=1)
+
+    def test_selection(self):
+        backend = DirectWasmBackend(self.ir)
+        backend.generate()
+        self.assertEqual(backend.inlined, {"space", "narrow"})
+        self.assertEqual(backend.removed, {"space", "narrow"})
+        self.assertNotIn("space", backend.functions)
+        self.assertEqual(DirectWasmBackend(self.ir).generate(), (backend.module.encode(), backend.manifest))
+
+    def test_results_and_traps_match_calls(self):
+        script = ("const m=new WebAssembly.Module(require('fs').readFileSync(process.argv[1]));"
+                  "const e=new WebAssembly.Instance(m,{}).exports;const out=[];"
+                  "for(const [f,v] of [['uni_run',5n],['uni_run',400n],['uni_run',-9n],['uni_trap',3n],['uni_trap',7n],['uni_trap',-8000n]])"
+                  "{try{out.push(String(e[f](v)))}catch(error){out.push('trap:'+error.message)}}"
+                  "console.log(JSON.stringify(out))")
+        seen = []
+        for inline in (False, True):
+            with tempfile.TemporaryDirectory() as temp:
+                binary, _ = DirectWasmBackend(self.ir, inline_calls=inline).generate()
+                path = Path(temp) / "module.wasm"
+                path.write_bytes(binary)
+                done = subprocess.run(["node", "-e", script, str(path)], capture_output=True, text=True, timeout=60)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                seen.append(json.loads(done.stdout))
+        self.assertEqual(seen[0], seen[1])
+        self.assertEqual(seen[1][0], "156")
+        self.assertEqual(seen[1][1], "-4")
+        self.assertTrue(seen[1][4].startswith("trap:"))
+
+
+if __name__ == "__main__":
+    unittest.main()
