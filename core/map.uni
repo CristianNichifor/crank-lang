@@ -80,8 +80,14 @@ export fn get(comptime V: Type, map: mut Map(V), key: []u8) -> !V {
 export fn get_ref(comptime V: Type, map: ref Map(V), key: []u8) -> !ref V {
     let h = hash_bytes_unstable(key)
     let b = slot(map.active, h)
-    for entry in map.buckets[b].items {
-        if entry.key_length == key.len and map.keys[entry.key_start..entry.key_start + entry.key_length] == key { return ref entry.value }
+    // Return through the bucket, not the loop element: Entry(V) is copyable
+    // when V is, so the element can be a loop-local copy.
+    mut i: usize = 0
+    while i < map.buckets[b].items.len {
+        let start = map.buckets[b].items[i].key_start
+        let length = map.buckets[b].items[i].key_length
+        if length == key.len and map.keys[start..start + length] == key { return ref map.buckets[b].items[i].value }
+        i += 1
     }
     return fail("key not found")
 }
