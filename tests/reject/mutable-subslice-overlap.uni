@@ -1,0 +1,9 @@
+// expect: E112
+fn two(a: mut []u8, b: mut []u8) {
+    a[0] = b[0]
+}
+fn main() -> i32 {
+    mut buf = [4]u8 {1, 2, 3, 4}
+    two(mut buf[0..3], mut buf[2..])
+    return 0
+}

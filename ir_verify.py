@@ -244,7 +244,7 @@ def verify_ir(ir):
                         if mut != bool(p.attrs.get('mutable')):
                             fail('resolved call mutable operand mismatch', arg)
                         actual = arg.children[0] if mut else arg
-                        if mut and not addressable(actual):
+                        if mut and not addressable(actual) and not (actual.kind == 'slice' and p.attrs['type'].name == 'slice' and addressable(actual.children[0])):
                             fail('mutable operand has no addressable storage', arg)
                         if p.attrs.get('readonly') and owns(p.attrs['type'], ir.records) and not addressable(actual):
                             fail('owning readonly operand has no addressable storage', arg)

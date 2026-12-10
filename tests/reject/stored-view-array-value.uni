@@ -1,0 +1,11 @@
+// expect: E714
+type Writer {
+    out: mut []u8,
+    at: usize,
+}
+fn main() -> i32 {
+    mut buf = [2]u8 {0, 0}
+    mut w = Writer {out: buf, at: 0}
+    w.out[0] = 1
+    return buf[0] as i32
+}

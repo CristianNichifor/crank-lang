@@ -1,0 +1,19 @@
+// expect: E715
+type Writer {
+    out: mut []u8,
+    at: usize,
+}
+fn make(out: mut []u8) -> Writer {
+    return Writer {out: out, at: 0}
+}
+fn put(w: mut Writer, b: u8) {
+    w.out[w.at] = b
+    w.at += 1
+}
+fn main() -> i32 {
+    mut buf = [4]u8 {0, 0, 0, 0}
+    mut w = make(mut buf[0..])
+    buf[1] = 9
+    put(mut w, 1)
+    return 0
+}
