@@ -46,6 +46,15 @@ INTRINSIC = "closure_in"
 # those bodies directly; above it the full dispatcher (a match on the code
 # word, a jump table in C and Direct Wasm) is used.
 DIRECT_LITERALS = 4
+
+# Scalars a two-word own fn may pass and capture. The code word is a function
+# value, which takes only scalars and EnvPtr (E711); the environment is left
+# in the arena with nothing to drop, so captures must not own anything.
+_TWO_WORD_SCALARS = frozenset({"i32", "i64", "u8", "u32", "u64", "usize", "f32", "f64", "bool"})
+
+
+def _scalar(ty):
+    return isinstance(ty, Ty) and ty.name in _TWO_WORD_SCALARS and ty.elem is None and not ty.args
 ESCAPING_MODES = frozenset({"copy", "move"})
 
 
@@ -478,6 +487,7 @@ class _Rewriter:
         self.decls = []
         self.numbers = {}         # creation escaping_id -> literal number
         self.partial = {}         # enum name -> {tuple of literal numbers}
+        self.two_word = set()     # own fn Ty lowered to {code, env}
 
     def enum_for(self, ty):
         if ty not in self.signatures:
@@ -511,6 +521,7 @@ class _Rewriter:
                 creations.append(node)
             elif node.kind == "call" and node.attrs.get("escaping_id") in self.records["calls"]:
                 calls.append(node)
+        self.two_word = self.two_word_signatures()
         for number, node in enumerate(sorted(creations, key=lambda n: n.attrs["escaping_id"])):
             self.creation(node, number)
         for node in calls:
@@ -522,6 +533,24 @@ class _Rewriter:
         for node in self.decls:
             self.program.children.append(node)
         return self.program
+
+    def two_word_signatures(self):
+        """Signatures lowered to the record {code: fn(EnvPtr, P...) -> R, env: EnvPtr}.
+
+        Every parameter, the result and every capture of every literal of the
+        signature must be a scalar: the code word is a function value, and the
+        environment stays in its arena without a drop (arena reset reclaims it;
+        E230 rejects a call after the reset). Other signatures keep the enum of
+        environment buffers.
+        """
+        eligible = {}
+        for record in self.records["creations"].values():
+            ty = record["type"]
+            key = Ty(ty.name, ty.elem, ty.size, ty.args)
+            fits = (all(_scalar(p) for p in ty.args) and (ty.elem == VOID or _scalar(ty.elem))
+                    and all(_scalar(cty) for _, _, cty in record["captures"]))
+            eligible[key] = eligible.get(key, True) and fits
+        return {ty for ty, fits in eligible.items() if fits}
 
     def creation(self, node, number):
         record = self.records["creations"][node.attrs["escaping_id"]]
@@ -545,7 +574,9 @@ class _Rewriter:
         self.decls.extend(_parse(f"type {env} {{\n{fields}\n}}\n"))
         capture_params = "".join(f", {name}: {_spell(self.rename(cty))}" for name, _, cty in captures)
         values = ", ".join(f"{name}: {'move ' if mode == 'move' else ''}{name}" for name, mode, _ in captures)
-        self.decls.extend(_parse(
+        if Ty(ty.name, ty.elem, ty.size, ty.args) in self.two_word:
+            self.two_word_creation(ty, enum, env, captures, number)
+        else: self.decls.extend(_parse(
             f"fn closure_make_{number}(space: mut Arena{capture_params}) -> !{enum} {{\n"
             f"    mut environment = try arena_reserve(mut space, {env}, 1)\n"
             f"    try buffer_push(mut environment, {env}{{{values}}})\n"
@@ -559,6 +590,33 @@ class _Rewriter:
             arguments.append(Node("prefix", token, "move", [value]) if mode == "move" else value)
         node.children = [Node("name", node.children[0].token, f"closure_make_{number}"), *arguments]
         node.attrs.pop("escaping_id", None)
+
+    def two_word_creation(self, ty, enum, env, captures, number):
+        """closure_make_n for a two-word signature and the adapter its code word names.
+
+        closure_entry_n(env, args...) reads the captures through the EnvPtr and
+        calls the lifted body; its address is the code word. The environment
+        buffer is dropped at the end of closure_make_n, but its bytes stay in
+        the arena that charged them until arena_reset, which E230 orders after
+        every call through the value.
+        """
+        capture_params = "".join(f", {name}: {_spell(self.rename(cty))}" for name, _, cty in captures)
+        values = ", ".join(f"{name}: {name}" for name, _, _ in captures)
+        params = "".join(f", a{i}: {_spell(self.rename(p))}" for i, p in enumerate(ty.args))
+        forwarded = [f"a{i}" for i in range(len(ty.args))]
+        result = "" if ty.elem == VOID else f" -> {_spell(self.rename(ty.elem))}"
+        pieces = [f"closure_env_read(env, {env}).{name}" for name, _, _ in captures] + forwarded
+        call = f"closure_body_{number}({', '.join(pieces)})"
+        self.decls.extend(_parse(
+            f"fn closure_entry_{number}(env: EnvPtr{params}){result} {{\n"
+            f"    {'return ' if ty.elem != VOID else ''}{call}\n"
+            f"}}\n"))
+        self.decls.extend(_parse(
+            f"fn closure_make_{number}(space: mut Arena{capture_params}) -> !{enum} {{\n"
+            f"    mut environment = try arena_reserve(mut space, {env}, 1)\n"
+            f"    try buffer_push(mut environment, {env}{{{values}}})\n"
+            f"    return {enum}{{code: closure_entry_{number}, env: closure_env_address(environment)}}\n"
+            f"}}\n"))
 
     def call(self, node):
         ty = self.records["calls"][node.attrs["escaping_id"]]
@@ -583,6 +641,9 @@ class _Rewriter:
             if not variants:
                 # A signature named but never created still needs a type; it has no values.
                 self.decls.extend(_parse(f"enum {enum} {{\n    Unreachable\n}}\n"))
+                continue
+            if Ty(ty.name, ty.elem, ty.size, ty.args) in self.two_word:
+                self.emit_two_word(ty, enum, variants)
                 continue
             listing = "\n".join(f"    {variant}(Buffer({env}))" for variant, env, _, _ in variants)
             self.decls.extend(_parse(f"enum {enum} {{\n{listing}\n}}\n"))
@@ -619,6 +680,41 @@ class _Rewriter:
                 self.decls.extend(_parse(
                     f"fn {name}(f: ref {enum}{params}){result} {{\n"
                     f"    match borrow f {{\n" + "\n".join(partial_arms) + "\n    }\n}\n"))
+
+
+    def emit_two_word(self, ty, enum, variants):
+        """The {code, env} record, its indirect dispatcher and the devirtualised ones.
+
+        The full dispatcher is a real indirect call through the code word
+        (call_indirect on Wasm, a C function pointer, the callable in the
+        interpreter). A site reached by at most DIRECT_LITERALS literals
+        compares the code word with each literal's adapter and calls it
+        directly, so one literal is a compare plus an inlinable call; any
+        other code word falls back to the indirect call.
+        """
+        index = enum[len("ClosureFn_"):]
+        scalars = ", ".join(["EnvPtr"] + [_spell(self.rename(p)) for p in ty.args])
+        returns = "" if ty.elem == VOID else f" -> {_spell(self.rename(ty.elem))}"
+        self.decls.extend(_parse(f"type {enum} {{\n    code: fn({scalars}){returns}\n    env: EnvPtr\n}}\n"))
+        params = "".join(f", a{i}: {_spell(self.rename(p))}" for i, p in enumerate(ty.args))
+        forwarded = "".join(f", a{i}" for i in range(len(ty.args)))
+        keyword = "return " if ty.elem != VOID else ""
+        self.decls.extend(_parse(
+            f"fn closure_call_{index}(f: ref {enum}{params}){returns} {{\n"
+            f"    let code = f.code\n"
+            f"    {keyword}code(f.env{forwarded})\n"
+            f"}}\n"))
+        for literals in sorted(self.partial.get(enum, ())):
+            tests = "".join(
+                f"    if f.code == closure_entry_{number} {{ {keyword}closure_entry_{number}(f.env{forwarded}) }}\n"
+                if ty.elem != VOID else
+                f"    if f.code == closure_entry_{number} {{\n        closure_entry_{number}(f.env{forwarded})\n        return\n    }}\n"
+                for number in literals)
+            name = f"closure_call_{index}_only_{'_'.join(map(str, literals))}"
+            self.decls.extend(_parse(
+                f"fn {name}(f: ref {enum}{params}){returns} {{\n{tests}"
+                f"    {keyword}closure_call_{index}(f{forwarded})\n"
+                f"}}\n"))
 
 
 def _param_attrs(ty, readonly):
