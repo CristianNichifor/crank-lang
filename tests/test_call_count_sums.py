@@ -60,8 +60,8 @@ fn narrow(depth: i32) -> i32 {
     return 1 + narrow(depth - 1)
 }
 
-fn main() -> !void {
-    with IO = IO {} {
+fn main(host: Host) -> !void {
+    with IO = stdio(host) {
         let input = try read_stdin()
         print(count(10), unsigned(3), zero(3), weighted(3), twice(3), scaled(3), other(3), narrow(3))
         mut seed: i64 = 9223372036854775806
@@ -84,9 +84,7 @@ fn count(depth: i32) -> i64 {
 }
 
 fn main() -> !void {
-    with IO = IO {} {
-        print(count(3))
-    }
+    print(count(3))
     return
 }
 """

@@ -1,4 +1,4 @@
-"""Host capability tokens: minting, attenuation, rejection and the IO {} literal."""
+"""Host capability tokens: minting, attenuation, rejection and the IO literal."""
 import subprocess
 import sys
 import tempfile
@@ -29,6 +29,7 @@ REJECTED = {
     'host-files-direct': 'E204',
     'host-files-forged': 'E141',
     'host-io-literal-helper': 'E141',
+    'host-io-literal-main': 'E141',
 }
 STREAMS = ROOT / 'tests/fixtures/host-streams.uni'
 DENIED = ROOT / 'tests/exit/host-stream-denied.uni'
@@ -142,14 +143,18 @@ class HostCapabilityTests(unittest.TestCase):
                     checked(ROOT / 'tests/reject' / f'{name}.uni')
                 self.assertEqual(caught.exception.diagnostic.code, code)
 
-    def test_io_literal_in_main_warns(self):
-        _, _, checker, diagnostics = compile_source('fn main() { with IO = IO {} { print(1) } }')
-        self.assertEqual(diagnostics, [])
-        self.assertEqual({w.code for w in checker.warnings}, {'W140'})
+    def test_io_literal_is_rejected_in_main(self):
+        _, _, _, diagnostics = compile_source('fn main() { with IO = IO {} { print(1) } }')
+        self.assertEqual([d.code for d in diagnostics], ['E141'])
 
-    def test_io_literal_remains_in_tests_and_root_exports(self):
-        # Tests and root-module exports are entered by the embedding, whose
-        # supplied imports are the authority; main takes Host instead.
+    def test_prelude_host_needs_no_import(self):
+        # Host and stdio are in scope without an import, also in compile_source.
+        _, _, checker, diagnostics = compile_source('fn main(host: Host) { with IO = stdio(host) { print(1) } }')
+        self.assertEqual(diagnostics, [])
+        self.assertEqual(checker.warnings, [])
+
+    def test_root_exports_take_host(self):
+        # A root export's leading host: Host is minted by the entry adapter.
         _, checker, diagnostics, _ = compile_path(ROOT / 'tests/pass/io-order.uni')
         self.assertEqual(diagnostics, [])
         _, checker, diagnostics, _ = compile_path(ROOT / 'tests/pass/wasm-host-io.uni')
