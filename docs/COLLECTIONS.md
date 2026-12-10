@@ -261,9 +261,9 @@ build for freestanding Wasm. The compiler driver stays outside `core:`.
 | E294 | namespace used as a value, or `ns.Type` names an unbound namespace |
 | E295 | reserved: `value.method()` call syntax |
 | E296 | invalid collection table: a built-in name rebound, a root that is not a directory, two names for one directory, or a malformed `crank.toml` |
-| E806 | warning: legacy selective import of a bundled `core.*` module (`--deprecations`) |
+| E806 | warning: legacy selective import of a bundled `core.*` module (on by default; `--no-deprecations` silences it) |
 | E807 | warning: `export` or `export(core)`; write `pub` or `pub(package)` (`--deprecations`) |
-| E808 | warning: a `value.method()` call; call the function by its qualified name (`--deprecations`) |
+| E808 | warning: a `value.method()` call; call the function by its qualified name (on by default; `uni.py fix-imports --calls` rewrites it) |
 
 E2xx blocks by feature: E201-E207 modules, E210-E219 C interop, E220-E239 traits, E240-E249 handles, E250-E269 concurrency, E270-E279 context sets, E280-E289 sticky allocation, E290-E296 collection imports; E300-E309 is the `task_scope` concurrency proposal.
 
@@ -310,6 +310,16 @@ in the shared warning registry. `core/` and `examples/` use qualified
 collection imports; emitted C and Direct Wasm are unchanged for every program
 under `examples/` and `tests/pass/`. Selective imports stay accepted with the
 opt-in E806 warning until `tests/` is rewritten.
+
+Later still: `tests/` is rewritten (`tools/qualify_test_sources.py` for the
+Crank embedded in Python tests, `uni.py fix-imports --calls` for the fixture
+corpus), so E806 and E808 warn by default. They are collected from the
+compile the command already runs (`modules.DeprecationSink`), not from a
+second discover. E807 needs a lexical pass over every source and stays behind
+`--deprecations`; `--no-deprecations` silences all three. Tests that pin the
+legacy forms on purpose keep them: private-name selection (E204), the
+local `core/` shadow, and `tests/reject/text-destructure.uni`, because a
+qualified record pattern (`let text.Text {...}`) does not parse yet.
 
 **Slice 3.** Move files to the target layout, enforce the `base:` dependency
 rule, rewrite sources, remove the legacy forms.
