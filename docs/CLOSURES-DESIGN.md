@@ -149,17 +149,33 @@ direct calls and none has closure-specific code:
   parameter and not the last argument of `closure_in`) is E233; E231 is only
   `closure_in` without an `Arena`.
 
-Not yet done, and the next step for the "many literals" case: an erased
-code word. Today the code word is the enum tag, so the full dispatcher is a
-`match` (a jump table in C, a branch chain or `br_table` in Wasm) rather than
-a `call_indirect` through the function table or a C function pointer. The
-handle is a buffer descriptor (pointer, length, capacity, domain), not one
-word. Both need a backend-level environment pointer type: C
-`struct { R (*code)(void *, A...); void *env; }`, Wasm two i32 (table slot,
-address), the interpreter a (function, record) pair; the lifted bodies
-already take the captures first, so only the adapter that loads them from
-the pointer is new. A closure still cannot own a closure of its own
-signature (E232).
+**Two-word values (`feat/closures-env-ptr`).** A signature whose parameters,
+result and captures are all scalars is lowered to the record
+`ClosureFn_k { code: fn(EnvPtr, P...) -> R, env: EnvPtr }`:
+
+- `EnvPtr` is an internal type: an untyped address of the captures in the
+  arena, no length or capacity, owning nothing. C `void *`-compatible pointer,
+  Direct Wasm i32 address, interpreter element reference. Only synthesised
+  code may name it or its intrinsics (E236).
+- `closure_env_address(buffer)` is the address of element 0 of the
+  environment buffer; `closure_env_read(env, ClosureEnv_n)` views it as the
+  record (a type operand like `arena_reserve`'s).
+- The code word is the function value of `closure_entry_n(env, args...)`, an
+  adapter that reads the captures through the pointer and calls the lifted
+  body: a Wasm table slot and `call_indirect` on Direct and Clang Wasm, a C
+  function pointer natively, the callee in the interpreter.
+- `closure_call_k` is the real indirect call. Sites reached by at most
+  `DIRECT_LITERALS` literals compare the code word with each literal's
+  adapter and call it directly, falling back to the indirect call.
+- The environment buffer is dropped when `closure_make_n` returns; its bytes
+  stay in the arena until `arena_reset`, which E230 orders after every call.
+  Nothing needs dropping because every capture is a scalar.
+
+Signatures with a non-scalar parameter, result or capture keep the enum of
+environment buffers above: an owning capture needs a drop the code word cannot
+reach yet (a second table entry per literal, or a drop word), and function
+values pass only scalars (E711). A closure still cannot own a closure of its
+own signature (E232).
 
 ### 3.5 Drop
 
@@ -238,9 +254,11 @@ window). Compare three builds of the same programs:
 
 - A: `feat/closures-escaping` 9ee240a, inline environments (enum of
   environments).
-- B: this branch, arena environment, devirtualisation disabled
+- B: `feat/closures-two-word`, arena environment, devirtualisation disabled
   (`DIRECT_LITERALS = 0`).
-- C: this branch as committed.
+- C: `feat/closures-two-word` 8adf685 (enum of arena buffers, tag dispatch).
+- D: `feat/closures-env-ptr` (two-word {code, env} for scalar signatures,
+  indirect full dispatch, code-word compare on devirtualised sites).
 
 Programs, all in `benchmarks/closures-escaping/` and all accepted by A, B
 and C with the same checksum on the interpreter:
@@ -260,7 +278,8 @@ parity only):
    instructions:u` through `native_instruction_profile.py`; Direct Wasm:
    `wasm_instruction_profile.py`). Acceptance: C within 1% of A on the
    one-literal program; C no worse than A by more than 5% on the 8-literal
-   program.
+   program. D: within 1% of C on the one-literal program; on the 8-literal
+   program report D against C (indirect call against tag `match`).
 2. Bytes copied when a closure moves (value size): emitted C
    `sizeof(ClosureFn_k)` and the copy bytes counted by the gate
    (`--max-count-increase 1` with copy bytes weighed). Expect C below A
@@ -273,8 +292,17 @@ parity only):
 Command (to run after 23:00 Copenhagen):
 `python3 bench_changed.py --base 9ee240a --candidate HEAD --samples 1
 --exclude-suites config-arena --max-count-increase 1`, once with
-`DIRECT_LITERALS` patched to 0 for B. Record each number with its command and
-artifact path.
+`DIRECT_LITERALS` patched to 0 for B; for D against C,
+`python3 bench_changed.py --base 8adf685 --candidate HEAD --samples 1
+--exclude-suites config-arena --max-count-increase 1` on `feat/closures-env-ptr`.
+Record each number with its command and artifact path. `moves.uni` captures
+an array, so it keeps the enum lowering under D and should not move.
+
+Smoke parity only (not a benchmark), 2026-12-10: `python3 uni.py run
+[--backend native|wasm|direct-wasm] benchmarks/closures-escaping/dispatch.uni`
+prints `checksum 276891` on all four backends under D, as under C; the
+interpreter reports 43686 steps under D against 48528 under C (C from a
+`git archive 8adf685` export).
 
 ## 8. Slices
 
