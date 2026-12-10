@@ -117,6 +117,7 @@ class _Rewriter:
                     for name, bind in scope.tokens:
                         bind.attrs["mutable"] = True
                         follow.append(Node("assign", statement.token, "=", [Node("name", statement.token, name), self.token_value(scope, statement.token)]))
+                for node in follow: node.attrs["task_follow_up"] = True
                 if follow: after[index] = follow
                 continue
             statement.children = [self.expression(child, scope, top) for child in statement.children]
@@ -240,7 +241,8 @@ class _Rewriter:
         scope.observed = any(s.kind == "bind" and _task_call(s.children[0], "cancel_token", 1) for s in body)
         self.statements(body, scope, True)
         site = scope.spawn_sites
-        joins = [Node("expr", site[name], children=[Node("prefix", site[name], "try", [Node("prefix", site[name], "move", [Node("name", site[name], name)])])])
+        joins = [Node("expr", site[name], children=[Node("prefix", site[name], "try", [Node("prefix", site[name], "move", [Node("name", site[name], name)])])],
+                      attrs={"task_follow_up": True})
                  for name, joined in scope.handles.items() if not joined]
         flag = [Node("bind", token, scope.flag, [Node("literal", token, False)], {"mutable": True, "type": None})] if scope.updaters() and not scope.probed_first else []
         return Node("if", token, children=[Node("literal", token, True)], attrs={"body": [*flag, *body, *joins], "else": [], "match_scope": True})

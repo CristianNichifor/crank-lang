@@ -54,6 +54,7 @@ class TaskScopeTest(unittest.TestCase):
             self.assertIn(f"error[{code}]", first, name)
             self.assertIn(place, first, name)
             self.assertNotIn("__task", output, name)
+            self.assertEqual(output.count("error["), 1, name)
 
     def agree(self, fixture, expected):
         interpreter = [line for line in uni("run", fixture).stdout.splitlines() if "interpreter steps" not in line]

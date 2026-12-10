@@ -1322,7 +1322,9 @@ class Checker:
         try:
             for n in body:
                 try: self.stmt(n)
-                except Fault as e: self.diagnostics.append(e.diagnostic)
+                except Fault as e:
+                    # A statement a task form generated after a spawn fails only when that spawn did.
+                    if not (n.attrs.get("task_follow_up") and self.diagnostics): self.diagnostics.append(e.diagnostic)
         finally: self.scopes.pop()
     def root(self, n):
         if n.kind == "prefix" and n.value == "mut": return self.root(n.children[0])
