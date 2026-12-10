@@ -341,6 +341,14 @@ def borrowed_type(ty):
         ty.name == "error" and isinstance(ty.elem, Ty) and ty.elem.name == "ref"))
 
 
+def open_slice_base(n):
+    """A base read twice by x[a..]: names, fields and literal-indexed elements."""
+    if n.kind == "name": return True
+    if n.kind == "member": return open_slice_base(n.children[0])
+    if n.kind == "index": return n.children[1].kind in {"int", "name"} and open_slice_base(n.children[0])
+    return False
+
+
 def mentions_ref(ty):
     if type(ty) is Ty and ty.elem is None and not ty.args:
         return ty.name == "ref"
@@ -802,7 +810,12 @@ class Parser:
             if text == "[" and 14 >= minimum:
                 self.take(); idx = self.expr()
                 if self.accept(".."):
-                    end = self.expr(); self.expect("]")
+                    if self.accept("]"):
+                        # x[a..] is x[a..x.len]; the base is a side-effect-free place.
+                        if not open_slice_base(n): raise Fault("E002", "An open range needs a variable, field, or element base", t)
+                        end = Node("member", t, "len", [deepcopy(n)])
+                    else:
+                        end = self.expr(); self.expect("]")
                     n = Node("slice", t, children=[n, idx, end])
                 else:
                     self.expect("]")
@@ -1298,7 +1311,7 @@ class Checker:
         finally: self.scopes.pop()
     def root(self, n):
         if n.kind == "prefix" and n.value == "mut": return self.root(n.children[0])
-        if n.kind in {"member", "index"}: return self.root(n.children[0])
+        if n.kind in {"member", "index", "slice"}: return self.root(n.children[0])
         return n.value if n.kind == "name" else None
     def borrow_place(self, n):
         if n.kind == 'deref': return
