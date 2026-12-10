@@ -886,10 +886,15 @@ signature's variants. The checker runs a probe pass and a check of the
 rewritten program only when the program uses `closure_in` or `own fn`;
 other programs are checked once and compile unchanged.
 
-Not yet enforced: E230 for a closure used after its arena is reset or
-destroyed (the environment is stored inline, so this is a contract for a
-future arena-resident environment, not a memory-safety hole today); an
-`own fn` whose captures are all `copy` is copyable after lowering.
+- Origin: an `own fn` local's origin is every arena named in its
+  initialiser (the `closure_in` arena, or an `Arena` argument of the call
+  that returned it). A call through it after `arena_reset` of an origin, in
+  source order within the function, is E230.
+
+Not yet enforced: E230 across branches and loops is approximated by source
+order, and an arena moved or destroyed (rather than reset) is not tracked;
+the environment is stored inline, so neither is a memory-safety hole today.
+An `own fn` whose captures are all `copy` is copyable after lowering.
 
 ## Concrete generic data
 

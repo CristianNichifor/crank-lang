@@ -95,7 +95,7 @@ def check_two_pass(checker):
     probe = Checker(checker.program)
     probe.escaping_probe = True
     probe.escaping_records = {"creations": {}, "calls": {}}
-    diagnostics = probe.check()
+    diagnostics = probe.check() or arena_origins(probe)
     if diagnostics:
         checker.__dict__.update(probe.__dict__)
         return diagnostics
@@ -171,6 +171,67 @@ def check_own_call(checker, n, ty):
         checker.expect_type(want, checker.expr(arg), arg)
     checker.escaping_records["calls"][n.attrs["escaping_id"]] = ty
     return ty.elem
+
+
+def _position(node):
+    return (node.token.line, node.token.col)
+
+
+def _arena_names(expression):
+    """Names passed as Arena arguments inside an expression: the value's origin."""
+    names = set()
+    for node in nodes([expression]):
+        if node.kind == "call":
+            for arg in node.children[1:]:
+                target = arg.children[0] if arg.kind == "prefix" and arg.value == "mut" and arg.children else arg
+                if target.kind == "name" and target.attrs.get("resolved") == Ty("Arena"):
+                    names.add(target.value)
+    return names
+
+
+def _yields_own(expression):
+    ty = expression.attrs.get("resolved")
+    if ty is not None and ty.name == "error":
+        ty = ty.elem
+    return is_own_function_type(ty)
+
+
+def arena_origins(probe):
+    """E230: a closure is used after the arena holding its environment is reset.
+
+    The origin of an own fn local is every arena named in its initialiser
+    (closure_in's arena, or an Arena argument of the call that returned it).
+    Within one function, in source order, a call through the local after
+    arena_reset of one of its origins is rejected. Branches and loops are
+    approximated by source order, which only ever rejects more.
+    """
+    from frontend import Fault
+    diagnostics = []
+    for fn in probe.program.children:
+        if fn.kind not in {"fn", "test"}:
+            continue
+        origins, resets, uses = {}, [], []
+        for node in nodes(fn.children):
+            if node.kind == "bind" and node.children and isinstance(node.value, str):
+                init = node.children[0]
+                if _yields_own(init) or any(_yields_own(n) for n in nodes([init]) if n.kind == "call"):
+                    origins[node.value] = _arena_names(init)
+            elif node.kind == "call" and node.children and node.children[0].kind == "name":
+                head = node.children[0]
+                if head.value == "arena_reset" and len(node.children) > 1:
+                    arg = node.children[1]
+                    target = arg.children[0] if arg.kind == "prefix" and arg.children else arg
+                    if target.kind == "name":
+                        resets.append((_position(node), target.value))
+                elif is_own_function_type(head.attrs.get("resolved")):
+                    uses.append((_position(node), head.value, node))
+        for where, name, node in uses:
+            for reset_at, space in resets:
+                if reset_at < where and space in origins.get(name, ()):
+                    diagnostics.append(Fault("E230", f"Closure {name} is used after its arena {space} was reset",
+                                             node.token).diagnostic)
+                    break
+    return diagnostics
 
 
 # --------------------------------------------------------------------- rewrite

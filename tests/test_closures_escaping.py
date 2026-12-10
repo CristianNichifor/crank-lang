@@ -19,6 +19,8 @@ REJECTS = {
     'closure-escaping-uncaptured.uni': 'E229',
     'closure-escaping-mismatch.uni': 'E103',
     'closure-escaping-use-after-move.uni': 'E160',
+    'closure-escaping-after-reset.uni': 'E230',
+    'closure-escaping-returned-after-reset.uni': 'E230',
 }
 
 
