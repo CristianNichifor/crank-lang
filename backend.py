@@ -944,9 +944,9 @@ class CBackend:
                                           f"(size_t)({value}.len)"))
                     else:
                         arguments.append(value)
-                self.line("uni_foreign_active = 1;")
+                self.line("uni_foreign_depth++;")
                 result = self.temporary(ty, f"{fn.attrs['c_symbol']}({', '.join(arguments)})")
-                self.line("uni_foreign_active = 0;")
+                self.line("uni_foreign_depth--;")
                 return result
             cap = fn.attrs.get("using")
             if cap: values.append(next(v for c,v in reversed(self.caps) if c == cap))
@@ -1197,7 +1197,7 @@ class CBackend:
             if self.provider_enabled:
                 self.line("uni_provider_entry_guard(&uni_native_provider_runtime);")
             elif self.foreign_functions:
-                self.line("if (uni_foreign_active) uni_trap();")
+                self.line("if (uni_foreign_depth) uni_trap();")
         if entering:
             for node, pointer in getattr(self, "raw_backings", ()):
                 self.line(f"unsigned char *{pointer} = __builtin_alloca_with_align(sizeof({self.ctype(node.attrs['resolved'])}), 128);")
@@ -1570,7 +1570,7 @@ class CBackend:
                 entry=f"{self.ctype(ret)} r={main_call}; if(r.failed) {{{report} return 1; }} return " + ("r.value;" if ret.elem!=VOID else "0;")
             else: entry="return " + main_call + ";"
             guard = ("uni_provider_entry_guard(&uni_native_provider_runtime); " if self.provider_enabled else
-                     "if (uni_foreign_active) uni_trap(); " if self.foreign_functions else "")
+                     "if (uni_foreign_depth) uni_trap(); " if self.foreign_functions else "")
             bodies.append("int uni_run(void) { " + guard + entry + " }")
             bodies.append("#ifndef __wasm__\nint main(void) { return uni_run(); }\n#endif")
             manifest["__run"]={"symbol":"uni_run","params":[],"return":"i32"}
@@ -1596,7 +1596,7 @@ class CBackend:
             header = "#define UNI_FREESTANDING 1\n" + header
         if self.foreign_functions:
             if not self.provider_enabled:
-                header += "\n#include <stdint.h>\n#include <errno.h>\nUNI_RUNTIME_STORAGE int uni_foreign_active UNI_RUNTIME_INIT(= 0);\n"
+                header += "\n#include <stdint.h>\n#include <errno.h>\n#if defined(__wasm__) && !defined(__wasm_atomics__)\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE\n#else\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE _Thread_local\n#endif\n/* Foreign calls this runtime is inside on this thread (INTEROP-DESIGN A.3). */\nUNI_FOREIGN_DEPTH_STORAGE unsigned uni_foreign_depth UNI_RUNTIME_INIT(= 0);\n"
             if any(p.attrs["type"].name == "slice"
                    for fn in self.foreign_functions.values() for p in fn.attrs["params"]):
                 header += "#include <stddef.h>\n"

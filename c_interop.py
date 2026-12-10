@@ -241,21 +241,26 @@ def foreign_c_type(ty, scalar_types):
 def callback_wrapper(fn, inner_symbol):
     """C definition of a callback: the C symbol enters only from inside a foreign call.
 
-    uni_foreign_active is cleared for the callback body so guest code may make
-    its own foreign calls, and restored for the C caller (INTEROP-DESIGN 1.5).
+    uni_foreign_depth is the per-thread count of foreign calls this runtime is
+    inside. Entry requires it above zero on the calling thread, so a call from
+    another thread or after the runtime returned traps. The depth is saved and
+    cleared for the callback body, so guest code may make its own foreign calls
+    and a nested callback needs a nested foreign call, then restored for the C
+    caller (INTEROP-DESIGN 1.5, A.3).
     """
     params = fn.attrs["params"]
     declarators = ", ".join(c_declarator(p.attrs["type"], f"a{i}", None) for i, p in enumerate(params)) or "void"
     arguments = ", ".join(f"a{i}" for i in range(len(params)))
     ret = fn.attrs["return"]
     lines = [f"{c_type_name(ret, None)} {fn.attrs['c_symbol']}({declarators}) {{",
-             "    if (!uni_foreign_active) uni_trap();",
-             "    uni_foreign_active = 0;"]
+             "    if (uni_foreign_depth == 0) uni_trap();",
+             "    unsigned uni_saved_foreign_depth = uni_foreign_depth;",
+             "    uni_foreign_depth = 0;"]
     if ret == VOID:
-        lines += [f"    {inner_symbol}({arguments});", "    uni_foreign_active = 1;", "}"]
+        lines += [f"    {inner_symbol}({arguments});", "    uni_foreign_depth = uni_saved_foreign_depth;", "}"]
     else:
         lines += [f"    {c_type_name(ret, None)} result = {inner_symbol}({arguments});",
-                  "    uni_foreign_active = 1;", "    return result;", "}"]
+                  "    uni_foreign_depth = uni_saved_foreign_depth;", "    return result;", "}"]
     return "\n".join(lines)
 
 

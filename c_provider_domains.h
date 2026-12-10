@@ -32,4 +32,5 @@ static void uni_release(void *payload) {
     }
     uni_builtin_release(payload);
 }
-#define uni_foreign_active (uni_native_provider_runtime.foreign_active)
+/* The provider runtime holds the foreign call depth (INTEROP-DESIGN A.3). */
+#define uni_foreign_depth (uni_native_provider_runtime.foreign_active)
