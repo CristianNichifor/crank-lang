@@ -113,7 +113,8 @@ at fetch time (contrast Cargo `build.rs`, Zig `build.zig`). One version
 per package name in a build (Go's minimal version selection is the target
 algorithm once ranges exist; slice 1 accepts exact revisions only).
 
-**New diagnostics.**
+**New diagnostics** (E800-E819 is the tooling range in the registry of
+docs/DESIGN-ORDER.md, branch `docs/design-order`).
 - E801 unknown dependency in an import (no manifest entry).
 - E802 lockfile missing, stale, or a file hash differs (lists the path).
 - E803 a dependency name collides with a relative module or `core`.
@@ -223,9 +224,11 @@ project can have, because the compiler is the largest Crank program.
 
 ### Library prerequisites (ROADMAP phases 2-3)
 
-File I/O as a real `IO` capability, string interning, hash maps
-(Swiss table, next actions item 1), growable arenas for AST/IR
-([compiler data layout](COMPILER-DATA-LAYOUT.md)). The self-host port does
+File I/O, arguments and formatting through `Host` tokens and string
+interning (STDLIB-DESIGN.md stage 1), hash maps (Swiss table, next actions
+item 1), and `Slab`/`Id` plus `Pool`/`Handle` stores for the AST and type
+graph (HANDLES-DESIGN.md section 5;
+[compiler data layout](COMPILER-DATA-LAYOUT.md)). The self-host port does
 not start stage 3 before these land; stages 1-2 can proceed now.
 
 ### Compile-time targets
