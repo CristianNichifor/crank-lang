@@ -453,7 +453,7 @@ def _checked_facts(function, nodes, binding_ids, local_binding_info, fallback, t
                 continue
             entry = []
             for key in ('name', 'type', 'kind', 'parameter', 'mutable', 'origins',
-                        'arena_roots', 'arena_kind', 'owner_provenance'):
+                        'arena_roots', 'arena_kind', 'arena_device_region', 'owner_provenance'):
                 if key not in info:
                     continue
                 frozen = _freeze(info[key], binding_ids=binding_ids, key=key, types=types)
