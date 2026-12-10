@@ -11,7 +11,11 @@ unsupported fixtures. No performance samples are established by those checks.
 
 All variants must implement the same byte grammar, diagnostic ordering/spans,
 owned decoded fields, source-order digest and chained duplicate index. The index
-starts at eight buckets, doubles at two entries per active bucket, uses
+is pre-sized from an upper bound on pair lines (lines starting with a name
+byte, space or tab): half that count, at least 8 and at most 1,048,576
+buckets, rounded up to a power of two. If that reservation fails, its carves
+are released and the parser falls back to eight buckets. The index doubles at
+two entries per active bucket, uses
 `h = (31*h + byte) % 1000000007` from seven, and resolves full-byte collisions.
 The shared independent oracle/collision/workload corpus is imported from
 `benchmark_config_hashed.py`; it is not regenerated with a changed seed.
@@ -27,7 +31,10 @@ bucket owners, reserve target buckets, reserve scratch, then move whole entries.
 Successful preparation carves survive later preparation failure. It tracks
 initialized outer buckets separately from active buckets and releases every
 live carve before arena destruction/output. Each accepted insertion hashes before duplicate lookup and again after optional
-rehash. It validates the offered composite once and the stored Text bytes once.
+rehash. Unified and the ports validate each composite as UTF-8 once, before the
+duplicate lookup: Unified in `from_bytes` inside `Map.add_bytes_in`, which then
+moves the composite buffer into the index as its stored key. The ports still
+copy the composite into a separately carved stored key without revalidating it.
 The full-input UTF-8 pass and scanner precede per-entry allocation, as in Unified.
 
 These are custom bounded bump implementations. The Rust port does not use
@@ -107,3 +114,25 @@ from these repeated-build samples. Go/Zig compiler caches also remain unmanaged.
 Historical reports retain their original format/method labels and are not
 rewritten. Source pins include `native_build.py`, all root runtime headers and
 the readonly/owning-key tests, documentation and example.
+
+## Paired index A/B and structural counts
+
+`benchmark_config_arena_ab.py` compares two Unified source trees (git refs or
+directories) on the native and Direct Wasm report builds:
+
+    python3 benchmark_config_arena_ab.py run --baseline origin/dev \
+        --candidate HEAD --output-dir OUT --samples 5
+
+Each tree is snapshotted and built with its own compiler. Before any clock is
+read, both artifacts must match the oracle on all 223 cases (fourth-call
+Direct Wasm checks use three warmups), and each tree's interpreter records
+structural counts on the large input. Timed cells then run baseline and
+candidate back to back, reversing the order on odd rounds. Linux wait4 peak RSS
+and V8 `--trace-wasm-inlining` decision counts come from separate untimed
+runs. `verify` stops after the clock-free checks.
+
+`counts SOURCE... [--input small|medium|large]` prints only the structural
+counts (index growths, key hashes inside and outside growth, UTF-8 validations
+per insert, key and value bytes copied). They come from the reference
+interpreter, so they are work counts, not timings. The large input takes about
+three minutes per tree.

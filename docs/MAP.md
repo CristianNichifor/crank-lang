@@ -9,6 +9,7 @@ ordering guarantee.
 | `new(V, n) -> !Map(V)` | `n == 0` gives one bucket; more than 1048576 fails with `map too large`; otherwise `n` rounds up to a power of two. |
 | `new_in(V, mut a, n) -> !Map(V)` | Same bucket bounds as `new`; allocates fresh outer and bucket slabs in `a`. |
 | `add_in(V, mut a, mut m, key, value) -> !void` | Same insert-only contract as `add`; fresh key copies, buckets and rehash scratch use `a`. |
+| `add_bytes_in(V, mut a, mut m, key: Buffer(u8), value) -> !void` | Same insert-only contract as `add_in`, but consumes `key` and stores that buffer as the key instead of copying it. Every error drops the key buffer and the value once. |
 | `set_in(V, mut a, mut m, key, value) -> !void` | Copyable `V`; same insert-or-overwrite contract as `set`, with fresh allocations in `a`. |
 | `len(V, mut m) -> usize` | Entry count. |
 | `contains(V, mut m, key: []u8) -> bool` | Bytewise lookup, no validation: an invalid slice matches no stored key. |

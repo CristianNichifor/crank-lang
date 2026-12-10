@@ -404,6 +404,32 @@ fn rehash(index: &mut Index) {
     index.active=doubled;
 }
 
+// Upper bound on Pair lines, as core.config_arena's pair_candidates counts them.
+fn pair_candidates(input: &[u8]) -> usize {
+    let mut count = 0;
+    let mut at_line_start = true;
+    for &byte in input {
+        if at_line_start && (name_start(byte) || byte == b' ' || byte == b'\t') {
+            count += 1;
+        }
+        at_line_start = byte == b'\n' || byte == b'\r';
+    }
+    count
+}
+
+// Unified's pre-sized request (half the candidates, 8..2^20), rounded up to a
+// power of two as Map.new_in does.
+fn index_buckets(pairs: usize) -> usize {
+    (pairs / 2 + pairs % 2).clamp(INITIAL_BUCKETS, MAX_BUCKETS).next_power_of_two()
+}
+
+// Map.new_in: on failure the partial index drops, releasing its carves.
+fn new_index(size: usize) -> Result<Index, Error> {
+    let mut index=Index{buckets:ArenaVec::with_capacity(size)?,active:size,count:0};
+    for _ in 0..size {index.buckets.push(ArenaVec::with_capacity(0)?);}
+    Ok(index)
+}
+
 fn parse(input: &[u8]) -> Result<ArenaVec<Entry>, Error> {
     if std::str::from_utf8(input).is_err() {
         return Err(Error::Config(Diagnostic {
@@ -413,8 +439,11 @@ fn parse(input: &[u8]) -> Result<ArenaVec<Entry>, Error> {
         }));
     }
     let mut entries=ArenaVec::with_capacity(0)?;
-    let mut index=Index{buckets:ArenaVec::with_capacity(INITIAL_BUCKETS)?,active:INITIAL_BUCKETS,count:0};
-    for _ in 0..INITIAL_BUCKETS {index.buckets.push(ArenaVec::with_capacity(0)?);}
+    // Pre-sized so parsing does not rehash; falls back to eight buckets.
+    let mut index=match new_index(index_buckets(pair_candidates(input))) {
+        Ok(index) => index,
+        Err(_) => new_index(INITIAL_BUCKETS)?,
+    };
     let mut section: &[u8] = &[];
     let mut offset = 0;
     for raw in input.split_inclusive(|&byte| byte == b'\n') {
@@ -433,7 +462,7 @@ fn parse(input: &[u8]) -> Result<ArenaVec<Entry>, Error> {
             Line::Ignored => continue,
         };
         let temp = make_composite(section, pair.key)?;
-        // Map.add validates the composite before hashing; it is valid by construction.
+        // The only validation: Map.add_bytes_in checks the composite in from_bytes.
         if std::str::from_utf8(&temp).is_err() {
             std::process::abort();
         }
@@ -451,7 +480,6 @@ fn parse(input: &[u8]) -> Result<ArenaVec<Entry>, Error> {
         }
         let slot = (hash_step(7,&temp) % index.active as u64) as usize;
         let stored = copy_field(&temp)?;
-        if std::str::from_utf8(&stored).is_err(){std::process::abort();}
         if index.buckets[slot].len() == index.buckets[slot].capacity() {
             grow_bucket(&mut index.buckets[slot])?;
         }

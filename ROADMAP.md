@@ -8,15 +8,19 @@ cases, checked runtime failures, and ownership/lifetime sanitizer coverage.
 1. Review parallel native object compilation and the overlapped tool
    identity probe (cold native build pipeline). Outputs are byte-identical
    with `UNI_NATIVE_JOBS=1`; see "Recent compiler and Direct Wasm results".
-2. Compare a pre-sized hash index with the current growth policy on the
-   2,048-entry config-arena workload. Interleave ordinary native and Direct
-   Wasm runs, verify output against the oracle, and check collision and
-   allocation-failure behavior. Measure peak memory alongside elapsed time
-   to capture the cost of reserving capacity up front. Structural counts on
-   the large input: the index grows seven times (8 to 1,024 buckets), each
-   growth hashes every existing key twice (about 4,064 extra key hashes),
-   each insert validates the composite key as UTF-8 twice, and key bytes are
-   copied three times per entry. These are work counts, not timings.
+2. The config-arena index is now sized from a count of candidate lines
+   before parsing (falling back to 8 buckets if that reservation fails), and
+   the composite key moves into the index through `map.add_bytes_in`. On the
+   2,048-entry input the work counts (`benchmark_config_arena_ab.py counts`)
+   fell from 7 growths, 8,160 key hashes, 2 UTF-8 validations per insert and
+   126,016 key bytes copied to 0, 4,096, 1 and 83,328. Two paired runs (7
+   and 21 rounds, busy machine) put Direct Wasm fourth-call guest time at
+   0.927 and 0.935 (ranges 0.738–1.572), native process time at 0.989 and
+   0.975, and the first call unchanged; peak RSS fell about 2% (native) and
+   1% (Direct Wasm). The C, Rust, Go and Zig ports use the same sizing and
+   validate each key once, but still copy the composite into a separate
+   stored key. Outside config-arena, slice-key `add_in`, `set_in`, `add`,
+   `set` and `arena_text.from_slice` still validate each key twice.
 3. Move toward the [compiler data layout](docs/COMPILER-DATA-LAYOUT.md):
    interned symbols, hash-consed types, spans, an immutable flat AST with
    side tables and a separate flat IR, so the immutable-analysis migration

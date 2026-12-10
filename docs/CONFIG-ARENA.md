@@ -18,18 +18,26 @@ errors clean up owners, while traps do not unwind.
 
 Whole-input UTF-8 validation comes first. Each line is completely scanned before
 allocating its composite duplicate key, so syntax/escape diagnostics precede
-allocation on that line. Duplicate detection uses the existing chained Map with
-eight initial buckets and composite `section + NUL + key` bytes.
+allocation on that line. Duplicate detection uses the existing chained Map keyed by composite
+`section + NUL + key` bytes. Before the line loop, one byte pass counts lines
+that start with a name byte, space or tab, an upper bound on assignments, and
+the index is created with half that many buckets (at least eight, at most
+1048576), so it never rehashes while parsing. Section headers, comments and
+blank lines are not counted; indented comments and invalid lines are, so the
+reservation can exceed the final need. If that reservation fails, the parser
+falls back to the eight-bucket index and its ordinary growth path, as a failed
+rehash does; the failed attempt may already have consumed bump budget.
 
 The entries List uses `with_capacity_in`; the index uses `Map.new_in` and
-`Map.add_in`. Accepted entry section/key/value slabs and composite temporaries
+`Map.add_bytes_in`. Accepted entry section/key/value slabs and composite keys
 use exact-capacity `arena_reserve` followed by byte pushes. No ByteBuf or default
 heap fallback is used by this parser. Map bucket growth retains its original
 slab domain, while new bucket/key/scratch allocations explicitly receive the
 same supplied arena.
 
-The composite temporary is released after use, but its bump charge is retained.
-The map stores its own copied key. Every successful carve, including a
+The composite slab moves into the map as its stored key, so composite bytes are
+written once; a duplicate or failed insert releases it, but its bump charge is
+retained. Every successful carve, including a
 zero-capacity descriptor, charges a 16-byte header plus payload rounded to 16
 bytes. Growth stages a new slab and releases the previous one without restoring
 bump space. A failed individual carve does not advance the bump. A failed map

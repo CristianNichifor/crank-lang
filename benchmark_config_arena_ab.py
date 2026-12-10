@@ -1,0 +1,425 @@
+"""Paired config-arena index A/B: no-clock oracle preflight, then interleaved timings.
+
+Two source trees (baseline and candidate, each a git ref or a directory) are
+snapshotted under --output-dir and built with their own compiler. One command:
+
+    python3 benchmark_config_arena_ab.py run --baseline origin/dev \\
+        --candidate HEAD --output-dir OUT [--samples 5]
+
+1. verifies native and Direct Wasm output for every oracle case without clocks,
+   with three checked warmups for fourth-call Direct Wasm runs;
+2. records clock-free structural counts on the large input in each tree's
+   interpreter (index growths, key hashes, UTF-8 validations, key copies);
+3. times native process and Direct Wasm first/fourth guest calls, alternating
+   baseline and candidate inside every cell (ABBA across rounds);
+4. records Linux wait4 peak RSS for both trees and backends, untimed;
+5. records V8 --trace-wasm-inlining decision counts for Direct Wasm, untimed.
+
+`verify` runs steps 1-2 only; `counts SOURCE...` prints step 2 for any trees.
+"""
+import argparse
+from datetime import datetime, timezone
+import base64
+import json
+import os
+from pathlib import Path
+import platform
+import random
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+
+import benchmark_config_arena as arena
+import benchmark_optimizations as control
+from benchmark_rss import METHOD as RSS_METHOD, run_with_peak_rss
+import config_arena_counters as counters
+
+ROOT = Path(__file__).resolve().parent
+FORMAT = 'unified.config-arena-ab.v1'
+VARIANTS = ('baseline', 'candidate')
+BACKENDS = {'native': ('process',), 'direct-wasm': ('first', 'fourth')}
+WARMUPS = {'process': 0, 'first': 0, 'fourth': 3}
+# Same workload program and host adapters, so only the library under test differs.
+SHARED = ('examples/config-arena-report.uni', 'benchmark_programs_wasm.mjs', 'wasm-runtime.mjs',
+          'benchmarks/config-arena/verify_wasm.mjs')
+INLINING = {'decided_to_inline': 'decided to inline!',
+            'not_enough_budget': 'not enough inlining budget',
+            'not_called_often_enough': 'not called often enough',
+            'considered_calls': 'considering call',
+            'direct_call_inlined': 'inlining direct call'}
+GUEST_RECORD = re.compile(r'\{"status":.*?"guest_ms":[-+0-9.eE]+\}')
+
+
+def write(path, value):
+    path.write_text(json.dumps(value, indent=2, sort_keys=True) + '\n')
+
+
+def run(args, *, data=None, cwd=None, check=True, timeout=600):
+    result = subprocess.run(args, input=data, cwd=cwd, capture_output=True, timeout=timeout)
+    if check and result.returncode:
+        raise RuntimeError(f'{args}: exit {result.returncode}: {result.stderr.decode(errors="replace")}')
+    return result
+
+
+def snapshot(spec, target):
+    """Copy a committed ref (git archive) or a directory's tracked and untracked files."""
+    target.mkdir(parents=True)
+    path = Path(spec)
+    if path.is_dir():
+        listed = run(['git', '-C', str(path), 'ls-files', '--cached', '--others',
+                      '--exclude-standard', '-z']).stdout.decode().split('\0')
+        for name in filter(None, listed):
+            source = path / name
+            if source.is_file():
+                (target / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, target / name)
+        state = run(['git', '-C', str(path), 'rev-parse', 'HEAD']).stdout.decode().strip()
+        dirty = run(['git', '-C', str(path), 'status', '--porcelain']).stdout.decode()
+        return {'spec': spec, 'kind': 'directory', 'head': state, 'dirty': dirty,
+                'sources': control.pins(target)}
+    commit = control.git('rev-parse', '--verify', spec + '^{commit}').strip()
+    archive = target.parent / 'source.tar'
+    run(['git', '-C', str(ROOT), 'archive', '--format=tar', '--output', str(archive), commit])
+    with tarfile.open(archive) as stream:
+        stream.extractall(target, filter='data')
+    return {'spec': spec, 'kind': 'ref', 'head': commit, 'dirty': '',
+            'archive_sha256': arena.sha(archive.read_bytes()), 'sources': control.pins(target)}
+
+
+def source(dest, variant):
+    return dest / variant / 'source'
+
+
+def artifact(dest, variant, backend):
+    return dest / variant / backend / ('module.wasm' if backend == 'direct-wasm' else 'program')
+
+
+def build_commands(dest, variant):
+    tree = source(dest, variant)
+    uni = [sys.executable, str(tree / 'uni.py'), 'build', str(tree / 'examples/config-arena-report.uni')]
+    return {'native': [*uni, '--target', 'native', '--release', '--native-artifact', 'exe',
+                       '-o', str(dest / variant / 'native')],
+            'direct-wasm': [*uni, '--target', 'wasm', '--wasm-backend', 'direct',
+                            '-o', str(dest / variant / 'direct-wasm')]}
+
+
+def changed_sources(snapshots):
+    base, candidate = (snapshots[v]['sources'] for v in VARIANTS)
+    for name in SHARED:
+        if name not in base or base[name] != candidate.get(name):
+            raise AssertionError('Workload or host adapter differs between trees: ' + name)
+    return sorted(name for name in base.keys() | candidate.keys() if base.get(name) != candidate.get(name))
+
+
+def guest_args(tools, tree, module, expected, warmups, extra=()):
+    return [tools['node'], *arena.NODE_FLAGS, *extra, str(tree / 'benchmark_programs_wasm.mjs'),
+            str(module), str(warmups), str(expected[0]), base64.b64encode(expected[1]).decode()]
+
+
+def check_guest(text, wire, expected, label):
+    found = GUEST_RECORD.findall(text)
+    if len(found) != 1:
+        raise AssertionError(f'{label}: expected one guest record, found {len(found)}')
+    record = json.loads(found[0])
+    actual = (record.pop('status'), base64.b64decode(record.pop('stdout_base64'), validate=True))
+    if actual != expected or record.pop('consumed_bytes') != len(wire):
+        raise AssertionError(f'{label}: guest output differs from the oracle')
+    return record
+
+
+def verify_variant(dest, variant, tools):
+    """Every oracle case on both backends; no clocks are read."""
+    tree = source(dest, variant)
+    native, module = artifact(dest, variant, 'native'), artifact(dest, variant, 'direct-wasm')
+    checked = 0
+    workloads = {wire for wire, _ in arena.workloads().values()}
+    for wire, expected in arena.verification_cases().items():
+        result = run([str(native)], data=wire, check=False)
+        if (result.returncode, result.stdout) != expected:
+            raise AssertionError(f'{variant} native: expected {expected!r}, got {(result.returncode, result.stdout)!r}')
+        checked += 1
+        repeats = 4 if wire in workloads else 1
+        output = run([tools['node'], str(tree / 'benchmarks/config-arena/verify_wasm.mjs'),
+                      str(module), str(repeats)], data=wire)
+        records = json.loads(output.stdout)
+        if len(records) != repeats:
+            raise AssertionError('Incorrect checked call count')
+        for record in records:
+            actual = (record['status'], base64.b64decode(record['stdout_base64'], validate=True))
+            if actual != expected or record['consumed_bytes'] != len(wire):
+                raise AssertionError(f'{variant} direct-wasm: incorrect checked guest call')
+        checked += repeats
+    return checked
+
+
+def structural_counts(tree, input_name='large'):
+    """Clock-free work counts from tree's own interpreter, checked against the oracle."""
+    wire, expected = arena.workloads()[input_name]
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / 'input.cfg'
+        path.write_bytes(wire)
+        output = run([sys.executable, '-I', str(ROOT / 'config_arena_counters.py'),
+                      '--root', str(tree), '--input', str(path)], timeout=3600)
+    raw = json.loads(output.stdout)
+    return {'input': input_name, 'raw': raw, 'summary': counters.summarize(raw, expected)}
+
+
+def artifact_pins(dest):
+    return {variant: {backend: {'sha256': arena.sha(artifact(dest, variant, backend).read_bytes()),
+                                'bytes': artifact(dest, variant, backend).stat().st_size}
+                      for backend in BACKENDS} for variant in VARIANTS}
+
+
+def assert_unchanged(dest, record):
+    for variant in VARIANTS:
+        if control.pins(source(dest, variant)) != record['snapshots'][variant]['sources']:
+            raise AssertionError('Snapshot drift: ' + variant)
+    if artifact_pins(dest) != record['artifacts']:
+        raise AssertionError('Artifact drift')
+
+
+def prepare(dest, specs, tools, *, counts=True, input_name='large'):
+    record = {'format': FORMAT, 'specs': specs, 'harness': {'head': control.git('rev-parse', 'HEAD').strip(),
+              'dirty': control.git('status', '--porcelain')},
+              'tools': control.tool_pins({'node': tools['node']}), 'python': sys.version,
+              'node_flags': arena.NODE_FLAGS, 'verification_fingerprint': arena.verification_fingerprint(),
+              'snapshots': {}, 'commands': {}, 'verified_calls': {}, 'structural_counts': {}}
+    for variant in VARIANTS:
+        record['snapshots'][variant] = snapshot(specs[variant], source(dest, variant))
+    record['changed_sources'] = changed_sources(record['snapshots'])
+    for variant in VARIANTS:
+        record['commands'][variant] = build_commands(dest, variant)
+        for backend, command in record['commands'][variant].items():
+            (dest / variant / backend).mkdir(parents=True, exist_ok=True)
+            run(command, cwd=source(dest, variant))
+    record['artifacts'] = artifact_pins(dest)
+    for variant in VARIANTS:
+        record['verified_calls'][variant] = verify_variant(dest, variant, tools)
+        if counts:
+            record['structural_counts'][variant] = structural_counts(source(dest, variant), input_name)
+    assert_unchanged(dest, record)
+    write(dest / 'verification.json', record)
+    return record
+
+
+def cells(inputs):
+    return [(backend, mode, name) for name in inputs for backend, modes in BACKENDS.items() for mode in modes]
+
+
+def jobs(rounds, inputs, seed=arena.SEED):
+    """Shuffled cells per round; inside a cell both variants run back to back, ABBA by round."""
+    rng = random.Random(seed)
+    all_cells = cells(inputs)
+    starters = {cell: rng.choice(VARIANTS) for cell in all_cells}
+    for round_id in range(rounds):
+        order = all_cells.copy()
+        rng.shuffle(order)
+        for cell in order:
+            variants = sorted(VARIANTS, key=lambda v: v != starters[cell])
+            if round_id % 2:
+                variants.reverse()
+            for variant in variants:
+                yield round_id, *cell, variant
+
+
+def timed(dest, variant, backend, mode, wire, expected, tools):
+    if backend == 'native':
+        start = time.perf_counter_ns()
+        result = run([str(artifact(dest, variant, backend))], data=wire, check=False)
+        elapsed = (time.perf_counter_ns() - start) / 1e6
+        if (result.returncode, result.stdout) != expected:
+            raise AssertionError(f'{variant} native output differs from the oracle')
+        return {'process_ms': elapsed}
+    args = guest_args(tools, source(dest, variant), artifact(dest, variant, backend), expected, WARMUPS[mode])
+    start = time.perf_counter_ns()
+    result = run(args, data=wire)
+    elapsed = (time.perf_counter_ns() - start) / 1e6
+    metrics = check_guest(result.stdout.decode(), wire, expected, f'{variant} {mode}')
+    return {'process_ms': elapsed, **{k: metrics[k] for k in ('guest_ms', 'compile_ms', 'instantiate_ms')}}
+
+
+def rss(dest, variant, backend, wire, expected, tools):
+    if backend == 'native':
+        args = [str(artifact(dest, variant, backend))]
+    else:
+        args = guest_args(tools, source(dest, variant), artifact(dest, variant, backend), expected, 0)
+    result = run_with_peak_rss(args, input=wire, cwd=ROOT, timeout=300)
+    if backend == 'native':
+        if (result.returncode, result.stdout) != expected:
+            raise AssertionError(f'{variant} native RSS run differs from the oracle')
+    else:
+        if result.returncode:
+            raise RuntimeError(f'{variant} RSS guest failed: ' + result.stderr.decode(errors='replace'))
+        check_guest(result.stdout.decode(), wire, expected, f'{variant} RSS')
+    if type(result.peak_rss_kib) is not int or result.peak_rss_kib < 0:
+        raise RuntimeError('missing or invalid Linux child peak RSS')
+    return result.peak_rss_kib
+
+
+def inlining(dest, variant, mode, wire, expected, tools):
+    """Untimed V8 trace; decisions depend on tier-up feedback, so repeat and keep every run."""
+    args = guest_args(tools, source(dest, variant), artifact(dest, variant, 'direct-wasm'), expected,
+                      WARMUPS[mode], ('--trace-wasm-inlining',))
+    result = run(args, data=wire)
+    text = result.stdout.decode(errors='replace') + result.stderr.decode(errors='replace')
+    check_guest(text, wire, expected, f'{variant} trace')
+    return {key: text.count(needle) for key, needle in INLINING.items()}
+
+
+def summaries(samples, inputs):
+    result = []
+    for backend, mode, name in cells(inputs):
+        selected = [s for s in samples if (s['backend'], s['mode'], s['input']) == (backend, mode, name)]
+        for metric in (('process_ms',) if backend == 'native' else ('guest_ms', 'compile_ms', 'process_ms')):
+            per = {v: arena.stats([s['metrics'][metric] for s in selected if s['variant'] == v]) for v in VARIANTS}
+            result.append({'backend': backend, 'mode': mode, 'input': name, 'metric': metric, **per,
+                           **control.paired_summary(selected, 'baseline', 'candidate', metric)})
+    return result
+
+
+def counts_table(record):
+    keys = ('entries', 'index_initial_buckets', 'index_growths', 'key_hashes', 'key_hashes_in_growth',
+            'key_hashes_outside_growth_per_entry', 'utf8_validations_per_insert',
+            'utf8_validated_bytes_other', 'key_bytes_copied', 'key_bytes_copied_per_entry',
+            'key_copies_per_composite_byte', 'value_bytes_copied')
+    name = next(iter(record.values()))['input']
+    lines = [f'| Structural count ({name} input) | ' + ' | '.join(record) + ' |',
+             '| --- |' + ' ---: |' * len(record)]
+    for key in keys:
+        cells_ = []
+        for variant in record:
+            value = record[variant]['summary'][key]
+            cells_.append(f'{value:.3f}' if isinstance(value, float) else str(value))
+        lines.append(f'| {key} | ' + ' | '.join(cells_) + ' |')
+    return lines
+
+
+def render(record):
+    interval = control.interval
+    lines = ['# Config-arena index A/B', '',
+             f"Baseline `{record['snapshots']['baseline']['head']}` ({record['specs']['baseline']}); "
+             f"candidate `{record['snapshots']['candidate']['head']}` ({record['specs']['candidate']}).", '',
+             'Changed sources: ' + (', '.join(f'`{n}`' for n in record['changed_sources']) or 'none'), '']
+    if record['structural_counts']:
+        lines += counts_table(record['structural_counts']) + ['']
+    lines += [f"{record['rounds']} rounds; each cell runs baseline and candidate back to back, order reversed on odd rounds.",
+              'Native: whole-process wall time. Direct Wasm: guest call time (first, or fourth after three checked warmups), '
+              'compile time and whole Node process time are separate metrics.', '',
+              '| Input | Backend | Call | Metric | Baseline ms | Candidate ms | Paired Δ ms | Paired ratio |',
+              '| --- | --- | --- | --- | ---: | ---: | ---: | ---: |']
+    for row in record['summaries']:
+        ratio = interval(row['ratio']) if row['ratio'] is not None else 'undefined'
+        lines.append(f"| {row['input']} | {row['backend']} | {row['mode']} | {row['metric']} | "
+                     f"{interval(row['baseline'])} | {interval(row['candidate'])} | {interval(row['delta_ms'])} | {ratio} |")
+    lines += ['', '| Backend | Variant | Peak RSS KiB (large, first call), observations |', '| --- | --- | --- |']
+    for backend in BACKENDS:
+        for variant in VARIANTS:
+            values = [o['kib'] for o in record['rss'] if (o['backend'], o['variant']) == (backend, variant)]
+            lines.append(f"| {backend} | {variant} | {', '.join(map(str, values))} |")
+    lines += ['', '| Variant | Call | ' + ' | '.join(INLINING) + ' |', '| --- | --- |' + ' ---: |' * len(INLINING)]
+    for variant in VARIANTS:
+        for mode in BACKENDS['direct-wasm']:
+            runs = [o['counts'] for o in record['inlining'] if (o['variant'], o['mode']) == (variant, mode)]
+            lines.append(f'| {variant} | {mode} | ' + ' | '.join(
+                '/'.join(str(r[key]) for r in runs) for key in INLINING) + ' |')
+    lines += ['', 'Values are median [observed min–max], not confidence intervals; Δ is candidate minus baseline, '
+              'ratio is candidate / baseline. RSS and V8 inlining traces are separate untimed runs on the large '
+              'input; inlining counts are per run (slash-separated) and depend on tier-up feedback. No machine-wide '
+              'isolation; inspect raw.json for pins and every sample.', '']
+    return '\n'.join(lines)
+
+
+def measure(dest, record, tools, rounds, inputs, rss_rounds, trace_rounds):
+    assert_unchanged(dest, record)
+    data = arena.workloads()
+    record.update(rounds=rounds, inputs=list(inputs), seed=arena.SEED, samples=[], rss=[], inlining=[],
+                  started_utc=datetime.now(timezone.utc).isoformat(), platform=platform.platform(),
+                  rss_collector=control.prepare_rss(dest))
+    with (dest / 'samples.jsonl').open('x') as partial:
+        for round_id, backend, mode, name, variant in jobs(rounds, inputs):
+            wire, expected = data[name]
+            sample = {'round': round_id, 'backend': backend, 'mode': mode, 'input': name, 'variant': variant,
+                      'metrics': timed(dest, variant, backend, mode, wire, expected, tools)}
+            partial.write(json.dumps(sample) + '\n')
+            partial.flush()
+            record['samples'].append(sample)
+    wire, expected = data['large']
+    for round_id in range(rss_rounds):
+        for backend in BACKENDS:
+            for variant in (VARIANTS if round_id % 2 == 0 else VARIANTS[::-1]):
+                record['rss'].append({'round': round_id, 'backend': backend, 'variant': variant,
+                                      'kib': rss(dest, variant, backend, wire, expected, tools)})
+    for round_id in range(trace_rounds):
+        for mode in BACKENDS['direct-wasm']:
+            for variant in (VARIANTS if round_id % 2 == 0 else VARIANTS[::-1]):
+                record['inlining'].append({'round': round_id, 'mode': mode, 'variant': variant,
+                                           'counts': inlining(dest, variant, mode, wire, expected, tools)})
+    control.check_rss_collector(record['rss_collector'])
+    record['rss_method'] = {'method': RSS_METHOD, 'unit': 'KiB', 'input': 'large',
+                            'scope': 'whole process, Node included; not live heap', 'separate_from_timing': True}
+    assert_unchanged(dest, record)
+    record['post_hashes_verified'] = True
+    record['summaries'] = summaries(record['samples'], inputs)
+    write(dest / 'raw.json', record)
+    (dest / 'report.md').write_text(render(record))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    sub = parser.add_subparsers(dest='phase', required=True)
+    counts = sub.add_parser('counts', help='clock-free structural counts for source trees or refs')
+    counts.add_argument('sources', nargs='+', help='directory or git ref')
+    counts.add_argument('--input', default='large', choices=('small', 'medium', 'large'))
+    for name in ('verify', 'run'):
+        phase = sub.add_parser(name)
+        phase.add_argument('--baseline', required=True, help='git ref or directory')
+        phase.add_argument('--candidate', required=True, help='git ref or directory')
+        phase.add_argument('--output-dir', type=Path, required=True)
+        phase.add_argument('--no-counts', action='store_true', help='skip the slow interpreter counters')
+        phase.add_argument('--counts-input', default='large', choices=('small', 'medium', 'large'))
+        if name == 'run':
+            phase.add_argument('--samples', type=int, default=5, help='paired rounds')
+            phase.add_argument('--inputs', nargs='+', default=['large'], choices=('small', 'medium', 'large'))
+            phase.add_argument('--rss-samples', type=int, default=3)
+            phase.add_argument('--trace-samples', type=int, default=2)
+    args = parser.parse_args(argv)
+    if args.phase == 'counts':
+        result = {}
+        with tempfile.TemporaryDirectory() as directory:
+            for index, spec in enumerate(args.sources):
+                tree = Path(spec) if Path(spec).is_dir() else None
+                if tree is None:
+                    tree = Path(directory) / str(index)
+                    snapshot(spec, tree)
+                result[spec] = structural_counts(tree.resolve(), args.input)['summary']
+        print(json.dumps(result, indent=2))
+        return
+    node = shutil.which('node')
+    if not node:
+        parser.error('Node is required for Direct Wasm')
+    if args.phase == 'run':
+        if min(args.samples, args.rss_samples, args.trace_samples) < 1:
+            parser.error('sample counts must be at least 1')
+        if not sys.platform.startswith('linux') or not hasattr(os, 'wait4'):
+            parser.error('peak RSS requires Linux wait4')
+    dest = args.output_dir.resolve()
+    if dest.exists() and any(dest.iterdir()):
+        parser.error('output directory must be new or empty')
+    dest.mkdir(parents=True, exist_ok=True)
+    tools = {'node': node}
+    record = prepare(dest, {'baseline': args.baseline, 'candidate': args.candidate}, tools,
+                     counts=not args.no_counts, input_name=args.counts_input)
+    print(f"verified without clocks: {record['verified_calls']}", flush=True)
+    if record['structural_counts']:
+        print('\n'.join(counts_table(record['structural_counts'])), flush=True)
+    if args.phase == 'run':
+        measure(dest, record, tools, args.samples, args.inputs, args.rss_samples, args.trace_samples)
+        print(f'{args.samples} paired rounds written to {dest / "report.md"}', flush=True)
+
+
+if __name__ == '__main__':
+    main()
