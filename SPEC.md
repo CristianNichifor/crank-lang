@@ -602,10 +602,14 @@ An error enum value is a `u32` code: variants are numbered from 1 in
 declaration order and 0 means "no error". `E!T` is stored as
 `{ code: u32, value: T }` on native C, Clang Wasm and Direct Wasm, and failure
 is `code != 0`; the interpreter keeps the enum value itself. `E!i32` takes 8
-bytes where `!i32` takes 32. No message is stored, copied or compared, and no
-message table is emitted: nothing reads a message until `error_message` and a
-typed `main` land, so `main` cannot return `E!T` yet (E319) and a public
-export of the root module cannot either (B001, W001).
+bytes where `!i32` takes 32. No message is stored, copied or compared.
+
+`main` may return `E!void` or `E!i32`. An unhandled error writes the variant's
+static message and a newline and exits 1, as `!T` does. That is the only reader
+of a message: the messages of main's error enum are emitted only when `main`
+returns `E!T` in the hosted profile, and no other program contains any message
+bytes. Errors do not cross the public C and Wasm ABI: an `export fn` of the
+root module returning `E!T` is E317 on every backend.
 
 ## Modules and target contract
 

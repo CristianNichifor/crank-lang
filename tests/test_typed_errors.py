@@ -8,13 +8,38 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+import benchmark_programs
 from backend_layouts import BackendLayouts
 from frontend import Ty
 
 FIXTURES = {'typed-errors.uni': b'42\n-1\n-3\n0\n',
             'typed-errors-stored.uni': b'1\n2\n3\n0\n1000000000006\n7\n4\n99\n98\n2\n3\n'}
 TWINS = ROOT / 'benchmarks' / 'programs' / 'typed-errors'
-TWIN_OUTPUT = b'363117\n2500\n'
+TWIN_CASES = {'9\n': 0, '20000\n': 0, '+5': 1}
+TYPED_MAIN = '''
+    error AppError {
+        Missing = "zq-missing-config",
+        Denied = "zq-access-denied",
+        Plain,
+    }
+    fn pick(n: i32) -> AppError!i32 {
+        if n == 1 { return fail(AppError.Missing()) }
+        if n == 2 { return fail(AppError.Denied()) }
+        if n == 3 { return fail(AppError.Plain()) }
+        return n
+    }
+    fn main() -> AppError!RESULT {
+        print(7)
+        let a = try pick(0)
+        let b = try pick(CASE)
+        print(a + b)
+        RETURN
+    }
+'''
+# The same enum and failures, with a main that never reads a message.
+UNREAD_MAIN = TYPED_MAIN.replace('AppError!RESULT', 'i32').replace('try pick', 'pick').replace(
+    'pick(0)', 'pick(0) catch 40').replace('pick(CASE)', 'pick(2) catch 50').replace('RETURN', 'return 0')
+MESSAGES = (b'zq-missing-config', b'zq-access-denied', b'AppError.Plain')
 MODULES = {
     'parse.uni': '''
         export error Error {
@@ -61,27 +86,31 @@ ENGINES = {'native': ('--target', 'native', '--release'),
            'direct-wasm': ('--target', 'wasm', '--wasm-backend', 'direct')}
 
 
-def uni(*args):
-    return subprocess.run([sys.executable, ROOT / 'uni.py', *args], capture_output=True, check=True, timeout=300)
+def uni(*args, check=True, data=None):
+    return subprocess.run([sys.executable, ROOT / 'uni.py', *args], capture_output=True, check=check, timeout=300, input=data)
 
 
-def outputs(source, work):
+def outputs(source, work, data=b'', status=0):
     """Standard output of one program on the interpreter and each compiled backend."""
-    found = {'interpreter': uni('run', source, '--steps', '50000000').stdout}
+    ran = uni('run', source, '--steps', '50000000', check=False, data=data)
+    assert ran.returncode == status, (ran.returncode, ran.stdout, ran.stderr)
+    found = {'interpreter': ran.stdout}
     for engine, flags in ENGINES.items():
         if engine != 'direct-wasm' and not shutil.which('clang'):
             continue
         out = Path(work) / engine
         uni('build', source, *flags, '-o', out)
         command = [out / 'program'] if engine == 'native' else ['node', ROOT / 'wasm-call.mjs', out]
-        found[engine] = subprocess.run(command, capture_output=True, check=True, timeout=60).stdout
+        ran = subprocess.run(command, capture_output=True, input=data, timeout=60)
+        assert ran.returncode == status, (engine, ran.returncode, ran.stdout, ran.stderr)
+        found[engine] = ran.stdout
     return found
 
 
 class TypedErrors(unittest.TestCase):
-    def agree(self, source, expected):
+    def agree(self, source, expected, data=b'', status=0):
         with tempfile.TemporaryDirectory() as work:
-            for engine, stdout in outputs(source, work).items():
+            for engine, stdout in outputs(source, work, data, status).items():
                 with self.subTest(source=Path(source).name, engine=engine):
                     self.assertEqual(stdout, expected)
 
@@ -91,8 +120,59 @@ class TypedErrors(unittest.TestCase):
             self.assertIn(b'tests passed', uni('test', ROOT / 'tests' / 'pass' / name).stdout)
 
     def test_benchmark_twins_agree_on_four_backends(self):
-        self.agree(TWINS / 'main.uni', TWIN_OUTPUT)
-        self.agree(TWINS / 'string.uni', TWIN_OUTPUT)
+        for data, status in TWIN_CASES.items():
+            expected = b'error\n' if status else benchmark_programs.typed_errors_output(int(data))
+            self.agree(TWINS / 'main.uni', expected, data.encode(), status)
+            self.agree(TWINS / 'string.uni', expected, data.encode(), status)
+
+    def test_twin_sizes_differ(self):
+        cases = {case.name: case for case in benchmark_programs.GENERATORS['typed-errors']()}
+        self.assertEqual(len({cases[size].stdout for size in benchmark_programs.SIZES}), 3)
+        self.assertEqual(len({cases[size].data for size in benchmark_programs.SIZES}), 3)
+        self.assertEqual(cases['medium'].stdout, b'363117\n2500\n')
+
+    def test_typed_main_reports_the_static_message_on_four_backends(self):
+        cases = {('i32', '0', 'return a + b'): (0, b'7\n0\n'), ('i32', '5', 'return a + b'): (5, b'7\n5\n'),
+                 ('i32', '1', 'return a + b'): (1, b'7\nzq-missing-config\n'),
+                 ('i32', '2', 'return a + b'): (1, b'7\nzq-access-denied\n'),
+                 ('void', '0', 'return'): (0, b'7\n0\n'),
+                 ('void', '3', 'return'): (1, b'7\nAppError.Plain\n')}
+        with tempfile.TemporaryDirectory() as root:
+            for (result, case, ending), (status, expected) in cases.items():
+                source = Path(root) / f'main-{result}-{case}.uni'
+                source.write_text(textwrap.dedent(TYPED_MAIN).replace('RESULT', result).replace('CASE', case).replace('RETURN', ending))
+                self.agree(source, expected, status=status)
+
+    def test_messages_are_emitted_only_for_a_typed_main(self):
+        with tempfile.TemporaryDirectory() as root:
+            typed, unread = Path(root) / 'typed.uni', Path(root) / 'unread.uni'
+            typed.write_text(textwrap.dedent(TYPED_MAIN).replace('RESULT', 'i32').replace('CASE', '2').replace('RETURN', 'return a + b'))
+            unread.write_text(textwrap.dedent(UNREAD_MAIN))
+            self.agree(unread, b'7\n50\n')
+            for engine, flags in ENGINES.items():
+                if engine != 'direct-wasm' and not shutil.which('clang'):
+                    continue
+                for source, present in ((typed, True), (unread, False)):
+                    out = Path(root) / f'{engine}-{source.stem}'
+                    uni('build', source, *flags, '-o', out)
+                    emitted = b''.join(path.read_bytes() for path in sorted(out.glob('module.*'))
+                                       if path.suffix in {'.wasm', '.c'})
+                    with self.subTest(engine=engine, source=source.name):
+                        self.assertTrue(emitted)
+                        for message in MESSAGES:
+                            self.assertEqual(message in emitted, present, message)
+
+    def test_root_export_of_a_typed_result_is_rejected_everywhere(self):
+        with tempfile.TemporaryDirectory() as root:
+            source = Path(root) / 'main.uni'
+            source.write_text('error A { X }\nexport fn f() -> A!i32 { return fail(A.X()) }\nfn main() -> i32 { return 0 }\n')
+            commands = {'interpreter': ('run', source), 'check': ('check', source)}
+            commands.update({engine: ('build', source, *flags, '-o', Path(root) / engine) for engine, flags in ENGINES.items()})
+            for engine, command in commands.items():
+                ran = uni(*command, check=False)
+                with self.subTest(engine=engine):
+                    self.assertNotEqual(ran.returncode, 0)
+                    self.assertIn(b'error[E317]', ran.stdout + ran.stderr)
 
     def test_exported_error_enum_crosses_modules_on_four_backends(self):
         with tempfile.TemporaryDirectory() as root:

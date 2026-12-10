@@ -8,7 +8,7 @@ import json
 import math
 import struct
 from tempfile import TemporaryDirectory
-from frontend import BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL
+from frontend import BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, entry_result, error_messages
 from ir import lower, _lower_owned_fresh
 from backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
 from wasm_binary import memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call
@@ -235,11 +235,13 @@ class DirectWasmBackend:
                 self.fail(fn, "public exports require scalar parameters/results and no using capability; export a scalar adapter")
         if "main" in self.ir.functions:
             fn = self.ir.functions["main"]
-            main_results = {VOID, Ty("i32"), Ty("error", VOID), Ty("error", Ty("i32"))}
-            if fn.attrs["params"] or fn.attrs.get("using") or fn.attrs["return"] not in main_results:
-                self.fail(fn, "main must take no parameters or capability and return void, i32, !void or !i32")
+            if fn.attrs["params"] or fn.attrs.get("using") or not entry_result(fn.attrs["return"]):
+                self.fail(fn, "main must take no parameters or capability and return void, i32, !void, !i32, E!void or E!i32")
             if fn.attrs["return"].name == "error" and self.profile == "hosted":
                 self.intern_string("\n", fn)
+                # A typed main is the only reader of its enum's messages.
+                for message in error_messages(self.ir.records, fn.attrs["return"]) or ():
+                    self.intern_string(message, fn)
         if self.needs_allocator:
             self.intern_string("allocation failed", next(iter(self.ir.functions.values())))
         if self.arena_enabled:

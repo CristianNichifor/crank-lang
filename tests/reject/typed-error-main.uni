@@ -1,3 +1,0 @@
-// expect: E319
-error A { X }
-fn main() -> A!i32 { return fail(A.X()) }

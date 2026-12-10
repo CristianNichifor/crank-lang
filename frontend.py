@@ -846,6 +846,15 @@ class Binding:
     borrowed_alias: bool = False
     alias_mutable: bool = False
 
+def error_messages(records, ty):
+    """Static messages of the error enum of E!T, indexed by code - 1; None for !T."""
+    if ty.name != "error" or ty.size is None: return None
+    return [variant.attrs["message"] for variant in records[ty.size.name].children]
+
+def entry_result(ty):
+    """main returns void, i32, or an error union of either."""
+    return (ty.elem if ty.name == "error" else ty) in {VOID, Ty("i32")}
+
 class Checker:
     def __init__(self, program, *, _analysis_reuse=None, _source_body_reuse=None,
                  _owned_generic_data=False):
@@ -1263,9 +1272,10 @@ class Checker:
                 if self.ret.name == "error" and self.ret.size:
                     try:
                         self.error_enum(self.ret, n)
-                        if n.kind == "fn" and n.value == "main":
-                            self.fail("E319", f"main cannot return {self.ret} yet", n,
-                                      "Catch the error in main; a typed main needs error_message.")
+                        if n.kind == "fn" and n.attrs.get("export"):
+                            # The public C and Wasm ABI carries scalars only.
+                            self.diagnostics.append(Fault("E317", f"An exported function cannot return {self.ret}", n.token,
+                                "Errors do not cross the C boundary; export a scalar adapter that catches the error.").diagnostic)
                     except Fault as e: self.diagnostics.append(e.diagnostic); self.ret = Ty("error", self.ret.elem)
                 params = n.attrs.get("params", [])
                 self.generics = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _TYPE_TYPE}

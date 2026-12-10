@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
-from frontend import Fault, Ty, VOID, BOOL, NUMBERS
+from frontend import Fault, Ty, VOID, BOOL, NUMBERS, entry_result, error_messages
 from ir import lower, _lower_owned_fresh
 from ownership import owns
 from call_count_sums import call_count_additions
@@ -1482,13 +1482,20 @@ class CBackend:
             manifest[public]={"symbol":"uni_"+name,"params":[str(p.attrs["type"]) for p in fn.attrs["params"]],"return":str(fn.attrs["return"])}
         if "main" in self.ir.functions:
             fn=self.ir.functions["main"]
-            if fn.attrs["params"] or fn.attrs.get("using") or fn.attrs["return"] not in {VOID,Ty("i32"),Ty("error",VOID),Ty("error",Ty("i32"))}:
-                self.fail(fn,"main must take no parameters/capability and return void, i32, !void, or !i32")
+            if fn.attrs["params"] or fn.attrs.get("using") or not entry_result(fn.attrs["return"]):
+                self.fail(fn,"main must take no parameters/capability and return void, i32, !void, !i32, E!void or E!i32")
             ret=fn.attrs["return"]
             main_call = self.internal_call("main", self.function_symbols["main"] + "()")
             if ret == VOID: entry=main_call + "; return 0;"
             elif ret.name=="error":
-                report = "" if self.profile == "freestanding" else f" uni_write(r.error); uni_write({self.text(chr(10))});"
+                messages = error_messages(self.ir.records, ret)
+                if self.profile == "freestanding": report = ""
+                elif messages is None: report = f" uni_write(r.error); uni_write({self.text(chr(10))});"
+                else:
+                    # The only reader of the messages: the table exists for a typed main alone.
+                    table = ", ".join(self.text(message) for message in messages)
+                    report = (f" static const uni_str messages[] = {{{table}}};"
+                              f" uni_write(messages[r.failed - 1]); uni_write({self.text(chr(10))});")
                 entry=f"{self.ctype(ret)} r={main_call}; if(r.failed) {{{report} return 1; }} return " + ("r.value;" if ret.elem!=VOID else "0;")
             else: entry="return " + main_call + ";"
             guard = ("uni_provider_entry_guard(&uni_native_provider_runtime); " if self.provider_enabled else

@@ -8,7 +8,7 @@ pointer. Export wrappers in direct_wasm reset it after traps. Internal calls nev
 reset it. Host I/O can run with active guest frames. The supplied host adapter
 guards against synchronous reentry into the same instance.
 """
-from frontend import Ty, VOID, BOOL
+from frontend import Ty, VOID, BOOL, error_messages
 from liveness import expression_children
 from backend_sequence import plan_call, Parameter, StepKind
 from wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_BOTTOM, STACK_TOP, ALIGNMENT
@@ -2336,10 +2336,18 @@ def error_main_wrapper(backend, main, *, report_errors=True):
         return (), code + OP["end"]
     # Local 0: failed, 1: message pointer, 2: message byte length, 3: exit code.
     code += const(address, "i32") + load(Ty("i32"), layout.offset("failed")) + local_set(0)
-    error_offset = layout.offset("error")
-    string_layout = backend.layouts.layout(Ty("str"), "wasm32")
-    code += const(address, "i32") + memory_op("i32.load", offset=error_offset + string_layout.offset("data")) + local_set(1)
-    code += const(address, "i32") + load(Ty("usize"), error_offset + string_layout.offset("len")) + OP["i32.wrap_i64"] + local_set(2)
+    messages = error_messages(backend.ir.records, ty)
+    if messages is not None:
+        # Typed: the code selects one static message; nothing is stored in the result.
+        for number, message in enumerate(messages, 1):
+            data, length = backend.intern_string(message, main)
+            code += local_get(0) + const(number, "i32") + OP["i32.eq"] + OP["if"] + BLOCK_VOID
+            code += const(data, "i32") + local_set(1) + const(length, "i32") + local_set(2) + OP["end"]
+    else:
+        error_offset = layout.offset("error")
+        string_layout = backend.layouts.layout(Ty("str"), "wasm32")
+        code += const(address, "i32") + memory_op("i32.load", offset=error_offset + string_layout.offset("data")) + local_set(1)
+        code += const(address, "i32") + load(Ty("usize"), error_offset + string_layout.offset("len")) + OP["i32.wrap_i64"] + local_set(2)
     if ty.elem != VOID:
         code += const(address, "i32") + load(Ty("i32"), layout.offset("value")) + local_set(3)
     code += const(STACK_TOP, "i32") + global_set(backend.stack_global)

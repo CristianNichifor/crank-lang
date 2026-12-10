@@ -7,7 +7,7 @@ import json
 import subprocess
 import sys
 import time
-from frontend import compile_source, Fault
+from frontend import compile_source, Fault, error_messages
 from ir import lower_with_native_evidence
 from modules import compile_path
 
@@ -73,7 +73,8 @@ def evaluate(source, action="run", name="playground.uni", steps=200_000, compile
                 value = vm.run()
                 if isinstance(value, Result):
                     if value.error is not None:
-                        emit(value.error); result["ok"] = False
+                        messages = error_messages(typed.records, typed.functions["main"].attrs["return"])
+                        emit(value.error if messages is None else messages[value.error.tag - 1]); result["ok"] = False
                     else: value=value.value
                 if isinstance(value,int):
                     result["exit_code"]=value
