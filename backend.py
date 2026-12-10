@@ -2680,7 +2680,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     # distinct files, so they run concurrently; errors surface in order.
     with phase("link"):
         def link(command):
-            return subprocess.run(command,check=True,capture_output=True,text=True,timeout=60)
+            return _link_reusing(command, output, reusable=not foreign_objects)
         if len(links) > 1:
             from concurrent.futures import ThreadPoolExecutor
             with ThreadPoolExecutor(max_workers=len(links)) as pool:
@@ -2716,6 +2716,39 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         path.write_text(json.dumps(receipt, indent=2) + "\n")
         artifacts.append(path)
     return artifacts
+
+
+def _link_reusing(command, output, *, reusable):
+    """Link once per content key; an unchanged link keeps its published output.
+
+    Generated objects are content-addressed, so the command names their exact
+    contents. The key adds the compiler and system linker binaries and the
+    tool environment; the receipt pins the produced file's digest, so an
+    edited or replaced output is linked again. Foreign inputs always relink.
+    """
+    if not reusable:
+        return subprocess.run(command, check=True, capture_output=True, text=True, timeout=60)
+    import os
+    from native_build import TOOL_ENV, content_key, digest_file, write_atomic
+    dest = Path(command[command.index("-o") + 1])
+    compiler = Path(shutil.which(command[0]) or command[0]).resolve()
+    linker = shutil.which("ld")
+    key = content_key({"format": "unified.native-link.v1", "command": command,
+                       "compiler": [str(compiler), digest_file(compiler)],
+                       "linker": [str(Path(linker).resolve()), digest_file(Path(linker).resolve())] if linker else None,
+                       "environment": {name: os.environ.get(name) for name in TOOL_ENV}})
+    receipt_path = Path(output) / ".native-cache" / ("link-" + dest.name + ".json")
+    try:
+        receipt = json.loads(receipt_path.read_text())
+        if receipt["key"] == key and receipt["output"] == digest_file(dest):
+            return None
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    receipt_path.unlink(missing_ok=True)
+    subprocess.run(command, check=True, capture_output=True, text=True, timeout=60)
+    receipt_path.parent.mkdir(parents=True, exist_ok=True)
+    write_atomic(receipt_path, json.dumps({"key": key, "output": digest_file(dest)}) + "\n")
+    return None
 
 
 class _WasmBuild:
