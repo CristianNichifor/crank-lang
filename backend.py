@@ -1597,15 +1597,25 @@ class CBackend:
                 single = "UNI_SINGLE_CALL " if fn.value in self.single_call_functions() else ""
                 return single + '__attribute__((visibility("hidden"))) ' + text
             return "static " + text
-        native_signatures = [native_linkage(fn, signature)
+        # The common header declares only the shared functions the prelude
+        # itself names. Every unit declares the shared functions it defines or
+        # calls, so adding or changing a shared function's signature changes
+        # only the units that use it, not every object key.
+        shared_signatures = {fn.value: native_linkage(fn, signature) + ";"
                              for fn, signature in zip(self.ir.functions.values(), signatures)
-                             if fn.value in shared]
-        self.native_header = prelude + "\n".join(native_signatures) + "\n"
+                             if fn.value in shared}
+        def declarations(names):
+            return [text for name, text in shared_signatures.items() if name in names]
+        self.native_header = prelude + "\n".join(declarations(referenced(prelude))) + "\n"
         self.native_modules = {}
         for name, parts in native_modules.items():
+            used = {fn.value for fn, _, _ in parts}
+            for _, body, _ in parts:
+                used |= referenced(body)
             local = [native_linkage(fn, signature) + ";" for fn, _, signature in parts if fn.value not in shared]
-            self.native_modules[name] = "\n".join(local + [native_linkage(fn, body) for fn, body, _ in parts]) + "\n"
-        self.native_entry = native_entry
+            self.native_modules[name] = "\n".join(declarations(used) + local
+                                                  + [native_linkage(fn, body) for fn, body, _ in parts]) + "\n"
+        self.native_entry = "\n".join(declarations(referenced(native_entry))) + "\n" + native_entry
         source="/* Generated from unified.typed-ir.v2. */\n"+prelude+"\n".join(signatures+bodies)+"\n"
         return source,manifest
 
