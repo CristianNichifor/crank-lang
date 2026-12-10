@@ -68,6 +68,12 @@ class ThreadWidthChainTests(unittest.TestCase):
         code = chains((128, 224, 248))
         self.assertEqual(thread_width_chains(code), code)
 
+    def test_arm_with_an_extra_value_keeps_both(self):
+        code = chains()
+        extra = code.replace(local_get(3) + const(31, "i32"), local_get(3) + local_get(3) + const(31, "i32"), 1)
+        self.assertNotEqual(extra, code)
+        self.assertEqual(thread_width_chains(extra), extra)
+
     def test_code_between_the_chains_keeps_both(self):
         code = chains(between=const(0, "i64") + local_set(4))
         self.assertEqual(thread_width_chains(code), code)
