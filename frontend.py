@@ -1231,7 +1231,7 @@ class Parser:
             if not self.accept(","): break
         self.expect("}")
         self.expect("=")
-        n = Node("destructure", head, head.text, [self.expr()], {"type": ty, "pattern": pattern})
+        n = Node("destructure", head, ty.name, [self.expr()], {"type": ty, "pattern": pattern})
         self.accept(";")
         return n
     def stmt(self):
@@ -1239,7 +1239,7 @@ class Parser:
         # and taking its token is what accept() did for each candidate.
         t = self.t
         text = t.text
-        if (text == "let" or text == "mut") and self.tokens[self.pos + 1].kind == "id" and self.tokens[self.pos + 2].text in {"{", "("}:
+        if (text == "let" or text == "mut") and self.pattern_head_follows():
             if text == "mut": raise Fault("E002", "Destructuring patterns use let; bindings are immutable", t)
             self.take(); return self.destructure(t)
         if text == "let" or text == "mut":
@@ -1326,6 +1326,13 @@ class Parser:
             else: n = Node("expr", t, children=[lhs])
         self.accept(";")
         return n
+    def pattern_head_follows(self):
+        """True when let/mut starts Type {, Type(, namespace.Type { or namespace.Type(."""
+        tokens, pos = self.tokens, self.pos + 1
+        if tokens[pos].kind != "id": return False
+        if tokens[pos + 1].text == "." and tokens[pos + 2].kind == "id":
+            pos += 2
+        return tokens[pos + 1].text in {"{", "("}
     def arm_enum_is_qualified(self):
         """True when a match arm starts namespace.Enum.Variant or namespace.Enum(args).Variant."""
         tokens, pos = self.tokens, self.pos
