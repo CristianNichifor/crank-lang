@@ -23,7 +23,7 @@ def fault(path):
 class DropTests(unittest.TestCase):
     def test_reject_fixtures_use_the_cleanup_code_block(self):
         fixtures = sorted((ROOT / "tests/reject").glob("drop-*.uni"))
-        self.assertGreaterEqual(len(fixtures), 4)
+        self.assertGreaterEqual(len(fixtures), 3)
         for path in fixtures:
             with self.subTest(fixture=path.name):
                 expected = path.read_text().splitlines()[0].removeprefix("// expect: ").strip()
@@ -66,6 +66,50 @@ class DropTests(unittest.TestCase):
         self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
         self.assertFalse(fuzz.divergence(results), results)
         self.assertEqual(results["interpreter"]["output"].decode().split(), ["4", "1"])
+
+
+PRELUDE = ("import base.drop.{Drop}\ntype Handle { fd: i32 }\n" + IMPL +
+           "fn take(h: Handle) { print(100 + h.fd) }\n"
+           "fn checked(v: i32) -> !i32 {\n    if v < 0 { return fail(\"negative\") }\n    return v\n}\n")
+
+# Each Drop body prints its fd, so every value must appear exactly once, at its
+# last use, where it is moved to, or at the exit that leaves its scope (after defers).
+RUNS_ONCE = {
+    "last_use_and_move_into_call": ("fn main() {\n  let a = Handle { fd: 1 }\n  let b = Handle { fd: 2 }\n  take(move b)\n  print(10)\n}\n",
+        ["1","102","2","10"]),
+    "early_return": ("fn early(c: bool) -> i32 {\n    let h = Handle { fd: 1 }\n    if c { return 5 }\n    print(h.fd)\n    return 0\n}\nfn main() { print(early(true)) print(early(false)) }\n",
+        ["1","5","1","1","0"]),
+    "break_and_continue": ("fn main() {\n    mut i = 0\n    while i < 4 {\n        let h = Handle { fd: 10 + i }\n        i = i + 1\n        if i == 2 { continue }\n        if i == 4 { break }\n        print(h.fd)\n    }\n    print(99)\n}\n",
+        ["10","10","11","12","12","13","99"]),
+    "try_propagation": ("fn work(v: i32) -> !i32 {\n    let h = Handle { fd: 7 }\n    let x = try checked(v)\n    print(h.fd)\n    return x\n}\nfn main() { print(work(3) catch 50) print(work(-1) catch 60) }\n",
+        ["7","7","3","7","60"]),
+    "defer_after_last_use": ("fn note(v: i32) { print(v) }\nfn main() {\n    let h = Handle { fd: 3 }\n    defer note(40)\n    print(h.fd + 1)\n    let g = Handle { fd: 5 }\n    take(move g)\n    print(h.fd)\n}\n",
+        ["4","105","5","3","3","40"]),
+    "move_in_then_branch": ("fn main() {\n    let h = Handle { fd: 8 }\n    let c = h.fd > 1\n    if c { take(move h) } else { print(0) take(move h) }\n    print(9)\n}\n",
+        ["108","8","9"]),
+    "move_in_else_branch": ("fn main() {\n    let h = Handle { fd: 8 }\n    let c = h.fd > 100\n    if c { take(move h) } else { print(0) take(move h) }\n    print(9)\n}\n",
+        ["0","108","8","9"]),
+    "returned_owner": ("fn make(v: i32) -> Handle {\n    let h = Handle { fd: v }\n    return move h\n}\nfn main() {\n    let a = make(4)\n    print(a.fd + 10)\n}\n",
+        ["14","4"]),
+    "defer_reads_the_owner": ("fn note(v: i32) { print(v) }\nfn main() {\n    let h = Handle { fd: 3 }\n    defer note(h.fd + 40)\n    print(1)\n}\n",
+        ["1","43","3"]),
+    "unbound_temporaries": ("fn make(v: i32) -> Handle {\n    let h = Handle { fd: v }\n    return move h\n}\nfn main() {\n    make(3)\n    print(make(5).fd)\n    print(9)\n}\n",
+        ["3","5","5","9"]),
+    "nested_owner_field": ("type Holder { h: Handle, n: i32 }\nfn main() {\n    let x = Holder { h: Handle { fd: 6 }, n: 1 }\n    print(x.n)\n    let y = Holder { h: Handle { fd: 7 }, n: 2 }\n    let z = move y\n    print(z.n)\n}\n",
+        ["1","6","2","7"]),
+}
+
+
+@unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
+class DropRunsOnceTests(unittest.TestCase):
+    def test_every_exit_kind_runs_drop_once_on_four_backends(self):
+        import fuzz_differential as fuzz
+        for name, (body, expected) in RUNS_ONCE.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as folder:
+                results = fuzz.execute(PRELUDE + body, folder)
+                self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
+                self.assertFalse(fuzz.divergence(results), results)
+                self.assertEqual(results["interpreter"]["output"].decode().split(), expected)
 
 
 if __name__ == "__main__":

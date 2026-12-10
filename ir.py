@@ -443,11 +443,8 @@ class Lowerer:
             check_ownership(self.ir, _analysis_reuse=self._function_reuse,
                             must_consume=must_consume_predicate(self.checker, self.ir.records), has_drop=has_drop)
             if has_drop is not None:
-                # Fail closed until every engine destroys a Drop value exactly once:
-                # the CallDrop action is lowered, but moved-from and last-use owners
-                # are still destroyed again at scope exit, which a Drop body observes.
-                site = next(record for record in self.ir.records.values() if record.attrs.get("drop"))
-                raise Fault("E330", "Drop impls are checked but not run yet: destruction lowering is pending on every backend", site.token)
+                from ownership import bind_drop_functions
+                bind_drop_functions(self.checker, self.ir)
         with phase("literal validation"):
             for fn in self.ir.functions.values():
                 if self._function_reuse is None or not self._function_reuse.skip_literal_validation(fn):
