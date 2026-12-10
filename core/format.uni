@@ -1,0 +1,121 @@
+module core.format
+
+// Writer over caller scratch (docs/TEXT-FORMAT-DESIGN.md slice F2). The
+// writer borrows the scratch from a parameter of the function that builds
+// it (docs/STORED-VIEWS.md), so it is a local, never returned:
+//     mut w = Writer {out: scratch, used: 0}
+//     try write_u64(mut w, value)
+// Every write is `!void` and is tried at its line; the writer keeps no
+// sticky error. A write that does not fit fails with "format: buffer full"
+// and leaves used and the accepted bytes unchanged.
+// Maps onto core:format (no allocation, no OS).
+import core.format_digits.{decimal_u64,decimal_u64_padded,decimal_i64,hex_lower_u64}
+import core.text.{Text,as_bytes}
+
+export type Writer {
+    out: mut []u8,
+    used: usize,
+}
+
+fn buffer_full() -> !void { return fail("format: buffer full") }
+
+fn room(w: mut Writer) -> usize { return w.out.len - w.used }
+
+export fn write_byte(w: mut Writer, value: u8) -> !void {
+    if w.used >= w.out.len { return buffer_full() }
+    w.out[w.used] = value
+    w.used += 1
+    return
+}
+
+fn fill_bytes(out: mut []u8, value: u8, count: usize) {
+    mut index: usize = 0
+    while index < count {
+        out[index] = value
+        index += 1
+    }
+}
+
+fn copy_bytes(out: mut []u8, data: []u8) {
+    mut index: usize = 0
+    for byte in data {
+        out[index] = byte
+        index += 1
+    }
+}
+
+export fn write_repeat(w: mut Writer, value: u8, count: usize) -> !void {
+    if count > room(mut w) { return buffer_full() }
+    let at = w.used
+    fill_bytes(mut w.out[at..], value, count)
+    w.used = at + count
+    return
+}
+
+export fn write_bytes(w: mut Writer, data: []u8) -> !void {
+    if data.len > room(mut w) { return buffer_full() }
+    let at = w.used
+    copy_bytes(mut w.out[at..], data)
+    w.used = at + data.len
+    return
+}
+
+// Text is valid UTF-8 by construction, so nothing is checked again.
+export fn write_text(w: mut Writer, value: ref Text) -> !void {
+    return write_bytes(mut w, as_bytes(value))
+}
+
+fn put_true(out: mut []u8) {
+    out[0] = 116
+    out[1] = 114
+    out[2] = 117
+    out[3] = 101
+}
+
+fn put_false(out: mut []u8) {
+    out[0] = 102
+    out[1] = 97
+    out[2] = 108
+    out[3] = 115
+    out[4] = 101
+}
+
+export fn write_bool(w: mut Writer, value: bool) -> !void {
+    let at = w.used
+    if value {
+        if 4 > room(mut w) { return buffer_full() }
+        put_true(mut w.out[at..])
+        w.used = at + 4
+        return
+    }
+    if 5 > room(mut w) { return buffer_full() }
+    put_false(mut w.out[at..])
+    w.used = at + 5
+    return
+}
+
+export fn write_u64(w: mut Writer, value: u64) -> !void {
+    let at = w.used
+    w.used = at + try decimal_u64(mut w.out, at, value)
+    return
+}
+
+export fn write_i64(w: mut Writer, value: i64) -> !void {
+    let at = w.used
+    w.used = at + try decimal_i64(mut w.out, at, value)
+    return
+}
+
+export fn write_hex_lower_u64(w: mut Writer, value: u64) -> !void {
+    let at = w.used
+    w.used = at + try hex_lower_u64(mut w.out, at, value)
+    return
+}
+
+// Right-aligns the decimal digits of value in width bytes of fill. Digits
+// wider than width are written whole, as with C's "%*llu".
+export fn write_u64_padded(w: mut Writer, value: u64, width: usize, fill: u8) -> !void {
+    let at = w.used
+    w.used = at + try decimal_u64_padded(mut w.out, at, value, width, fill)
+    return
+}

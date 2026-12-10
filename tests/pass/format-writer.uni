@@ -1,0 +1,73 @@
+import core.text.{Text,from_slice}
+import core.format.{Writer,write_u64,write_i64,write_bool,write_text,write_bytes,write_byte,write_repeat,write_u64_padded,write_hex_lower_u64}
+
+fn same(left: []u8, used: usize, bytes: []u8) -> bool {
+    if used != bytes.len { return false }
+    mut index: usize = 0
+    while index < used {
+        if left[index] != bytes[index] { return false }
+        index += 1
+    }
+    return true
+}
+
+fn mixed(scratch: mut []u8, name: ref Text) -> !usize {
+    mut w = Writer {out: scratch, used: 0}
+    try write_u64(mut w, 18446744073709551615)
+    try write_byte(mut w, 32)
+    let lowest: i64 = -9223372036854775807
+    try write_i64(mut w, lowest - 1)
+    try write_byte(mut w, 32)
+    try write_bool(mut w, true)
+    try write_text(mut w, name)
+    try write_bool(mut w, false)
+    try write_repeat(mut w, 46, 3)
+    try write_u64_padded(mut w, 42, 6, 32)
+    try write_u64_padded(mut w, 1234567, 3, 48)
+    try write_hex_lower_u64(mut w, 255)
+    return w.used
+}
+
+fn fits_u64(w: mut Writer, value: u64) -> !bool {
+    try write_u64(mut w, value)
+    return true
+}
+
+fn fits_padded(w: mut Writer, value: u64, width: usize) -> !bool {
+    try write_u64_padded(mut w, value, width, 32)
+    return true
+}
+
+fn fits_byte(w: mut Writer, value: u8) -> !bool {
+    try write_byte(mut w, value)
+    return true
+}
+
+// A write that does not fit fails and leaves the accepted bytes.
+fn overflow(scratch: mut []u8) -> !usize {
+    mut w = Writer {out: scratch, used: 0}
+    try write_bytes(mut w, [3]u8{97, 98, 99})
+    assert((fits_u64(mut w, 123456) catch false) == false)
+    assert_eq(w.used, 3)
+    assert((fits_padded(mut w, 7, 5) catch false) == false)
+    assert_eq(w.used, 3)
+    try write_u64(mut w, 12)
+    assert_eq(w.used, 5)
+    assert((fits_byte(mut w, 33) catch false) == false)
+    assert_eq(w.used, 5)
+    return w.used
+}
+
+fn main() -> !i32 {
+    mut big = [96]u8{0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}
+    let name = try from_slice([5]u8{124, 110, 195, 169, 124})
+    let n = try mixed(mut big, name)
+    // "18446744073709551615 -9223372036854775808 true|né|false...    421234567ff"
+    let want = [76]u8{49,56,52,52,54,55,52,52,48,55,51,55,48,57,53,53,49,54,49,53,32,45,57,50,50,51,51,55,50,48,51,54,56,53,52,55,55,53,56,48,56,32,116,114,117,101,124,110,195,169,124,102,97,108,115,101,46,46,46,32,32,32,32,52,50,49,50,51,52,53,54,55,102,102,0,0}
+    assert(same(big, n, want[0..74]))
+    mut small = [5]u8{0,0,0,0,0}
+    assert_eq(try overflow(mut small), 5)
+    assert(same(small, 5, [5]u8{97, 98, 99, 49, 50}))
+    print(n)
+    return 0
+}
