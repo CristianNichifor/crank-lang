@@ -444,8 +444,10 @@ def try_only_bindings(fn):
             (seen if under_try else other).add(node.attrs["binding"])
         is_try = node.kind == "prefix" and node.value == "try"
         moved = node.kind == "prefix" and node.value == "move" and under_try
-        for child in node.children:
-            walk(child, (is_try or moved) and child.kind in {"name", "prefix"})
+        # handle catch literal reads only the failed flag and the value.
+        probed = node.kind == "binary" and node.value == "catch" and node.children[1].kind == "literal"
+        for index, child in enumerate(node.children):
+            walk(child, ((is_try or moved) and child.kind in {"name", "prefix"}) or (probed and index == 0 and child.kind == "name"))
         for key, value in node.attrs.items():
             items = value if isinstance(value, list) else value.values() if isinstance(value, dict) else [value]
             for item in items:
@@ -870,6 +872,20 @@ class MemoryEmitter(FunctionEmitter):
         self.env[n.value] = HeldResult(failed, value, pointer, length)
         return code
 
+    def held_probe(self, n):
+        """The held result h of (h catch A) != (h catch B) with distinct integer or bool literals A and B, or None."""
+        sides = n.children
+        if not all(s.kind == "binary" and s.value == "catch" and s.children[0].kind == "name"
+                   and s.children[1].kind == "literal" for s in sides):
+            return None
+        names = {s.children[0].value for s in sides}
+        held = self.env.get(sides[0].children[0].value)
+        values = [s.children[1].value for s in sides]
+        if (len(names) != 1 or not isinstance(held, HeldResult) or values[0] == values[1]
+                or not all(type(v) in {int, bool} for v in values) or sides[0].attrs["resolved"].name in {"f32", "f64"}):
+            return None
+        return held
+
     def clear(self, address, ty):
         return self.zero(address, ty) if self.owns(ty) else b""
 
@@ -1254,6 +1270,13 @@ class MemoryEmitter(FunctionEmitter):
                 code += self.emit_unwind(0) + self.epilogue() + OP["return"] + OP["end"]
             return (code + self.read(add_offset(local_get(original), self.layout(source_type).offset("value")), ty)
                     + self.clear(local_get(original), source_type))
+        if k == "binary" and n.value == "!=" and self.held_probe(n) is not None:
+            # (h catch A) != (h catch B) with A != B is true exactly when h holds a failure.
+            return local_get(self.held_probe(n).failed)
+        if k == "binary" and n.value == "catch" and n.children[0].kind == "name" and isinstance(self.env.get(n.children[0].value), HeldResult):
+            held = self.env[n.children[0].value]
+            return (local_get(held.failed) + OP["if"] + VALTYPE[value_type(ty)] + self.expr(n.children[1])
+                    + OP["else"] + local_get(held.value) + OP["end"])
         if k == "binary" and n.value == "catch":
             left, right = n.children
             source_type = left.attrs["resolved"]
@@ -2152,6 +2175,12 @@ class MemoryEmitter(FunctionEmitter):
             return code
         if k == "bind":
             ty = n.attrs["resolved"]
+            source = n.children[0]
+            if (not n.attrs.get("mutable") and source.kind == "binary" and source.value == "!="
+                    and self.held_probe(source) is not None):
+                # The held failed flag is written once per binding of the handle, so this name reads it.
+                self.env[n.value] = self.held_probe(source).failed
+                return b""
             if n.attrs.get("borrow_alias"):
                 code, pointer = self.capture(self.place(n.children[0]), Ty("u32"))
                 self.env[n.value] = local_get(pointer)
