@@ -317,9 +317,10 @@ corpus), so E806 and E808 warn by default. They are collected from the
 compile the command already runs (`modules.DeprecationSink`), not from a
 second discover. E807 needs a lexical pass over every source and stays behind
 `--deprecations`; `--no-deprecations` silences all three. Tests that pin the
-legacy forms on purpose keep them: private-name selection (E204), the
-local `core/` shadow, and `tests/reject/text-destructure.uni`, because a
-qualified record pattern (`let text.Text {...}`) does not parse yet.
+legacy forms on purpose keep them: private-name selection (E204) and the
+local `core/` shadow. Record patterns take the qualified spelling too
+(`let text.Text {bytes: raw} = move t`), and private fields still answer
+E206 through it.
 
 **Slice 3.** Move files to the target layout, enforce the `base:` dependency
 rule, rewrite sources, remove the legacy forms.
