@@ -121,6 +121,16 @@ fn push_zeros(out: mut Buffer(u8), count: i32) -> !void {
     return
 }
 
+fn push_integer(out: mut Buffer(u8), value: u64) -> !void {
+    mut scale: u64 = 1
+    while value / scale >= 10 { scale = scale * 10 }
+    while scale > 0 {
+        try buffer_push(mut out, (48 + value / scale % 10) as u8)
+        scale = scale / 10
+    }
+    return
+}
+
 // Append the shortest round-trip decimal text of the f64 with these IEEE bits.
 export fn append_f64_bits(out: mut Buffer(u8), bits: u64) -> !void {
     let negative = (bits >> 63) != 0
@@ -139,6 +149,16 @@ export fn append_f64_bits(out: mut Buffer(u8), bits: u64) -> !void {
     if biased != 0 {
         f = mantissa + 4503599627370496
         e = biased - 1075
+    }
+    // Integers below 2^53 print exactly as their digits: every neighbour is
+    // at most 1 away, so no shorter digit string round-trips.
+    if e <= 0 and e >= 0 - 52 {
+        let shift = (0 - e) as u64
+        if (f & ((1 as u64 << shift) - 1)) == 0 {
+            try push_integer(mut out, f >> shift)
+            try push_bytes(mut out, 46, 48, 0)
+            return
+        }
     }
     // Every intermediate fits in |e| + 96 bits: r, s and the margins stay
     // within a factor of 2^8 of 2^max(e + 55, 2 - e).
