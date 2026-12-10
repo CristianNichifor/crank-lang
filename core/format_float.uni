@@ -233,7 +233,7 @@ fn append_finite(out: mut Buffer(u8), f: u64, e: i32, unequal: bool) -> !void {
     if k < 0 {
         big_mul_pow10(mut r, 0 - k)
         big_mul_pow10(mut mp, 0 - k)
-        big_mul_pow10(mut mm, 0 - k)
+        if unequal { big_mul_pow10(mut mm, 0 - k) }
     }
     mut adjusting = true
     while adjusting {
@@ -256,7 +256,7 @@ fn append_finite(out: mut Buffer(u8), f: u64, e: i32, unequal: bool) -> !void {
         } else {
             big_mul_small(mut r, 10)
             big_mul_small(mut mp, 10)
-            big_mul_small(mut mm, 10)
+            if unequal { big_mul_small(mut mm, 10) }
             k -= 1
         }
     }
@@ -265,10 +265,12 @@ fn append_finite(out: mut Buffer(u8), f: u64, e: i32, unequal: bool) -> !void {
     while generating {
         big_mul_small(mut r, 10)
         big_mul_small(mut mp, 10)
-        big_mul_small(mut mm, 10)
+        if unequal { big_mul_small(mut mm, 10) }
         mut digit: u8 = 0
         while big_cmp(mut r, mut s) >= 0 { big_sub(mut r, mut s); digit += 1 }
-        let low_cmp = big_cmp(mut r, mut mm)
+        // Only a power of two has a lower margin unlike the upper one.
+        mut low_cmp: i32 = 0
+        if unequal { low_cmp = big_cmp(mut r, mut mm) } else { low_cmp = big_cmp(mut r, mut mp) }
         let low = low_cmp < 0 or (even and low_cmp == 0)
         big_add(mut t, mut r, mut mp)
         let high_cmp = big_cmp(mut t, mut s)
