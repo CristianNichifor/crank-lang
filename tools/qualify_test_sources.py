@@ -315,6 +315,20 @@ def rewrite_python(path, report):
                 report.append(f"skipped {path.name}:{run[0].start[0]}: f/b-string literal")
             continue
         value = "".join(ast.literal_eval(tok.string) for tok in run)
+        if constants and "fn " not in value and not LEGACY.search(value) and "\n" not in value.rstrip("\n"):
+            # A one-line statement spliced into a body built from an import constant.
+            context = "".join(source.splitlines(keepends=True)[max(0, run[0].start[0] - 4):run[-1].end[0]])
+            if KEEP.search(context): continue
+            try:
+                rewritten = lexical_fallback(value, constants)
+            except Exception:  # noqa: BLE001
+                continue
+            if rewritten != value:
+                string_prefix, quote = prefixes[0]
+                text = encode(rewritten, quote[0], len(quote) == 3) if len(run) == 1 else None
+                if text is not None and ast.literal_eval("(" + text + ")") == rewritten:
+                    edits.append((at(run[0].start), at(run[-1].end), text))
+            continue
         if not SOURCE_HINT.search(value) or "fn " not in value and not LEGACY.search(value):
             continue
         import_only = LEGACY.search(value) and "fn " not in value
