@@ -314,9 +314,12 @@ _PLAIN_SCALARS = frozenset(("i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"
 # base:ptr operations (UNSAFE-MODEL-DESIGN section 5.2). The import binds the
 # ptr namespace to these intrinsic symbols; "@" keeps them out of source.
 PTR_INTRINSIC_PREFIX = "@ptr."
-PTR_OPERATIONS = ("null", "is_null", "address", "equal", "size_of", "align_of", "read", "write", "offset")
+PTR_OPERATIONS = ("null", "is_null", "address", "equal", "size_of", "align_of", "read", "write", "offset",
+                  "of", "of_mut")
 # Operations that access memory through a pointer and need lexical unsafe.
-PTR_UNSAFE_OPERATIONS = frozenset(("read", "write", "offset"))
+PTR_UNSAFE_OPERATIONS = frozenset(("read", "write", "offset", "of", "of_mut"))
+# Pointer sources over existing storage: ptr.of(ref place), ptr.of_mut(mut place).
+PTR_SOURCE_OPERATIONS = {"of": ("ref", "Ptr"), "of_mut": ("mut", "MutPtr")}
 # Target layout of plain scalars; identical on native64 and wasm32 because the
 # language fixes usize and isize at 64 bits.
 _SCALAR_LAYOUT = {"i8": 1, "u8": 1, "bool": 1, "i16": 2, "u16": 2, "i32": 4, "u32": 4,
@@ -1834,6 +1837,7 @@ class Checker:
         if operation in PTR_UNSAFE_OPERATIONS and not self.unsafe_depth:
             self.fail("E375", f"ptr.{operation} requires lexical unsafe", n)
         if operation == "offset": return self.check_ptr_offset(n, args)
+        if operation in PTR_SOURCE_OPERATIONS: return self.check_ptr_source(n, operation, args)
         if operation in PTR_UNSAFE_OPERATIONS: return self.check_ptr_access(n, operation, args)
         if len(args) != arity:
             self.fail("E108", f"ptr.{operation} expects {arity} argument{'s' if arity > 1 else ''}", n)
@@ -1904,8 +1908,41 @@ class Checker:
         in_bounds = Node("binary", token, ">>", [word(Node("literal", token, 1)), word(args[1], **trap)], dict(trap))
         moved = Node("binary", token, "/", [word(Node("literal", token, 0)), in_bounds], dict(trap))
         address = word(args[0], raw_address=True)
-        n.kind, n.value, n.attrs = "cast", None, {"type": pointer, "raw_address": True}
+        layout = plain_layout(pointer.args[0]) if pointer.args else None
+        # The interpreter allocation model moves by whole elements (raw_offset).
+        n.kind, n.value, n.attrs = "cast", None, {"type": pointer, "raw_address": True,
+                                                   "raw_offset": layout[0] if layout else 0}
         n.children = [Node("binary", token, "+", [address, moved], {})]
+        return self.expr(n)
+    def check_ptr_source(self, n, operation, args):
+        """Lower ptr.of(ref place) and ptr.of_mut(mut place) to an address word.
+
+        The place is a scalar local, field or element, or an array or slice
+        whose elements the pointer then addresses (UNSAFE-MODEL-DESIGN 5.2).
+        Only the interpreter allocation model gives the address meaning yet;
+        the compiled backends reject the "raw_source" cast with E130.
+        """
+        if len(args) != 1:
+            self.fail("E108", f"ptr.{operation} expects 1 argument", n)
+        borrow, kind = PTR_SOURCE_OPERATIONS[operation]
+        arg = args[0]
+        if arg.kind != "prefix" or arg.value != borrow:
+            self.fail("E103", f"ptr.{operation} takes a place written as {borrow} place", arg,
+                      f"Write ptr.{operation}({borrow} x) for a local, field, element, array or slice x.")
+        place = arg.children[0]
+        if place.kind not in {"name", "member", "index"} or self.root(place) in (None, "context"):
+            self.fail("E122", f"ptr.{operation} requires a stable local, parameter, field or element", place)
+        ty = self.expr(place)
+        if borrow == "mut": self.mutable(place)
+        aggregate = ty.name in {"array", "slice"} and ty.elem is not None
+        pointee = ty.elem if aggregate else ty
+        layout = plain_layout(pointee) if plain_pointee(pointee) else None
+        if layout is None:
+            self.fail("E370", f"ptr.{operation} cannot address {pointee}", place,
+                      "ptr.of addresses plain scalars, fixed arrays of plain data, or the elements of an array or slice of them.")
+        n.kind, n.value, n.children = "cast", None, [place]
+        n.attrs = {"type": Ty(kind, args=(pointee,)), "raw_address": True, "raw_source": operation,
+                   "raw_element_size": layout[0], "raw_aggregate": aggregate}
         return self.expr(n)
     def check_ptr_access(self, n, operation, args):
         """Lower ptr.read/ptr.write to the access trap of the allocation model.
@@ -1950,9 +1987,9 @@ class Checker:
             n.children = [Node("name", token, "assert"), checked]
             n.attrs = {"raw_write": True}
         elif pointee == BOOL:
-            n.kind, n.value, n.children, n.attrs = "binary", "!=", [access, zero], {}
+            n.kind, n.value, n.children, n.attrs = "binary", "!=", [access, zero], {"raw_read": True}
         else:
-            n.kind, n.value, n.children, n.attrs = "cast", None, [access], {"type": pointee}
+            n.kind, n.value, n.children, n.attrs = "cast", None, [access], {"type": pointee, "raw_read": True}
         return self.expr(n)
     def call_parts(self, n):
         callee, *args = n.children

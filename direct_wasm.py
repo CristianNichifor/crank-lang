@@ -577,6 +577,8 @@ class FunctionEmitter:
             return self.literal(n.value, ty, n)
         if n.kind == "name": return local_get(self.env[n.value])
         if n.kind == "cast":
+            if "raw_source" in n.attrs:
+                raise Fault("E130", f"ptr.{n.attrs['raw_source']} has no lowering on Direct Wasm yet; run it with the interpreter", n.token)
             if "target_pointer_words" in n.attrs:
                 # wasm32: a pointer is one 4-byte word.
                 return self.literal(4 * n.attrs["target_pointer_words"], ty, n)
