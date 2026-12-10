@@ -532,6 +532,42 @@ fn main() -> !void {{
                 self.assertEqual(vm.live, 0)
                 self.assertEqual(vm.calls['core.utf8.validate'], 9)
 
+    def test_increment_counts_in_one_lookup(self):
+        keys = congruent_keys(40)
+        decls = ''.join(f'fn k{i}() -> [{len(k)}]u8 {{ return {array(k)} }}\n' for i, k in enumerate(keys))
+        first = ''.join(f'    let a{i} = k{i}()\n    if (try increment(mut m, a{i}, {i + 1})) != {i + 1} {{ return {100 + i} }}\n'
+                        for i in range(len(keys)))
+        again = ''.join(f'    let b{i} = k{i}()\n    if (try increment(mut m, b{i}, 2)) != {i + 3} {{ return {200 + i} }}\n'
+                        for i in range(len(keys)))
+        program = 'import core.map.{new,len,get,set,increment}\n' + ERRORS + decls + f"""
+fn bad() -> !u32 {{ return fail("invalid UTF-8") }}
+fn run() -> !i32 {{
+    mut m = try new(u32, 1)
+{first}    if len(u32, mut m) != {len(keys)} {{ return 1 }}
+    let before = live_allocations()
+{again}    if live_allocations() != before {{ return 2 }}
+    if len(u32, mut m) != {len(keys)} {{ return 3 }}
+    let probe = k7()
+    if (try get(u32, mut m, probe)) != 10 {{ return 4 }}
+    try set(u32, mut m, probe, 40)
+    if (try increment(mut m, probe, 0)) != 40 {{ return 5 }}
+    let broken = [2]u8 {{97, 255}}
+    if increment(mut m, broken, 1) != bad() {{ return 6 }}
+    if len(u32, mut m) != {len(keys)} {{ return 7 }}
+    return 0
+}}
+fn main() -> !void {{
+    print(try run())
+    print(live_allocations())
+    return
+}}
+"""
+        lines, live = self.run_main(program, 'increment.uni', limit=200000000)
+        self.assertEqual((lines, live), (['0', '0'], 0))
+        run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', self.folder / 'increment.uni', '--steps', '200000000'],
+                             capture_output=True, timeout=300)
+        self.assertEqual((run.returncode, run.stdout.splitlines()[:2]), (0, [b'0', b'0']), run.stderr.decode()[-500:])
+
     def test_pass_fixture_exact_output(self):
         run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', ROOT / 'tests/pass/map.uni'],
                              capture_output=True, timeout=120)
