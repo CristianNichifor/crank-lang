@@ -419,8 +419,15 @@ Each slice is one pull request into `dev`, with its fixtures and counts.
 
 Slices 1 to 3 are the binary-trees path; 4, 5 and 6 are independent.
 
-## Open questions for the owner
+## Decided (2026-12-10)
 
-1. Keep `pool_id` in release handles (16 bytes) or drop it (8 bytes)?
-2. Infer brands inside a module, or require `in name` on every function?
-3. Add an infallible `slab_push` after an exact reserve, to drop the last compare?
+From [DESIGN-ORDER.md](DESIGN-ORDER.md) section 5:
+
+1. D2-1: drop `pool_id` in release handles (8 bytes) and assert it in the debug
+   profile; a foreign handle is a logic error, not undefined behaviour. Confirm
+   with `pool-churn` counts.
+2. D2-2: infer brands inside a module; spell `in name` on exports.
+3. D2-3: no infallible `slab_push` until D2.3 measures the remaining compare;
+   if added, the capacity test is removed only by a recorded proof.
+4. D2-4: rule H7 is accepted; a `Handle` is checked at every use, so it needs
+   no containment rule.
