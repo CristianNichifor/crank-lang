@@ -87,9 +87,14 @@ name or a field path, read at every step, never copied; a temporary
   `item` returns `ref T`, a scoped alias under the existing origin rules for
   `ref` returns; the alias lives for one body execution and nothing is copied.
   `Map(V)` yields `ref Entry(V)` (`entry.key`, `entry.value`).
-- Mutable iteration (`for mut x in c`): a second trait `IterMut` whose `item`
-  takes `self: mut Self` and returns a mutable alias. Rejected for now (E391).
-  Built-in arrays, slices and buffers keep their existing mutable iteration.
+- Mutable iteration (`for mut x in c`): a second trait `IterMut` with the same
+  four methods, whose `item` takes `self: mut Self` and returns `mut Item`
+  (see Mutable-alias returns). The loop lowers to
+  `let x__next = IterMut.advance(PLACE, c)`, `let x = mut IterMut.item(mut PLACE, c)`,
+  `c = x__next`, then BODY. The alias borrows PLACE exclusively for the rest
+  of the body, so any other use of PLACE there is E172. Without an `IterMut`
+  impl in scope, `for mut` over a non-built-in type is E391. Built-in arrays,
+  slices and buffers keep their existing mutable iteration.
 
 ## Mutable-alias returns
 
@@ -184,6 +189,20 @@ byte again and branches on it a second time. A cursor that holds the decoded
 point (decode once in `advance`) cost 12,394 on Direct Wasm because the
 record-returning decoder is not inlined there. Open.
 
+Mutable iteration, `(x + 7) % 97` over 64 `i32` skipping 32
+(`benchmarks/iteration/mut_for.uni` against `mut_hand.uni`, which indexes
+`r.data[i]`), same Wasm command, `total` per round:
+
+| engine      | hand loop | for mut |
+|-------------|-----------|---------|
+| Direct Wasm | 2166.175  | 2358.675 |
+| Clang Wasm  | 1217.102  | 1217.102 |
+
+Against the hand loop written with `let x = mut r.data[i]` (2230.675), the
+whole Direct Wasm difference is 128 `local` ops per round: copying
+`x__next` into the cursor, two per item. Native, `verify(1000000)`, same
+native command: hand 402,276,178, for mut 402,276,199.
+
 ## Slices
 
 1. Done: associated type names in trait signatures; `for` over a named place
@@ -201,9 +220,9 @@ record-returning decoder is not inlined there. Open.
    `try text.from_slice(bytes)` at that line. Moving the text while `cps` is
    live is E715.
    Open: an `Iter` impl for the built-in `Buffer(T)`.
-3. Done: borrowed items for owning elements. Open: `IterMut`. It needs a
-   function that returns a mutable alias (`-> mut T`), which the language
-   does not have; until then `for mut` over an Iter type stays E391. Built-in
-   arrays, slices, buffers and slabs already iterate mutably.
+3. Done: borrowed items for owning elements; mutable-alias returns
+   (E393-E396) and `for mut` over `IterMut` for concrete impls. Open: generic
+   `IterMut` impls (a place function takes no comptime parameters, E394) and
+   the two extra Direct Wasm local ops per item.
 4. Done: `T: Iter` in generic functions with `T.Item` (E392).
 5. Done: read-only use of the collection inside the body.

@@ -16,6 +16,7 @@ REJECTS = {
     "mut-return-two-mut-params.uni": "E393", "mut-return-not-rooted.uni": "E393",
     "mut-return-computes.uni": "E394", "mut-return-plain-call.uni": "E395",
     "mut-return-computed-argument.uni": "E396", "mut-return-outlives-borrow.uni": "E172",
+    "iteration-for-mut-reads-collection.uni": "E172",
 }
 
 
@@ -43,6 +44,15 @@ class MutReturnTests(unittest.TestCase):
         self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
         self.assertFalse(fuzz.divergence(results), results)
         self.assertEqual(results["interpreter"]["output"].decode().split(), ["102", "4"])
+
+    @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
+    def test_for_mut_over_iter_mut_agrees_on_four_backends(self):
+        import fuzz_differential as fuzz
+        with tempfile.TemporaryDirectory() as folder:
+            results = fuzz.execute((ROOT / "pass" / "iteration-for-mut.uni").read_text(), folder)
+        self.assertFalse(fuzz.divergence(results), results)
+        self.assertEqual(results["interpreter"]["output"].decode().split(),
+                         ["10", "20", "3", "40", "50", "60", "7", "8"])
 
 
 if __name__ == "__main__":

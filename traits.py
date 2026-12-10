@@ -488,8 +488,11 @@ def lower_for(checker, n, ty):
     """
     source, token = n.children[0], n.token
     scope = n.attrs.get("trait_scope")
+    wanted = "IterMut" if n.attrs["mutable"] else "Iter"
     found = sorted(trait for trait, name in checker.trait_dispatch
-                   if name == "start" and source_name(trait) == "Iter" and (scope is None or trait in scope))
+                   if name == "start" and source_name(trait) == wanted and (scope is None or trait in scope))
+    if n.attrs["mutable"] and not found:
+        checker.fail("E391", f"for mut requires the IterMut trait in scope for {show(checker, ty)}", n)
     if not found or any((found[0], name) not in checker.trait_dispatch for name in ITER_METHODS):
         checker.fail("E103", f"for requires an array, slice, buffer or a type that implements Iter, not {show(checker, ty)}", n)
     if not implements(checker, found[0], ty):
@@ -498,8 +501,8 @@ def lower_for(checker, n, ty):
     if root is None or source.kind == "prefix":
         checker.fail("E390", "for over an Iter type iterates a named place, which is read at every step", n,
                      "Bind the collection with let first.")
-    if n.attrs["mutable"]:
-        checker.fail("E391", "Mutable iteration over an Iter type is not provided yet", n)
+    if n.attrs["mutable"] and not found:
+        checker.fail("E391", f"for mut requires an IterMut impl for {show(checker, ty)}", n)
     cursor = f"{n.value}__cursor_{token.line}_{token.col}"
 
     def call(method, *operands):
@@ -510,9 +513,20 @@ def lower_for(checker, n, ty):
     start = Node("bind", token, cursor, [call("start")], {"mutable": True, "type": None})
     item = Node("bind", token, n.value, [call("item", name())], {"mutable": False, "type": None})
     step = Node("assign", token, "=", [name(), call("advance", name())])
+    if n.attrs["mutable"]:
+        # The item is an exclusive alias of PLACE for the rest of the body, so
+        # advance first: let next = advance(PLACE, c); let x = mut item(mut PLACE, c); c = next.
+        # The alias itself makes any other use of PLACE in the body E172.
+        following = f"{cursor}_next"
+        item = Node("bind", token, following, [call("advance", name())], {"mutable": False, "type": None})
+        borrowed = Node("prefix", token, "mut", [copy.deepcopy(source)])
+        alias = Node("call", token, children=[Node("member", token, "item", [Node("name", token, found[0])]),
+                                               borrowed, name()], attrs={"trait_scope": (found[0],)})
+        step = Node("bind", token, n.value, [Node("prefix", token, "mut", [alias])], {"mutable": False, "type": None})
+        n.attrs["body"] = [Node("assign", token, "=", [name(), Node("name", token, following)]), *n.attrs["body"]]
     # The cursor is declared in the enclosing block, which inserts cursor_bind before the loop.
     loop = Node("while", token, children=[call("has_item", name())],
-                attrs={"body": [item, step, *n.attrs["body"]], "iteration_root": root})
+                attrs={"body": [item, step, *n.attrs["body"]], **({} if n.attrs["mutable"] else {"iteration_root": root})})
     checker.stmt(start)
     n.kind, n.value, n.children, n.attrs = "while", None, loop.children, {**loop.attrs, "cursor_bind": start}
     checker.stmt(n)

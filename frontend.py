@@ -1232,14 +1232,14 @@ class Checker:
                 else:
                     self.records[n.value] = n
                     if n.kind == "context": self.contexts[n.value] = n
+        from traits import index
+        index(self)
         from mut_returns import place_function
-        for fn in [fn for fn in self.functions.values() if fn.attrs.get("mut_return")]:
+        for fn in [fn for fn in self.functions.values() if fn.attrs.get("mut_return") and fn.children]:
             try: self.place_functions[fn.value] = place_function(self, fn)
             except Fault as error: self.diagnostics.append(error.diagnostic)
             del self.functions[fn.value]
-            self.program.children.remove(fn)
-        from traits import index
-        index(self)
+            if fn in self.program.children: self.program.children.remove(fn)
         foreign_symbols = {}
         for fn in self.functions.values():
             if not fn.attrs.get("foreign"):
@@ -1515,8 +1515,12 @@ class Checker:
             init = n.children[0]
             if (init.kind == "prefix" and init.value == "mut") or n.attrs.get("alias_mutable"):
                 returned = None
-                if (init.kind == "prefix" and init.children[0].kind == "call" and init.children[0].children[0].kind == "name"
-                        and init.children[0].children[0].value in self.place_functions):
+                call = init.children[0] if init.kind == "prefix" else None
+                if call is not None and call.kind == "call" and call.children[0].kind == "member" and self.trait_dispatch:
+                    from traits import resolve_call
+                    resolve_call(self, call)
+                if (call is not None and call.kind == "call" and call.children[0].kind == "name"
+                        and call.children[0].value in self.place_functions):
                     from mut_returns import expand
                     returned = expand(self, n, init)
                 self.check_alias_bind(n, init)
