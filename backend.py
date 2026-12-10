@@ -275,11 +275,17 @@ class CBackend(NativeBoundsFacts):
         if n.kind == "index":
             base, index = n.children
             raw = self.byte_storage(base)
+            fixed = self.ty(base).name == "array" and self.proven_array_index(index, self.ty(base).size)
             if raw is not None:
                 idx = self.expr(index)
+                if fixed:
+                    return f"{raw}[(uni_u64){idx}]"
                 checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(raw, self.ty(base))})")
                 return f"{raw}[{checked}]"
             value = self.base_place(base)
+            if fixed:
+                # A literal or a guard keeps the index below the array size.
+                return f"({value}).data[(uni_u64){self.expr(index)}]"
             if index.kind == "binary" and self.proven_element_index(base, index):
                 # `i + k < len` holds, so the addition cannot overflow either.
                 name, offset = index.children

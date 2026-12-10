@@ -101,10 +101,20 @@ class NativeBoundsFacts:
         if binding in getattr(self, "address_taken", ()):
             return frozenset()
         k = step.value
-        if n.value == "+=":
-            return frozenset((view, index, j - k) for view, index, j in self.proven
-                             if index == binding and j >= k)
-        return frozenset((view, index, j + k) for view, index, j in self.proven if index == binding)
+        facts = set()
+        for view, index, j in self.proven:
+            if index != binding:
+                continue
+            if isinstance(view, tuple):
+                # `i < L` survives a step down, or a zero step.
+                if n.value == "-=" or k == 0:
+                    facts.add((view, index, j))
+            elif n.value == "+=":
+                if j >= k:
+                    facts.add((view, index, j - k))
+            else:
+                facts.add((view, index, j + k))
+        return frozenset(facts)
 
     def drop_written_facts(self, n):
         """Forget facts whose index `n` may write; returns the facts kept."""
@@ -153,8 +163,6 @@ class NativeBoundsFacts:
 
     def guard_facts(self, condition, holds=True):
         """Facts that hold while `condition` is true (or false, with holds off)."""
-        if not self.stable_views:
-            return frozenset()
         memory = _analysis()
         facts = memory.bound_facts(condition, self.stable_views, self.remaining_views, holds=holds)
         return frozenset(facts)
@@ -193,7 +201,7 @@ class NativeBoundsFacts:
 
     def note_short_circuit(self, n):
         """Record facts for the right operand of `a and b` / `a or b`."""
-        if n.value not in {"and", "or"} or not self.stable_views:
+        if n.value not in {"and", "or"}:
             return
         left, right = n.children
         if n.value == "and":
@@ -210,6 +218,27 @@ class NativeBoundsFacts:
         if extra is not None:
             self.operand_facts = {key: value for key, value in self.operand_facts.items() if key != id(operand)}
         return extra
+
+    def proven_array_index(self, index, size):
+        """True when `index` is below a fixed array's `size`.
+
+        A literal below the size, or a usize `i` or `i + k` with a fact
+        `i < L` from a guard such that L + k <= size."""
+        if index.kind == "literal":
+            return type(index.value) is int and 0 <= index.value < size
+        if index.kind == "name":
+            name, offset = index, 0
+        elif (index.kind == "binary" and index.value == "+" and index.children[0].kind == "name"
+              and index.children[1].kind == "literal" and type(index.children[1].value) is int):
+            name, offset = index.children[0], index.children[1].value
+        else:
+            return False
+        if (not self.proven or name.attrs.get("resolved") is None or name.attrs["resolved"].name != "usize"
+                or offset < 0 or name.attrs.get("binding") in getattr(self, "address_taken", ())):
+            return False
+        binding = name.attrs.get("binding")
+        return any(isinstance(fact[0], tuple) and fact[0][0] == "limit" and fact[1] == binding
+                   and fact[0][1] + offset <= size for fact in self.proven)
 
     def proven_element_index(self, base, index):
         """True when a fact puts `index` below the length of the view `base`.
