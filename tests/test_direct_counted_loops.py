@@ -88,12 +88,12 @@ class CountedLoopTests(unittest.TestCase):
         backend = DirectWasmBackend(self.ir, inline_calls=False)
         binary, _ = backend.generate()
         _, blocks, _ = profile.instrument(binary, backend.stack_global)
-        expected = {'skip': 1, 'total': 2, 'late': 2, 'reversed': 1, 'moved': 1, 'header': 4, 'ahead': 3, 'beyond': 5}
+        expected = {'skip': 1, 'total': 2, 'late': 2, 'reversed': 1, 'moved': 1, 'header': 3, 'ahead': 3, 'beyond': 5}
         found = {name: sum(block['classes']['trap_guard'] for block in blocks
                            if block['function'] == backend.functions[name]) for name in expected}
         # skip keeps only its addition check, total only its two additions;
         # late, reversed and moved keep their index check. header keeps its
-        # subtraction and three additions, ahead its three additions; beyond
+        # subtraction and two additions (two widened bytes cannot overflow u32), ahead its three additions; beyond
         # (one index past its proof) keeps the index addition and bound.
         self.assertEqual(found, expected)
 
