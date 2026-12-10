@@ -260,7 +260,7 @@ BYTEBUF_INTRINSICS = BYTEBUF_MUTATION_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS
     "bytebuf_with_capacity", "bytebuf_with_capacity_in", "bytebuf_into_bytes",
 }
 RESERVED_DECLARATIONS = TYPES | {"key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "sqrt", "context",
-                                 "wrapping_add", "wrapping_mul", "load_u64_le", "count_trailing_zeros", "count_leading_zeros",
+                                 "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "count_trailing_zeros", "count_leading_zeros",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations", "identity_token",
                                  "buffer_capacity", "Buffer", "read_stdin", "write_stdout",
                                  "view", "IO"} | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
@@ -1810,13 +1810,13 @@ class Checker:
             if len(args) != 1: self.fail("E108", f"{name} expects one u64 operand", n)
             self.expect_type(Ty("u64"), self.value_expr(args[0]), args[0])
             return Ty("u32")
-        if name == "load_u64_le":
-            # An unaligned little-endian word read; traps unless at + 8 <= bytes.len.
-            if len(args) != 2: self.fail("E108", "load_u64_le expects a []u8 slice and a usize offset", n)
+        if name in {"load_u64_le", "load_u32_le"}:
+            # An unaligned little-endian read; traps unless at + width <= bytes.len.
+            if len(args) != 2: self.fail("E108", f"{name} expects a []u8 slice and a usize offset", n)
             if self.value_expr(args[0]) != Ty("slice", Ty("u8")):
-                self.fail("E108", "load_u64_le expects a []u8 slice", args[0])
+                self.fail("E108", f"{name} expects a []u8 slice", args[0])
             self.expect_type(Ty("usize"), self.value_expr(args[1]), args[1])
-            return Ty("u64")
+            return Ty("u64" if name == "load_u64_le" else "u32")
         if name in {"print", "assert", "assert_eq", "fail", "sqrt"}:
             types = [self.value_expr(a) for a in args]
             if any(borrowed_type(t) for t in types):

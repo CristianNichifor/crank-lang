@@ -108,13 +108,15 @@ stable. These rules are conservative: disjoint indices are not proven independen
 
 ### Hash primitives
 
-Three intrinsics exist for hashing and are the only integer operations that
+Four intrinsics exist for hashing and are the only integer operations that
 do not trap on overflow. `wrapping_add(a: u64, b: u64) -> u64` and
 `wrapping_mul(a: u64, b: u64) -> u64` compute modulo 2^64.
 `load_u64_le(bytes: []u8, at: usize) -> u64` reads eight bytes at any
 alignment as a little-endian word and traps unless `at + 8 <= bytes.len`.
 `count_trailing_zeros(x: u64) -> u32` and `count_leading_zeros(x: u64) -> u32`
 count zero bits from the low and the high end; both return 64 for zero.
+`load_u32_le(bytes: []u8, at: usize) -> u32` reads four bytes the same way
+and traps unless `at + 4 <= bytes.len`.
 The operands are exactly `u64`, `[]u8` and `usize`; all four backends
 agree on every result and trap.
 

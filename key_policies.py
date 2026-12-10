@@ -2,7 +2,7 @@
 from frontend import BOOL, VOID, Fault, Node, Ty, expression_children, type_operand
 
 INTRINSICS = frozenset({'key_hash', 'key_equal', 'key_policy_check'})
-PURE_INTRINSICS = frozenset({'assert', 'assert_eq', 'fail', 'sqrt', 'wrapping_add', 'wrapping_mul', 'load_u64_le', 'count_trailing_zeros', 'count_leading_zeros', 'view'})
+PURE_INTRINSICS = frozenset({'assert', 'assert_eq', 'fail', 'sqrt', 'wrapping_add', 'wrapping_mul', 'load_u64_le', 'load_u32_le', 'count_trailing_zeros', 'count_leading_zeros', 'view'})
 
 
 def parse_declaration(parser, token):
