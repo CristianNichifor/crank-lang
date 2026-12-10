@@ -18,6 +18,8 @@ from subprocess import run
 from tempfile import NamedTemporaryFile
 import threading
 
+COMPILER_ROOT = Path(__file__).resolve().parent
+
 
 FORMAT = "unified.native-objects.v1"
 TOOL_ENV = ("PATH", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH",
@@ -148,9 +150,14 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
     canonical_cache = output / ".native-cache"
     cache = Path(cache_output) / ".native-cache" if cache_output is not None else canonical_cache
     cache.mkdir(parents=True, exist_ok=True)
+    # Paths in debug info and __FILE__ are made relative to the output
+    # directory and the compiler root, so the same source built from two
+    # checkout or output paths gives byte-identical objects and links.
     command = [arg for arg in command if not arg.startswith("-fdebug-prefix-map=")]
-    command += ["-fPIC", f"-fdebug-prefix-map={canonical_cache}={output}"]
-    compile_command = [*command[:-1], f"-fdebug-prefix-map={cache}={output}"]
+    command += ["-fPIC", "-fdebug-compilation-dir=.",
+                f"-ffile-prefix-map={COMPILER_ROOT}=.", f"-ffile-prefix-map={output}=.",
+                f"-ffile-prefix-map={canonical_cache}=.native-cache"]
+    compile_command = [*command[:-1], f"-ffile-prefix-map={cache}=.native-cache"]
     header_text = ("#ifdef UNI_NATIVE_RUNTIME\n"
                    '#define UNI_RUNTIME_STORAGE __attribute__((visibility("hidden")))\n'
                    '#else\n#define UNI_RUNTIME_STORAGE extern __attribute__((visibility("hidden")))\n'
@@ -228,7 +235,9 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
                 entries.append(entry)
                 if reused:
                     continue
-                source_path = cache / (key + ".c")
+                # The key covers absolute paths; the unit is named by its source
+                # digest, which objects record, so they do not depend on paths.
+                source_path = cache / (sha256(source.encode()).hexdigest() + ".c")
                 entry["source"], entry["source_existed"] = source_path, source_path.exists()
                 write_atomic(source_path, source)
                 del source

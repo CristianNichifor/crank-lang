@@ -1840,6 +1840,12 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         wasm_command = [*common, "--target=wasm32", "-ffreestanding", "-fno-builtin", "-nostdlib",
                         "-Wl,--no-entry", "-Wl,--export-memory",
                         *(f'-Wl,--export={v["symbol"]}' for v in manifest.values())]
+        # Debug paths are relative, as for native objects, so the module does
+        # not depend on the checkout or output path.
+        wasm_command = [arg for arg in wasm_command if not arg.startswith("-fdebug-prefix-map=")]
+        wasm_command += ["-fdebug-compilation-dir=.",
+                         f"-ffile-prefix-map={Path(__file__).resolve().parent}=.",
+                         f"-ffile-prefix-map={output}=."]
         if emitter.region_only and wasm_memory_pages is None:
             wasm_command.append("-Wl,--no-growable-memory")
         if wasm_memory_pages is not None:

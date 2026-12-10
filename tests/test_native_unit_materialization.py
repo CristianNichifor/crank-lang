@@ -88,12 +88,15 @@ class NativeUnitMaterializationTests(unittest.TestCase):
                     include + "int main(void) { return alpha() + zeta() - 3; }\n",
                 ]
                 for unit, source in zip(receipt["units"], expected_sources):
-                    self.assertEqual((output / ".native-cache" / (unit["key"] + ".c")).read_text(), source)
+                    digest = native_build.sha256(source.encode()).hexdigest()
+                    self.assertEqual((output / ".native-cache" / (digest + ".c")).read_text(), source)
                     expected_key = native_build.content_key({
                         "base": {
                             "format": native_build.FORMAT,
-                            "command": ["cc", "-o", "program", "-fPIC",
-                                        f"-fdebug-prefix-map={output / '.native-cache'}={output}"],
+                            "command": ["cc", "-o", "program", "-fPIC", "-fdebug-compilation-dir=.",
+                                        f"-ffile-prefix-map={native_build.COMPILER_ROOT}=.",
+                                        f"-ffile-prefix-map={output}=.",
+                                        f"-ffile-prefix-map={output / '.native-cache'}=.native-cache"],
                             "tool": {"tool": "test"}, "link": {"options": []},
                             "dependencies": [],
                         },
