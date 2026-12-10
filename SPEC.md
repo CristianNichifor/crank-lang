@@ -911,16 +911,22 @@ fn make_adder(space: mut Arena, k: i32) -> !own fn(i32) -> i32 {
 - Drop: the environment drops its `move` captures exactly once, in capture
   order, when the last owner of the value goes out of scope.
 
-Lowering is closed-world defunctionalisation on the checked source tree, so
-every backend sees ordinary records, enums, `match` and direct calls and
-no backend has closure-specific code: each `own fn` signature becomes an
-enum whose variants are its closure literals, each environment a record of
-its captures, each body a function taking the captures before its
-parameters, each creation a function that reserves the environment's size
-from the arena and builds the variant, and each call a `match` over the
-signature's variants. The checker runs a probe pass and a check of the
-rewritten program only when the program uses `closure_in` or `own fn`;
-other programs are checked once and compile unchanged.
+Lowering is done on the checked source tree, so every backend sees ordinary
+records, enums, arena buffers, `match` and direct calls and no backend has
+closure-specific code. The value is a code word and an environment handle:
+each `own fn` signature becomes an enum whose tag selects the closure
+literal and whose payload is a one-element `Buffer` of the literal's
+environment record, reserved from the `closure_in` arena, so the value's
+size does not depend on any environment. Each body is a function taking the
+captures before its parameters; each creation reserves and fills the
+environment and builds the variant; each call dispatches on the code word
+and calls the body directly. A whole-program flow pass finds the literals
+that can reach each call site (through bindings, moves, returns and `own
+fn` parameters); a site reached by at most four calls a dispatcher that
+handles only those directly, so one literal costs a tag compare and an
+inlinable call. The checker runs a probe pass and a check of the rewritten
+program only when the program uses `closure_in` or `own fn`; other programs
+are checked once and compile unchanged.
 
 - Origin: an `own fn` local's origin is every arena named in its
   initialiser (the `closure_in` arena, or an `Arena` argument of the call
@@ -929,7 +935,8 @@ other programs are checked once and compile unchanged.
 
 Not yet enforced: E230 across branches and loops is approximated by source
 order, and an arena moved or destroyed (rather than reset) is not tracked;
-the environment is stored inline, so neither is a memory-safety hole today.
+the environment is an arena-rooted buffer, so arena provenance (reset and
+destruction with live dependent owners) still rejects a dangling environment.
 
 ## Concrete generic data
 
