@@ -713,14 +713,45 @@ class MemoryEmitter(FunctionEmitter):
         result = self.slot(ty)
         return self.write_failure(result, ty, message) + result
 
+    def immutable_bindings(self):
+        """Bindings whose storage nothing writes while they are in scope:
+        immutable lets and parameters whose address is never taken."""
+        found = self.__dict__.get("immutable_binding_set")
+        if found is None:
+            found = {p.attrs["binding"] for p in self.params
+                     if not p.attrs["mutable"] and p.attrs["binding"] not in self.address_taken}
+            pending = list(self.fn.children)
+            while pending:
+                node = pending.pop()
+                if (node.kind == "bind" and not node.attrs.get("mutable") and not node.attrs.get("borrow_alias")
+                        and "binding" in node.attrs and node.attrs["binding"] not in self.address_taken):
+                    found.add(node.attrs["binding"])
+                pending.extend(expression_children(node))
+                pending.extend(node.attrs.get("body", ()))
+                pending.extend(node.attrs.get("else", ()))
+            self.immutable_binding_set = found
+        return found
+
+    def compared_operand(self, n, settled):
+        """The address equality reads for operand `n`.
+
+        A named aggregate is read where it lies when nothing can write it
+        before the comparison: it is the last operand evaluated (`settled`),
+        or an immutable binding."""
+        if n.kind == "name" and is_aggregate(n.attrs["resolved"]):
+            storage = self.name_storage(n.value)
+            if not isinstance(storage, int) and (settled or n.attrs.get("binding") in self.immutable_bindings()):
+                return storage
+        return self.expr(n)
+
     def equal_values(self, left, right, node):
         left_type, right_type = left.attrs["resolved"], right.attrs["resolved"]
-        code = self.expr(left)
-        if left_type.name == "error":
+        code = self.compared_operand(left, False)
+        if left_type.name == "error" and right_type != left_type:
             code += self.expression_as(right, left_type)
             right_type = left_type
         else:
-            code += self.expr(right)
+            code += self.compared_operand(right, True)
         return code + call(self.backend.equality(left_type, right_type, node))
 
     def ires_finish(self, publish, failed):
