@@ -150,11 +150,25 @@ overlap. A design takes new codes only from its own range.
 | E280-E289 | sticky allocation (`docs/design-sticky-alloc`) | none | withdrawn: owner decision "one failure rule" drops deferred failure |
 | E290-E299 | collection imports (`feat/collections`) | E290-E295 | new |
 | E300-E309 | concurrency (D4, `docs/concurrency-design`) | E300-E308 | new; replaces E250-E269 |
-| E310-E319, W310-W319 | typed errors (TE, `docs/typed-errors-design`) | E310-E317, W310 | new |
-| E320-E329 | interop: Wasm imports, foreign inputs, vendor packages (D5, `docs/interop-design`) | E320-E324 | new; moved from E310-E319, which typed errors owns |
-| E800-E819 | packages and tooling (D6) | E801-E805 | none |
+| E310-E319, W310-W319 | typed errors (TE, `docs/typed-errors-design`) | E310-E317, W310, W311 | new |
+| E320-E329 | interop: Wasm imports, foreign inputs, vendor packages (D5, `docs/interop-design`) | E320-E324 | new; moved from E310-E319, which typed errors owns. D5 also holds E213-E219 |
+| E330-E339, W330-W339 | cleanup (`docs/cleanup-design`) | E330-E334, W330 | new |
+| E340-E349, W340-W349 | text formatting (`docs/text-format-design`) | E340-E345, W340 | new |
+| E350-E359 | free | none | unassigned |
+| E360-E369, W360-W369 | generics and function values (`docs/generics-design`) | E360-E364, W360, W361 | new |
+| E370-E379, W370-W379 | unsafe model (`docs/unsafe-model-design`) | E370-E378, W370 | new |
+| E380-E389, W380-W389 | numerics (`docs/numerics-design`) | E380-E388, W380 | new |
+| E390-E399 | iteration | none yet | reserved |
+| E700-E719, W700 | language gaps (`docs/language-gaps`) | E700-E712, E715-E719, W700 | new; E713 and E714 are stored views (D2, `feat/stored-views`) |
+| E713-E714 | stored views (D2, `feat/stored-views`) | E713, E714 | new; with E245 |
+| E720-E739 | kernel suitability (`docs/kernel-suitability`) | E720-E730 | new |
+| E740-E749 | resource profiles | none yet | reserved |
+| E750-E751 | trap handler (`docs/language-gaps` 4.6) | E750, E751 | new; moved from E713-E714 |
+| E800-E819 | packages and tooling (D6, `docs/tooling-design`) | E801-E815 | none |
 | E900-E909 | self-hosted compiler limits | E900 | none |
+| R011 | stack overflow trap (`docs/language-gaps` 4.6) | R011 | new |
 | R020-R029 | superseded D4 concurrency traps | none | **superseded**; the new D4 has no deadlock trap (no channels) |
+| R030-R039 | unsafe model raw access traps (`docs/unsafe-model-design`) | R030-R035 | new; moved from R020-R025, which the superseded D4 used |
 
 | Design | Codes |
 | --- | --- |
