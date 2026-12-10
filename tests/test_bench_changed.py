@@ -55,6 +55,17 @@ class EditReuseTests(unittest.TestCase):
         self.assertEqual(seen[0], seen[1])
 
 
+class ConfigCountTests(unittest.TestCase):
+    def test_structural_counts_become_evidence(self):
+        counts = {'baseline': {'input': 'small', 'summary': {'key_hashes': 10, 'entries': 4}},
+                  'candidate': {'input': 'small', 'summary': {'key_hashes': 8, 'entries': 4}}}
+        evidence = {item['key']: item for item in bench_changed.config_counts_evidence(counts)}
+        self.assertEqual(evidence['small key_hashes']['base'], 10)
+        self.assertFalse(evidence['small key_hashes']['same'])
+        self.assertTrue(evidence['small entries']['same'])
+        self.assertEqual(bench_changed.config_counts_evidence({}), [])
+
+
 class CountGateTests(unittest.TestCase):
     def evidence(self, base, cand, key='direct executed total'):
         return [{'suite': 'direct-wasm', 'key': key, 'base': base, 'candidate': cand, 'same': base == cand}]
