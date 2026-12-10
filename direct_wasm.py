@@ -18,6 +18,7 @@ from wasm_abi import SCALARS, is_aggregate, signature, align, STACK_TOP, MEMORY_
 from backend_cleanup import DestructionPlans
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
                               has_wasm_evidence, prepare_freestanding, validate_profile, validate_wasm_memory_pages,
+                              validate_memory_limit, resolve_wasm_memory_pages, memory_limit_pages, static_pages,
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
                               write_profile_evidence)
 import wasm_numeric
@@ -30,7 +31,7 @@ IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "read_ho
 
 
 class DirectWasmBackend:
-    def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None, fuse_try_push=True,
+    def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None, memory_limit=None, fuse_try_push=True,
                  inline_numeric=True, elide_frames=True, inline_calls=True, _owned_lowering=False):
         from frontend import reject_foreign_features
         reject_foreign_features(checker.program if not hasattr(checker, "exports") else checker, "Direct Wasm")
@@ -66,6 +67,7 @@ class DirectWasmBackend:
             verify_ir(self.ir)
         self.profile = profile
         self.wasm_memory_pages = wasm_memory_pages
+        self.memory_limit = memory_limit
         self.reachability = None
         if profile == "freestanding":
             self.ir, self.reachability = prepare_freestanding(self.ir)
@@ -159,7 +161,8 @@ class DirectWasmBackend:
         arena_table = self.arena_table if self.arena_enabled else None
         heap_base = align(self.pool_end)
         self.allocator = (install_region_allocator(self.module, arena_table) if self.region_only
-                          else install_allocator(self.module, heap_base, arena_table=arena_table))
+                          else install_allocator(self.module, heap_base, arena_table=arena_table,
+                                                 memory_limit=self.memory_limit))
 
     def validate(self):
         statements = {"bind", "destructure", "assign", "return", "expr", "with", "defer", "drop", "if", "while", "for", "break", "continue"}
@@ -283,6 +286,9 @@ class DirectWasmBackend:
             # Intern formatting data and declare imports before fixing the heap base
             # and reserving indices for allocator, I/O and language functions.
             install_io_imports(self)
+        if self.memory_limit is not None:
+            # Static data ends at pool_end, above the stack below STACK_TOP.
+            self.wasm_memory_pages = memory_limit_pages(self.memory_limit, static_pages(align(self.pool_end)))
         if self.memory or self.wasm_memory_pages is not None:
             pages = max(MEMORY_PAGES, (self.pool_end + WASM_PAGE_BYTES - 1) // WASM_PAGE_BYTES)
             maximum = None if self.needs_allocator and not self.region_only else pages
@@ -805,15 +811,18 @@ class FunctionEmitter:
         self.backend.fail(n, f"unsupported statement {k}")
 
 
-def build(checker, output, *, profile="hosted", wasm_memory_pages=None, fuse_try_push=True,
+def build(checker, output, *, profile="hosted", wasm_memory_pages=None, memory_limit=None, fuse_try_push=True,
           _owned_lowering=False):
     validate_profile(profile, "wasm")
     validate_wasm_memory_pages(wasm_memory_pages, "wasm")
-    emitter = DirectWasmBackend(checker, profile=profile, wasm_memory_pages=wasm_memory_pages,
+    validate_memory_limit(memory_limit)
+    wasm_memory_pages = resolve_wasm_memory_pages(wasm_memory_pages, memory_limit, "wasm")
+    emitter = DirectWasmBackend(checker, profile=profile, wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit,
                                 fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering)
     from compiler_profile import phase
     with phase("Direct Wasm emission"):
         binary, manifest = emitter.generate()
+    wasm_memory_pages = emitter.wasm_memory_pages
     if profile == "freestanding":
         profile_verified = verify_freestanding_wasm(binary, fixed_memory=emitter.region_only)
     if wasm_memory_pages is not None:
