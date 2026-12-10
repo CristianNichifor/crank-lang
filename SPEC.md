@@ -800,7 +800,7 @@ traps R004 when `id_index(id) >= slab.len`. This is observable today only
 for an id that outlives `slab_clear` or that indexes a different slab of
 the same element type; both trap or read a live element of the indexed slab,
 never memory outside it. The brand rules H1 to H7 of
-[docs/HANDLES-DESIGN.md](docs/HANDLES-DESIGN.md) are not implemented: no
+docs/HANDLES-DESIGN.md (branch `docs/design-handles`) are not implemented: no
 proof is recorded, so "Proven check elision" lists no slab entry and no
 backend removes this check.
 
