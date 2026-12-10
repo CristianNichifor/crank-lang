@@ -34,6 +34,7 @@ export type CheckResult {
 type Binding {
     name_token: usize
     type_code: u8
+    mutable: bool
 }
 
 type Function {
@@ -49,6 +50,11 @@ type Checker {
     node_types: List(u8)
     return_type: u8
     unsupported: bool
+    // Enclosing while/for loops and nested blocks of the statement being
+    // checked: break needs a loop, and a binding in a nested block leaves
+    // scope at its closing brace.
+    loop_depth: usize
+    block_depth: usize
 }
 
 fn resolve(ck: mut Checker, index: usize, code: u8) {
@@ -327,11 +333,13 @@ fn statement(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
         let checked = try expect_type(source, tokens, nodes, edges, mut ck, want, got, init)
         if checked == 0 { return }
         if local_declared(source, tokens, mut ck, n.token_index) {
+            // Shadowing rules inside nested blocks are not ported: fall back.
+            if ck.block_depth > 0 { try report(mut ck, 900, n.token_index); return }
             try report(mut ck, 104, n.token_index)
             return
         }
         resolve(mut ck, index, want)
-        try push(Binding, mut ck.locals, Binding { name_token: n.token_index, type_code: want })
+        try push(Binding, mut ck.locals, Binding { name_token: n.token_index, type_code: want, mutable: n.value_code == 1 })
         return
     }
     if n.kind == 5 {
@@ -346,7 +354,104 @@ fn statement(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
         try expect_type(source, tokens, nodes, edges, mut ck, want, got, value)
         return
     }
+    if n.kind == 12 { try assignment(source, tokens, nodes, edges, mut ck, index); return }
+    if n.kind == 13 or n.kind == 14 {
+        // Conditions must be bool; a mistyped condition's E-code is not
+        // ported, so it falls back instead of guessing a diagnostic.
+        let condition = edges[n.first_child]
+        let got = try expr(source, tokens, nodes, edges, mut ck, condition)
+        if got == 0 { return }
+        if got != 9 { try report(mut ck, 900, n.token_index); return }
+        if n.kind == 14 { ck.loop_depth += 1 }
+        try block(source, tokens, nodes, edges, mut ck, edges[n.first_child + 1])
+        if n.kind == 14 { ck.loop_depth -= 1 }
+        if n.child_count == 3 { try block(source, tokens, nodes, edges, mut ck, edges[n.first_child + 2]) }
+        return
+    }
+    if n.kind == 16 { try range_loop(source, tokens, nodes, edges, mut ck, index); return }
+    if n.kind == 17 {
+        if ck.loop_depth == 0 { try report(mut ck, 900, n.token_index) }
+        return
+    }
     try report(mut ck, 900, n.token_index)
+    return
+}
+
+// Statements of a nested block; its bindings go out of scope at the end.
+fn block(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+         ck: mut Checker, index: usize) -> !void {
+    let n = nodes[index]
+    let saved = len(Binding, mut ck.locals)
+    ck.block_depth += 1
+    mut i: usize = 0
+    while i < n.child_count {
+        try statement(source, tokens, nodes, edges, mut ck, edges[n.first_child + i])
+        i += 1
+    }
+    ck.block_depth -= 1
+    while len(Binding, mut ck.locals) > saved { let dropped = try pop(Binding, mut ck.locals) }
+    return
+}
+
+fn find_local(source: []u8, tokens: []Token, ck: mut Checker, name_token: usize) -> usize {
+    mut i: usize = 0
+    for binding in as_slice(Binding, ck.locals) {
+        if same_spelling(source, tokens, binding.name_token, name_token) { return i }
+        i += 1
+    }
+    return 18446744073709551615
+}
+
+// name = value and the compound forms. Only a mut local is assignable here;
+// every other target (parameters, immutable lets, unknown names, non-name
+// targets) falls back, as do compound operators on bool.
+fn assignment(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+              ck: mut Checker, index: usize) -> !void {
+    let n = nodes[index]
+    let target = edges[n.first_child]
+    let value = edges[n.first_child + 1]
+    if nodes[target].kind != 8 { try report(mut ck, 900, n.token_index); return }
+    let found = find_local(source, tokens, mut ck, nodes[target].token_index)
+    if found == 18446744073709551615 { try report(mut ck, 900, n.token_index); return }
+    let locals = as_slice(Binding, ck.locals)
+    let binding = locals[found]
+    if !binding.mutable { try report(mut ck, 900, n.token_index); return }
+    let want = binding.type_code
+    if n.value_code != 1 and !numeric(want) { try report(mut ck, 900, n.token_index); return }
+    resolve(mut ck, target, want)
+    let got = try expr(source, tokens, nodes, edges, mut ck, value)
+    if got == 0 { return }
+    try expect_type(source, tokens, nodes, edges, mut ck, want, got, value)
+    return
+}
+
+// for name in low..high { ... } over one integer type. A literal end takes
+// the other end's type. The loop variable is an immutable binding scoped to
+// the body; 'for mut' falls back.
+fn range_loop(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+              ck: mut Checker, index: usize) -> !void {
+    let n = nodes[index]
+    if n.value_code == 1 { try report(mut ck, 900, n.token_index); return }
+    let low = edges[n.first_child]
+    let high = edges[n.first_child + 1]
+    let low_type = try expr(source, tokens, nodes, edges, mut ck, low)
+    let high_type = try expr(source, tokens, nodes, edges, mut ck, high)
+    if low_type == 0 or high_type == 0 { return }
+    mut want = low_type
+    if nodes[low].kind == 6 { want = high_type }
+    if !numeric(want) or floating(want) { try report(mut ck, 900, n.token_index); return }
+    let low_checked = try expect_type(source, tokens, nodes, edges, mut ck, want, low_type, low)
+    if low_checked == 0 { return }
+    let high_checked = try expect_type(source, tokens, nodes, edges, mut ck, want, high_type, high)
+    if high_checked == 0 { return }
+    if local_declared(source, tokens, mut ck, n.aux_token_index) { try report(mut ck, 900, n.token_index); return }
+    resolve(mut ck, index, want)
+    let saved = len(Binding, mut ck.locals)
+    try push(Binding, mut ck.locals, Binding { name_token: n.aux_token_index, type_code: want, mutable: false })
+    ck.loop_depth += 1
+    try block(source, tokens, nodes, edges, mut ck, edges[n.first_child + 2])
+    ck.loop_depth -= 1
+    while len(Binding, mut ck.locals) > saved { let dropped = try pop(Binding, mut ck.locals) }
     return
 }
 
@@ -371,16 +476,20 @@ fn check_function(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
         }
         // A parameter Fault ends the whole function's check, body included.
         if duplicate { try report(mut ck, 104, param.token_index); return }
-        try push(Binding, mut ck.params, Binding { name_token: param.token_index, type_code: param.type_code })
+        try push(Binding, mut ck.params, Binding { name_token: param.token_index, type_code: param.type_code, mutable: false })
         i += 1
     }
     mut returns = false
+    mut nested = false
     while i < n.child_count {
         let body_node = edges[n.first_child + i]
         if nodes[body_node].kind == 5 { returns = true }
+        // Whether a branch or loop counts as returning (E105) is not ported.
+        if nodes[body_node].kind == 13 or nodes[body_node].kind == 14 or nodes[body_node].kind == 16 { nested = true }
         try statement(source, tokens, nodes, edges, mut ck, body_node)
         i += 1
     }
+    if n.type_code != 11 and !returns and nested { try report(mut ck, 900, n.token_index); return }
     if n.type_code != 11 and !returns { try report(mut ck, 105, n.token_index) }
     return
 }
@@ -392,7 +501,7 @@ export fn check(source: []u8, tokens: []Token, parsed: ref ParseResult) -> !Chec
     mut ck = Checker { functions: try with_capacity(Function, 16),
         params: try with_capacity(Binding, 8), locals: try with_capacity(Binding, 16),
         diagnostics: try with_capacity(Diagnostic, 4), node_types: try with_capacity(u8, nodes.len),
-        return_type: 11, unsupported: false }
+        return_type: 11, unsupported: false, loop_depth: 0, block_depth: 0 }
     for node in nodes { try push(u8, mut ck.node_types, node.type_code) }
     let program = nodes[parsed.root]
     // Declarations first, like frontend.Checker.check: reserved and
@@ -419,6 +528,6 @@ export fn check(source: []u8, tokens: []Token, parsed: ref ParseResult) -> !Chec
     let unsupported = ck.unsupported
     let Checker { functions: old_functions, params: old_params, locals: old_locals,
         diagnostics: diagnostics, node_types: node_types, return_type: old_return,
-        unsupported: old_unsupported } = move ck
+        unsupported: old_unsupported, loop_depth: old_loops, block_depth: old_blocks } = move ck
     return CheckResult { diagnostics: move diagnostics, node_types: move node_types, unsupported: unsupported }
 }
