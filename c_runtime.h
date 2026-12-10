@@ -224,14 +224,33 @@ static __attribute__((unused)) int uni_error_output(const uni_u8 *data, uni_u32 
 __attribute__((import_module("env"), import_name("monotonic_ns")))
 extern uni_i64 uni_host_monotonic_ns(void);
 static inline uni_i64 uni_monotonic_ns(void) { return uni_host_monotonic_ns(); }
+#elif defined(_WIN32) && !defined(UNI_FREESTANDING)
+/* Declared by hand so the runtime does not pull in windows.h; a LARGE_INTEGER
+   is a 64-bit integer in memory. */
+__declspec(dllimport) int __stdcall QueryPerformanceCounter(long long *count);
+__declspec(dllimport) int __stdcall QueryPerformanceFrequency(long long *frequency);
+static inline uni_i64 uni_monotonic_ns(void) {
+    long long count, frequency;
+    QueryPerformanceCounter(&count);
+    QueryPerformanceFrequency(&frequency);
+    /* Split so count * 1e9 does not overflow for long uptimes. */
+    return (uni_i64)(count / frequency) * 1000000000
+         + (uni_i64)((count % frequency) * 1000000000 / frequency);
+}
 #elif !defined(UNI_FREESTANDING)
 #include <time.h>
 #ifndef CLOCK_MONOTONIC /* -std=c11 hides the POSIX declarations */
 extern int clock_gettime(int, struct timespec *);
-#ifdef __APPLE__
+#if defined(__APPLE__)
 #define CLOCK_MONOTONIC 6
-#else
+#elif defined(__FreeBSD__) || defined(__DragonFly__)
+#define CLOCK_MONOTONIC 4
+#elif defined(__OpenBSD__) || defined(__NetBSD__)
+#define CLOCK_MONOTONIC 3
+#elif defined(__linux__)
 #define CLOCK_MONOTONIC 1
+#else
+#error "uni_monotonic_ns: no CLOCK_MONOTONIC value known for this platform"
 #endif
 #endif
 static inline uni_i64 uni_monotonic_ns(void) {
