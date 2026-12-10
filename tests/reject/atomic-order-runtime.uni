@@ -1,5 +1,5 @@
 // expect: E762
-import base.atomic.{Cell,Order,cell,load}
+import base.atomic.{Cell, Order, cell, load}
 fn main() -> i32 {
     let order = Order.relaxed()
     let c = cell(u64, 1)

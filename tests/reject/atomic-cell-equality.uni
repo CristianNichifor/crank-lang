@@ -1,5 +1,5 @@
 // expect: E764
-import base.atomic.{Cell,cell}
+import base.atomic.{Cell, cell}
 fn main() -> i32 {
     let c = cell(u64, 1)
     let d = cell(u64, 1)

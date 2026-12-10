@@ -264,7 +264,6 @@ export fn remove(comptime V: Type, map: mut Map(V), key: []u8) -> bool {
 // Growing an existing slab follows that slab's original domain; mixed domains
 // are permitted. These mirror the default table's growth and failure algorithm.
 
-
 fn empty_bucket_in(comptime V: Type, a: mut Allocator) -> !Bucket(V) {
     return Bucket(V) { items: try allocator_reserve(mut a, Entry(V), 0) }
 }

@@ -1,4 +1,4 @@
-import base.atomic.{Cell,Order,cell,load,store,swap,compare_exchange,wrapping_add}
+import base.atomic.{Cell, Order, cell, load, store, swap, compare_exchange, wrapping_add}
 
 fn main() -> i32 {
     mut flag = cell(bool, false)
