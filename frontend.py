@@ -1260,6 +1260,9 @@ class Checker:
         self.caps = []
         self.ret = VOID
         self.generics = set()
+        # Float widths (32, 64) some print call can reach, so a backend that
+        # compiles core/format_float in knows before lowering that it must.
+        self.printed_float_widths = set()
         self.integer_params = set()
         self.assumptions = []
         self.loop = 0
@@ -1521,6 +1524,20 @@ class Checker:
         if want.name == got.name == "array": return affine.as_affine(want.size) == affine.as_affine(got.size) and self.compatible(want.elem, got.elem)
         if want.name == "error": return self.compatible(want.elem, got)
         return False
+    def collect_float_widths(self, ty, widths, visiting=frozenset()):
+        """Add the float widths printing ty reaches; generic parameters add none."""
+        if ty.name in {"f32", "f64"}:
+            widths.add(int(ty.name[1:]))
+            return
+        if ty.name in {"array", "slice", "buffer"}:
+            self.collect_float_widths(ty.elem, widths, visiting)
+            return
+        if ty.name in _PRINTABLE_SCALARS or ty.name in self.generics or ty in visiting: return
+        declaration = self.nominal_declaration(ty)
+        if declaration is None: return
+        for field in declaration.children:
+            if field.attrs.get("type") not in (None, VOID):
+                self.collect_float_widths(field.attrs["type"], widths, visiting | {ty})
     def printable(self, ty, visiting=frozenset()):
         """All possible payloads must have a printer, not just the current variant."""
         if is_id(ty): return False  # An Id prints only through id_index.
@@ -2510,6 +2527,7 @@ class Checker:
                     if not self.printable(ty):
                         self.fail("E193", f"Cannot print {ty}; every field and variant payload must be printable", arg,
                                   "Handle error unions with try/catch, or match the enum and print its handled payload.")
+                    self.collect_float_widths(ty, self.printed_float_widths)
                 return VOID
             if name == "assert" and len(args) == 1: self.expect_type(BOOL, types[0], args[0]); return VOID
             if name == "assert_eq" and len(args) == 2:

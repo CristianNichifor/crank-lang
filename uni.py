@@ -316,6 +316,10 @@ def main():
                     if diagnostics:
                         raise ValueError("bundled module failed to check: " + diagnostics[0].render(source, args.file))
                     return checker
+                if checker.printed_float_widths:
+                    # Known from checking: lower and emit once, with the formatter in.
+                    from direct_wasm import FLOAT_FORMATTER_MODULE
+                    checker = recompile((FLOAT_FORMATTER_MODULE,))
                 artifacts, _ = build(checker, args.output, profile=args.profile,
                                      wasm_memory_pages=args.wasm_memory_pages,
                                      fuse_try_push=args.wasm_fuse_try_push is not False,
