@@ -1,4 +1,4 @@
-import core.bytebuf.{new,with_capacity,reserve,append_byte,append_slice,clear,into_bytes,len,capacity}
+import core.bytebuf.{new, with_capacity, reserve, append_byte, append_slice, clear, into_bytes, len, capacity}
 
 type Owned { header: ByteBuf, body: [2]ByteBuf }
 enum Choice { None, Some(Owned) }
@@ -18,78 +18,78 @@ fn lengths() -> !i32 {
     assert_eq(live_allocations(), 1)
     mut trace = 0
     let data = [3]u8 {17, 0, 255}
-    try append_slice(mut pieces[pick(mut trace)],tail(data,mut trace,true))
-    assert_eq(trace,12)
-    assert_eq(len(mut pieces[1]),0)
-    try append_slice(mut pieces[pick(mut trace)],tail(data,mut trace,false))
-    assert_eq(trace,1212)
-    assert_eq(bytebuf_capacity(pieces[1]),12)
-    assert(reserve(mut pieces[1],18446744073709551615)==allocation_error())
-    assert_eq(bytebuf_len(pieces[1]),2)
-    try append_byte(mut pieces[0],22)
-    assert_eq(capacity(mut pieces[0]),8)
-    try reserve(mut pieces[0],8)
-    assert_eq(capacity(mut pieces[0]),16)
+    try append_slice(mut pieces[pick(mut trace)], tail(data, mut trace, true))
+    assert_eq(trace, 12)
+    assert_eq(len(mut pieces[1]), 0)
+    try append_slice(mut pieces[pick(mut trace)], tail(data, mut trace, false))
+    assert_eq(trace, 1212)
+    assert_eq(bytebuf_capacity(pieces[1]), 12)
+    assert(reserve(mut pieces[1], 18446744073709551615) == allocation_error())
+    assert_eq(bytebuf_len(pieces[1]), 2)
+    try append_byte(mut pieces[0], 22)
+    assert_eq(capacity(mut pieces[0]), 8)
+    try reserve(mut pieces[0], 8)
+    assert_eq(capacity(mut pieces[0]), 16)
     clear(mut pieces[0])
-    assert_eq(bytebuf_len(pieces[0]),0)
-    assert_eq(bytebuf_capacity(pieces[0]),16)
+    assert_eq(bytebuf_len(pieces[0]), 0)
+    assert_eq(bytebuf_capacity(pieces[0]), 16)
     return trace
 }
 fn finish_dirty() -> !Buffer(u8) {
-    mut bytes=try with_capacity(32)
-    try append_slice(mut bytes,[5]u8{4,5,6,7,8})
+    mut bytes = try with_capacity(32)
+    try append_slice(mut bytes, [5]u8 {4, 5, 6, 7, 8})
     clear(mut bytes)
-    try append_slice(mut bytes,[2]u8{0,255})
+    try append_slice(mut bytes, [2]u8 {0, 255})
     return into_bytes(move bytes)
 }
 fn finished() -> !usize {
-    let source=try finish_dirty()
-    assert_eq(source.len,2)
-    let view_bytes=view(source)
-    assert_eq(view_bytes.len,2)
-    mut total:usize=0
-    for byte in view_bytes {total+=byte as usize}
-    mut duplicate=try clone(source)
-    assert_eq(duplicate.len,2)
-    duplicate[1]=7
-    assert_eq(source[1],255)
+    let source = try finish_dirty()
+    assert_eq(source.len, 2)
+    let view_bytes = view(source)
+    assert_eq(view_bytes.len, 2)
+    mut total: usize = 0
+    for byte in view_bytes {total += byte as usize}
+    mut duplicate = try clone(source)
+    assert_eq(duplicate.len, 2)
+    duplicate[1] = 7
+    assert_eq(source[1], 255)
     return total + (duplicate[1] as usize)
 }
 fn empty_finish() -> !usize {
-    mut value=try with_capacity(9)
-    try append_byte(mut value,99)
+    mut value = try with_capacity(9)
+    try append_byte(mut value, 99)
     clear(mut value)
-    let result=into_bytes(move value)
-    assert_eq(live_allocations(),0)
+    let result = into_bytes(move value)
+    assert_eq(live_allocations(), 0)
     return result.len
 }
 fn size_of(result: mut i32, value: mut ByteBuf) {
     result = result * 10 + len(mut value) as i32
 }
 fn fail_arg() -> !usize {return fail("missing argument")}
-fn consume(x:Choice,n:usize)->usize {return n}
-fn failed(trace:mut i32)->!usize {
-    mut pending=try with_capacity(5)
-    defer size_of(mut trace,mut pending)
-    try append_byte(mut pending,2)
-    let owned=Owned{header:try with_capacity(3),body:[2]ByteBuf{try with_capacity(4),try with_capacity(6)}}
-    let wrapped=Choice.Some(move owned)
-    return consume(move wrapped,try fail_arg())
+fn consume(x: Choice, n: usize) -> usize {return n}
+fn failed(trace: mut i32) -> !usize {
+    mut pending = try with_capacity(5)
+    defer size_of(mut trace, mut pending)
+    try append_byte(mut pending, 2)
+    let owned = Owned {header: try with_capacity(3), body: [2]ByteBuf {try with_capacity(4), try with_capacity(6)}}
+    let wrapped = Choice.Some(move owned)
+    return consume(move wrapped, try fail_arg())
 }
-export fn probe()->i32 {
-    assert_eq(lengths() catch 0,1212)
-    assert_eq(finished() catch 0,262)
-    assert_eq(empty_finish() catch 1,0)
-    mut trace=0
-    assert(failed(mut trace)==fail_arg())
-    assert_eq(live_allocations(),0)
+export fn probe() -> i32 {
+    assert_eq(lengths() catch 0, 1212)
+    assert_eq(finished() catch 0, 262)
+    assert_eq(empty_finish() catch 1, 0)
+    mut trace = 0
+    assert(failed(mut trace) == fail_arg())
+    assert_eq(live_allocations(), 0)
     return trace
 }
-fn read_at(i:usize)->!i32 {
-    let bytes=try finish_dirty()
+fn read_at(i: usize) -> !i32 {
+    let bytes = try finish_dirty()
     return bytes[i] as i32
 }
-export fn read_end(i:usize)->i32 {return read_at(i) catch -1}
+export fn read_end(i: usize) -> i32 {return read_at(i) catch -1}
 fn write_finished() -> !void {
     with IO = IO {} {
         let bytes = try finish_dirty()
@@ -103,22 +103,21 @@ fn main() -> !void {
     return result
 }
 test "ByteBuf commits the initialized prefix and unwinds pending owners" {
-    assert_eq(probe(),1)
-    assert_eq(probe(),1)
+    assert_eq(probe(), 1)
+    assert_eq(probe(), 1)
 }
-
 
 enum OwnedBytes { Empty, Value(ByteBuf) }
 fn observe() -> !usize {
-    assert_eq(bytebuf_capacity(try with_capacity(17)),17)
-    assert_eq(live_allocations(),0)
-    let choice=OwnedBytes.Value(try with_capacity(11))
+    assert_eq(bytebuf_capacity(try with_capacity(17)), 17)
+    assert_eq(live_allocations(), 0)
+    let choice = OwnedBytes.Value(try with_capacity(11))
     match borrow choice {
         OwnedBytes.Empty {return 0}
-        OwnedBytes.Value(b) {return bytebuf_len(b)+bytebuf_capacity(b)}
+        OwnedBytes.Value(b) {return bytebuf_len(b) + bytebuf_capacity(b)}
     }
 }
 test "read-only observations permit temporary owners and enum payload aliases" {
-    assert_eq(observe() catch 0,11)
-    assert_eq(live_allocations(),0)
+    assert_eq(observe() catch 0, 11)
+    assert_eq(live_allocations(), 0)
 }
