@@ -158,6 +158,28 @@ attribute costs and must not be reported as benchmark timings.
 Use the default `mode=benchmark` for the paired timing protocol. Neither mode
 runs automatically on pull requests.
 
+### Competitor benchmarks
+
+`benchmark-competitors.yml` produces fresh, discardable numbers for Unified
+against C, Rust, Go and Zig, and Direct Wasm against Clang Wasm, on a hosted x64
+runner: the programs suite (expressions, packets), the config arena with
+reduced rounds, and Zig build times. Push any commit to a `bench/<name>`
+branch (or dispatch the workflow manually), read the run summary, then delete
+the branch:
+
+```sh
+git push origin HEAD:bench/<name>
+gh run watch
+git push origin --delete bench/<name>
+```
+
+Raw JSON reports are kept as an artifact for 7 days; nothing is committed back.
+Shared-runner timings show direction only. The Zig table times ReleaseSafe (the
+harness mode), ReleaseFast and Debug with the self-hosted backend
+(`-fno-llvm -fno-lld`) from cold caches, an identical rerun and a one-line
+source edit. Debug rows are build times only and must not be compared with
+release runtimes.
+
 ### Reference compiler archive cache
 
 Correctness shards cache the pinned Zig, Go, rustc and rust-std download archives,
