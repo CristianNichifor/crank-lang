@@ -1,0 +1,9 @@
+// expect: E232
+fn main() -> !void {
+    mut space = try arena(256)
+    let k: i32 = 1
+    let inner = try closure_in(mut space, fn [copy k](x: i32) -> i32 { return x + k })
+    let outer = try closure_in(mut space, fn [move inner](x: i32) -> i32 { return inner(x) * 2 })
+    print("outer", outer(3))
+    return
+}

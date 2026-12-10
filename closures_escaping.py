@@ -141,6 +141,9 @@ def check_creation(checker, n):
         owner = checker.owns_value(ty) or _mentions_own(ty)
         if mode == "copy" and owner:
             checker.fail("E232", f"Cannot copy-capture owner {capture.value}", capture, "Capture it with move.")
+        if mode == "move" and _mentions_signature(ty, literal):
+            checker.fail("E232", f"A closure cannot own {capture.value}, a closure of its own signature", capture,
+                         "The environment would contain itself; call it before creating this closure or pass it as an argument.")
         if mode == "move" and not owner:
             checker.fail("E232", f"move capture of {capture.value} needs an owner", capture, "Capture it with copy.")
         captures.append((capture.value, mode, ty))
@@ -189,6 +192,20 @@ def _check_body(checker, literal, captures):
         checker.scopes, checker.ret, checker.loop = saved[0], saved[1], saved[2]
         if saved[3] is not None:
             checker.active_iteration = saved[3]
+
+
+def _mentions_signature(ty, literal):
+    want = own_function_type(tuple(p.attrs["type"] for p in literal.attrs["params"]), literal.attrs["return"])
+    stack = [ty]
+    while stack:
+        current = stack.pop()
+        if not isinstance(current, Ty):
+            continue
+        if current == want:
+            return True
+        stack.append(current.elem)
+        stack.extend(current.args)
+    return False
 
 
 def check_own_call(checker, n, ty):
