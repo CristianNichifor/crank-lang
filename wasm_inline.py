@@ -32,7 +32,7 @@ expansion may enclose later expansions, so it gets fresh locals.
 """
 from wasm_binary import OP, VALTYPE, const, local_set, uleb
 from wasm_code import (Unsupported, decode, BLOCK, LOOP, IF, ELSE, END, RETURN, CALL,
-                       LOCAL_GET, LOCAL_SET, LOCAL_TEE)
+                       BR, BR_IF, BR_TABLE, UNREACHABLE, LOCAL_GET, LOCAL_SET, LOCAL_TEE)
 
 MAX_LEAF_BYTES = 256
 MAX_HOT_LOOP_BYTES = 192
@@ -137,17 +137,44 @@ def _forwarded(body, arguments):
     return forwarded
 
 
+def _bare(instructions):
+    """Whether the body needs no enclosing block: nothing branches to the
+    function level except a return as its last instruction."""
+    depth = 0
+    for position, (op, immediate, _) in enumerate(instructions):
+        if op == BLOCK or op == LOOP or op == IF:
+            depth += 1
+        elif op == END:
+            depth -= 1
+        elif op == BR_TABLE or (op == RETURN and position != len(instructions) - 1):
+            return False
+        elif (op == BR or op == BR_IF) and immediate >= depth:
+            return False
+    return True
+
+
 def _expansion(body, mapping, forwarded=None):
     """Code replacing one call of body, given the caller locals it uses.
 
     forwarded maps a parameter to the instruction that replaces its reads; the
-    caller has dropped the instruction that pushed that argument."""
+    caller has dropped the instruction that pushed that argument. A body whose
+    only exit is falling off its end, or a final return, needs no block: its
+    result is already on the operand stack, so the block, its branch and its
+    end would only cost executed instructions."""
     forwarded = forwarded or {}
     parts = [local_set(mapping[index]) for index in reversed(range(body.params)) if index not in forwarded]
     parts += [const(0, body.types[index]) + local_set(mapping[index]) for index in body.unset]
-    parts.append(OP["block"] + (VALTYPE[body.result] if body.result else b"\x40"))
+    instructions = body.instructions
+    if len(instructions) > 1 and instructions[-1][0] == UNREACHABLE and instructions[-2][0] == RETURN:
+        instructions = instructions[:-1]  # dead code after the final return
+    bare = _bare(instructions)
+    if bare:
+        if instructions and instructions[-1][0] == RETURN:
+            instructions = instructions[:-1]
+    else:
+        parts.append(OP["block"] + (VALTYPE[body.result] if body.result else b"\x40"))
     depth = 0
-    for op, immediate, raw in body.instructions:
+    for op, immediate, raw in instructions:
         if op == LOCAL_GET and immediate in forwarded:
             raw = forwarded[immediate]
         elif op == LOCAL_GET or op == LOCAL_SET or op == LOCAL_TEE:
@@ -159,7 +186,8 @@ def _expansion(body, mapping, forwarded=None):
         elif op == END:
             depth -= 1
         parts.append(raw)
-    parts.append(OP["end"])
+    if not bare:
+        parts.append(OP["end"])
     return b"".join(parts)
 
 

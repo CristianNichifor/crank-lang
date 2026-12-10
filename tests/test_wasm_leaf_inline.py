@@ -75,14 +75,14 @@ class InlineLeavesUnit(unittest.TestCase):
         leaf = Function((), "i32", ["i32"], local_get(0) + const(1, "i32") + OP["i32.add"] + local_set(0) + local_get(0))
         caller = Function((), "i32", [], OP["call"] + uleb(0))
         inline_calls({0: leaf, 1: caller}, {0, 1})
-        self.assertTrue(caller.code.startswith(const(0, "i32") + local_set(0) + OP["block"]))
+        self.assertTrue(caller.code.startswith(const(0, "i32") + local_set(0) + local_get(0)))
 
     def test_write_in_one_arm_does_not_cover_the_other(self):
         leaf = Function(("i32",), "i32", ["i32"],
                         local_get(0) + OP["if"] + b"\x40" + const(1, "i32") + local_set(1) + OP["end"] + local_get(1))
         caller = Function(("i32",), "i32", [], local_get(0) + OP["i32.eqz"] + OP["call"] + uleb(0))
         inline_calls({0: leaf, 1: caller}, {0, 1})
-        self.assertIn(local_set(1) + const(0, "i32") + local_set(2) + OP["block"], caller.code)
+        self.assertIn(local_set(1) + const(0, "i32") + local_set(2) + local_get(1), caller.code)
 
     def test_unwritten_parameters_read_arguments_directly(self):
         # Parameter 0 is a caller local, 1 a constant read once, 2 is written.
@@ -92,15 +92,27 @@ class InlineLeavesUnit(unittest.TestCase):
         caller = Function(("i32",), "i32", [],
                           local_get(0) + const(9, "i32") + const(4, "i32") + OP["call"] + uleb(0))
         inline_calls({0: leaf, 1: caller}, {1})
-        self.assertEqual(caller.code, const(4, "i32") + local_set(3) + OP["block"] + b"\x7f"
+        self.assertEqual(caller.code, const(4, "i32") + local_set(3)
                          + local_get(0) + const(9, "i32") + OP["i32.add"] + local_get(3) + OP["i32.add"]
-                         + local_set(3) + local_get(3) + OP["end"])
+                         + local_set(3) + local_get(3))
 
     def test_constant_read_twice_is_copied(self):
         leaf = Function(("i32",), "i32", [], local_get(0) + local_get(0) + OP["i32.add"])
         caller = Function((), "i32", [], const(9, "i32") + OP["call"] + uleb(0))
         inline_calls({0: leaf, 1: caller}, {1})
-        self.assertTrue(caller.code.startswith(const(9, "i32") + local_set(0) + OP["block"]))
+        self.assertTrue(caller.code.startswith(const(9, "i32") + local_set(0) + local_get(0)))
+
+    def test_body_ending_in_return_needs_no_block(self):
+        leaf = Function(("i32",), "i32", [], local_get(0) + OP["i32.eqz"] + OP["return"] + OP["unreachable"])
+        branching = Function(("i32",), "i32", [], OP["block"] + b"\x40" + const(0, "i32") + local_get(0) + OP["br_if"]
+                             + uleb(1) + OP["drop"] + OP["end"] + const(1, "i32"))
+        caller = Function(("i32",), "i32", [], local_get(0) + OP["call"] + uleb(0)
+                          + OP["call"] + uleb(1))
+        inline_calls({0: leaf, 1: branching, 2: caller}, {2})
+        # The leaf drops its return and the dead code after it; a branch to
+        # the function level keeps its block.
+        self.assertTrue(caller.code.startswith(local_get(0) + OP["i32.eqz"] + local_set(2) + OP["block"] + b"\x7f"))
+        self.assertEqual(calls(caller.code), [])
 
     def test_small_loop_expands_only_at_hot_sites(self):
         loop = Function(("i32",), None, [], OP["loop"] + b"\x40" + local_get(0) + OP["br_if"] + uleb(0) + OP["end"])
