@@ -49,9 +49,9 @@ def build_commands(dest, tools):
     for key in result:
         result[key] += ['-o', str(dest/key)]
     result.update({
-        'c': [tools['clang'], '-std=c11', '-O2', '-g', '-Wall', '-Wextra', '-Werror',
+        'c': [tools['clang'], '-std=c11', '-O3', '-g', '-Wall', '-Wextra', '-Werror',
               str(ports/'main.c'), '-o', str(dest/'c/program')],
-        'rust': [tools['rustc'], '--edition=2021', '-C', 'opt-level=2', '-C', 'overflow-checks=yes',
+        'rust': [tools['rustc'], '--edition=2021', '-C', 'opt-level=3', '-C', 'overflow-checks=yes',
                  str(ports/'main.rs'), '-o', str(dest/'rust/program')],
         'go': [tools['go'], 'build', '-trimpath', '-o', str(dest/'go/program'), str(ports/'main.go')],
         'zig': [tools['zig'], 'build-exe', '-O', 'ReleaseSafe', str(ports/'main.zig'),
