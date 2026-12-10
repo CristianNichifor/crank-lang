@@ -290,15 +290,26 @@ fn rehash_in(comptime V: Type, a: mut Allocator, map: mut Map(V)) -> !void {
     return
 }
 
-fn append_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key: []u8, value: V) -> !void {
+// The count limit and opportunistic growth that precede every arena insert.
+fn prepare_in(comptime V: Type, a: mut Allocator, map: mut Map(V)) -> !void {
     if map.count == 18446744073709551615 { return fail("map too large") }
     if map.count >= map.active * 2 and map.active < 1048576 {
         rehash_in(V, mut a, mut map) catch assert(true)
     }
+    return
+}
+
+fn append_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key: []u8, value: V) -> !void {
+    try prepare_in(V, mut a, mut map)
     let b = bucket_of(map.active, key)
     mut bytes = try allocator_reserve(mut a, u8, key.len)
     for byte in key { try buffer_push(mut bytes, byte) }
     let text = try from_bytes(move bytes)
+    return place_in(V, mut map, b, move text, move value)
+}
+
+// Stores an owned key in bucket b, growing only that bucket's slab.
+fn place_in(comptime V: Type, map: mut Map(V), b: usize, text: Text, value: V) -> !void {
     let length = map.buckets[b].items.len
     let capacity = buffer_capacity(map.buckets[b].items)
     if length == capacity {
@@ -323,6 +334,18 @@ export fn add_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key: []u8,
     let b = bucket_of(map.active, key)
     if find(V, mut map, b, key) < map.buckets[b].items.len { return fail("duplicate key") }
     return append_in(V, mut a, mut map, key, move value)
+}
+
+// Insert-only like add_in, but the caller's exact buffer becomes the stored key,
+// so the key bytes are not copied again. The buffer is consumed: validation,
+// duplicate and allocation errors drop it and the value once.
+export fn add_bytes_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key: Buffer(u8), value: V) -> !void {
+    let text = try from_bytes(move key)
+    let probe = bucket_of(map.active, as_bytes(text))
+    if find(V, mut map, probe, as_bytes(text)) < map.buckets[probe].items.len { return fail("duplicate key") }
+    try prepare_in(V, mut a, mut map)
+    let b = bucket_of(map.active, as_bytes(text))
+    return place_in(V, mut map, b, move text, move value)
 }
 
 export fn set_in(comptime V: Type, a: mut Allocator, map: mut Map(V), key: []u8, value: V) -> !void {
