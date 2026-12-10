@@ -10,7 +10,8 @@ Design only. The designs live on their own branches until merged:
 | D2 | HANDLES-DESIGN.md (slabs, pools, boxes, stored views) | `docs/design-handles` | next actions 5, 3 |
 | D3 | STDLIB-DESIGN.md (host capabilities, library) | `docs/design-stdlib` | 2, 3 |
 | D4 | CONCURRENCY-DESIGN.md (structured tasks, `task_scope`) | `docs/concurrency-design` | 4 |
-| D5 | INTEROP-DESIGN.md (C layer, WASI, components) | `docs/design-interop` | 5 |
+| D5 | INTEROP-DESIGN.md (C layer, WASI, components, `vendor:` packages) | `docs/interop-design` | 5 |
+| TE | TYPED-ERRORS-DESIGN.md (error enums, `E!T`) | `docs/typed-errors-design` (implementation `feat/typed-errors`) | - |
 | D6 | TOOLING-SELFHOST-PLAN.md | `docs/design-tooling` | 6 |
 
 `Dn.m` below means slice `m` of the implementation plan in design `n`.
@@ -21,6 +22,12 @@ still apply and lists each kept, changed or dropped point in its section 10.
 Slice numbers `D4.n` below refer to the superseded plan; the new plan's
 slices are C0-C8, and C1-C3 need neither X1 nor D3.1 because capabilities
 and the executor are explicit arguments.
+
+D5 was first written on `docs/design-interop` (1b1ae1e). That branch is
+**superseded** by `docs/interop-design`, which merges it, keeps it as
+appendix A of INTEROP-DESIGN.md and lists every change in its section 7.
+Slice numbers `D5.n` below refer to the D5 plan (appendix A); the new
+plan's slices are C1-C6, V1-V2 and W1-W4.
 
 `X1` is a slice no design owns yet: several contexts per function
 (`using A, B`), which D4 names as a prerequisite and D3 leaves out.
@@ -135,7 +142,7 @@ overlap. A design takes new codes only from its own range.
 | Range | Area | Assigned | Change |
 | --- | --- | --- | --- |
 | E140-E149, W140-W149 | capabilities and host (D3) | E141-E144, W140 | none (E140 exists) |
-| E210-E219 | C and component interop (D5) | E213-E217 | none (E210-E212 exist) |
+| E210-E219 | C and component interop (D5) | E213-E219 | none (E210-E212 exist) |
 | E220-E239 | traits and closures (D1) | E220-E231 | none |
 | E240-E249 | handles, boxes, stored views (D2) | E240-E245 | was E220-E225 |
 | E250-E269 | superseded D4 (`docs/design-concurrency`) | none | **superseded**; left unassigned so old notes keep their meaning |
@@ -143,6 +150,8 @@ overlap. A design takes new codes only from its own range.
 | E280-E289 | sticky allocation (`docs/design-sticky-alloc`) | none | withdrawn: owner decision "one failure rule" drops deferred failure |
 | E290-E299 | collection imports (`feat/collections`) | E290-E295 | new |
 | E300-E309 | concurrency (D4, `docs/concurrency-design`) | E300-E308 | new; replaces E250-E269 |
+| E310-E319, W310-W319 | typed errors (TE, `docs/typed-errors-design`) | E310-E317, W310 | new |
+| E320-E329 | interop: Wasm imports, foreign inputs, vendor packages (D5, `docs/interop-design`) | E320-E324 | new; moved from E310-E319, which typed errors owns |
 | E800-E819 | packages and tooling (D6) | E801-E805 | none |
 | E900-E909 | self-hosted compiler limits | E900 | none |
 | R020-R029 | superseded D4 concurrency traps | none | **superseded**; the new D4 has no deadlock trap (no channels) |
@@ -150,7 +159,8 @@ overlap. A design takes new codes only from its own range.
 | Design | Codes |
 | --- | --- |
 | D3 | E141 capability constructed, zeroed, cast or compared outside `core.host` (later `IO {}`); E142 `Writer` leaves scope without `flush` or `move`; E143 invalid `main` signature or `Host` in an export; E144 capability in element storage or escaping an export; W140 deprecated `IO {}` |
-| D5 | E213 invalid C layout; E214 raw pointer outside `unsafe` or in a safe signature; E215 invalid callback; E216 `take`/`give` contract violation; E217 WIT construct with no mapping |
+| D5 | E213 invalid C layout; E214 raw pointer outside `unsafe` or in a safe signature; E215 invalid callback; E216 `take`/`give` contract violation; E217 WIT construct with no mapping; E218 nullable pointer used where a non-null pointer is required; E219 `c.errno()` not directly after the foreign call it reports on; E320 malformed or duplicate `extern "wasm"` import; E321 user Wasm import on an engine that cannot supply it; E322 foreign bitcode does not match the pinned compiler, target or data layout, or is supplied without `--native-lto`; E323 vendor manifest invalid, or a listed input is missing, unlisted or has the wrong hash; E324 generated bindings do not match their recorded header, compiler or flags |
+| TE | E310 malformed error enum; E311 `try` would change the error type; E312 `fail` argument is not a value of the function's error type; E313 `E!T` where E is not an error enum; E314 `catch` block can fall through, or the binding escapes; E315 invalid `via` target; E316 `!T` in an exported signature of `base:` or `core:`; E317 error enum in a C signature; W310 as E316, during migration |
 | D1 | E220 malformed trait or impl; E221 impl signature mismatch; E222 missing or extra impl method; E223 type does not implement trait; E224 ambiguous method; E225 operation not provided by bounds; E226 conflicting impls; E227 orphan impl; E228 not object-safe; E229 local missing from capture list; E230 closure or `dyn` view outlives a capture's origin; E231 erased owning closure or `dyn` needs an allocator |
 | D2 | E240 id not of this slab or brand ambiguous (was E220); E241 stored value links outside its slab or arena (E221); E242 id used after slab cleared, moved or destroyed (E222); E243 ids cannot be stored here (E223); E244 export must declare each id's slab (E224); E245 view-carrying record mutated (E225) |
 | Collections | E290 malformed collection import, including a selective form; E291 unknown collection; E292 module is not part of `base:`; E293 namespace conflicts with a declaration, a selected name or another namespace, or a local shadows it; E294 namespace used as a value, or `ns.Type` names an unbound namespace; E295 reserved: `value.method()` call syntax (calls are qualified) |
@@ -256,6 +266,11 @@ section 2)
 | D5-1 | Admit `bool` fields or force `u8` | Admit with the checked load; `_Bool` is the C ABI type (P7) and the check keeps safe code defined (P1). Authors who want no check write `u8` |
 | D5-2 | Native WASI: own shim or a linked WASI host | Shim, and it is the D3 host adapter, not a second one. Wasmtime in CI is the conformance reference (P3) |
 | D5-3 | Unions and bitfields | Excluded; `bindgen` reports them as skipped (P1) |
+| D5-4 | Body-less `extern "C" type` versus a single `Opaque` | Typed handles; `c.Opaque` stays for untyped `void *` (no run-time cost) |
+| D5-5 | Prebuilt bitcode archives | Sources only in V1 and V2; prebuilt bitcode when a real closed input needs it; E322 specified either way |
+| D5-6 | Reentry marker on non-LTO calls | Kept unconditionally; LTO removes it when provably dead |
+| D5-7 | Vendor manifest format | JSON until D6 fixes a project configuration format |
+| D5-8 | WASI 0.1 first | Yes: 0.1 first, 0.2 by adapter, native canonical ABI last; refines D3-4 (preview 1 stays the lowering until W3) |
 
 **D6 tooling and self-hosting**
 
