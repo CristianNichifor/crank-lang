@@ -1,0 +1,484 @@
+"""Seeded differential fuzzer for small well-typed Crank programs.
+
+Each seed generates one program (scalars, control flow, records, checked
+arithmetic, fixed arrays and slice views) whose main prints intermediate
+values. The program runs on the interpreter, native C, Clang Wasm and Direct
+Wasm; the printed bytes and the outcome (success or trap) must agree.
+Trap text and exit signals are not compared.
+
+    python3 fuzz_differential.py --seeds 0:200 --jobs 2 [--release]
+    python3 fuzz_differential.py --seed 17 --minimize
+"""
+import argparse
+import base64
+import json
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+INTS = ('i32', 'i64', 'u8', 'u64')
+BOUNDS = {'i32': (-(1 << 31), (1 << 31) - 1), 'i64': (-(1 << 63), (1 << 63) - 1),
+          'u8': (0, 255), 'u64': (0, (1 << 64) - 1), 'usize': (0, (1 << 64) - 1)}
+RECORD = 'type Rec { x: i32, y: i64, z: u8 }'
+FIELDS = {'x': 'i32', 'y': 'i64', 'z': 'u8'}
+ARRAY_LEN = 4
+
+
+class Gen:
+    """Typed expression and statement generator over a lexical environment."""
+
+    def __init__(self, seed):
+        self.rng = random.Random(seed)
+        self.counter = 0
+        self.helpers = []  # (name, params[(name, type)], return type)
+
+    def fresh(self, prefix):
+        self.counter += 1
+        return f'{prefix}{self.counter}'
+
+    def literal(self, ty):
+        r = self.rng
+        if ty == 'bool':
+            return r.choice(('true', 'false'))
+        lo, hi = BOUNDS[ty]
+        roll = r.random()
+        if roll < 0.05:
+            value = r.choice((lo, hi, lo + 1, hi - 1))
+        elif roll < 0.8:
+            value = r.randint(max(lo, -9), min(hi, 9))
+        else:
+            value = r.randint(max(lo, -1000), min(hi, 1000))
+        # Negative literals are parenthesized so they never glue to operators.
+        return f'({value})' if value < 0 else str(value)
+
+    def variables(self, env, ty):
+        return [name for name, t in env.items() if t == ty]
+
+    def expr(self, env, ty, depth):
+        r = self.rng
+        names = self.variables(env, ty)
+        if depth <= 0 or r.random() < 0.25:
+            if names and r.random() < 0.7:
+                return r.choice(names)
+            return self.literal(ty)
+        if ty == 'bool':
+            kind = r.choice(('cmp', 'cmp', 'logic', 'not'))
+            if kind == 'cmp':
+                operand = r.choice(INTS)
+                op = r.choice(('==', '!=', '<', '<=', '>', '>='))
+                return f'({self.operand(env, operand, depth - 1)} {op} {self.expr(env, operand, depth - 1)})'
+            if kind == 'logic':
+                return f'({self.expr(env, "bool", depth - 1)} {r.choice(("and", "or"))} {self.expr(env, "bool", depth - 1)})'
+            return f'!({self.expr(env, "bool", depth - 1)})'
+        kind = r.choices(('arith', 'bits', 'shift', 'cast', 'field', 'index', 'len', 'call', 'neg'),
+                         (6, 3, 1, 3, 2, 2, 1, 2, 1))[0]
+        if kind == 'arith':
+            op = r.choices(('+', '-', '*', '/', '%'), (5, 4, 2, 1, 1))[0]
+            return f'({self.operand(env, ty, depth - 1)} {op} {self.expr(env, ty, depth - 1)})'
+        if kind == 'bits':
+            op = r.choice(('&', '|', '^'))
+            return f'({self.operand(env, ty, depth - 1)} {op} {self.expr(env, ty, depth - 1)})'
+        if kind == 'shift':
+            bits = 8 if ty == 'u8' else 32 if ty == 'i32' else 64
+            count = r.choice((0, 1, 1, 3, 3, bits - 1, bits))
+            return f'({self.operand(env, ty, depth - 1)} {r.choice(("<<", ">>"))} {count})'
+        if kind == 'cast':
+            source = r.choice([t for t in INTS if t != ty])
+            return f'({self.operand(env, source, depth - 1)} as {ty})'
+        if kind == 'field':
+            records = self.variables(env, 'Rec')
+            fields = [f for f, t in FIELDS.items() if t == ty]
+            if records and fields:
+                return f'{r.choice(records)}.{r.choice(fields)}'
+        if kind == 'index' and ty == 'i32':
+            arrays = self.variables(env, 'arr') + self.variables(env, 'slice')
+            if arrays:
+                return f'{r.choice(arrays)}[{self.index(env, depth - 1)}]'
+        if kind == 'len' and ty == 'u64':
+            arrays = self.variables(env, 'slice')
+            if arrays:
+                return f'({r.choice(arrays)}.len as u64)'
+        if kind == 'call':
+            candidates = [h for h in self.helpers if h[2] == ty]
+            if candidates:
+                name, params, _ = r.choice(candidates)
+                args = ', '.join(self.argument(env, pty, depth - 1) for _, pty in params)
+                if args is not None:
+                    return f'{name}({args})'
+        if kind == 'neg' and ty in ('i32', 'i64'):
+            return f'-({self.operand(env, ty, depth - 1)})'
+        return self.expr(env, ty, 0)
+
+    def operand(self, env, ty, depth):
+        """A left operand: never a bare literal, so literal typing stays contextual."""
+        names = self.variables(env, ty)
+        if depth <= 0 or self.rng.random() < 0.3:
+            if names:
+                return self.rng.choice(names)
+            literal = self.literal(ty)
+            while not -(1 << 31) <= int(literal.strip('()')) < (1 << 31):
+                literal = self.literal(ty)  # cast operands start as i32 literals
+            return f'({literal} as {ty})'
+        text = self.expr(env, ty, depth)
+        if text.lstrip('(-').split(')')[0].isdigit():
+            return self.operand(env, ty, 0)
+        return text
+
+    def index(self, env, depth):
+        r = self.rng
+        if r.random() < 0.6:
+            return str(r.choice((0, 1, 2, 3) * 3 + (ARRAY_LEN,)))
+        return f'({self.operand(env, "i32", depth)} as usize)'
+
+    def argument(self, env, ty, depth):
+        if ty == 'Rec':
+            records = self.variables(env, 'Rec')
+            return self.rng.choice(records) if records else self.record(env, depth)
+        if ty == 'slice':
+            arrays = self.variables(env, 'arr') + self.variables(env, 'slice')
+            if arrays:
+                return self.rng.choice(arrays)
+            return self.array(env, depth)
+        return self.expr(env, ty, depth)
+
+    def record(self, env, depth):
+        return ('Rec { ' + ', '.join(f'{f}: {self.expr(env, t, depth)}' for f, t in FIELDS.items())
+                + ' }')
+
+    def array(self, env, depth):
+        return f'[{ARRAY_LEN}]i32 {{' + ', '.join(self.expr(env, 'i32', depth) for _ in range(ARRAY_LEN)) + '}'
+
+    def block(self, env, mutable, budget, depth, indent):
+        """Return statement lines; env/mutable are copied so scopes stay lexical."""
+        env, mutable = dict(env), set(mutable)
+        lines = []
+        pad = '    ' * indent
+        r = self.rng
+        for _ in range(r.randint(1, budget)):
+            kind = r.choices(('let', 'assign', 'if', 'while', 'for', 'field', 'store', 'slice'),
+                             (4, 4, 2 if depth else 0, 1 if depth else 0, 1 if depth else 0, 2, 1, 1))[0]
+            if kind == 'let':
+                ty = r.choice(INTS + ('bool',))
+                name = self.fresh('v')
+                keyword = r.choice(('let', 'mut'))
+                lines.append(f'{pad}{keyword} {name}: {ty} = {self.expr(env, ty, 3)}')
+                env[name] = ty
+                if keyword == 'mut':
+                    mutable.add(name)
+            elif kind == 'assign':
+                targets = [n for n in mutable if env[n] in INTS + ('bool',)]
+                if not targets:
+                    continue
+                name = r.choice(targets)
+                ty = env[name]
+                op = '=' if ty == 'bool' else r.choice(('=', '+=', '-=', '*='))
+                lines.append(f'{pad}{name} {op} {self.expr(env, ty, 2)}')
+            elif kind == 'if':
+                lines.append(f'{pad}if {self.expr(env, "bool", 2)} {{')
+                lines += self.block(env, mutable, 3, depth - 1, indent + 1)
+                if r.random() < 0.5:
+                    lines.append(f'{pad}}} else {{')
+                    lines += self.block(env, mutable, 3, depth - 1, indent + 1)
+                lines.append(f'{pad}}}')
+            elif kind == 'while':
+                counter = self.fresh('i')
+                lines.append(f'{pad}mut {counter}: i32 = 0')
+                lines.append(f'{pad}while {counter} < {r.randint(1, 5)} {{')
+                lines.append(f'{pad}    {counter} += 1')
+                inner = dict(env); inner[counter] = 'i32'
+                lines += self.block(inner, mutable, 3, depth - 1, indent + 1)
+                if r.random() < 0.3:
+                    lines.append(f'{pad}    if {self.expr(inner, "bool", 1)} {{ {r.choice(("break", "continue"))} }}')
+                lines.append(f'{pad}}}')
+            elif kind == 'for':
+                arrays = [n for n in env if env[n] in ('arr', 'slice')]
+                if not arrays:
+                    continue
+                source = r.choice(arrays)
+                item = self.fresh('e')
+                mutating = env[source] == 'arr' and source in mutable and r.random() < 0.4
+                lines.append(f'{pad}for {"mut " if mutating else ""}{item} in {source} {{')
+                inner = {k: v for k, v in env.items() if not (mutating and k == source)}
+                inner[item] = 'i32'
+                inner_mut = (mutable - {source}) | ({item} if mutating else set())
+                lines += self.block(inner, inner_mut, 2, depth - 1, indent + 1)
+                lines.append(f'{pad}}}')
+            elif kind == 'field':
+                records = [n for n in mutable if env[n] == 'Rec']
+                if not records:
+                    continue
+                field = r.choice(tuple(FIELDS))
+                op = r.choice(('=', '+=', '-='))
+                lines.append(f'{pad}{r.choice(records)}.{field} {op} {self.expr(env, FIELDS[field], 2)}')
+            elif kind == 'store':
+                arrays = [n for n in mutable if env[n] == 'arr']
+                if not arrays:
+                    continue
+                lines.append(f'{pad}{r.choice(arrays)}[{self.index(env, 1)}] = {self.expr(env, "i32", 2)}')
+            elif kind == 'slice':
+                arrays = [n for n in env if env[n] == 'arr' and n not in mutable]
+                if not arrays:
+                    continue
+                lo = r.randint(0, ARRAY_LEN)
+                hi = r.randint(lo, ARRAY_LEN) if r.random() < 0.95 else ARRAY_LEN + 1
+                name = self.fresh('s')
+                lines.append(f'{pad}let {name} = {r.choice(arrays)}[{lo}..{hi}]')
+                env[name] = 'slice'
+        return lines
+
+    def helper(self, index):
+        r = self.rng
+        params = [(f'p{k}', r.choice(INTS + ('bool', 'Rec', 'slice'))) for k in range(r.randint(1, 3))]
+        ret = r.choice(INTS)
+        env = dict(params)
+        signature = ', '.join(f'{n}: {"[]i32" if t == "slice" else t}' for n, t in params)
+        name = f'h{index}'
+        lines = [f'fn {name}({signature}) -> {ret} {{']
+        body_env = dict(env)
+        mutable = set()
+        if r.random() < 0.5:
+            body_env['acc'] = ret
+            mutable.add('acc')
+            lines.append(f'    mut acc: {ret} = {self.expr(env, ret, 1)}')
+        lines += self.block(body_env, mutable, 5, 2, 1)
+        lines.append(f'    return {self.expr(body_env | self._visible(lines, body_env), ret, 2)}')
+        lines.append('}')
+        self.helpers.append((name, params, ret))
+        return lines
+
+    def _visible(self, lines, env):
+        return {}
+
+    def program(self):
+        r = self.rng
+        out = [RECORD]
+        for index in range(r.randint(1, 4)):
+            out += self.helper(index)
+        env, mutable = {}, set()
+        main = ['fn main() {']
+        main.append(f'    mut rec = {self.record(env, 1)}')
+        main.append(f'    mut arr = {self.array(env, 1)}')
+        main.append(f'    let fixed = {self.array(env, 1)}')
+        env.update(rec='Rec', arr='arr', fixed='arr')
+        mutable.update(('rec', 'arr'))
+        for _ in range(r.randint(3, 7)):
+            body = self.block(env, mutable, 3, 2, 1)
+            main += body
+            for line in body:  # top-level bindings stay visible
+                parts = line.split()
+                if len(parts) > 2 and parts[0] in ('let', 'mut') and not line.startswith('        '):
+                    name = parts[1].rstrip(':')
+                    if parts[2] == '=':
+                        env[name] = 'slice'
+                    else:
+                        env[name] = parts[2]
+                        if parts[0] == 'mut':
+                            mutable.add(name)
+            ty = r.choice(INTS + ('bool',))
+            main.append(f'    print({self.operand(env, ty, 3) if ty != "bool" else self.expr(env, ty, 3)})')
+        main.append('    print(rec.x) print(rec.y) print(rec.z)')
+        main.append('    for item in arr { print(item) }')
+        main.append('}')
+        return '\n'.join(out + main) + '\n'
+
+
+def generate(seed):
+    return Gen(seed).program()
+
+
+# Runs __run in each artifact directory with the production host adapter.
+NODE_RUNNER = r'''
+import {readFile} from 'node:fs/promises';
+import path from 'node:path';
+const {instantiate} = await import(process.argv[2]);
+const results = [];
+for (const directory of process.argv.slice(3)) {
+  const manifest = JSON.parse(await readFile(path.join(directory, 'module.json'), 'utf8'));
+  const output = [];
+  const instance = await instantiate(await readFile(path.join(directory, 'module.wasm')),
+    text => output.push(Buffer.from(text)),
+    {read: () => 0, write: bytes => { output.push(Buffer.from(bytes)); return 0; }});
+  let status;
+  try { status = 'exit:' + Number(instance.exports[manifest.__run.symbol]()); }
+  catch (error) {
+    if (!(error instanceof WebAssembly.RuntimeError)) throw error;
+    status = 'trap';
+  }
+  results.push({status, output: Buffer.concat(output).toString('base64')});
+}
+console.log(JSON.stringify(results));
+'''
+
+
+class Inconclusive(Exception):
+    """The program exceeded an interpreter budget; it says nothing about parity."""
+
+
+def interpret(typed):
+    from frontend import Fault
+    from runtime import Interpreter
+    chunks = []
+    vm = Interpreter(typed, lambda text: chunks.append((text + '\n').encode()),
+                     input_reader=lambda n: b'', byte_writer=chunks.append)
+    try:
+        value = vm.run()
+        status = f'exit:{value if isinstance(value, int) else 0}'
+    except Fault as error:
+        if error.diagnostic.code == 'R001':
+            raise Inconclusive(error.diagnostic.message) from error
+        status = 'trap'
+    except RecursionError as error:
+        raise Inconclusive('host recursion limit') from error
+    return {'status': status, 'output': b''.join(chunks)}
+
+
+def execute(source, workdir, release=False):
+    """Return {backend: {'status', 'output'}} for the four executions of source."""
+    from backend import build
+    from conformance import checked
+    from direct_wasm import build as build_direct
+    workdir = Path(workdir)
+    workdir.mkdir(parents=True, exist_ok=True)
+    path = workdir / 'main.uni'
+    path.write_text(source)
+    typed = checked(path)
+    results = {'interpreter': interpret(typed)}
+    clang = workdir / ('release' if release else 'debug')
+    build(typed, clang, optimize=release)
+    build_direct(typed, workdir / 'direct')
+    native = subprocess.run([clang / 'program'], capture_output=True, timeout=30)
+    results['native'] = {'status': 'trap' if native.returncode < 0 else f'exit:{native.returncode}',
+                         'output': native.stdout}
+    runner = workdir / 'runner.mjs'
+    runner.write_text(NODE_RUNNER)
+    wasm = subprocess.run(['node', runner, (ROOT / 'wasm-runtime.mjs').as_uri(), clang, workdir / 'direct'],
+                          capture_output=True, timeout=60, check=True)
+    clang_wasm, direct = json.loads(wasm.stdout)
+    for name, result in (('clang-wasm', clang_wasm), ('direct-wasm', direct)):
+        results[name] = {'status': result['status'], 'output': base64.b64decode(result['output'])}
+    return results
+
+
+def divergence(results):
+    """None when every backend agrees, else the names of the disagreeing groups."""
+    groups = {}
+    for name, result in results.items():
+        groups.setdefault((result['status'], result['output']), []).append(name)
+    return None if len(groups) == 1 else sorted(groups.values())
+
+
+def check_seed(seed, release=False, keep=None):
+    """Run one seed; return a JSON-ready report entry."""
+    source = generate(seed)
+    with tempfile.TemporaryDirectory(prefix=f'fuzz-{seed}-') as temp:
+        try:
+            results = execute(source, Path(keep or temp) / str(seed), release)
+        except Inconclusive as error:
+            return {'seed': seed, 'outcome': 'inconclusive', 'detail': str(error)}
+        except Exception as error:  # a generator or build failure is a finding too
+            detail = getattr(getattr(error, 'diagnostic', None), 'code', '') or type(error).__name__
+            message = getattr(getattr(error, 'diagnostic', None), 'message', None) or str(error)
+            return {'seed': seed, 'outcome': 'error', 'detail': f'{detail}: {message}'[:2000]}
+    groups = divergence(results)
+    entry = {'seed': seed, 'outcome': 'diverged' if groups else 'agreed',
+             'status': results['interpreter']['status']}
+    if groups:
+        entry['groups'] = groups
+        entry['results'] = {name: {'status': r['status'], 'output': r['output'].decode(errors='replace')}
+                            for name, r in results.items()}
+    return entry
+
+
+def signature(results):
+    groups = divergence(results)
+    return None if groups is None else tuple(tuple(g) for g in groups)
+
+
+def minimize(source, release=False):
+    """Greedy line/block deletion that keeps the program valid and the divergence shape."""
+    from frontend import Fault
+
+    def shape(text):
+        with tempfile.TemporaryDirectory(prefix='fuzz-min-') as temp:
+            try:
+                return signature(execute(text, temp, release))
+            except (Fault, Inconclusive, subprocess.CalledProcessError, ValueError):
+                return None
+
+    target = shape(source)
+    if target is None:
+        raise ValueError('source does not diverge')
+    lines = source.splitlines()
+    changed = True
+    while changed:
+        changed = False
+        index = len(lines) - 1
+        while index >= 0:
+            end = index
+            if lines[index].rstrip().endswith('{'):
+                depth = 0
+                for end in range(index, len(lines)):
+                    depth += lines[end].count('{') - lines[end].count('}')
+                    if depth <= 0:
+                        break
+            candidate = lines[:index] + lines[end + 1:]
+            if shape('\n'.join(candidate) + '\n') == target:
+                lines = candidate
+                changed = True
+            index = min(index, len(lines)) - 1
+    return '\n'.join(lines) + '\n'
+
+
+def parse_seeds(text):
+    if ':' in text:
+        start, stop = text.split(':')
+        return list(range(int(start), int(stop)))
+    return [int(part) for part in text.split(',')]
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--seeds', default='0:50', help='START:STOP range or comma list')
+    parser.add_argument('--seed', type=int, help='print and run one seed')
+    parser.add_argument('--release', action='store_true', help='optimized Clang builds')
+    parser.add_argument('--jobs', type=int, default=1)
+    parser.add_argument('--minimize', action='store_true', help='minimize --seed before printing')
+    parser.add_argument('--report', type=Path, help='write a JSON report')
+    args = parser.parse_args(argv)
+    if not (shutil.which('node') and shutil.which('clang')):
+        parser.error('node and clang are required')
+    if args.seed is not None:
+        source = generate(args.seed)
+        if args.minimize:
+            source = minimize(source, args.release)
+        print(source)
+        entry = check_seed(args.seed, args.release) if not args.minimize else None
+        if entry:
+            print(json.dumps(entry, indent=2))
+        return 0
+    seeds = parse_seeds(args.seeds)
+    with ProcessPoolExecutor(max_workers=args.jobs) as pool:
+        entries = list(pool.map(check_seed, seeds, [args.release] * len(seeds)))
+    counts = {}
+    for entry in entries:
+        key = entry['outcome'] if entry['outcome'] != 'agreed' else f"agreed:{entry['status']}"
+        counts[key] = counts.get(key, 0) + 1
+        if entry['outcome'] == 'diverged':
+            print(f"DIVERGED seed {entry['seed']}: {entry['groups']}", flush=True)
+        elif entry['outcome'] == 'error':
+            print(f"ERROR seed {entry['seed']}: {entry['detail'][:300]}", flush=True)
+    print(json.dumps(counts, sort_keys=True))
+    if args.report:
+        args.report.parent.mkdir(parents=True, exist_ok=True)
+        args.report.write_text(json.dumps({'release': args.release, 'counts': counts,
+                                           'entries': entries}, indent=2) + '\n')
+    return 1 if counts.get('diverged') else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
