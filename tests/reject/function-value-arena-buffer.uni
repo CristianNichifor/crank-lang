@@ -1,0 +1,10 @@
+// expect: E711
+fn size(xs: Buffer(u8)) -> usize { return xs.len }
+fn main() -> !void {
+    mut space = try arena(64)
+    mut bytes = try arena_reserve(mut space, u8, 2)
+    try buffer_push(mut bytes, 7 as u8)
+    let f = size
+    print(f(move bytes))
+    return
+}

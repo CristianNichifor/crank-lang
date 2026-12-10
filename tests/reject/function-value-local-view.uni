@@ -1,0 +1,7 @@
+// expect: E711
+fn first(xs: []u8) -> u8 { return xs[0] }
+fn main() {
+    let local = [3]u8 {1,2,3}
+    let f = first
+    print(f(view(local)))
+}
