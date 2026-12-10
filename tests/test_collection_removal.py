@@ -36,7 +36,7 @@ class CollectionRemovalTests(unittest.TestCase):
                 self.assertEqual(self.execute(Path(folder), calls), wanted)
 
     def test_owned_map_and_set_remove_reuse(self):
-        for path, want in [('map-removal.uni', 42), ('set-removal.uni', 23)]:
+        for path, want in [('map-removal.uni', 42), ('set-removal.uni', 23), ('map-probing.uni', 60376156)]:
             with self.subTest(path=path):
                 self.compare(checked(ROOT / 'tests/pass' / path), want, pages=2)
 

@@ -1,12 +1,12 @@
 # core.map
 
 A bounded string-keyed table. Keys are valid UTF-8 stored as [`Text`](TEXT.md).
-Lookups compare bytes and buckets are chained. There is no iteration or
+Lookups compare bytes and slots are open-addressed. There is no iteration or
 ordering guarantee.
 
 | Call | Contract |
 | --- | --- |
-| `new(V, n) -> !Map(V)` | `n == 0` gives one bucket; more than 1048576 fails with `map too large`; otherwise `n` rounds up to a power of two. |
+| `new(V, n) -> !Map(V)` | Sized for `n` entries: the slot count is the smallest power of two of at least `2 * n` (minimum 2); more than 1048576 fails with `map too large`. |
 | `new_in(V, mut a, n) -> !Map(V)` | Same bucket bounds as `new`; allocates fresh outer and bucket slabs in `a`. |
 | `add_in(V, mut a, mut m, key, value) -> !void` | Same insert-only contract as `add`; fresh key copies, buckets and rehash scratch use `a`. |
 | `add_bytes_in(V, mut a, mut m, key: Buffer(u8), value) -> !void` | Same insert-only contract as `add_in`, but consumes `key` and stores that buffer as the key instead of copying it. Every error drops the key buffer and the value once. |
@@ -33,30 +33,32 @@ its integer limit, insertion returns `map too large`. Every error leaves the
 ## Cost and hashing
 
 The hash is [`hash_bytes_unstable`](TEXT.md): unstable, non-cryptographic, no
-collision resistance, and a fixed default seed. A bucket is `hash & (buckets - 1)`. Each operation costs O(chain length). The table
-doubles when `count >= 2 * buckets` (up to 1048576 buckets), which bounds the
-*average* chain only; keys that share a bucket make every operation O(n) and n
-inserts O(n^2). Correctness never depends on the hash. The example generates
+collision resistance, and a fixed default seed. A key's home slot is
+`hash & (slots - 1)`; probing is linear. Each slot word holds the hash's high
+32 bits and the entry index plus one (zero is empty), so a probe reads
+consecutive words and touches an entry's key only on a tag match. The table
+doubles before an insert would make it more than half full, which bounds the
+*average* probe only; keys that share a home slot make every operation O(n) and
+n inserts O(n^2). Correctness never depends on the hash. The example generates
 keys that collide for every table size up to 64 to show this.
 
 ## Growth and failure
 
-Growth doubles in place, with three passes. Passes 1 and 2 only reserve
-capacity (outer buffer at most `2 * buckets`, each target bucket the exact count
-it will receive, one scratch buffer for the longest bucket). Buckets at an index
-at or above the active count are empty and unreachable. Pass 3 moves whole
-owners into capacity already held and then publishes the new bucket count with
-one store; a violated obligation there **traps** (no unwinding), never returns an
-error. A failed attempt before pass 3 leaves every entry in place, but private
-storage may be larger, so `live_allocations()` may rise. The next insert retries,
-rescanning each entry once, so a table that cannot grow pays that scan on every
-insert; insertion itself still succeeds. At the maximum size growth is skipped.
+Storage is three dense slabs: slots, entries (key and cached hash) and values.
+Removal shifts later members of the probe cluster back (no tombstones) and
+moves the last entry into the freed index; nothing is reallocated.
 
-Bucket slabs grow geometrically (4, then doubling) with one exact retry only
-when the larger request fails.
+Growth doubles the slot slab in place and relinks every entry by its cached
+hash, without rehashing key bytes or moving entries. Only the slot growth can
+fail, before any slot changes, so a failed attempt leaves the map unchanged; the
+insert still succeeds while an empty slot would remain, and the next insert
+retries. The table holds at most 1073741823 entries (`map too large`).
+
+Entry and value slabs grow geometrically (4, then doubling) with one exact
+retry only when the larger request fails.
 
 Lookups take the map as `mut`, an exclusive borrow, so they cannot overlap
-another use of the same map. `Entry` and `Bucket` are module-private.
+another use of the same map. The slab layout is module-private.
 
 [Indexed collection changes](INDEXED-COLLECTIONS.md) shows how `update`, `take`
 and `remove` handle owning values.

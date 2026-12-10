@@ -1,0 +1,95 @@
+// Open-addressing map: growth, overwrite, increment, removal inside clusters
+// and colliding home slots. Collisions come from the library's own hash.
+import core.map.{Map,new,len,contains,get,add,set,increment,take,remove,update}
+import core.text.{hash_bytes_unstable}
+
+fn key(id: usize) -> [5]u8 {
+    return [5]u8 { 107, (48 + (id / 1000) % 10) as u8, (48 + (id / 100) % 10) as u8,
+                   (48 + (id / 10) % 10) as u8, (48 + id % 10) as u8 }
+}
+
+// Next id at or after `from` whose key shares home slot 0 in any table up to 64.
+fn collider(from: usize) -> usize {
+    mut id = from
+    while hash_bytes_unstable(key(id)) % 64 != 0 { id += 1 }
+    return id
+}
+
+fn churn() -> !i32 {
+    mut m = try new(i32, 0)
+    mut id: usize = 0
+    while id < 600 {
+        try add(i32, mut m, key(id), id as i32)
+        id += 1
+    }
+    id = 0
+    while id < 600 {
+        if id % 3 != 0 { assert(remove(i32, mut m, key(id))) }
+        id += 1
+    }
+    assert_eq(len(i32, mut m), 200)
+    id = 0
+    while id < 600 {
+        if id % 3 == 0 {
+            assert_eq(try get(i32, mut m, key(id)), id as i32)
+        } else {
+            assert(!contains(i32, mut m, key(id)))
+        }
+        id += 1
+    }
+    id = 0
+    while id < 600 {
+        let count = try increment(i32, mut m, key(id), 1)
+        if id % 3 == 0 { assert_eq(count, id as i32 + 1) } else { assert_eq(count, 1) }
+        id += 1
+    }
+    try set(i32, mut m, key(4), 77)
+    assert_eq(len(i32, mut m), 600)
+    mut sum: i32 = 0
+    id = 0
+    while id < 600 {
+        sum += try take(i32, mut m, key(id))
+        id += 1
+    }
+    assert_eq(len(i32, mut m), 0)
+    return sum
+}
+
+fn collide() -> !i32 {
+    mut m = try new(Buffer(u8), 4)
+    mut ids = try buffer_reserve(usize, 24)
+    mut id = collider(0)
+    while ids.len < 24 {
+        try buffer_push(mut ids, id)
+        mut value = try buffer(u8, 1)
+        value[0] = ids.len as u8
+        try add(Buffer(u8), mut m, key(id), move value)
+        id = collider(id + 1)
+    }
+    mut i: usize = 0
+    while i < 24 {
+        if i % 2 == 0 { assert(remove(Buffer(u8), mut m, key(ids[i]))) }
+        i += 1
+    }
+    i = 0
+    mut sum: i32 = 0
+    while i < 24 {
+        if i % 2 == 1 {
+            let previous = try update(Buffer(u8), mut m, key(ids[i]), try buffer(u8, 2))
+            sum += previous[0] as i32
+        } else {
+            assert(!contains(Buffer(u8), mut m, key(ids[i])))
+        }
+        i += 1
+    }
+    assert_eq(len(Buffer(u8), mut m), 12)
+    return sum
+}
+
+export fn probe() -> i32 {
+    let first = churn() catch -1
+    let second = collide() catch -1
+    assert_eq(live_allocations(), 0)
+    return first * 1000 + second
+}
+fn main() {}
