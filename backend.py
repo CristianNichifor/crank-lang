@@ -1862,6 +1862,10 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         if native_lto == "thin" and debug_dir is not None:
             seed_thinlto_cache(debug_dir, output)
         cache_options = thinlto_cache_options(native_lto, output)
+        if cache_options:
+            # Backend jobs honour the same bound as object compiles.
+            from native_build import native_jobs
+            cache_options.append(f"-Wl,--thinlto-jobs={native_jobs()}")
         cached_before = thinlto_cache_entries(output) if cache_options else set()
         link_options = [*link_options, *cache_options]
         if native_artifact != "exe":
