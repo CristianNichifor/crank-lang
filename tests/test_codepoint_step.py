@@ -60,7 +60,9 @@ class ThreadWidthChainTests(unittest.TestCase):
         code = thread_width_chains(chains())
         self.assertEqual(count(code, 0x49), 3)
         self.assertEqual(count(code, 0x7c), 4)
-        self.assertEqual(count(code, 0x02), 1)
+        self.assertEqual(count(code, 0x02), 0)
+        self.assertEqual(count(code, 0x05), 3)
+        self.assertEqual(count(code, 0x0c), 0)
 
     def test_different_widths_keep_both_chains(self):
         code = chains((128, 224, 248))
