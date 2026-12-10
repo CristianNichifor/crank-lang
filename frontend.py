@@ -3297,6 +3297,9 @@ class Checker:
         return Ty("error", Ty("buffer", Ty("u8")))
     def call(self, n):
         callee = n.children[0]
+        if callee.kind == "name" and callee.value == "read_stdin" and len(n.children) == 2:
+            # read_stdin(mut alloc): the caller's allocator owns the input.
+            callee.value = "allocator_read_stdin"
         if (callee.kind == "member" and callee.value in OS_INTRINSIC_MEMBERS and callee.children[0].kind == "name"
                 and callee.children[0].value == "os" and not any("os" in scope for scope in self.scopes)):
             # os.args / os.env are qualified host intrinsics; a local named os keeps UFCS.
