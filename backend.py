@@ -212,8 +212,8 @@ class CBackend:
             else:
                 params.append(f"{self.ctype(ty)}{pointer}arg_{p.value}")
         cap = fn.attrs.get("using")
-        if cap: params.append(f"{self.ctype(Ty(cap))} *u_context")
-        linkage = "" if fn.value in self.external_functions else "static inline "
+        if cap: params.append(f"{self.ctype(Ty(cap))} *u_context __attribute__((unused))")
+        linkage = "" if fn.value in self.external_functions else "static inline __attribute__((unused)) "
         result = self.ctype(fn.attrs['return'])
         if fn.value in self.internal_results: result = f"UNI_IRES({result})"
         return f"{linkage}{result} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
@@ -1277,7 +1277,7 @@ class CBackend:
             params = ", ".join(f"{'uni_i64' if signed else 'uni_u64'} {param}"
                                for param, signed in plan.parameters)
             result_type = "uni_u64" if plan.result else "void"
-            lines.append(f"static {result_type} uni_{name}({params}) {{")
+            lines.append(f"static __attribute__((unused)) {result_type} uni_{name}({params}) {{")
             for check in plan.checks:
                 left, right = check.left, str(check.right)
                 if check.unsigned:

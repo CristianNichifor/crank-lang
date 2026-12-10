@@ -2,7 +2,7 @@
    uni_builtin_* dispatch names in this emission; provider-free emission does
    not include this adapter. Header tags route readable live allocations only. */
 UNI_RUNTIME_STORAGE uni_provider_runtime uni_native_provider_runtime;
-static uni_u64 uni_allocation_authority(const void *payload) {
+static __attribute__((unused)) uni_u64 uni_allocation_authority(const void *payload) {
     if (!payload) return 0;
     uni_domain_block header;
     memcpy(&header, (const unsigned char *)payload-16, sizeof(header));
@@ -10,16 +10,16 @@ static uni_u64 uni_allocation_authority(const void *payload) {
     if (header.next != 0 || (header.state & 1)) uni_trap();
     return header.state >> 1;
 }
-static void *uni_allocate_from(uni_u64 authority, uni_u64 bytes) {
+static __attribute__((unused)) void *uni_allocate_from(uni_u64 authority, uni_u64 bytes) {
     uni_provider_entry_guard(&uni_native_provider_runtime);
     if (uni_provider_kind(authority) == UNI_PROVIDER_KIND_NATIVE)
         return uni_provider_allocate(&uni_native_provider_runtime, authority, bytes, 0);
     return uni_builtin_allocate_from(authority, bytes);
 }
-static void *uni_allocate_like(void *original, uni_u64 bytes) {
+static __attribute__((unused)) void *uni_allocate_like(void *original, uni_u64 bytes) {
     return uni_allocate_from(uni_allocation_authority(original), bytes);
 }
-static void uni_release(void *payload) {
+static __attribute__((unused)) void uni_release(void *payload) {
     uni_provider_entry_guard(&uni_native_provider_runtime);
     if (payload) {
         uni_domain_block header;
