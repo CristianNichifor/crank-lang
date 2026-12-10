@@ -40,8 +40,9 @@ class SessionNativeBuildTests(unittest.TestCase):
             def fresh():
                 _, checker, diagnostics, _ = ModuleLoader(stable_identities=True).load(source)
                 assert not diagnostics
+                # Session builds emit no #line directives (docs/DEBUG-LINES.md).
                 fresh_build(lower(checker, stable_bindings=True), fresh_out,
-                            target='native', native_artifact='exe')
+                            target='native', native_artifact='exe', debug_lines=False)
                 return {name: (fresh_out / name).read_bytes() for name in (
                     'module.c', 'module.h', 'module.json', 'module.ir.json',
                     'module.layouts.json')}
