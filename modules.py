@@ -8,7 +8,9 @@ from collections import OrderedDict
 import copy
 import hashlib
 import re
-from frontend import Parser, Checker, Node, Ty, Fault, Diagnostic, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand
+from frontend import Parser, Checker, Node, Ty, Fault, Diagnostic, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT
+
+_RESERVED_NAME = re.compile(r"m\d+__")
 
 class ParseCache:
     """Bounded, process-local cache of unmodified parse trees.
@@ -96,9 +98,11 @@ def _parse_module(path, source, *, _identity_sink=None):
     if parser.diagnostics:
         d = parser.diagnostics[0]
         raise Fault(d.code, d.message, d.token, d.hint)
-    for token in parser.lossless:
-        if token.kind == "id" and re.match(r"m\d+__", token.text):
-            raise Fault("E207", f"Identifier {token.text} is reserved for compiler-generated names", token)
+    # One test per distinct spelling; tokens are scanned only to place the error.
+    if any(_RESERVED_NAME.match(text) for text in parser.symbols.texts[FIXED_SYMBOL_COUNT:]):
+        for token in parser.lossless:
+            if token.kind == "id" and _RESERVED_NAME.match(token.text):
+                raise Fault("E207", f"Identifier {token.text} is reserved for compiler-generated names", token)
     if _identity_sink is not None:
         _identity_sink(program, parser.lossless)
     return program
