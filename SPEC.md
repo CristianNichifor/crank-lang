@@ -1250,8 +1250,10 @@ name here until `base:task` exists as a module (collection roots).
 - Under `fail_fast` a failed task sets the flag, so a later spawn does not
   start and a later `task.check` in the body fails with `task cancelled`
   (rule 1: the body error wins). Under `join_all` the flag stays clear.
-- The token is the cancellation state (0 running, 1 cancelled, 2 deadline).
-  `time.cancel_after` (below) sets the deadline state.
+- The token is the cancellation state, an `i64` at run time: 0 running,
+  1 cancelled, 2 deadline exceeded, and from 4 up a deadline still running
+  (`(deadline + 2) * 2 + clock`, deadline clamped to `[0, 2**61]` ns).
+  `time.cancel_after` (below) sets the deadline states.
   `task.scope_under` is not implemented.
 - A program that names no cancellation form compiles to the same C and
   Direct Wasm as before this slice.
@@ -1273,5 +1275,13 @@ descends from the `Host` token like `stdio`.
   deadline: a second `time.cancel_after` on it is E309. Once
   `now >= start + ns`, a later spawn fails with `deadline exceeded`
   without running and its tokens read the deadline state.
+- A token taken before the deadline passed carries the deadline, so
+  `task.check` inside a task already running reads that clock and fails
+  with `deadline exceeded` once it is past. A token without a deadline
+  returns before any clock read, and a program with no
+  `time.cancel_after` keeps the check that only tests the state.
+- The native clock is `CLOCK_MONOTONIC` on Linux, macOS, FreeBSD,
+  OpenBSD and NetBSD and `QueryPerformanceCounter` on Windows; Wasm
+  imports `env.monotonic_ns`.
 - `time` is a compiler-known name here until `core:time` exists as a
   module (collection roots).
