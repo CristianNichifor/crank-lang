@@ -1872,7 +1872,7 @@ class MemoryEmitter(FunctionEmitter):
                     return self.internal_result(n, code, ty) if internal else code + result
                 elif step.kind not in {StepKind.CAPTURE_ADDRESS, StepKind.CAPTURE_VALUE}:
                     self.backend.fail(n, f"unsupported call step {step.kind}")
-        code, values, originals = b"", {}, {}
+        code, values, originals, staged = b"", {}, {}, {}
         for step in steps:
             i = step.index
             if step.kind == StepKind.READONLY_BORROW:
@@ -1900,13 +1900,21 @@ class MemoryEmitter(FunctionEmitter):
             elif step.kind == StepKind.STAGE_OWNER:
                 pending = self.slot(step.target_type)
                 code += self.write(pending, local_get(values[i]), step.target_type)
-                self.cleanup.current.add_owner(pending, step.target_type, temporary=True)
+                staged[i] = self.cleanup.current.add_owner(pending, step.target_type, temporary=True)
                 part, values[i] = self.capture(pending, step.target_type)
                 code += part
             elif step.kind == StepKind.CLEAR_SOURCE:
                 code += self.clear(local_get(originals[i]), step.source_type)
             elif step.kind == StepKind.HANDOFF_OWNER:
                 pending = local_get(values[i])
+                owners = self.cleanup.current.owners
+                position = next((at for at, owner in enumerate(owners) if owner is staged.get(i)), None)
+                if position is not None:
+                    # The staged slot is this call's own: the callee takes it
+                    # as it lies once the caller no longer destroys it, so no
+                    # snapshot is copied and no slot is zeroed.
+                    del owners[position]
+                    continue
                 part, values[i] = self.capture(self.read(pending, step.target_type), step.target_type)
                 code += part + self.clear(pending, step.target_type)
             elif step.kind in {StepKind.CAPTURE_ADDRESS, StepKind.CAPTURE_VALUE}:
