@@ -228,5 +228,45 @@ class NativeQsortTest(unittest.TestCase):
         self.assertEqual(result.stdout.split(), ['1', '5'])
 
 
+WRITE_C = r'''
+#include <stdint.h>
+int32_t fill(int32_t *out, uint64_t count, int32_t (*step)(int32_t *, int64_t)) {
+    int32_t last = 0;
+    for (uint64_t i = 0; i < count; i++) last = step(out + i, (int64_t)i);
+    return last;
+}
+'''
+
+WRITE_PROGRAM = '''import "base:c"
+
+extern "C" fn fill(out: MutPtr(i32), count: u64, step: CFn(fn(MutPtr(i32), i64) -> i32)) -> i32;
+
+extern "C" fn store(slot: MutPtr(i32), index: i64) -> i32 {
+    unsafe {
+        c.write(slot, (index * 10) as i32)
+        return c.read(c.offset(c.cast(slot, i32), 0))
+    }
+}
+
+fn main() {
+    mut values = [3]i32 { 0, 0, 0 }
+    unsafe {
+        print(fill(c.pointer_of(mut values), 3, c.function_of(store)))
+    }
+    print(values[2])
+}
+'''
+
+
+@unittest.skipUnless(CLANG, 'Clang required for native C interop')
+class NativeWriteTest(unittest.TestCase):
+    build = NativeCallbackTest.build
+
+    def test_callback_writes_through_a_c_pointer_with_i64_arguments(self):
+        out = self.build(WRITE_C, WRITE_PROGRAM)
+        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.stdout.split(), ['20', '20'])
+
+
 if __name__ == '__main__':
     unittest.main()
