@@ -1034,6 +1034,8 @@ class Checker:
         # Operations that need lexical unsafe, counted for W370 (unused unsafe).
         self.unsafe_operations = 0
         self.warnings = []
+        # Bindings that hold a c.slice_from view, by Binding identity (E371).
+        self.raw_slice_bindings = set()
         self.pointer_operand = 0
         # True while a callback's C signature is checked (c_interop).
         self.c_boundary = False
@@ -1562,6 +1564,8 @@ class Checker:
         if root is None or root == "context" or (n.kind == "prefix" and n.value == "mut"):
             self.fail("E122", "A borrow requires a stable local, parameter, or alias place", n)
     def mutable(self, n, owning_ok=False):
+        if n.kind == "cast" and n.attrs.get("raw_mutable"):
+            return  # c.mut_slice_from: writable C memory, the unsafe author's contract
         if n.attrs.get('readonly_slice_projection'):
             self.fail('E110', 'Views of owning elements cannot grant mutable access', n)
         if n.attrs.get("owning_element_projection") and not owning_ok:
@@ -1639,6 +1643,14 @@ class Checker:
         for binding in bindings:
             self.scopes[-1][binding.value] = Binding(binding.attrs["type"], False)
         n.attrs.update({"bindings": bindings, "resolved": ty, "type": ty, "owning": owns(ty, self.records)})
+    def raw_derived_slice(self, node):
+        """A c.slice_from view, directly or through a local bound to one (E371)."""
+        if node.kind == "cast" and node.attrs.get("raw_slice"): return True
+        if node.kind == "name":
+            for scope in reversed(self.scopes):
+                if node.value in scope:
+                    return id(scope[node.value]) in self.raw_slice_bindings
+        return False
     def stmt(self, n):
         if n.kind == "bind":
             if n.value in self.integer_params or n.value in self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
@@ -1656,6 +1668,7 @@ class Checker:
             self.expect_type(want, ty, n.children[0])
             if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
             self.scopes[-1][n.value] = Binding(want, n.attrs["mutable"])
+            if self.raw_derived_slice(n.children[0]): self.raw_slice_bindings.add(id(self.scopes[-1][n.value]))
             n.attrs["resolved"] = want
         elif n.kind == "destructure":
             self.check_destructure(n)
@@ -1663,9 +1676,15 @@ class Checker:
             left, right = n.children
             ty = self.expr(left); self.mutable(left)
             self.expect_type(ty, self.expr(right), right)
+            if self.raw_derived_slice(right):
+                self.fail("E371", "A slice from c.slice_from cannot be stored: it borrows from its unsafe block", right,
+                          "Copy the elements into owned storage inside the unsafe block.")
             if n.value != "=" and ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Compound assignment requires numeric operands", n)
         elif n.kind == "return":
             got = self.expr(n.children[0], readonly_slice=self.ret.name == "slice") if n.children else VOID
+            if n.children and self.raw_derived_slice(n.children[0]):
+                self.fail("E371", "A slice from c.slice_from cannot be returned: it borrows from its unsafe block", n.children[0],
+                          "Copy the elements into owned storage inside the unsafe block.")
             if n.children: self.expect_type(self.ret, got, n.children[0])
             elif self.ret not in {VOID, Ty("error", VOID)}: self.fail("E103", f"Expected a return value of type {self.ret}", n)
         elif n.kind in {"expr", "defer"}:
@@ -1892,7 +1911,7 @@ class Checker:
             if not self.pointer_operand:
                 self.fail("E130", f"{n.attrs['type']} has no storage yet; pass it directly to a foreign call", n)
             return n.attrs["type"]
-        if k == "cast" and any(n.attrs.get(a) for a in ("c_non_null", "c_pointer_of", "c_cast", "c_read", "c_write", "c_offset")):
+        if k == "cast" and any(n.attrs.get(a) for a in ("c_non_null", "c_pointer_of", "c_cast", "c_read", "c_write", "c_offset", "c_slice_from")):
             # Re-check of a folded base:c expression (c_interop).
             self.pointer_operand += 1
             try:

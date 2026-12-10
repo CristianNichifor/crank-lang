@@ -332,6 +332,88 @@ class NativeRecordResultTest(unittest.TestCase):
         self.assertEqual(result.stdout.split(), ['3'])
 
 
+SLICE_FROM_C = r'''
+#include <stdint.h>
+static int32_t table[4] = {10, 20, 30, 40};
+int32_t *values(void) { return table; }
+int32_t third(void) { return table[2]; }
+'''
+
+SLICE_FROM_PROGRAM = '''import "base:c"
+
+extern "C" fn values() -> Ptr(i32);
+
+fn total(items: []i32) -> i32 {
+    mut sum = 0
+    for item in items {
+        sum = sum + item
+    }
+    return sum
+}
+
+fn main() {
+    unsafe {
+        let view = c.slice_from(values(), 4)
+        print(total(view))
+        print(view[2])
+    }
+}
+'''
+
+MUT_SLICE_FROM_PROGRAM = '''import "base:c"
+
+extern "C" fn values() -> MutPtr(i32);
+extern "C" fn third() -> i32;
+
+fn bump(items: mut []i32) {
+    items[2] = items[2] + 1
+}
+
+fn main() {
+    unsafe {
+        bump(mut c.mut_slice_from(values(), 4))
+        print(third())
+    }
+}
+'''
+
+SLICE_FROM_ESCAPE_PROGRAM = '''import "base:c"
+
+extern "C" fn values() -> Ptr(i32);
+
+fn leak() -> []i32 {
+    unsafe {
+        let view = c.slice_from(values(), 4)
+        return view
+    }
+}
+
+fn main() {
+    print(leak()[0])
+}
+'''
+
+
+@unittest.skipUnless(CLANG, 'Clang required for native C interop')
+class NativeSliceFromTest(unittest.TestCase):
+    build = NativeCallbackTest.build
+
+    def test_slice_from_views_c_memory_with_bounds(self):
+        out = self.build(SLICE_FROM_C, SLICE_FROM_PROGRAM)
+        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.stdout.split(), ['100', '30'])
+
+    def test_mut_slice_from_writes_c_memory(self):
+        out = self.build(SLICE_FROM_C, MUT_SLICE_FROM_PROGRAM)
+        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.stdout.split(), ['31'])
+
+    def test_returning_a_slice_from_view_is_e371(self):
+        with self.assertRaises(subprocess.CalledProcessError) as caught:
+            self.build(SLICE_FROM_C, SLICE_FROM_ESCAPE_PROGRAM)
+        self.assertIn('E371', caught.exception.stdout + caught.exception.stderr)
+
+
 HEADER_PROBE_C = r'''
 struct Point { double x, y; };
 struct Point make_point(double x) { struct Point p = { x, x * 2 }; return p; }

@@ -16,10 +16,10 @@ POINTER_LAYOUT = (8, 8)
 # base:c operations; the import binds the c namespace to these symbols.
 C_INTRINSIC_PREFIX = "@c."
 C_OPERATIONS = ("function_of", "non_null", "null", "size_of", "align_of", "pointer_of", "cast", "read",
-                "write", "offset", "errno")
+                "write", "offset", "errno", "slice_from", "mut_slice_from")
 # Operations folded into a cast node that the backend lowers to one C expression.
-C_EXPRESSION_ATTRS = ("c_non_null", "c_pointer_of", "c_cast", "c_read", "c_write", "c_offset")
-_UNSAFE_OPERATIONS = ("pointer_of", "cast", "read", "write", "offset")
+C_EXPRESSION_ATTRS = ("c_non_null", "c_pointer_of", "c_cast", "c_read", "c_write", "c_offset", "c_slice_from")
+_UNSAFE_OPERATIONS = ("pointer_of", "cast", "read", "write", "offset", "slice_from", "mut_slice_from")
 _C_FIELD_SCALARS = frozenset(_SCALAR_LAYOUT) - {"isize", "usize"}
 _C_SCALAR_NAMES = {"i8": "int8_t", "i16": "int16_t", "i32": "int32_t", "i64": "int64_t",
                    "u8": "uint8_t", "u16": "uint16_t", "u32": "uint32_t", "u64": "uint64_t",
@@ -373,7 +373,7 @@ def run_foreign_header_probe(compiler, imports_header, c_records, headers, direc
 def check_unsafe_c_operation(checker, n, operation, args, c_records):
     """c.pointer_of(slice), c.cast(p, U), c.read(p): unsafe, one C expression each."""
     from frontend import type_operand, plain_pointee
-    arity = 2 if operation in ("cast", "write", "offset") else 1
+    arity = 2 if operation in ("cast", "write", "offset", "slice_from", "mut_slice_from") else 1
     if len(args) != arity:
         checker.fail("E108", f"c.{operation} expects {arity} argument{'s' if arity > 1 else ''}", n)
     if not checker.unsafe_depth:
@@ -414,7 +414,9 @@ def check_unsafe_c_operation(checker, n, operation, args, c_records):
         n.attrs = {"type": pointer, "c_offset": True}
         return pointer
     if pointee.name == "Opaque" or (c_records.get(pointee.name) and c_records[pointee.name].attrs.get("c_opaque")):
-        checker.fail("E370", f"c.read cannot load {pointee}: it has no size", args[0])
+        checker.fail("E370", f"c.{operation} cannot load {pointee}: it has no size", args[0])
+    if operation in ("slice_from", "mut_slice_from"):
+        return check_c_slice_from(checker, n, operation, args, pointer)
     if operation == "write":
         if pointer.name not in WRITABLE_POINTER_TYPES:
             checker.fail("E103", f"c.write needs a MutPtr, found {pointer}", args[0])
@@ -425,6 +427,24 @@ def check_unsafe_c_operation(checker, n, operation, args, c_records):
     n.kind, n.value, n.children = "cast", None, [args[0]]
     n.attrs = {"type": pointee, "c_read": True}
     return pointee
+
+
+def check_c_slice_from(checker, n, operation, args, pointer):
+    """c.slice_from(p, n) / c.mut_slice_from(p, n): a view of n elements at p.
+
+    The view borrows from the enclosing unsafe block (UNSAFE-MODEL-DESIGN 4,
+    INTEROP-DESIGN A.2): the checker rejects returning or storing it (E371).
+    Indexing keeps its bounds check against n; validity of p for n elements
+    is the unsafe author's contract.
+    """
+    if operation == "mut_slice_from" and pointer.name not in WRITABLE_POINTER_TYPES:
+        checker.fail("E103", f"c.mut_slice_from needs a MutPtr, found {pointer}", args[0])
+    checker.expect_type(Ty("u64"), checker.expr(args[1]), args[1])
+    result = Ty("slice", pointer.args[0])
+    n.kind, n.value, n.children = "cast", None, [args[0], args[1]]
+    n.attrs = {"type": result, "c_slice_from": True, "raw_slice": True,
+               "raw_mutable": operation == "mut_slice_from"}
+    return result
 
 
 def calls_foreign(checker, statement):

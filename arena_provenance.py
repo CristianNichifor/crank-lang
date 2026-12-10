@@ -441,6 +441,10 @@ class ArenaProvenance:
                 value = self.adapt(self.expr(child), child.attrs["resolved"], ty.elem)
                 pv = joined(pv, prefix(value.pv, ELEMENT))
             return self.observe(Value(pv))
+        if kind == 'cast' and node.attrs.get('raw_slice'):
+            # A c.slice_from view addresses C memory, never an arena.
+            for child in node.children: self.expr(child)
+            return Value()
         for child in node.children: self.expr(child)
         if 'fields' in node.attrs:
             for child in node.attrs['fields'].values(): self.expr(child)

@@ -304,6 +304,9 @@ class CBackend:
                 return f"({value}).data[(uni_u64)(uni_i64){idx}]"
             checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(value, self.ty(base))})")
             return f"({value}).data[{checked}]"
+        if n.kind == "cast" and n.attrs.get("raw_mutable"):
+            # c.mut_slice_from: a local descriptor; writes go through .data to C memory.
+            return self.temporary(n.attrs["type"], self.expr(n))
         self.fail(n, "Expression does not denote mutable storage")
     def readonly_address(self, node, target):
         source = self.ty(node)
@@ -462,6 +465,10 @@ class CBackend:
             pointer, value = self.expr(n.children[0]), self.expr(n.children[1])
             self.line(f"*({self.ctype(pointee)} *)({pointer}) = {value};")
             return "0"
+        if k == "cast" and n.attrs.get("c_slice_from"):
+            # A borrowed view: the C pointer and the element count, no copy.
+            pointer, count = self.expr(n.children[0]), self.expr(n.children[1])
+            return f"(({self.ctype(n.attrs['type'])}){{.data=(void *)({pointer}), .len=({count})}})"
         if k == "cast" and n.attrs.get("c_offset"):
             pointer, count = self.expr(n.children[0]), self.expr(n.children[1])
             return f"(({self.ctype(n.attrs['type'])})({pointer}) + ({count}))"

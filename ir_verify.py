@@ -257,7 +257,8 @@ def verify_ir(ir):
                         if mut != bool(p.attrs.get('mutable')):
                             fail('resolved call mutable operand mismatch', arg)
                         actual = arg.children[0] if mut else arg
-                        if mut and not addressable(actual):
+                        # A c.mut_slice_from view is a descriptor of C memory, not guest storage.
+                        if mut and not addressable(actual) and not actual.attrs.get('raw_mutable'):
                             fail('mutable operand has no addressable storage', arg)
                         if p.attrs.get('readonly') and owns(p.attrs['type'], ir.records) and not addressable(actual):
                             fail('owning readonly operand has no addressable storage', arg)
