@@ -1448,22 +1448,23 @@ def equality_helper(backend, left, right, node):
         # equality still treats signed zeros equally and NaNs as unequal.
         return a + load(tya) + b + load(tyb) + OP[value_type(tya) + ".eq"]
     result = new("i32")
-    code = const(1, "i32") + local_set(result)
+    # Every shape below writes the result before reading it.
+    code = b""
     if left.name in {"array", "slice", "buffer", "str"} and right.name in {"array", "slice", "buffer", "str"}:
         def length(i, ty):
             return const(ty.size, "i64") if ty.name == "array" else local_get(i) + load(Ty("usize"), layout(ty).offset("len"))
         def data(i, ty):
             return local_get(i) if ty.name == "array" else local_get(i) + memory_op("i32.load")
         length_slot, index = new("i64"), new("i64")
-        code += length(0, left) + local_set(length_slot)
-        code += local_get(length_slot) + length(1, right) + OP["i64.eq"] + local_set(result)
+        code += length(0, left) + local_tee(length_slot)
+        code += length(1, right) + OP["i64.eq"] + local_set(result)
         code += const(0, "i64") + local_set(index)
         code += OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
         code += local_get(result) + OP["i32.eqz"] + OP["br_if"] + uleb(1)
         code += local_get(index) + local_get(length_slot) + OP["i64.ge_u"] + OP["br_if"] + uleb(1)
         def element(i, ty):
-            return (data(i, ty) + local_get(index) + OP["i32.wrap_i64"]
-                    + const(1 if ty.name == "str" else layout(ty.elem).size, "i32") + OP["i32.mul"] + OP["i32.add"])
+            return (data(i, ty) + indexed_offset(local_get(index), 1 if ty.name == "str" else layout(ty.elem).size)
+                    + OP["i32.add"])
         code += compare(Ty("u8") if left.name == "str" else left.elem,
                         Ty("u8") if right.name == "str" else right.elem,
                         element(0, left), element(1, right)) + local_set(result)
@@ -1501,6 +1502,7 @@ def equality_helper(backend, left, right, node):
                 code += compare(ty, ty, add_offset(local_get(0), offset), add_offset(local_get(1), offset)) + local_set(result)
                 code += OP["end"] + OP["end"]
         else:
+            code += const(1, "i32") + local_set(result)
             for field in record.children:
                 ty = field.attrs["type"]
                 offset = layout(left).offset("f_" + field.value)
