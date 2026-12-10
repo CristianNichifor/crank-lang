@@ -5,7 +5,7 @@ Each example whose main uses only the hosted intrinsics (print, read_stdin,
 write_stdout, exit status) is built natively and with --wasi for Clang Wasm and
 Direct Wasm, then run under Wasmtime (or Node's node:wasi when Wasmtime is not
 installed) with the same stdin. An example a backend rejects with a documented
-code (E213 floating-point output, or an existing backend limit) is reported as
+code (E213 floating-point output on Direct Wasm, or an existing backend limit) is reported as
 skipped, never as passed.
 """
 import argparse
