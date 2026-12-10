@@ -128,9 +128,10 @@ class Summary:
 
 class ArenaProvenance:
     skip_settled_passes = True
+    fold_enforcement = True
 
     def __init__(self, ir):
-        self.passes = self.replays = 0
+        self.passes = self.replays = self.function_runs = 0
         self.ir, self.info = ir, ir.binding_info
         self.summaries = {name: Summary() for name in ir.functions}
         self.shapes = {}
@@ -709,6 +710,7 @@ class ArenaProvenance:
             fail(function, 'Owner provenance exceeds the bounded root/effect budget', 'E183')
 
     def function(self, function):
+        self.function_runs += 1
         self.function_node, self.params = function, function.attrs['params']
         self.parameter_index = {p.attrs['binding']: i for i, p in enumerate(self.params)}
         self.values, self.aliases, self.local_arenas = {}, {}, set()
@@ -768,14 +770,39 @@ class ArenaProvenance:
                         components.append(sorted(component, key=order.__getitem__))
         return components
 
-    def converge(self, callers, graph):
-        """Summaries to a fixed point, one call-graph component at a time.
+    def enforced(self, name, faults):
+        """Run one function with enforcement, recording rather than raising its rejection.
 
-        Components run callees first, so a function outside a recursive
-        component runs once, against final callee summaries.
+        A rejected run stops early, so the summary comes from a plain rerun; a
+        budget fault there still raises at once, as in the unfolded schedule.
         """
-        updates = 0
+        fn = self.ir.functions[name]
+        self.enforce = True
+        try:
+            found = self.function(fn)
+            faults.pop(name, None)
+            return found
+        except Fault as fault:
+            faults[name] = fault
+        finally:
+            self.enforce = False
+        return self.function(fn)
+
+    def converge(self, callers, graph):
+        """Summaries to a fixed point, with each function's enforcement folded in.
+
+        Components run callees first. A function outside a recursive component
+        sees only final callee summaries, so its single run is also its
+        enforcement run. A recursive component iterates to its fixed point and
+        then enforces each member once. Rejections are raised after every
+        summary converges, first in definition order, as before the fold.
+        """
+        faults, updates = {}, 0
         for component in self.scc_order(graph):
+            name = component[0]
+            if self.fold_enforcement and len(component) == 1 and name not in graph[name]:
+                updates += self.summaries[name].grow(self.enforced(name, faults))
+                continue
             pending, queued = deque(component), set(component)
             while pending:
                 name = pending.popleft(); queued.remove(name)
@@ -784,11 +811,10 @@ class ArenaProvenance:
                     if updates > MAX_UPDATES: fail(self.ir.functions[name], 'Owner summary fixed point exceeds the bounded work budget', 'E183')
                     for caller in component:
                         if caller in callers[name] and caller not in queued: pending.append(caller); queued.add(caller)
+            for name in component: self.enforced(name, faults)
+        for name in self.ir.functions:
+            if name in faults: raise faults[name]
         self.enforce = True
-        # All converged contracts are provisional until every member validates.
-        # Marking the whole module together also certifies every recursive SCC
-        # atomically; no recursive call relies on an earlier checked flag.
-        for fn in self.ir.functions.values(): self.function(fn)
         self.ir.analysis_stats['owner_summary_updates'] = updates
 
     def run(self):
