@@ -8,7 +8,7 @@ import json
 import math
 import struct
 from tempfile import TemporaryDirectory
-from frontend import BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL
+from frontend import BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, INT_CHECKED_INTRINSICS
 from ir import lower, _lower_owned_fresh
 from backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
 from wasm_binary import memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call
@@ -170,7 +170,7 @@ class DirectWasmBackend:
                             "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity",
                             "slab_reserve", "slab_push", "slab_clear"}
         allocation_calls |= BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS
-        supported = {"identity_token", "assert", "assert_eq", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "view", "fail", "buffer_capacity"} | allocation_calls
+        supported = NUMERIC_INTRINSICS | {"identity_token", "assert", "assert_eq", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "view", "fail", "buffer_capacity"} | allocation_calls
         def expression(n):
             if n.kind not in expressions:
                 self.fail(n, f"unsupported expression {n.kind}")
@@ -200,6 +200,8 @@ class DirectWasmBackend:
                     self.intern_string("slab full", n)
                 elif name == "buffer_pop":
                     self.intern_string("buffer empty", n)
+                elif name in INT_CHECKED_INTRINSICS:
+                    self.intern_string("integer overflow", n)
                 runtime_args = ([args[0], args[2]] if name in {"arena_reserve", "allocator_reserve"} else
                                 args[1:] if name in BUFFER_TYPE_OPERANDS else args)
                 for arg in runtime_args: expression(arg)
@@ -541,6 +543,127 @@ class FunctionEmitter:
         bounds = wasm_numeric.numeric_type(ty.name).bounds
         return bounds.lower <= result[0] and result[1] < bounds.upper
 
+    def checked_arithmetic(self, name, args, ty):
+        """The wrapped result in a local and an i32 overflow flag, for int.checked_*."""
+        signed = ty.name.startswith("i")
+        bits = 64 if ty.name in {"i64", "u64"} else 32
+        carrier = f"i{bits}"
+        op = lambda suffix: OP[f"{carrier}.{suffix}"]
+        c = lambda value: const(value, carrier)
+        operation = name.removeprefix("int.checked_")
+        code, (a, b) = self.eager_slots(args)
+        r = self.numeric_local("checked", 0, carrier)
+        if operation in {"add", "sub"}:
+            code += local_get(a) + local_get(b) + op(operation) + local_set(r)
+            if not signed:
+                overflow = (local_get(r) + local_get(a) + op("lt_u")) if operation == "add" else (local_get(a) + local_get(b) + op("lt_u"))
+            else:
+                if operation == "add": overflow = local_get(a) + local_get(r) + op("xor") + local_get(b) + local_get(r) + op("xor")
+                else: overflow = local_get(a) + local_get(b) + op("xor") + local_get(a) + local_get(r) + op("xor")
+                overflow += op("and") + c(0) + op("lt_s")
+            return code, r, overflow
+        if bits == 32:
+            # The exact 32-bit product fits in i64; it overflowed when it differs from its own narrowing.
+            extend = OP["i64.extend_i32_s" if signed else "i64.extend_i32_u"]
+            p = self.numeric_local("checked", 1, "i64")
+            code += local_get(a) + extend + local_get(b) + extend + OP["i64.mul"] + local_set(p)
+            code += local_get(p) + OP["i32.wrap_i64"] + local_set(r)
+            return code, r, local_get(p) + local_get(r) + extend + OP["i64.ne"]
+        # 64-bit: the wrapped product overflowed exactly when dividing it back by a misses b.
+        code += local_get(a) + local_get(b) + OP["i64.mul"] + local_set(r)
+        if not signed:
+            divisor = local_get(a) + local_get(a) + OP["i64.eqz"] + OP["i64.extend_i32_u"] + OP["i64.or"]
+            return code, r, local_get(r) + divisor + OP["i64.div_u"] + local_get(b) + OP["i64.ne"] + local_get(a) + OP["i64.eqz"] + OP["i32.eqz"] + OP["i32.and"]
+        minimum = -(1 << 63)
+        divisor = c(1) + local_get(a) + local_get(a) + c(1) + OP["i64.add"] + c(1) + OP["i64.le_u"] + OP["select"]
+        general = local_get(r) + divisor + OP["i64.div_s"] + local_get(b) + OP["i64.ne"] + local_get(a) + OP["i64.eqz"] + OP["i32.eqz"] + OP["i32.and"]
+        return code, r, local_get(b) + c(minimum) + OP["i64.eq"] + general + local_get(a) + c(-1) + OP["i64.eq"] + OP["select"]
+
+    def numeric_intrinsic(self, name, args, ty):
+        """base:int and base:float operations as single Wasm instructions.
+
+        Wasm clz/ctz already give the width for zero, and a 32-bit add, sub or
+        mul keeps the low 32 bits, so only rotates need code around the opcode."""
+        if name == "float.sqrt": return self.eager(args) + OP[f"{ty.name}.sqrt"]
+        if name in INT_CHECKED_INTRINSICS:
+            self.backend.fail(args[0], f"{name} must be the direct operand of try in an error-returning function")
+        carrier = "i64" if ty.name in {"i64", "u64"} else "i32"
+        unary = {"int.count_ones": "popcnt", "int.leading_zeros": "clz", "int.trailing_zeros": "ctz"}
+        if name in unary: return self.eager(args) + OP[f"{carrier}.{unary[name]}"]
+        bits = 64 if carrier == "i64" else 32
+        signed = ty.name.startswith("i")
+        c = lambda value: const(value, carrier)
+        op = lambda suffix: OP[f"{carrier}.{suffix}"]
+        if name == "int.byte_swap":
+            # Wasm has no byte swap: swap adjacent bytes, then halves, then words.
+            code, (x,) = self.eager_slots(args)
+            steps = ((8, 0x00FF00FF00FF00FF), (16, 0x0000FFFF0000FFFF)) if bits == 64 else ((8, 0x00FF00FF),)
+            for shift, mask in steps:
+                code += local_get(x) + c(shift) + op("shr_u") + c(mask) + op("and")
+                code += local_get(x) + c(mask) + op("and") + c(shift) + op("shl") + op("or") + local_set(x)
+            return code + local_get(x) + c(bits // 2) + op("rotl")
+        if name == "int.wrapping_shift_left":
+            code, (value, count) = self.eager_slots(args)
+            code += local_get(count) + c(bits) + op("ge_u") + OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
+            return code + local_get(value) + local_get(count) + op("shl")
+        maximum = (1 << (bits - 1)) - 1 if signed else (1 << bits) - 1
+        minimum = -(1 << (bits - 1)) if signed else 0
+        if name in {"int.floor_div", "int.floor_rem"}:
+            code, (a, b) = self.eager_slots(args)
+            if not signed:
+                return code + local_get(a) + local_get(b) + op("div_u" if name == "int.floor_div" else "rem_u")
+            # div_s traps on a zero divisor and MIN / -1 as / does; rem_s gives 0 for MIN % -1 as % does.
+            r = self.numeric_local("floor", 0, carrier)
+            adjust = local_get(r) + c(0) + op("ne") + local_get(r) + local_get(b) + op("xor") + c(0) + op("lt_s") + OP["i32.and"]
+            if name == "int.floor_div":
+                code += local_get(a) + local_get(b) + op("div_s")
+                code += local_get(a) + local_get(b) + op("rem_s") + local_set(r) + adjust
+                return code + (OP["i64.extend_i32_u"] if carrier == "i64" else b"") + op("sub")
+            code += local_get(a) + local_get(b) + op("rem_s") + local_tee(r)
+            return code + local_get(b) + c(0) + adjust + OP["select"] + op("add")
+        if name.startswith("int.saturating_"):
+            code, (a, b) = self.eager_slots(args)
+            operation = name.removeprefix("int.saturating_")
+            r = self.numeric_local("saturate", 0, carrier)
+            if operation in {"add", "sub"}:
+                if not signed:
+                    clamp = c(maximum) if operation == "add" else c(0)
+                    overflow = (local_get(r) + local_get(a) + op("lt_u")) if operation == "add" else (local_get(a) + local_get(b) + op("lt_u"))
+                    return code + clamp + local_get(a) + local_get(b) + op(operation) + local_tee(r) + overflow + OP["select"]
+                clamp = local_get(a) + c(bits - 1) + op("shr_s") + c(maximum) + op("xor")
+                if operation == "add": overflow = local_get(a) + local_get(r) + op("xor") + local_get(b) + local_get(r) + op("xor")
+                else: overflow = local_get(a) + local_get(b) + op("xor") + local_get(a) + local_get(r) + op("xor")
+                overflow += op("and") + c(0) + op("lt_s")
+                return code + clamp + local_get(a) + local_get(b) + op(operation) + local_tee(r) + overflow + OP["select"]
+            if carrier == "i32":
+                # The exact 32-bit product fits in i64; clamp it there.
+                extend = OP["i64.extend_i32_s" if signed else "i64.extend_i32_u"]
+                p = self.numeric_local("saturate", 1, "i64")
+                code += local_get(a) + extend + local_get(b) + extend + OP["i64.mul"] + local_set(p)
+                code += const(maximum, "i64") + local_get(p) + local_get(p) + const(maximum, "i64") + OP["i64.gt_s" if signed else "i64.gt_u"] + OP["select"]
+                if signed:
+                    code += local_set(p) + const(minimum, "i64") + local_get(p) + local_get(p) + const(minimum, "i64") + OP["i64.lt_s"] + OP["select"]
+                return code + OP["i32.wrap_i64"]
+            # 64-bit: the wrapped product overflowed exactly when dividing it back by a misses b.
+            code += local_get(a) + local_get(b) + OP["i64.mul"] + local_set(r)
+            if not signed:
+                divisor = local_get(a) + local_get(a) + OP["i64.eqz"] + OP["i64.extend_i32_u"] + OP["i64.or"]
+                overflow = local_get(r) + divisor + OP["i64.div_u"] + local_get(b) + OP["i64.ne"] + local_get(a) + OP["i64.eqz"] + OP["i32.eqz"] + OP["i32.and"]
+                return code + c(maximum) + local_get(r) + overflow + OP["select"]
+            # A divisor of 0 or -1 is replaced by 1 so div_s cannot trap; a == -1 overflows only for b == MIN.
+            divisor = c(1) + local_get(a) + local_get(a) + c(1) + OP["i64.add"] + c(1) + OP["i64.le_u"] + OP["select"]
+            general = local_get(r) + divisor + OP["i64.div_s"] + local_get(b) + OP["i64.ne"] + local_get(a) + OP["i64.eqz"] + OP["i32.eqz"] + OP["i32.and"]
+            overflow = local_get(b) + c(minimum) + OP["i64.eq"] + general + local_get(a) + c(-1) + OP["i64.eq"] + OP["select"]
+            clamp = c(minimum) + c(maximum) + local_get(a) + local_get(b) + OP["i64.xor"] + c(0) + OP["i64.lt_s"] + OP["select"]
+            return code + clamp + local_get(r) + overflow + OP["select"]
+        if name in {"int.rotate_left", "int.rotate_right"}:
+            code, (value, count) = self.eager_slots(args)
+            code += local_get(count) + const(64 if carrier == "i64" else 32, carrier) + OP[f"{carrier}.ge_u"]
+            code += OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
+            return code + local_get(value) + local_get(count) + OP[f"{carrier}.{'rotl' if name == 'int.rotate_left' else 'rotr'}"]
+        op = {"int.wrapping_add": "add", "int.wrapping_sub": "sub", "int.wrapping_mul": "mul"}[name]
+        return self.eager(args) + OP[f"{carrier}.{op}"]
+
     def eager(self, operands):
         """Evaluate operands once, left to right, leaving them on the stack.
 
@@ -633,6 +756,7 @@ class FunctionEmitter:
                 code += OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
                 code += local_get(source) + memory_op("i32.load", offset=layout.offset("data"))
                 return code + local_get(at) + OP["i32.wrap_i64"] + OP["i32.add"] + memory_op("i64.load" if width == 8 else "i32.load")
+            if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, args, ty)
             code = self.eager(args)
             if name in {"wrapping_add", "wrapping_mul"}: return code + OP["i64.add" if name == "wrapping_add" else "i64.mul"]
             if name in self.backend.functions: return code + call(self.backend.functions[name])
