@@ -154,10 +154,10 @@ class CollectionRootTests(unittest.TestCase):
         self.assertEqual((warning.code, warning.token.line), ('E806', 1))
         self.assertIn('import "core:utf8"', warning.hint)
         self.assertIn('utf8.validate', warning.hint)
-        quiet = self.run_cli('check', entry=entry)
+        default = self.run_cli('check', entry=entry)
+        self.assertEqual((default.returncode, default.stderr.count('E806')), (0, 1), default.stderr)
+        quiet = self.run_cli('check', '--no-deprecations', entry=entry)
         self.assertEqual((quiet.returncode, 'E806' in quiet.stderr), (0, False), quiet.stderr)
-        loud = self.run_cli('check', '--deprecations', entry=entry)
-        self.assertEqual((loud.returncode, loud.stderr.count('E806')), (0, 1), loud.stderr)
 
     def test_semantic_session_hits_after_a_named_root_moves(self):
         self.write('app/crank.toml', '[collections]\ngeo = "../packages"\n')
