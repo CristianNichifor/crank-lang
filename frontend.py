@@ -311,6 +311,25 @@ _PLAIN_SCALARS = frozenset(("i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"
                             "isize", "usize", "f32", "f64", "bool"))
 
 
+# base:ptr operations (UNSAFE-MODEL-DESIGN section 5.2). The import binds the
+# ptr namespace to these intrinsic symbols; "@" keeps them out of source.
+PTR_INTRINSIC_PREFIX = "@ptr."
+PTR_OPERATIONS = ("null", "is_null", "address", "equal", "size_of", "align_of")
+# Target layout of plain scalars; identical on native64 and wasm32 because the
+# language fixes usize and isize at 64 bits.
+_SCALAR_LAYOUT = {"i8": 1, "u8": 1, "bool": 1, "i16": 2, "u16": 2, "i32": 4, "u32": 4,
+                  "f32": 4, "i64": 8, "u64": 8, "f64": 8, "isize": 8, "usize": 8}
+
+
+def plain_layout(ty):
+    """(size, alignment) of plain data, or None when it depends on the target."""
+    if ty.name == "array" and isinstance(ty.size, int):
+        element = plain_layout(ty.elem)
+        return element and (element[0] * ty.size, element[1])
+    size = _SCALAR_LAYOUT.get(ty.name) if not ty.args and ty.elem is None else None
+    return size and (size, size)
+
+
 def plain_pointee(ty):
     """Plain data a raw pointer may address (UNSAFE-MODEL-DESIGN section 5.1)."""
     if not isinstance(ty, Ty): return False
@@ -932,6 +951,7 @@ class Checker:
         self.assumptions = []
         self.loop = 0
         self.unsafe_depth = 0
+        self.pointer_operand = 0
         self.current = None
         self.instances = set()
         self.active_iteration = set()
@@ -1787,6 +1807,46 @@ class Checker:
                 self.fail("E103", "Operator requires integer operands", n)
             return at
         self.fail("E199", f"Unsupported expression {k}", n)
+    def check_ptr_operation(self, n, operation, args):
+        """Check a base:ptr call and fold it to a constant.
+
+        Pointer-typed storage stays rejected (E130) until pointers have a
+        lowering, so the only pointer a program can form is ptr.null used
+        directly as an operand; every operation over it is a constant.
+        """
+        arity = 2 if operation == "equal" else 1
+        if len(args) != arity:
+            self.fail("E108", f"ptr.{operation} expects {arity} argument{'s' if arity > 1 else ''}", n)
+        if operation in ("null", "size_of", "align_of"):
+            ty = type_operand(args[0])
+            if not plain_pointee(ty):
+                self.fail("E370", f"ptr.{operation} cannot address {ty}", args[0],
+                          "A raw pointer addresses Opaque or plain data: integers, floats, bool, fixed arrays of plain data, or another pointer.")
+            if operation == "null":
+                if not self.pointer_operand:
+                    self.fail("E130", f"MutPtr({ty}) has no lowering until pointer storage lands; pass ptr.null directly to a ptr operation", n)
+                return Ty("MutPtr", args=(ty,))
+            layout = plain_layout(ty)
+            if layout is None:
+                self.fail("E130", f"ptr.{operation}({ty}) depends on the target layout", args[0])
+            value, result = layout[0 if operation == "size_of" else 1], Ty("usize")
+        else:
+            self.pointer_operand += 1
+            try: operands = [self.expr(arg) for arg in args]
+            finally: self.pointer_operand -= 1
+            for arg, ty in zip(args, operands):
+                if ty.name not in RAW_POINTER_TYPES:
+                    self.fail("E103", f"ptr.{operation} expects a Ptr or MutPtr, found {ty}", arg)
+            if operation == "equal" and operands[0].args != operands[1].args:
+                self.fail("E103", f"ptr.equal compares {operands[0]} with {operands[1]}", n)
+            # Every operand is ptr.null (address zero), so each operation is constant.
+            value, result = {"is_null": (True, BOOL), "address": (0, Ty("usize")), "equal": (True, BOOL)}[operation]
+        if result == BOOL:
+            n.kind, n.value, n.children, n.attrs = "literal", value, [], {}
+        else:
+            n.kind, n.value, n.children = "cast", None, [Node("literal", n.token, value)]
+            n.attrs = {"type": result}
+        return self.expr(n)
     def call_parts(self, n):
         callee, *args = n.children
         if callee.kind == "name": return callee.value, args
@@ -1823,6 +1883,7 @@ class Checker:
         n.attrs["callee"] = name
         from key_policies import INTRINSICS, check_call
         if name in INTRINSICS: return check_call(self, n, name, args)
+        if name.startswith(PTR_INTRINSIC_PREFIX): return self.check_ptr_operation(n, name[len(PTR_INTRINSIC_PREFIX):], args)
         if name in ALLOCATOR_INTRINSICS:
             if name == "native_allocator":
                 if not self.unsafe_depth: self.fail("E210", "native_allocator requires lexical unsafe", n)

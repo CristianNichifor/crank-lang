@@ -1,0 +1,7 @@
+// expect: E130
+import "base:ptr"
+
+fn main() -> i32 {
+    let pointer = ptr.null(u8)
+    return 0
+}
