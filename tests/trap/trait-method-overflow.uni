@@ -1,0 +1,8 @@
+// expect: R002
+trait Next { fn next(self: ref Self) -> u8 }
+impl Next for u8 { fn next(self: ref u8) -> u8 { return self + 1 } }
+fn advance(comptime T: Type, value: ref T) -> u8 where T: Next { return value.next() }
+fn main() {
+    let top: u8 = 255
+    print(advance(u8, top))
+}

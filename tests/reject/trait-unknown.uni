@@ -1,0 +1,4 @@
+// expect: E220
+type Uid { raw: u32 }
+impl Hash for Uid { fn hash(self: ref Uid) -> u64 { return 1 } }
+fn main() {}

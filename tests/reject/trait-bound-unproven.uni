@@ -1,0 +1,6 @@
+// expect: E223
+trait Eq { fn eq(self: ref Self, other: ref Self) -> bool }
+impl Eq for i32 { fn eq(self: ref i32, other: ref i32) -> bool { return self == other } }
+fn same(comptime T: Type, a: ref T, b: ref T) -> bool where T: Eq { return a.eq(b) }
+fn main() { let x: u8 = 1
+ print(same(u8, x, x)) }
