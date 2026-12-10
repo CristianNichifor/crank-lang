@@ -38,6 +38,15 @@ class EscapingClosureTests(unittest.TestCase):
                     lines = [line for line in result.stdout.splitlines() if not line.startswith('[')]
                     self.assertEqual(lines, expected)
 
+    def test_closure_from_another_module(self):
+        for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+            with self.subTest(backend=backend):
+                result = subprocess.run([sys.executable, 'uni.py', 'run', '--backend', backend,
+                                         str(ROOT / 'tests' / 'closures-escaping-module' / 'main.uni')],
+                                        cwd=ROOT, capture_output=True, text=True, check=True)
+                lines = [line for line in result.stdout.splitlines() if not line.startswith('[')]
+                self.assertEqual(lines, ['add 7'])
+
     def test_rejections(self):
         for name, code in REJECTS.items():
             with self.subTest(name=name):
