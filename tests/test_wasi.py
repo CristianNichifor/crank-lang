@@ -63,6 +63,17 @@ class WasiTarget(unittest.TestCase):
             ir = (Path(scratch) / "direct" / "module.ir.json").read_text()
             self.assertNotIn("append_f64_bits", ir)
 
+    def test_plain_wasm_float_output_needs_no_host_formatter(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            source = Path(scratch) / "f.uni"
+            source.write_text("fn main() {\n    let x: f32 = 0.1\n    print(1.5, x)\n}\n")
+            for backend in ("clang", "direct"):
+                with self.subTest(backend=backend):
+                    out = Path(scratch) / backend
+                    result = build(source, out, "--target", "wasm", "--wasm-backend", backend)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(wasm_imports((out / "module.wasm").read_bytes()), [("env", "write")])
+
     def test_wasi_requires_wasm_target(self):
         with tempfile.TemporaryDirectory() as scratch:
             result = build(ROOT / "examples" / "word-count.uni", Path(scratch), "--wasi")
