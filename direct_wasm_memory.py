@@ -2044,7 +2044,7 @@ class MemoryEmitter(FunctionEmitter):
                     return self.internal_result(n, code, ty) if internal else code + result
                 elif step.kind not in {StepKind.CAPTURE_ADDRESS, StepKind.CAPTURE_VALUE}:
                     self.backend.fail(n, f"unsupported call step {step.kind}")
-        code, values, originals, staged = b"", {}, {}, {}
+        code, values, originals, staged, fresh = b"", {}, {}, {}, {}
         for step in steps:
             i = step.index
             if step.kind == StepKind.READONLY_BORROW:
@@ -2053,6 +2053,8 @@ class MemoryEmitter(FunctionEmitter):
                 code += part
                 originals[i] = values[i] = slot
             elif step.kind in {StepKind.EVALUATE, StepKind.BORROW, StepKind.MUTABLE_PLACE}:
+                scope = self.cleanup.current
+                mark = scope.mark()
                 value = self.argument(n, actuals[i], step)
                 capture_type = (Ty("u32") if params[i].mutable else
                                 step.target_type if step.kind == StepKind.BORROW else step.source_type)
@@ -2063,12 +2065,27 @@ class MemoryEmitter(FunctionEmitter):
                     part, slot = self.capture(value, capture_type)
                     code += part
                     originals[i] = values[i] = slot
+                    owner = scope.owners[mark] if len(scope.owners) == mark + 1 else None
+                    if (step.kind == StepKind.EVALUATE and not params[i].mutable
+                            and scope is self.cleanup.current and owner is not None and owner.temporary
+                            and owner.ty == step.target_type and step.source_type == step.target_type
+                            and (actuals[i].kind in {"call", "record", "array"}
+                                 or (actuals[i].kind == "prefix" and actuals[i].value == "try"
+                                     and actuals[i].children[0].kind == "call"))):
+                        # A fresh owned value (as adopt_temporary binds) lies
+                        # in a slot only this operand uses, under its own
+                        # temporary owner: that owner is the staged one.
+                        fresh[i] = owner
             elif step.kind == StepKind.ADAPT:
                 if not params[i].mutable:
                     value = b"" if values[i] is None else local_get(values[i])
                     part, slot = self.capture(self.adapt(value, step.source_type, step.target_type), step.target_type)
                     code += part
                     values[i] = slot
+            elif step.kind == StepKind.STAGE_OWNER and i in fresh:
+                # Stage the temporary where it lies instead of copying it into
+                # a pending slot and clearing the source.
+                staged[i] = fresh[i]
             elif step.kind == StepKind.STAGE_OWNER:
                 pending = self.slot(step.target_type)
                 code += self.write(pending, local_get(values[i]), step.target_type)
@@ -2076,7 +2093,8 @@ class MemoryEmitter(FunctionEmitter):
                 part, values[i] = self.capture(pending, step.target_type)
                 code += part
             elif step.kind == StepKind.CLEAR_SOURCE:
-                code += self.clear(local_get(originals[i]), step.source_type)
+                if not (i in fresh and staged.get(i) is fresh[i]):
+                    code += self.clear(local_get(originals[i]), step.source_type)
             elif step.kind == StepKind.HANDOFF_OWNER:
                 pending = local_get(values[i])
                 owners = self.cleanup.current.owners
