@@ -1,0 +1,5 @@
+// expect: E231
+fn main() {
+    let k: i32 = 3
+    let f = fn [copy k](x: i32) -> i32 { return x + k }
+}
