@@ -7,6 +7,7 @@ materializes expression temporaries to enforce left-to-right evaluation.
 from dataclasses import dataclass, field
 import copy
 import math
+from pathlib import Path
 import affine
 from collections import deque
 from frontend import Node, Ty, VOID, Fault, Checker, clone_ast, NUMBERS, TYPE_OPERAND_POSITIONS, borrowed_type, native_only_feature_token
@@ -71,6 +72,28 @@ class ProgramIR:
         if self.native_providers:
             result["native_providers"] = [n.dump() for n in self.native_providers.values()]
         return result
+
+    def portable_dump(self):
+        """The dump with source paths relative to the compiler (collection) root
+        or the working (project) directory, so module.ir.json does not depend
+        on the checkout path."""
+        roots = (Path(__file__).resolve().parent, Path.cwd().resolve())
+
+        def relative(path):
+            resolved = Path(path).resolve()
+            for root in roots:
+                if resolved.is_relative_to(root):
+                    return resolved.relative_to(root).as_posix()
+            return path
+
+        def walk(value):
+            if isinstance(value, dict):
+                return {key: relative(item) if key == "file" and isinstance(item, str) and item.startswith("/") else walk(item)
+                        for key, item in value.items()}
+            if isinstance(value, list):
+                return [walk(item) for item in value]
+            return value
+        return walk(self.dump())
 
 
 @dataclass(frozen=True)

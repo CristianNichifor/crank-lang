@@ -804,5 +804,5 @@ def _write_artifacts(output, binary, manifest, ir):
     artifacts = [output / "module.wasm", output / "module.json", output / "module.ir.json"]
     artifacts[0].write_bytes(binary)
     artifacts[1].write_text(json.dumps(manifest, indent=2) + "\n")
-    artifacts[2].write_text(json.dumps(ir.dump(), indent=2) + "\n")
+    artifacts[2].write_text(json.dumps(ir.portable_dump(), indent=2) + "\n")
     return artifacts

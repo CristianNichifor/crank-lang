@@ -1754,7 +1754,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
                      foreign_objects=(), foreign_inputs=(), target_cpu=None):
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
-    (output/"module.ir.json").write_text(json.dumps(emitter.ir.dump(),indent=2)+"\n")
+    (output/"module.ir.json").write_text(json.dumps(emitter.ir.portable_dump(),indent=2)+"\n")
     (output/"module.layouts.json").write_text(json.dumps(emitter.layout_manifest(),indent=2)+"\n")
     public_types={"i32":"int32_t","u32":"uint32_t","i64":"int64_t","u64":"uint64_t","usize":"uint64_t","u8":"uint8_t","bool":"uint8_t","f32":"float","f64":"double","void":"void"}
     declarations=[]
