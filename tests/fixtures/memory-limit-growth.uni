@@ -1,0 +1,14 @@
+// Growth keeps the old slab live while the new one is allocated.
+fn grow() -> !i32 {
+    mut buf = try bytebuf_with_capacity(1000)
+    try bytebuf_reserve(mut buf, 1500)
+    mut rows = try buffer_reserve(i64, 10)
+    try buffer_grow(mut rows, 200)
+    let arena_space = try arena(512)
+    return bytebuf_capacity(buf) as i32
+}
+
+fn main() {
+    print("grow", grow() catch -1)
+    assert_eq(live_allocations(), 0)
+}
