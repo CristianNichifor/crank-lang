@@ -89,11 +89,11 @@ class ExpressionProgramTests(unittest.TestCase):
         self.verify_protocol([self.folder / name])
 
     def test_c(self):
-        self.check_port('clang', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+        self.check_port('clang', ['-std=c11', '-O3', '-Wall', '-Wextra', '-Werror',
                                   PORTS / 'main.c', '-o', self.folder / 'clang'])
 
     def test_rust(self):
-        self.check_port('rustc', ['--edition=2021', '-C', 'opt-level=2', '-C', 'overflow-checks=yes',
+        self.check_port('rustc', ['--edition=2021', '-C', 'opt-level=3', '-C', 'overflow-checks=yes',
                                   PORTS / 'main.rs', '-o', self.folder / 'rustc'])
 
     def test_go(self):

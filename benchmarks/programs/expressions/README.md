@@ -56,8 +56,8 @@ For large inputs under the interpreter, raise the CLI instruction budget with
 From this directory, build any of the standalone ports:
 
 ```sh
-clang -std=c11 -O2 main.c -o /tmp/expr-c
-rustc --edition=2021 -C opt-level=2 -C overflow-checks=yes main.rs -o /tmp/expr-rust
+clang -std=c11 -O3 main.c -o /tmp/expr-c
+rustc --edition=2021 -C opt-level=3 -C overflow-checks=yes main.rs -o /tmp/expr-rust
 go build -trimpath -o /tmp/expr-go main.go
 zig build-exe main.zig -O ReleaseSafe -lc -femit-bin=/tmp/expr-zig
 ```

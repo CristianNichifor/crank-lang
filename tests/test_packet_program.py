@@ -93,7 +93,7 @@ class PacketProgramTests(unittest.TestCase):
         self.compare([self.folder / compiler])
 
     def test_c(self):
-        self.check_port('cc', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+        self.check_port('cc', ['-std=c11', '-O3', '-Wall', '-Wextra', '-Werror',
                                PORTS / 'main.c', '-o', self.folder / 'cc'])
 
     def test_rust(self):
