@@ -156,5 +156,42 @@ class NativeNonNullTest(unittest.TestCase):
         self.assertEqual(result.stdout.split(), ['7', '-1'])
 
 
+SLICE_C = r'''
+#include <stddef.h>
+#include <stdint.h>
+struct P { double x, y; };
+double sum_x(const struct P *p, size_t n) { double s = 0; for (size_t i = 0; i < n; i++) s += p[i].x; return s; }
+void scale(int32_t *v, size_t n) { for (size_t i = 0; i < n; i++) v[i] *= 2; }
+'''
+
+SLICE_PROGRAM = '''extern "C" type Point { x: f64, y: f64 }
+
+extern "C" fn sum_x(points: []Point) -> f64;
+extern "C" fn scale(values: mut []i32);
+
+fn main() {
+    let a = Point { x: 1.5, y: 0.0 }
+    let b = Point { x: 2.5, y: 0.0 }
+    let points = [2]Point { a, b }
+    mut values = [3]i32 { 1, 2, 3 }
+    unsafe {
+        print(sum_x(points))
+        scale(mut values)
+    }
+    print(values[2])
+}
+'''
+
+
+@unittest.skipUnless(CLANG, 'Clang required for native C interop')
+class NativeSliceTest(unittest.TestCase):
+    build = NativeCallbackTest.build
+
+    def test_record_and_scalar_slices_cross_as_pointer_and_count(self):
+        out = self.build(SLICE_C, SLICE_PROGRAM)
+        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.stdout.split(), ['4', '6'])
+
+
 if __name__ == '__main__':
     unittest.main()
