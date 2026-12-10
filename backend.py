@@ -91,7 +91,7 @@ class CBackend:
         self.internal_results = {
             name for name, fn in self.ir.functions.items()
             if name not in external and not fn.attrs.get("c_symbol")
-            and fn.attrs["return"].name == "error"
+            and fn.attrs["return"].name == "error" and fn.attrs["return"].size is None
             and (fn.attrs["return"].elem == VOID or fn.attrs["return"].elem.name in integers)}
         self.layouts = BackendLayouts(self.ir.records)
         self.destruction = DestructionPlans(self.ir.records)
@@ -486,7 +486,8 @@ class CBackend:
             v = self.expr(n.children[0])
             if n.value == "try":
                 self.line(f"if ({v}.failed) {{"); self.indent += 1
-                ret = self.temporary(self.return_type, f"({self.ctype(self.return_type)}){{.failed=1, .error={v}.error}}", track=False)
+                error = f".failed={v}.failed" if self.return_type.size is not None else f".failed=1, .error={v}.error"
+                ret = self.temporary(self.return_type, f"({self.ctype(self.return_type)}){{{error}}}", track=False)
                 self.cleanup(0)
                 self.line(f"return {self.returned(ret)};"); self.indent -= 1; self.line("}")
                 result = "0" if ty==VOID else self.temporary(ty, f"{v}.value")
@@ -576,8 +577,8 @@ class CBackend:
         if ty.name == "error":
             out = self.temporary(BOOL, f"{a}.failed == {b}.failed")
             self.line(f"if ({out}) {{"); self.indent += 1
-            self.line(f"if ({a}.failed) {out} = uni_str_eq({a}.error, {b}.error);")
-            self.line("else {"); self.indent += 1
+            if ty.size is None: self.line(f"if ({a}.failed) {out} = uni_str_eq({a}.error, {b}.error);")
+            self.line("else {" if ty.size is None else f"if (!{a}.failed) {{"); self.indent += 1
             eq = "1" if ty.elem == VOID else self.equal(f"{a}.value", f"{b}.value", ty.elem)
             self.line(f"{out} = {eq};"); self.indent -= 1; self.line("}")
             self.indent -= 1; self.line("}")
@@ -823,6 +824,7 @@ class CBackend:
                 cond = values[0] if name == "assert" else self.equal_values(values[0],self.ty(args[0]),values[1],self.ty(args[1]))
                 self.line(f"if (!({cond})) uni_trap();")
                 return "0"
+            if name == "fail" and ty.size is not None: return self.temporary(ty, f"({self.ctype(ty)}){{.failed={values[0]}.tag}}")
             if name == "fail": return self.temporary(ty, f"({self.ctype(ty)}){{.failed=1, .error={values[0]}}}")
             self.line(f"if ({values[0]} < 0) uni_trap();")
             return self.temporary(ty, f"__builtin_sqrt({values[0]})")

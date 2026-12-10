@@ -593,6 +593,21 @@ class MemoryEmitter(FunctionEmitter):
             return self.borrow(node, target)
         return self.adapt(self.expr(node), node.attrs["resolved"], target)
 
+    def write_code(self, result, ty, code):
+        """Store a typed failure: the error code, evaluated before the result is touched."""
+        part, tag = self.capture(code, Ty("u32"))
+        return part + self.zero(result, ty, stores=True) + result + local_get(tag) + store(Ty("u32"), self.layout(ty).offset("failed"))
+
+    def error_code(self, node):
+        """The u32 code of an error enum value; a constant for a variant constructor."""
+        if node.kind == "variant":
+            return const(node.attrs["tag"], "i32")
+        return self.expr(node) + load(Ty("u32"))
+
+    def code_value(self, ty, code):
+        result = self.slot(ty)
+        return self.write_code(result, ty, code) + result
+
     def write_failure(self, result, ty, message):
         # The message is evaluated before the result is touched and waits on
         # the Wasm stack above the address it is copied to.
@@ -651,6 +666,9 @@ class MemoryEmitter(FunctionEmitter):
             if name == "fail":
                 if args[0].kind == "literal":
                     return self.ires_finish(self.ires_static(args[0].value, args[0]), const(1, "i32"))
+                if ty.size is not None:
+                    code, tag = self.capture(self.error_code(args[0]), Ty("u32"))
+                    return code + self.ires_finish(b"", local_get(tag))
                 code, publish = self.ires_message(self.expr(args[0]))
                 return code + self.ires_finish(publish, const(1, "i32"))
         layout = self.layout(ty)
@@ -662,6 +680,8 @@ class MemoryEmitter(FunctionEmitter):
             part, value = self.capture(self.read(add_offset(local_get(result), layout.offset("value")), ty.elem), ty.elem)
             code += part
             publish = local_get(value) + global_set(self.backend.result_globals[value_type(ty.elem)])
+        if ty.size is not None:
+            return code + self.ires_finish(publish, local_get(failed))
         part, message = self.ires_message(add_offset(local_get(result), layout.offset("error")))
         return code + part + self.ires_finish(publish + message, local_get(failed))
 
@@ -672,12 +692,15 @@ class MemoryEmitter(FunctionEmitter):
             return code
         result, layout, string = self.slot(ty), self.layout(ty), self.layout(Ty("str"))
         data, size = self.backend.failure_globals
-        error = add_offset(result, layout.offset("error"))
         code, failed = self.capture(code, Ty("i32"))
         code += self.zero(result, ty, stores=True) + local_get(failed) + OP["if"] + BLOCK_VOID
-        code += result + const(1, "i32") + store(Ty("i32"), layout.offset("failed"))
-        code += error + global_get(data) + store(Ty("u32"), string.offset("data"))
-        code += error + global_get(size) + store(Ty("usize"), string.offset("len"))
+        if ty.size is not None:
+            code += result + local_get(failed) + store(Ty("i32"), layout.offset("failed"))
+        else:
+            error = add_offset(result, layout.offset("error"))
+            code += result + const(1, "i32") + store(Ty("i32"), layout.offset("failed"))
+            code += error + global_get(data) + store(Ty("u32"), string.offset("data"))
+            code += error + global_get(size) + store(Ty("usize"), string.offset("len"))
         if ty.elem != VOID:
             code += OP["else"] + self.write(add_offset(result, layout.offset("value")),
                                             global_get(self.backend.result_globals[value_type(ty.elem)]), ty.elem)
@@ -1021,6 +1044,8 @@ class MemoryEmitter(FunctionEmitter):
                         # The interned text needs no frame slot of its own.
                         return (self.zero(destination, ty, stores=True)
                                 + self.write_static_failure(destination, ty, args[0].value, args[0]))
+                    if ty.size is not None:
+                        return self.write_code(destination, ty, self.error_code(args[0]))
                     return self.write_failure(destination, ty, self.expr(args[0]))
         return self.transfer(destination, node, ty)
 
@@ -1051,6 +1076,18 @@ class MemoryEmitter(FunctionEmitter):
                 if self.raw_call is not None:
                     self.backend.fail(source, "internal result call was not lowered")
                 data, size = self.backend.failure_globals
+                target = self.fn.attrs["return"]
+                if target.size is not None:
+                    # Typed: the flag is the error code and no message travels.
+                    code, flag = self.capture(code, Ty("i32"))
+                    code += local_get(flag) + OP["if"] + BLOCK_VOID
+                    if self.ires:
+                        code += self.emit_unwind(0) + self.epilogue() + local_get(flag) + OP["return"]
+                    else:
+                        code += self.write(local_get(0), self.code_value(target, local_get(flag)), target)
+                        code += self.emit_unwind(0) + self.epilogue() + OP["return"]
+                    code += OP["end"]
+                    return code + (b"" if ty == VOID else global_get(self.backend.result_globals[value_type(ty)]))
                 code += OP["if"] + BLOCK_VOID
                 if self.ires:
                     unwind = self.emit_unwind(0)
@@ -1076,8 +1113,18 @@ class MemoryEmitter(FunctionEmitter):
             code, original = self.tee(self.expr(source), source_type)
             code += load(Ty("i32"), self.layout(source_type).offset("failed"))
             code += OP["if"] + BLOCK_VOID
-            message = self.read(add_offset(local_get(original), self.layout(source_type).offset("error")), Ty("str"))
             target = self.fn.attrs["return"]
+            if target.size is not None:
+                error = local_get(original) + load(Ty("u32"), self.layout(source_type).offset("failed"))
+                if self.ires:
+                    part, tag = self.capture(error, Ty("u32"))
+                    code += part + self.ires_finish(b"", local_get(tag)) + OP["end"]
+                else:
+                    code += self.write(local_get(0), self.code_value(target, error), target)
+                    code += self.emit_unwind(0) + self.epilogue() + OP["return"] + OP["end"]
+                return (code + self.read(add_offset(local_get(original), self.layout(source_type).offset("value")), ty)
+                        + self.clear(local_get(original), source_type))
+            message = self.read(add_offset(local_get(original), self.layout(source_type).offset("error")), Ty("str"))
             if self.ires:
                 part, publish = self.ires_message(message)
                 code += part + self.ires_finish(publish, const(1, "i32")) + OP["end"]
@@ -1573,6 +1620,8 @@ class MemoryEmitter(FunctionEmitter):
             return emit_io(self, n)
         if name == "view":
             return self.borrow(args[0])
+        if name == "fail" and ty.size is not None:
+            return self.code_value(ty, self.error_code(args[0]))
         if name == "fail":
             return self.error_value(ty, self.expr(args[0]))
         if name == "arena":
@@ -2111,8 +2160,9 @@ def equality_helper(backend, left, right, node):
         code += local_get(0) + load(Ty("i32"), failed) + local_get(1) + load(Ty("i32"), failed) + OP["i32.eq"] + local_set(result)
         code += local_get(result) + OP["if"] + BLOCK_VOID
         code += local_get(0) + load(Ty("i32"), failed) + OP["if"] + BLOCK_VOID
-        offset = layout(left).offset("error")
-        code += compare(Ty("str"), Ty("str"), add_offset(local_get(0), offset), add_offset(local_get(1), offset)) + local_set(result)
+        if left.size is None:
+            offset = layout(left).offset("error")
+            code += compare(Ty("str"), Ty("str"), add_offset(local_get(0), offset), add_offset(local_get(1), offset)) + local_set(result)
         if left.elem != VOID:
             code += OP["else"]
             offset = layout(left).offset("value")

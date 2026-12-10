@@ -1213,7 +1213,11 @@ class Checker:
                 self.current = n
                 self.ret = n.attrs.get("return", VOID)
                 if self.ret.name == "error" and self.ret.size:
-                    try: self.error_enum(self.ret, n)
+                    try:
+                        self.error_enum(self.ret, n)
+                        if n.kind == "fn" and n.value == "main":
+                            self.fail("E319", f"main cannot return {self.ret} yet", n,
+                                      "Catch the error in main; a typed main needs error_message.")
                     except Fault as e: self.diagnostics.append(e.diagnostic); self.ret = Ty("error", self.ret.elem)
                 params = n.attrs.get("params", [])
                 self.generics = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _TYPE_TYPE}
@@ -1267,8 +1271,6 @@ class Checker:
                         if self.ret != VOID and not self.returns(n.children):
                             self.fail("E105", f"Function {n.value} may finish without returning {self.ret}", n)
                 except Fault as e: self.diagnostics.append(e.diagnostic)
-        if not self.diagnostics and any(n.attrs.get("error_enum") for n in self.records.values()):
-            lower_typed_errors(self.program)
         return self.diagnostics
     def returns(self, body):
         for n in body:
@@ -1877,9 +1879,6 @@ class Checker:
                     declaration = self.error_enum(self.ret, n)
                     if types[0] != self.ret.size:
                         self.fail("E312", f"fail expects a value of {self.ret.size}, found {types[0]}", args[0])
-                    if "tag" not in args[0].attrs:
-                        self.fail("E312", f"fail expects a variant constructor of {self.ret.size} in this slice", args[0])
-                    n.attrs["typed_fail_message"] = declaration.children[args[0].attrs["tag"] - 1].attrs["message"]
                     return self.ret
                 if given is not None and given.attrs.get("error_enum"):
                     self.fail("E312", f"fail expects a string in a function returning {self.ret}, found {types[0]}", args[0])
@@ -2007,40 +2006,6 @@ class Checker:
         result = set()
         for c in n.children: result |= self.read_roots(c)
         return result
-
-def lower_typed_errors(program):
-    """Lower checked E!T to the stored form of !T, the message as the error.
-
-    Typing is settled by the checker; until the {code, value} layout lands,
-    every backend sees a typed union as the string union it already compiles.
-    """
-    seen = set()
-    def ty(t):
-        elem = ty(t.elem) if t.elem is not None else None
-        args = tuple(ty(a) for a in t.args)
-        size = None if t.name == "error" else t.size
-        if elem is t.elem and args == t.args and size is t.size: return t
-        return Ty(t.name, elem, size, args)
-    def value(v):
-        if isinstance(v, Ty): return ty(v)
-        if isinstance(v, Node): node(v); return v
-        if isinstance(v, list):
-            for i, x in enumerate(v): v[i] = value(x)
-            return v
-        if isinstance(v, tuple): return tuple(value(x) for x in v)
-        if isinstance(v, dict):
-            for k in v: v[k] = value(v[k])
-            return v
-        return v
-    def node(n):
-        if id(n) in seen: return
-        seen.add(id(n))
-        message = n.attrs.pop("typed_fail_message", None)
-        if message is not None:
-            n.children[-1] = Node("literal", n.children[-1].token, message, attrs={"resolved": STRING})
-        value(n.children); value(n.attrs)
-    node(program)
-
 
 def compile_source(source):
     from compiler_profile import phase
