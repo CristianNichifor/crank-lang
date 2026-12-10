@@ -870,6 +870,65 @@ soundness argument and the invalidation rules. An id that outlives
 `slab_clear` or indexes another slab is a compile error (E242, E240), not
 a trap.
 
+## Verify typestate for sticky allocation (experimental)
+
+Slice 1 of docs/STICKY-ALLOC-DESIGN.md (branch `docs/design-sticky-alloc`):
+the static analysis only. It runs when `UNI_STICKY_VERIFY=1` is set and
+changes no program that compiles without it. No backend lowers the sticky
+forms yet, so a program that uses one is checked and then stopped with E289.
+
+**Forms.** With the flag, a `buffer_push` that is a whole statement, and a
+`slab_push` that is the whole value of a `let`, `mut` or assignment, is a
+*sticky write*: its type is `void` or `Id(T)`, not an error union. Under
+`try`, `catch` or any other use of the error value the call keeps today's
+meaning. `buffer_verify(b)` and `slab_verify(s)` return `!void`. The
+design's open question on the name is settled this way: a builtin `verify`
+would collide with the `verify` functions programs declare, and resolving
+it by argument type would give one spelling two meanings, so the verify is
+named by its container like every other intrinsic (E247 on the wrong one).
+
+**States.** Each container place (an owning local, a parameter, or a record
+field path of one) is verified, may be unverified, or poisoned; a join takes
+the worst. A constructor result and a read-only parameter are verified.
+
+- A sticky write leaves the place possibly unverified.
+- A read requires verified: `c[i]` and `s[id]` as values, ranges and
+  views, iteration, a compound store, `buffer_pop` and the other removals,
+  `buffer_grow`, and passing the container by value or read-only (E280).
+- `c.len` and `buffer_capacity(c)` are allowed on an unverified place.
+  A plain indexed store `c[i] = v`, `c[i].f = v` is allowed and keeps the
+  state: it cannot record a failure.
+- `try buffer_verify(c)` leaves `c` verified. With `catch` the fallback
+  and everything after it see `c` poisoned: any use but a drop or
+  `slab_clear` is E284. `slab_clear` leaves the slab verified.
+- Branches and lowered matches join their arms. A loop is solved to a fixed
+  point, with the states at `break` and `continue` joined in.
+- A deferred call is checked against the state at every exit that runs it:
+  each `return`, `break`, `continue`, scope end, and each `try`.
+- `let d = move c` and an assignment to a local or field path carry the
+  state. Returning an unverified container, or moving it into a record
+  literal, an element, an enum payload or a by-value argument, is E282. So is
+  a sticky write to a container with no place of its own (an element, an
+  iteration variable): its state could not be tracked.
+
+**Calls.** Each function gets an inferred summary per `mut` container
+parameter and field path: whether it reads the container before verifying
+it, its state at normal returns (verified, unchanged, or possibly
+unverified), and its state where a `try` leaves the function. Summaries are
+solved over the call graph from the optimistic end, so recursion alone never
+makes a place unverified; a write on some path does. Passing a possibly
+unverified container to a callee that reads it first is E281. After
+`f(mut c) catch e` the error-path state also applies. An exported function
+starts with its container parameters verified and must leave the `mut`
+ones verified at every return (E283), because a foreign caller is unchecked.
+
+Diagnostics take E280 to E289 of the diagnostic registry: E280 read of a
+possibly unverified container; E281 argument possibly unverified where the
+callee reads first; E282 unverified container returned, stored, or written
+with no trackable place; E283 export leaves a container unverified; E284 use
+of a poisoned container; E289 sticky forms not lowered yet. E285 (arena
+roots) and W280 (migration warning) arrive with their slices.
+
 ## Owned byte builder
 
 `ByteBuf` is an opaque move-only owning type, with ordinary aggregate/error-result
