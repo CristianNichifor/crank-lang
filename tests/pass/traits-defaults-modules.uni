@@ -1,26 +1,26 @@
 import support.trait_defaults.{Eq,Ord,Default,largest,differs_from_default}
-type Id { raw: u32 }
-impl Eq for Id { fn eq(self: ref Id, other: ref Id) -> bool { return self.raw == other.raw } }
-impl Ord for Id {
-    fn less(self: ref Id, other: ref Id) -> bool { return self.raw < other.raw }
-    fn at_most(self: ref Id, other: ref Id) -> bool { return self.raw <= other.raw }
+type Uid { raw: u32 }
+impl Eq for Uid { fn eq(self: ref Uid, other: ref Uid) -> bool { return self.raw == other.raw } }
+impl Ord for Uid {
+    fn less(self: ref Uid, other: ref Uid) -> bool { return self.raw < other.raw }
+    fn at_most(self: ref Uid, other: ref Uid) -> bool { return self.raw <= other.raw }
 }
-impl Default for Id {
-    fn make() -> Id { return Id { raw: 1 } }
+impl Default for Uid {
+    fn make() -> Uid { return Uid { raw: 1 } }
     fn scale() -> i32 { return 3 }
 }
 fn main() {
-    let a = Id { raw: 7 }
-    let b = Id { raw: 9 }
+    let a = Uid { raw: 7 }
+    let b = Uid { raw: 9 }
     let n: i32 = 6
     print(Eq.ne(a, b))
     print(Ord.greater(a, b))
     print(Ord.at_most(a, a))
     print(Ord.greater(n, 5))
     print(largest(i32, n, 8))
-    print(largest(Id, a, b).raw)
-    print(differs_from_default(Id, a))
+    print(largest(Uid, a, b).raw)
+    print(differs_from_default(Uid, a))
     print(differs_from_default(i32, 7))
-    print(Default.make(Id).raw)
-    print(Default.scale(Id) + Default.scale(i32))
+    print(Default.make(Uid).raw)
+    print(Default.scale(Uid) + Default.scale(i32))
 }
