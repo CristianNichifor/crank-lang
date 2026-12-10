@@ -10,10 +10,16 @@ export type Stream {
     private rights: u32
 }
 
+// File-system authority: rights 1 read, 2 write. Paths are host paths.
+export type Files {
+    private rights: u32
+}
+
 export type Host {
     stdin: Stream,
     stdout: Stream,
-    stderr: Stream
+    stderr: Stream,
+    files: Files
 }
 
 // Entry adapter root. export(core) keeps user modules from importing it.
@@ -21,7 +27,8 @@ export(core) fn mint() -> Host {
     return Host {
         stdin: Stream { handle: 0, rights: 1 },
         stdout: Stream { handle: 1, rights: 2 },
-        stderr: Stream { handle: 2, rights: 2 }
+        stderr: Stream { handle: 2, rights: 2 },
+        files: Files { rights: 3 }
     }
 }
 
@@ -36,6 +43,11 @@ export fn can_write(s: ref Stream) -> bool { return (s.rights & 2) != 0 }
 // core.io dispatches on the handle; user code never sees it.
 export(core) fn stream_handle(s: ref Stream) -> i32 { return s.handle }
 
+export fn files_read_only(f: Files) -> Files { return Files { rights: f.rights & 1 } }
+export fn files_write_only(f: Files) -> Files { return Files { rights: f.rights & 2 } }
+export fn files_can_read(f: ref Files) -> bool { return (f.rights & 1) != 0 }
+export fn files_can_write(f: ref Files) -> bool { return (f.rights & 2) != 0 }
+
 // Splitting consumes the Host: the other leaves are dropped, never copied.
 export fn take_stdin(host: Host) -> Stream {
     return Stream { handle: host.stdin.handle, rights: host.stdin.rights }
@@ -45,6 +57,9 @@ export fn take_stdout(host: Host) -> Stream {
 }
 export fn take_stderr(host: Host) -> Stream {
     return Stream { handle: host.stderr.handle, rights: host.stderr.rights }
+}
+export fn take_files(host: Host) -> Files {
+    return Files { rights: host.files.rights }
 }
 
 // The IO context descends from a Host; this replaces the IO {} literal.

@@ -687,6 +687,19 @@ class CBackend:
             self.line(f"{result}.value.capacity={result}.value.len;")
             self.line(f"{result}.failed={result}.error.len != 0;")
             return result
+        if name == "read_host_file":
+            self.uses_files = True
+            path=self.expr(args[0]); result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
+            self.line(f"{result}.error=uni_read_file({path}.data,{self.length(path,self.ty(args[0]))},&{result}.value.data,&{result}.value.len);")
+            self.line(f"{result}.value.capacity={result}.value.len;")
+            self.line(f"{result}.failed={result}.error.len != 0;")
+            return result
+        if name == "write_host_file":
+            self.uses_files = True
+            path=self.expr(args[0]); data=self.expr(args[1]); result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
+            self.line(f"{result}.error=uni_write_file({path}.data,{self.length(path,self.ty(args[0]))},{data}.data,{self.length(data,self.ty(args[1]))});")
+            self.line(f"{result}.failed={result}.error.len != 0;")
+            return result
         if name in {"write_stdout", "write_stderr"}:
             writer = "uni_output" if name == "write_stdout" else "uni_error_output"
             value=self.expr(args[0]); result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
@@ -1487,6 +1500,8 @@ class CBackend:
                 header = header[:start] + arena_runtime + "\n" + header[end:]
         if self.profile == "freestanding" and not self.region_only:
             header = "#define UNI_FREESTANDING 1\n" + header
+        if getattr(self, "uses_files", False):
+            header += "\n" + (Path(__file__).parent / "c_files_runtime.h").read_text()
         if self.foreign_functions:
             if not self.provider_enabled:
                 header += "\n#include <stdint.h>\nUNI_RUNTIME_STORAGE int uni_foreign_active UNI_RUNTIME_INIT(= 0);\n"

@@ -26,10 +26,15 @@ REJECTED = {
     'host-io-fields-forged': 'E103',
     'host-stderr-direct': 'E204',
     'host-stream-handle-private': 'E204',
+    'host-files-direct': 'E204',
+    'host-files-forged': 'E141',
 }
 STREAMS = ROOT / 'tests/fixtures/host-streams.uni'
 DENIED = ROOT / 'tests/exit/host-stream-denied.uni'
 BACKENDS = ('interpreter', 'native', 'wasm', 'direct-wasm')
+FILES = ROOT / 'tests/fixtures/host-files.uni'
+FILES_DENIED = ROOT / 'tests/exit/host-files-denied.uni'
+FILE_BACKENDS = ('interpreter', 'native')
 
 
 class HostCapabilityTests(unittest.TestCase):
@@ -58,6 +63,24 @@ class HostCapabilityTests(unittest.TestCase):
                                      capture_output=True, timeout=300)
                 self.assertEqual(run.returncode, 1, run.stderr.decode())
                 self.assertEqual(run.stdout, b'stream is not writable\n')
+
+    def test_files_write_read_back_and_missing_file(self):
+        for backend in FILE_BACKENDS:
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
+                target = Path(folder) / 'out.txt'
+                run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', '--backend', backend, FILES],
+                                     input=str(target).encode(), capture_output=True, timeout=300)
+                self.assertEqual(run.returncode, 1, run.stderr.decode())
+                self.assertEqual(run.stdout, b'hello\nfile open failed\n')
+                self.assertEqual(target.read_bytes(), b'hello\n')
+
+    def test_files_missing_write_right_fails(self):
+        for backend in FILE_BACKENDS:
+            with self.subTest(backend=backend):
+                run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', '--backend', backend, FILES_DENIED],
+                                     capture_output=True, timeout=300)
+                self.assertEqual(run.returncode, 1, run.stderr.decode())
+                self.assertEqual(run.stdout, b'files are not writable\n')
 
     def test_forging_and_duplication_are_rejected(self):
         for name, code in REJECTED.items():

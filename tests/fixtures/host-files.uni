@@ -1,0 +1,14 @@
+import core.host.{Host}
+import core.fs.{read_file, write_file}
+import core.io.{read_stream, write_stream}
+
+// stdin holds a path: write it, read it back, then fail on a missing file.
+fn main(host: Host) -> !void {
+    let path = try read_stream(host.stdin)
+    try write_file(host.files, path, [6]u8 { 104, 101, 108, 108, 111, 10 })
+    let back = try read_file(host.files, path)
+    try write_stream(host.stdout, back)
+    let missing = try read_file(host.files, [9]u8 { 47, 110, 111, 47, 115, 117, 99, 104, 47 })
+    try write_stream(host.stdout, missing)
+    return
+}

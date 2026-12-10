@@ -697,6 +697,26 @@ class Interpreter:
             try: self.byte_writer(bytes(data))
             except OSError: return Result(error="output write failed")
             return Result()
+        if name == "read_host_file":
+            path = bytes(self.expr(args[0]))
+            if 0 in path: return Result(error="file open failed")
+            try:
+                with open(path, "rb") as source: raw = source.read(64*1024*1024+1)
+            except OSError: return Result(error="file open failed")
+            if len(raw)>64*1024*1024: return Result(error="allocation failed")
+            result=Buffer(list(raw))
+            if raw: self.live+=1
+            self.transfer(result,self.resource_scopes[-1])
+            return Result(result)
+        if name == "write_host_file":
+            path = bytes(self.expr(args[0])); data = bytes(self.expr(args[1]))
+            if 0 in path: return Result(error="file open failed")
+            try: target = open(path, "wb")
+            except OSError: return Result(error="file open failed")
+            try:
+                with target: target.write(data)
+            except OSError: return Result(error="file write failed")
+            return Result()
         if name == "write_stderr":
             import sys
             data=self.expr(args[0])

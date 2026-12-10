@@ -263,7 +263,7 @@ BYTEBUF_INTRINSICS = BYTEBUF_MUTATION_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS
 RESERVED_DECLARATIONS = TYPES | {"key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "sqrt", "context",
                                  "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations", "identity_token",
-                                 "buffer_capacity", "Buffer", "read_stdin", "write_stdout", "write_stderr",
+                                 "buffer_capacity", "Buffer", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file",
                                  "view", "IO"} | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
 
 
@@ -1772,6 +1772,14 @@ class Checker:
             return Ty("usize") if name == "arena_remaining" else VOID
         if name in BYTEBUF_INTRINSICS:
             return self.bytebuf_call(name, args, n)
+        if name in {"read_host_file", "write_host_file"}:
+            if not (self.current is not None and self.current.attrs.get("core_module")):
+                self.fail("E204", f"{name} is reserved to core.* modules", n, "Use core.fs with the host.files capability.")
+            if len(args) != (1 if name == "read_host_file" else 2):
+                self.fail("E108", f"{name} expects a path" + ("" if name == "read_host_file" else " and a byte slice"), n)
+            for arg in args:
+                self.expect_type(Ty("slice", Ty("u8")), self.expr(arg, readonly_slice=True), arg)
+            return Ty("error", Ty("buffer", Ty("u8")) if name == "read_host_file" else VOID)
         if name in {"read_stdin","write_stdout","write_stderr"}:
             in_core = self.current is not None and bool(self.current.attrs.get("core_module"))
             if name == "write_stderr" and not in_core:

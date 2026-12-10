@@ -50,6 +50,8 @@ def install_io_imports(backend):
             needed.add("read")
             backend.intern_string("input read failed", node)
             backend.intern_string("allocation failed", node)
+        elif name in {"read_host_file", "write_host_file"}:
+            raise NotImplementedError("core.fs is not available on the Direct Wasm backend yet")
         elif name in {"write_stdout", "write_stderr"}:
             needed.add("write_bytes" if name == "write_stdout" else "write_error")
             backend.intern_string("output write failed", node)

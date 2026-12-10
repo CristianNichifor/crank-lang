@@ -523,6 +523,17 @@ token is the authority. Each checks its right first (`stream is not readable`,
 `stream is not writable`) and then the handle: stdin reads, stdout and stderr
 write. The `write_stderr` intrinsic behind the stderr handle and
 `core.host.stream_handle` are reserved to `core.*` modules (E204).
+`Host.files` is a `Files` token (private rights: 1 read, 2 write; rights only
+shrink through `core.host.files_read_only` / `files_write_only`).
+`core.fs.read_file(ref Files, path: []u8) -> !Buffer(u8)` and
+`core.fs.write_file(ref Files, path: []u8, bytes: []u8) -> !void` check the
+right first (`files are not readable`, `files are not writable`), then fail
+with `file open failed` (missing file, denied by the OS, or a NUL byte in the
+path) or `file write failed`. `write_file` creates or truncates. Reads share
+the stdin read-all loop and its 64 MiB ceiling. The `read_host_file` and
+`write_host_file` intrinsics are reserved to `core.*` modules (E204).
+The interpreter and native targets implement `core.fs`; Wasm targets reject it
+at build time for now.
 `buffer(T, usize)`, `buffer_fill(usize, value)`, `buffer_reserve(Item, usize)`
 and `clone` explicitly allocate; their allocator has
 process/Wasm-instance lifetime. A per-allocation 64 MiB ceiling provides predictable
