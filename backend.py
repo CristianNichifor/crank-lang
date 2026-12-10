@@ -20,6 +20,8 @@ from backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constr
                               plan_call, plan_assignment, plan_return, plan_short_circuit,
                               plan_condition, plan_move)
 from backend_access import plan_index, plan_range
+from range_facts import (address_taken_bindings, bound_facts, descriptor_untouched, length_bind, may_write,
+                         only_decreases, refuted_indexes, remaining_alias, upper_fact)
 from backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast
 from compiler_profile import phase
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
@@ -270,6 +272,9 @@ class CBackend:
                 checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(raw, self.ty(base))})")
                 return f"{raw}[{checked}]"
             value = self.base_place(base)
+            proven = self.proven_index(base, index) if self.stable_slices else None
+            if proven is not None:
+                return f"({value}).data[{proven}]"
             idx = self.expr(index)
             if n.attrs.get("proof") == "slab-brand":
                 # The brand proof gives id < len (SPEC "Proven check elision").
@@ -596,6 +601,11 @@ class CBackend:
         return f"({a} == {b})"
     unchecked_sums = frozenset()
     repeated_indexes = frozenset()
+    # Range facts (see range_facts): slices whose descriptor never changes in
+    # the function, (slice, index, k) triples with index + k below the length,
+    # and lets bound to slice.len - index.
+    stable_slices, proven, remaining = frozenset(), frozenset(), {}
+    loop_facts = None
     wrapping_add = 0
     SUM_BITS = {"u8": 8, "u16": 16, "u32": 32, "u64": 64, "usize": 64}
     def bounded_accumulators(self, loop, value):
@@ -1164,11 +1174,75 @@ class CBackend:
             self.destroy(owner.value, owner.ty)
 
     def stmt(self, n):
+        if not self.stable_slices:
+            return self.emit_checked_statement(n)
+        # A fact survives a statement that cannot write its index, or that
+        # only lowers it by a checked usize subtraction.
+        self.proven = frozenset(fact for fact in self.proven
+                                if all(not may_write(n, binding) or (upper_fact(fact) and only_decreases(n, binding))
+                                       for binding in fact[1:2] + fact[3:]))
+        self.remaining = {key: span for key, span in self.remaining.items() if not may_write(n, span[1])}
+        saved = self.proven
+        if n.kind == "while":
+            self.loop_facts = (n, bound_facts(n.children[0], self.stable_slices, self.remaining))
+        self.emit_checked_statement(n)
+        # Facts found inside a nested body never outlive it.
+        self.proven, self.loop_facts = saved, None
+        body = n.attrs.get("body") or ()
+        if n.kind == "if" and not n.attrs.get("else") and body and body[-1].kind == "return":
+            # Past "if c { ...; return }" the condition was false.
+            self.proven = (saved | refuted_indexes(n.children[0], n, self.stable_slices)
+                           | bound_facts(n.children[0], self.stable_slices, self.remaining, holds=False))
+        length = length_bind(n, self.stable_slices, self.proven)
+        if length is not None:
+            self.proven = self.proven | {length}
+        alias = remaining_alias(n, self.stable_slices)
+        if alias is not None:
+            self.remaining = {**self.remaining, n.attrs["binding"]: alias}
+
+    def emit_checked_statement(self, n):
         scope = self.scopes.current
         start = scope.mark()
         self.emit_statement(n)
         if n.kind not in {"return", "break", "continue"}:
             self.release_temporaries(scope, start)
+
+    def proven_index(self, base, index):
+        """The unchecked C index when a range fact puts it below the length, else None.
+
+        s[i], s[i + k] and s[i - c] count, with i a usize local whose address
+        is never taken; s[i - c] also needs a fact i >= c.
+        """
+        if base.kind != "name" or base.attrs.get("binding") not in self.stable_slices:
+            return None
+        if index.kind == "name":
+            name, offset = index, 0
+        elif (index.kind == "binary" and index.value in {"+", "-"} and index.children[0].kind == "name"
+              and index.children[1].kind == "literal" and type(index.children[1].value) is int):
+            name, offset = index.children[0], index.children[1].value * (1 if index.value == "+" else -1)
+        else:
+            return None
+        binding = name.attrs.get("binding")
+        if (binding is None or name.attrs["resolved"].name != "usize" or binding in self.address_taken
+                or not str(self.env.get(name.value, "*")).isidentifier()):
+            return None
+        slice_binding = base.attrs["binding"]
+        if offset >= 0:
+            proven = any(fact[0] == slice_binding and fact[1] == binding and fact[2] >= offset for fact in self.proven)
+        else:
+            # i >= c rules out the underflow and i - c < len the bounds failure.
+            proven = (any(isinstance(fact[0], tuple) and fact[0][0] == "lower" and fact[0][1] >= -offset
+                          and fact[1] == binding for fact in self.proven)
+                      and any(fact[0] == slice_binding and fact[1] == binding and fact[2] >= offset
+                              for fact in self.proven))
+        if not proven:
+            return None
+        value = self.env[name.value]
+        if offset > 0:
+            return f"({value} + {offset}ULL)"
+        if offset < 0:
+            return f"({value} - {-offset}ULL)"
+        return value
 
     def emit_statement(self, n):
         k = n.kind
@@ -1246,6 +1320,9 @@ class CBackend:
             self.line("while (1) {"); self.indent += 1
             condition = self.sequence(plan_condition(self.ty(n.children[0])), n.children)[0]
             self.line(f"if (!{condition}) break;")
+            if self.loop_facts is not None and self.loop_facts[0] is n:
+                # The body starts right after the condition held.
+                self.proven, self.loop_facts = self.proven | self.loop_facts[1], None
             self.loops.append(len(self.scopes)); self.block(n.attrs["body"]); self.loops.pop()
             self.indent -= 1; self.line("}")
         elif k == "for":
@@ -1455,6 +1532,14 @@ class CBackend:
                 for p in fn.attrs["params"]:
                     self.env[p.value] = f"(*arg_{p.value})" if p.attrs.get("readonly") or (p.attrs["mutable"] and p.attrs["type"].name != "slice") else f"arg_{p.value}"
                 if fn.attrs.get("using"): self.caps=[(fn.attrs["using"],"u_context")]
+                # A by-value slice parameter used only for element access and
+                # .len keeps its length for the whole call.
+                self.stable_slices = frozenset(
+                    p.attrs["binding"] for p in fn.attrs["params"]
+                    if p.attrs["type"].name == "slice" and not p.attrs.get("readonly")
+                    and descriptor_untouched(fn, p.attrs["binding"]))
+                self.address_taken = address_taken_bindings(fn, self.ir) if self.stable_slices else set()
+                self.proven, self.remaining, self.loop_facts = frozenset(), {}, None
                 self.public_entry = fn.value in self.external_functions
                 self.line(signature)
                 self.block(fn.children)
