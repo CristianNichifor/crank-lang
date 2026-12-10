@@ -167,7 +167,8 @@ class DirectWasmBackend:
                        "enum_is", "enum_take", "enum_borrow", "deref"}
         allocation_calls = {"buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
                             "arena", "arena_from_slice", "arena_reserve", "arena_remaining", "arena_reset",
-                            "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity"}
+                            "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity",
+                            "slab_reserve", "slab_push", "slab_clear"}
         allocation_calls |= BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS
         supported = {"identity_token", "assert", "assert_eq", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "view", "fail", "buffer_capacity"} | allocation_calls
         def expression(n):
@@ -195,6 +196,8 @@ class DirectWasmBackend:
                     self.memory = True
                 if name == "buffer_push":
                     self.intern_string("buffer full", n)
+                elif name == "slab_push":
+                    self.intern_string("slab full", n)
                 elif name == "buffer_pop":
                     self.intern_string("buffer empty", n)
                 runtime_args = ([args[0], args[2]] if name in {"arena_reserve", "allocator_reserve"} else
