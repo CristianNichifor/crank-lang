@@ -448,6 +448,7 @@ class Parser:
         return t
     def ident(self):
         if self.t.kind != "id": raise Fault("E002", "Expected an identifier", self.t)
+        if self.t.text == "error": raise Fault("E002", "error is a reserved word", self.t)
         return self.take()
     def typ(self):
         if self.accept("!"): return Ty("error", self.typ())

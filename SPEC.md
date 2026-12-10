@@ -532,7 +532,8 @@ and E must be an error enum (E313). In a function returning `E!T`,
 `fail` takes a variant constructor of E; a string there, or an error enum
 value in a `!T` function, is E312. `try` requires the operand's error type to
 be the enclosing function's error type, with no implicit conversion between
-error enums or to and from `!T` (E311). `catch` is unchanged.
+error enums or to and from `!T` (E311). `catch` is unchanged. `error` is a
+reserved word.
 
 Until the `{code, value}` layout of docs/TYPED-ERRORS-DESIGN.md lands, a checked
 `E!T` is stored and returned as `!T` with the variant message as its error, so
