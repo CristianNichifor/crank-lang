@@ -133,9 +133,11 @@ direct calls and none has closure-specific code:
 - **Devirtualisation.** `literal_sets` is a whole-program flow pass over the
   probe-checked program: literal ids flow through `let` bindings, `move`,
   `try`, returns of named functions and `own fn` parameters of named
-  functions (the union over every call site, to a fixpoint). Fields, buffer
-  elements, assigned locals, captures and anything inside a closure body are
-  unknown. A site reached by at most `DIRECT_LITERALS` (4) literals calls
+  functions (the union over every call site, to a fixpoint), and record
+  fields keyed by record type and field name. Buffer elements, assigned
+  locals, captures and anything inside a closure body are unknown. A wrong
+  set costs speed only: the arms a narrowed dispatcher leaves out defer to
+  the full dispatcher. A site reached by at most `DIRECT_LITERALS` (4) literals calls
   `closure_call_k_only_<ids>`, whose arms for those literals call the body
   directly and whose other arms (unreachable there) call the full dispatcher
   out of line; so one literal is a tag compare plus an inlinable direct call,
