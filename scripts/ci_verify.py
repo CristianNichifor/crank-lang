@@ -19,13 +19,15 @@ else:
 ROOT=Path(__file__).resolve().parents[1]
 OUTPUT=ROOT/'outputs/ci'
 COMMANDS={
-    'conformance':([sys.executable,'uni.py','verify'],2400),
+    'conformance':([sys.executable,'uni.py','verify','--output-dir','outputs/conformance'],2400),
     # The two conformance entry points are deliberately separate.  The
     # command-line implementations are supplied by conformance.py; keeping
     # the command here makes the phase boundary explicit to CI and local
     # callers alike.
-    'units':([sys.executable,'uni.py','verify','--phase','units'],2400),
-    'corpus':([sys.executable,'uni.py','verify','--phase','corpus'],2400),
+    # CI uploads this fixed path from one checkout per phase job, so it does
+    # not use the shard-private local default directories.
+    'units':([sys.executable,'uni.py','verify','--phase','units','--output-dir','outputs/conformance'],2400),
+    'corpus':([sys.executable,'uni.py','verify','--phase','corpus','--output-dir','outputs/conformance'],2400),
     'wasmtime':([sys.executable,'scripts/check_wasmtime.py','--output-dir',str(OUTPUT/'wasmtime')],1200),
 }
 

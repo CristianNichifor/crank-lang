@@ -203,6 +203,11 @@ def main():
                    help="Run the complete serial gate (default), only unit tests, or only the fixture corpus")
     s.add_argument("--shard-index", type=int)
     s.add_argument("--shard-count", type=int)
+    s.add_argument("--output-dir", help="Evidence directory (default: outputs/conformance for the full gate, "
+                   "otherwise a per-phase/shard subdirectory)")
+    s.add_argument("--parallel", action="store_true",
+                   help="Run every units and corpus shard concurrently and validate their union")
+    s.add_argument("--jobs", type=int, help="Concurrent shard processes for --parallel (default: all)")
     sub.add_parser("demo", help="Run all examples, rejection cases, and cross-backend smoke checks")
     sub.add_parser("play", help="Interactive terminal explorer")
     s = sub.add_parser("playground", help="Serve an editor on localhost")
@@ -210,8 +215,15 @@ def main():
     args = p.parse_args()
     try:
         if args.command == "verify":
+            if args.parallel:
+                if args.shard_index is not None or args.shard_count is not None or args.output_dir:
+                    raise ValueError("--parallel chooses its own shards and output directories")
+                from scripts.verify_parallel import run_parallel
+                return run_parallel(args.phase, jobs=args.jobs)
+            if args.jobs is not None:
+                raise ValueError("--jobs requires --parallel")
             from conformance import verify
-            return verify(args.phase, args.shard_index, args.shard_count)
+            return verify(args.phase, args.shard_index, args.shard_count, args.output_dir)
         if args.command == "demo": return demo()
         if args.command == "play": return play()
         if args.command == "playground":
