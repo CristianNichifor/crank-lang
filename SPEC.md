@@ -523,6 +523,21 @@ process/Wasm-instance lifetime. A per-allocation 64 MiB ceiling provides predict
 failure. Native uses malloc/free; Wasm uses a reusable free list over linear memory.
 There is no user allocator interface or total memory quota yet.
 
+### Typed errors (slice T1)
+
+`error Name { Variant = "message", Other }` declares an error enum: payload-free
+variants, each with an optional static message (default `Name.Variant`); 1 to
+65535 variants, no duplicate variant or message (E310). `E!T` is "a T or an E"
+and E must be an error enum (E313). In a function returning `E!T`,
+`fail` takes a variant constructor of E; a string there, or an error enum
+value in a `!T` function, is E312. `try` requires the operand's error type to
+be the enclosing function's error type, with no implicit conversion between
+error enums or to and from `!T` (E311). `catch` is unchanged.
+
+Until the `{code, value}` layout of docs/TYPED-ERRORS-DESIGN.md lands, a checked
+`E!T` is stored and returned as `!T` with the variant message as its error, so
+it compiles to the same code as the string form on every backend.
+
 ## Modules and target contract
 
 Selective imports resolve relative to the importer, with bundled `core.*` fallback.

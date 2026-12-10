@@ -216,7 +216,7 @@ class Ty:
         if self.name == "array": return f"[{self.size}]{self.elem}"
         if self.name == "slice": return f"[]{self.elem}"
         if self.name == "buffer": return f"Buffer({self.elem})"
-        if self.name == "error": return f"!{self.elem}"
+        if self.name == "error": return f"{self.size or ''}!{self.elem}"
         if self.name == "ref": return f"ref {self.elem}"
         if self.args: return f"{self.name}({', '.join(map(str, self.args))})"
         return self.name
@@ -467,6 +467,7 @@ class Parser:
             while self.accept(","): args.append(self.typ())
             self.expect(")")
             return Ty(name, args=tuple(args))
+        if self.accept("!"): return Ty("error", self.typ(), Ty(name))
         return Ty(name)
     def type_parameters(self):
         parameters = []
@@ -489,7 +490,7 @@ class Parser:
                 self.diagnostics.append(e.diagnostic)
                 nodes.append(Node("error", e.diagnostic.token))
                 if self.pos == start: self.take()
-                while self.t.kind != "eof" and self.t.text not in {"fn", "extern", "export", "type", "enum", "context", "test", "module", "import", "keypolicy"}: self.take()
+                while self.t.kind != "eof" and self.t.text not in {"fn", "extern", "export", "type", "enum", "error", "context", "test", "module", "import", "keypolicy"}: self.take()
         return Node("program", self.tokens[0], children=nodes)
     def decl(self):
         t = self.take()
@@ -514,6 +515,27 @@ class Parser:
                 if n.kind != "fn": raise Fault("E002", "Only functions can use export(core)", t)
                 n.attrs["export_core"] = True
             return n
+        if t.text == "error":
+            # An error enum: payload-free variants with optional static messages.
+            name = self.ident().text
+            self.expect("{"); variants = []; seen = set(); messages = set()
+            while self.t.text != "}" and self.t.kind != "eof":
+                v = self.ident()
+                if self.t.text == "(": raise Fault("E310", "Error enum variants cannot carry a payload", v)
+                if v.text in seen: raise Fault("E310", f"Duplicate error variant {v.text}", v)
+                seen.add(v.text); message = f"{name}.{v.text}"
+                if self.accept("="):
+                    literal = self.expr(record=False)
+                    if literal.kind != "literal" or type(literal.value) is not str:
+                        raise Fault("E310", "An error variant message must be a string literal", v)
+                    message = literal.value
+                if message in messages: raise Fault("E310", f"Duplicate error message {message!r}", v)
+                messages.add(message)
+                variants.append(Node("variant_decl",v,v.text,attrs={"type":VOID,"message":message}))
+                self.accept(","); self.accept(";")
+            self.expect("}")
+            if not 1 <= len(variants) <= 65535: raise Fault("E310", "An error enum declares 1 to 65535 variants", t)
+            return Node("enum",t,name,variants,{"error_enum":True})
         if t.text == "enum":
             name = self.ident().text
             attrs = self.type_parameters()
@@ -805,6 +827,13 @@ class Checker:
         self.instances = set()
         self.active_iteration = set()
     def fail(self, code, message, node, hint=""): raise Fault(code, message, node.token, hint)
+    def error_enum(self, ty, node):
+        """The declaration behind the E of a typed union E!T; None for !T."""
+        if not ty.size: return None
+        declaration = self.records.get(ty.size.name)
+        if declaration is None or not declaration.attrs.get("error_enum"):
+            self.fail("E313", f"{ty.size} is not an error enum", node, "Declare it with error Name { ... }, or use !T.")
+        return declaration
     def lookup(self, name, node):
         for scope in reversed(self.scopes):
             if name in scope: return scope[name]
@@ -852,6 +881,7 @@ class Checker:
             return None
         return self.records.get(ty.name)
     def valid_type(self, ty, node, allow_slice=False):
+        if ty.name == "error" and ty.size: self.error_enum(ty, node)
         if mentions_ref(ty):
             if not allow_slice or not borrowed_type(ty):
                 self.fail("E172", "Borrowed results cannot be nested or stored in value types", node)
@@ -1181,6 +1211,9 @@ class Checker:
                 self.active_iteration = set()
                 self.current = n
                 self.ret = n.attrs.get("return", VOID)
+                if self.ret.name == "error" and self.ret.size:
+                    try: self.error_enum(self.ret, n)
+                    except Fault as e: self.diagnostics.append(e.diagnostic); self.ret = Ty("error", self.ret.elem)
                 params = n.attrs.get("params", [])
                 self.generics = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _TYPE_TYPE}
                 self.integer_params = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _USIZE}
@@ -1233,6 +1266,8 @@ class Checker:
                         if self.ret != VOID and not self.returns(n.children):
                             self.fail("E105", f"Function {n.value} may finish without returning {self.ret}", n)
                 except Fault as e: self.diagnostics.append(e.diagnostic)
+        if not self.diagnostics and any(n.attrs.get("error_enum") for n in self.records.values()):
+            lower_typed_errors(self.program)
         return self.diagnostics
     def returns(self, body):
         for n in body:
@@ -1367,7 +1402,7 @@ class Checker:
         elif n.kind == "return":
             got = self.expr(n.children[0], readonly_slice=self.ret.name == "slice") if n.children else VOID
             if n.children: self.expect_type(self.ret, got, n.children[0])
-            elif self.ret not in {VOID, Ty("error", VOID)}: self.fail("E103", f"Expected a return value of type {self.ret}", n)
+            elif self.ret != VOID and (self.ret.name != "error" or self.ret.elem != VOID): self.fail("E103", f"Expected a return value of type {self.ret}", n)
         elif n.kind in {"expr", "defer"}:
             if n.kind == "defer" and n.children[0].kind != "call": self.fail("E150", "defer requires a function call", n)
             ty = self.expr(n.children[0])
@@ -1583,6 +1618,9 @@ class Checker:
             if n.value == "try":
                 if ty.name != "error": self.fail("E151", "try requires an error union", n)
                 if self.ret.name != "error": self.fail("E151", "try requires an error-returning function", n, "Handle the error with catch, or declare an !T return type.")
+                if ty.size != self.ret.size:
+                    self.fail("E311", f"try would change the error type from {ty.size or 'a string'} to {self.ret.size or 'a string'}", n,
+                              "Handle the error with catch and fail with a value of the function's own error type.")
                 return ty.elem
             ty = self.read_through(source, ty)
             if n.value == "!": self.expect_type(BOOL, ty, n); return BOOL
@@ -1832,8 +1870,19 @@ class Checker:
                     self.fail("E122", "Cannot compare values containing ByteBuf or owning buffer elements", n)
                 self.expect_type(types[0], types[1], args[1]); return VOID
             if name == "fail" and len(args) == 1:
-                self.expect_type(STRING, types[0], args[0])
                 if self.ret.name != "error": self.fail("E151", "fail requires an error-returning function", n)
+                given = self.records.get(types[0].name)
+                if self.ret.size:
+                    declaration = self.error_enum(self.ret, n)
+                    if types[0] != self.ret.size:
+                        self.fail("E312", f"fail expects a value of {self.ret.size}, found {types[0]}", args[0])
+                    if "tag" not in args[0].attrs:
+                        self.fail("E312", f"fail expects a variant constructor of {self.ret.size} in this slice", args[0])
+                    n.attrs["typed_fail_message"] = declaration.children[args[0].attrs["tag"] - 1].attrs["message"]
+                    return self.ret
+                if given is not None and given.attrs.get("error_enum"):
+                    self.fail("E312", f"fail expects a string in a function returning {self.ret}, found {types[0]}", args[0])
+                self.expect_type(STRING, types[0], args[0])
                 return self.ret
             if name == "sqrt" and len(args) == 1:
                 self.expect_type(FLOAT, types[0], args[0]); return FLOAT
@@ -1957,6 +2006,40 @@ class Checker:
         result = set()
         for c in n.children: result |= self.read_roots(c)
         return result
+
+def lower_typed_errors(program):
+    """Lower checked E!T to the stored form of !T, the message as the error.
+
+    Typing is settled by the checker; until the {code, value} layout lands,
+    every backend sees a typed union as the string union it already compiles.
+    """
+    seen = set()
+    def ty(t):
+        elem = ty(t.elem) if t.elem is not None else None
+        args = tuple(ty(a) for a in t.args)
+        size = None if t.name == "error" else t.size
+        if elem is t.elem and args == t.args and size is t.size: return t
+        return Ty(t.name, elem, size, args)
+    def value(v):
+        if isinstance(v, Ty): return ty(v)
+        if isinstance(v, Node): node(v); return v
+        if isinstance(v, list):
+            for i, x in enumerate(v): v[i] = value(x)
+            return v
+        if isinstance(v, tuple): return tuple(value(x) for x in v)
+        if isinstance(v, dict):
+            for k in v: v[k] = value(v[k])
+            return v
+        return v
+    def node(n):
+        if id(n) in seen: return
+        seen.add(id(n))
+        message = n.attrs.pop("typed_fail_message", None)
+        if message is not None:
+            n.children[-1] = Node("literal", n.children[-1].token, message, attrs={"resolved": STRING})
+        value(n.children); value(n.attrs)
+    node(program)
+
 
 def compile_source(source):
     from compiler_profile import phase
