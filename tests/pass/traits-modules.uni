@@ -32,3 +32,5 @@ fn main() {
     print(area_or(Shape, d, -1))
     print(Area.area(s) catch 0)
 }
+
+test "traits modules main runs" { main() }

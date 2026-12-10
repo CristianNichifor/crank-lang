@@ -73,3 +73,6 @@ fn main() -> !void {
     print(rs[0].cells.len + rs[1].cells.len)
     return
 }
+
+fn succeeded() -> !void { return }
+test "scoped alias main succeeds" { assert(main() == succeeded()) }

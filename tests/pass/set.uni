@@ -26,3 +26,6 @@ fn main() -> !void {
     print(try run())
     return
 }
+
+fn succeeded() -> !void { return }
+test "set main succeeds" { assert(main() == succeeded()) }

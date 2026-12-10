@@ -31,3 +31,6 @@ fn main() -> !void {
     print(live_allocations())
     return
 }
+
+fn succeeded() -> !void { return }
+test "map main succeeds" { assert(main() == succeeded()) }

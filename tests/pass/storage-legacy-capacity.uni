@@ -39,3 +39,6 @@ fn main() -> !void {
     print(sum(zero.view()))
     return
 }
+
+fn succeeded() -> !void { return }
+test "storage legacy capacity main succeeds" { assert(main() == succeeded()) }

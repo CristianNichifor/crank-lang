@@ -19,3 +19,5 @@ fn main() {
     assert_eq(live_allocations(), 0)
     print("identity ok")
 }
+
+test "identity token main runs" { main() }

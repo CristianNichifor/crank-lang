@@ -85,3 +85,6 @@ fn main() -> !void {
     print(total)
     return
 }
+
+fn succeeded() -> !void { return }
+test "storage nested containers main succeeds" { assert(main() == succeeded()) }

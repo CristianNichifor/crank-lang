@@ -92,3 +92,6 @@ fn main() -> !void {
     print(total)
     return
 }
+
+fn succeeded() -> !void { return }
+test "storage copyable elements main succeeds" { assert(main() == succeeded()) }
