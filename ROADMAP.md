@@ -65,4 +65,4 @@ unused.
 | 3. Library foundations for self-hosting | Strings and interning, file I/O, collections, compiler data | Phase 2 capabilities for file I/O | Library covers what the compiler needs ([compiler data layout](docs/COMPILER-DATA-LAYOUT.md)) |
 | 4. Concurrency | Async, cancellation, structured concurrency | Phase 2 host capabilities | Structured tasks with cancellation on all four backends |
 | 5. Interop | WASI, Component Model | Phase 2 capabilities; phase 4 for async interfaces | Programs run under a WASI host and as components (today: env host contract only) |
-| 6. Self-hosting the compiler | Port the compiler to Crank | Phases 3-5 | The Crank compiler builds itself with matching output (starting points: [lexer](docs/SELFHOST-LEXER.md), [parser](docs/SELFHOST-PARSER.md)) |
+| 6. Self-hosting the compiler | Port the compiler to Crank | Phases 3-5 | The Crank compiler builds itself with matching output (starting points: [lexer](docs/SELFHOST-LEXER.md), [parser](docs/SELFHOST-PARSER.md); slices and build-time exits: [fast compiler](docs/FAST-COMPILER.md)) |

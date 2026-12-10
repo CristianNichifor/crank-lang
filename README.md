@@ -87,6 +87,7 @@ See the [quickstart](docs/MVP-QUICKSTART.md) and
 - [Graph analyzer application](applications/graph_analyzer/README.md)
 - [Self-hosted lexer slice](docs/SELFHOST-LEXER.md)
 - [Bounded self-hosted parser](docs/SELFHOST-PARSER.md)
+- [Fast compiler options and recommended path](docs/FAST-COMPILER.md)
 - [Contributing](CONTRIBUTING.md)
 - [Borrowing benchmark and limitations](docs/BORROWING-BENCHMARK.md)
 
