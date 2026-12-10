@@ -268,5 +268,41 @@ class NativeWriteTest(unittest.TestCase):
         self.assertEqual(result.stdout.split(), ['20', '20'])
 
 
+ERRNO_C = r'''
+#include <errno.h>
+#include <stdint.h>
+int32_t fail_with(int32_t code) { errno = code; return -1; }
+'''
+
+ERRNO_PROGRAM = '''import "base:c"
+
+extern "C" fn fail_with(code: i32) -> i32;
+
+fn probe(code: i32) -> i32 {
+    unsafe {
+        let status = fail_with(code)
+        if status < 0 {
+            return c.errno()
+        }
+        return 0
+    }
+}
+
+fn main() {
+    print(probe(13))
+}
+'''
+
+
+@unittest.skipUnless(CLANG, 'Clang required for native C interop')
+class NativeErrnoTest(unittest.TestCase):
+    build = NativeCallbackTest.build
+
+    def test_errno_on_the_failure_branch_reads_the_call_status(self):
+        out = self.build(ERRNO_C, ERRNO_PROGRAM)
+        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.stdout.split(), ['13'])
+
+
 if __name__ == '__main__':
     unittest.main()
