@@ -26,11 +26,12 @@ ROOT = Path(__file__).resolve().parent
 SOURCES = {'expressions': 'expression-evaluator', 'packets': 'packet-report'}
 # Standard competitor workloads; kept apart from SOURCES, which frozen-baseline
 # experiments (scalar locals, error results) iterate.
-STANDARD = {'nbody': 'nbody', 'binary-trees': 'binary-trees', 'word-count': 'word-count'}
+STANDARD = {'nbody': 'nbody', 'binary-trees': 'binary-trees', 'word-count': 'word-count',
+            'json': 'json', 'sort': 'sort', 'group-by': 'group-by'}
 WORKLOADS = {**SOURCES, **STANDARD}
 # Workloads that reject empty stdin live beside their ports, outside the
 # examples corpus, which runs every example without input.
-PORT_SOURCES = {'nbody', 'binary-trees'}
+PORT_SOURCES = {'nbody', 'binary-trees', 'json', 'sort', 'group-by'}
 
 
 def source_path(workload: str) -> Path:
@@ -244,13 +245,150 @@ def word_count():
     return cases
 
 
+def json_case(name, wire):
+    def walk(value, depth):
+        stats['depth'] = max(stats['depth'], depth)
+        if isinstance(value, dict):
+            stats['objects'] += 1
+            for key, item in value.items():
+                stats['strings'] += 1
+                stats['chars'] += len(key)
+                walk(item, depth + 1)
+        elif isinstance(value, list):
+            stats['arrays'] += 1
+            for item in value:
+                walk(item, depth + 1)
+        elif isinstance(value, str):
+            stats['strings'] += 1
+            stats['chars'] += len(value)
+        elif isinstance(value, bool) or value is None:
+            stats['literals'] += 1
+        else:
+            stats['numbers'] += 1
+            stats['sum'] += value
+    # Only subset-conforming documents reach this oracle. A container's
+    # contents sit one level deeper; a top-level scalar has depth 0.
+    stats = Counter(depth=0)
+    walk(json.loads(wire), 0)
+    if stats['objects'] + stats['arrays']:
+        stats['depth'] = container_depth(json.loads(wire))
+    output = ' '.join(f'{k} {stats[k]}' for k in
+                      ('objects', 'arrays', 'strings', 'chars', 'numbers', 'sum', 'literals', 'depth'))
+    return Case(name, wire, (output + '\n').encode())
+
+
+def container_depth(value):
+    children = value.values() if isinstance(value, dict) else value if isinstance(value, list) else None
+    if children is None:
+        return 0
+    return 1 + max(map(container_depth, children), default=0)
+
+
+def json_document(rng, records):
+    alphabet = 'abcdefghijklmnopqrstuvwxyz ABCDEFGHIJ0123456789-_./"\\\n\t'
+    text = lambda: ''.join(rng.choices(alphabet, k=rng.randint(0, 24)))
+    def record(i):
+        return {'id': i, 'name': text(), 'score': rng.randint(-10**6, 10**6),
+                'active': rng.random() < 0.5, 'tags': [text() for _ in range(rng.randint(0, 4))],
+                'point': {'x': rng.randint(-999, 999), 'y': rng.randint(-999, 999)},
+                'parent': None if rng.random() < 0.3 else [rng.randint(0, 10**12), [True, False, None]]}
+    return {'version': 1, 'records': [record(i) for i in range(records)]}
+
+
+def json_workload():
+    cases = []
+    for i, (name, records) in enumerate(zip(SIZES, (8, 1000, 40000))):
+        rng = random.Random(SEED + i)
+        wire = json.dumps(json_document(rng, records), indent=1 if i == 1 else None).encode()
+        cases.append(json_case(name, wire))
+    cases += [json_case('scalar', b' -42 '), json_case('empty-containers', b'[{}, [], {"": []}]'),
+              json_case('escapes', rb'["\"\\\/\b\f\n\r\t", "a"]'),
+              json_case('literals', b'\t[true,false,null]\r\n'),
+              json_case('depth-64', b'[' * 64 + b']' * 64),
+              json_case('max-digits', b'[999999999999999999, -999999999999999999, 0, -0]')]
+    for name, wire in {'empty': b'', 'blank': b' \n', 'trailing': b'[] []', 'trailing-comma': b'[1,]',
+                       'leading-zero': b'01', 'minus': b'[-]', 'fraction': b'1.5', 'exponent': b'1e3',
+                       'too-many-digits': b'1' * 19, 'unicode-escape': rb'"\u0041"', 'bad-escape': rb'"\x"',
+                       'control': b'"a\tb"', 'non-ascii': b'"\xc3\xa9"', 'unterminated': b'"abc',
+                       'missing-colon': b'{"a" 1}', 'non-string-key': b'{1: 2}', 'bad-literal': b'nul',
+                       'depth-65': b'[' * 65 + b']' * 65, 'unclosed': b'[1, 2'}.items():
+        cases.append(Case(name, wire, b'error\n', 1))
+    return cases
+
+
+def sort_case(name, values):
+    wire = b''.join(b'%d\n' % v for v in values)
+    distinct = sorted(set(values))
+    h = 0
+    for v in distinct:
+        h = (h * 31 + v) % 1000000007
+    output = (f'count {len(values)} distinct {len(distinct)} min {min(values, default=0)} '
+              f'max {max(values, default=0)} digest {h}\n').encode()
+    return Case(name, wire, output)
+
+
+def sort_workload():
+    cases = []
+    for i, (name, count) in enumerate(zip(SIZES, (1000, 100000, 1000000))):
+        rng = random.Random(SEED + i)
+        # Half spread over u32, half from a narrow range, so dedup matters.
+        cases.append(sort_case(name, [rng.getrandbits(32) if rng.random() < 0.5 else rng.randrange(count // 2)
+                                      for _ in range(count)]))
+    cases += [sort_case('empty', []), sort_case('one', [7]), sort_case('bounds', [4294967295, 0, 4294967295, 0]),
+              Case('no-final-newline', b'3\n1\n2', sort_case('', [3, 1, 2]).stdout),
+              Case('leading-zeros', b'0000000010\n', sort_case('', [10]).stdout)]
+    for name, wire in {'blank-line': b'1\n\n2\n', 'only-newline': b'\n', 'carriage-return': b'1\r\n',
+                       'sign': b'+1\n', 'space': b'1 \n', 'too-large': b'4294967296\n',
+                       'too-many-digits': b'00000000001\n', 'letter': b'12a\n'}.items():
+        cases.append(Case(name, wire, b'error\n', 1))
+    return cases
+
+
+def group_by_case(name, rows):
+    counts, sums = Counter(), Counter()
+    for key, value in rows:
+        counts[key] += 1
+        sums[key] += value
+    wire = b''.join(b'%s,%d\n' % (key, value) for key, value in rows)
+    output = (f'rows {len(rows)} groups {len(counts)} total {sum(sums.values())} '
+              f'top {max(sums.values(), default=0)} squares {sum(c * c for c in counts.values())}\n').encode()
+    return Case(name, wire, output)
+
+
+def group_by():
+    cases = []
+    letters = b'abcdefghijklmnopqrstuvwxyz0123456789_'
+    for i, (name, count) in enumerate(zip(SIZES, (1000, 100000, 1000000))):
+        rng = random.Random(SEED + i)
+        keys = [bytes(rng.choices(letters, k=rng.randint(1, 16))) for _ in range(20000)]
+        # Log-uniform ranks: a few hot groups and a long tail, as in word-count.
+        cases.append(group_by_case(name, [(keys[int(len(keys) ** rng.random()) - 1], rng.randrange(1000000))
+                                          for _ in range(count)]))
+    cases += [group_by_case('empty', []), group_by_case('tiny', [(b'a', 1), (b'b', 2), (b'a', 3)]),
+              group_by_case('bounds', [(b'k' * 16, 4294967295), (b'k' * 16, 4294967295), (b'_', 0)]),
+              Case('no-final-newline', b'a,1\nb,2', group_by_case('', [(b'a', 1), (b'b', 2)]).stdout)]
+    for name, wire in {'blank-line': b'a,1\n\nb,2\n', 'missing-comma': b'a1\n', 'extra-comma': b'a,1,2\n',
+                       'empty-key': b',1\n', 'empty-value': b'a,\n', 'long-key': b'k' * 17 + b',1\n',
+                       'upper-key': b'A,1\n', 'carriage-return': b'a,1\r\n', 'too-large': b'a,4294967296\n',
+                       'too-many-digits': b'a,00000000001\n'}.items():
+        cases.append(Case(name, wire, b'error\n', 1))
+    return cases
+
+
 GENERATORS = {'expressions': expressions, 'packets': packets, 'nbody': nbody,
-              'binary-trees': binary_trees, 'word-count': word_count}
+              'binary-trees': binary_trees, 'word-count': word_count,
+              'json': json_workload, 'sort': sort_workload, 'group-by': group_by}
+
+
+# Two Crank frames per JSON level exhaust the tree-walking interpreter's
+# Python stack near depth 35; compiled engines still check these cases.
+TOO_DEEP_TO_INTERPRET = {('json', 'depth-64'), ('json', 'depth-65')}
 
 
 def interpreted(workload, case):
     # Standard workloads run their timed sizes only when compiled.
-    return len(case.data) <= 2048 and (workload in SOURCES or case.name not in SIZES)
+    return (len(case.data) <= 2048 and (workload in SOURCES or case.name not in SIZES)
+            and (workload, case.name) not in TOO_DEEP_TO_INTERPRET)
 
 
 def command(args, *, data=None, env=None, check=True, timeout=120):
