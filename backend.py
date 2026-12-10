@@ -981,11 +981,16 @@ class CBackend:
         self.indent -= 1
         self.line("} else {")
         self.indent += 1
-        self.line(f"{buffer}->data[{buffer}->len] = {offered};")
+        length = f"{buffer}->len"
+        if full == "slab full":
+            # One read serves the store, the id and the increment; the store
+            # could otherwise alias the length. Measured slower for buffer_push.
+            length = self.temporary(Ty("usize"), length)
+        self.line(f"{buffer}->data[{length}] = {offered};")
         self.clear(offered, element)
         if ty.elem != VOID:
-            self.line(f"{result}.value = ({self.ctype(ty.elem)}){buffer}->len;")
-        self.line(f"++{buffer}->len;")
+            self.line(f"{result}.value = ({self.ctype(ty.elem)}){length};")
+        self.line(f"{buffer}->len = {length} + 1;" if full == "slab full" else f"++{buffer}->len;")
         self.indent -= 1
         self.line("}")
         return result
