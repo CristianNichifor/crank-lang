@@ -347,9 +347,12 @@ _PLAIN_SCALARS = frozenset(("i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"
 # base:ptr operations (UNSAFE-MODEL-DESIGN section 5.2). The import binds the
 # ptr namespace to these intrinsic symbols; "@" keeps them out of source.
 PTR_INTRINSIC_PREFIX = "@ptr."
-PTR_OPERATIONS = ("null", "is_null", "address", "equal", "size_of", "align_of", "read", "write", "offset")
+PTR_OPERATIONS = ("null", "is_null", "address", "equal", "size_of", "align_of", "read", "write", "offset",
+                  "from_address", "read_volatile", "write_volatile")
 # Operations that access memory through a pointer and need lexical unsafe.
-PTR_UNSAFE_OPERATIONS = frozenset(("read", "write", "offset"))
+PTR_UNSAFE_OPERATIONS = frozenset(("read", "write", "offset", "from_address", "read_volatile", "write_volatile"))
+# Device registers are integers; a volatile access is exactly one access of that width.
+VOLATILE_SCALARS = frozenset(("i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"))
 # Target layout of plain scalars; identical on native64 and wasm32 because the
 # language fixes usize and isize at 64 bits.
 _SCALAR_LAYOUT = {"i8": 1, "u8": 1, "bool": 1, "i16": 2, "u16": 2, "i32": 4, "u32": 4,
@@ -1940,6 +1943,8 @@ class Checker:
         if operation in PTR_UNSAFE_OPERATIONS and not self.unsafe_depth:
             self.fail("E375", f"ptr.{operation} requires lexical unsafe", n)
         if operation == "offset": return self.check_ptr_offset(n, args)
+        if operation == "from_address": return self.check_ptr_from_address(n, args)
+        if operation in ("read_volatile", "write_volatile"): return self.check_ptr_volatile(n, operation, args)
         if operation in PTR_UNSAFE_OPERATIONS: return self.check_ptr_access(n, operation, args)
         if len(args) != arity:
             self.fail("E108", f"ptr.{operation} expects {arity} argument{'s' if arity > 1 else ''}", n)
@@ -2006,6 +2011,67 @@ class Checker:
         address = word(args[0], raw_address=True)
         n.kind, n.value, n.attrs = "cast", None, {"type": pointer, "raw_address": True}
         n.children = [Node("binary", token, "+", [address, moved], {})]
+        return self.expr(n)
+    def check_ptr_from_address(self, n, args):
+        """ptr.from_address(T, address) names device memory at a fixed address.
+
+        It is the only pointer source besides ptr.null. The allocation model
+        has no allocation there, so every hosted access through it traps
+        (R030); a native freestanding build accesses the address itself.
+        """
+        if len(args) != 2:
+            self.fail("E108", "ptr.from_address expects 2 arguments", n)
+        ty = type_operand(args[0])
+        self.reject_atomic_pointee(ty, args[0], "from_address")
+        if not plain_pointee(ty):
+            self.fail("E370", f"ptr.from_address cannot address {ty}", args[0],
+                      "A raw pointer addresses Opaque or plain data: integers, floats, bool, fixed arrays of plain data, or another pointer.")
+        self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
+        n.kind, n.value, n.children = "cast", None, [args[1]]
+        n.attrs = {"type": Ty("MutPtr", args=(ty,)), "raw_address": True, "device_address": True}
+        return self.expr(n)
+    def check_ptr_volatile(self, n, operation, args):
+        """Lower ptr.read_volatile/ptr.write_volatile (KERNEL-SUITABILITY.md 3.16).
+
+        The tree is the allocation model's access trap, with a divisor that
+        is zero for every address: no hosted pointer has an allocation, so
+        each access traps (R030) on the interpreter, Wasm and hosted native.
+        The "volatile_access" attribute lets a native freestanding build emit
+        one volatile access of the pointee's width instead.
+        """
+        import copy
+        write = operation == "write_volatile"
+        arity = 2 if write else 1
+        if len(args) != arity:
+            self.fail("E108", f"ptr.{operation} expects {arity} argument{'s' if arity > 1 else ''}", n)
+        pointer = self.expr(args[0])
+        if pointer.name not in RAW_POINTER_TYPES:
+            self.fail("E103", f"ptr.{operation} expects a Ptr or MutPtr, found {pointer}", args[0])
+        if write and pointer.name != "MutPtr":
+            self.fail("E103", f"ptr.{operation} expects a MutPtr, found {pointer}", args[0])
+        pointee = pointer.args[0]
+        if pointee.name not in VOLATILE_SCALARS:
+            self.fail("E370", f"ptr.{operation} cannot access {pointee}", n,
+                      "Volatile accesses read and write integer registers: i8-i64 or u8-u64.")
+        token = n.token
+        usize = Ty("usize")
+        def address():
+            return Node("cast", token, None, [copy.deepcopy(args[0])], {"type": usize, "raw_address": True})
+        one = Node("cast", token, None, [Node("literal", token, 1)], {"type": usize})
+        zero = Node("cast", token, None, [Node("literal", token, 0)], {"type": usize})
+        divisor = Node("binary", token, "-", [address(), address()], {})
+        if write:
+            self.expect_type(pointee, self.expr(args[1]), args[1])
+            value = Node("cast", token, None, [args[1]], {"type": usize})
+            ignored = Node("binary", token, "*", [value, Node("cast", token, None, [Node("literal", token, 0)], {"type": usize})], {})
+            divisor = Node("binary", token, "+", [divisor, ignored], {})
+        access = Node("binary", token, "/", [one, divisor], {"raw_access_trap": "R030"})
+        if write:
+            n.kind, n.value = "call", None
+            n.children = [Node("name", token, "assert"), Node("binary", token, "==", [access, zero])]
+            n.attrs = {"volatile_access": "write"}
+        else:
+            n.kind, n.value, n.children, n.attrs = "cast", None, [access], {"type": pointee, "volatile_access": "read"}
         return self.expr(n)
     def check_ptr_access(self, n, operation, args):
         """Lower ptr.read/ptr.write to the access trap of the allocation model.

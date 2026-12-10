@@ -1,0 +1,10 @@
+// expect: E375
+import "base:ptr"
+
+fn read(status: Ptr(u32)) -> u32 {
+    return ptr.read_volatile(status)
+}
+
+fn main() -> i32 {
+    return 0
+}

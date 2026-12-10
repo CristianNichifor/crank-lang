@@ -1,0 +1,12 @@
+// expect: E370
+import "base:ptr"
+
+fn read(status: Ptr(f32)) -> f32 {
+    unsafe {
+        return ptr.read_volatile(status)
+    }
+}
+
+fn main() -> i32 {
+    return 0
+}

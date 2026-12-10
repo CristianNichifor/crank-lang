@@ -1,0 +1,7 @@
+// expect: E375
+import "base:ptr"
+
+fn main() -> i32 {
+    let status = ptr.from_address(u32, 4096)
+    return 0
+}

@@ -1,0 +1,12 @@
+// expect: E103
+import "base:ptr"
+
+fn clear(status: Ptr(u32)) {
+    unsafe {
+        ptr.write_volatile(status, 0)
+    }
+}
+
+fn main() -> i32 {
+    return 0
+}
