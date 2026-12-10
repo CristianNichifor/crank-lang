@@ -1647,7 +1647,7 @@ NATIVE_ALLOC_PROFILE = False
 def build(checker, output, target="both", optimize=False, *, native_artifact=None,
           profile="hosted", wasm_memory_pages=None, native_lto="none",
           foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
-          memory_limit=None):
+          foreign_bitcode=(), memory_limit=None):
     if target not in {"both", "native", "wasm"}:
         raise ValueError(f"Unknown build target: {target}")
     target_cpu_option(target_cpu, target, optimize)
@@ -1681,9 +1681,12 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if target != "native":
         reject_foreign_features(program, target)
     foreign_objects = tuple(foreign_objects)
+    foreign_bitcode = tuple(foreign_bitcode)
+    if foreign_bitcode and target != "native":
+        raise ValueError("E320: --foreign-bitcode requires --target native")
     if (foreign or foreign_objects) and target != "native":
         raise ValueError("C imports, unsafe blocks and foreign objects require --target native")
-    if declarations and not foreign_objects:
+    if declarations and not foreign_objects and not foreign_bitcode:
         raise ValueError("C imports require explicit --foreign-object native opt-in")
     foreign_inputs = foreign_object_inputs(foreign_objects)
     source_inputs = source_inputs if source_inputs is not None else getattr(checker, "source_inputs", None)
@@ -1697,6 +1700,10 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     lto_link_options(native_lto)
     compiler=shutil.which("clang")
     if not compiler: raise ValueError("clang is required for compilation")
+    bitcode_inputs, bitcode_pin = (), None
+    if foreign_bitcode:
+        from native_build import foreign_bitcode_inputs
+        bitcode_inputs, bitcode_pin = foreign_bitcode_inputs(foreign_bitcode, compiler, native_lto)
     emitter=CBackend(checker, profile=profile, _owned_lowering=_owned_lowering)
     emitter.memory_limit = memory_limit
     with phase("emission"):
@@ -1710,17 +1717,18 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if native_artifact in {"exe", "both"} and "__run" not in manifest:
         raise ValueError(f"--native-artifact {native_artifact} requires a main entry point")
     output = Path(output).resolve()
-    if foreign or foreign_inputs:
+    if foreign or foreign_inputs or bitcode_inputs:
         staging_parent = output.parent
         while not staging_parent.is_dir():
             staging_parent = staging_parent.parent
         with TemporaryDirectory(dir=staging_parent, prefix=".uni-native-build-") as staging:
-            staged_inputs = stage_foreign_objects(foreign_inputs, staging)
+            staged_inputs = stage_foreign_objects([*foreign_inputs, *bitcode_inputs], staging)
             staged = _build_artifacts(emitter, source, manifest, compiler, Path(staging),
                                       target, optimize, native_artifact, debug_dir=output,
                                       native_lto=native_lto, foreign_objects=staged_inputs,
-                                      foreign_inputs=foreign_inputs, target_cpu=target_cpu)
-            verify_foreign_inputs(foreign_inputs)
+                                      foreign_inputs=foreign_inputs, target_cpu=target_cpu,
+                                      foreign_bitcode=bitcode_inputs, bitcode_pin=bitcode_pin)
+            verify_foreign_inputs([*foreign_inputs, *bitcode_inputs])
             for path, digest in snapshots.items():
                 if digest_file(path) != digest:
                     raise ValueError(f"Source changed during build: {path}")
@@ -1817,7 +1825,8 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
 
 def _build_artifacts(emitter, source, manifest, compiler, output, target, optimize,
                      native_artifact, *, debug_dir=None, wasm_memory_pages=None, native_lto="none",
-                     foreign_objects=(), foreign_inputs=(), target_cpu=None, memory_limit=None):
+                     foreign_objects=(), foreign_inputs=(), target_cpu=None,
+                     foreign_bitcode=(), bitcode_pin=None, memory_limit=None):
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
     (output/"module.ir.json").write_text(json.dumps(emitter.ir.dump(),indent=2)+"\n")
@@ -1864,7 +1873,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         objects = [*objects, *foreign_objects]
         if native_artifact != "exe":
             dest=output/"module.so"
-            links.append([*native_common,*link_options,*map(str,objects),"-shared","-fPIC",*(["-Wl,--no-undefined"] if foreign_inputs else []),"-lm","-o",str(dest)])
+            links.append([*native_common,*link_options,*map(str,objects),"-shared","-fPIC",*(["-Wl,--no-undefined"] if foreign_inputs or foreign_bitcode else []),"-lm","-o",str(dest)])
             artifacts.append(dest)
         if native_artifact != "shared" and "__run" in manifest:
             dest=output/"program"
@@ -1884,13 +1893,18 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
             else:
                 for command in links:
                     link(command)
-        if foreign_inputs:
+        if foreign_inputs or foreign_bitcode:
             from native_build import tool_identity, link_tool_identity, content_key, digest_file
             receipt = {"format": "unified.native-foreign.v1", "foreign_objects": list(foreign_inputs),
                        "tool": tool_identity(compiler), "link_options": link_options,
                        "target": "native", "optimize": optimize, "native_artifact": native_artifact,
                        "linker": link_tool_identity(links[0]),
                        "commands": links, "generated_objects": [digest_file(p) for p in objects[:len(objects)-len(foreign_objects)]]}
+            if foreign_bitcode:
+                # Recorded only for bitcode builds: receipts without it keep their key.
+                receipt["foreign_bitcode"] = list(foreign_bitcode)
+                receipt["bitcode_pin"] = bitcode_pin
+                receipt["native_lto"] = native_lto
             if emitter.provider_enabled:
                 receipt["native_providers"] = {"abi_version": 1,
                     "descriptor_symbols": [n.attrs['c_symbol'] for n in emitter.native_providers.values()],

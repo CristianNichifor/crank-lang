@@ -237,6 +237,8 @@ def main():
                    help="Select native link products (default: shared library plus executable when main exists)")
     s.add_argument("--foreign-object", action="append", default=[], metavar="PATH",
                    help="Link a trusted native ELF .o or regular .a archive (repeatable, ordered, native only)")
+    s.add_argument("--foreign-bitcode", action="append", default=[], metavar="PATH",
+                   help="Link a trusted LLVM bitcode .bc built by the same Clang (repeatable; needs --native-lto)")
     s.add_argument("--release", action="store_true", help="Optimize: Clang -O3 native, -O2 Wasm, instead of -O0")
     s.add_argument("--target-cpu", metavar="NAME",
                    help="Native release only: tune for a CPU (Clang -march/-mcpu, e.g. native, x86-64-v3); default portable")
@@ -323,6 +325,8 @@ def main():
                 return 1
             if args.foreign_object and (args.target != "native" or args.wasm_backend == "direct"):
                 raise ValueError("--foreign-object requires --target native with the Clang backend")
+            if args.foreign_bitcode and (args.target != "native" or args.wasm_backend == "direct"):
+                raise ValueError("E320: --foreign-bitcode requires --target native with the Clang backend")
             if args.wasm_backend == "direct":
                 if args.target != "wasm" or args.release:
                     raise ValueError("Direct Wasm requires --target wasm and does not support --release")
@@ -344,6 +348,7 @@ def main():
                                      wasm_memory_pages=args.wasm_memory_pages, native_lto=args.native_lto,
                                      foreign_objects=args.foreign_object, source_inputs=source_inputs,
                                      _owned_lowering=True, target_cpu=args.target_cpu,
+                                     foreign_bitcode=args.foreign_bitcode,
                                      memory_limit=getattr(args, "memory_limit", None))
             for path in artifacts: print(path)
             return 0
