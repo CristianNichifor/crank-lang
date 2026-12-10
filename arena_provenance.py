@@ -722,13 +722,50 @@ class ArenaProvenance:
         self.ir.analysis_stats['owner_summary_updates'] = updates
 
 
-def analyze_arena_provenance(ir):
-    types = [f.attrs['type'] for record in ir.records.values() for f in record.children]
+def needs_arena_provenance(ir):
+    """Whether any foreign/provider declaration, authority type or intrinsic occurs.
+
+    One traversal of the runtime operands (expression_children) answers every
+    question; leaf types need no structural walk.
+    """
+    if ir.native_providers or ir.foreign_functions:
+        return True
+    def authority(ty):
+        if ty.elem is None and not ty.args:
+            return ty.name in AUTHORITY_TYPES
+        return contains_arena(ty, {})
+
+    if any(authority(f.attrs['type']) for record in ir.records.values() for f in record.children):
+        return True
+    intrinsics = ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
     for fn in ir.functions.values():
-        types += [fn.attrs['return'], *(p.attrs['type'] for p in fn.attrs['params'])]
-        for node in walk(fn):
-            types += [ty for key in ('resolved', 'type') if isinstance((ty := node.attrs.get(key)), Ty)]
-    if not ir.native_providers and not ir.foreign_functions and not any(contains_arena(t, {}) for t in types) and not any(node.kind == 'call' and node.children[0].value in ARENA_INTRINSICS | ALLOCATOR_INTRINSICS for fn in ir.functions.values() for node in walk(fn)):
+        if authority(fn.attrs['return']) or any(authority(p.attrs['type']) for p in fn.attrs['params']):
+            return True
+        pending = [fn]
+        pop, extend = pending.pop, pending.extend
+        while pending:
+            node = pop()
+            attrs = node.attrs
+            ty = attrs.get('resolved')
+            if type(ty) is Ty and authority(ty):
+                return True
+            ty = attrs.get('type')
+            if type(ty) is Ty and authority(ty):
+                return True
+            if node.kind == 'call':
+                if node.children[0].value in intrinsics:
+                    return True
+                extend(expression_children(node))
+            else:
+                extend(node.children)
+                if 'fields' in attrs: extend(attrs['fields'].values())
+            if 'body' in attrs: extend(attrs['body'])
+            if 'else' in attrs: extend(attrs['else'])
+    return False
+
+
+def analyze_arena_provenance(ir):
+    if not needs_arena_provenance(ir):
         return
     ArenaProvenance(ir).run()
 
