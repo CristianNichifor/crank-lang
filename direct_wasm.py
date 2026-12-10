@@ -21,8 +21,9 @@ from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
                               write_profile_evidence)
 import wasm_numeric
-from wasm_code import tee_pairs
+from wasm_code import fold_offsets, tee_pairs
 import wasm_inline
+from call_count_sums import module_call_count_additions
 
 IO_INTRINSICS = {"print", "read_stdin", "write_stdout"}
 
@@ -37,6 +38,7 @@ class DirectWasmBackend:
         if type(inline_numeric) is not bool:
             raise ValueError("inline_numeric must be a bool")
         self.fuse_try_push = fuse_try_push
+        self._call_count_sums = None
         # Internal switch (no CLI flag): False keeps every numeric operation as
         # a call to its out-of-line helper so tests can compare both lowerings.
         self.inline_numeric = inline_numeric
@@ -342,7 +344,7 @@ class DirectWasmBackend:
             self.inlined = {names[index] for index in inlined}
             self.removed = {names[index] for index in unreferenced}
         for index, function in emitted.items():
-            self.module.define_function(index, tuple(function.locals), tee_pairs(function.code))
+            self.module.define_function(index, tuple(function.locals), tee_pairs(fold_offsets(function.code)))
         for public, name in self.ir.exports.items():
             fn = self.ir.functions[name]
             self.export(public, "uni_" + name, self.functions[name], fn)
@@ -398,6 +400,11 @@ class DirectWasmBackend:
             locals_, code = equality_helper(self, left, right, node)
             self.module.define_function(index, locals_, code)
         return self.equalities[key]
+
+    def call_count_sums(self):
+        if self._call_count_sums is None:
+            self._call_count_sums = module_call_count_additions(self.ir.functions, self.ir.call_parts)
+        return self._call_count_sums
 
 
 class FunctionEmitter:
@@ -546,6 +553,9 @@ class FunctionEmitter:
             operand_type = left.attrs["resolved"].name
             if n.value in {"==", "!=", "<", "<=", ">", ">="}:
                 return self.eager(n.children) + self.numeric("comparison", (n.value, "i32" if operand_type == "bool" else operand_type), n)
+            if n.value == "+" and id(n) in self.backend.call_count_sums():
+                # Counts completed calls (SPEC "Additions bounded by call count").
+                return self.expr(left) + self.expr(right) + OP["i64.add"]
             return self.numeric_operands("arithmetic", (n.value, ty.name), n, [self.expr(left), self.expr(right)])
         if n.kind == "call":
             name, args = self.backend.ir.call_parts(n)

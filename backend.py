@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from frontend import Fault, Ty, VOID, BOOL, NUMBERS
 from ir import lower, _lower_owned_fresh
 from ownership import owns
+from call_count_sums import call_count_additions
 from backend_arena import uses_arena, uses_regions_and_authority, uses_native_providers
 from backend_layouts import BackendLayouts, Scalar, Pointer, Reference, Array, Struct, Union, SCALARS
 from backend_cleanup import (DestructionPlans, ReleaseArena, ReleaseNativeProvider, ReleaseBuffer, OnSuccess, ForEach, ForEachBuffer,
@@ -477,6 +478,9 @@ class CBackend:
                 result = self.equal_values(a, self.ty(n.children[0]), b, self.ty(n.children[1]))
                 if n.value == "!=": result = f"!({result})"
             elif n.value in {"<", "<=", ">", ">="}: result = f"{a} {n.value} {b}"
+            elif id(n) in self.call_count_sums:
+                # Wrapping, so even the unreachable overflow stays defined.
+                result = f"({self.ctype(ty)})((uni_u64){a} + (uni_u64){b})"
             else: result = self.arithmetic(n.value, a, b, ty)
             return self.temporary(ty, result)
         if k == "call": return self.call(n)
@@ -575,6 +579,7 @@ class CBackend:
         for statement in loop.attrs["body"]: visit(statement, False)
         spoiled.add(loop.value)
         return {name: plan for name, plan in found.items() if name not in spoiled}
+    call_count_sums = frozenset()
     def arithmetic(self, op, a, b, ty):
         if self.wrapping_add and op == "+": return f"({a} + {b})"
         plan = plan_arithmetic(op, ty.name)
@@ -1317,6 +1322,7 @@ class CBackend:
                             qualifier = "const " if parameter.attrs.get("readonly") else ""
                             self.raw_arrays[parameter.attrs["binding"]] = f"(({qualifier}unsigned char *)arg_{parameter.value})"
                 self.return_type=fn.attrs["return"]
+                self.call_count_sums = call_count_additions(fn, self.ir.functions, self.ir.call_parts)
                 self.internal_result = fn.value in self.internal_results
                 self.owned_params=[(f"arg_{p.value}",p.attrs["type"]) for p in fn.attrs["params"] if not p.attrs["mutable"] and not p.attrs.get("readonly") and owns(p.attrs["type"],self.ir.records)]
                 for p in fn.attrs["params"]:
