@@ -4,6 +4,7 @@ An impl method becomes an ordinary function named Trait__Type__method before
 module resolution, so every later pass and every backend sees plain functions
 and direct calls. See docs/TRAITS-DESIGN.md (branch docs/design-traits).
 """
+import copy
 import re
 
 from frontend import Diagnostic, Fault, Node, Ty, VOID
@@ -18,8 +19,12 @@ def parse_trait(parser, token):
     if parser.t.text != "{":
         raise Fault("E220", "Malformed trait declaration: trait parameters are not supported yet", parser.t)
     parser.expect("{")
-    methods = []
+    methods, types = [], []
     while parser.t.text != "}" and parser.t.kind != "eof":
+        if parser.t.text == "type":
+            # An associated type: each impl fixes it by the types its methods use.
+            parser.take(); types.append(parser.ident().text); parser.accept(";")
+            continue
         if parser.t.text != "fn":
             raise Fault("E220", "A trait body contains only method signatures", parser.t)
         parser.in_trait = True
@@ -31,7 +36,7 @@ def parse_trait(parser, token):
             methods[-1].attrs["trait_associated"] = True
         parser.accept(";")
     parser.expect("}")
-    return Node("trait", token, name.text, methods, {"supers": supers})
+    return Node("trait", token, name.text, methods, {"supers": supers, "types": tuple(types)})
 
 
 def parse_impl(parser, token):
@@ -83,6 +88,23 @@ def _shape(fn, self_type, skip=0):
     params = [(_subst(p.attrs["type"], self_type), p.attrs["mutable"], bool(p.attrs.get("readonly")),
                p.attrs["comptime"]) for p in fn.attrs["params"][skip:]]
     return params, _subst(fn.attrs["return"], self_type), fn.attrs["using"]
+
+
+def _same(have, want, names, bound):
+    if have is None or want is None: return have is want
+    if want.name in names and want.elem is None and not want.args:
+        return bound.setdefault(want.name, have) == have
+    return (have.name == want.name and have.size == want.size and len(have.args) == len(want.args)
+            and _same(have.elem, want.elem, names, bound)
+            and all(_same(a, b, names, bound) for a, b in zip(have.args, want.args)))
+
+
+def conforms(have, want, names, bound):
+    """An impl signature matches the trait's; each associated type is one type per impl."""
+    (have_params, have_return, have_using), (want_params, want_return, want_using) = have, want
+    return (have_using == want_using and len(have_params) == len(want_params)
+            and all(a[1:] == b[1:] and _same(a[0], b[0], names, bound) for a, b in zip(have_params, want_params))
+            and _same(have_return, want_return, names, bound))
 
 
 def source_name(name):
@@ -197,7 +219,7 @@ def expand(nodes, diagnostics, attrs):
                 out.append(Node("fn", m.token, f"{n.value}__{m.value}", m.children, {
                     "params": [_type_parameter(m.token, "Self"), *m.attrs["params"]], "return": m.attrs["return"],
                     "using": m.attrs["using"], "constraints": [], "bounds": {"Self": [n.value]},
-                    "trait_dispatch": (n.value, m.value), **flags}))
+                    "trait_dispatch": (n.value, m.value), "trait_types": n.attrs["types"], **flags}))
             # The trait itself: its supertraits, and a name for impls without methods.
             out.append(Node("fn", n.token, f"{n.value}__", [], {
                 "params": [_type_parameter(n.token, "Self")], "return": VOID, "using": None, "constraints": [],
@@ -250,8 +272,9 @@ def expand(nodes, diagnostics, attrs):
         missing = [name for name in required if name not in provided and not required[name].attrs.get("trait_default")]
         if missing:
             report("E222", f"Impl of {n.value} for {self_type} is missing {', '.join(missing)}", n.token)
+        associated = {}
         for name, m in provided.items():
-            if _shape(m, self_type) != _shape(required[name], self_type):
+            if not conforms(_shape(m, self_type), _shape(required[name], self_type), trait.attrs["types"], associated):
                 report("E221", f"{name} does not match the signature in trait {n.value}", m.token); continue
             m.attrs["trait_impl"] = (n.value, name)
             _finish_method(m, n, self_type)
@@ -418,3 +441,51 @@ def resolve_call(checker, n):
     # A generic impl is an ordinary generic function: pass its type arguments explicitly.
     types = [_type_node(found[name], callee.token, n) for name in impl_parameters(fn)]
     n.children = [Node("name", callee.token, fn.value), *types, *operands]
+
+
+ITER_METHODS = ("start", "has_item", "item", "advance")
+
+
+def lower_for(checker, n, ty):
+    """Rewrite for item in PLACE over an Iter type into the hand-written cursor loop.
+
+        let mut cursor = Iter.start(PLACE)
+        while Iter.has_item(PLACE, cursor) {
+            let item = Iter.item(PLACE, cursor)
+            cursor = Iter.advance(PLACE, cursor)
+            BODY
+        }
+
+    The calls resolve to the impl's functions like any other trait call, so no
+    backend sees an iterator. Advancing before BODY keeps continue correct.
+    """
+    source, token = n.children[0], n.token
+    scope = n.attrs.get("trait_scope")
+    found = sorted(trait for trait, name in checker.trait_dispatch
+                   if name == "start" and source_name(trait) == "Iter" and (scope is None or trait in scope))
+    if not found or any((found[0], name) not in checker.trait_dispatch for name in ITER_METHODS):
+        checker.fail("E103", f"for requires an array, slice, buffer or a type that implements Iter, not {show(checker, ty)}", n)
+    if not implements(checker, found[0], ty):
+        checker.fail("E223", f"{show(checker, ty)} does not implement Iter", n)
+    root = checker.root(source)
+    if root is None or source.kind == "prefix":
+        checker.fail("E390", "for over an Iter type iterates a named place, which is read at every step", n,
+                     "Bind the collection with let first.")
+    if n.attrs["mutable"]:
+        checker.fail("E391", "Mutable iteration over an Iter type is not provided yet", n)
+    cursor = f"{n.value}__cursor_{token.line}_{token.col}"
+
+    def call(method, *operands):
+        return Node("call", token, children=[Node("member", token, method, [Node("name", token, found[0])]),
+                                             copy.deepcopy(source), *operands],
+                    attrs={"trait_scope": (found[0],)})
+    def name(): return Node("name", token, cursor)
+    start = Node("bind", token, cursor, [call("start")], {"mutable": True, "type": None})
+    item = Node("bind", token, n.value, [call("item", name())], {"mutable": False, "type": None})
+    step = Node("assign", token, "=", [name(), call("advance", name())])
+    # The cursor is declared in the enclosing block, which inserts cursor_bind before the loop.
+    loop = Node("while", token, children=[call("has_item", name())],
+                attrs={"body": [item, step, *n.attrs["body"]], "iteration_root": root})
+    checker.stmt(start)
+    n.kind, n.value, n.children, n.attrs = "while", None, loop.children, {**loop.attrs, "cursor_bind": start}
+    checker.stmt(n)

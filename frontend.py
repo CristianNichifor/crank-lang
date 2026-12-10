@@ -1259,13 +1259,26 @@ class Checker:
             if n.kind in {"with", "unsafe"} and self.returns(n.attrs["body"]): return True
             if n.kind == "match" and n.attrs["arms"] and all(self.returns(a.children) for a in n.attrs["arms"]): return True
         return False
-    def block(self, body):
+    def block(self, body, iteration_root=None):
+        """Check a block. In a lowered Iter loop the statements after the item
+        fetch and the cursor step may not name the collection being walked."""
+        old = self.active_iteration.copy()
         self.scopes.append({})
         try:
-            for n in body:
+            index = 0
+            while index < len(body):
+                n = body[index]
+                if iteration_root is not None and n is body[2]: self.active_iteration = old | {iteration_root}
                 try: self.stmt(n)
                 except Fault as e: self.diagnostics.append(e.diagnostic)
-        finally: self.scopes.pop()
+                # A lowered for-in declares its cursor in this block, before the loop.
+                hoisted = n.attrs.pop("cursor_bind", None)
+                if hoisted is not None:
+                    body.insert(index, hoisted); index += 1
+                index += 1
+        finally:
+            self.scopes.pop()
+            if iteration_root is not None: self.active_iteration = old
     def root(self, n):
         if n.kind == "prefix" and n.value == "mut": return self.root(n.children[0])
         if n.kind in {"member", "index"}: return self.root(n.children[0])
@@ -1419,14 +1432,17 @@ class Checker:
         elif n.kind in {"if", "while"}:
             self.expect_type(BOOL, self.expr(n.children[0]), n.children[0])
             if n.kind == "while": self.loop += 1
-            self.block(n.attrs["body"])
+            self.block(n.attrs["body"], n.attrs.get("iteration_root"))
             if n.kind == "while": self.loop -= 1
             else: self.block(n.attrs["else"])
         elif n.kind == "for":
             if n.value in self.integer_params or n.value in self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
             source = n.children[0]
             ty = self.expr(source, projection_base=True)
-            if ty.name not in {"array", "slice", "buffer"}: self.fail("E103", "for requires an array or slice", n)
+            if ty.name not in {"array", "slice", "buffer"}:
+                from traits import lower_for
+                return lower_for(self, n, ty)
+            n.attrs.pop("trait_scope", None)
             borrowed = self.owning_element(ty.elem)
             if borrowed and self.buffer_element_kind(ty.elem, site=n) is None:
                 self.fail('E122', 'Borrowed iteration requires storable owning elements', n)

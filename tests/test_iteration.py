@@ -1,0 +1,103 @@
+"""for-in over Iter types lowers to the hand-written cursor loop before any backend runs."""
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from frontend import Fault
+from ir import lower
+from modules import compile_path
+from runtime import Interpreter
+
+ROOT = Path(__file__).resolve().parent
+EXPECTED = ["19", "19", "0", "42", "1512"]
+REJECTS = {
+    "iteration-mutates-collection.uni": "E112", "iteration-reads-collection.uni": "E112",
+    "iteration-mutable-item.uni": "E391", "iteration-temporary-collection.uni": "E390",
+    "iteration-not-implemented.uni": "E223", "iteration-without-trait.uni": "E103",
+    "iteration-cursor-type-differs.uni": "E221",
+}
+LIBRARY = """module walk
+export trait Iter {
+    type Item
+    type Cursor
+    fn start(self: ref Self) -> Cursor
+    fn has_item(self: ref Self, cursor: Cursor) -> bool
+    fn item(self: ref Self, cursor: Cursor) -> Item
+    fn advance(self: ref Self, cursor: Cursor) -> Cursor
+}
+"""
+MAIN = """module main
+import walk.{Iter}
+type Countdown { from: u32 }
+impl Iter for Countdown {
+    fn start(self: ref Countdown) -> u32 { return self.from }
+    fn has_item(self: ref Countdown, cursor: u32) -> bool { return cursor > 0 }
+    fn item(self: ref Countdown, cursor: u32) -> u32 { return cursor }
+    fn advance(self: ref Countdown, cursor: u32) -> u32 { return cursor - 1 }
+}
+fn main() {
+    let c = Countdown { from: 3 }
+    for n in c { print(n) }
+}
+"""
+
+
+def compile_file(path):
+    _, checker, diagnostics, _ = compile_path(path)
+    if diagnostics:
+        d = diagnostics[0]
+        raise Fault(d.code, d.message, d.token, d.hint)
+    return lower(checker)
+
+
+def kinds(node, found):
+    found.add(node.kind)
+    for child in node.children: kinds(child, found)
+    for key in ("body", "else", "arms"):
+        for child in node.attrs.get(key, []): kinds(child, found)
+    return found
+
+
+class IterationTests(unittest.TestCase):
+    def test_for_in_reaches_the_backends_as_a_while_loop_of_direct_calls(self):
+        ir = compile_file(ROOT / "pass" / "iteration-for-in.uni")
+        self.assertNotIn("for", kinds(ir.functions["sum_for"], set()))
+        self.assertIn("Iter__Ring__has_item", ir.functions)
+        self.assertNotIn("Iter__has_item", ir.functions)
+        lines = []
+        Interpreter(ir, lines.append).run()
+        self.assertEqual(lines, EXPECTED)
+
+    def test_reject_fixtures(self):
+        for name, code in REJECTS.items():
+            with self.subTest(fixture=name):
+                self.assertEqual((ROOT / "reject" / name).read_text().splitlines()[0], f"// expect: {code}")
+                with self.assertRaises(Fault) as raised: compile_file(ROOT / "reject" / name)
+                self.assertEqual(raised.exception.diagnostic.code, code)
+
+    def test_imported_trait_drives_for_in(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "walk.uni").write_text(LIBRARY)
+            (Path(folder) / "main.uni").write_text(MAIN)
+            ir = compile_file(Path(folder) / "main.uni")
+        lines = []
+        Interpreter(ir, lines.append).run()
+        self.assertEqual(lines, ["3", "2", "1"])
+
+    @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
+    def test_fixture_agrees_on_four_backends(self):
+        import fuzz_differential as fuzz
+        with tempfile.TemporaryDirectory() as folder:
+            results = fuzz.execute((ROOT / "pass" / "iteration-for-in.uni").read_text(), folder)
+        self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
+        self.assertFalse(fuzz.divergence(results), results)
+        self.assertEqual(results["interpreter"]["status"], "exit:0")
+        self.assertEqual(results["interpreter"]["output"].decode().split(), EXPECTED)
+
+
+if __name__ == "__main__":
+    unittest.main()

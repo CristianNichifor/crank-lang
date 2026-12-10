@@ -1,0 +1,6 @@
+// expect: E103
+type Bag { count: u64 }
+fn main() {
+    let b = Bag { count: 2 }
+    for x in b { print(x) }
+}

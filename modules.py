@@ -301,6 +301,8 @@ class ModuleLoader:
         mapping = {**imported, **renamed}
         trait_scope, trait_checks = self._resolve_traits(program, index, entry, decls, renamed, imported, mapping, public)
         trait_ids = tuple(sorted(trait_scope.values()))
+        # for-in over a user type resolves the Iter trait this module can see.
+        iter_ids = tuple(trait for trait in trait_ids if trait.split("__", 1)[-1] == "Iter")
         def ty(t, context, parameters, strict=False, argument=False):
             if not isinstance(t,Ty): return t
             name = t.name if t.name in parameters else mapping.get(t.name, t.name)
@@ -339,6 +341,8 @@ class ModuleLoader:
                 strict = True
             elif n.kind == "fn":
                 parameters = {param.value for param in n.attrs["params"] if param.attrs["comptime"]}
+                # A trait's associated types are names of its signatures only.
+                parameters |= set(n.attrs.get("trait_types", ()))
                 strict = not entry or any(param.attrs["comptime"] and param.attrs["type"] == Ty("Type")
                                           for param in n.attrs["params"])
             if strict and n.kind == "record" and "instance_type" not in n.attrs and (
@@ -351,6 +355,7 @@ class ModuleLoader:
             if strict and not entry and n.kind == "with" and n.value not in mapping and n.value != "IO":
                 self.error("E102", f"Unknown context {n.value} in this module", n.token)
             if n.kind == "arm": n.attrs["enum"] = mapping.get(n.attrs["enum"],n.attrs["enum"])
+            if n.kind == "for" and iter_ids: n.attrs["trait_scope"] = iter_ids
             if n.kind == "call":
                 callee, *arguments = n.children
                 if callee.kind == "member":
@@ -431,10 +436,13 @@ class ModuleLoader:
                 if entry and n.attrs.get("export"): n.attrs["public_name"]=original
                 if not entry: n.attrs["export"]=False
             if n.kind not in {"module","import"}: self.units.append(n)
-        from traits import _shape, impl_parameters, impl_self_type
+        from traits import _shape, conforms, impl_parameters, impl_self_type
+        associated = {}
         for method, dispatcher, trait in trait_checks:
             self_type = impl_self_type(method)
-            if _shape(method, self_type, len(impl_parameters(method))) != _shape(dispatcher, self_type, 1):
+            bound = associated.setdefault((method.attrs["trait_impl"][0], str(self_type)), {})
+            if not conforms(_shape(method, self_type, len(impl_parameters(method))), _shape(dispatcher, self_type, 1),
+                            dispatcher.attrs.get("trait_types", ()), bound):
                 self.error("E221", f"{method.attrs['trait_impl'][1]} does not match the signature in trait {trait}", method.token)
         self.active.pop()
         return public
