@@ -1,0 +1,151 @@
+module core.span_map
+
+import core.text.{hash_bytes_unstable}
+
+// Prototype of a borrowed-key table (docs/BORROWED-KEY-MAP.md). A key is a
+// span (start, end) of one source slice that the caller passes to every
+// call, so an insert copies and allocates no key bytes. The table stores no
+// view: it records only the source length, and a call with a source of another
+// length is "source mismatch". Keys are raw bytes, not validated as UTF-8.
+// Growth and bucket policy follow core.map.
+type Entry(comptime V: Type) { start: usize, end: usize, hash: u64, value: V }
+type Bucket(comptime V: Type) { items: Buffer(Entry(V)) }
+
+export type SpanMap(comptime V: Type) {
+    private buckets: Buffer(Bucket(V)),
+    private active: usize,
+    private count: usize,
+    private bound: usize
+}
+
+fn empty_bucket(comptime V: Type) -> !Bucket(V) {
+    return Bucket(V) { items: try buffer_reserve(Entry(V), 0) }
+}
+
+// Binds the table to source.len. n == 0 means one bucket; more than 1048576
+// is "map too large".
+export fn new(comptime V: Type, source: []u8, buckets: usize) -> !SpanMap(V) {
+    if buckets > 1048576 { return fail("map too large") }
+    mut size: usize = 1
+    while size < buckets { size *= 2 }
+    mut outer = try buffer_reserve(Bucket(V), size)
+    mut i: usize = 0
+    while i < size {
+        try buffer_push(mut outer, try empty_bucket(V))
+        i += 1
+    }
+    return SpanMap(V) { buckets: move outer, active: size, count: 0, bound: source.len }
+}
+
+export fn len(comptime V: Type, map: mut SpanMap(V)) -> usize {
+    return map.count
+}
+
+fn rehash(comptime V: Type, map: mut SpanMap(V)) -> !void {
+    let n = map.active
+    if n >= 1048576 { return fail("map too large") }
+    let doubled = n * 2
+    if map.buckets.len < doubled {
+        try buffer_grow(mut map.buckets, doubled)
+        while map.buckets.len < doubled {
+            try buffer_push(mut map.buckets, try empty_bucket(V))
+        }
+    }
+    mut longest: usize = 0
+    mut i: usize = 0
+    while i < n {
+        mut moving: usize = 0
+        for mut entry in map.buckets[i].items {
+            if entry.hash % (doubled as u64) >= (n as u64) { moving += 1 }
+        }
+        try buffer_grow(mut map.buckets[i + n].items, moving)
+        if map.buckets[i].items.len > longest { longest = map.buckets[i].items.len }
+        i += 1
+    }
+    mut scratch = try buffer_reserve(Entry(V), longest)
+    i = 0
+    while i < n {
+        while map.buckets[i].items.len > 0 {
+            assert(map.buckets[i].items.len > 0)
+            let moved = try buffer_pop(mut map.buckets[i].items)
+            buffer_push(mut scratch, move moved) catch assert(false)
+        }
+        while scratch.len > 0 {
+            assert(scratch.len > 0)
+            mut entry = try buffer_pop(mut scratch)
+            let to = (entry.hash % (doubled as u64)) as usize
+            assert(to == i or to == i + n)
+            buffer_push(mut map.buckets[to].items, move entry) catch assert(false)
+        }
+        i += 1
+    }
+    map.active = doubled
+    return
+}
+
+// Inserts a span known to be absent. Every error leaves the logical table
+// unchanged and drops the value once.
+fn append(comptime V: Type, map: mut SpanMap(V), h: u64, start: usize, end: usize, value: V) -> !void {
+    if map.count == 18446744073709551615 { return fail("map too large") }
+    if map.count >= map.active * 2 and map.active < 1048576 {
+        rehash(V, mut map) catch assert(true)
+    }
+    let b = (h % (map.active as u64)) as usize
+    let length = map.buckets[b].items.len
+    let capacity = buffer_capacity(map.buckets[b].items)
+    if length == capacity {
+        mut target: usize = 4
+        if capacity >= 4 and capacity <= 9223372036854775807 { target = capacity * 2 }
+        if length == 18446744073709551615 { return fail("map too large") }
+        let exact = length + 1
+        if target > exact {
+            buffer_grow(mut map.buckets[b].items, target) catch try buffer_grow(mut map.buckets[b].items, exact)
+        } else {
+            try buffer_grow(mut map.buckets[b].items, exact)
+        }
+    }
+    buffer_push(mut map.buckets[b].items, Entry(V) { start: start, end: end, hash: h, value: move value }) catch assert(false)
+    map.count += 1
+    return
+}
+
+// Bytewise lookup of any slice against the stored spans of source.
+export fn contains(comptime V: Type, map: mut SpanMap(V), source: []u8, key: []u8) -> !bool {
+    if source.len != map.bound { return fail("source mismatch") }
+    let h = hash_bytes_unstable(key)
+    let b = (h % (map.active as u64)) as usize
+    for mut entry in map.buckets[b].items {
+        if entry.hash == h and source[entry.start..entry.end] == key { return true }
+    }
+    return false
+}
+
+// Copyable V only. "key not found" when absent.
+export fn get(comptime V: Type, map: mut SpanMap(V), source: []u8, key: []u8) -> !V {
+    if source.len != map.bound { return fail("source mismatch") }
+    let h = hash_bytes_unstable(key)
+    let b = (h % (map.active as u64)) as usize
+    for mut entry in map.buckets[b].items {
+        if entry.hash == h and source[entry.start..entry.end] == key { return entry.value }
+    }
+    return fail("key not found")
+}
+
+// Adds `by` to the count under source[start..end], inserting that span with
+// `by` when absent, and returns the new count. One hash and one bucket scan;
+// an insert stores three words and copies no key bytes.
+export fn increment(comptime V: Type, map: mut SpanMap(V), source: []u8, start: usize, end: usize, by: V) -> !V {
+    if source.len != map.bound { return fail("source mismatch") }
+    if start > end or end > source.len { return fail("span out of range") }
+    let key = source[start..end]
+    let h = hash_bytes_unstable(key)
+    let b = (h % (map.active as u64)) as usize
+    for mut entry in map.buckets[b].items {
+        if entry.hash == h and source[entry.start..entry.end] == key {
+            entry.value += by
+            return entry.value
+        }
+    }
+    try append(V, mut map, h, start, end, by)
+    return by
+}

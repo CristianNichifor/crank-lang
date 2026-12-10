@@ -1,0 +1,60 @@
+// core.span_map: span keys over one source, growth through several rehashes,
+// lookups by any equal slice, and the source and range errors.
+import core.span_map.{SpanMap,new,len,contains,get,increment}
+
+fn mismatch() -> !u32 { return fail("source mismatch") }
+fn range() -> !u32 { return fail("span out of range") }
+fn missing() -> !u32 { return fail("key not found") }
+
+fn digits() -> !Buffer(u8) {
+    mut data = try buffer_reserve(u8, 600)
+    mut i: usize = 0
+    while i < 200 {
+        try buffer_push(mut data, (48 + i / 100 % 10) as u8)
+        try buffer_push(mut data, (48 + i / 10 % 10) as u8)
+        try buffer_push(mut data, (48 + i % 10) as u8)
+        i += 1
+    }
+    return move data
+}
+
+fn exercise() -> !void {
+    let data = try digits()
+    let source = data.view()
+    mut counts = try new(u32, source, 0)
+    mut i: usize = 0
+    mut sum: u32 = 0
+    // Keys 000..199, then 000..099 again: the second visit hits the first span.
+    while i < 300 {
+        let at = i % 200 * 3
+        sum += try increment(u32, mut counts, source, at, at + 3, 1)
+        i += 1
+    }
+    assert(sum == 400)
+    assert(len(u32, mut counts) == 200)
+    let probe = [3]u8 {48, 52, 50}
+    assert(try get(u32, mut counts, source, probe[0..3]) == 2)
+    assert(try get(u32, mut counts, source, source[450..453]) == 1)
+    assert(try contains(u32, mut counts, source, source[597..600]))
+    assert(!(try contains(u32, mut counts, source, source[0..2])))
+    let absent = [3]u8 {57, 57, 57}
+    assert(get(u32, mut counts, source, absent[0..3]) == missing())
+    // The empty span is a key like any other.
+    assert(try increment(u32, mut counts, source, 7, 7, 5) == 5)
+    assert(try increment(u32, mut counts, source, 600, 600, 1) == 6)
+    assert(len(u32, mut counts) == 201)
+    assert(increment(u32, mut counts, source, 4, 3, 1) == range())
+    assert(increment(u32, mut counts, source, 598, 601, 1) == range())
+    assert(increment(u32, mut counts, source[0..599], 0, 3, 1) == mismatch())
+    assert(get(u32, mut counts, probe[0..3], probe[0..3]) == mismatch())
+    assert(len(u32, mut counts) == 201)
+    return
+}
+
+fn main() -> !void {
+    let before = live_allocations()
+    try exercise()
+    assert(live_allocations() == before)
+    print("span map ok")
+    return
+}
