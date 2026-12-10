@@ -22,7 +22,7 @@ from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
                               write_profile_evidence)
 import wasm_numeric
-from wasm_code import flatten_or, fold_offsets, forward_loads, mask_tests, tee_pairs
+from wasm_code import flatten_or, fold_offsets, forward_loads, mask_tests, reuse_checked_byte_loads, tee_pairs
 import wasm_inline
 from call_count_sums import module_call_count_additions
 
@@ -355,7 +355,7 @@ class DirectWasmBackend:
             self.inlined = {names[index] for index in inlined}
             self.removed = {names[index] for index in unreferenced}
         for index, function in emitted.items():
-            self.module.define_function(index, tuple(function.locals), tee_pairs(mask_tests(flatten_or(forward_loads(fold_offsets(function.code))))))
+            self.module.define_function(index, tuple(function.locals), reuse_checked_byte_loads(tee_pairs(mask_tests(flatten_or(forward_loads(fold_offsets(function.code)))))))
         for public, name in self.ir.exports.items():
             fn = self.ir.functions[name]
             self.export(public, "uni_" + name, self.functions[name], fn)

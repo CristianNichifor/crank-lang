@@ -425,3 +425,90 @@ def mask_tests(code):
         out.append(raw)
         index += 1
     return b''.join(out) if changed else code
+
+
+# local.get C; local.tee X; local.get P; i64.load; i64.ge_u; if unreachable end;
+# local.get P; i32.load; local.get X; i32.wrap_i64; i32.add; i32.load8_u; local.tee V
+_CHECKED_BYTE = (LOCAL_GET, LOCAL_TEE, LOCAL_GET, 0x29, 0x5a, IF, UNREACHABLE, END,
+                 LOCAL_GET, 0x28, LOCAL_GET, 0xa7, 0x6a, 0x2d, LOCAL_TEE)
+_MEMORY_WRITES = frozenset(range(0x36, 0x3f)) | {CALL, _CALL_INDIRECT, MEMORY_COPY, MEMORY_FILL, 0x40}
+
+
+def _checked_byte(instructions, index):
+    """(key, index local, value local) of a bounds-checked byte load at index, else None.
+
+    The slice descriptor is at P: its i64 length is checked against the index
+    C, then the byte at data + C is loaded and kept in V."""
+    span = len(_CHECKED_BYTE)
+    if index + span > len(instructions):
+        return None
+    window = instructions[index:index + span]
+    if any(item[0] != op for item, op in zip(window, _CHECKED_BYTE)):
+        return None
+    c, x, p = window[0][1], window[1][1], window[2][1]
+    if window[5][1] != 0x40 or window[8][1] != p or window[10][1] != x or window[14][1] in (c, x, p):
+        return None
+    key = (c, p, window[3][2], window[9][2], window[13][2])
+    return key, x, window[14][1]
+
+
+def reuse_checked_byte_loads(code):
+    """code with a repeated bounds-checked byte load replaced by the local
+    that already holds the byte.
+
+    After inlining, for c in code_points(t) expands item() and then advance()
+    as two blocks, and each starts by checking the cursor against the length
+    and loading the lead byte. A load at the start of a block runs on every
+    path through that block, so its value local still holds the byte after the
+    block ends, until the index, the descriptor or the value local is written,
+    memory may be written (a store, call or bulk operation), the enclosing
+    region ends or an else starts another arm. A loop header starts with no
+    facts. The replaced check cannot trap: the same check already passed."""
+    try:
+        instructions = decode(code)
+    except Unsupported:
+        return code
+    reads = {}
+    for op, immediate, _ in instructions:
+        if op == LOCAL_GET:
+            reads[immediate] = reads.get(immediate, 0) + 1
+    facts, depth, out, changed = {}, 0, bytearray(), False
+    count, index = len(instructions), 0
+    while index < count:
+        op, immediate, raw = instructions[index]
+        found = _checked_byte(instructions, index)
+        if found is not None:
+            key, x, v = found
+            # Writes of other locals inside the window: only X and V.
+            for known in [k for k, fact in facts.items() if fact[0] in (x, v) or x in k[:2] or v in k[:2]]:
+                del facts[known]
+            source = facts.get(key)
+            span = len(_CHECKED_BYTE)
+            if source is not None and reads.get(x, 0) == 1:
+                out += bytes([LOCAL_GET]) + _encode_u32(source[0]) + instructions[index + span - 1][2]
+                changed = True
+                del facts[key]
+                facts[key] = (v, depth)
+            else:
+                out += b''.join(item[2] for item in instructions[index:index + span])
+                opened = index > 0 and instructions[index - 1][0] == BLOCK
+                facts[key] = (v, depth - 1 if opened else depth)
+            index += span
+            continue
+        out += raw
+        index += 1
+        if op in (BLOCK, IF):
+            depth += 1
+        elif op == LOOP:
+            depth += 1
+            facts.clear()
+        elif op == ELSE:
+            facts = {k: f for k, f in facts.items() if f[1] < depth}
+        elif op == END:
+            depth -= 1
+            facts = {k: f for k, f in facts.items() if f[1] <= depth}
+        elif op in (LOCAL_SET, LOCAL_TEE):
+            facts = {k: f for k, f in facts.items() if immediate not in k[:2] and immediate != f[0]}
+        elif op in _MEMORY_WRITES or op == 0xfc00 | 0x0f or (op >> 8) == 0xfc and op not in (0xfc00 | 0x00, 0xfc00 | 0x01):
+            facts.clear()
+    return bytes(out) if changed else code
