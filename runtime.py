@@ -34,6 +34,7 @@ class RawAllocation:
     root: object
     live: bool = True
     align: int = 1
+    depth: int = 0  # call depth that last derived a pointer to it
     @property
     def end(self): return self.base + self.size * len(self.places)
 
@@ -634,12 +635,16 @@ class Interpreter:
             key = ("place", id(place.container), place.key) if type(place) is Ref else ("place", id(place))
         memo = self.__dict__.setdefault("_raw_by_storage", {})
         found = memo.get(key)
-        if found is not None and found[0].live: return found[0].base
+        if found is not None and found[0].live:
+            # Taking the address again through a loan makes the pointer that
+            # loan's own (A3), so it no longer conflicts with it (R035).
+            found[0].depth = max(found[0].depth, self.depth)
+            return found[0].base
         allocations = self.raw_allocations
         base = allocations[-1].end + RAW_ALLOCATION_GAP if allocations else RAW_FIRST_ADDRESS
         base += -base % 16
         allocation = RawAllocation(base, size, places, self.raw_root(place_node),
-                                   align=n.attrs.get("raw_element_align", size))
+                                   align=n.attrs.get("raw_element_align", size), depth=self.depth)
         allocations.append(allocation)
         memo[key] = (allocation, storage)  # storage keeps the id stable
         return base
@@ -652,7 +657,26 @@ class Interpreter:
             if allocation.base <= address < allocation.end or (one_past and address == allocation.end):
                 return allocation
         return None
-    def raw_place(self, address, n):
+    @staticmethod
+    def raw_overlaps(loan, place):
+        if loan is place: return True
+        if type(place) is not Ref: return False
+        if type(loan) is Ref and loan.container is place.container and loan.key == place.key: return True
+        # An element of a lent array or field of a lent record.
+        return isinstance(place.container, (list, dict)) and loan.get() is place.container
+    def raw_check_loans(self, allocation, place, write, n):
+        """R035: raw access to storage a live checked loan holds (A1, A2).
+
+        A loan is a mut or ref parameter of a running call. Pointers derived
+        inside that call reach the storage through the loan and do not
+        conflict; older pointers do, for any access under a mut loan and for
+        writes under a read-only one.
+        """
+        for depth, held in self.__dict__.get("_raw_loans", ()):
+            if allocation.depth > depth: continue
+            for loan, mutable in held:
+                if (mutable or write) and self.raw_overlaps(loan, place): self.raw_trap("R035", n)
+    def raw_place(self, address, n, write=False):
         if address == 0: self.raw_trap("R030", n)
         allocation = self.raw_find(address)
         if allocation is None:
@@ -664,7 +688,9 @@ class Interpreter:
         if address % allocation.align: self.raw_trap("R033", n)
         index, between = divmod(address - allocation.base, allocation.size)
         if between: self.raw_trap("R031", n)
-        return allocation.places[index]
+        place = allocation.places[index]
+        if self.__dict__.get("_raw_loans"): self.raw_check_loans(allocation, place, write, n)
+        return place
     def raw_read(self, n):
         # cast(T)[1 / address] or (1 / address) != 0 for bool
         address = self.expr(n.children[0].children[1])
@@ -680,7 +706,7 @@ class Interpreter:
         if "raw_value" in value_node.attrs: value_node = value_node.children[0]
         address = self.expr(checked.children[0].children[1])
         value = self.expr(value_node)
-        self.raw_place(address, n).set(value)
+        self.raw_place(address, n, write=True).set(value)
         return None
     def raw_offset(self, n):
         # cast(P)[address + 0 / (1 >> count)]
@@ -1110,6 +1136,16 @@ class Interpreter:
                 bindings[p.value] = self.ref(arg) if arg.kind in {"name", "member", "index", "enum_borrow", "deref"} and not synthetic else Cell(copy.deepcopy(self.expr(arg)))
             elif p.attrs["mutable"]: bindings[p.value] = self.ref(arg.children[0])
             else: bindings[p.value] = Cell(copy.deepcopy(self.adapt(self.expr(arg), arg.attrs["resolved"], p.attrs["type"], arg)))
+        if self.__dict__.get("_raw_allocations"):
+            # Raw pointers exist, so record this call's checked loans (R035).
+            loans = [(bindings[p.value], bool(p.attrs["mutable"])) for p in fn.attrs["params"]
+                     if p.value in bindings and p.attrs["type"].name != "slice"
+                     and (p.attrs["mutable"] or p.attrs.get("readonly"))]
+            if loans:
+                stack = self.__dict__.setdefault("_raw_loans", [])
+                stack.append((self.depth, loans))
+                try: return self.invoke(fn, bindings, mapping)
+                finally: stack.pop()
         return self.invoke(fn, bindings, mapping)
     def format(self, value, ty):
         ty=self.resolve(ty)
