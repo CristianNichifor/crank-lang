@@ -233,7 +233,7 @@ class Gen:
                     lines += self.block(env, mutable, 3, depth - 1, indent + 1)
                 lines.append(f'{pad}}}')
             elif kind == 'while':
-                counter = self.fresh('i')
+                counter = self.fresh('w')  # 'i' would mint i32 and i64
                 lines.append(f'{pad}mut {counter}: i32 = 0')
                 lines.append(f'{pad}while {counter} < {r.randint(1, 5)} {{')
                 lines.append(f'{pad}    {counter} += 1')
