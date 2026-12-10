@@ -61,6 +61,8 @@ class ArenaHarnessTests(unittest.TestCase):
                        'core/map.uni', 'core/arena_text.uni', 'benchmark_rss.py', 'benchmark_rss.c',
                        'tests/test_config_rss.py', 'tests/test_benchmark_rss.py',
                        'tests/test_config_arena_harness.py', 'tests/test_nested_arena_domains.py',
+                       'tests/test_config_arena_index.py', 'tests/test_config_arena_ab.py',
+                       'tests/test_config_arena_counters.py',
                        'benchmarks/config-arena/verify_wasm.mjs', 'native_build.py', 'docs/native-incremental.md',
                        'tests/test_readonly_owners.py', 'tests/test_owning_key_policies.py',
                        'examples/owning-key-policies.uni'):
