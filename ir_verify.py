@@ -85,7 +85,7 @@ def verify_ir(ir):
             concrete(field.attrs.get('type'), field)
 
     foreign_symbols = {}
-    c_records = {name: record for name, record in ir.records.items() if record.attrs.get("c_layout")}
+    c_records = {name: record for name, record in ir.records.items() if getattr(record, "attrs", {}).get("c_layout")}
     for name, fn in ir.foreign_functions.items():
         try:
             validate_foreign_declaration(fn, c_records)

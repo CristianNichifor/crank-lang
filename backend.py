@@ -126,7 +126,7 @@ class CBackend:
         return name
     @property
     def c_records(self):
-        return {name: r for name, r in self.ir.records.items() if r.attrs.get("c_layout")}
+        return {name: r for name, r in self.ir.records.items() if getattr(r, "attrs", {}).get("c_layout")}
     def c_boundary_ctype(self, ty):
         """C spelling of base:c types: pointers, CFn typedefs and C-layout structs."""
         from c_interop import is_c_pointer, is_c_function, c_type_name
@@ -139,7 +139,7 @@ class CBackend:
                 self.types[ty] = (name, f"typedef {self.ctype(signature.elem)} (*{name})({params});")
             return self.types[ty][0]
         record = self.ir.records.get(ty.name) if not ty.args else None
-        if record is not None and record.attrs.get("c_layout"): return f"struct {ty.name}"
+        if record is not None and getattr(record, "attrs", {}).get("c_layout"): return f"struct {ty.name}"
         return None
     def declaration(self, rep, name):
         if isinstance(rep, Scalar): return f"{rep.ctype} {name}"
