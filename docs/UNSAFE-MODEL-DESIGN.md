@@ -403,15 +403,26 @@ null or an address outside every allocation, R031 at one past the end or
 between elements, and R032 once the owning local's scope has ended;
 `offset` traps R031 when it leaves `[base, end]` and R032 on an ended
 allocation. A by-reference parameter aliases its caller's storage, so
-taking its address never ends with the callee. Not yet modelled: R033
-(alignment is trivially met by element-wise places), R034 (places are
-always initialised values), R035, byte-level reinterpretation (`ptr.cast`)
-and allocations behind slices of arena or buffer backing that is later
-reset. Emitted C checks only null before each access and `offset` of null
-by a nonzero count, then copies bytes through the address (section 10);
-bounds and liveness on native come from the sanitiser build. Direct Wasm
-keeps the null-only lowering of S1, which is sound there because no
-non-null pointer can be formed on it yet.
+taking its address never ends with the callee. Not yet modelled:
+byte-level reinterpretation (`ptr.cast`) and allocations behind slices of
+arena or buffer backing that is later reset. Emitted C checks only null
+before each access and `offset` of null by a nonzero count, then copies
+bytes through the address (section 10); bounds and liveness on native come
+from the sanitiser build.
+
+*Implemented (feat/unsafe-u5).* The interpreter traps R033 when an address
+is off the element alignment the checker records for `ptr.of`, R034 when a
+place holds no value, and R035 when a pointer taken before a call accesses
+storage the call holds as a `mut` parameter, or writes storage it holds as
+a `ref` parameter; a pointer re-derived through the parameter is that loan
+(A3). `ptr.write` evaluates the pointer, then the value, then the check:
+when both operands can have effects the checker binds the pointer to a
+temporary in an `unsafe` block first. Direct Wasm lowers `ptr.of` to the
+frame slot that address-taken locals already get in linear memory (never
+cached in a Wasm local), or to the data address of an array or slice, and
+reads and writes through the wrapped 32-bit address after a null check.
+Pointers are still a 64-bit word in IR and storage on every backend; the
+target-sized word (4 bytes on wasm32) is not done.
 
 The interpreter still rejects `extern "C"` (E212): it cannot execute native
 objects. Foreign allocations are therefore covered by the sanitiser, not the
