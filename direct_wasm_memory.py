@@ -2461,6 +2461,22 @@ class MemoryEmitter(FunctionEmitter):
                 self.bindings[n.attrs["binding"]] = address
                 return code
             init = n.children[0]
+            if (init.kind == "enum_take" and is_aggregate(ty) and init.attrs.get("resolved") == ty
+                    and not self.owns(ty) and not n.attrs.get("mutable") and not n.attrs.get("arena_backing_storage")
+                    and n.attrs.get("binding") not in self.address_taken
+                    and init.children[0].kind == "name" and not self.owns(init.children[0].attrs["resolved"])
+                    and init.children[0].attrs.get("binding") in self.immutable_bindings()):
+                # The payload of an immutable scrutinee cannot change while
+                # the binding is in scope: bind its address, as element_alias does.
+                source = init.children[0]
+                source_type = source.attrs["resolved"]
+                code, base = self.capture(self.base_place(source), source_type)
+                if not self.tag_known(init):
+                    code += trap_if(local_get(base) + tag_is(self.backend.ir.records, source_type, init.attrs["tag"]) + OP["i32.eqz"])
+                offset = self.layout(source_type).offset("payload", "v_" + str(init.attrs["tag"]))
+                part, pointer = self.capture(add_offset(local_get(base), offset), Ty("u32"))
+                self.env[n.value] = local_get(pointer)
+                return code + part
             if (init.kind == "slice" and ty.name == "slice" and init.attrs.get("resolved") == ty
                     and not n.attrs.get("mutable") and not n.attrs.get("arena_backing_storage")):
                 # A subslice descriptor is built in a slot only this
