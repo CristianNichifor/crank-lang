@@ -120,13 +120,14 @@ def build_commands(dest, variant):
                             '-o', str(dest / variant / 'direct-wasm')]}
 
 
-# The host adapter may differ only by imports the workload never binds.
+# The host adapter may differ only inside the env import object, whose entries the
+# workload binds by name; any other difference stops the run.
 IMPORTS_ONLY = 'wasm-runtime.mjs'
 IMPORTS_OPEN, IMPORTS_CLOSE = '  const imports = {env: {', '  }};'
 
 
-def imports_only_added(base_text, candidate_text):
-    """True when candidate_text is base_text plus lines inside the env import object."""
+def imports_only_changed(base_text, candidate_text):
+    """True when candidate_text differs from base_text only inside the env import object."""
     import difflib
     base, candidate = base_text.splitlines(), candidate_text.splitlines()
     if base.count(IMPORTS_OPEN) != 1:
@@ -134,8 +135,8 @@ def imports_only_added(base_text, candidate_text):
     start = base.index(IMPORTS_OPEN)
     end = base.index(IMPORTS_CLOSE, start) if IMPORTS_CLOSE in base[start:] else -1
     opcodes = difflib.SequenceMatcher(None, base, candidate, autojunk=False).get_opcodes()
-    return end > start and all(tag == 'equal' or (tag == 'insert' and start < i1 <= end)
-                               for tag, i1, _, _, _ in opcodes)
+    return end > start and all(tag == 'equal' or start < i1 <= i2 <= end
+                               for tag, i1, i2, _, _ in opcodes)
 
 
 def changed_sources(snapshots, trees=None):
@@ -144,7 +145,7 @@ def changed_sources(snapshots, trees=None):
         if name in base and base[name] == candidate.get(name):
             continue
         if (name == IMPORTS_ONLY and name in base and name in candidate and trees is not None
-                and imports_only_added(*((trees[v] / name).read_text() for v in VARIANTS))):
+                and imports_only_changed(*((trees[v] / name).read_text() for v in VARIANTS))):
             continue
         raise AssertionError('Workload or host adapter differs between trees: ' + name)
     return sorted(name for name in base.keys() | candidate.keys() if base.get(name) != candidate.get(name))

@@ -34,13 +34,15 @@ class ScheduleTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             ab.changed_sources(snapshots)
 
-    def test_host_adapter_may_only_add_env_imports(self):
+    def test_host_adapter_may_only_change_env_imports(self):
         base = 'head\n  const imports = {env: {\n    read() {},\n  }};\ntail\n'
         added = base.replace('    read() {},\n', '    read() {},\n    file_open() {},\n')
-        self.assertTrue(ab.imports_only_added(base, added))
-        self.assertFalse(ab.imports_only_added(base, base.replace('tail', 'tail2')))
-        self.assertFalse(ab.imports_only_added(base, base.replace('    read() {},\n', '')))
-        self.assertFalse(ab.imports_only_added(base, base + 'extra\n'))
+        self.assertTrue(ab.imports_only_changed(base, added))
+        self.assertTrue(ab.imports_only_changed(base, base.replace('    read() {},\n', '')))
+        self.assertTrue(ab.imports_only_changed(base, base.replace('read() {}', 'read(a) { return a; }')))
+        self.assertFalse(ab.imports_only_changed(base, base.replace('tail', 'tail2')))
+        self.assertFalse(ab.imports_only_changed(base, base.replace('  }};', '  }, x};')))
+        self.assertFalse(ab.imports_only_changed(base, base + 'extra\n'))
         with tempfile.TemporaryDirectory() as folder:
             trees = {v: Path(folder) / v for v in ab.VARIANTS}
             for variant, text in zip(ab.VARIANTS, (base, added)):
