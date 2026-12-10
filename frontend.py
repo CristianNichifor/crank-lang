@@ -280,7 +280,7 @@ ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reser
                         "allocator_read_stdin", "allocator_read_host_file"}
 ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_from_address", "arena_reserve", "arena_remaining", "arena_reset"}
 BUFFER_INDEXED_MUTATION_INTRINSICS = {"buffer_replace", "buffer_swap_remove"}
-BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow"} | BUFFER_INDEXED_MUTATION_INTRINSICS
+BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow", "buffer_append"} | BUFFER_INDEXED_MUTATION_INTRINSICS
 BYTEBUF_MUTATION_INTRINSICS = {"bytebuf_reserve", "bytebuf_append_slice", "bytebuf_clear"}
 BYTEBUF_INSPECTION_INTRINSICS = {"bytebuf_len", "bytebuf_capacity"}
 BYTEBUF_INTRINSICS = BYTEBUF_MUTATION_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS | {
@@ -3476,6 +3476,7 @@ class Checker:
                 "buffer_push": (2, "a mutable buffer and an item"),
                 "buffer_pop": (1, "one mutable buffer"),
                 "buffer_grow": (2, "a mutable buffer and a minimum capacity"),
+                "buffer_append": (2, "a mutable buffer and a slice of its elements"),
                 "buffer_replace": (3, "a mutable buffer, an index, and an item"),
                 "buffer_swap_remove": (2, "a mutable buffer and an index"),
             }[name]
@@ -3495,6 +3496,11 @@ class Checker:
             if name == "buffer_pop":
                 return Ty("error", ty.elem)
             argument = args[1]
+            if name == "buffer_append":
+                if self.buffer_element_kind(ty.elem, site=place) != "copy":
+                    self.fail("E122", "buffer_append requires a buffer with copyable elements", place)
+                self.expect_type(Ty("slice", ty.elem), self.expr(argument, readonly_slice=True), argument)
+                return Ty("error", VOID)
             expected = ty.elem if name == "buffer_push" else Ty("usize")
             self.expect_type(expected, self.expr(argument), argument)
             if name in BUFFER_INDEXED_MUTATION_INTRINSICS:
