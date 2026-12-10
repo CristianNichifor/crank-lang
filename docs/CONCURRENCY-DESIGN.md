@@ -115,7 +115,7 @@ Rules:
 - At the closing brace every task not yet joined is joined. The block ends
   only when every task has ended. The block has two exits: falling through
   and a propagated `try` failure. `return`, `break` and `continue` that would
-  leave the block are rejected (E227), because they would have to discard the
+  leave the block are rejected (E307), because they would have to discard the
   errors of unjoined tasks silently. Assign to an outer `mut` binding and
   leave after the scope instead.
 - The `task_scope` expression is error-valued (`!void`). The existing rule
@@ -146,7 +146,11 @@ caller (it may `catch` it) and is not reported a second time.
 Spawn order, not completion time, breaks ties, so the result is a function of
 which tasks failed, not of when.
 
-### 2.4 What may cross a spawn (proposed E220-E227)
+### 2.4 What may cross a spawn (proposed E300-E307)
+
+These codes sit in E300-E309 because every E2xx block is owned: E210-E219 C
+interop, E220-E239 traits, E250-E269 the `scope`/`spawn` design on
+`docs/design-concurrency`, E290-E299 collection imports.
 
 Every `spawn` argument is classified. This is the only new static analysis;
 it reuses binding origins and root exclusivity.
@@ -166,14 +170,14 @@ Rejected, with proposed diagnostics:
 
 | Code | Case |
 | --- | --- |
-| E220 | `spawn` outside a `task_scope` block, or naming a scope that is not in lexical scope |
-| E221 | `spawn` of anything but a direct call to a named function |
-| E222 | the spawned function declares `using C`: a task does not inherit `with` bindings |
-| E223 | a `Task(T)` handle or a `task.Scope` escapes its block (returned, stored in an outer binding, captured by `defer`) |
-| E224 | an argument that is neither copyable, moved, a read-only view, an exclusive `mut` lend nor a capability |
-| E225 | a spawned function reaches an `extern "C"` function that is not declared safe for concurrent calls |
-| E226 | a `task_scope` expression whose result is ignored (existing ignored-error rule, restated for the new form) |
-| E227 | `return`, `break` or `continue` leaving a `task_scope` block |
+| E300 | `spawn` outside a `task_scope` block, or naming a scope that is not in lexical scope |
+| E301 | `spawn` of anything but a direct call to a named function |
+| E302 | the spawned function declares `using C`: a task does not inherit `with` bindings |
+| E303 | a `Task(T)` handle or a `task.Scope` escapes its block (returned, stored in an outer binding, captured by `defer`) |
+| E304 | an argument that is neither copyable, moved, a read-only view, an exclusive `mut` lend nor a capability |
+| E305 | a spawned function reaches an `extern "C"` function that is not declared safe for concurrent calls |
+| E306 | a `task_scope` expression whose result is ignored (existing ignored-error rule, restated for the new form) |
+| E307 | `return`, `break` or `continue` leaving a `task_scope` block |
 
 Parent bindings locked or frozen by a spawn stay so until the closing brace
 of the scope, not until the join. This is deliberately coarse: it needs no
@@ -197,7 +201,7 @@ design depends on only three properties of that work:
 Consequences for tasks:
 
 - **No inheritance.** A task sees exactly its arguments. `with C = ...`
-  bindings in the spawning function are not visible in the task (E222 if the
+  bindings in the spawning function are not visible in the task (E302 if the
   function asks for one). Reading a function's `spawn` lines tells a reviewer
   or an agent every authority each task holds.
 - **Attenuation is a value operation.** To give a task less, pass less:
@@ -257,7 +261,7 @@ Consequences for tasks:
 | Task returns its own error | per policy, section 2.3 |
 | Task traps (bounds, overflow, failed assertion) | the whole program or instance aborts, exactly as a trap does today. Traps are not converted into task errors and sibling cleanup does not run |
 | `spawn` cannot obtain executor storage | the task does not run and its handle joins as `allocation failed`; cannot happen with the sequential executor |
-| `task.join` on a handle from another scope | impossible by E223 |
+| `task.join` on a handle from another scope | impossible by E303 |
 
 Because cancellation only surfaces at `try`, the "cancel-safety" hazard of
 dropping a half-finished operation does not exist: a function is never
@@ -434,10 +438,10 @@ section 6 checks. Numeric targets are targets, not measurements.
 | Slice | Scope | Depends on | Measurable exit |
 | --- | --- | --- | --- |
 | C0 | This document reviewed; open questions in section 9 decided | nothing | decisions recorded in ROADMAP.md "Decisions" |
-| C1 | `base:task` with strategy A: `task_scope`, `spawn`, `join`, policies, scope result selection, E220-E223, E226 and E227 | nothing (no Host capability needed) | all task fixtures agree on four backends; every E22x in scope has a rejection fixture; artifacts of existing benchmark programs byte-identical; count gate passes with zero increase; a `tasks-fanout` benchmark is added and within the per-spawn target of section 6 |
+| C1 | `base:task` with strategy A: `task_scope`, `spawn`, `join`, policies, scope result selection, E300-E303, E306 and E307 | nothing (no Host capability needed) | all task fixtures agree on four backends; every E30x in scope has a rejection fixture; artifacts of existing benchmark programs byte-identical; count gate passes with zero increase; a `tasks-fanout` benchmark is added and within the per-spawn target of section 6 |
 | C2 | Cancellation: `Cancel`, `check`, `request_cancel`, `scope_under`, cleanup under cancellation | C1 | fixtures cover each row of section 4.2 on four backends; `live_allocations()` is 0 after every cancelled fixture; sanitizer fixtures clean |
-| C3 | Spawn argument classification (E224), lend and freeze locking of parent roots, `Buffer(Task(T))` fan-out | C1 | one accept and one reject fixture per row of the section 2.4 table; no change to diagnostics of existing rejection fixtures |
-| C4 | Native strategy B: `core:thread` pool behind a Host thread capability, atomic counters, E225 | C2, C3, phase 2 capabilities | ThreadSanitizer clean on all task fixtures; strategy B result equals strategy A on every schedule-independent fixture over 200 runs; no `pthread_` symbol in artifacts that do not import `core:thread`; parallel benchmark at least 3x faster than strategy A on 4 workers (wall time, secondary evidence) |
+| C3 | Spawn argument classification (E304), lend and freeze locking of parent roots, `Buffer(Task(T))` fan-out | C1 | one accept and one reject fixture per row of the section 2.4 table; no change to diagnostics of existing rejection fixtures |
+| C4 | Native strategy B: `core:thread` pool behind a Host thread capability, atomic counters, E305 | C2, C3, phase 2 capabilities | ThreadSanitizer clean on all task fixtures; strategy B result equals strategy A on every schedule-independent fixture over 200 runs; no `pthread_` symbol in artifacts that do not import `core:thread`; parallel benchmark at least 3x faster than strategy A on 4 workers (wall time, secondary evidence) |
 | C5 | Deadlines and cancellable blocking I/O on native | C4, phase 2 clock and file capabilities | a task blocked in a read observes cancellation within a stated bound in a fixture; no fixture leaks a file descriptor |
 | C6 | Clang Wasm strategy B under a threads-capable host; then Direct Wasm atomics, allocator lock, per-thread shadow stacks | C4 | same fixtures as C4 under Node workers on both Wasm backends; module without `core:thread` has unchanged import section and no shared-memory flag |
 | C7 | Strategy C: `suspends` effect, IR state machines, `resume` host export | C2, phase 5 planning | 10,000 concurrently suspended tasks complete in one thread on four backends; bytes per suspended task reported by the benchmark; functions without the effect emit byte-identical bodies |
@@ -463,7 +467,7 @@ unchanged semantics.
    the `task cancelled` message and `task.is_cancelled` now.
 5. **Per-join unlocking of lent roots.** Recommended: not in phase 4. Scope
    granularity is simpler to explain and cheaper for incremental reuse.
-6. **Marking `extern "C"` functions safe for concurrent calls (E225).**
+6. **Marking `extern "C"` functions safe for concurrent calls (E305).**
    Recommended: an explicit marker on the declaration, designed with phase 5
    interop; until then spawned functions may not reach any `extern` under
    strategy B.
