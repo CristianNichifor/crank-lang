@@ -14,6 +14,7 @@ DEADLINE = "deadline exceeded"
 _FLAG = "__task_cancelled"
 _VALUE = "__task_value"
 _LOOPS = {"while", "for"}
+SMALL_TASK_NODES = 64  # a loop-free, non-recursive callee at most this large runs inline, not on the pool
 _PROBED = frozenset(NUMBERS - {"f32", "f64"} | {"bool"})  # a failure is the only way two catch fallbacks differ
 
 
@@ -319,7 +320,7 @@ class _Rewriter:
         elif probed: mode = "checked" if checked else "plain"
         else: mode = ("tracked_checked" if checked else "tracked") if updates else "checked" if checked else "plain"
         token = call.token
-        scope.last_parallel = mode == "plain" and not updates and self.pure(callee, set())
+        scope.last_parallel = mode == "plain" and not updates and self.pure(callee, set()) and not self.small(callee)
         if mode == "plain" and fallible: target = call
         else:
             key = (callee.value, mode)
@@ -354,6 +355,27 @@ class _Rewriter:
                 if target.value not in {"fail", "sqrt", "assert", "assert_eq"}:
                     callee = self.functions.get(target.value)
                     if callee is None or not self.pure(callee, seen): return False
+            pending.extend(node.children)
+            for key in ("body", "else"):
+                pending.extend(node.attrs.get(key) or [])
+            for arm in node.attrs.get("arms") or []: pending.extend(arm.children)
+            pending.extend((node.attrs.get("fields") or {}).values())
+        return True
+
+    def small(self, function):
+        """A static cost estimate: a callee with no loop and no recursion whose body, with every function
+        it calls, has at most SMALL_TASK_NODES nodes costs less than a pool submission, so it runs inline."""
+        count, seen, pending = 0, set(), [function]
+        while pending:
+            node = pending.pop()
+            if not isinstance(node, Node): continue
+            if node.kind == "fn":
+                if node.value in seen: return False  # recursion: the depth is not static
+                seen.add(node.value)
+            count += 1
+            if count > SMALL_TASK_NODES or node.kind in _LOOPS: return False
+            if node.kind == "call" and node.children[0].kind == "name" and node.children[0].value in self.functions:
+                pending.append(self.functions[node.children[0].value])
             pending.extend(node.children)
             for key in ("body", "else"):
                 pending.extend(node.attrs.get(key) or [])
