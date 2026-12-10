@@ -74,6 +74,19 @@ class LayoutTest(unittest.TestCase):
         self.assertTrue(nullability_violation(Ty('Ptr', args=point), Ty('NullablePtr', args=point)))
 
 
+class LayoutConstantTest(unittest.TestCase):
+    def test_size_and_align_fold_to_the_c_layout(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'main.uni'
+            path.write_text('import \"base:c\"\n\n'
+                            'extern \"C\" type Header { tag: u32, flags: u8, len: u64 }\n\n'
+                            'fn main() {\n    print(c.size_of(Header))\n    print(c.align_of(Header))\n'
+                            '    print(c.size_of(Ptr(Header)))\n}\n')
+            result = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', path],
+                                    capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.stdout.split()[:3], ['16', '8', '8'], result.stderr)
+
+
 @unittest.skipUnless(CLANG, 'Clang required for native C interop')
 class NativeCallbackTest(unittest.TestCase):
     def build(self, c_source, program=PROGRAM):
