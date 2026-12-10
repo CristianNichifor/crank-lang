@@ -274,6 +274,16 @@ def parse_import(node, named=None):
     return module_name, (), alias or module_path.rsplit('/', 1)[-1]
 
 
+def builtin_module_name(path):
+    """The dotted name of a module shipped with the compiler (base/, core/), or None for user code."""
+    try: relative = Path(path).resolve().relative_to(Path(__file__).resolve().parent)
+    except ValueError: return None
+    return ".".join(relative.with_suffix("").parts) if relative.parts[0] in {"base", "core"} else None
+
+def trait_module(methods):
+    """The shipped module that declares a trait, read from its dispatcher table."""
+    return next((fn.attrs.get("trait_module") for fn in methods.values()), None)
+
 def resolve_import(importer, module_name, *, observe=None, named=None):
     """Choose an import with the loader's local/core fallback precedence.
 
@@ -423,7 +433,7 @@ class ModuleLoader:
             return
         raise ValueError("Syntax identity has declarations absent from the parsed program")
 
-    def _resolve_traits(self, program, index, entry, decls, renamed, imported, mapping, public):
+    def _resolve_traits(self, program, index, entry, decls, renamed, imported, mapping, public, builtin_module=None):
         """Give traits and impls declaration identity, as symbols have.
 
         A trait is m{index}__Name; impl tags, bounds and call scopes carry
@@ -448,7 +458,10 @@ class ModuleLoader:
                 tag = n.attrs.get(key)
                 if tag:
                     n.attrs[key] = (ids[tag[0]], tag[1])
-                    if key == "trait_dispatch": self.trait_table[ids[tag[0]]][tag[1]] = n
+                    if key == "trait_dispatch":
+                        self.trait_table[ids[tag[0]]][tag[1]] = n
+                        # Cleanup traits are known by the module that declares them, never by spelling.
+                        if builtin_module: n.attrs["trait_module"] = builtin_module
             if "trait_supers" in n.attrs:
                 n.attrs["trait_supers"] = [resolve(trait, n.token) for trait in n.attrs["trait_supers"]]
             if n.attrs.get("bounds"):
@@ -460,6 +473,9 @@ class ModuleLoader:
             resolved = resolve(trait, token)
             # Orphan rule: the trait is imported, so the type must be local.
             if self_type.name not in local_types:
+                from traits import source_name
+                if trait_module(self.trait_table[resolved]) == "base.drop" and source_name(resolved) == "Drop":
+                    self.error("E330", f"impl Drop for {self_type.name} belongs in the module that declares {self_type.name}", token)
                 self.error("E227", f"Orphan impl: neither {trait} nor {self_type.name} is declared in this module", token)
             required = self.trait_table[resolved]
             for method in methods:
@@ -634,7 +650,8 @@ class ModuleLoader:
             for key in ("params", "type_params", "body", "else", "arms"):
                 for c in n.attrs.get(key, []): bind_namespace_members(c)
             for c in n.attrs.get("fields", {}).values(): bind_namespace_members(c)
-        trait_scope, trait_checks = self._resolve_traits(program, index, entry, decls, renamed, imported, mapping, public)
+        trait_scope, trait_checks = self._resolve_traits(program, index, entry, decls, renamed, imported, mapping, public,
+                                                         builtin_module_name(path))
         trait_ids = tuple(sorted(trait_scope.values()))
         # for-in over a user type resolves the Iter trait this module can see.
         iter_ids = tuple(trait for trait in trait_ids if trait.split("__", 1)[-1] in {"Iter", "IterMut"})

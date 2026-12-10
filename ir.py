@@ -489,9 +489,15 @@ class Lowerer:
             if owns(Ty(context.value),self.ir.records):
                 raise Fault("E122", "Contexts cannot own heap buffers in v0.1; pass buffers explicitly",context.token)
         with phase("ownership"):
-            from ownership import must_consume_predicate
+            from ownership import must_consume_predicate, drop_predicate
+            has_drop = drop_predicate(self.checker, self.ir.records)
             check_ownership(self.ir, _analysis_reuse=self._function_reuse,
-                            must_consume=must_consume_predicate(self.checker, self.ir.records))
+                            must_consume=must_consume_predicate(self.checker, self.ir.records), has_drop=has_drop)
+            if has_drop is not None:
+                # Fail closed until the CallDrop plan action exists on all four engines:
+                # accepting the impl without running it would be silent wrong behaviour.
+                site = next(record for record in self.ir.records.values() if record.attrs.get("drop"))
+                raise Fault("E330", "Drop impls are checked but not run yet: destruction lowering is pending on every backend", site.token)
         with phase("literal validation"):
             for fn in self.ir.functions.values():
                 if self._function_reuse is None or not self._function_reuse.skip_literal_validation(fn):

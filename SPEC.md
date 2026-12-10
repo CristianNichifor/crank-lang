@@ -581,7 +581,7 @@ four backends.
 
 ### Values that must be consumed
 
-`base/drop.uni` declares the marker `trait MustConsume {}`, imported as
+`base/drop.crk` declares the marker `trait MustConsume {}`, imported as
 `import base.drop.{MustConsume}`. Cleanup that can fail is an ordinary consuming
 function, `fn close(file: File) -> !void`, called as `try close(move f)`; it
 ends the value by destructuring it. For a type with `impl MustConsume for T {}`,
@@ -593,7 +593,22 @@ caller or into a container. On a `try` propagation path, and on `return
 fail(...)`, it is destroyed by its ordinary plan and no second error is
 produced. The check is static and emits no code. A marker on a type with no
 owning field is E334, because such a value is copied and the move analysis does
-not track it. Not provided yet: the `Drop` trait (E330, E333, W330) and E332.
+not track it.
+
+### Infallible destruction (checked, not yet run)
+
+`base/drop.crk` also declares `trait Drop { fn drop(self: mut Self) }`. Both
+cleanup traits are recognised by their declaring module, `base.drop`; a user
+trait spelled `Drop` is an ordinary trait. Checked today: an impl outside the
+module that declares the type is E330, as is an impl for anything but a named
+record or enum; calling `Drop.drop` from source is E333; a value whose type
+has a `Drop` impl, or that contains one, moved on only some paths to a join is
+E332, as is destructuring such a value. So at every scope exit each such local
+is statically either live or moved, and no drop flag is needed. A type with a
+`Drop` impl owns, even with no owning field. Running the impl is not
+provided yet on any backend, so a program with a `Drop` impl is rejected with
+E330 rather than accepted with its impl silently skipped. Not provided yet:
+W330.
 
 ### Additions bounded by call count
 
