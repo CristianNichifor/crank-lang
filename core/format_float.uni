@@ -641,40 +641,39 @@ fn shortest_digits(vr0: u64, vp0: u64, vm0: u64, accept_bounds: bool, vm_zeros: 
 
 // Lay out value * 10^exponent the way Python repr does.
 fn append_decimal(out: mut Buffer(u8), value: u64, exponent: i32) -> !void {
-    mut digits = try buffer_reserve(u8, 20)
     mut scale: u64 = 1
-    while value / scale >= 10 { scale = scale * 10 }
-    while scale > 0 {
-        try buffer_push(mut digits, (value / scale % 10) as u8)
-        scale = scale / 10
-    }
-    let k = exponent + digits.len as i32
-    let count = digits.len as i32
+    mut count: i32 = 1
+    while value / scale >= 10 { scale = scale * 10; count += 1 }
+    let k = exponent + count
     if k > 0 - 4 and k <= 16 {
         if k <= 0 {
             try push_bytes(mut out, 48, 46, 0)
             try push_zeros(mut out, 0 - k)
-            for d in digits { try buffer_push(mut out, 48 + d) }
+            try push_digits(mut out, value, scale, 0)
         } else if k >= count {
-            for d in digits { try buffer_push(mut out, 48 + d) }
+            try push_digits(mut out, value, scale, 0)
             try push_zeros(mut out, k - count)
             try push_bytes(mut out, 46, 48, 0)
         } else {
-            mut i: i32 = 0
-            for d in digits {
-                if i == k { try buffer_push(mut out, 46 as u8) }
-                try buffer_push(mut out, 48 + d)
-                i += 1
-            }
+            try push_digits(mut out, value, scale, k)
         }
     } else {
-        mut i: i32 = 0
-        for d in digits {
-            if i == 1 { try buffer_push(mut out, 46 as u8) }
-            try buffer_push(mut out, 48 + d)
-            i += 1
-        }
+        try push_digits(mut out, value, scale, 1)
         try push_exponent(mut out, k - 1)
+    }
+    return
+}
+
+// Push the digits of value from its leading power of ten scale down, with a
+// point after the first point_after digits when point_after is positive.
+fn push_digits(out: mut Buffer(u8), value: u64, scale: u64, point_after: i32) -> !void {
+    mut place = scale
+    mut i: i32 = 0
+    while place > 0 {
+        if i == point_after and i > 0 { try buffer_push(mut out, 46 as u8) }
+        try buffer_push(mut out, (48 + value / place % 10) as u8)
+        place = place / 10
+        i += 1
     }
     return
 }
