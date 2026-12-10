@@ -71,18 +71,17 @@ jobs:
       - name: Diagnose binary-trees wall time
         continue-on-error: true
         run: |
-          lscpu | head -20
-          uname -r; ldd --version | head -1
-          cat /sys/kernel/mm/transparent_hugepage/enabled || true
-          sudo apt-get -o Acquire::Retries=3 install --no-install-recommends -y linux-tools-common "linux-tools-$(uname -r)" || sudo apt-get install -y linux-tools-azure || true
           P=$RUNNER_TEMP/cg/candidate/binary-trees
+          printf '14\n' > /tmp/in14
           for k in unified-release c; do
             echo "== $k"
-            printf '14\n' > /tmp/in14
-            sudo perf stat -r 11 -e task-clock,cycles,instructions,branches,branch-misses,page-faults,dTLB-load-misses,L1-dcache-load-misses,machine_clears.memory_ordering,ls_stlf,ex_ret_brn_misp,ls_bad_status2.stli_other "$P/$k/program" < /tmp/in14 > /dev/null || sudo perf stat -r 11 -e task-clock,cycles,instructions,branches,branch-misses,page-faults "$P/$k/program" < /tmp/in14 > /dev/null
-            sudo perf record -q -o /tmp/$k.data "$P/$k/program" < /tmp/in14 > /dev/null
-            sudo perf report -i /tmp/$k.data --stdio --sort sym 2>/dev/null | head -25
-            sudo perf annotate -i /tmp/$k.data --stdio 2>/dev/null | grep -v '^\s*0.00' | head -90
+            printf 'for i in $(seq 20); do %s < /tmp/in14 > /dev/null; done\n' "$P/$k/program" > /tmp/loop-$k.sh
+            sudo perf stat -e task-clock,user_time,system_time,page-faults,context-switches,cpu-migrations sh /tmp/loop-$k.sh 2>&1 | tail -14
+            sudo perf record -q -e cpu-clock -F 20000 -o /tmp/$k.data sh /tmp/loop-$k.sh
+            sudo perf report -i /tmp/$k.data --stdio --sort comm,dso,sym 2>/dev/null | grep -v '^#' | grep -v '^$' | head -25
+            for f in u_function_0 u_function_1 build check; do
+              sudo perf annotate -i /tmp/$k.data --stdio -s $f 2>/dev/null | grep -E '^\s+[0-9]+\.[0-9]+' | grep -v '^\s*0\.00' | head -40
+            done
           done
       - name: Cachegrind base against candidate (gates on instructions)
         run: >-
