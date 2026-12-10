@@ -1,5 +1,5 @@
 // expect: E221
 trait Hash { fn hash(self: ref Self) -> u64 }
-type Id { raw: u32 }
-impl Hash for Id { fn hash(self: mut Id) -> u64 { return 1 } }
+type Key { raw: u32 }
+impl Hash for Key { fn hash(self: mut Key) -> u64 { return 1 } }
 fn main() {}

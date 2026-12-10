@@ -1,4 +1,4 @@
 // expect: E220
-type Id { raw: u32 }
-impl Hash for Id { fn hash(self: ref Id) -> u64 { return 1 } }
+type Key { raw: u32 }
+impl Hash for Key { fn hash(self: ref Key) -> u64 { return 1 } }
 fn main() {}

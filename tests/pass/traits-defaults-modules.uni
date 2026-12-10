@@ -1,26 +1,26 @@
 import support.trait_defaults.{Eq,Ord,Default,largest,differs_from_default}
-type Id { raw: u32 }
-impl Eq for Id { fn eq(self: ref Id, other: ref Id) -> bool { return self.raw == other.raw } }
-impl Ord for Id {
-    fn less(self: ref Id, other: ref Id) -> bool { return self.raw < other.raw }
-    fn at_most(self: ref Id, other: ref Id) -> bool { return self.raw <= other.raw }
+type Key { raw: u32 }
+impl Eq for Key { fn eq(self: ref Key, other: ref Key) -> bool { return self.raw == other.raw } }
+impl Ord for Key {
+    fn less(self: ref Key, other: ref Key) -> bool { return self.raw < other.raw }
+    fn at_most(self: ref Key, other: ref Key) -> bool { return self.raw <= other.raw }
 }
-impl Default for Id {
-    fn make() -> Id { return Id { raw: 1 } }
+impl Default for Key {
+    fn make() -> Key { return Key { raw: 1 } }
     fn scale() -> i32 { return 3 }
 }
 fn main() {
-    let a = Id { raw: 7 }
-    let b = Id { raw: 9 }
+    let a = Key { raw: 7 }
+    let b = Key { raw: 9 }
     let n: i32 = 6
     print(Eq.ne(a, b))
     print(Ord.greater(a, b))
     print(Ord.at_most(a, a))
     print(Ord.greater(n, 5))
     print(largest(i32, n, 8))
-    print(largest(Id, a, b).raw)
-    print(differs_from_default(Id, a))
+    print(largest(Key, a, b).raw)
+    print(differs_from_default(Key, a))
     print(differs_from_default(i32, 7))
-    print(Default.make(Id).raw)
-    print(Default.scale(Id) + Default.scale(i32))
+    print(Default.make(Key).raw)
+    print(Default.scale(Key) + Default.scale(i32))
 }
