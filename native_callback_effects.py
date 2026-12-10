@@ -19,7 +19,7 @@ FLAG = 'unknown_native_provider'
 # Future intrinsics are effectful until explicitly reviewed here.
 _NO_CALLBACK_INTRINSICS = frozenset({
     'view', 'fail', 'assert', 'assert_eq', 'sqrt', 'wrapping_add', 'wrapping_mul', 'load_u64_le', 'load_u32_le', 'print', 'write_stdout',
-    'identity_token', 'live_allocations', 'buffer_capacity', 'bytebuf_len', 'bytebuf_capacity',
+    'identity_token', 'live_allocations', '__time_monotonic_ns', 'buffer_capacity', 'bytebuf_len', 'bytebuf_capacity',
     'arena_remaining', 'arena_reset', 'system_allocator',
 })
 _KNOWN_NODES = frozenset({

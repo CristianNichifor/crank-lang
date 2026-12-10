@@ -13,6 +13,7 @@ IMPORTS = {
     "integer": (("i64", "i32"), None),
     "read": (("i32", "i32"), "i32"),
     "write_bytes": (("i32", "i32"), "i32"),
+    "monotonic_ns": ((), "i64"),
 }
 
 
@@ -50,6 +51,8 @@ def install_io_imports(backend):
             needed.add("read")
             backend.intern_string("input read failed", node)
             backend.intern_string("allocation failed", node)
+        elif name == "__time_monotonic_ns":
+            needed.add("monotonic_ns")
         elif name == "write_stdout":
             needed.add("write_bytes")
             backend.intern_string("output write failed", node)
@@ -202,6 +205,8 @@ def install_io_helpers(backend):
 def emit_io(emitter, node):
     backend = emitter.backend
     name, args = backend.ir.call_parts(node)
+    if name == "__time_monotonic_ns":
+        return call(backend.io_imports["monotonic_ns"])
     if name == "print":
         code, slots = emitter.eager_slots(args)
         for i, (arg, slot) in enumerate(zip(args, slots, strict=True)):

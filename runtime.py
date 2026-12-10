@@ -216,6 +216,8 @@ class Interpreter:
         self.return_scopes = []
         self.return_types = []
         self.live = 0
+        import time
+        self.monotonic_ns = time.monotonic_ns  # the clock hook of time.monotonic; a test may replace it
         self.identity_counter = 0
         self.temporaries = {}
         self.arena_slots = [None] * 8
@@ -740,6 +742,7 @@ class Interpreter:
             self.identity_counter += 1
             return self.identity_counter
         if name == "live_allocations": return self.live
+        if name == "__time_monotonic_ns": return self.monotonic_ns()
         if name == "bytebuf_with_capacity_in":
             arena = self.ref(args[0].children[0]).get()
             if arena.released: raise ValueError("Released arena")
