@@ -30,7 +30,7 @@ STANDARD = {'nbody': 'nbody', 'binary-trees': 'binary-trees', 'word-count': 'wor
 WORKLOADS = {**SOURCES, **STANDARD}
 # Workloads that reject empty stdin live beside their ports, outside the
 # examples corpus, which runs every example without input.
-PORT_SOURCES = {'nbody', 'binary-trees'}
+PORT_SOURCES = {'nbody', 'binary-trees', 'read-input'}
 
 
 def source_path(workload: str) -> Path:
@@ -244,8 +244,17 @@ def word_count():
     return cases
 
 
+def read_input():
+    """Raw stdin of 64 KiB, 1 MiB and 8 MiB; count-gated only, so it has no ports."""
+    cases = []
+    for name, size in zip(SIZES, (64 * 1024, 1024 * 1024, 8 * 1024 * 1024)):
+        wire = bytes((index * 31 + 7) & 255 for index in range(4096)) * (size // 4096)
+        cases.append(Case(name, wire, f'{size} {wire[0]} {wire[-1]}\n'.encode()))
+    return cases
+
+
 GENERATORS = {'expressions': expressions, 'packets': packets, 'nbody': nbody,
-              'binary-trees': binary_trees, 'word-count': word_count}
+              'binary-trees': binary_trees, 'word-count': word_count, 'read-input': read_input}
 
 
 def interpreted(workload, case):
