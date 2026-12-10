@@ -641,7 +641,12 @@ class _Rewriter:
         if known:
             literals = tuple(sorted(self.numbers[c] for c in known if c in self.numbers))
             every = {number for _, _, _, number in self.variants[enum]}
-            if literals and len(literals) == len(known) and set(literals) < every and len(literals) <= DIRECT_LITERALS:
+            # The enum dispatcher already calls every body directly, so it needs
+            # a narrowed copy only for a strict subset; the two-word dispatcher
+            # is an indirect call, so every small set gets the compare chain.
+            two_word = Ty(ty.name, ty.elem, ty.size, ty.args) in self.two_word
+            narrower = set(literals) <= every if two_word else set(literals) < every
+            if literals and len(literals) == len(known) and narrower and len(literals) <= DIRECT_LITERALS:
                 self.partial.setdefault(enum, set()).add(literals)
                 target = f"closure_call_{index}_only_{'_'.join(map(str, literals))}"
         node.children = [Node("name", head.token, target),
