@@ -1007,7 +1007,6 @@ class Checker:
         if pointee is None or not plain_pointee(pointee):
             self.fail("E370", f"{ty.name} cannot address {pointee if pointee is not None else 'this type'}", node,
                       "A raw pointer addresses Opaque or plain data: integers, floats, bool, fixed arrays of plain data, or another pointer.")
-        self.fail("E130", f"{ty.name}({pointee}) has no lowering until base:ptr operations land", node)
     def valid_type(self, ty, node, allow_slice=False):
         if mentions_ref(ty):
             if not allow_slice or not borrowed_type(ty):
@@ -1024,6 +1023,7 @@ class Checker:
         if ty.args:
             if ty.name in RAW_POINTER_TYPES:
                 self.admitted_pointee(ty, node)
+                return
             self.resolve_data_type(ty, node)
             return
         if ty.name in {"buffer", "slice", "array", "error"} and ty.elem is None:
@@ -1747,6 +1747,9 @@ class Checker:
             self.valid_type(target, n)
             if is_id(target) or (is_id(source) and not n.attrs.get("id_index")):
                 self.fail("E249", "An Id is not a number: use id_index to read it; only slab_push creates one", n)
+            if n.attrs.get("raw_address"):
+                # Internal base:ptr lowering: a raw pointer is an address word.
+                return target
             if source.name not in NUMBERS or target.name not in NUMBERS: self.fail("E103", "Only numeric casts are supported", n)
             return target
         if k == "prefix":
@@ -1808,11 +1811,10 @@ class Checker:
             return at
         self.fail("E199", f"Unsupported expression {k}", n)
     def check_ptr_operation(self, n, operation, args):
-        """Check a base:ptr call and fold it to a constant.
+        """Check a base:ptr call and lower it over the pointer's address word.
 
-        Pointer-typed storage stays rejected (E130) until pointers have a
-        lowering, so the only pointer a program can form is ptr.null used
-        directly as an operand; every operation over it is a constant.
+        Specialization erases Ptr and MutPtr to a usize address (ir.subst),
+        so the "raw_address" casts below are the only pointer conversions.
         """
         arity = 2 if operation == "equal" else 1
         if len(args) != arity:
@@ -1823,9 +1825,10 @@ class Checker:
                 self.fail("E370", f"ptr.{operation} cannot address {ty}", args[0],
                           "A raw pointer addresses Opaque or plain data: integers, floats, bool, fixed arrays of plain data, or another pointer.")
             if operation == "null":
-                if not self.pointer_operand:
-                    self.fail("E130", f"MutPtr({ty}) has no lowering until pointer storage lands; pass ptr.null directly to a ptr operation", n)
-                return Ty("MutPtr", args=(ty,))
+                result = Ty("MutPtr", args=(ty,))
+                zero = Node("cast", n.token, None, [Node("literal", n.token, 0)], {"type": Ty("usize")})
+                n.kind, n.value, n.children, n.attrs = "cast", None, [zero], {"type": result, "raw_address": True}
+                return self.expr(n)
             layout = plain_layout(ty)
             if layout is None:
                 self.fail("E130", f"ptr.{operation}({ty}) depends on the target layout", args[0])
@@ -1839,8 +1842,15 @@ class Checker:
                     self.fail("E103", f"ptr.{operation} expects a Ptr or MutPtr, found {ty}", arg)
             if operation == "equal" and operands[0].args != operands[1].args:
                 self.fail("E103", f"ptr.equal compares {operands[0]} with {operands[1]}", n)
-            # Every operand is ptr.null (address zero), so each operation is constant.
-            value, result = {"is_null": (True, BOOL), "address": (0, Ty("usize")), "equal": (True, BOOL)}[operation]
+            def address(arg):
+                return Node("cast", arg.token, None, [arg], {"type": Ty("usize"), "raw_address": True})
+            if operation == "address":
+                n.kind, n.value, n.children, n.attrs = "cast", None, [args[0]], {"type": Ty("usize"), "raw_address": True}
+            else:
+                right = (address(args[1]) if operation == "equal" else
+                         Node("cast", n.token, None, [Node("literal", n.token, 0)], {"type": Ty("usize")}))
+                n.kind, n.value, n.children, n.attrs = "binary", "==", [address(args[0]), right], {}
+            return self.expr(n)
         if result == BOOL:
             n.kind, n.value, n.children, n.attrs = "literal", value, [], {}
         else:
