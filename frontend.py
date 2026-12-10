@@ -200,6 +200,7 @@ class Node:
             if isinstance(v, list): return [clean(x) for x in v]
             if isinstance(v, dict): return {k: clean(x) for k, x in v.items()}
             if isinstance(v, (Ty, affine.Affine)): return str(v)
+            if isinstance(v, StaticTable): return v.symbol
             return v
         return {"kind": self.kind, "line": self.token.line, "column": self.token.col, "file": self.token.file, "start": self.token.start, "end": self.token.end, "value": clean(self.value),
                 "children": clean(self.children), **clean(self.attrs)}
@@ -502,6 +503,64 @@ def _evaluate_constant(node, ty, values, evaluate):
     return value
 
 
+class StaticTable:
+    """Folded elements of a module-level constant array of scalars.
+
+    Every reference to the constant shares this one object, so a backend
+    emits the table once as read-only data and indexing it is a load.
+    symbol is stable across modules: importers of an exported table name the
+    same storage."""
+    __slots__ = ("name", "ty", "values", "symbol")
+    def __init__(self, name, ty, values):
+        import zlib
+        self.name, self.ty, self.values = name, ty, tuple(values)
+        digest = zlib.crc32(repr((name, str(ty), self.values)).encode())
+        self.symbol = f"uni_table_{name}_{digest:08x}"
+    def __deepcopy__(self, memo): return self
+    def __copy__(self): return self
+    def __repr__(self): return f"StaticTable({self.name}: {self.ty})"
+
+
+def static_table_node(node, table):
+    """Turn a reference node into a read of a static table."""
+    node.kind, node.value, node.children = "static_table", table.name, []
+    node.attrs["static_table"] = table
+    node.attrs["type"] = table.ty
+    return node
+
+
+def static_tables(nodes):
+    """Distinct static tables referenced from a node tree, in first-use order."""
+    found, stack = {}, list(nodes)
+    while stack:
+        value = stack.pop()
+        if isinstance(value, (list, tuple)): stack.extend(reversed(value)); continue
+        if isinstance(value, dict): stack.extend(value.values()); continue
+        if not isinstance(value, Node): continue
+        if value.kind == "static_table":
+            table = value.attrs["static_table"]
+            found.setdefault(table.symbol, table)
+        stack.extend(reversed(value.children))
+        stack.extend(v for v in value.attrs.values() if isinstance(v, (Node, list, tuple, dict)))
+    return list(found.values())
+
+
+def _evaluate_table(declaration, ty, values, evaluate):
+    """Fold the initialiser of a constant array of integers or bools."""
+    init = declaration.children[0]
+    if ty.elem is None or (ty.elem != BOOL and ty.elem.name not in _INTEGER_NAMES) or is_id(ty.elem):
+        raise Fault("E705", f"A constant array holds integers or bools, not {ty.elem}", declaration.token)
+    if type(ty.size) is not int:
+        raise Fault("E705", "A constant array needs a constant length", declaration.token)
+    if init.kind != "array":
+        raise Fault("E705", f"A constant array needs an array initialiser such as {ty} {{ ... }}", init.token)
+    if init.attrs["type"] != ty:
+        raise Fault("E103", f"Array initialiser of type {init.attrs['type']} does not match {ty}", init.token)
+    if len(init.children) != ty.size:
+        raise Fault("E103", "Array initializer length does not match its type", init.token)
+    return StaticTable(declaration.value, ty, [_evaluate_constant(item, ty.elem, values, evaluate) for item in init.children])
+
+
 def _statement_bindings(node):
     """Names a statement binds for the rest of its block."""
     if node.kind in {"bind", "param"}: return {node.value}
@@ -534,6 +593,7 @@ def replace_constant_names(value, constants, substitute_type, shadowed=frozenset
         # A constant reads as a literal of its declared type: the
         # declaration, not the use site, decides the type.
         literal, ty = constants[node.value]
+        if isinstance(literal, StaticTable): return static_table_node(node, literal)
         node.kind, node.value, node.children = "literal", literal, []
         if ty != BOOL: node.attrs["constant_type"] = ty
         return node
@@ -557,7 +617,7 @@ def substitute_constant_sizes(ty, constants, token, shadowed=frozenset()):
     if isinstance(size, affine.Affine) and (size.symbols & constants.keys()) - shadowed:
         mapping = {}
         for symbol in (size.symbols & constants.keys()) - shadowed:
-            if constants[symbol][1] == BOOL:
+            if constants[symbol][1] == BOOL or isinstance(constants[symbol][0], StaticTable):
                 raise Fault("E705", f"Constant {symbol} is not an integer", token)
             mapping[symbol] = constants[symbol][0]
         size = size.substitute(mapping, token)
@@ -585,13 +645,15 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
         finally: resolving.pop()
         return resolved_aliases[name]
 
-    values, evaluating = {}, []
+    values, evaluating, tables = {}, [], {}
 
     def evaluate(name, site):
         if name in values: return values[name]
         if name in evaluating:
             raise Fault("E707", f"Constant {name} depends on itself", site.token)
         declaration = declarations[name]
+        if declaration.attrs["type"].name == "array":
+            raise Fault("E705", f"Constant array {name} is not a scalar; index it inside a function", site.token)
         evaluating.append(name)
         try:
             values[name] = _evaluate_constant(declaration.children[0], declaration.attrs["type"], declarations, evaluate)
@@ -608,7 +670,7 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
         if isinstance(size, affine.Affine) and (size.symbols & declarations.keys()) - shadowed:
             mapping = {}
             for symbol in (size.symbols & declarations.keys()) - shadowed:
-                if declarations[symbol].attrs["type"] == BOOL:
+                if declarations[symbol].attrs["type"] == BOOL or declarations[symbol].attrs["type"].name == "array":
                     raise Fault("E705", f"Constant {symbol} is not an integer", token)
                 mapping[symbol] = evaluate(symbol, declarations[symbol])
             size = size.substitute(mapping, token)
@@ -627,12 +689,17 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
             declaration.attrs["type"] = ty
             if ty.name in _CONSTANT_OWNING_NAMES or ty.name in {"slice", "ref"}:
                 raise Fault("E708", f"A constant cannot hold the owning or capability type {ty}", declaration.token)
+            if ty.name == "array":
+                declaration.children[0].attrs["type"] = substitute_type(declaration.children[0].attrs.get("type"), declaration.token)
+                tables[name] = _evaluate_table(declaration, ty, declarations, evaluate)
+                continue
             if ty != BOOL and ty.name not in _INTEGER_NAMES or is_id(ty):
                 raise Fault("E705", f"Constants of type {ty} are not supported; use an integer or bool", declaration.token)
             evaluate(name, declaration)
         except Fault as e: diagnostics.append(e.diagnostic)
 
     constants = {name: (values[name], declarations[name].attrs["type"]) for name in values}
+    constants.update({name: (table, table.ty) for name, table in tables.items()})
     def rewrite(value, shadowed):
         return replace_constant_names(value, constants, lambda ty, hidden: substitute_type(ty, None, hidden), shadowed)
 
@@ -645,6 +712,8 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
         # aliases as their target type; nothing reaches a backend.
         constants = {name: (values[name], declarations[name].attrs["type"]) for name, node in declarations.items()
                      if node.attrs.get("export") and name in values}
+        constants.update({name: (table, table.ty) for name, table in tables.items()
+                          if declarations[name].attrs.get("export")})
         aliases = {name: resolved_aliases[name] for name, node in aliases.items()
                    if node.attrs.get("export") and name in resolved_aliases}
         if constants: exports["exported_constants"] = constants
@@ -1907,6 +1976,8 @@ class Checker:
             if source.name != 'ref': self.fail('E172', 'Internal borrowed projection requires a reference', n)
             n.attrs['borrowed_projection'] = True
             return source.elem
+        if k == "static_table":
+            return n.attrs["static_table"].ty
         if k == "literal":
             if "constant_type" in n.attrs:
                 n.attrs["resolved"] = n.attrs["constant_type"]; return n.attrs["constant_type"]

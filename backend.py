@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
-from frontend import Fault, Ty, VOID, BOOL, NUMBERS
+from frontend import Fault, Ty, VOID, BOOL, NUMBERS, static_tables
 from ir import lower, _lower_owned_fresh
 from ownership import owns
 from call_count_sums import call_count_additions
@@ -241,7 +241,7 @@ class CBackend:
         raw_deref = n.kind == "deref" and self.ty(n).name == "array" and self.ty(n).elem == Ty("u8")
         raw_name = n.kind == "name" and n.attrs.get("binding") in getattr(self,"raw_arrays",{})
         if raw_deref or raw_name: return self.expr(n)
-        if n.kind in {"name", "member", "index", "deref"}:
+        if n.kind in {"name", "member", "index", "deref", "static_table"}:
             return self.place(n)
         return self.expr(n)
     def capture_place(self, value, ty, prefix, *, readonly=False):
@@ -251,6 +251,9 @@ class CBackend:
     def place(self, n):
         if n.kind == "deref":
             return f"(*{self.expr(n.children[0])})"
+        if n.kind == "static_table":
+            # Read-only data: callers only read through this place.
+            return n.attrs["static_table"].symbol
         if n.kind == "name":
             raw = self.byte_storage(n)
             if raw is not None: return self.raw_array_lvalue(n, raw)
@@ -316,6 +319,15 @@ class CBackend:
         if target.name == "slice" and source.name in {"array", "slice", "buffer"}:
             return f"({self.ctype(target)}){{({value}).data, {self.length(value, source)}}}"
         return value
+    def static_table_definitions(self):
+        """Module constant arrays as static const storage, one per table."""
+        roots = [*self.ir.functions.values(), *self.ir.tests]
+        lines = []
+        for table in static_tables(roots):
+            elem = table.ty.elem
+            items = ", ".join(str(int(v)) if elem == BOOL else self.numeric_literal(v, elem) for v in table.values)
+            lines.append(f"static const {self.ctype(table.ty)} {table.symbol} = {{.data={{{items}}}}};")
+        return "\n".join(lines) + ("\n" if lines else "")
     def numeric_literal(self,value,ty):
         if ty.name.startswith("f"): text=repr(float(value))
         elif value == -(1<<63): text="(-9223372036854775807LL - 1LL)"
@@ -434,6 +446,8 @@ class CBackend:
             elif type(n.value) is bool: value = str(int(n.value))
             else: value = self.numeric_literal(n.value,ty)
             return self.temporary(ty, value)
+        if k == "static_table":
+            return self.temporary(ty, self.place(n))
         if k == "name":
             raw = self.byte_storage(n)
             if raw is not None:
@@ -1533,7 +1547,8 @@ class CBackend:
             header += "\n".join(prototypes.values()) + "\n"
         if self.provider_enabled:
             header += "\n" + "\n".join(f"extern const uni_allocator_provider_v1 {n.attrs['c_symbol']};" for n in self.native_providers.values()) + "\n"
-        prelude=header+"\n"+"\n".join(v[1] for v in self.types.values())+"\n"+self.layout_assertions()+"\n"+self.access_helpers()+"\n"+self.helper_source()+"\n"
+        tables = self.static_table_definitions()
+        prelude=header+"\n"+"\n".join(v[1] for v in self.types.values())+"\n"+tables+self.layout_assertions()+"\n"+self.access_helpers()+"\n"+self.helper_source()+"\n"
         # Native units are split per source module. A function referenced only
         # inside its own unit keeps static linkage so Clang can inline and drop
         # it; one referenced from another unit, the shared prelude or the entry

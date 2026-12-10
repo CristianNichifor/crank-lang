@@ -278,7 +278,10 @@ class Interpreter:
         if n.kind == "name": return self.cell(n.value, n)
         if n.kind == "member": return Ref(self.expr(n.children[0]), n.value)
         if n.kind == "index":
-            items = self.expr(n.children[0]); i = self.expr(n.children[1])
+            base = n.children[0]
+            # A static table is one shared tuple: indexing reads it in place.
+            items = base.attrs["static_table"].values if base.kind == "static_table" else self.expr(base)
+            i = self.expr(n.children[1])
             if not 0 <= i < len(items): raise Fault("R004", f"Index {i} is outside 0..{len(items) - 1}", n.token)
             return Ref(items, i)
         if n.kind == "enum_borrow":
@@ -497,6 +500,7 @@ class Interpreter:
         if k == "prefix" and n.value == "ref":
             return ReadonlyReference(self.ref(n.children[0]))
         if k == "literal": return n.value
+        if k == "static_table": return list(n.attrs["static_table"].values)
         if k == "name":
             if n.value == "context": return self.capabilities[-1][1]
             return self.cell(n.value, n).get()
