@@ -2112,6 +2112,7 @@ class MemoryEmitter(FunctionEmitter):
                             and scope is self.cleanup.current and owner is not None and owner.temporary
                             and owner.ty == step.target_type and step.source_type == step.target_type
                             and (actuals[i].kind in {"call", "record", "array"}
+                                 or (actuals[i].kind == "prefix" and actuals[i].value == "move")
                                  or (actuals[i].kind == "prefix" and actuals[i].value == "try"
                                      and actuals[i].children[0].kind == "call"))):
                         # A fresh owned value (as adopt_temporary binds) lies
