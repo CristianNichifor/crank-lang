@@ -240,19 +240,23 @@ detection), `selfhost/wasm_passes.uni` ports `flatten_or`, `mask_tests` and
 `uni_run` export. `selfhost/emit-driver.uni` reads a program on stdin and
 writes the `.wasm` to stdout (exit 2: rejected, 3: construct not ported).
 
-Divergences, all conservative: ranges are i64 pairs, so a range whose bound
-leaves i64 (any u64/usize value reaching 2**63) counts as the whole type and
-keeps its check; float literals are converted only when they reduce to
-p / 10**k with p < 2**64 and k <= 18. Functions holding a loop are never
-inlined (the subset has no loops).
+Range bounds are a sign and a u64 magnitude that saturate to an infinity
+where Python's unbounded integers leave every type, so no unchecked-op
+decision differs (no i128 needed). Remaining limits make a program
+unsupported (driver exit 3), never different: float literals are converted
+only when they reduce to p / 10**k with p < 2**64 and k <= 18, and a `main`
+with parameters is left to the Python emitter's W001. Functions holding a
+loop are never inlined (the subset has no loops).
 
 Evidence (smoke, not the test suite): six programs covering single-site
 inlining, checked i64 `/` and `%`, u32 comparisons with `and`/`or`, i32
 negation, u64/u8 leaf inlining with a void `main`, a mask test, f32/f64
-literals including `-0.0` and `2.5e-3`, and a call-count sum gave modules
-byte-identical to `uni.py build --target wasm --wasm-backend direct`
-(`cmp`, 86-369 bytes each). `tests/test_selfhost_emit.py` holds these
-programs and has not run.
+literals including `-0.0` and `2.5e-3`, a call-count sum and u64/usize
+ranges above 2**63 gave modules byte-identical to `uni.py build --target
+wasm --wasm-backend direct` (`cmp`, 86-369 bytes each). The random-program
+script `tests/selfhost_emit_fuzz.py` gave 60/60 identical (seed 3) with the
+final driver; earlier driver builds gave 30/30 (seed 1) and 100/100 (seed 2).
+`tests/test_selfhost_emit.py` holds the fixed programs and has not run.
 
 The remaining native cost is partly Crank's own code generation, not the
 parser's algorithm, and is worth fixing in the compiler. In the emitted C, every `source[pos]`
