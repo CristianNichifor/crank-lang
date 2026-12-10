@@ -53,6 +53,15 @@ def _state(token, value):
     return Node("cast", token, None, [Node("literal", token, value)], {"type": TASK_CANCEL, "task_internal": True})
 
 
+def _requests(statement):
+    """Whether a statement of a scope body calls task.request_cancel, outside nested task_scope blocks."""
+    def visit(node):
+        if not isinstance(node, Node) or node.kind == "task_scope": return False
+        if _task_call(node, "request_cancel", 1): return True
+        return any(visit(child) for child in _operands(node)) or any(visit(s) for inner in _nested(node) for s in inner)
+    return visit(statement)
+
+
 class _Scope:
     def __init__(self, name, fail_fast, flag, outer):
         self.name, self.fail_fast, self.flag, self.outer = name, fail_fast, flag, outer
@@ -64,12 +73,21 @@ class _Scope:
         self.spawn_sites = {}  # handle name -> its spawn token, where the closing-brace join reports
         self.joined_as_value = set()  # handles whose explicit join is used as a value, so a void handle keeps !void
         self.observed = False  # a cancel token reads the flag, so the last spawn updates it too
+        self.requests = False  # the body calls task.request_cancel(this scope), so the flag exists from the first line
+        self.first_requested = None  # ordinal of the first spawn after a request: it and later spawns test the flag
 
     def updaters(self):
         """Indices of the spawns whose failure can cancel a later spawn or a token read: they set the scope flag."""
         if not self.fail_fast: return []
         spawns = self.fallible if self.observed else self.fallible[:-1]
         return [i for i, fallible in enumerate(spawns) if fallible]
+
+    def live_tokens(self):
+        scope, names = self, set()
+        while scope is not None:
+            names.update(name for name, _ in scope.tokens)
+            scope = scope.outer
+        return names
 
     def owns(self, name):
         """Whether name is a scope or a handle of this block or of one around it."""
@@ -91,9 +109,16 @@ class _Rewriter:
         self.program.children.extend(self.wrappers.values())
         self.program.children.extend(self.helpers.values())
 
-    def statements(self, body, scope, top):
+    def statements(self, body, scope, top, shadow=frozenset()):
         after = {}
+        shadow = set(shadow)
         for index, statement in enumerate(body):
+            if scope is not None and not statement.attrs.get("task_follow_up"):
+                self.reject_token_writes(statement, scope.live_tokens() - shadow)
+            if statement.kind == "expr" and _task_call(statement.children[0], "request_cancel", 1):
+                body[index], after[index] = self.request_cancel(statement, scope)
+                continue
+            if not top and statement.kind == "bind": shadow.add(statement.value)
             if statement.kind == "bind" and _task_call(statement.children[0], "cancel_token", 1):
                 self.cancel_token(statement, scope, top)
                 continue
@@ -121,16 +146,45 @@ class _Rewriter:
                 if follow: after[index] = follow
                 continue
             statement.children = [self.expression(child, scope, top) for child in statement.children]
-            for inner in _nested(statement): self.statements(inner, scope, False)
+            for inner in _nested(statement): self.statements(inner, scope, False, shadow)
         for index in sorted(after, reverse=True): body[index + 1:index + 1] = after[index]
 
+
+    def reject_token_writes(self, statement, tokens):
+        """A cancel token reads its scope's flag: only this pass refreshes it, user code never writes it."""
+        if not tokens: return
+        def visit(node):
+            if not isinstance(node, Node): return
+            target = None
+            if node.kind == "assign": target = node.children[0]
+            elif node.kind == "prefix" and node.value == "mut": target = node.children[0]
+            while target is not None and target.kind in {"member", "index"} and target.children: target = target.children[0]
+            if target is not None and target.kind == "name" and target.value in tokens:
+                raise Fault("E110", f"Cannot mutate cancel token {target.value!r}", target.token,
+                            "A task.Cancel binding follows its scope's cancellation flag; request cancellation with task.request_cancel(scope).")
+            for child in _operands(node): visit(child)
+        visit(statement)
+
+    def request_cancel(self, statement, scope):
+        """task.request_cancel(scope): set the scope flag and refresh its tokens (section 4)."""
+        token = statement.token
+        named = statement.children[0].children[1]
+        if scope is None or named.kind != "name" or not scope.owns(named.value) or named.value in scope.handles:
+            raise Fault("E300", "task.request_cancel names a task scope in lexical scope", token)
+        if named.value != scope.name:
+            raise Fault("E309", f"This slice requests cancellation only of the innermost task scope, {scope.name}", token)
+        follow = []
+        for name, bind in scope.tokens:
+            bind.attrs["mutable"] = True
+            follow.append(Node("assign", token, "=", [Node("name", token, name), self.token_value(scope, token)], {"task_follow_up": True}))
+        return Node("assign", token, "=", [Node("name", token, scope.flag), Node("literal", token, True)], {"task_follow_up": True}), follow
 
     def probe(self, statement, scope, sentinels):
         """flag = (handle catch 0) != (handle catch 1): two fallbacks differ only when the handle holds a failure."""
         token = statement.token
         fallback = lambda value: Node("binary", token, "catch", [Node("name", token, statement.value), Node("literal", token, value)])
         failed = Node("binary", token, "!=", [fallback(sentinels[0]), fallback(sentinels[1])])
-        if scope.spawned - 1 == scope.updaters()[0]:
+        if scope.spawned - 1 == scope.updaters()[0] and not scope.requests:
             scope.probed_first = True
             return Node("bind", token, scope.flag, [failed], {"mutable": len(scope.updaters()) > 1, "type": None})
         return Node("assign", token, "=", [Node("name", token, scope.flag), failed])
@@ -158,6 +212,9 @@ class _Rewriter:
         if target is not scope or not top or statement.attrs.get("type") is not None:
             raise Fault("E309", "This slice binds task.cancel_token(scope) with let at the top level of that scope's block",
                         statement.token)
+        if statement.attrs.get("mutable"):
+            raise Fault("E110", f"Cancel token {statement.value!r} is read-only", statement.token,
+                        "Bind it with let; task.request_cancel(scope) is how a scope is cancelled.")
         statement.children[0] = self.token_value(scope, statement.token)
         scope.tokens.append((statement.value, statement))
 
@@ -177,7 +234,7 @@ class _Rewriter:
 
     def token_value(self, scope, token):
         """The live state a token of scope reads: cancelled once a fail_fast failure set the flag."""
-        if not any(i < scope.spawned for i in scope.updaters()): return self.never_cancelled(token)
+        if not scope.requests and not any(i < scope.spawned for i in scope.updaters()): return self.never_cancelled(token)
         name = self.helper("__task_cancel_state", [("flag", BOOL)], TASK_CANCEL, lambda t: [
             Node("if", t, children=[Node("name", t, "flag")], attrs={"else": [], "body": [Node("return", t, children=[_state(t, 1)])]}),
             Node("return", t, children=[_state(t, 0)])])
@@ -197,6 +254,8 @@ class _Rewriter:
         if _task_call(node, "never_cancelled", 0): return self.never_cancelled(node.token)
         if _task_call(node, "cancel_token", 1):
             raise Fault("E309", "This slice binds task.cancel_token(scope) with let at the top level of that scope's block", node.token)
+        if _task_call(node, "request_cancel", 1):
+            raise Fault("E309", "task.request_cancel(scope) is a statement of a task_scope block", node.token)
         if _task_call(node, "check", 1):
             node.children[1] = self.expression(node.children[1], scope, top)
             return self.check(node)
@@ -239,12 +298,18 @@ class _Rewriter:
                           if s.kind == "bind" and _try_of(s.children[0], "spawn")]
         scope.joined_as_value = self.joins_used_as_values(body)
         scope.observed = any(s.kind == "bind" and _task_call(s.children[0], "cancel_token", 1) for s in body)
+        spawns = 0
+        for statement in body:
+            if _requests(statement):
+                scope.requests, scope.first_requested = True, spawns
+                break
+            if statement.kind == "bind" and _try_of(statement.children[0], "spawn"): spawns += 1
         self.statements(body, scope, True)
         site = scope.spawn_sites
         joins = [Node("expr", site[name], children=[Node("prefix", site[name], "try", [Node("prefix", site[name], "move", [Node("name", site[name], name)])])],
                       attrs={"task_follow_up": True})
                  for name, joined in scope.handles.items() if not joined]
-        flag = [Node("bind", token, scope.flag, [Node("literal", token, False)], {"mutable": True, "type": None})] if scope.updaters() and not scope.probed_first else []
+        flag = [Node("bind", token, scope.flag, [Node("literal", token, False)], {"mutable": True, "type": None})] if (scope.updaters() or scope.requests) and not scope.probed_first else []
         return Node("if", token, children=[Node("literal", token, True)], attrs={"body": [*flag, *body, *joins], "else": [], "match_scope": True})
 
     def check_exits(self, body, in_loop):
@@ -298,7 +363,7 @@ class _Rewriter:
         fallible = callee.attrs["return"].name == "error"
         index = scope.spawned
         scope.spawned += 1
-        checked = scope.fail_fast and any(scope.fallible[:index])
+        checked = (scope.fail_fast and any(scope.fallible[:index])) or (scope.requests and index >= scope.first_requested)
         updates = index in scope.updaters()
         value_type = callee.attrs["return"].elem if fallible else callee.attrs["return"]
         signalled = updates and value_type.name == "void" and handle not in scope.joined_as_value

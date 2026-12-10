@@ -10,6 +10,7 @@ sys.path.insert(0, str(ROOT))
 FIXTURE = ROOT / "tests" / "pass" / "task-scope.uni"
 SELECTED = ROOT / "tests" / "exit" / "task-scope-selected-error.uni"
 CANCEL = ROOT / "tests" / "pass" / "task-cancel.uni"
+REQUEST = ROOT / "tests" / "pass" / "task-request-cancel.uni"
 SHADOW = ROOT / "tests" / "pass" / "task-cancel-shadow.uni"
 ARGUMENTS = ROOT / "tests" / "pass" / "task-spawn-arguments.uni"
 SPAWN_ERRORS = {"spawn-argument-type.uni": ("E103", ":10:40:"), "spawn-argument-count.uni": ("E108", ":10:39:")}
@@ -39,6 +40,9 @@ class TaskScopeTest(unittest.TestCase):
 
     def test_cancellation_agrees_on_four_backends(self):
         self.agree(CANCEL, ["21", "103", "-1", "18"])
+
+    def test_request_cancel_agrees_on_four_backends(self):
+        self.agree(REQUEST, ["21", "-1", "7", "-2", "-3"])
 
     def test_shadowed_token_name_agrees_on_four_backends(self):
         self.agree(SHADOW, ["55", "-1"])
@@ -82,6 +86,11 @@ class TaskScopeTest(unittest.TestCase):
 
     def test_embedded_tests_pass(self):
         uni("test", FIXTURE)
+
+    def test_user_code_never_writes_a_cancel_token(self):
+        for name in ("cancel-token-assigned.uni", "cancel-token-mut-lent.uni"):
+            done = uni("check", ROOT / "tests" / "reject" / name, check=False)
+            self.assertIn("error[E110]: Cannot mutate cancel token 'cancel'", done.stdout + done.stderr, name)
 
     def test_every_assigned_code_has_a_rejection(self):
         codes = set()

@@ -1,0 +1,17 @@
+// expect: E110
+fn work(cancel: task.Cancel) -> !i64 {
+    try task.check(cancel)
+    return 1
+}
+fn reset(cancel: mut task.Cancel) -> void {
+    cancel = task.never_cancelled()
+    return
+}
+fn main() -> !void {
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
+        let cancel = task.cancel_token(tasks)
+        let a = try spawn tasks, work(cancel)
+        if true { reset(mut cancel) }
+    }
+    return
+}
