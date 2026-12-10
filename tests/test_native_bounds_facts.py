@@ -47,6 +47,12 @@ fn stepped(source: []u8) -> u8 {
     return last
 }
 
+fn checked_once(source: []u8, at: usize) -> u8 {
+    if source[at] != 49 { return source[at] }
+    let again = source[at]
+    return again
+}
+
 fn unproven(source: []u8, at: usize) -> u8 {
     return source[at]
 }
@@ -54,13 +60,14 @@ fn unproven(source: []u8, at: usize) -> u8 {
 fn main() -> !i32 {
     let text = [6]u8 {49, 50, 32, 51, 32, 52}
     print(count_spaces(text), skip_digits(text, 0), byte_or_zero(text, 9), pair_sum(text, 0), stepped(text))
+    print(checked_once(text, 0), checked_once(text, 1))
     print(unproven(text, 7))
     return 0
 }
 """
 
 PROVEN = ('count_spaces', 'skip_digits', 'byte_or_zero', 'pair_sum')
-CHECKED = ('stepped', 'unproven')
+CHECKED = ('stepped', 'checked_once', 'unproven')
 
 
 def function_bodies(emitted, names):
@@ -89,8 +96,11 @@ class NativeBoundsFactsTests(unittest.TestCase):
             for name in CHECKED:
                 with self.subTest(name=name):
                     self.assertIn('uni_index(', bodies[name])
+            # The first read is checked; the two later reads reuse its check.
+            self.assertEqual(bodies['checked_once'].count('uni_index('), 1)
+            self.assertEqual(bodies['checked_once'].count('.data[(uni_u64)'), 2)
             run = subprocess.run([str(out / 'program')], capture_output=True, timeout=60)
-            self.assertEqual(run.stdout, b'2 2 0 99 32\n')
+            self.assertEqual(run.stdout, b'2 2 0 99 32\n49 50\n')
             self.assertNotEqual(run.returncode, 0)
 
 
