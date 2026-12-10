@@ -230,7 +230,10 @@ class BundleReuseTests(unittest.TestCase):
                 warm = session.emit(entry)
             assert not cold.bundle_reused and not warm.bundle_reused
             assert session._bundle is None
-            assert len(parsed) == 4, parsed
+            # A full per-function request whose four sources all hit the
+            # session parse cache instead of being re-parsed.
+            assert parsed == [], parsed
+            assert session._functions._parse_cache.hits == 4
             assert bundle(warm) == bundle(cold) == fresh()
             session.close()
         ''')

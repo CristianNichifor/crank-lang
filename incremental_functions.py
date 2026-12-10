@@ -681,10 +681,15 @@ class FunctionReuseSession:
         from semantic_session import SemanticSession
         self._guard = SemanticSession(max_entries=1, verify_executable_hash=verify_executable_hash)
         self._entries = _Entries()
+        # Unchanged sources (by path and SHA-256) reuse their parse tree and
+        # syntax identity; each request still receives a private deep copy.
+        from modules import ParseCache
+        self._parse_cache = ParseCache(collect_identities=True)
 
     def clear(self):
         self._entries.clear()
         self._guard.clear()
+        self._parse_cache = type(self._parse_cache)(collect_identities=True)
 
     def close(self):
         self.clear()
@@ -715,7 +720,7 @@ class FunctionReuseSession:
                            or any(not entry.recipes and type(entry.body) is bytes
                                   for entry in self._entries.values()))
         loader = dep._RecordingLoader(
-            stable_identities=True,
+            self._parse_cache, stable_identities=True,
             _certify_source_node=_closed_scalar_node if source_eligible else None,
             _certify_source_call=_raw_ordinary_call if _allow_parser_replay else None)
         try:
@@ -741,8 +746,9 @@ class FunctionReuseSession:
             # this producer. Declaration graphs are disjoint except immutable
             # types/identity metadata and the combined root's first token.
             # Exposed discovery and public checking retain ordinary copies.
+            # The session parse cache hands out private deep copies only.
             loader._unexposed_generic_data = (type(loader) is dep._RecordingLoader
-                                              and loader.parse_cache is None)
+                                              and loader.parse_cache is self._parse_cache)
             ir = loader._check_and_lower_owned_fresh(
                 stable_bindings=True, _function_reuse=transaction)
             candidates = {}
