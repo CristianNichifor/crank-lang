@@ -1,0 +1,3 @@
+// expect: E120
+type Holder { items: []i32 }
+fn main() {}

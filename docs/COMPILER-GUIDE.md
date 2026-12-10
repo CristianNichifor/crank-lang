@@ -518,9 +518,12 @@ assignment captures its original left value before evaluating the right operand.
 Boolean operators and `catch` short-circuit. Return values are captured before
 cleanup.
 
-Integer arithmetic and casts are checked; indexing is bounds-checked. Division
-truncates toward zero; remainder has the dividend's sign. Non-finite/out-of-range
-float-to-integer conversions trap. `f32` rounds at operation boundaries. Numeric
+Integer arithmetic and casts are checked; indexing is bounds-checked. Integer
+division truncates toward zero and remainder has the dividend's sign; a zero
+divisor traps in both. `f32` and `f64` arithmetic follows IEEE 754 and never
+traps: division by either signed zero gives an infinity, or NaN for `0.0 / 0.0`,
+identically on every backend. Non-finite/out-of-range float-to-integer
+conversions trap. `f32` rounds at operation boundaries. Numeric
 casts use `as`. Out-of-range literals are rejected during compilation.
 
 Native traps terminate the child process; Wasm traps raise a host error. Automatic

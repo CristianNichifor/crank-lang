@@ -82,6 +82,9 @@ class CBackend:
         self.region_only = profile == "freestanding" and self.region_enabled
         external = set(self.ir.exports.values()) | {fn.value for fn in self.ir.tests}
         self.external_functions = external
+        # Internal functions a caller-supplied native entry references; they
+        # keep hidden external linkage instead of unit-local static linkage.
+        self.native_shared_functions = set()
         self.function_symbols = {name: "uni_" + name if name in external else f"u_function_{i}"
                                  for i, name in enumerate(self.ir.functions)}
         integers = {"bool", "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize"}
@@ -198,7 +201,12 @@ class CBackend:
         params = []
         for p in fn.attrs["params"]:
             ty = p.attrs["type"]
-            pointer = " *" if p.attrs["mutable"] and ty.name != "slice" else " "
+            # A mut argument is exclusive for the call (SPEC.md, "Mutable
+            # parameter exclusivity"), so its cell aliases no other parameter.
+            # Scalars only: restrict on aggregate parameters changed Clang's
+            # inlining and cost binary-trees 1.8% instructions.
+            restrict = "restrict " if ty.name in PYCTYPES else ""
+            pointer = f" *{restrict}" if p.attrs["mutable"] and ty.name != "slice" else " "
             if p.attrs.get("readonly"):
                 params.append(f"const {self.ctype(ty)} *arg_{p.value}")
             else:
@@ -1400,10 +1408,7 @@ class CBackend:
                 self.helpers = helper_accumulator | emitted_helpers
             bodies.append(body)
             module = str(fn.token.file or "<memory>")
-            native_body = body.removeprefix("static inline ").removeprefix("static ")
-            if fn.value not in self.external_functions:
-                native_body = '__attribute__((visibility("hidden"))) ' + native_body
-            native_modules.setdefault(module, []).append(native_body)
+            native_modules.setdefault(module, []).append((fn, body, signature))
         function_body_count = len(bodies)
         # Plain scalar exports have a stable public ABI; richer functions remain internal.
         manifest = {}
@@ -1468,12 +1473,38 @@ class CBackend:
         if self.provider_enabled:
             header += "\n" + "\n".join(f"extern const uni_allocator_provider_v1 {n.attrs['c_symbol']};" for n in self.native_providers.values()) + "\n"
         prelude=header+"\n"+"\n".join(v[1] for v in self.types.values())+"\n"+self.layout_assertions()+"\n"+self.access_helpers()+"\n"+self.helper_source()+"\n"
-        native_signatures = [('__attribute__((visibility("hidden"))) ' if fn.value not in self.external_functions else '')
-                             + signature.removeprefix("static inline ").removeprefix("static ")
-                             for fn, signature in zip(self.ir.functions.values(), signatures)]
+        # Native units are split per source module. A function referenced only
+        # inside its own unit keeps static linkage so Clang can inline and drop
+        # it; one referenced from another unit, the shared prelude or the entry
+        # stays hidden with external linkage.
+        native_entry = "\n".join(bodies[function_body_count:]) + "\n"
+        symbol_names = {self.function_symbols[fn.value]: fn.value for fn in self.ir.functions.values()}
+        identifier = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+        def referenced(text):
+            return {symbol_names[word] for word in identifier.findall(text) if word in symbol_names}
+        shared = set(self.external_functions) | self.native_shared_functions | referenced(prelude) | referenced(native_entry)
+        for name, parts in native_modules.items():
+            owned = {fn.value for fn, _, _ in parts}
+            for other, other_parts in native_modules.items():
+                if other != name:
+                    for _, body, _ in other_parts:
+                        shared |= referenced(body) & owned
+        def native_linkage(fn, text):
+            text = text.removeprefix("static inline ").removeprefix("static ")
+            if fn.value in self.external_functions:
+                return text
+            if fn.value in shared:
+                return '__attribute__((visibility("hidden"))) ' + text
+            return "static " + text
+        native_signatures = [native_linkage(fn, signature)
+                             for fn, signature in zip(self.ir.functions.values(), signatures)
+                             if fn.value in shared]
         self.native_header = prelude + "\n".join(native_signatures) + "\n"
-        self.native_modules = {name: "\n".join(parts) + "\n" for name, parts in native_modules.items()}
-        self.native_entry = "\n".join(bodies[function_body_count:]) + "\n"
+        self.native_modules = {}
+        for name, parts in native_modules.items():
+            local = [native_linkage(fn, signature) + ";" for fn, _, signature in parts if fn.value not in shared]
+            self.native_modules[name] = "\n".join(local + [native_linkage(fn, body) for fn, body, _ in parts]) + "\n"
+        self.native_entry = native_entry
         source="/* Generated from unified.typed-ir.v2. */\n"+prelude+"\n".join(signatures+bodies)+"\n"
         return source,manifest
 
