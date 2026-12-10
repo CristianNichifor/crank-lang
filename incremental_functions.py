@@ -14,7 +14,8 @@ from threading import Lock
 import copy
 
 from compiler_profile import phase
-from frontend import INT, Node, Ty, NUMBERS, native_only_feature_token
+from frontend import (INT, Node, Ty, NUMBERS, native_only_feature_token, INT_BINARY_INTRINSICS,
+                      INT_UNARY_INTRINSICS, INT_CHECKED_INTRINSICS)
 from immutable_ir import (FunctionSnapshot, _CheckedGeneration, _ImageBuilder,
                           _freeze_functions_verified, _thaw_lowered_body)
 from liveness_sidecar import _ScalarBody, _project, _raw_ordinary_call, _restore_i32_body
@@ -30,7 +31,10 @@ _LEAF_KINDS = frozenset({'fn', 'param', 'parameter', 'bind', 'name', 'literal', 
                          'assign', 'break', 'continue', 'expr'})
 _SOURCE_KINDS = frozenset({'fn', 'param', 'bind', 'name', 'literal', 'binary',
                            'prefix', 'cast', 'return', 'if', 'while', 'assign',
-                           'break', 'continue', 'expr'})
+                           'break', 'continue', 'expr', 'call'})
+# Qualified base:int calls with scalar operands and a scalar result. They call no
+# function, so a body using them stays closed; checked_* return !T and stay out.
+_SCALAR_INT_CALLS = (INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS) - INT_CHECKED_INTRINSICS
 
 
 # Raw parsed evidence comes only from these spellings: an extern declaration
@@ -60,9 +64,12 @@ def _closed_scalar_node(node):
         ty = attrs.get(field)
         if ty is not None and not _scalar(ty):
             return False
+    if kind == 'call':
+        callee = node.children[0] if node.children else None
+        return callee is not None and callee.kind == 'name' and callee.value in _SCALAR_INT_CALLS
     if kind == 'name':
         # No module rewrite, intrinsic context operand, or type value.
-        return node.value == node.token.text and node.value != 'context'
+        return (node.value == node.token.text and node.value != 'context') or node.value in _SCALAR_INT_CALLS
     if kind == 'literal':
         return type(node.value) in (bool, int, float)
     if kind == 'prefix':
@@ -205,7 +212,8 @@ def _capture_is_pure(function, call_names):
             if (node_kind not in leaf_kinds or attrs.get('borrow_alias')
                     or attrs.get('alias_mutable')):
                 return False
-            if node_kind == 'call' and attrs.get('callee') not in call_names:
+            if (node_kind == 'call' and attrs.get('callee') not in call_names
+                    and attrs.get('callee') not in _SCALAR_INT_CALLS):
                 return False
             for field in ('resolved', 'type'):
                 ty = attrs.get(field)
