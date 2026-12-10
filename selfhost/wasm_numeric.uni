@@ -1,7 +1,7 @@
 module selfhost.wasm_numeric
 
 import wasm_binary.{uleb,sleb,local_get,local_set,local_tee,i64_const,f32_const,f64_const}
-import core.owned_list.{List,with_capacity,push}
+import core.owned_list.{List,with_capacity,push,as_slice}
 
 // Checked scalar Wasm helpers, ported from wasm_numeric.py for the scalar
 // subset: arithmetic (+ - * / %) and comparisons on the eight numeric types.
@@ -337,4 +337,47 @@ export fn negate(code: u8) -> !Helper {
     if code == 7 { try byte(mut body, 140) } else { try byte(mut body, 154) }
     return Helper { param_type: w, result: w, locals: try with_capacity(u8, 0), code: move body,
         stack_ops: true }
+}
+
+
+// wasm_numeric.inline for operands held in caller locals: the helper body
+// with each parameter read replaced by its operand local and each helper
+// local renamed to the caller's scratch local. Helper bodies only use
+// local.get/set/tee, i32/i64 constants, if/else/end, unreachable and
+// immediate-free instructions, so this small decoder covers them.
+export fn inline(form: ref Helper, operands: []u32, scratch: []u32, out: mut List(u8)) -> !void {
+    let code = as_slice(u8, form.code)
+    mut pos: usize = 0
+    while pos < code.len {
+        let opcode = code[pos]
+        pos += 1
+        if opcode == 32 or opcode == 33 or opcode == 34 {
+            mut index: u64 = 0
+            mut scale: u64 = 1
+            while code[pos] >= 128 {
+                index += (code[pos] - 128) as u64 * scale
+                scale *= 128
+                pos += 1
+            }
+            index += code[pos] as u64 * scale
+            pos += 1
+            mut target: u32 = 0
+            if index < operands.len as u64 { target = operands[index as usize] }
+            else { target = scratch[(index - operands.len as u64) as usize] }
+            try push(u8, mut out, opcode)
+            try uleb(mut out, target as u64)
+        } else if opcode == 65 or opcode == 66 {
+            try push(u8, mut out, opcode)
+            while code[pos] >= 128 { try push(u8, mut out, code[pos]); pos += 1 }
+            try push(u8, mut out, code[pos])
+            pos += 1
+        } else if opcode == 4 {
+            try push(u8, mut out, opcode)
+            try push(u8, mut out, code[pos])
+            pos += 1
+        } else {
+            try push(u8, mut out, opcode)
+        }
+    }
+    return
 }
