@@ -15,7 +15,7 @@ Two layers with different trust models:
    for callbacks, ownership transfer tied to a named allocator descriptor, and an
    optional header-ingestion tool. It stays native-only (E212), as today.
 2. **Component layer (safe, all four backends).** A WIT mapping of Crank types,
-   WASI preview 2 worlds as imported interfaces, and resource handles as affine
+   WASI 0.2 (preview 2) worlds as imported interfaces, and resource handles as affine
    owners reachable only through a capability context. The interpreter and
    native backend implement the same worlds with host shims, so one program has
    one meaning everywhere.
@@ -199,11 +199,13 @@ the generated file is checked in (explicit, like Zig's `translate-c` output
 reviewed by hand and unlike `@cImport`). The `--foreign-header` probe of
 section 1 keeps generated layouts honest when the header changes.
 
-## 6. WASI preview 2 and the Component Model
+## 6. WASI 0.2 (preview 2) and the Component Model
 
 Standard: the Component Model canonical ABI and WIT, WASI 0.2.x worlds. The
 first world is `wasi:cli/command` (stdin, stdout, stderr, exit, environment),
-then `wasi:filesystem` and `wasi:clocks`. Preview 3 async waits for phase 4.
+then `wasi:filesystem` and `wasi:clocks`. WASI 0.3 async waits for phase 4.
+E210-E219 is the interop range in the diagnostic registry of
+docs/DESIGN-ORDER.md (branch `docs/design-order`).
 
 Type mapping (WIT <-> Crank):
 
@@ -233,7 +235,12 @@ fn count_lines(dir: fs.Descriptor, name: Text) -> !u64 using fs.Fs {
 }
 ```
 
-`IO` (today an empty marker, ROADMAP phase 2) becomes the `wasi:cli` capability.
+`IO` (today an empty marker, ROADMAP phase 2) becomes the private-field
+context of STDLIB-DESIGN.md section 3 (`with IO = stdio(host)`); its streams
+are the `wasi:cli` stdin and stdout resources. `Host` tokens and WIT
+resources are one mechanism. Core modules keep the `wasi_snapshot_preview1`
+lowering of STDLIB-DESIGN.md slice 4 until slice 8 here adds the WASI 0.2
+component build; library and user code do not change at that point.
 Resource owners obey ownership exactly like `Buffer`: no copy, move on
 transfer, drop calls the destructor import. Handles are i32 indices into the
 host table; they are not forgeable from safe code because no conversion from an
