@@ -30,9 +30,10 @@ fn run()->!usize {
     if extra==first {full=1}
     let before=nodes.len
     let seen=(nodes[last].left as usize)+(nodes[last].right as usize)*10+(nodes[first].left as usize)*100
+        +id_index(last)*1000+id_index(first)*10000
     slab_clear(mut nodes)
     let again=try slab_push(mut nodes,Node{left:1,right:2})
-    return seen+id_index(last)*1000+id_index(first)*10000+before*100000+full*1000000
+    return seen+before*100000+full*1000000
         +nodes.len*10000000+id_index(again)*100000000+(nodes[again].right as usize)*1000000000
 }
 export fn probe()->usize {return run() catch 0}
@@ -79,6 +80,50 @@ fn run()->!usize {
 }
 export fn probe()->usize {return run() catch 0}
 '''
+GRAPH = '''
+enum Link { None, Some(Id(Item)) }
+type Item { value: u32, next: Link }
+fn prepend(items: mut Slab(Item), head: Link, value: u32)->!Link {
+    let id=try slab_push(mut items,Item{value:value,next:head})
+    return Link.Some(id)
+}
+fn total(items: mut Slab(Item), head: Link)->usize {
+    mut sum:usize=0
+    mut at=head
+    mut going=true
+    while going {
+        match at {
+            Link.None { going=false }
+            Link.Some(id) { sum=sum*3+(items[id].value as usize) at=items[id].next }
+        }
+    }
+    return sum
+}
+fn bump(items: mut Slab(Item), id: Id(Item)) { items[id].value=items[id].value+1 }
+fn run()->!usize {
+    mut evens=try slab_reserve(Item,8)
+    mut odds=try slab_reserve(Item,3)
+    mut even=Link.None()
+    mut odd=Link.None()
+    mut i:u32=0
+    mut dropped:usize=0
+    while i<10 {
+        if i%2==0 { even=try prepend(mut evens,even,i) }
+        else { odd=prepend(mut odds,odd,i) catch odd if odds.len==3 and i>5 {dropped=dropped+1} }
+        i=i+1
+    }
+    let first=try slab_push(mut evens,Item{value:40,next:even})
+    bump(mut evens,first)
+    evens[first].next=Link.Some(first)
+    let cycle=evens[first].next
+    mut hops:usize=0
+    match cycle { Link.None {} Link.Some(id) { hops=(evens[id].value as usize) } }
+    return total(mut evens,even)+total(mut odds,odd)*1000+hops*100000+dropped*10000000+evens.len*100000000
+}
+export fn probe()->usize {return run() catch 0}
+'''
+GRAPH_EXPECTED = (((((8 * 3 + 6) * 3 + 4) * 3 + 2) * 3 + 0) + ((5 * 3 + 3) * 3 + 1) * 1000
+                  + 41 * 100000 + 2 * 10000000 + 6 * 100000000)
 PREFIX = 'fn run()->!usize { mut s=try slab_reserve(u32,2) let a=try slab_push(mut s,1 as u32) '
 
 
@@ -95,31 +140,102 @@ class SlabTests(unittest.TestCase):
         # Id(Node) is fixed-size, so Node is not a recursive value type (E121).
         self.compare(TREE, 31 + 31 * 1000)
 
-    def test_stale_id_is_still_bounds_checked(self):
-        # Brand analysis is not implemented yet, so slab[id] keeps its check.
-        ir = self.compile(STALE)
-        with self.assertRaises(Fault) as caught:
-            Interpreter(ir, limit=2000000).run('probe')
-        self.assertEqual(caught.exception.diagnostic.code, 'R004')
+    reject = helpers.ArenaDomainTests.reject
+
+    def test_stale_id_after_clear_is_rejected(self):
+        # H4: slab_clear ends the brand, so the id never reaches the unchecked index.
+        self.reject(STALE, ('E242',))
+
+    def test_brand_rules_reject(self):
+        two = ('fn run()->!usize { mut s=try slab_reserve(u32,2) mut t=try slab_reserve(u32,2) '
+               'let a=try slab_push(mut s,1 as u32) let b=try slab_push(mut t,2 as u32) ')
+        link = ('enum Child { None, Some(Id(Node)) }\ntype Node { next: Child }\n'
+                'fn run()->!usize { mut s=try slab_reserve(Node,2) mut t=try slab_reserve(Node,2) '
+                'let a=try slab_push(mut s,Node{next:Child.None()}) let b=try slab_push(mut t,Node{next:Child.None()}) ')
+        tail = '\nexport fn probe()->usize {return run() catch 0}\n'
+        cases = (
+            (two + 'return t[a] as usize }', 'E240'),
+            (two + 'mut c=a if s.len>1 {c=b} return s[c] as usize }', 'E240'),
+            ('fn pick(s: mut Slab(u32), t: mut Slab(u32), a: Id(u32))->usize { return (s[a] as usize)+(t[a] as usize) }\n'
+             + two + 'return pick(mut s,mut t,a) }', 'E240'),
+            ('fn get(s: mut Slab(u32), a: Id(u32))->usize { return s[a] as usize }\n' + two + 'return get(mut t,a) }', 'E240'),
+            (link + 's[a].next=Child.Some(b) return 0 }', 'E241'),
+            (link + 'let c=try slab_push(mut s,Node{next:Child.Some(b)}) return 0 }', 'E241'),
+            ('fn wipe(s: mut Slab(u32)) { slab_clear(mut s) }\n' + two + 'wipe(mut s) return s[a] as usize }', 'E242'),
+            (two + 'mut n:usize=0 while n<2 { n=n+(s[a] as usize) slab_clear(mut s) } return n }', 'E242'),
+            ('fn make()->!Id(u32) { mut s=try slab_reserve(u32,1) return try slab_push(mut s,1 as u32) }\n'
+             + two + 'let c=try make() return 0 }', 'E242'),
+            (two + 'mut c=a mut n:usize=0 while n<2 { mut u=try slab_reserve(u32,1) if n==1 {n=n+(u[c] as usize)} '
+             'c=try slab_push(mut u,1 as u32) n=n+1 } return n }', ('E240', 'E242')),
+            (two + 'return 0 }\nexport fn leak(s: mut Slab(u32), a: Id(u32))->usize { return s[a] as usize }', 'E244'),
+        )
+        for source, code in cases:
+            with self.subTest(source=source[-90:]):
+                self.reject(source + ('' if 'export fn leak' in source else tail), (code,) if isinstance(code, str) else code)
+
+    def test_proven_indexes_lose_their_check_and_no_other(self):
+        source = TREE.replace('return check(mut nodes,root)+nodes.len*1000',
+                              'mut plain=try buffer_reserve(usize,1) try buffer_push(mut plain,nodes.len)\n'
+                              '    return check(mut nodes,root)+plain[0]*1000')
+        ir = self.compile(source)
+        seen = []
+
+        def walk(node):
+            if node.kind == 'index': seen.append((node.children[0].attrs['resolved'].size, node.attrs.get('proof')))
+            for child in list(node.children) + list(node.attrs.get('body', ())) + list(node.attrs.get('else', ())):
+                walk(child)
+        for function in ir.functions.values():
+            for node in function.children: walk(node)
+        self.assertEqual(sorted(seen, key=str), sorted([('slab', 'slab-brand')] * 4 + [(None, None)], key=str))
         with tempfile.TemporaryDirectory() as directory:
-            build(ir, directory, target='native', optimize=True)
-            # The native trap ends the process, so it runs in a child.
-            child = subprocess.run(
-                [sys.executable, '-c', 'import sys; sys.path[:0]=sys.argv[2:]\n'
-                 'from test_arena_domains import native_call; native_call(sys.argv[1], "probe", [])',
-                 directory, *sys.path], capture_output=True)
-            self.assertLess(child.returncode, 0)
-        for engine in ('direct', 'clang'):
+            build(ir, directory, target='native', optimize=False)
+            c = (Path(directory) / 'module.c').read_text()
+        body = c[c.rindex('uni_index(uni_i64'):] if False else c
+        calls = [line for line in body.splitlines() if 'uni_index(' in line and 'static' not in line and 'define' not in line]
+        self.assertEqual(len(calls), 1, calls)
+        self.assertNotIn('arg_nodes', calls[0])
+        self.assertEqual(c.count('.data[(uni_u64)u_v_'), 4)
+        # Direct Wasm: the same module built without the proof is larger by the four checks.
+        sizes = []
+        for proven in (True, False):
+            other = self.compile(source)
+            if not proven:
+                def strip(node):
+                    node.attrs.pop('proof', None)
+                    for child in list(node.children) + list(node.attrs.get('body', ())) + list(node.attrs.get('else', ())):
+                        strip(child)
+                for function in other.functions.values():
+                    for node in function.children: strip(node)
             with tempfile.TemporaryDirectory() as directory:
-                if engine == 'direct':
-                    build_direct(ir, directory, wasm_memory_pages=3)
-                else:
-                    build(ir, directory, target='wasm', optimize=True, wasm_memory_pages=3)
-                try:
-                    outcome = self.execute(Path(directory), [('probe', [])])
-                except Exception:
-                    continue
-                self.assertNotIn('value', outcome[0], engine)
+                build_direct(other, directory, wasm_memory_pages=3)
+                sizes.append(sum(path.stat().st_size for path in Path(directory).glob('*.wasm')))
+                self.assertEqual(self.execute(Path(directory), [('probe', [])])[0]['value'], str(31 + 31 * 1000))
+        self.assertLess(sizes[0], sizes[1])
+        self.compare(source, 31 + 31 * 1000)
+
+    def test_verifier_rejects_an_unproven_unchecked_index(self):
+        from ir_verify import verify_ir
+        for proof, slab in (('trust-me', True), ('slab-brand', False)):
+            ir = self.compile(TREE.replace('return check(mut nodes,root)+nodes.len*1000',
+                                           'mut plain=try buffer_reserve(usize,1) try buffer_push(mut plain,nodes.len)\n'
+                                           '    return check(mut nodes,root)+plain[0]*1000'))
+            marked = []
+
+            def mark(node):
+                if node.kind == 'index' and (node.children[0].attrs['resolved'].size == 'slab') == slab and not marked:
+                    node.attrs['proof'] = proof
+                    marked.append(node)
+                for child in list(node.children) + list(node.attrs.get('body', ())) + list(node.attrs.get('else', ())):
+                    mark(child)
+            for function in ir.functions.values():
+                for node in function.children: mark(node)
+            self.assertTrue(marked)
+            with self.assertRaises(Exception) as caught:
+                verify_ir(ir)
+            self.assertIn('unchecked index without a recognised proof', str(caught.exception))
+
+    def test_two_slabs_and_linked_ids_agree_across_backends(self):
+        self.compare(GRAPH, GRAPH_EXPECTED)
 
     def test_ids_are_not_numbers(self):
         for body, code in (

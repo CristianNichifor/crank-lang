@@ -271,6 +271,9 @@ class CBackend:
                 return f"{raw}[{checked}]"
             value = self.base_place(base)
             idx = self.expr(index)
+            if n.attrs.get("proof") == "slab-brand":
+                # The brand proof gives id < len (SPEC "Proven check elision").
+                return f"({value}).data[(uni_u64){idx}]"
             if id(n) in self.repeated_indexes:
                 return f"({value}).data[(uni_u64)(uni_i64){idx}]"
             checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(value, self.ty(base))})")
