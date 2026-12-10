@@ -1,7 +1,12 @@
 """Sticky buffer_push and verify at run time, on every backend."""
+from pathlib import Path
+import tempfile
 import unittest
 
-from frontend import Checker
+from backend import build
+from direct_wasm import build as build_direct
+from frontend import Checker, Fault
+from runtime import Interpreter
 import test_arena_domains as helpers
 
 SOURCE = '''
@@ -97,6 +102,21 @@ class StickyRuntimeTests(unittest.TestCase):
 
     def test_push_failure_and_verify_agree_across_backends(self):
         self.compare(SOURCE, EXPECTED)
+
+    def test_out_of_range_store_still_traps_when_not_failed(self):
+        source = ('fn run()->!usize { mut b=try buffer_reserve(u32,2) buffer_push(mut b,1 as u32) '
+                  'b[1]=5 as u32 try b.verify() return b.len } '
+                  'export fn probe()->usize {return run() catch 0}')
+        ir = self.compile(source)
+        with self.assertRaises(Fault) as caught:
+            Interpreter(ir, limit=2000000).run('probe')
+        self.assertEqual(caught.exception.diagnostic.code, 'R004')
+        # Native shares the C of the Clang Wasm build; a trap there ends the process.
+        for engine in ('direct', 'clang'):
+            with tempfile.TemporaryDirectory() as directory:
+                if engine == 'direct': build_direct(ir, directory, wasm_memory_pages=3)
+                else: build(ir, directory, target='wasm', optimize=True, wasm_memory_pages=3)
+                self.assertEqual(self.execute(Path(directory), [('probe', [])]), [{'trap': True}])
 
 
 if __name__ == '__main__':
