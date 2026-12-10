@@ -2460,8 +2460,15 @@ class MemoryEmitter(FunctionEmitter):
                 self.cleanup.current.add_owner(address, ty)
                 self.bindings[n.attrs["binding"]] = address
                 return code
-            address = self.slot(ty, alignment=16 if n.attrs.get("arena_backing_storage") else None)
             init = n.children[0]
+            if (init.kind == "slice" and ty.name == "slice" and init.attrs.get("resolved") == ty
+                    and not n.attrs.get("mutable") and not n.attrs.get("arena_backing_storage")):
+                # A subslice descriptor is built in a slot only this
+                # expression uses; the immutable binding keeps it there.
+                code, pointer = self.capture(self.expr(init), Ty("u32"))
+                self.env[n.value] = local_get(pointer)
+                return code
+            address = self.slot(ty, alignment=16 if n.attrs.get("arena_backing_storage") else None)
             if ty.name != "slice" and not self.owns(ty) and init.attrs.get("resolved") == ty:
                 # A binding's new slot is not reachable from its initializer.
                 code = self.write_into(address, init, ty)
