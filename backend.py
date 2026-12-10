@@ -691,7 +691,8 @@ class CBackend:
     def numeric_intrinsic(self, name, values, ty):
         """base:int and base:float operations as Clang builtins, so release builds emit no calls."""
         if name == "float.sqrt":
-            return self.temporary(ty, f"{'__builtin_sqrtf' if ty.name == 'f32' else '__builtin_sqrt'}({values[0]})")
+            # The elementwise form has no errno, so glibc's sqrt is never called for a negative input.
+            return self.temporary(ty, f"__builtin_elementwise_sqrt({values[0]})")
         bits = int(ty.name[1:])
         ctype, unsigned = self.ctype(ty), f"uni_u{bits}"
         a = f"({unsigned})({values[0]})"
