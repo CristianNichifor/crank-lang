@@ -1,0 +1,131 @@
+// Slice C1 of docs/CONCURRENCY-DESIGN.md: the sequential executor.
+fn step(n: i64) -> !void {
+    if n == 2 { return fail("step two failed") }
+    print("ran", n)
+    return
+}
+
+fn value(n: i64) -> !i64 {
+    if n == 3 { return fail("value three failed") }
+    print("value", n)
+    return n * 10
+}
+
+fn double(n: i64) -> i64 {
+    return n * 2
+}
+
+fn add(total: mut i64, n: i64) -> !void {
+    if n < 0 { return fail("negative addend") }
+    total += n
+    return
+}
+
+// Explicit joins deliver each result at its own line.
+fn joined(first: i64) -> !i64 {
+    mut total: i64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
+        let a = try spawn tasks, value(first)
+        let b = try spawn tasks, double(first)
+        total = try task.join(move a)
+        total += try task.join(move b)
+    }
+    return total
+}
+
+// Unjoined tasks are joined at the closing brace in spawn order: the body
+// runs to its end first, and the lowest spawn index that failed is selected.
+fn closing_brace(first: i64, policy_all: bool) -> !i64 {
+    mut total: i64 = 0
+    if policy_all {
+        try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+            let a = try spawn tasks, step(first)
+            let b = try spawn tasks, value(first + 1)
+            let c = try spawn tasks, step(first + 2)
+            total = 7
+            print("body end")
+        }
+    } else {
+        try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
+            let a = try spawn tasks, step(first)
+            let b = try spawn tasks, value(first + 1)
+            let c = try spawn tasks, step(first + 2)
+            total = 7
+            print("body end")
+        }
+    }
+    return total
+}
+
+// A caught join belongs to the caller; under fail_fast the tasks spawned
+// after the failure do not run and the scope reports the cancellation.
+fn caught(policy_all: bool) -> !i64 {
+    mut total: i64 = 0
+    if policy_all {
+        try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+            let a = try spawn tasks, value(3)
+            let b = try spawn tasks, step(9)
+            total = task.join(move a) catch -3
+        }
+    } else {
+        try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
+            let a = try spawn tasks, value(3)
+            let b = try spawn tasks, step(9)
+            total = task.join(move a) catch -3
+        }
+    }
+    return total
+}
+
+// An error leaving the body wins over every task error.
+fn body_error() -> !i64 {
+    mut total: i64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, step(2)
+        try add(mut total, -1)
+    }
+    return total
+}
+
+// A mut lend is returned at the closing brace; scopes nest.
+fn lends() -> !i64 {
+    mut left: i64 = 0
+    mut right: i64 = 0
+    try task_scope outer = task.scope(task.sequential(), task.Policy.fail_fast) {
+        let a = try spawn outer, add(mut left, 4)
+        try task_scope inner = task.scope(task.sequential(), task.Policy.join_all) {
+            let b = try spawn inner, add(mut right, 5)
+            let c = try spawn inner, add(mut right, 6)
+        }
+        mut index: i64 = 0
+        while index < 3 {
+            index += 1
+            if index == 2 { continue }
+        }
+    }
+    return left * 100 + right
+}
+
+fn main() {
+    print("joined", joined(4) catch -1)
+    print("joined", joined(3) catch -1)
+    print("fail_fast", closing_brace(5, false) catch -1)
+    print("fail_fast", closing_brace(2, false) catch -1)
+    print("fail_fast", closing_brace(0, false) catch -1)
+    print("join_all", closing_brace(2, true) catch -1)
+    print("join_all", closing_brace(0, true) catch -1)
+    print("caught", caught(true) catch -1)
+    print("caught", caught(false) catch -1)
+    print("body", body_error() catch -1)
+    print("lends", lends() catch -1)
+}
+
+test "scope results follow spawn order" {
+    assert((joined(4) catch -1) == 48)
+    assert((joined(3) catch -1) == -1)
+    assert((closing_brace(5, false) catch -1) == 7)
+    assert((closing_brace(2, true) catch -1) == -1)
+    assert((caught(true) catch -1) == -3)
+    assert((caught(false) catch -1) == -1)
+    assert((lends() catch -1) == 411)
+}

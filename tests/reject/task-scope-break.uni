@@ -1,0 +1,15 @@
+// expect: E307
+fn work(n: i64) -> !i64 {
+    return n
+}
+fn main() -> !void {
+    mut n: i64 = 0
+    while n < 3 {
+        n += 1
+        try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
+            let a = try spawn tasks, work(n)
+            if n == 2 { break }
+        }
+    }
+    return
+}
