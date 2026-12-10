@@ -14,7 +14,11 @@ import core.owned_list.{len,as_slice}
 fn drive() -> !i32 using IO {
     let source = try read_stdin()
     let parsed = try parse(view(source))
-    if !parsed.ok { return 2 }
+    if !parsed.ok {
+        // Parse error 9 marks a construct outside the self-hosted subset.
+        if parsed.error_code == 9 { return 3 }
+        return 2
+    }
     let tokens = try lex(view(source))
     let token_view = as_slice(Token, tokens)
     let result = try check(view(source), token_view, ref parsed)
