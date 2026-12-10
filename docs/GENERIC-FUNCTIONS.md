@@ -11,7 +11,7 @@ Functions accept explicit `comptime T: Type` arguments, including admitted nomin
 
 The checker validates known shapes, fields, variant names, exhaustiveness, arity, module visibility and affine constraints even in unused definitions. Only genuinely type-dependent operations and storage eligibility wait for concrete substitution. Every specialization passes concrete checking and ordinary ownership/origin analysis before emission. Acceptance of an unused symbolic body does not promise that every admitted type argument will satisfy its operations.
 
-Move behavior is unchanged: `move` rejects copyable values, and owners require explicit transfer. A generic copying operation therefore cannot silently become an ownership transfer. There are no new constraints, borrowed return types, implicit moves or argument inference in this slice.
+Move behavior is unchanged: `move` rejects copyable values, and owners require explicit transfer. A generic copying operation therefore cannot silently become an ownership transfer. There are no new constraints, borrowed return types, implicit moves or argument inference in this slice. Argument inference was added later as an all-or-none rewrite to the explicit form (SPEC.md, "A call passes every comptime argument or none"; E360, E361).
 
 Function specialization and data instantiation have separate identities and separate limits of 256 instances. Same-key recursive calls reuse a specialization; expanding calls reach a bounded diagnostic. Data instances created by specialized functions share the base program's interner and remaining budget. Symbolic placeholders consume no data-instance slots. Compile-time operands and symbolic applications are erased before concrete IR reaches ownership analysis and backends.
 

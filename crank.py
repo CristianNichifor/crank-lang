@@ -263,6 +263,8 @@ def main():
         s.add_argument("file")
         s.add_argument("--json", action="store_true", help="Emit machine-readable diagnostics and results")
         s.add_argument("--steps", type=int, default=200_000)
+        s.add_argument("--explain-generics", action="store_true",
+                       help="Print each call whose comptime arguments were inferred, in its explicit form")
         collection_arguments(s)
         if command in {"run","test"}:
             s.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES",
@@ -484,6 +486,8 @@ def main():
             return 1 if failures else 0
         result = evaluate(source, args.command, args.file, args.steps, (ast,checker,diagnostics), sys.stdin.buffer.read,
                           memory_limit=getattr(args, "memory_limit", None))
+        if getattr(args, "explain_generics", False):
+            result["output"][:0] = [f"{token.file or args.file}:{token.line}: {call}" for token, call in getattr(checker, "inferred_calls", ())]
         if args.json: print(json.dumps(result)); return 0 if result["ok"] else 1
         return display(result)
     except Fault as e:

@@ -1,0 +1,3 @@
+// expect: E360
+fn keep(comptime T: Type, x: T) -> T { return x }
+fn main() { print(keep(7)) }

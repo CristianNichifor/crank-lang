@@ -1,0 +1,52 @@
+type Box(comptime U: Type) { value: U }
+enum Reply(comptime U: Type) { Empty, Value(U) }
+fn keep(comptime T: Type, x: T) -> T { return x }
+fn unbox(comptime T: Type, b: Box(T)) -> T { return b.value }
+fn or_else(comptime T: Type, reply: Reply(T), fallback: T) -> T {
+    match reply {
+        Reply(T).Empty { return fallback }
+        Reply(T).Value(v) { return v }
+    }
+}
+fn first(comptime T: Type, comptime N: usize, xs: [N]T) -> T where N >= 1 { return xs[0] }
+fn add(comptime T: Type, a: T, b: T) -> T { return a + b }
+fn total(comptime N: usize, xs: [N]i32) -> i32 {
+    mut sum = 0
+    for x in xs { sum = sum + x }
+    return sum
+}
+fn forward(comptime T: Type, comptime N: usize, xs: [N]T) -> T where N >= 1 { return first(xs) }
+fn bump(comptime T: Type, target: mut Box(T), by: T) { target.value = target.value + by }
+fn count(comptime T: Type, items: []T) -> usize {
+    mut n: usize = 0
+    for item in items { n = n + 1 }
+    return n
+}
+fn main() {
+    let a: i64 = 5
+    print(keep(a))
+    print(unbox(Box(i32) { value: 7 }))
+    let xs = [3]u8 {4, 5, 6}
+    print(first(xs))
+    print(add(a, 2))
+    print(add(3, a))
+    print(keep(Box(i32) { value: 9 }).value)
+    print(total([2]i32 {20, 22}))
+    print(forward([2]i64 {8, 9}))
+    mut box = Box(u32) { value: 40 }
+    bump(mut box, 2)
+    print(box.value)
+    print(or_else(Reply(i32).Value(11), 0))
+    let ys = [4]i32 {1, 2, 3, 4}
+    print(count(view(ys)))
+}
+test "omitted comptime arguments equal the explicit form" {
+    let a: i64 = 5
+    assert(keep(a) == keep(i64, a))
+    assert(add(a, 2) == add(i64, a, 2))
+    let xs = [3]u8 {4, 5, 6}
+    assert(first(xs) == first(u8, 3, xs))
+    assert(forward(xs) == forward(u8, 3, xs))
+    assert(total([2]i32 {20, 22}) == total(2, [2]i32 {20, 22}))
+    assert(unbox(Box(i32) { value: 7 }) == unbox(i32, Box(i32) { value: 7 }))
+}
