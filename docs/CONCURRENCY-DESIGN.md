@@ -1,37 +1,51 @@
 # Concurrency design
 
-Status: design only, nothing implemented. Decisions: threads first with no
-`async`; structured `scope` only; data-race freedom from the origin system with
-no lifetime annotations; a `Spawn` capability; thread-affine arenas. Phase 4 of [ROADMAP.md](../ROADMAP.md)
+Status: design only, nothing implemented. Phase 4 of [ROADMAP.md](../ROADMAP.md)
 ("Structured tasks with cancellation on all four backends"). Entry depends on
-phase 2 host capabilities. Diagnostic codes below are proposed; the highest code
-in use today is E212.
+phase 2 host capabilities. Diagnostic codes below use the concurrency range (E250-E269, R020-R029) of
+the registry in docs/DESIGN-ORDER.md (branch `docs/design-order`); the
+highest code in use today is E212.
+
+## Summary of decisions
+
+Threads first with no `async`/`await`; structured `scope` blocks only, no
+detached spawn; data-race freedom from the existing borrow rules plus a fixed
+type table (no `Send`/`Sync` traits, no lifetime annotations); a `Spawn`
+capability that selects an inline or thread-pool executor; arenas are
+thread-affine; results are schedule-independent for fork-join and SPSC
+channels; a trap in any task traps the program.
 
 ## What exists today (read for this design)
 
-- No closures or function values (`SPEC.md` grammar), so a task is a named
-  call and there is no capture analysis to add.
-- Borrowing: `origins.py` `check_read`, `check_write` and `call` reject
-  overlapping roots when one is exclusive; `leave_scope` ends loans.
-  `frontend.py` `Checker.call`, `Checker.root` and `Checker.read_roots` compute
-  roots; `ownership.py` `Ownership.expr`/`block`/`join` track moves.
-- Capabilities: `using C` passes a hidden context pointer, one context per
-  function; `IO` is an empty built-in (`examples/direct-capabilities.uni`).
+- No closures or function values: the `SPEC.md` grammar has only named `fn`
+  calls. A task is therefore a named call; there is no capture analysis to add.
+- Borrowing: `origins.py` `check_read`, `check_write` and `call` reject overlapping
+  argument roots when one is exclusive; `leave_scope` and `check_defers` end
+  loans. `frontend.py` `Checker.call`, `Checker.root` and `Checker.read_roots`
+  compute the roots. `ownership.py` `Ownership.expr`/`block`/`join` track moves.
+- Capabilities: `using C` passes a hidden context pointer; one declared context
+  per function; `IO` is an empty built-in context (SPEC "Errors, capabilities,
+  and allocation"; `examples/direct-capabilities.uni`).
 - Arenas: `Arena` cannot be transferred, returned or contained; `Allocator` is
-  a mutable-formal-only authority (`arena_provenance.py` `ArenaProvenance`,
+  a mutable-formal-only authority (SPEC "Allocation domains", "Borrowed
+  allocator authority"; `arena_provenance.py` `ArenaProvenance`,
   `RegionLoanVerifier`). Eight arena slots per instance.
-- Traps do not unwind; native `uni_trap` in `c_runtime.h` flushes and aborts.
-- Not thread-safe today: `uni_identity_counter` and the live-allocation count
-  in `c_runtime.h`; the Wasm free list (`direct_wasm_memory.py`,
-  `wasm_allocator.py`).
-- `function_effects.py` fails closed on node kinds outside `_KNOWN_NODES`.
-- `ir.py` `Lowerer.specialize` generates concrete functions per mapping.
-- Build: `backend.py` `_build_artifacts` uses `-std=c11` natively and
-  `--target=wasm32 -ffreestanding -nostdlib` for Wasm; `wasm_binary.py` `OP`
-  has no atomic opcodes and one unshared memory. `frontend.py`
-  `reject_foreign_features` already rejects a feature per target at build time.
-- `wasm-worker.mjs` already runs a module in a Worker; `runtime.py`
-  `Interpreter.execute_statement`/`call` share one `steps` budget.
+- Traps do not unwind (`docs/ALLOCATION-DOMAINS-DESIGN.md`); native
+  `uni_trap` in `c_runtime.h` flushes stdout and calls `__builtin_trap`.
+- Process-global runtime state that is not thread-safe: `uni_identity_counter`
+  and the live-allocation count in `c_runtime.h`; the Wasm free-list allocator
+  (`direct_wasm_memory.py`, `wasm_allocator.py`).
+- Effects: `function_effects.py` fails closed on node kinds outside
+  `_KNOWN_NODES`; flags are listed in `_FLAGS`.
+- Lowering: `ir.py` `Lowerer.specialize` generates concrete functions per
+  comptime mapping; `Lowerer.node` lowers statements.
+- Build: `backend.py` `_build_artifacts` builds native with `-std=c11` and Wasm
+  with `--target=wasm32 -ffreestanding -nostdlib`; `direct_wasm.py` `build` has
+  `profile="hosted"`; `wasm_binary.py` `OP` has no atomic opcodes and one
+  unshared memory. `frontend.py` `native_only_feature_token` and
+  `reject_foreign_features` already reject a feature per target at build time.
+- Hosts: `wasm-worker.mjs` already runs a module inside a Worker;
+  `runtime.py` `Interpreter.execute_statement`/`call` share one `steps` budget.
 
 ## Async or threads
 
@@ -54,8 +68,9 @@ in use today is E212.
   (stack switching on Wasm, an event loop) without changing programs.
 - Self-hosting the compiler is CPU-bound fork-join, which threads serve.
 
-Deferred to phase 5, with evidence: Component Model async interfaces may need
-suspension at export boundaries (stack switching or an export-only transform).
+Deferred, recorded: phase 5 Component Model async interfaces may need
+suspension at export boundaries. That is decided in phase 5, with evidence,
+using the Wasm stack-switching proposal or an export-only transform.
 
 ## Syntax
 
@@ -143,13 +158,15 @@ fn pipeline(n: u32) -> !u64 using Spawn {
   when empty and fails when closed and empty. A channel carries only owned
   values with no borrowed or arena provenance: `T` follows the reserved-buffer
   element rules, views are excluded by type, and a sent owner must have
-  default-domain provenance in `arena_provenance.py` (E230).
-- `Atomic(T)` for `T` in `bool`, `i32`, `u32`, `i64`, `u64`, `usize`, with
+  default-domain provenance in `arena_provenance.py` (E260).
+- `Atomic(T)` for `T` in `bool`, `i32`, `u32`, `i64`, `u64`, `usize`:
   `atomic(T, initial)`, `atomic_load`, `atomic_store`, `atomic_swap`,
-  `atomic_add`/`sub`/`and`/`or` and `atomic_compare_exchange(a, expected, new,
-  success, failure)`. The ordering argument is required: `.relaxed`,
-  `.acquire`, `.release`, `.acq_rel` or `.seq_cst`. Atomic arithmetic wraps, as
-  in C11; it is the one arithmetic that does not trap.
+  `atomic_add`, `atomic_sub`, `atomic_and`, `atomic_or`,
+  `atomic_compare_exchange(a, expected, new, success, failure)`. The ordering
+  argument is required and is one of `.relaxed`, `.acquire`, `.release`,
+  `.acq_rel`, `.seq_cst`. There is no default. Atomic arithmetic wraps, as in
+  C11; this is the one arithmetic that does not trap, and it is documented as
+  such.
 
 ## Checking rules
 
@@ -192,7 +209,7 @@ scope block or is a scope-level binding, and `origins.py` holds the loan until
 `leave_scope` for that block, which the join precedes. No lifetime syntax is
 added; the callee is a named function, so its existing parameter borrow
 summary is all the checker needs. A spawned function's result must be owned
-with no borrowed or arena provenance (E230), so nothing borrowed flows back
+with no borrowed or arena provenance (E260), so nothing borrowed flows back
 through `join`.
 
 **Arenas are thread-affine.** An `Arena`, an `Allocator` authority and any
@@ -204,7 +221,7 @@ have to transfer every dependent owner and the instance slot at once. That can
 be revisited with evidence. A task that needs an arena creates it inside the
 task. Read-only and `mut` slices of arena-backed storage may still be lent,
 because a slice carries no allocator authority and cannot grow, free or reset;
-the loan blocks `arena_reset` and arena destruction in the parent (E223).
+the loan blocks `arena_reset` and arena destruction in the parent (E253).
 
 Other rules:
 
@@ -225,18 +242,18 @@ Proposed diagnostics:
 
 | Code | Message |
 | --- | --- |
-| E220 | `spawn` outside a `scope` block |
-| E221 | `scope` requires `using Spawn` |
-| E222 | `Task` cannot leave its scope (returned, stored or moved out) |
-| E223 | value is borrowed by a task until the scope ends |
-| E224 | type cannot be moved into or lent to a task (names the table row) |
-| E225 | spawned function uses a context or foreign call that cannot be shared |
-| E226 | atomic operation needs an explicit ordering |
-| E227 | invalid ordering (`.release` on load, `.acquire` on store, failure stronger than success) |
-| E228 | `Atomic` cannot be copied, moved, returned or passed `mut` |
-| E230 | value with borrowed or arena provenance cannot cross a task boundary |
-| E229 | feature needs the Wasm threads profile (build-time, per target) |
-| R010 | deadlock: every task in the program is blocked (trap) |
+| E250 | `spawn` outside a `scope` block |
+| E251 | `scope` requires `using Spawn` |
+| E252 | `Task` cannot leave its scope (returned, stored or moved out) |
+| E253 | value is borrowed by a task until the scope ends |
+| E254 | type cannot be moved into or lent to a task (names the table row) |
+| E255 | spawned function uses a context or foreign call that cannot be shared |
+| E256 | atomic operation needs an explicit ordering |
+| E257 | invalid ordering (`.release` on load, `.acquire` on store, failure stronger than success) |
+| E258 | `Atomic` cannot be copied, moved, returned or passed `mut` |
+| E260 | value with borrowed or arena provenance cannot cross a task boundary |
+| E259 | feature needs the Wasm threads profile (build-time, per target) |
+| R020 | deadlock: every task in the program is blocked (trap) |
 
 ## Semantics shared by all backends
 
@@ -247,10 +264,12 @@ whether it traps are the same under every schedule. The interpreter's
 schedule is therefore a valid reference for the other three backends. Stated
 limits:
 
-- Atomics and the later multi-producer channels admit several outcomes; their
-  differential tests must compute schedule-independent results.
-- With one task that traps and another that never terminates, a pool traps
-  and the inline executor may hang. Only terminating programs are compared.
+- Atomics and the later multi-producer channels admit several outcomes.
+  Differential tests for them must compute schedule-independent results (a
+  counter total, a sorted merge).
+- A program with one task that traps and another that never terminates traps
+  on a thread pool and may hang on the inline executor. Only terminating
+  programs are compared.
 
 **Errors.** `join` returns the task's `R`, including `!T`. At scope exit the
 scope's value is the error of the failing unjoined task with the lowest spawn
@@ -274,7 +293,7 @@ capability and are phase 2 work; they are inherently non-deterministic.
 **Traps.** A trap in any task ends the whole program, as today. No unwinding,
 no poisoning, no survivor. Native: `uni_trap` aborts the process. Wasm: the
 host terminates every worker and reports one trap. Interpreter: the `Fault`
-stops the scheduler. Deadlock is a trap (R010), as Go reports it.
+stops the scheduler. Deadlock is a trap (R020), as Go reports it.
 
 **Allocation.** Nothing in `scope`/`spawn`/`join` allocates: a task's frame
 (arguments, result slot, state word) lives in the parent's stack frame, which
@@ -315,25 +334,23 @@ profile. On a Wasm build without the threads profile `spawn_pool(n)` fails with
 an ordinary error, so a program can fall back with `catch`. Programs that use
 channels or blocking atomics need a second runnable task, which the inline
 executor cannot provide without stack switching; they are rejected at build
-time for that target (E229), following `reject_foreign_features`. So a program
+time for that target (E259), following `reject_foreign_features`. So a program
 either means the same thing on a target or does not build for it.
 
 ## Interactions
 
-Ownership, borrowing, arenas and errors are covered under Checking rules and
-Semantics. Comptime generics are specialised before checking, so there is no
-runtime dispatch. `Spawn` is the only way to create a task: a library without
-`using Spawn` is provably sequential, visible in its signature and in
-`may_spawn`. The hidden context pointer is copied into each task frame.
-`identity_token` and `live_allocations` become atomic only in the threaded
-runtime variant.
+- **Capabilities:** `Spawn` is the only way to create a task. A library without
+  `using Spawn` is provably sequential, visible in its signature and in
+  `may_spawn`. The hidden context pointer is copied into each task frame.
+- **Arenas:** thread-affine, see Checking rules.
+- **Runtime counters:** `identity_token` and `live_allocations` become atomic
+  in the threaded runtime variant only.
 
 ## Principles check
 
 1. **Safety by default.** Can safe code reach undefined behaviour? No. A data
    race needs two tasks reaching one place with one writing; scope-long loans
-   forbid it, and arenas and allocator authorities never leave their task.
-   Tasks cannot outlive borrowed data because the scope joins first.
+   forbid it, and arenas and allocator authorities never leave their task. Tasks cannot outlive borrowed data because the scope joins first.
    Stated conservatism: no `IO`, mutable contexts or foreign calls in tasks,
    disjoint mutation only through `chunks_mut`, SPSC channels only, no
    detached tasks.
@@ -364,9 +381,10 @@ runtime variant.
    (without `consume`); POSIX threads; the WebAssembly threads proposal
    (shared memory, atomics, wait/notify). Departure recorded: Wasm thread
    creation is not standardised, so it is a host import.
-8. **Measure and record.** The async, queue and cancellation decisions are
-   recorded here; each slice records its counts in ROADMAP.md, including
-   negative results.
+8. **Measure and record.** The async decision, the queue design and the
+   cancellation rule are recorded here; each slice records its counts in
+   ROADMAP.md, including negative results (for example if the locked queue
+   needs replacing).
 
 ## Benchmark that gates it
 
@@ -381,23 +399,26 @@ order. Variants: sequential, inline executor, pool of 4. Ports in C
 - Gate 2: pool-of-4 total instructions across threads within +1% of inline
   plus a fixed per-task budget, counted with `perf_event_open` and inherit.
 - Gate 3: all existing programs unchanged (0 instructions).
-- Secondary: wall time against the four ports. `chan-pipeline` (the SPSC
-  example) gates channel cost per item once channels land.
+- Secondary: wall time against the four ports; `chan-pipeline` (the SPSC
+  example above) gates channel cost per item once channels land.
 
 ## Test plan
 
-- `tests/reject/`: one fixture per diagnostic E220 to E230 and per "no" cell
-  of the type table, including a `mut` root lent to two tasks, parent use of a
-  lent root, an arena-backed owner sent or spawned, and a `Task` escaping.
-- `tests/pass/` and `conformance.py`: fork-join, nested scopes, early exits
-  from a scope, error selection by spawn index, cancellation, owner moved
-  through a channel, per-task arenas, generic spawned functions,
-  `live_allocations() == 0` on every path.
+- `tests/reject/`: one fixture per diagnostic E250 to E260, plus each "no" cell
+  of the type table, a `mut` root lent to two tasks, parent use of a lent root,
+  `arena_reset` under a loan, and a `Task` escaping.
+- `tests/pass/` and conformance (`conformance.py`): fork-join, nested scopes,
+  early `return`/`break`/`try` out of a scope, error selection by spawn
+  index, cancellation, owner moved through a channel, per-task arenas,
+  generic spawned functions.
 - Differential (`fuzz_differential.py`, `wasm-differential.mjs`): every pass
-  program on four backends with inline and pool executors, varied worker
-  counts and injected yields; trap programs compare the trap outcome.
-- ThreadSanitizer on native pool builds in CI. `test_backend_emission.py`:
-  emitted C and Wasm for existing programs stay byte-identical.
+  program on four backends with inline and pool executors; pool runs repeated
+  with varied worker counts and injected yields; trap programs compare the
+  trap outcome.
+- Native pool builds run under ThreadSanitizer in CI.
+- `test_backend_emission.py`: emitted C and Wasm for existing programs are
+  byte-identical. `test_cli_function_effects.py`: `may_spawn`, `may_block`.
+- Leak checks: `live_allocations() == 0` after scopes on every path.
 
 ## Implementation plan
 
@@ -406,20 +427,23 @@ Each slice lands on all four backends with its differential tests.
 | # | Slice | Rough size |
 | --- | --- | --- |
 | 0 | Prerequisite (phase 2): several contexts per function | separate design |
-| 1 | Parser and checker for `scope`/`spawn`/`join`, `Task(T)`, `Spawn` context, E220 to E225; scope-long loans in `origins.py`; effects flags | ~600 lines + tests |
+| 1 | Parser and checker for `scope`/`spawn`/`join`, `Task(T)`, `Spawn` context, E250 to E255; scope-long loans in `origins.py`; effects flags | ~600 lines + tests |
 | 2 | IR nodes, frame and thunk synthesis, liveness; inline executor on interpreter, native, Clang Wasm, Direct Wasm; `par-checksum` gates 1 and 3 | ~700 lines |
 | 3 | `chunks_mut` iteration with distinct roots | ~250 lines |
 | 4 | Native thread pool runtime, thread-safe counters, feature token; TSan job; gate 2 | ~500 lines C + 200 |
 | 5 | Errors across joins and cooperative cancellation, with the error-path readability rule | ~400 lines |
-| 6 | Wasm threads profile: shared memory, atomic opcodes, allocator lock, host `task_spawn`, Node and Wasmtime runners, E229 | ~800 lines |
-| 7 | `Atomic(T)` with orderings, E226 to E228 | ~400 lines |
+| 6 | Wasm threads profile: shared memory, atomic opcodes, allocator lock, host `task_spawn`, Node and Wasmtime runners, E259 | ~800 lines |
+| 7 | `Atomic(T)` with orderings, E256 to E258 | ~400 lines |
 | 8 | SPSC channels, deadlock trap, baton scheduler in the interpreter; `chan-pipeline` | ~700 lines |
 | 9 | Later, each with its own evidence: affine disjoint ranges, `sender_clone`, work stealing, a shareable output capability | open |
 
 Slices 1 to 3 deliver deterministic fork-join everywhere with no runtime.
 Slices 4 to 6 meet the phase 4 exit. Slices 7 and 8 are additive.
 
-Risks: the multi-context prerequisite is undesigned; tuple destructuring of
-`channel`'s result and `.relaxed` literals are new syntax; Wasm thread creation
-is outside the standard; a single locked queue may trail Go and Rust on
-fine-grained tasks; the cancellation readability rule needs a SPEC argument.
+## Risks
+
+The multi-context prerequisite is undesigned. Tuple destructuring of
+`channel`'s result and the `.relaxed` ordering literals are new surface syntax.
+Wasm thread creation is outside the standard and differs per runtime. A single
+locked queue may not reach Go or Rust on fine-grained tasks. The cancellation
+readability rule needs a soundness argument in SPEC.md before slice 5.
