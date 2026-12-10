@@ -314,9 +314,9 @@ _PLAIN_SCALARS = frozenset(("i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"
 # base:ptr operations (UNSAFE-MODEL-DESIGN section 5.2). The import binds the
 # ptr namespace to these intrinsic symbols; "@" keeps them out of source.
 PTR_INTRINSIC_PREFIX = "@ptr."
-PTR_OPERATIONS = ("null", "is_null", "address", "equal", "size_of", "align_of", "read", "write")
+PTR_OPERATIONS = ("null", "is_null", "address", "equal", "size_of", "align_of", "read", "write", "offset")
 # Operations that access memory through a pointer and need lexical unsafe.
-PTR_UNSAFE_OPERATIONS = frozenset(("read", "write"))
+PTR_UNSAFE_OPERATIONS = frozenset(("read", "write", "offset"))
 # Target layout of plain scalars; identical on native64 and wasm32 because the
 # language fixes usize and isize at 64 bits.
 _SCALAR_LAYOUT = {"i8": 1, "u8": 1, "bool": 1, "i16": 2, "u16": 2, "i32": 4, "u32": 4,
@@ -1821,6 +1821,7 @@ class Checker:
         arity = 2 if operation in ("equal", "write") else 1
         if operation in PTR_UNSAFE_OPERATIONS and not self.unsafe_depth:
             self.fail("E375", f"ptr.{operation} requires lexical unsafe", n)
+        if operation == "offset": return self.check_ptr_offset(n, args)
         if operation in PTR_UNSAFE_OPERATIONS: return self.check_ptr_access(n, operation, args)
         if len(args) != arity:
             self.fail("E108", f"ptr.{operation} expects {arity} argument{'s' if arity > 1 else ''}", n)
@@ -1861,6 +1862,31 @@ class Checker:
         else:
             n.kind, n.value, n.children = "cast", None, [Node("literal", n.token, value)]
             n.attrs = {"type": result}
+        return self.expr(n)
+    def check_ptr_offset(self, n, args):
+        """Lower ptr.offset(p, count) over the address word.
+
+        No pointer has an allocation yet, so only a zero count stays in bounds;
+        any other count is outside the (empty) allocation and traps (R031).
+        The count is checked by 1 >> count, which is zero or traps for every
+        nonzero count, and a division by that result.
+        """
+        if len(args) != 2:
+            self.fail("E108", "ptr.offset expects 2 arguments", n)
+        pointer = self.expr(args[0])
+        if pointer.name not in RAW_POINTER_TYPES:
+            self.fail("E103", f"ptr.offset expects a Ptr or MutPtr, found {pointer}", args[0])
+        count = self.expr(args[1])
+        if count.name not in NUMBERS or count.name.startswith("f"):
+            self.fail("E103", f"ptr.offset counts elements with an integer, found {count}", args[1])
+        token, trap = n.token, {"raw_access_trap": "R031"}
+        def word(child, **attrs):
+            return Node("cast", token, None, [child], {"type": Ty("usize"), **attrs})
+        in_bounds = Node("binary", token, ">>", [word(Node("literal", token, 1)), word(args[1], **trap)], dict(trap))
+        moved = Node("binary", token, "/", [word(Node("literal", token, 0)), in_bounds], dict(trap))
+        address = word(args[0], raw_address=True)
+        n.kind, n.value, n.attrs = "cast", None, {"type": pointer, "raw_address": True}
+        n.children = [Node("binary", token, "+", [address, moved], {})]
         return self.expr(n)
     def check_ptr_access(self, n, operation, args):
         """Lower ptr.read/ptr.write to the access trap of the allocation model.

@@ -12,6 +12,10 @@ from backend_layouts import BackendLayouts
 from ownership import owns
 from call_count_sums import call_count_additions, wrap
 
+# Raw pointer traps of the interpreter allocation model (UNSAFE-MODEL-DESIGN section 6).
+RAW_ACCESS_TRAPS = {"R030": "Access through a pointer with no allocation",
+                    "R031": "Pointer offset is outside its allocation"}
+
 @dataclass
 class Cell:
     value: object
@@ -245,7 +249,10 @@ class Interpreter:
             bits = 64 if ty.name == "usize" else int(ty.name[1:])
             low = 0 if ty.name.startswith("u") else -(1 << (bits - 1))
             high = (1 << bits) - 1 if low == 0 else (1 << (bits - 1)) - 1
-            if not low <= value <= high: raise Fault("R002", f"Integer overflow for {ty}: {value}", n.token)
+            if not low <= value <= high:
+                if "raw_access_trap" in n.attrs:
+                    raise Fault(n.attrs["raw_access_trap"], RAW_ACCESS_TRAPS[n.attrs["raw_access_trap"]], n.token)
+                raise Fault("R002", f"Integer overflow for {ty}: {value}", n.token)
             return value
         if ty.name == "slice": return view_of(value)
         if ty.name == "array": return [self.coerce(v, ty.elem, n) for v in value]
@@ -570,7 +577,7 @@ class Interpreter:
     def binary(self, op, a, b, n):
         if op in {"/", "%"} and b == 0:
             if "raw_access_trap" in n.attrs:
-                raise Fault(n.attrs["raw_access_trap"], "Access through a pointer with no allocation", n.token)
+                raise Fault(n.attrs["raw_access_trap"], RAW_ACCESS_TRAPS[n.attrs["raw_access_trap"]], n.token)
             if type(a) is float or type(b) is float:
                 # IEEE 754: Python raises instead of giving an infinity or NaN.
                 if a != a or a == 0: return math.nan
@@ -580,6 +587,8 @@ class Interpreter:
             ty = self.resolve(n.children[0].attrs["resolved"])
             bits = 64 if ty.name == "usize" else int(ty.name[1:])
             if not 0 <= b < bits:
+                if "raw_access_trap" in n.attrs:
+                    raise Fault(n.attrs["raw_access_trap"], RAW_ACCESS_TRAPS[n.attrs["raw_access_trap"]], n.token)
                 raise Fault("R005", f"Shift amount must be in 0..{bits - 1}", n.token)
         if op == "+": return a + b
         if op == "-": return a - b
