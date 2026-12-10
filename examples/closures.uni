@@ -46,5 +46,8 @@ fn main() {
     })
     print("mut", total, seen)
     countdown(3, fn [copy k](x: i32) { print("down", x * k) })
+    print("nest", map_fold(items[0..2], fn [ref items](acc: i64, x: i32) -> i64 {
+        return acc + map_fold(items[0..2], fn [copy x](inner: i64, y: i32) -> i64 { return inner + (x * y) as i64 })
+    }))
     print("forward", count_where(items[0..5], fn [ref limit](x: i32) -> bool { return x < limit }))
 }

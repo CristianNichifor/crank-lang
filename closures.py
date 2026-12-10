@@ -60,6 +60,25 @@ def _nodes(roots):
             elif isinstance(value, list): stack.extend(v for v in value if isinstance(v, Node))
 
 
+def _free_names(roots):
+    """Names a body reads; a nested literal contributes only its captures,
+    since its own parameters and locals are checked when it is lifted."""
+    stack = list(roots)
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, Node):
+            continue
+        if node.kind == "closure":
+            yield from node.attrs["captures"]
+            continue
+        if node.kind == "name":
+            yield node
+        stack.extend(node.children)
+        for value in node.attrs.values():
+            if isinstance(value, Node): stack.append(value)
+            elif isinstance(value, list): stack.extend(v for v in value if isinstance(v, Node))
+
+
 def _in_scope(checker, name):
     return any(name in scope for scope in checker.scopes)
 
@@ -110,8 +129,8 @@ def _lift(checker, literal, want, number):
     declared = seen | {p.value for p in params}
     body = literal.children
     declared |= {n.value for n in _nodes(body) if n.kind in {"bind", "for"} and isinstance(n.value, str)}
-    for n in _nodes(body):
-        if n.kind == "name" and n.value not in declared and _in_scope(checker, n.value):
+    for n in _free_names(body):
+        if n.value not in declared and _in_scope(checker, n.value):
             checker.fail("E229", f"Closure uses {n.value} without capturing it", n,
                          f"Add it to the capture list, e.g. [copy {n.value}].")
     name = f"closure{number}__{''.join(c if c.isalnum() else '_' for c in str(checker.current.value))}"
