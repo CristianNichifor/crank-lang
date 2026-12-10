@@ -40,10 +40,11 @@ export fn decimal_u64(out: mut []u8, at: usize, value: u64) -> !usize {
         out[end - 2] = 48 + (pair / 10) as u8
         end -= 2
     }
-    while end > at {
-        out[end - 1] = 48 + rest as u8
-        end -= 1
-    }
+    // At most one digit is left, so this is an if, not a loop: a loop with an
+    // invariant store became a memset call per number in native code. The
+    // "% 10" is a no-op on that digit that lets Clang drop the narrowing and
+    // u8 overflow checks.
+    if end > at { out[end - 1] = 48 + (rest % 10) as u8 }
     return count
 }
 
