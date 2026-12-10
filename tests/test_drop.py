@@ -124,6 +124,10 @@ RUNS_ONCE = {
         ['7', '102', '2', '9', '51', '1']),
     'destructure_temporary': ('type Pair { a: Handle, b: Handle, n: i32 }\nfn pair(n: i32) -> Pair {\n    let p = Pair { a: Handle { fd: n }, b: Handle { fd: n + 1 }, n: 7 }\n    return move p\n}\nfn main() {\n    let Pair { a: x, b: y, n: k } = pair(1)\n    defer print(x.fd + 50)\n    print(k)\n    take(move y)\n    print(9)\n}\n',
         ['7', '102', '2', '9', '51', '1']),
+    'temporaries_into_record_fields': ('type Holder { h: Handle, n: i32 }\nfn make(v: i32) -> Handle {\n    let h = Handle { fd: v }\n    return move h\n}\nfn main() {\n    let x = Holder { h: make(6), n: 1 }\n    print(x.n)\n    let y = Holder { h: make(7), n: make(2).fd }\n    print(y.n)\n}\n',
+        ['1', '6', '2', '2', '7']),
+    'temporary_record_with_moved_fields_into_call': ('type Holder { h: Handle, n: i32 }\ntype Outer { inner: Holder, g: Handle }\nfn make(v: i32) -> Handle {\n    let h = Handle { fd: v }\n    return move h\n}\nfn show(x: Holder) { print(x.n) }\nfn made(v: i32) -> !Handle {\n    if v < 0 { return fail("negative") }\n    return make(v)\n}\nfn build(v: i32) -> !i32 {\n    let o = Outer { inner: Holder { h: try made(v), n: v }, g: make(9) }\n    print(o.inner.n)\n    return 0\n}\nfn main() {\n    show(Holder { h: make(8), n: 5 })\n    print(build(3) catch 1)\n    print(build(-4) catch 2)\n}\n',
+        ['5', '8', '3', '9', '3', '0', '2']),
 }
 
 
