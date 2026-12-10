@@ -221,9 +221,10 @@ storage, at a cost on the compiled backends: a scalar local lives in a C
 automatic or a Wasm local, and the Direct Wasm caching of `mut` scalars
 (`SPEC.md:114-116`) depends on that. A local whose address is taken must
 move to memory (a C automatic whose address escapes; a shadow-stack slot
-on Wasm) and lose that caching. Until that lowering lands, `ptr.of` and
-`ptr.of_mut` run on the interpreter only and the compiled backends reject
-them with E130. *Implemented on the interpreter (feat/unsafe-u4).*
+on Wasm) and lose that caching. Emitted C (native and Clang Wasm) takes
+the address of the C automatic, and clang keeps it in memory; Direct Wasm
+has no shadow stack yet and rejects `ptr.of` and `ptr.of_mut` with E130.
+*Implemented on the interpreter, native and Clang Wasm (feat/unsafe-u4).*
 
 `ptr.write(p, v)` evaluates `v`, then `p`, then checks the access, so the
 value's effects happen even when the access traps. The lowering is
@@ -406,8 +407,11 @@ taking its address never ends with the callee. Not yet modelled: R033
 (alignment is trivially met by element-wise places), R034 (places are
 always initialised values), R035, byte-level reinterpretation (`ptr.cast`)
 and allocations behind slices of arena or buffer backing that is later
-reset. The compiled backends keep the null-only lowering of S1: an address
-that is not zero passes their access check.
+reset. Emitted C checks only null before each access and `offset` of null
+by a nonzero count, then copies bytes through the address (section 10);
+bounds and liveness on native come from the sanitiser build. Direct Wasm
+keeps the null-only lowering of S1, which is sound there because no
+non-null pointer can be formed on it yet.
 
 The interpreter still rejects `extern "C"` (E212): it cannot execute native
 objects. Foreign allocations are therefore covered by the sanitiser, not the
