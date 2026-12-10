@@ -124,7 +124,7 @@ def resolve_import(importer, module_name, *, observe=None):
     local_is_file = target.is_file()
     if observe is not None:
         observe(target, local_is_file)
-    if not local_is_file and module_name.startswith("core."):
+    if not local_is_file and module_name.startswith(("core.", "base.")):
         target = Path(__file__).parent.joinpath(*module_name.split('.')).with_suffix('.uni')
     return target
 

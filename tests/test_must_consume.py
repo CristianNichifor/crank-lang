@@ -1,0 +1,87 @@
+"""MustConsume (cleanup slice S1): E331 is a frontend check that emits no code."""
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from frontend import Fault
+
+ROOT = Path(__file__).resolve().parents[1]
+MARKER = "impl MustConsume for File {}\n"
+
+
+def fault(path):
+    from conformance import checked
+    try: checked(path)
+    except Fault as error: return error.diagnostic.code
+    return None
+
+
+class MustConsumeTests(unittest.TestCase):
+    def test_reject_fixtures_use_the_cleanup_code_block(self):
+        fixtures = sorted((ROOT / "tests/reject").glob("must-consume-*.uni"))
+        self.assertGreaterEqual(len(fixtures), 11)
+        for path in fixtures:
+            with self.subTest(fixture=path.name):
+                expected = path.read_text().splitlines()[0].removeprefix("// expect: ").strip()
+                self.assertIn(expected, {"E331", "E334"})
+                self.assertEqual(fault(path), expected)
+
+    def test_every_normal_exit_kind_has_a_fixture(self):
+        names = {path.stem.removeprefix("must-consume-") for path in (ROOT / "tests/reject").glob("must-consume-*.uni")}
+        self.assertLessEqual({"fallthrough", "scope-end", "return", "break", "continue", "ignored-result", "assign"}, names)
+
+    def test_without_the_marker_the_rejected_programs_are_accepted_or_fail_elsewhere(self):
+        for path in sorted((ROOT / "tests/reject").glob("must-consume-*.uni")):
+            with self.subTest(fixture=path.name), tempfile.TemporaryDirectory() as folder:
+                source = path.read_text()
+                self.assertIn(MARKER, source)
+                plain = Path(folder) / "main.uni"
+                plain.write_text(source.replace(MARKER, "").replace("impl MustConsume for Token {}\n", ""))
+                self.assertNotIn(fault(plain), {"E331", "E334"})
+
+    @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
+    def test_error_path_fixture_agrees_on_four_backends(self):
+        import fuzz_differential as fuzz
+        source = (ROOT / "tests/pass/must-consume.uni").read_text()
+        with tempfile.TemporaryDirectory() as folder:
+            results = fuzz.execute(source, folder)
+        self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
+        self.assertFalse(fuzz.divergence(results), results)
+        self.assertEqual(results["interpreter"]["status"], "exit:0")
+        self.assertEqual(results["interpreter"]["output"].decode().split(), ["3", "3", "-1", "0", "1", "4"])
+
+    @unittest.skipUnless(shutil.which("clang"), "Clang is required")
+    def test_marker_emits_no_code(self):
+        """Z6: the fixture with and without the marker emits the same C and the same Wasm."""
+        from backend import build
+        from conformance import checked
+        from direct_wasm import build as build_direct
+        source = (ROOT / "tests/pass/must-consume.uni").read_text()
+        self.assertIn(MARKER, source)
+        emitted = []
+        # One directory for both builds: the debug build of Clang Wasm records its path.
+        with tempfile.TemporaryDirectory() as root:
+            for text in (source, source.replace(MARKER, "")):
+                folder = Path(root) / "work"
+                shutil.rmtree(folder, ignore_errors=True)
+                folder.mkdir()
+                path = Path(folder) / "main.uni"
+                path.write_text(text)
+                typed = checked(path)
+                build(typed, Path(folder) / "clang")
+                build_direct(typed, Path(folder) / "direct")
+                files = sorted(p for p in Path(folder).rglob("module.*") if p.suffix in {".c", ".wasm"})
+                self.assertTrue(any(p.suffix == ".c" for p in files) and any(p.suffix == ".wasm" for p in files))
+                emitted.append({f"{p.parent.name if p.parent.name == 'direct' else 'clang'}/{p.name}": p.read_bytes() for p in files})
+        self.assertEqual(emitted[0].keys(), emitted[1].keys())
+        self.assertLessEqual({"clang/module.c", "clang/module.wasm", "direct/module.wasm"}, set(emitted[0]))
+        for name in emitted[0]:
+            self.assertEqual(emitted[0][name], emitted[1][name], name)
+
+
+if __name__ == "__main__":
+    unittest.main()

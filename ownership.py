@@ -13,8 +13,38 @@ def owns(ty, records):
     if ty.name in records: return any(owns(f.attrs["type"],records) for f in records[ty.name].children)
     return False
 
+def must_consume_predicate(checker, records):
+    """The MustConsume test for one checked program, or None when no type opts in.
+
+    A type must be consumed when it implements the marker trait MustConsume
+    (base/drop.uni) or contains such a value. None keeps the ownership pass
+    free of any extra work for programs that never name the marker.
+    """
+    from traits import implements, impl_self_type, show, source_name
+    markers = [fn for fn in getattr(checker, "trait_methods", {}).get("", [])
+               if source_name(fn.attrs["trait_impl"][0]) == "MustConsume"]
+    if not markers: return None
+    traits = {fn.attrs["trait_impl"][0] for fn in markers}
+    for fn in markers:
+        head = impl_self_type(fn)
+        if not fn.attrs.get("trait_generic") and head.name in records and not owns(head, records):
+            raise Fault("E334", f"MustConsume type {show(checker, head)} holds no owner, so its values are copied, not moved; "
+                        "give it an owning field or drop the marker", fn.token)
+    known = {}
+    def must_consume(ty):
+        if ty not in known:
+            known[ty] = False  # a recursive type is decided by its other fields
+            known[ty] = (ty.name not in {"ref", "slice"} and (
+                any(implements(checker, trait, ty) for trait in traits)
+                or (ty.elem is not None and must_consume(ty.elem))
+                or (ty.name in records and any(must_consume(f.attrs["type"]) for f in records[ty.name].children))))
+        return known[ty]
+    return must_consume
+
 class Ownership:
-    def __init__(self, ir, analysis_reuse=None):
+    def __init__(self, ir, analysis_reuse=None, must_consume=None):
+        self.must_consume=must_consume
+        self.declared={}
         self.ir=ir
         self.analysis_reuse=analysis_reuse
         self.env={}
@@ -26,6 +56,17 @@ class Ownership:
         for c in expression_children(n): roots |= self.roots(c)
         return roots
     def fail(self,n,msg): raise Fault("E160",msg,n.token)
+    def implicit(self,n,names,where):
+        """E331: a MustConsume value may only end by being moved, except on a try propagation path."""
+        for name in sorted(names):
+            ty,live,borrowed=self.env[name]
+            if live and not borrowed and self.must_consume(ty):
+                raise Fault("E331",f"{name!r} must be consumed, but it is destroyed implicitly at {where}; "
+                            "move it into its consuming function, to the caller or into a container",
+                            self.declared.get(name,n).token)
+    def unconsumed(self,n,where):
+        if self.must_consume is not None and self.must_consume(n.attrs.get("resolved",Ty("void"))):
+            raise Fault("E331",f"A value that must be consumed is destroyed implicitly by {where}",n.token)
     def owned(self,n): return owns(n.attrs.get("resolved",Ty("void")),self.ir.records)
     def expr(self,n,consume=False):
         k=n.kind
@@ -104,6 +145,11 @@ class Ownership:
             self.protected |= self.roots(c)
         self.protected=previous
     def join(self,a,b):
+        if self.must_consume is not None:
+            for name,(ty,live,borrowed) in a.items():
+                if name in b and live!=b[name][1] and not borrowed and self.must_consume(ty):
+                    raise Fault("E331",f"{name!r} must be consumed, but only one path moves it; the other destroys it implicitly",
+                                self.declared.get(name,next(iter(self.declared.values()))).token)
         self.env={name:(ty,live and b.get(name,(ty,False,borrowed))[1],borrowed) for name,(ty,live,borrowed) in a.items()}
     def block(self,body):
         initial=dict(self.env); before=set(self.env); old_deferred=set(self.deferred)
@@ -115,6 +161,7 @@ class Ownership:
                 if n.value in self.env and owns(self.env[n.value][0],self.ir.records): self.fail(n,"Shadowing an owning binding is not supported")
                 if n.value in self.env: shadowed.add(n.value)
                 self.env[n.value]=(n.attrs["resolved"],True,borrowed)
+                self.declared[n.value]=n
             elif n.kind=="destructure":
                 # The whole owner is consumed once; its fields become independent bindings.
                 self.expr(n.children[0], n.attrs["owning"])
@@ -122,8 +169,10 @@ class Ownership:
                     if binding.value in self.env and owns(self.env[binding.value][0],self.ir.records): self.fail(binding,"Shadowing an owning binding is not supported")
                     if binding.value in self.env: shadowed.add(binding.value)
                     self.env[binding.value]=(binding.attrs["resolved"],True,False)
+                    self.declared[binding.value]=binding
             elif n.kind=="assign":
                 self.expr(n.children[0])
+                self.unconsumed(n.children[0],"an assignment over it")
                 if self.owned(n.children[0]): self.fail(n,"Replacing an owning binding is not supported; introduce a new binding")
                 previous=set(self.protected)
                 self.protected |= self.roots(n.children[0])
@@ -131,7 +180,14 @@ class Ownership:
                 self.protected=previous
             elif n.kind=="return":
                 for c in n.children: self.expr(c,self.owned(c))
-            elif n.kind=="expr": self.expr(n.children[0],self.owned(n.children[0]))
+                # return fail(...) is an error path, like a try that propagates: owners are abandoned by their plans.
+                failing=bool(n.children) and n.children[0].kind=="call" and self.ir.call_parts(n.children[0])[0]=="fail"
+                if self.must_consume is not None and not failing: self.implicit(n,self.env,"this return")
+            elif n.kind in {"break","continue"}:
+                if self.must_consume is not None and self.loops: self.implicit(n,set(self.env)-self.loops[-1],f"this {n.kind}")
+            elif n.kind=="expr":
+                self.unconsumed(n.children[0],"an ignored result")
+                self.expr(n.children[0],self.owned(n.children[0]))
             elif n.kind=="defer":
                 old=dict(self.env); self.expr(n.children[0])
                 if old!=self.env: self.fail(n,"Deferred calls may borrow owners but cannot move them")
@@ -159,6 +215,8 @@ class Ownership:
                 self.loops.pop()
             elif n.kind=="unsafe": self.block(n.attrs["body"])
             elif n.kind=="with": self.expr(n.children[0],self.owned(n.children[0])); self.block(n.attrs["body"])
+        if self.must_consume is not None and not (body and body[-1].kind in {"return","break","continue"}):
+            self.implicit(body[-1] if body else None,set(self.env)-before,"the end of its scope")
         for name in set(self.env)-before: self.env.pop(name)
         for name in shadowed: self.env[name]=initial[name]
         self.deferred=old_deferred
@@ -170,11 +228,15 @@ class Ownership:
             if self.analysis_reuse is not None:
                 self.analysis_reuse.ownership_checks += 1
             self.env={p.value:(p.attrs["type"],True,p.attrs["mutable"] or p.attrs.get("readonly", False)) for p in fn.attrs["params"]}
-            self.loops=[]; self.deferred=set(); self.protected=set(); self.block(fn.children)
+            self.loops=[]; self.deferred=set(); self.protected=set()
+            self.declared={p.value:p for p in fn.attrs["params"]}
+            self.block(fn.children)
+            if self.must_consume is not None and not (fn.children and fn.children[-1].kind=="return"):
+                self.implicit(fn,self.env,"the end of the function")
 
-def check_ownership(ir, *, _analysis_reuse=None):
+def check_ownership(ir, *, _analysis_reuse=None, must_consume=None):
     if _analysis_reuse is not None:
         from incremental_functions import _Transaction
         if type(_analysis_reuse) is not _Transaction:
             raise TypeError("Analysis reuse requires the compiler's private transaction")
-    Ownership(ir, _analysis_reuse).check()
+    Ownership(ir, _analysis_reuse, must_consume).check()
