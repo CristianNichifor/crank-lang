@@ -5,6 +5,7 @@ identity is producer-stamped; missing or ambiguous identity data fails closed.
 """
 from dataclasses import dataclass
 
+from affine import Affine
 from frontend import Node, NUMBERS, RESERVED_DECLARATIONS, TYPES, Ty, VOID
 
 
@@ -224,23 +225,7 @@ def _freeze(value, *, binding_ids=None, key=None):
         if key in _BINDING_LIST_KEYS and type(value) is int and value >= 0:
             return binding_ids.get(value, _UNSUPPORTED) if binding_ids is not None else _UNSUPPORTED
         return value
-    if type(value) is float:
-        return ('float', value.hex())
-    if type(value) is Ty:
-        size = _freeze(value.size, binding_ids=binding_ids, key='type_size')
-        if value.size is not None and size is _UNSUPPORTED:
-            return _UNSUPPORTED
-        elem = _freeze(value.elem, binding_ids=binding_ids, key='type_elem')
-        if value.elem is not None and elem is _UNSUPPORTED:
-            return _UNSUPPORTED
-        args = tuple(_freeze(item, binding_ids=binding_ids, key='type_arg')
-                     for item in value.args)
-        if any(item is _UNSUPPORTED for item in args):
-            return _UNSUPPORTED
-        return ('type', value.name, elem, size, args)
-    from affine import Affine
-    if type(value) is Affine:
-        return ('affine', value.constant, tuple(value.terms))
+    # Exact type checks are disjoint, so the common list shape goes first.
     if type(value) in (list, tuple):
         if key in _BINDING_LIST_KEYS and binding_ids is not None:
             converted = []
@@ -255,6 +240,22 @@ def _freeze(value, *, binding_ids=None, key=None):
             return tuple(converted)
         items = tuple(_freeze(item, binding_ids=binding_ids) for item in value)
         return _UNSUPPORTED if any(item is _UNSUPPORTED for item in items) else (('list' if type(value) is list else 'tuple'), items)
+    if type(value) is float:
+        return ('float', value.hex())
+    if type(value) is Ty:
+        size = _freeze(value.size, binding_ids=binding_ids, key='type_size')
+        if value.size is not None and size is _UNSUPPORTED:
+            return _UNSUPPORTED
+        elem = _freeze(value.elem, binding_ids=binding_ids, key='type_elem')
+        if value.elem is not None and elem is _UNSUPPORTED:
+            return _UNSUPPORTED
+        args = tuple(_freeze(item, binding_ids=binding_ids, key='type_arg')
+                     for item in value.args)
+        if any(item is _UNSUPPORTED for item in args):
+            return _UNSUPPORTED
+        return ('type', value.name, elem, size, args)
+    if type(value) is Affine:
+        return ('affine', value.constant, tuple(value.terms))
     if type(value) in (set, frozenset):
         items = []
         for item in value:
@@ -413,12 +414,11 @@ def _checked_facts(function, nodes, binding_ids, local_binding_info, fallback):
             facts.append(('function', key, frozen))
     for node in nodes:
         attrs = node.attrs
-        if _CHECKED_NODE_ATTRS.isdisjoint(attrs):
+        present = _CHECKED_NODE_ATTRS.intersection(attrs)
+        if not present:
             continue
         selected = []
-        for key in _SORTED_CHECKED_NODE_ATTRS:
-            if key not in attrs:
-                continue
+        for key in sorted(present) if len(present) > 1 else present:
             frozen = _freeze(attrs[key], binding_ids=binding_ids, key=key)
             if frozen is _UNSUPPORTED:
                 fallback.add('unsupported checked node attribute: ' + key)
