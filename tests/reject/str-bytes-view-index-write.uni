@@ -1,0 +1,5 @@
+// expect: E110
+fn main() {
+    let s = "abc"
+    view(s)[0] = 65
+}

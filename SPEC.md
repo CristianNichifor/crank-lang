@@ -134,6 +134,17 @@ argument (E103), and the source binding cannot be reassigned while the view is
 live (E172). Indexing traps out of bounds as for any slice. A view of a string
 temporary must be passed directly; binding one needs a named `str` (E171).
 
+`str` bytes are immutable on every backend. A `str` comes only from a literal
+or a runtime failure message that is itself a literal; no operation builds a
+`str` from runtime bytes. Native and Clang Wasm emit C string literals, Direct
+Wasm interns them in its static string pool, and the interpreter keeps an
+immutable string whose views are copies. Every write route through `view(s)` or
+`bytes(s)` is rejected: indexed assignment and `mut` arguments, foreign
+`mut []u8` included (E110), `mut` bindings (E170), `for mut` (E122), and a
+`str` as a `mut []u8` argument (E103). A read-only foreign `[]u8` parameter is
+declared `const uint8_t *`. A function may therefore return a view of a
+read-only `str` parameter.
+
 ### Hash primitives
 
 Four intrinsics exist for hashing and are the only integer operations that

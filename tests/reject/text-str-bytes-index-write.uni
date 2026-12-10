@@ -1,0 +1,6 @@
+// expect: E110
+import core.text.{bytes}
+fn main() {
+    let s = "abc"
+    bytes(s)[0] = 65
+}
