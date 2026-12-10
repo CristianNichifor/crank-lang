@@ -119,6 +119,26 @@ one-unit program; this example is dominated by start-up and says nothing about
 hot-loop inlining. The code point and fmt-ints programs in the table above are
 the comparison still to run (untested).
 
+Edit-loop check, also one run per step, not a benchmark:
+
+```sh
+python3 scripts/release_incremental_compare.py examples/compiler-workload/main.uni \
+    examples/compiler-workload/evaluator.uni \
+    --replace "digest * 131 + value" "digest * 137 + value" -o SCRATCH/compare
+```
+
+| mode        | clean build | unchanged rebuild | body edit rebuild | instructions |
+|-------------|------------:|------------------:|------------------:|-------------:|
+| one unit    | 2.488 s | 0.642 s | 2.413 s | 385,900 |
+| thin cached | 1.305 s | 0.597 s | 0.824 s | 389,401 |
+
+After the body edit LLD reran 1 of the 10 backend jobs. The clean ThinLTO
+build is faster because module objects and backend jobs run in parallel while
+the one unit compiles serially. The 0.9 % instruction difference is on a
+start-up dominated run and needs the hot-loop programs before any conclusion.
+An edit that adds a function changes the common header and so rebuilds every
+module and every backend job, as for debug builds.
+
 ### Call-graph-driven `available_externally` bodies (not implemented)
 
 The emitter knows the call graph. For each module it could emit, beside its
