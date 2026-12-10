@@ -566,7 +566,12 @@ class Interpreter:
         if k == "call": return self.call(n)
         raise Fault("R099", f"Unsupported runtime expression {k}", n.token)
     def binary(self, op, a, b, n):
-        if op in {"/", "%"} and b == 0: raise Fault("R005", "Division by zero", n.token)
+        if op in {"/", "%"} and b == 0:
+            if type(a) is float or type(b) is float:
+                # IEEE 754: Python raises instead of giving an infinity or NaN.
+                if a != a or a == 0: return math.nan
+                return math.copysign(math.inf, a) * math.copysign(1.0, b)
+            raise Fault("R005", "Division by zero", n.token)
         if op in {"<<", ">>"}:
             ty = self.resolve(n.children[0].attrs["resolved"])
             bits = 64 if ty.name == "usize" else int(ty.name[1:])
