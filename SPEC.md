@@ -871,7 +871,12 @@ Collection imports are qualified: `import "core:text"` binds the namespace
 `text` (or the name after `as`), functions are called as `text.from_bytes(b)`
 and types written `text.Text`. `core:` and `base:` resolve only in the bundled
 library, never beside the importer; `base:` admits only the freestanding
-modules. Both import forms may appear in one file and name the same module.
+modules. Every build, under every profile, checks that no function of
+`base:views`, `base:atomic`, `base:iter` or `base:wrapping` reaches an
+intrinsic backed by the OS, libc or the system heap; a violation is E740 with
+the call chain (`CHECKED_BASE_MODULES` in `resource_profile.py`). `base:pool` and
+`base:fixed_buffers` still allocate from the system heap and join the check
+once they take an allocator parameter. Both import forms may appear in one file and name the same module.
 Malformed imports are E290, unknown collections E291, non-base modules E292,
 namespace conflicts and shadowing E293, and a namespace used as a value or an
 unbound namespace E294. Further roots are named with `--collection name=dir` or

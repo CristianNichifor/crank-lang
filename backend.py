@@ -31,8 +31,8 @@ from native_freestanding import (build_freestanding_native, literal_count, prove
 from c_memory_limit import apply_memory_limit
 from os_host import OS_HOST_C, uses_os_host
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
-                              has_wasm_evidence, prepare_freestanding, validate_profile, validate_wasm_memory_pages,
-                              validate_memory_limit, resolve_wasm_memory_pages, memory_limit_pages,
+                              check_base_modules, has_wasm_evidence, prepare_freestanding, validate_profile,
+                              validate_wasm_memory_pages, validate_memory_limit, resolve_wasm_memory_pages, memory_limit_pages,
                               wasm_initial_pages,
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
                               write_profile_evidence)
@@ -125,6 +125,7 @@ class CBackend(NativeBoundsFacts):
         self.provider_enabled = uses_native_providers(self.ir)
         self.profile = profile
         self.reachability = None
+        check_base_modules(self.ir)
         if profile == "freestanding":
             self.ir, self.reachability = prepare_freestanding(self.ir)
         self.arena_enabled = uses_arena(self.ir) or self.provider_enabled

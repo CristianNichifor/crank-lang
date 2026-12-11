@@ -162,7 +162,7 @@ overlap. A design takes new codes only from its own range.
 | E700-E719, W700 | language gaps (`docs/language-gaps`) | E700-E712, E715-E719, W700 | new; E713 and E714 are stored views (D2, `feat/stored-views`) |
 | E713-E714 | stored views (D2, `feat/stored-views`) | E713, E714 | new; with E245 |
 | E720-E739 | kernel suitability (`docs/kernel-suitability`) | E720-E730 | new |
-| E740-E749 | resource profiles | none yet | reserved |
+| E740-E749 | resource profiles | E740 | new; E740 is a `base:` module reaching a hosted intrinsic |
 | E750-E751 | trap handler (`docs/language-gaps` 4.6) | E750, E751 | new; moved from E713-E714 |
 | E760-E769 | atomics (`docs/atomics-design`) | E760-E768 | new |
 | E800-E819 | packages and tooling (D6, `docs/tooling-design`) | E800, E802, E805-E818 | E801, E803 and E804 released to the free pool; E806-E808 take the `crank fix` warnings from E297-E299; E818 warns on a `.uni` source during the `.crk` grace period |

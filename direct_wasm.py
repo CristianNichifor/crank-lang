@@ -18,8 +18,8 @@ from backend_layouts import BackendLayouts
 from wasm_abi import SCALARS, is_aggregate, signature, align, STACK_TOP, MEMORY_PAGES
 from backend_cleanup import DestructionPlans
 from resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
-                              has_wasm_evidence, prepare_freestanding, validate_profile, validate_wasm_memory_pages,
-                              validate_memory_limit, resolve_wasm_memory_pages, memory_limit_pages, static_pages,
+                              check_base_modules, has_wasm_evidence, prepare_freestanding, validate_profile,
+                              validate_wasm_memory_pages, validate_memory_limit, resolve_wasm_memory_pages, memory_limit_pages, static_pages,
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
                               write_profile_evidence)
 import wasm_numeric
@@ -90,6 +90,7 @@ class DirectWasmBackend:
         self.wasm_memory_pages = wasm_memory_pages
         self.memory_limit = memory_limit
         self.reachability = None
+        check_base_modules(self.ir)
         if profile == "freestanding":
             self.ir, self.reachability = prepare_freestanding(self.ir)
         self.arena_enabled = uses_arena(self.ir)

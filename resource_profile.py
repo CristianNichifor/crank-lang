@@ -112,6 +112,86 @@ def _call_chain(parents, name, callee=None):
     return " -> ".join(chain)
 
 
+# base: files that must reach no OS, libc or system-heap intrinsic, by
+# collection name and path from the repository root (docs/COLLECTIONS.md).
+# base:pool and base:fixed_buffers still allocate from the system heap; each
+# joins this table once it takes its storage from an allocator parameter.
+CHECKED_BASE_MODULES = {"base:views": "core/views.crk", "base:atomic": "base/atomic.crk",
+                "base:iter": "base/iter.crk", "base:wrapping": "base/wrapping.crk"}
+PENDING_BASE_MODULES = {"base:pool": "core/pool.crk", "base:fixed_buffers": "core/fixed_buffers.crk"}
+_REGION_INTRINSICS = {"arena_reserve", "arena_remaining", "arena_reset"}
+
+
+def hosted_intrinsics():
+    """Intrinsics backed by the OS, libc or the system heap: what base: may not reach."""
+    return ((_ALLOCATION_INTRINSICS - _REGION_INTRINSICS) | BUFFER_INDEXED_MUTATION_INTRINSICS
+            | BYTEBUF_INTRINSICS | _HOST_INTRINSICS | {"buffer_capacity"})
+
+
+def check_base_modules(ir, base_modules=None):
+    """E740: reject a base: function whose call graph reaches a hosted intrinsic.
+
+    Every build runs it under every profile; a program that compiles no base:
+    function pays one pass over its function table. E740 is the first code of
+    the base-profile block E740-E749."""
+    from pathlib import Path
+    root = Path(__file__).resolve().parent
+    table = CHECKED_BASE_MODULES if base_modules is None else base_modules
+    names = {str((root / path).resolve()): name for name, path in table.items()}
+
+    resolved = {"": None}
+
+    def owner(name):
+        token_file = str(getattr(ir.functions[name].token, "file", "") or "")
+        if token_file not in resolved:
+            resolved[token_file] = names.get(str(Path(token_file).resolve()))
+        return resolved[token_file]
+
+    starts = [name for name in ir.functions if owner(name) is not None]
+    if not starts:
+        return
+    hosted = hosted_intrinsics()
+    # A visit is (function, base module it runs on behalf of); the program
+    # roots come first so a chain starts at the entry point when one calls in.
+    roots = dict.fromkeys([*(["main"] if "main" in ir.functions else []),
+                           *(fn.value for fn in ir.tests), *ir.exports.values()])
+    pending = [(name, owner(name)) for name in roots if name in ir.functions]
+    unrooted = [(name, owner(name)) for name in reversed(starts)]
+    parents = dict.fromkeys(pending)
+    index = 0
+    while index < len(pending) or unrooted:
+        if index == len(pending):
+            # A base function no entry point calls is still checked.
+            visit = unrooted.pop()
+            if visit in parents:
+                continue
+            parents[visit] = None
+            pending.append(visit)
+        visit = pending[index]
+        index += 1
+        name, module = visit
+        nodes = list(reversed(ir.functions[name].children))
+        while nodes:
+            node = nodes.pop()
+            if node.kind == "call":
+                callee, _ = ir.call_parts(node)
+                if callee in ir.functions:
+                    target = (callee, module or owner(callee))
+                    if target not in parents:
+                        parents[target] = visit
+                        pending.append(target)
+                elif module is not None and callee in hosted:
+                    chain = [callee]
+                    while visit is not None:
+                        chain.append(visit[0])
+                        visit = parents[visit]
+                    raise Fault("E740", f"{module} must stay freestanding but reaches hosted intrinsic "
+                                f"{callee}; call chain: {' -> '.join(reversed(chain))}", node.token)
+            nodes.extend(reversed([
+                *expression_children(node), *node.attrs.get("body", ()), *node.attrs.get("else", ()),
+            ]))
+
+
 def has_wasm_evidence(output):
     return (output / PROFILE_ARTIFACT).exists() or (output / MEMORY_ARTIFACT).exists()
 
