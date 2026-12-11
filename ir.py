@@ -221,9 +221,24 @@ class Lowerer:
         else:
             fn = replayed
         self.ir.functions[key] = fn
-        self.pending.append((fn, mapping, replayed is not None))
+        self.pending.append((fn, self._with_associated_types(original, mapping, site), replayed is not None))
         self._record_reuse_recipe(original, mapping, site, key)
         return key
+
+    def _with_associated_types(self, original, mapping, site):
+        """Bind T.Item of each bounded parameter to the type its impl fixes for this instance."""
+        if not mapping or not original.attrs.get("bounds"): return mapping
+        from traits import associated_types, impl_for
+        found = associated_types(self.checker, original)
+        if not found: return mapping
+        mapping = dict(mapping)
+        for name, (param, trait, method) in found.items():
+            impl, bindings = impl_for(self.checker, (trait, method), mapping[param], site or original.token)
+            # A place function (IterMut.item) has left the function table once checked.
+            fn = (self.checker.functions[impl] if impl in self.checker.functions
+                  else self.checker.place_functions[impl][0])
+            mapping[name] = self.subst(fn.attrs["return"], bindings)
+        return mapping
 
     def _record_reuse_recipe(self, original, mapping, site, generated_name):
         if self._function_reuse is None or self._active_source_function is None:

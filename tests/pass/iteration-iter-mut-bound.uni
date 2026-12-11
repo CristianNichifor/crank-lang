@@ -1,0 +1,17 @@
+module main
+import base.iter.{IterMut}
+type Stack(comptime T: Type) { items: Buffer(T), len: usize }
+impl(comptime T: Type) IterMut for Stack(T) {
+    fn start(self: ref Stack(T)) -> usize { return 0 }
+    fn has_item(self: ref Stack(T), cursor: usize) -> bool { return cursor < self.len }
+    fn item(self: mut Stack(T), cursor: usize) -> mut T { return mut self.items[cursor] }
+    fn advance(self: ref Stack(T), cursor: usize) -> usize { return cursor + 1 }
+}
+fn pick(comptime C: Type, c: ref C, z: C.Item) -> C.Item where C: IterMut { return z }
+fn main() -> !void {
+    mut items = try buffer_reserve(i64, 2)
+    try buffer_push(mut items, 1)
+    let stack = Stack(i64) { items: move items, len: 1 }
+    print(pick(Stack(i64), stack, 7))
+    return
+}

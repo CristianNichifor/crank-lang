@@ -1,0 +1,29 @@
+module main
+import core.text.{Text, from_slice, as_bytes}
+fn count(text: ref Text) -> u64 {
+    mut words: u64 = 0
+    mut inside = false
+    let bytes = as_bytes(text)
+    mut cursor: usize = 0
+    while cursor < bytes.len {
+        let b = bytes[cursor]
+        cursor = cursor + 1
+        if b == 32 { inside = false; continue }
+        if !inside { words += 1 }
+        inside = true
+    }
+    return words
+}
+fn run(rounds: usize) -> !u64 {
+    let line = [64]u8 {116, 104, 101, 32, 113, 117, 105, 99, 107, 32, 32, 98, 114, 111, 119, 110, 32, 102, 111, 120, 32, 106, 117, 109, 112, 115, 32, 111, 118, 101, 114, 32, 116, 104, 101, 32, 108, 97, 122, 121, 32, 100, 111, 103, 32, 97, 110, 100, 32, 114, 117, 110, 115, 32, 97, 119, 97, 121, 32, 102, 97, 115, 116, 33}
+    let text = try from_slice(line.view())
+    mut total: u64 = 0
+    mut round: usize = 0
+    while round < rounds {
+        total = (total + count(text)) % 1000003
+        round = round + 1
+    }
+    return total
+}
+export fn verify(rounds: usize) -> u64 { return run(rounds) catch 0 }
+fn main() { print(verify(10)) }

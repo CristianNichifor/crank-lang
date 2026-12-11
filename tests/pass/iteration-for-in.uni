@@ -1,0 +1,61 @@
+trait Iter {
+    type Item
+    type Cursor
+    fn start(self: ref Self) -> Cursor
+    fn has_item(self: ref Self, cursor: Cursor) -> bool
+    fn item(self: ref Self, cursor: Cursor) -> Item
+    fn advance(self: ref Self, cursor: Cursor) -> Cursor
+}
+type Ring { data: [8]i32, len: u64 }
+impl Iter for Ring {
+    fn start(self: ref Ring) -> u64 { return 0 }
+    fn has_item(self: ref Ring, cursor: u64) -> bool { return cursor < self.len }
+    fn item(self: ref Ring, cursor: u64) -> i32 { return self.data[cursor] }
+    fn advance(self: ref Ring, cursor: u64) -> u64 { return cursor + 1 }
+}
+fn sum_for(r: ref Ring) -> i32 {
+    mut total: i32 = 0
+    for x in r {
+        if x == 2 { continue }
+        if x == 7 { break }
+        total += x
+    }
+    return total
+}
+fn sum_hand(r: ref Ring) -> i32 {
+    mut total: i32 = 0
+    mut cursor: u64 = 0
+    while cursor < r.len {
+        let x = r.data[cursor]
+        cursor = cursor + 1
+        if x == 2 { continue }
+        if x == 7 { break }
+        total += x
+    }
+    return total
+}
+type Pair(comptime T: Type) { first: T, second: T }
+impl(comptime T: Type) Iter for Pair(T) {
+    fn start(self: ref Pair(T)) -> u8 { return 0 }
+    fn has_item(self: ref Pair(T), cursor: u8) -> bool { return cursor < 2 }
+    fn item(self: ref Pair(T), cursor: u8) -> T { if cursor == 0 { return self.first } return self.second }
+    fn advance(self: ref Pair(T), cursor: u8) -> u8 { return cursor + 1 }
+}
+type Grid { rows: Ring, scale: i32 }
+fn main() {
+    let r = Ring { data: [8]i32 {1, 2, 3, 4, 5, 6, 7, 8}, len: 8 }
+    print(sum_for(r))
+    print(sum_hand(r))
+    let empty = Ring { data: [8]i32 {0, 0, 0, 0, 0, 0, 0, 0}, len: 0 }
+    print(sum_for(empty))
+    let p = Pair(u64) { first: 40, second: 2 }
+    mut wide: u64 = 0
+    for v in p { wide += v }
+    print(wide)
+    let g = Grid { rows: r, scale: 3 }
+    mut nested: i32 = 0
+    for a in g.rows {
+        for b in p { nested += a * (b as i32) }
+    }
+    print(nested)
+}

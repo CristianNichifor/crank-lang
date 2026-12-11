@@ -1,0 +1,33 @@
+module main
+import base.iter.{IterMut}
+import core.map.{Map, new, add}
+type Stack(comptime T: Type) { items: Buffer(T), len: usize }
+impl(comptime T: Type) IterMut for Stack(T) {
+    fn start(self: ref Stack(T)) -> usize { return 0 }
+    fn has_item(self: ref Stack(T), cursor: usize) -> bool { return cursor < self.len }
+    fn item(self: mut Stack(T), cursor: usize) -> mut T { return mut self.items[cursor] }
+    fn advance(self: ref Stack(T), cursor: usize) -> usize { return cursor + 1 }
+}
+// One generic body, checked as a concrete copy per collection type.
+fn fill(comptime C: Type, c: mut C, z: C.Item) where C: IterMut {
+    for mut x in c { x = z }
+}
+fn main() -> !void {
+    mut items = try buffer_reserve(i64, 2)
+    try buffer_push(mut items, 1)
+    try buffer_push(mut items, 2)
+    mut stack = Stack(i64) { items: move items, len: 2 }
+    fill(Stack(i64), mut stack, 0)
+    print(stack.items[1])
+    fill(Stack(i64), mut stack, 4)
+    print(stack.items[0] + stack.items[1])
+    let word = [2]u8 {97, 98}
+    mut map = try new(i32, 2)
+    try add(i32, mut map, word[0..1], 1)
+    try add(i32, mut map, word[0..2], 2)
+    fill(Map(i32), mut map, 9)
+    mut total: i32 = 0
+    for entry in map { total += entry.value }
+    print(total)
+    return
+}

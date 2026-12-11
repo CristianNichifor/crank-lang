@@ -529,7 +529,9 @@ class CBackend(NativeBoundsFacts):
                 elif k == StepKind.BORROW:
                     originals[i] = values[i] = self.borrow(operands[i])
                 elif k == StepKind.MUTABLE_PLACE:
-                    originals[i] = values[i] = self.place(operands[i])
+                    # A mutable subslice is a fresh descriptor over the base's storage.
+                    subslice = operands[i].kind == "slice" and step.target_type.name == "slice"
+                    originals[i] = values[i] = self.expr(operands[i]) if subslice else self.place(operands[i])
                 elif k == StepKind.CAPTURE_ADDRESS:
                     ptr = self.fresh("ptr")
                     self.line(f"{self.ctype(step.target_type)} *{ptr} = &({values[i]});")

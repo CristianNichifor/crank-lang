@@ -1,0 +1,15 @@
+// expect: E245
+type Writer {
+    out: mut []u8,
+    at: usize,
+}
+type Cursor {
+    text: []u8,
+    at: usize,
+}
+fn swap(a: []u8, b: []u8) -> usize {
+    mut c = Cursor {text: a, at: 0}
+    c.text = b
+    return c.at
+}
+fn main() -> i32 { return 0 }

@@ -1,0 +1,4 @@
+// expect: E392
+import base.iter.{Iter}
+fn first(comptime T: Type, c: ref T, fallback: T.Element) -> T.Element where T: Iter { return fallback }
+fn main() { }

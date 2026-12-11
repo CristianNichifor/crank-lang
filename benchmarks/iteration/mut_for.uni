@@ -1,0 +1,33 @@
+trait IterMut {
+    type Item
+    type Cursor
+    fn start(self: ref Self) -> Cursor
+    fn has_item(self: ref Self, cursor: Cursor) -> bool
+    fn item(self: mut Self, cursor: Cursor) -> mut Item
+    fn advance(self: ref Self, cursor: Cursor) -> Cursor
+}
+type Ring { data: [64]i32, len: u64 }
+impl IterMut for Ring {
+    fn start(self: ref Ring) -> u64 { return 0 }
+    fn has_item(self: ref Ring, cursor: u64) -> bool { return cursor < self.len }
+    fn item(self: mut Ring, cursor: u64) -> mut i32 { return mut self.data[cursor] }
+    fn advance(self: ref Ring, cursor: u64) -> u64 { return cursor + 1 }
+}
+fn bump(r: mut Ring) {
+    for mut x in r {
+        if x == 32 { continue }
+        x = (x + 7) % 97
+    }
+}
+export fn verify(rounds: usize) -> u64 {
+    mut r = Ring { data: [64]i32 {0, 37, 74, 14, 51, 88, 28, 65, 5, 42, 79, 19, 56, 93, 33, 70, 10, 47, 84, 24, 61, 1, 38, 75, 15, 52, 89, 29, 66, 6, 43, 80, 20, 57, 94, 34, 71, 11, 48, 85, 25, 62, 2, 39, 76, 16, 53, 90, 30, 67, 7, 44, 81, 21, 58, 95, 35, 72, 12, 49, 86, 26, 63, 3}, len: 64 }
+    mut total: u64 = 0
+    mut round: usize = 0
+    while round < rounds {
+        bump(mut r)
+        total = (total + (r.data[5] as u64)) % 1000003
+        round = round + 1
+    }
+    return total
+}
+fn main() { print(verify(10)) }

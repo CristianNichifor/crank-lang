@@ -550,17 +550,25 @@ class ModuleLoader:
             for c in n.attrs.get("fields", {}).values(): bind_namespace_members(c)
         trait_scope, trait_checks = self._resolve_traits(program, index, entry, decls, renamed, imported, mapping, public)
         trait_ids = tuple(sorted(trait_scope.values()))
+        # for-in over a user type resolves the Iter trait this module can see.
+        iter_ids = tuple(trait for trait in trait_ids if trait.split("__", 1)[-1] in {"Iter", "IterMut"})
+        # Importing IterMut alone must not hide Iter from read-only for loops,
+        # which resolved it with no import before IterMut existed.
+        siblings = {trait[:-len("IterMut")] + "Iter" for trait in iter_ids if trait.endswith("__IterMut")}
+        iter_ids = tuple(sorted(set(iter_ids) | {trait for trait in siblings if trait in self.trait_table}))
         def ty(t, context, parameters, strict=False, argument=False):
             if not isinstance(t,Ty): return t
-            if "." in t.name:
+            if "." in t.name and t.name.split(".")[0] not in parameters:
                 namespace, member = t.name.split(".", 1)
                 name = qualified(namespace, member, context.token)
                 known = True
             else:
+                # T.Item, an associated type of a type parameter, stays as written.
                 name = t.name if t.name in parameters else mapping.get(t.name, t.name)
                 known = (t.name in parameters or t.name in mapping or t.name in TYPES | {"IO"}
                          or t.elem is not None or t.name in resolved_symbols
-                         or t.name in RAW_POINTER_TYPES or t.name in {"Opaque", "CFn"})
+                         or t.name in RAW_POINTER_TYPES or t.name in {"Opaque", "CFn"}
+                         or t.name.split(".")[0] in parameters)
             if not known and (strict or argument or t.args):
                 code = "E130" if argument or t.args else "E102"
                 self.error(code, f"Unknown type {t.name} in this module", context.token)
@@ -595,6 +603,8 @@ class ModuleLoader:
                 strict = True
             elif n.kind == "fn":
                 parameters = {param.value for param in n.attrs["params"] if param.attrs["comptime"]}
+                # A trait's associated types are names of its signatures only.
+                parameters |= set(n.attrs.get("trait_types", ()))
                 strict = not entry or any(param.attrs["comptime"] and param.attrs["type"] == Ty("Type")
                                           for param in n.attrs["params"])
             if strict and n.kind == "record" and "instance_type" not in n.attrs and (
@@ -611,6 +621,7 @@ class ModuleLoader:
             if strict and not entry and n.kind == "with" and n.value not in mapping and n.value != "IO":
                 self.error("E102", f"Unknown context {n.value} in this module", n.token)
             if n.kind == "arm": n.attrs["enum"] = mapping.get(n.attrs["enum"],n.attrs["enum"])
+            if n.kind == "for" and iter_ids: n.attrs["trait_scope"] = iter_ids
             if n.kind == "call":
                 callee, *arguments = n.children
                 if callee.kind == "name" and callee.value in resolved_symbols:
@@ -699,10 +710,13 @@ class ModuleLoader:
                 if entry and n.attrs.get("export"): n.attrs["public_name"]=original
                 if not entry: n.attrs["export"]=False
             if n.kind not in {"module","import"}: self.units.append(n)
-        from traits import _shape, impl_parameters, impl_self_type
+        from traits import _shape, conforms, impl_parameters, impl_self_type
+        associated = {}
         for method, dispatcher, trait in trait_checks:
             self_type = impl_self_type(method)
-            if _shape(method, self_type, len(impl_parameters(method))) != _shape(dispatcher, self_type, 1):
+            bound = associated.setdefault((method.attrs["trait_impl"][0], str(self_type)), {})
+            if not conforms(_shape(method, self_type, len(impl_parameters(method))), _shape(dispatcher, self_type, 1),
+                            dispatcher.attrs.get("trait_types", ()), bound):
                 self.error("E221", f"{method.attrs['trait_impl'][1]} does not match the signature in trait {trait}", method.token)
         self.active.pop()
         return public

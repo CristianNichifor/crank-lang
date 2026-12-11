@@ -111,8 +111,10 @@ Mutable parameter exclusivity: for the duration of a call, the storage of a
 `mut` argument is reachable only through that parameter. No other argument of
 the call shares its root (E112, `Checker.call` in `frontend.py`, including roots
 nested in argument expressions and the `using` context), no read-only view of the
-root is live (E172), views cannot be stored in records or mutable bindings (E120,
-E170), and there are no mutable globals. Backends rely on this: Direct Wasm
+root is live (E172), views cannot be stored in mutable bindings (E170) or
+in records except as view fields borrowed from named slice or array bindings,
+pinned while the record is live and returned only when they borrow read-only
+slice parameters (E120, E245, E713, E714, E715; docs/STORED-VIEWS.md), and there are no mutable globals. Backends rely on this: Direct Wasm
 keeps a scalar `mut` parameter in a local and writes it back only around calls
 that lend it and before returning; emitted C declares scalar `mut` parameters
 `restrict`. A trap aborts the program, so a value not yet written back is never
@@ -369,8 +371,12 @@ pointee; scalar arithmetic/inspection can copy scalar values. Mutation and owner
 transfer through a reference are rejected. Whole `!ref T` printing and equality
 are rejected; no pointer identity API is defined. References cannot be stored in
 records, arrays, buffers or arbitrary enum payloads or passed as generic storage
-type arguments. Nested reference wrappers, mutable results and public reference
-exports are excluded. The sole borrowed error payload is one `!ref T` wrapper.
+type arguments. Nested reference wrappers and public reference exports are excluded. A
+mutable result is a place function, `fn f(c: mut C, i: usize) -> mut T { return mut PLACE }`,
+rooted at its one `mut` parameter and used only as `let x = mut f(mut c, i)`
+(E393-E397, docs/ITERATION.md). It may take compile-time type parameters, as a
+generic impl's methods do; each call binds them from the borrowed argument's
+type, and an explicit type argument that differs is E103. The sole borrowed error payload is one `!ref T` wrapper.
 A bare reference extraction with no possible successful backing is conservatively
 E171, even if a failure-only helper would always propagate an error.
 
@@ -1211,4 +1217,24 @@ impl requires one for its type constructor, and each use proves the supertrait
 for its own type arguments (E223). A trait may not be its own supertrait,
 directly or through others (E230).
 
-Not provided yet: trait parameters, `= derive`, bounds on data declarations and `dyn`. See docs/TRAITS-DESIGN.md.
+A trait body may declare associated types: `type Item`. The name stands for
+one type per impl in that trait's signatures; the impl fixes it by the type it
+writes there, and two uses that differ are E221.
+
+`for item in PLACE` over a type that implements the trait named `Iter`
+(`start`, `has_item`, `item`, `advance` over an explicit cursor value) is
+rewritten to a `while` loop of qualified trait calls before IR emission.
+`PLACE` is a name or field path (E390 for a temporary, E391 for `for mut`), and
+its root binding can be read but not changed or moved inside the body (E112).
+An item typed `ref T` is a scoped alias into the collection. A type without an
+impl is E223. `for mut item in PLACE` uses the trait named `IterMut`, whose `item`
+returns `mut Item`. Both traits live in `base.iter`, which also implements `Iter`
+for `Buffer(T)` so a buffer satisfies `T: Iter`; `core.map` implements both
+(`for mut` yields each value, never a key).
+
+A function bounded by `where T: Iter` may name the trait's associated types as
+`T.Item`; each instance binds them from the impl for its `T`. A name the bounds
+do not declare is E392. See docs/ITERATION.md.
+
+Not provided yet: trait parameters, associated types of a concrete type,
+`= derive`, bounds on data declarations and `dyn`. See docs/TRAITS-DESIGN.md.

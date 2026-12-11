@@ -27,7 +27,8 @@ class Origins:
         self.ir = ir
         self.info = ir.binding_info
         self.summaries = {name: set() for name, fn in ir.functions.items()
-                          if fn.attrs["return"].name == "slice" or borrowed_type(fn.attrs["return"])}
+                          if fn.attrs["return"].name == "slice" or borrowed_type(fn.attrs["return"])
+                          or self.view_record(fn.attrs["return"])}
         self.enforce = False
         self.views = {}
         self.live = set()
@@ -37,6 +38,12 @@ class Origins:
 
     def fail(self, code, message, node):
         raise Fault(code, message, node.token)
+
+    def view_record(self, ty):
+        """A record with a []T field (docs/STORED-VIEWS.md): its origins are its views'."""
+        decl = self.ir.records.get(ty.name) if getattr(ty, "name", None) else None
+        return (decl is not None and decl.kind == "type"
+                and any(f.attrs["type"].name == "slice" for f in decl.children))
 
     def place_identity(self, node):
         while node.kind in {"member", "index", "slice", "enum_borrow", "prefix", "deref"}:
@@ -97,10 +104,13 @@ class Origins:
         if self.enforce and identity in self.redirects and not self.redirects[identity][1]:
             self.fail("E172", "Cannot write through a slice redirected to read-only backing", node)
 
-    def loans(self):
+    def loans(self, through=None):
         result = set(self.forced_loans)
         for identity in self.live & self.active:
-            if identity in self.views and not self.info[identity]["mutable"] and identity not in self.parents:
+            if identity == through: continue
+            # A view-carrying record pins its sources whether or not its
+            # scalar fields are mutable; writes through the record itself pass.
+            if identity in self.views and (identity in self.view_records or not self.info[identity]["mutable"]) and identity not in self.parents:
                 result.update(self.views[identity])
             if identity in self.redirects:
                 roots, writable = self.redirects[identity]
@@ -115,7 +125,10 @@ class Origins:
 
     def check_write(self, roots, borrowed, exclusive, node):
         self.check_iteration_access(roots, node)
-        if self.enforce and roots & (self.loans() | borrowed | exclusive):
+        through = self.place_identity(node)
+        if self.enforce and any(roots & self.views[r] for r in self.live & self.active & self.view_records if r != through):
+            self.fail("E715", "Cannot mutate storage borrowed by a live view-carrying record", node)
+        if self.enforce and roots & (self.loans(self.place_identity(node)) | borrowed | exclusive):
             names = [self.info[r]["name"] for r in sorted(roots) if r >= 0]
             self.fail("E172", f"Cannot mutate or move {', '.join(names) or 'storage'} while a read-only view or argument is live", node)
 
@@ -167,6 +180,12 @@ class Origins:
             return {UNSAFE_BLOCK}
         if node.attrs.get("resolved") and node.attrs["resolved"].name in {"array", "buffer"}:
             return {TEMPORARY}
+        if kind == "record" and self.view_record(node.attrs["resolved"]):
+            roots = set()
+            for field in self.ir.records[node.attrs["resolved"].name].children:
+                found = self.expression(node.attrs["fields"][field.value], borrowed, exclusive)
+                if field.attrs["type"].name == "slice": roots |= found
+            return roots or {TEMPORARY}
         if kind == "record":
             return {TEMPORARY}
         return set()
@@ -365,6 +384,9 @@ class Origins:
                     self.bind_alias(node, roots)
                 elif node.attrs["resolved"].name == "slice" or borrowed_type(node.attrs["resolved"]):
                     self.bind_origins(node, roots)
+                elif self.view_record(node.attrs["resolved"]):
+                    self.bind_origins(node, roots)
+                    self.view_records.add(node.attrs["binding"])
                 elif node.attrs["resolved"].name == "Arena" and roots:
                     # Retain backing storage without treating Arena operations
                     # as reads/writes through an ordinary byte-view descriptor.
@@ -391,7 +413,10 @@ class Origins:
                     self.expression(right)
             elif node.kind == "return":
                 roots = self.expression(node.children[0]) if node.children else set()
-                if self.function.attrs["return"].name == "slice" or borrowed_type(self.function.attrs["return"]):
+                if self.view_record(self.function.attrs["return"]) and self.enforce and any(
+                        root < 0 or not self.returned_parameter(root, self.info[root]) for root in roots):
+                    self.fail("E713", "A returned view-carrying record may borrow only from read-only slice parameters", node)
+                if self.function.attrs["return"].name == "slice" or borrowed_type(self.function.attrs["return"]) or self.view_record(self.function.attrs["return"]):
                     if roots or self.function.attrs["return"].name != "error": self.validate_view(roots, node, returned=True)
                     self.returned.update(roots)
                 self.check_defers(0)
@@ -437,6 +462,7 @@ class Origins:
         self.function = function
         self.readonly_parameters = {p.attrs['binding'] for p in function.attrs['params'] if p.attrs.get('readonly')}
         self.views = {}
+        self.view_records = set()
         self.returned = set()
         self.forced_loans = set()
         self.active = set()

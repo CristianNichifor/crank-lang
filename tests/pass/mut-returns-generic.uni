@@ -1,0 +1,17 @@
+module main
+type Stack(comptime T: Type) { items: Buffer(T) }
+fn at(comptime T: Type, s: mut Stack(T), i: usize) -> mut T { return mut s.items[i] }
+fn bump(s: mut Stack(i32), i: usize) {
+    let x = mut at(i32, mut s, i)
+    x = x + 40
+}
+fn main() -> !void {
+    mut items = try buffer_reserve(i32, 2)
+    try buffer_push(mut items, 1)
+    try buffer_push(mut items, 2)
+    mut s = Stack(i32) { items: move items }
+    bump(mut s, 1)
+    print(s.items[0])
+    print(s.items[1])
+    return
+}

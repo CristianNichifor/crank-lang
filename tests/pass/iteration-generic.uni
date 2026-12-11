@@ -1,0 +1,42 @@
+module main
+import base.iter.{Iter}
+type Ring { data: [8]i32, len: u64 }
+impl Iter for Ring {
+    fn start(self: ref Ring) -> u64 { return 0 }
+    fn has_item(self: ref Ring, cursor: u64) -> bool { return cursor < self.len }
+    fn item(self: ref Ring, cursor: u64) -> i32 { return self.data[cursor] }
+    fn advance(self: ref Ring, cursor: u64) -> u64 { return cursor + 1 }
+}
+fn length(comptime T: Type, c: ref T) -> u64 where T: Iter {
+    mut n: u64 = 0
+    for x in c { n += 1 }
+    return n
+}
+fn last(comptime T: Type, c: ref T, fallback: T.Item) -> T.Item where T: Iter {
+    mut found: T.Item = fallback
+    for x in c { found = x }
+    return found
+}
+type Stack(comptime T: Type) { items: Buffer(T) }
+impl(comptime T: Type) Iter for Stack(T) {
+    fn start(self: ref Stack(T)) -> usize { return 0 }
+    fn has_item(self: ref Stack(T), cursor: usize) -> bool { return cursor < self.items.len }
+    fn item(self: ref Stack(T), cursor: usize) -> ref T { return ref self.items[cursor] }
+    fn advance(self: ref Stack(T), cursor: usize) -> usize { return cursor + 1 }
+}
+fn twice(comptime U: Type, c: ref U) -> u64 where U: Iter { return length(U, c) * 2 }
+fn main() -> !void {
+    let r = Ring { data: [8]i32 {1, 2, 3, 4, 5, 6, 7, 8}, len: 5 }
+    print(length(Ring, r))
+    print(last(Ring, r, -1))
+    print(twice(Ring, r))
+    mut items = try buffer_reserve(u32, 2)
+    try buffer_push(mut items, 7)
+    try buffer_push(mut items, 9)
+    let s = Stack(u32) { items: move items }
+    print(length(Stack(u32), s))
+    mut sum: u32 = 0
+    for v in s { sum += v }
+    print(sum)
+    return
+}
