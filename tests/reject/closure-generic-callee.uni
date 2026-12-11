@@ -1,7 +1,7 @@
 // expect: E233
 fn each(comptime N: usize, items: [N]i32, f: ref fn(i32)) { for x in items { f(x) } }
 fn main() {
-    let items = [2]i32{1, 2}
+    let items = [2]i32 {1, 2}
     let k: i32 = 3
     each(2, items, fn [copy k](x: i32) { print("g", x * k) })
 }

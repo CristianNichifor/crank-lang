@@ -1,6 +1,6 @@
 // expect: E234
 fn each(items: []i32, f: ref fn(i32)) { for x in items { f(x) } }
 fn main() {
-    let items = [2]i32{1, 2}
+    let items = [2]i32 {1, 2}
     each(items[0..2], fn [](x: i64) { print(x) })
 }
