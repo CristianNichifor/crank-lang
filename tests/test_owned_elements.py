@@ -46,20 +46,20 @@ export fn probe()->usize {return run() catch 0}
 
 # Group-by over core.owned_list: one key lookup per row, then the group's
 # counter and member buffer are updated in place through the element.
-GROUP_BY = '''import core.owned_list.{List,with_capacity,push}
+GROUP_BY = '''import "core:owned_list"
 type Group { key: u8, count: i32, members: Buffer(u8) }
-fn find(groups: ref List(Group), key: u8)->usize {
+fn find(groups: ref owned_list.List(Group), key: u8)->usize {
     mut i:usize=0
     while i<groups.storage.len { if groups.storage[i].key==key { return i } i+=1 }
     return i
 }
 fn run()->!i32 {
-    mut groups=try with_capacity(Group,2)
+    mut groups=try owned_list.with_capacity(Group,2)
     mut row:u8=0
     while row<20 {
         let key=row%3
         let at=find(groups,key)
-        if at==groups.storage.len { try push(Group,mut groups,Group{key:key,count:0,members:try buffer_reserve(u8,8)}) }
+        if at==groups.storage.len { try owned_list.push(Group,mut groups,Group{key:key,count:0,members:try buffer_reserve(u8,8)}) }
         groups.storage[at].count+=1
         try buffer_push(mut groups.storage[at].members,row)
         row+=1
