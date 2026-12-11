@@ -1,0 +1,3 @@
+// expect: E204
+import "core:text"
+fn main() { print(text.missing(1)) }
