@@ -53,7 +53,7 @@ storage may be larger, so `live_allocations()` may rise. The next insert retries
 rescanning each entry once, so a table that cannot grow pays that scan on every
 insert; insertion itself still succeeds. At the maximum size growth is skipped.
 
-Bucket slabs grow geometrically (4, then doubling) with one exact retry only
+Bucket slabs grow geometrically (8, then doubling; 4 first for the `_in` inserts) with one exact retry only
 when the larger request fails.
 
 Lookups take the map as `mut`, an exclusive borrow, so they cannot overlap

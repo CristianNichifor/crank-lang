@@ -91,7 +91,7 @@ export fn get_key_ref(comptime V: Type, map: ref Map(V), key: []u8) -> !ref core
 
 // Doubles the bucket count in place. Invariants: buckets at index >= active are
 // empty and unreachable, the outer buffer holds at most 2 * active buckets, and a
-// target bucket reserves the capacity it needs, at least four entries when it
+// target bucket reserves the capacity it needs, at least eight entries when it
 // receives any (a repeat request for the same need does not grow again). A failed attempt costs one hash scan per entry
 // and is retried by the next insert, so a persistently failing table pays that
 // scan on every insert until growth succeeds; correctness is unaffected. Passes 1-2 only reserve capacity and are
@@ -117,7 +117,7 @@ fn rehash(comptime V: Type, map: mut Map(V)) -> !void {
         // A non-empty target takes the insert path's first capacity, so its
         // next insert does not reallocate the slab it just received.
         mut room = moving
-        if moving > 0 and moving < 4 { room = 4 }
+        if moving > 0 and moving < 8 { room = 8 }
         try buffer_grow(mut map.buckets[i + n].items, room)
         i += 1
     }
@@ -164,8 +164,8 @@ fn append(comptime V: Type, map: mut Map(V), h: u64, key: []u8, value: V) -> !vo
     let capacity = buffer_capacity(map.buckets[b].items)
     if length == capacity {
         // Geometric growth, then one exact retry only when it asks for more.
-        mut target: usize = 4
-        if capacity >= 4 and capacity <= 9223372036854775807 { target = capacity * 2 }
+        mut target: usize = 8
+        if capacity >= 8 and capacity <= 9223372036854775807 { target = capacity * 2 }
         if length == 18446744073709551615 { return fail("map too large") }
         let exact = length + 1
         if target > exact {
