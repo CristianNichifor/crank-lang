@@ -1,0 +1,4 @@
+// expect: E141
+import core.host.{Host, Stream, take_stdout}
+fn forge(a: Stream, b: Stream, c: Stream) -> Host { return Host { stdin: move a, stdout: move b, stderr: move c } }
+fn main() {}
