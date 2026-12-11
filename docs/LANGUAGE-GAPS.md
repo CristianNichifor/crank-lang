@@ -221,9 +221,9 @@ as of `origin/dev` 26269ac, 2026-12-11.
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
-| Distinct newtypes | Only the one-private-field record convention (4.4, SPEC.md:542-546); no `distinct` form | **NONE** (4.4 gives the convention only) | E3 (raised from L) |
-| Enforced capability effects | `function_effects.py` is informational: its docstring says it certifies neither purity nor optimization safety, and `uni.py` only reports it | **NONE** | E3, part of phase 2 |
-| `DirCap` / `openat` handles and a parsed `Path` type | Only `docs/TOOLING-DESIGN.md` mentions `DirCap` or `openat`; `Host.files` takes a path as `[]u8` (SPEC.md:669-671) | `docs/TOOLING-DESIGN.md` | X3, with file I/O |
+| Distinct newtypes | Only the one-private-field record convention (4.4, SPEC.md:542-546); no `distinct` form | `docs/DISTINCT-TYPES-DESIGN.md` (proposal; replaces the 4.4 convention) | E3 (raised from L) |
+| Enforced capability effects | `function_effects.py` is informational: its docstring says it certifies neither purity nor optimization safety, and `uni.py` only reports it | `docs/CAPABILITY-EFFECTS-DESIGN.md` (proposal) | E3, part of phase 2 |
+| `DirCap` / `openat` handles and a parsed `Path` type | No merged design; `Host.files` takes a path as `[]u8` (SPEC.md:669-671); an earlier openat sketch is on `docs/design-stdlib` (STDLIB-DESIGN.md) | `docs/CAPABILITY-EFFECTS-DESIGN.md` (proposal) | X3, with file I/O |
 | Typed interpolation builders (`SqlQuery`, `ShellCmd`, `HtmlTemplate`) | none; strings are the only builder input | **NONE**; needs distinct newtypes and traits (#85) | L |
 | Scoped `unsafe(...)` | `unsafe { }` is one unconditional block (SPEC.md:1019-1021) | extends `docs/UNSAFE-MODEL-DESIGN.md` | L |
 | Uninitialised read buffers for I/O | `read_stream` and `read_file` allocate and fill (SPEC.md:661-691); no uninitialised buffer type | **NONE**; with phase 2 I/O | X2 |
