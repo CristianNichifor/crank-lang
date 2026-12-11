@@ -1,0 +1,236 @@
+"""Guards that prove index < len drop the native element check; others keep it."""
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+SOURCE = """module tests.native_bounds_facts
+
+fn count_spaces(source: []u8) -> usize {
+    mut pos: usize = 0
+    mut count: usize = 0
+    while pos < source.len {
+        if source[pos] == 32 { count += 1 }
+        pos += 1
+    }
+    return count
+}
+
+fn skip_digits(source: []u8, from: usize) -> usize {
+    mut pos = from
+    while pos < source.len and source[pos] >= 48 and source[pos] <= 57 { pos += 1 }
+    return pos
+}
+
+fn byte_or_zero(source: []u8, at: usize) -> u8 {
+    if at >= source.len { return 0 }
+    return source[at]
+}
+
+fn pair_sum(source: []u8, at: usize) -> u8 {
+    if at + 1 < source.len { return source[at] + source[at + 1] }
+    return 0
+}
+
+fn stepped(source: []u8) -> u8 {
+    mut pos: usize = 0
+    mut last: u8 = 0
+    while pos < source.len {
+        pos += 1
+        if pos < 3 { last = source[pos] }
+    }
+    return last
+}
+
+fn checked_once(source: []u8, at: usize) -> u8 {
+    if source[at] != 49 { return source[at] }
+    let again = source[at]
+    return again
+}
+
+fn is_space(byte: u8) -> bool { return byte == 32 }
+
+fn bump(at: mut usize) { at += 7 }
+
+fn copied_index(source: []u8) -> usize {
+    mut pos: usize = 0
+    mut seen: usize = 0
+    while pos < source.len {
+        let begin = pos
+        if is_space(source[pos]) { seen += begin }
+        pos += 1
+    }
+    return seen
+}
+
+fn lent_index(source: []u8) -> u8 {
+    mut pos: usize = 0
+    mut last: u8 = 0
+    while pos < source.len {
+        bump(mut pos)
+        if pos < 3 { last = source[pos] }
+        pos += 1
+    }
+    return last
+}
+
+fn until_space(source: []u8) -> usize {
+    mut pos: usize = 0
+    mut total: usize = 0
+    while true {
+        if pos >= source.len { break }
+        if source[pos] == 32 { break }
+        total += source[pos] as usize
+        pos += 1
+    }
+    return total
+}
+
+fn else_exit(source: []u8, at: usize) -> u8 {
+    if at < source.len { } else { return 0 }
+    return source[at]
+}
+
+fn else_moves(source: []u8, at: usize) -> u8 {
+    mut pos = at
+    if pos < source.len { pos += 1 } else { return 0 }
+    return source[pos]
+}
+
+fn stepped_pair(source: []u8, at: usize) -> u8 {
+    mut pos = at
+    if pos + 2 < source.len {
+        pos += 1
+        let first = source[pos]
+        pos += 1
+        return first + source[pos]
+    }
+    return 0
+}
+
+fn overstepped(source: []u8, at: usize) -> u8 {
+    mut pos = at
+    if pos + 1 < source.len {
+        pos += 2
+        return source[pos]
+    }
+    return 0
+}
+
+fn third_after(source: []u8, at: usize) -> u8 {
+    if at > source.len { return 0 }
+    let rest = source.len - at
+    if 2 < rest { return source[at + 2] }
+    return 0
+}
+
+fn fixed_sum(values: [4]i32) -> i32 {
+    mut sum = 0
+    mut i: usize = 0
+    while i < 4 { sum += values[i]  i += 1 }
+    return sum + values[3]
+}
+
+fn fixed_beyond(values: [4]i32) -> i32 {
+    mut sum = 0
+    mut i: usize = 0
+    while i < 5 { if i < 3 { sum += values[i + 1] }  i += 1 }
+    return sum
+}
+
+fn fixed_unguarded(values: [4]i32, at: usize) -> i32 { return values[at] }
+
+fn after_loop(source: []u8, limit: usize) -> u8 {
+    mut i = limit
+    while i >= source.len { i -= 1 }
+    return source[i]
+}
+
+fn after_broken_loop(source: []u8, limit: usize) -> u8 {
+    mut i = limit
+    while i >= source.len { if i == 100 { break }  i -= 1 }
+    return source[i]
+}
+
+fn unproven(source: []u8, at: usize) -> u8 {
+    return source[at]
+}
+
+fn main() -> !i32 {
+    let text = [6]u8 {49, 50, 32, 51, 32, 52}
+    print(count_spaces(text), skip_digits(text, 0), byte_or_zero(text, 9), pair_sum(text, 0), stepped(text))
+    print(checked_once(text, 0), checked_once(text, 1))
+    print(copied_index(text), lent_index(text))
+    print(until_space(text), else_exit(text, 1), else_exit(text, 6), else_moves(text, 0))
+    print(stepped_pair(text, 0), stepped_pair(text, 3), overstepped(text, 0))
+    print(third_after(text, 3), third_after(text, 4))
+    let numbers = [4]i32 {1, 2, 3, 4}
+    print(fixed_sum(numbers), fixed_beyond(numbers), fixed_unguarded(numbers, 2))
+    print(after_loop(text, 9), after_broken_loop(text, 9))
+    print(unproven(text, 7))
+    return 0
+}
+"""
+
+PROVEN = ('count_spaces', 'skip_digits', 'byte_or_zero', 'pair_sum')
+CHECKED = ('stepped', 'checked_once')
+LATER = ('is_space', 'bump', 'copied_index', 'lent_index', 'until_space', 'else_exit', 'else_moves', 'stepped_pair', 'overstepped', 'third_after', 'fixed_sum', 'fixed_beyond', 'fixed_unguarded', 'after_loop', 'after_broken_loop', 'unproven')
+
+
+def function_bodies(emitted, names):
+    """Map each source function, in declaration order, to its C body."""
+    bodies = re.findall(r'u_function_(\d+)\([^;{]*\)\n\{(.*?)\n\}\n', emitted, re.S)
+    by_index = {int(index): body for index, body in bodies}
+    return {name: by_index[i] for i, name in enumerate(names)}
+
+
+@unittest.skipUnless(shutil.which('clang'), 'Clang is required')
+class NativeBoundsFactsTests(unittest.TestCase):
+    def test_guarded_reads_skip_the_check_and_unproven_reads_trap(self):
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp, 'bounds.uni')
+            source.write_text(SOURCE)
+            out = Path(tmp, 'out')
+            subprocess.run([sys.executable, str(ROOT / 'uni.py'), 'build', '--target', 'native',
+                            '--native-artifact', 'exe', '-o', str(out), str(source)],
+                           check=True, capture_output=True, timeout=120)
+            emitted = (out / 'module.c').read_text()
+            bodies = function_bodies(emitted, PROVEN + CHECKED + LATER)
+            for name in PROVEN:
+                with self.subTest(name=name):
+                    self.assertNotIn('uni_index(', bodies[name])
+                    self.assertIn('.data[(uni_u64)', bodies[name])
+            # Copying the index or passing it by value keeps the fact;
+            # lending it with mut drops it.
+            self.assertNotIn('uni_index(', bodies['copied_index'])
+            # An exit in either branch proves the condition's outcome after it.
+            self.assertNotIn('uni_index(', bodies['until_space'])
+            self.assertNotIn('uni_index(', bodies['else_exit'])
+            # A constant step keeps what remains of the guard's slack.
+            self.assertNotIn('uni_index(', bodies['stepped_pair'])
+            # `let rest = s.len - i` bounds `i + k` through `k < rest`.
+            self.assertNotIn('uni_index(', bodies['third_after'])
+            # A fixed array needs a literal or a guard below its size; i < 3
+            # bounds i + 1 below 4, while i < 5 alone does not.
+            self.assertNotIn('uni_index(', bodies['fixed_sum'])
+            self.assertNotIn('uni_index(', bodies['fixed_beyond'])
+            # A loop without break leaves only through a failed condition.
+            self.assertNotIn('uni_index(', bodies['after_loop'])
+            for name in CHECKED + ('lent_index', 'else_moves', 'overstepped', 'fixed_unguarded', 'after_broken_loop', 'unproven'):
+                with self.subTest(name=name):
+                    self.assertIn('uni_index(', bodies[name])
+            # The first read is checked; the two later reads reuse its check.
+            self.assertEqual(bodies['checked_once'].count('uni_index('), 1)
+            self.assertEqual(bodies['checked_once'].count('.data[(uni_u64)'), 2)
+            run = subprocess.run([str(out / 'program')], capture_output=True, timeout=60)
+            self.assertEqual(run.stdout, b'2 2 0 99 32\n49 50\n6 0\n99 50 0 50\n82 84 32\n52 0\n14 9 3\n52 52\n')
+            self.assertNotEqual(run.returncode, 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

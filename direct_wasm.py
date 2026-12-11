@@ -815,6 +815,13 @@ class FunctionEmitter:
     def loop_condition(self, node):
         return self.expr(node)
 
+    def enter_branch(self, n, holds):
+        """Hook before the then-branch (holds) or else-branch of the if `n`; returns state for leave_branch."""
+        return None
+
+    def leave_branch(self, state):
+        """Hook after a branch entered with enter_branch."""
+
     def block(self, body):
         previous = self.env.copy()
         ranges = dict(self.__dict__.setdefault("slot_ranges", {}))
@@ -950,9 +957,14 @@ class FunctionEmitter:
             narrowed = self.branch_range(n.children[0])
             if narrowed is not None:
                 self.slot_ranges = {**outer, narrowed[0]: narrowed[1]}
+            facts = self.enter_branch(n, True)
             code += self.block(n.attrs["body"])
+            self.leave_branch(facts)
             self.slot_ranges = outer
-            if n.attrs["else"]: code += OP["else"] + self.block(n.attrs["else"])
+            if n.attrs["else"]:
+                facts = self.enter_branch(n, False)
+                code += OP["else"] + self.block(n.attrs["else"])
+                self.leave_branch(facts)
             self.labels.pop()
             return code + OP["end"]
         if k == "while":

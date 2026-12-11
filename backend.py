@@ -20,6 +20,7 @@ from backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constr
                               plan_call, plan_assignment, plan_return, plan_short_circuit,
                               plan_condition, plan_move)
 from backend_access import plan_index, plan_range
+from native_bounds import NativeBoundsFacts
 from backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast
 from compiler_profile import phase
 from native_freestanding import (build_freestanding_native, literal_count, proven_operator, reject_trap_site,
@@ -60,7 +61,7 @@ _C_INVALID_ORDERS = {"load": frozenset({"release", "acq_rel"}), "store": frozens
                      "failure": frozenset({"release", "acq_rel"})}
 _WRAP_UNSIGNED = {"i32": "uni_u32", "u32": "uni_u32", "u8": "uni_u8", "i64": "uni_u64", "u64": "uni_u64", "usize": "uni_u64"}
 
-class CBackend:
+class CBackend(NativeBoundsFacts):
     def __init__(self, checker, *, profile="hosted", _function_emission_reuse=None,
                  _owned_lowering=False):
         if _function_emission_reuse is not None:
@@ -336,6 +337,15 @@ class CBackend:
         if n.kind in {"name", "member", "index", "deref"}:
             return self.place(n)
         return self.expr(n)
+    def element_alias(self, binding, ty):
+        """An immutable plain record bound straight from an element of a shared slice parameter."""
+        init = binding.children[0]
+        if (binding.attrs.get("mutable") or ty.name not in self.ir.records or owns(ty, self.ir.records)
+                or binding.attrs.get("arena_backing_storage") or binding.attrs["binding"] in getattr(self, "address_taken", ())
+                or init.kind != "index" or init.attrs.get("resolved") != ty):
+            return False
+        source = init.children[0]
+        return source.kind == "name" and source.attrs.get("binding") in getattr(self, "shared_slices", ())
     def capture_place(self, value, ty, prefix, *, readonly=False):
         pointer = self.fresh(prefix)
         self.line(f"{'const ' if readonly else ''}{self.ctype(ty)} *{pointer} = &({value});")
@@ -357,18 +367,32 @@ class CBackend:
         if n.kind == "index":
             base, index = n.children
             raw = self.byte_storage(base)
+            fixed = self.ty(base).name == "array" and self.proven_array_index(index, self.ty(base).size)
             if raw is not None:
                 idx = self.expr(index)
+                if fixed:
+                    return f"{raw}[(uni_u64){idx}]"
                 checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(raw, self.ty(base))})")
                 return f"{raw}[{checked}]"
             value = self.base_place(base)
+            if fixed:
+                # A literal or a guard keeps the index below the array size.
+                return f"({value}).data[(uni_u64){self.expr(index)}]"
+            if index.kind == "binary" and self.proven_element_index(base, index):
+                # `i + k < len` holds, so the addition cannot overflow either.
+                name, offset = index.children
+                return f"({value}).data[(uni_u64){self.expr(name)} + {offset.value}ULL]"
             idx = self.expr(index)
             if n.attrs.get("proof") == "slab-brand":
                 # The brand proof gives id < len (SPEC "Proven check elision").
                 return f"({value}).data[(uni_u64){idx}]"
             if id(n) in self.repeated_indexes:
                 return f"({value}).data[(uni_u64)(uni_i64){idx}]"
+            if self.proven_element_index(base, index):
+                # A dominating guard gives index < len (see native_bounds).
+                return f"({value}).data[(uni_u64){idx}]"
             checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(value, self.ty(base))})")
+            self.note_checked_read(n, base, index)
             return f"({value}).data[{checked}]"
         if n.kind == "cast" and n.attrs.get("raw_mutable"):
             # c.mut_slice_from: a local descriptor; writes go through .data to C memory.
@@ -492,7 +516,14 @@ class CBackend:
                 elif k == StepKind.RELEASE_TEMPORARIES:
                     self.release_temporaries(*checkpoint)
                 elif k == StepKind.EVALUATE:
-                    originals[i] = values[i] = self.expr(operands[i])
+                    extra = self.operand_extra_facts(operands[i])
+                    if extra:
+                        outer = self.proven
+                        self.proven = outer | extra
+                        try: originals[i] = values[i] = self.expr(operands[i])
+                        finally: self.proven = outer
+                    else:
+                        originals[i] = values[i] = self.expr(operands[i])
                 elif k == StepKind.READONLY_BORROW:
                     originals[i] = values[i] = self.readonly_address(operands[i], step.target_type)
                 elif k == StepKind.BORROW:
@@ -690,6 +721,7 @@ class CBackend:
             return self.temporary(ty, self.arithmetic("-", "0", v, ty))
         if k == "binary":
             if n.value in {"catch", "and", "or"}:
+                self.note_short_circuit(n)
                 steps = plan_short_circuit(n.value, self.ty(n.children[0]), ty)
                 return self.sequence(steps, n.children)[0]
             a, b = self.eager(n.children)
@@ -1383,15 +1415,18 @@ class CBackend:
     def cleanup(self, depth):
         for action in self.scopes.unwind(depth):
             if isinstance(action, Deferred):
-                old_env, old_caps = self.env, self.caps
+                old_env, old_caps, old_proven = self.env, self.caps, self.proven
                 self.env, self.caps = action.environment, action.capabilities
+                # A deferred expression runs at every exit; no guard fact is
+                # assumed for it.
+                self.proven = frozenset()
                 current_scope = self.scopes.current
                 start = current_scope.mark()
                 try:
                     self.expr(action.expression)
                     self.release_temporaries(current_scope, start)
                 finally:
-                    self.env, self.caps = old_env, old_caps
+                    self.env, self.caps, self.proven = old_env, old_caps, old_proven
             else:
                 self.destroy(action.value, action.ty)
     def block(self, body, initial=None):
@@ -1419,7 +1454,10 @@ class CBackend:
             previous = key and key[:2]
             self.stmt(n)
             self.repeated_indexes = frozenset()
-        self.cleanup(len(self.scopes)-1)
+        # A block ending in return/break/continue already ran its cleanup on
+        # that exit; cleanup emitted after it could never execute.
+        if not body or body[-1].kind not in {"return", "break", "continue"}:
+            self.cleanup(len(self.scopes)-1)
         self.indent -= 1; self.line("}")
         self.scopes.pop(); self.env = old_env
     def scalar_element_store(self, n):
@@ -1444,11 +1482,19 @@ class CBackend:
 
     def stmt(self, n):
         if self.no_trap: self.trap_site = n
+        stepped = self.stepped_facts(n)
+        kept = self.drop_written_facts(n)
+        outer = self.enter_statement(n)
         scope = self.scopes.current
         start = scope.mark()
-        self.emit_statement(n)
-        if n.kind not in {"return", "break", "continue"}:
-            self.release_temporaries(scope, start)
+        try:
+            self.emit_statement(n)
+            if n.kind not in {"return", "break", "continue"}:
+                self.release_temporaries(scope, start)
+        finally:
+            learned = self.leave_statement(n, outer)
+        # Facts found inside a nested body never outlive it.
+        self.learn_after_statement(n, kept | learned | stepped)
 
     def emit_statement(self, n):
         k = n.kind
@@ -1463,6 +1509,11 @@ class CBackend:
                 place = self.place(n.children[0])
                 self.env[n.value] = self.capture_place(place, ty, n.value,
                                                       readonly=not n.attrs.get("alias_mutable"))
+                return
+            if self.element_alias(n, ty):
+                # Fields are read through the element in place: the shared
+                # slice cannot change during this call, so no copy is needed.
+                self.env[n.value] = self.capture_place(self.place(n.children[0]), ty, n.value, readonly=True)
                 return
             value = self.borrow(n.children[0]) if ty.name == "slice" else self.expr(n.children[0])
             if n.attrs.get("arena_backing_storage"):
@@ -1520,13 +1571,24 @@ class CBackend:
             self.block(n.attrs["body"])
         elif k == "if":
             condition = self.expr(n.children[0]); self.line(f"if ({condition})")
+            outer = self.proven
+            self.proven = outer | self.guard_facts(n.children[0])
             self.block(n.attrs["body"])
-            if n.attrs["else"]: self.line("else"); self.block(n.attrs["else"])
+            if n.attrs["else"]:
+                self.proven = (outer | self.guard_facts(n.children[0], holds=False)
+                               | self.refuted_facts(n.children[0], n))
+                self.line("else"); self.block(n.attrs["else"])
+            self.proven = outer
         elif k == "while":
             self.line("while (1) {"); self.indent += 1
             condition = self.sequence(plan_condition(self.ty(n.children[0])), n.children)[0]
             self.line(f"if (!{condition}) break;")
+            # The body starts right after the condition held; each body
+            # statement drops the facts it may invalidate.
+            outer = self.proven
+            self.proven = outer | self.guard_facts(n.children[0])
             self.loops.append(len(self.scopes)); self.block(n.attrs["body"]); self.loops.pop()
+            self.proven = outer
             self.indent -= 1; self.line("}")
         elif k == "for":
             source = n.children[0]; ty = self.ty(source)
@@ -1738,6 +1800,12 @@ class CBackend:
                             qualifier = "const " if parameter.attrs.get("readonly") else ""
                             self.raw_arrays[parameter.attrs["binding"]] = f"(({qualifier}unsigned char *)arg_{parameter.value})"
                 self.return_type=fn.attrs["return"]
+                from direct_wasm_memory import address_taken_bindings
+                self.address_taken = address_taken_bindings(fn, self.ir)
+                self.reset_bounds_facts(fn)
+                self.shared_slices = {p.attrs["binding"] for p in fn.attrs["params"]
+                                      if p.attrs["type"].name == "slice" and not p.attrs["mutable"]
+                                      and not p.attrs.get("readonly") and p.attrs["binding"] not in self.address_taken}
                 self.call_count_sums = call_count_additions(fn, self.ir.functions, self.ir.call_parts)
                 self.internal_result = fn.value in self.internal_results
                 self.owned_params=[(f"arg_{p.value}",p.attrs["type"]) for p in fn.attrs["params"] if not p.attrs["mutable"] and not p.attrs.get("readonly") and owns(p.attrs["type"],self.ir.records)]
