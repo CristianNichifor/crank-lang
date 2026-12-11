@@ -1,0 +1,137 @@
+module selfhost.emit_module
+
+import lexer.{Token}
+import parser.{Node,ParseResult}
+import emit.{EmittedFunction,emit_function}
+import wasm_inline.{Entry,Functions,new_functions,add_function,inline_calls,loop_leaf_called}
+import wasm_passes.{Instruction,decode,flatten_or,mask_tests,tee_pairs}
+import wasm_binary.{Module,new_module,append,uleb,call,i32_const,declare_function,declare_signature,define_function,export_function,encode}
+import core.owned_list.{List,with_capacity,push,len,as_slice}
+
+// Whole-module Direct Wasm emission for the scalar subset, following
+// DirectWasmBackend.generate without memory, imports or exports other than
+// the run entry: declare every function, emit bodies, inline calls, apply
+// the code rewrites, add uni_run (calling main, returning 0 for a void
+// main) and drop functions no kept code reaches, renumbering calls.
+
+export type EmitResult {
+    // False when a construct outside the port was met: use the Python emitter.
+    supported: bool
+    bytes: List(u8)
+}
+
+fn is_main(source: []u8, tokens: []Token, index: usize) -> bool {
+    let token = tokens[index]
+    if token.end - token.start != 4 { return false }
+    return source[token.start] == 109 and source[token.start + 1] == 97 and
+        source[token.start + 2] == 105 and source[token.start + 3] == 110
+}
+
+fn unsupported() -> !EmitResult {
+    return EmitResult { supported: false, bytes: try with_capacity(u8, 0) }
+}
+
+// Rewrites call immediates through 'mapping' (old index to new).
+fn renumber(code: []u8, mapping: []u32, out: mut List(u8)) -> !void {
+    let decoded = try decode(code)
+    for item in as_slice(Instruction, decoded) {
+        if item.opcode == 16 {
+            try call(mut out, mapping[item.immediate as usize])
+        } else {
+            try append(mut out, code[item.start..item.start + item.size])
+        }
+    }
+    return
+}
+
+// node_types is CheckResult.node_types of a check with no diagnostics.
+export fn emit_module(source: []u8, tokens: []Token, parsed: ref ParseResult, node_types: []u8) -> !EmitResult {
+    let nodes = as_slice(Node, parsed.nodes)
+    let edges = as_slice(usize, parsed.edges)
+    let types = node_types
+    let program = nodes[parsed.root]
+    mut function_nodes = try with_capacity(usize, program.child_count)
+    mut i: usize = 0
+    while i < program.child_count {
+        try push(usize, mut function_nodes, edges[program.first_child + i])
+        i += 1
+    }
+    let functions = as_slice(usize, function_nodes)
+    mut table = try new_functions()
+    mut keep = try with_capacity(bool, functions.len)
+    mut main_index: usize = functions.len
+    mut main_void = false
+    i = 0
+    while i < functions.len {
+        let emitted = try emit_function(source, tokens, nodes, edges, types, functions, i)
+        if emitted.unsupported { return try unsupported() }
+        try add_function(mut table, as_slice(u8, emitted.params), emitted.result,
+                         as_slice(u8, emitted.locals), as_slice(u8, emitted.code))
+        let named_main = is_main(source, tokens, nodes[functions[i]].aux_token_index)
+        if named_main {
+            // Direct Wasm rejects (W001) a main with parameters or another result.
+            if as_slice(u8, emitted.params).len != 0 or (emitted.result != 0 and emitted.result != 127) or
+               (emitted.result == 127 and nodes[functions[i]].type_code != 1) {
+                return try unsupported()
+            }
+            main_index = i
+            main_void = emitted.result == 0
+        }
+        try push(bool, mut keep, named_main)
+        i += 1
+    }
+    let hot_loop_leaf = try loop_leaf_called(ref table, as_slice(bool, keep).len)
+    if hot_loop_leaf { return try unsupported() }
+    let alive = try inline_calls(mut table, as_slice(bool, keep))
+    let alive_view = as_slice(bool, alive)
+    // Signatures in declaration order of every function, then uni_run's; only
+    // kept functions are declared, at their renumbered indices.
+    mut module = try new_module()
+    mut mapping = try with_capacity(u32, functions.len)
+    let entries = as_slice(Entry, table.entries)
+    let params = as_slice(u8, table.params)
+    i = 0
+    while i < functions.len {
+        let e = entries[i]
+        let signature = params[e.params_start..e.params_start + e.params_count]
+        if alive_view[i] {
+            let index = try declare_function(mut module, signature, e.result)
+            try push(u32, mut mapping, index as u32)
+        } else {
+            let ignored = try declare_signature(mut module, signature, e.result)
+            try push(u32, mut mapping, 0)
+        }
+        i += 1
+    }
+    let code = as_slice(u8, table.code)
+    let locals = as_slice(u8, table.locals)
+    let map_view = as_slice(u32, mapping)
+    i = 0
+    while i < functions.len {
+        if alive_view[i] {
+            let e = entries[i]
+            mut renumbered = try with_capacity(u8, e.code_count)
+            try renumber(code[e.code_start..e.code_start + e.code_count], map_view, mut renumbered)
+            mut flat = try with_capacity(u8, e.code_count)
+            try flatten_or(as_slice(u8, renumbered), mut flat)
+            mut masked = try with_capacity(u8, e.code_count)
+            try mask_tests(as_slice(u8, flat), mut masked)
+            mut teed = try with_capacity(u8, e.code_count)
+            try tee_pairs(as_slice(u8, masked), mut teed)
+            try define_function(mut module, map_view[i] as usize,
+                                locals[e.locals_start..e.locals_start + e.locals_count], as_slice(u8, teed))
+        }
+        i += 1
+    }
+    if main_index < functions.len {
+        let none = [0]u8{}
+        let run = try declare_function(mut module, none[0..0], 127)
+        mut run_code = try with_capacity(u8, 8)
+        try call(mut run_code, map_view[main_index])
+        if main_void { try i32_const(mut run_code, 0) }
+        try define_function(mut module, run, none[0..0], as_slice(u8, run_code))
+        try export_function(mut module, [7]u8{117, 110, 105, 95, 114, 117, 110}, run)
+    }
+    let bytes = try encode(mut module)
+    return EmitResult { supported: true, bytes: move bytes }
+}

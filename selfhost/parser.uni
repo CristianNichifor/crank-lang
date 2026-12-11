@@ -261,10 +261,111 @@ fn expr(source: []u8, tokens: []Token, state: mut State, minimum: i32, depth: us
     return left
 }
 
+// A braced statement list: node 15, one child per statement.
+fn block(source: []u8, tokens: []Token, state: mut State, depth: usize) -> !usize {
+    let open = current(tokens, mut state)
+    if depth >= 24 { try reject(mut state, 3, open); return 0 }
+    try expect(source, tokens, mut state, 72057594037928059)
+    mut items = try with_capacity(usize, 0)
+    while !is_text(source, tokens, current(tokens, mut state), 72057594037928061) and
+    tokens[current(tokens, mut state)].kind != 8 {
+        let item = try statement(source, tokens, mut state, depth + 1)
+        try push(usize, mut items, item)
+    }
+    try expect(source, tokens, mut state, 72057594037928061)
+    let first = len(usize, mut state.edges)
+    for item in as_slice(usize, items) { try append_edge(mut state, item, open) }
+    return try append_node(mut state, 15, open, open, 0, 0, first, len(usize, mut items))
+}
+
+fn skip_semicolon(source: []u8, tokens: []Token, state: mut State) {
+    let semi = current(tokens, mut state)
+    if is_text(source, tokens, semi, 72057594037927995) { take(tokens, mut state) }
+}
+
+// 'continue' is eight bytes, past the lexer's packed text codes.
+fn spelled_continue(source: []u8, tokens: []Token, index: usize) -> bool {
+    let token = tokens[index]
+    if token.kind != 5 or token.end - token.start != 8 { return false }
+    let s = token.start
+    return source[s] == 99 and source[s + 1] == 111 and source[s + 2] == 110 and source[s + 3] == 116 and
+    source[s + 4] == 105 and source[s + 5] == 110 and source[s + 6] == 117 and source[s + 7] == 101
+}
+
+// Assignment operator codes: 1 '=', 2 '+=', 3 '-=', 4 '*=', 5 '/='; 0 for none.
+fn assignment_operator(source: []u8, tokens: []Token, index: usize) -> usize {
+    if is_text(source, tokens, index, 72057594037927997) { return 1 }
+    if is_text(source, tokens, index, 144115188075871531) { return 2 }
+    if is_text(source, tokens, index, 144115188075871533) { return 3 }
+    if is_text(source, tokens, index, 144115188075871530) { return 4 }
+    if is_text(source, tokens, index, 144115188075871535) { return 5 }
+    return 0
+}
+
+// Node kinds of the S2 statements: 12 assign (token: operator, value_code:
+// operator code, children: target, value), 13 if (children: condition, then
+// block, optional else block; 'else if' is an else block holding one if),
+// 14 while (condition, block), 15 block, 17 break, 18 continue. Kind 16
+// is kept for for (S3, over arrays and slices). A let node (4) has value_code 1 when it is a mut binding.
 fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> !usize {
     let start = current(tokens, mut state)
     if depth >= 24 { try reject(mut state, 3, start); return 0 }
-    if tokens[start].kind == 5 and is_text(source, tokens, start, 216172782121411948) {
+    if tokens[start].kind == 5 and is_text(source, tokens, start, 144115188075882089) {
+        take(tokens, mut state)
+        let condition = try expr(source, tokens, mut state, 0, depth + 1)
+        let body = try block(source, tokens, mut state, depth + 1)
+        mut count: usize = 2
+        mut other: usize = 0
+        if is_text(source, tokens, current(tokens, mut state), 288230377853774949) {
+            let else_token = take(tokens, mut state)
+            if is_text(source, tokens, current(tokens, mut state), 144115188075882089) {
+                let nested = try statement(source, tokens, mut state, depth + 1)
+                let nested_first = len(usize, mut state.edges)
+                try append_edge(mut state, nested, else_token)
+                other = try append_node(mut state, 15, else_token, else_token, 0, 0, nested_first, 1)
+            } else {
+                other = try block(source, tokens, mut state, depth + 1)
+            }
+            count = 3
+        }
+        let first = len(usize, mut state.edges)
+        try append_edge(mut state, condition, start)
+        try append_edge(mut state, body, start)
+        if count == 3 { try append_edge(mut state, other, start) }
+        let node = try append_node(mut state, 13, start, start, 0, 0, first, count)
+        skip_semicolon(source, tokens, mut state)
+        return node
+    }
+    if tokens[start].kind == 5 and is_text(source, tokens, start, 360288405800183927) {
+        take(tokens, mut state)
+        let condition = try expr(source, tokens, mut state, 0, depth + 1)
+        let body = try block(source, tokens, mut state, depth + 1)
+        let first = len(usize, mut state.edges)
+        try append_edge(mut state, condition, start)
+        try append_edge(mut state, body, start)
+        let node = try append_node(mut state, 14, start, start, 0, 0, first, 2)
+        skip_semicolon(source, tokens, mut state)
+        return node
+    }
+    if tokens[start].kind == 5 and is_text(source, tokens, start, 216172782121283430) {
+        // for iterates arrays and slices (S3); the language has no ranges.
+        try reject(mut state, 9, start)
+        return 0
+    }
+    if tokens[start].kind == 5 and (is_text(source, tokens, start, 360288431385178722) or
+        spelled_continue(source, tokens, start)) {
+        take(tokens, mut state)
+        mut kind: u8 = 17
+        if spelled_continue(source, tokens, start) { kind = 18 }
+        let first = len(usize, mut state.edges)
+        let node = try append_node(mut state, kind, start, start, 0, 0, first, 0)
+        skip_semicolon(source, tokens, mut state)
+        return node
+    }
+    if tokens[start].kind == 5 and (is_text(source, tokens, start, 216172782121411948) or
+        is_text(source, tokens, start, 216172782121416045)) {
+        mut mutable: usize = 0
+        if is_text(source, tokens, start, 216172782121416045) { mutable = 1 }
         take(tokens, mut state)
         let name_index = try identifier(tokens, mut state)
         mut declared: u8 = 0
@@ -279,7 +380,7 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> !
         let value = try expr(source, tokens, mut state, 0, depth + 1)
         let first = len(usize, mut state.edges)
         try append_edge(mut state, value, start)
-        let node = try append_node(mut state, 4, name_index, name_index, 0, declared, first, 1)
+        let node = try append_node(mut state, 4, name_index, name_index, mutable, declared, first, 1)
         let semi = current(tokens, mut state)
         if is_text(source, tokens, semi, 72057594037927995) { take(tokens, mut state) }
         return node
@@ -301,9 +402,7 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> !
         return node
     }
     // Assignment and every other statement family are outside this first parser.
-    if is_text(source, tokens, start, 216172782121416045) or is_text(source, tokens, start, 144115188075882089) or
-    is_text(source, tokens, start, 360288405800183927) or is_text(source, tokens, start, 216172782121283430) or
-    is_text(source, tokens, start, 360288418534809965) or is_text(source, tokens, start, 360288461517120868) or
+    if is_text(source, tokens, start, 360288418534809965) or is_text(source, tokens, start, 360288461517120868) or
     is_text(source, tokens, start, 288230377904171383) or is_text(source, tokens, start, 432457054623592053) {
         try reject(mut state, 9, start)
         return 0
@@ -312,8 +411,19 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> !
     is_text(source, tokens, start, 72057594037927976) or is_text(source, tokens, start, 72057594037927979) or
     is_text(source, tokens, start, 72057594037927981) or is_text(source, tokens, start, 72057594037927969)
     if expression_start {
-        // Expression statements parse fully, then are rejected as unsupported.
-        try expr(source, tokens, mut state, 0, depth + 1)
+        let target = try expr(source, tokens, mut state, 0, depth + 1)
+        let operator_token = current(tokens, mut state)
+        let operator = assignment_operator(source, tokens, operator_token)
+        // Expression statements other than assignments are outside the subset.
+        if operator == 0 { try reject(mut state, 9, start); return 0 }
+        take(tokens, mut state)
+        let value = try expr(source, tokens, mut state, 0, depth + 1)
+        let first = len(usize, mut state.edges)
+        try append_edge(mut state, target, operator_token)
+        try append_edge(mut state, value, operator_token)
+        let node = try append_node(mut state, 12, operator_token, operator_token, operator, 0, first, 2)
+        skip_semicolon(source, tokens, mut state)
+        return node
     }
     try reject(mut state, 9, start)
     return 0

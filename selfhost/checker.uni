@@ -1,0 +1,502 @@
+module selfhost.checker
+
+import lexer.{Token}
+import parser.{Node,ParseResult}
+import names.{reserved_name,type_name}
+import core.owned_list.{List,with_capacity,push,pop,replace,len,as_slice}
+
+// Type checker for the scalar subset that parser.uni accepts. It mirrors
+// frontend.Checker for that subset: the same E-codes at the same tokens, in
+// the same order. A construct the Python checker handles through a path this
+// file does not port (intrinsic calls, suffixed literals) reports E900, so a
+// caller falls back to the Python compiler instead of trusting a partial check.
+
+// Type codes match parser.type_code: 0 marks "a diagnostic was already
+// reported for this expression", 1-8 are the numeric types in the order
+// i32 i64 u8 u32 u64 usize f32 f64, then 9 bool, 10 str, 11 void.
+
+export type Diagnostic {
+    // Numeric part of the E-code: 103 for E103, 900 for E900.
+    code: u32
+    token_index: usize
+}
+
+export type CheckResult {
+    diagnostics: List(Diagnostic)
+    // Resolved type code per parser node (0 where none was resolved), with
+    // context-typed literals recorded at their contextual type. The emitter
+    // reads this instead of re-deriving literal types.
+    node_types: List(u8)
+    // True once any E900 was reported: the result must not be trusted.
+    unsupported: bool
+}
+
+type Binding {
+    name_token: usize
+    type_code: u8
+    mutable: bool
+}
+
+type Function {
+    node_index: usize
+    name_token: usize
+}
+
+type Checker {
+    functions: List(Function)
+    params: List(Binding)
+    locals: List(Binding)
+    diagnostics: List(Diagnostic)
+    node_types: List(u8)
+    return_type: u8
+    unsupported: bool
+    // Enclosing while/for loops and nested blocks of the statement being
+    // checked: break needs a loop, and a binding in a nested block leaves
+    // scope at its closing brace.
+    loop_depth: usize
+    block_depth: usize
+}
+
+fn resolve(ck: mut Checker, index: usize, code: u8) {
+    let previous = replace(u8, mut ck.node_types, index, code)
+}
+
+fn numeric(code: u8) -> bool { return code >= 1 and code <= 8 }
+fn floating(code: u8) -> bool { return code == 7 or code == 8 }
+
+// Python returns at the first Fault of a statement or declaration; callers
+// here stop at a 0 result for the same effect.
+fn report(ck: mut Checker, code: u32, token_index: usize) -> !u8 {
+    if code == 900 { ck.unsupported = true }
+    try push(Diagnostic, mut ck.diagnostics, Diagnostic { code: code, token_index: token_index })
+    return 0
+}
+
+fn same_spelling(source: []u8, tokens: []Token, a: usize, b: usize) -> bool {
+    let left = tokens[a]
+    let right = tokens[b]
+    let size = left.end - left.start
+    if size != right.end - right.start { return false }
+    // Both spellings have the same length, so both are packed or neither is.
+    if left.text_code != 0 { return left.text_code == right.text_code }
+    mut i: usize = 0
+    while i < size {
+        if source[left.start + i] != source[right.start + i] { return false }
+        i += 1
+    }
+    return true
+}
+
+fn spelled_reserved(source: []u8, tokens: []Token, index: usize) -> bool {
+    let token = tokens[index]
+    return reserved_name(source, token.start, token.end - token.start)
+}
+
+fn spelled_type(source: []u8, tokens: []Token, index: usize) -> bool {
+    let token = tokens[index]
+    return type_name(source, token.start, token.end - token.start)
+}
+
+// Literal scanning. A literal is "integer", "float" or outside the subset
+// (radix prefixes and suffixes are left to Python). Magnitude saturates:
+// past u64 every integer type rejects it, as Python's unbounded int does.
+type Literal {
+    supported: bool
+    is_float: bool
+    too_big: bool
+    magnitude: u64
+}
+
+fn scan_literal(source: []u8, tokens: []Token, index: usize) -> Literal {
+    let token = tokens[index]
+    mut is_float = false
+    mut too_big = false
+    mut value: u64 = 0
+    mut pos = token.start
+    while pos < token.end {
+        let byte = source[pos]
+        if byte >= 48 and byte <= 57 {
+            let digit = (byte - 48) as u64
+            if !is_float and !too_big {
+                if value > 1844674407370955161 or (value == 1844674407370955161 and digit > 5) {
+                    too_big = true
+                } else {
+                    value = value * 10 + digit
+                }
+            }
+        } else if byte == 95 {
+            // digit separator
+        } else if byte == 46 or byte == 101 or byte == 69 {
+            is_float = true
+        } else if (byte == 43 or byte == 45) and is_float {
+            // exponent sign
+        } else {
+            return Literal { supported: false, is_float: false, too_big: false, magnitude: 0 }
+        }
+        pos += 1
+    }
+    return Literal { supported: true, is_float: is_float, too_big: too_big, magnitude: value }
+}
+
+// Largest magnitude an integer type holds, for a positive or negated literal.
+fn integer_limit(code: u8, negated: bool) -> u64 {
+    if code == 1 { if negated { return 2147483648 } return 2147483647 }
+    if code == 2 { if negated { return 9223372036854775808 } return 9223372036854775807 }
+    if negated { return 0 }
+    if code == 3 { return 255 }
+    if code == 4 { return 4294967295 }
+    return 18446744073709551615
+}
+
+fn literal_type(source: []u8, tokens: []Token, index: usize) -> u8 {
+    let literal = scan_literal(source, tokens, index)
+    if literal.is_float { return 8 }
+    return 1
+}
+
+// frontend.Checker.expect_type for scalar types. 'node' is the expression whose
+// token anchors the diagnostic.
+fn expect_type(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+               ck: mut Checker, want: u8, got: u8, node: usize) -> !u8 {
+    let n = nodes[node]
+    mut literal_node = node
+    mut negated = false
+    // -<numeric literal> is range checked as one negative literal.
+    if n.kind == 10 and tokens[n.token_index].text_code == 72057594037927981 and numeric(want) {
+        let child = edges[n.first_child]
+        if nodes[child].kind == 6 {
+            literal_node = child
+            negated = true
+        }
+    }
+    if nodes[literal_node].kind == 6 and numeric(want) {
+        let literal = scan_literal(source, tokens, nodes[literal_node].token_index)
+        if !literal.supported { return try report(mut ck, 900, nodes[literal_node].token_index) }
+        if floating(want) {
+            resolve(mut ck, literal_node, want)
+            resolve(mut ck, node, want)
+            return want
+        }
+        if !literal.is_float {
+            // Python checks the negated literal, but at the prefix node's token.
+            if literal.too_big or literal.magnitude > integer_limit(want, negated) {
+                return try report(mut ck, 103, n.token_index)
+            }
+            resolve(mut ck, literal_node, want)
+            resolve(mut ck, node, want)
+            return want
+        }
+    }
+    if want != got { return try report(mut ck, 103, n.token_index) }
+    return want
+}
+
+fn lookup(source: []u8, tokens: []Token, ck: mut Checker, name_token: usize) -> u8 {
+    // Body bindings shadow parameters; later bindings in one scope cannot
+    // exist (E104), so the first match is the binding.
+    for binding in as_slice(Binding, ck.locals) {
+        if same_spelling(source, tokens, binding.name_token, name_token) { return binding.type_code }
+    }
+    for binding in as_slice(Binding, ck.params) {
+        if same_spelling(source, tokens, binding.name_token, name_token) { return binding.type_code }
+    }
+    return 0
+}
+
+fn find_function(source: []u8, tokens: []Token, ck: mut Checker, name_token: usize) -> usize {
+    for entry in as_slice(Function, ck.functions) {
+        if same_spelling(source, tokens, entry.name_token, name_token) { return entry.node_index }
+    }
+    return 18446744073709551615
+}
+
+fn call(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+        ck: mut Checker, index: usize) -> !u8 {
+    let n = nodes[index]
+    let callee = nodes[edges[n.first_child]]
+    if spelled_reserved(source, tokens, callee.token_index) {
+        return try report(mut ck, 900, n.token_index)
+    }
+    let target = find_function(source, tokens, mut ck, callee.token_index)
+    if target == 18446744073709551615 { return try report(mut ck, 101, n.token_index) }
+    let declaration = nodes[target]
+    let param_count = declaration.value_code
+    let arg_count = n.child_count - 1
+    if param_count != arg_count { return try report(mut ck, 108, n.token_index) }
+    mut i: usize = 0
+    while i < arg_count {
+        let arg = edges[n.first_child + 1 + i]
+        let want = nodes[edges[declaration.first_child + i]].type_code
+        let got = try expr(source, tokens, nodes, edges, mut ck, arg)
+        if got == 0 { return 0 }
+        let checked = try expect_type(source, tokens, nodes, edges, mut ck, want, got, arg)
+        if checked == 0 { return 0 }
+        i += 1
+    }
+    return declaration.type_code
+}
+
+fn unary(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+         ck: mut Checker, index: usize) -> !u8 {
+    let n = nodes[index]
+    let operand = try expr(source, tokens, nodes, edges, mut ck, edges[n.first_child])
+    if operand == 0 { return 0 }
+    if tokens[n.token_index].text_code == 72057594037927969 {
+        // '!': expect_type(BOOL, ty, n) anchors at the prefix itself.
+        if operand != 9 { return try report(mut ck, 103, n.token_index) }
+        return 9
+    }
+    if !numeric(operand) { return try report(mut ck, 103, n.token_index) }
+    return operand
+}
+
+fn binary(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+          ck: mut Checker, index: usize) -> !u8 {
+    let n = nodes[index]
+    let left = edges[n.first_child]
+    let right = edges[n.first_child + 1]
+    mut left_type = try expr(source, tokens, nodes, edges, mut ck, left)
+    if left_type == 0 { return 0 }
+    let right_type = try expr(source, tokens, nodes, edges, mut ck, right)
+    if right_type == 0 { return 0 }
+    // A numeric literal on the left takes its peer's type.
+    if nodes[left].kind == 6 and numeric(left_type) and numeric(right_type) {
+        let peer = try expect_type(source, tokens, nodes, edges, mut ck, right_type, left_type, left)
+        if peer == 0 { return 0 }
+        left_type = right_type
+    }
+    let agreed = try expect_type(source, tokens, nodes, edges, mut ck, left_type, right_type, right)
+    if agreed == 0 { return 0 }
+    let op = tokens[n.token_index].text_code
+    if op == 144115188075885167 or op == 216172782120365665 {
+        // or / and
+        let logical = try expect_type(source, tokens, nodes, edges, mut ck, 9, left_type, left)
+        if logical == 0 { return 0 }
+        return 9
+    }
+    if op == 144115188075871549 or op == 144115188075871521 { return 9 }
+    if op == 72057594037927996 or op == 72057594037927998 or
+       op == 144115188075871548 or op == 144115188075871550 {
+        if !numeric(left_type) { return try report(mut ck, 103, n.token_index) }
+        return 9
+    }
+    if !numeric(left_type) { return try report(mut ck, 103, n.token_index) }
+    if op == 72057594037927973 and floating(left_type) { return try report(mut ck, 103, n.token_index) }
+    return left_type
+}
+
+fn expr(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+        ck: mut Checker, index: usize) -> !u8 {
+    let code = try expr_type(source, tokens, nodes, edges, mut ck, index)
+    if code != 0 { resolve(mut ck, index, code) }
+    return code
+}
+
+fn expr_type(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+             ck: mut Checker, index: usize) -> !u8 {
+    let n = nodes[index]
+    if n.kind == 6 {
+        let literal = scan_literal(source, tokens, n.token_index)
+        if !literal.supported { return try report(mut ck, 900, n.token_index) }
+        return literal_type(source, tokens, n.token_index)
+    }
+    if n.kind == 7 { return 9 }
+    if n.kind == 8 {
+        if spelled_type(source, tokens, n.token_index) { return try report(mut ck, 130, n.token_index) }
+        let found = lookup(source, tokens, mut ck, n.token_index)
+        if found == 0 { return try report(mut ck, 101, n.token_index) }
+        return found
+    }
+    if n.kind == 9 { return try call(source, tokens, nodes, edges, mut ck, index) }
+    if n.kind == 10 { return try unary(source, tokens, nodes, edges, mut ck, index) }
+    if n.kind == 11 { return try binary(source, tokens, nodes, edges, mut ck, index) }
+    return try report(mut ck, 900, n.token_index)
+}
+
+fn local_declared(source: []u8, tokens: []Token, ck: mut Checker, name_token: usize) -> bool {
+    for binding in as_slice(Binding, ck.locals) {
+        if same_spelling(source, tokens, binding.name_token, name_token) { return true }
+    }
+    return false
+}
+
+fn statement(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+             ck: mut Checker, index: usize) -> !void {
+    let n = nodes[index]
+    if n.kind == 4 {
+        let init = edges[n.first_child]
+        let got = try expr(source, tokens, nodes, edges, mut ck, init)
+        if got == 0 { return }
+        mut want = n.type_code
+        if want == 0 { want = got }
+        if want == 11 { try report(mut ck, 103, n.token_index); return }
+        let checked = try expect_type(source, tokens, nodes, edges, mut ck, want, got, init)
+        if checked == 0 { return }
+        if local_declared(source, tokens, mut ck, n.token_index) {
+            // Shadowing rules inside nested blocks are not ported: fall back.
+            if ck.block_depth > 0 { try report(mut ck, 900, n.token_index); return }
+            try report(mut ck, 104, n.token_index)
+            return
+        }
+        resolve(mut ck, index, want)
+        try push(Binding, mut ck.locals, Binding { name_token: n.token_index, type_code: want, mutable: n.value_code == 1 })
+        return
+    }
+    if n.kind == 5 {
+        if n.child_count == 0 {
+            if ck.return_type != 11 { try report(mut ck, 103, n.token_index) }
+            return
+        }
+        let value = edges[n.first_child]
+        let got = try expr(source, tokens, nodes, edges, mut ck, value)
+        if got == 0 { return }
+        let want = ck.return_type
+        try expect_type(source, tokens, nodes, edges, mut ck, want, got, value)
+        return
+    }
+    if n.kind == 12 { try assignment(source, tokens, nodes, edges, mut ck, index); return }
+    if n.kind == 13 or n.kind == 14 {
+        // Conditions must be bool; a mistyped condition's E-code is not
+        // ported, so it falls back instead of guessing a diagnostic.
+        let condition = edges[n.first_child]
+        let got = try expr(source, tokens, nodes, edges, mut ck, condition)
+        if got == 0 { return }
+        if got != 9 { try report(mut ck, 900, n.token_index); return }
+        if n.kind == 14 { ck.loop_depth += 1 }
+        try block(source, tokens, nodes, edges, mut ck, edges[n.first_child + 1])
+        if n.kind == 14 { ck.loop_depth -= 1 }
+        if n.child_count == 3 { try block(source, tokens, nodes, edges, mut ck, edges[n.first_child + 2]) }
+        return
+    }
+    if n.kind == 17 or n.kind == 18 {
+        if ck.loop_depth == 0 { try report(mut ck, 900, n.token_index) }
+        return
+    }
+    try report(mut ck, 900, n.token_index)
+    return
+}
+
+// Statements of a nested block; its bindings go out of scope at the end.
+fn block(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+         ck: mut Checker, index: usize) -> !void {
+    let n = nodes[index]
+    let saved = len(Binding, mut ck.locals)
+    ck.block_depth += 1
+    mut i: usize = 0
+    while i < n.child_count {
+        try statement(source, tokens, nodes, edges, mut ck, edges[n.first_child + i])
+        i += 1
+    }
+    ck.block_depth -= 1
+    while len(Binding, mut ck.locals) > saved { let dropped = try pop(Binding, mut ck.locals) }
+    return
+}
+
+fn find_local(source: []u8, tokens: []Token, ck: mut Checker, name_token: usize) -> usize {
+    mut i: usize = 0
+    for binding in as_slice(Binding, ck.locals) {
+        if same_spelling(source, tokens, binding.name_token, name_token) { return i }
+        i += 1
+    }
+    return 18446744073709551615
+}
+
+// name = value and the compound forms. Only a mut local is assignable here;
+// every other target (parameters, immutable lets, unknown names, non-name
+// targets) falls back, as do compound operators on bool.
+fn assignment(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+              ck: mut Checker, index: usize) -> !void {
+    let n = nodes[index]
+    let target = edges[n.first_child]
+    let value = edges[n.first_child + 1]
+    if nodes[target].kind != 8 { try report(mut ck, 900, n.token_index); return }
+    let found = find_local(source, tokens, mut ck, nodes[target].token_index)
+    if found == 18446744073709551615 { try report(mut ck, 900, n.token_index); return }
+    let locals = as_slice(Binding, ck.locals)
+    let binding = locals[found]
+    if !binding.mutable { try report(mut ck, 900, n.token_index); return }
+    let want = binding.type_code
+    if n.value_code != 1 and !numeric(want) { try report(mut ck, 900, n.token_index); return }
+    resolve(mut ck, target, want)
+    let got = try expr(source, tokens, nodes, edges, mut ck, value)
+    if got == 0 { return }
+    try expect_type(source, tokens, nodes, edges, mut ck, want, got, value)
+    return
+}
+
+fn clear_bindings(ck: mut Checker) -> !void {
+    while len(Binding, mut ck.params) > 0 { let dropped = try pop(Binding, mut ck.params) }
+    while len(Binding, mut ck.locals) > 0 { let dropped = try pop(Binding, mut ck.locals) }
+    return
+}
+
+fn check_function(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+            ck: mut Checker, index: usize) -> !void {
+    let n = nodes[index]
+    try clear_bindings(mut ck)
+    ck.return_type = n.type_code
+    let param_count = n.value_code
+    mut i: usize = 0
+    while i < param_count {
+        let param = nodes[edges[n.first_child + i]]
+        mut duplicate = false
+        for binding in as_slice(Binding, ck.params) {
+            if same_spelling(source, tokens, binding.name_token, param.token_index) { duplicate = true }
+        }
+        // A parameter Fault ends the whole function's check, body included.
+        if duplicate { try report(mut ck, 104, param.token_index); return }
+        try push(Binding, mut ck.params, Binding { name_token: param.token_index, type_code: param.type_code, mutable: false })
+        i += 1
+    }
+    mut returns = false
+    mut nested = false
+    while i < n.child_count {
+        let body_node = edges[n.first_child + i]
+        if nodes[body_node].kind == 5 { returns = true }
+        // Whether a branch or loop counts as returning (E105) is not ported.
+        if nodes[body_node].kind == 13 or nodes[body_node].kind == 14 or nodes[body_node].kind == 16 { nested = true }
+        try statement(source, tokens, nodes, edges, mut ck, body_node)
+        i += 1
+    }
+    if n.type_code != 11 and !returns and nested { try report(mut ck, 900, n.token_index); return }
+    if n.type_code != 11 and !returns { try report(mut ck, 105, n.token_index) }
+    return
+}
+
+// Check a successfully parsed program. 'parsed.ok' must be true.
+export fn check(source: []u8, tokens: []Token, parsed: ref ParseResult) -> !CheckResult {
+    let nodes = as_slice(Node, parsed.nodes)
+    let edges = as_slice(usize, parsed.edges)
+    mut ck = Checker { functions: try with_capacity(Function, 16),
+        params: try with_capacity(Binding, 8), locals: try with_capacity(Binding, 16),
+        diagnostics: try with_capacity(Diagnostic, 4), node_types: try with_capacity(u8, nodes.len),
+        return_type: 11, unsupported: false, loop_depth: 0, block_depth: 0 }
+    for node in nodes { try push(u8, mut ck.node_types, node.type_code) }
+    let program = nodes[parsed.root]
+    // Declarations first, like frontend.Checker.check: reserved and
+    // duplicate names are E104 at the fn keyword and are not registered.
+    mut i: usize = 0
+    while i < program.child_count {
+        let fn_index = edges[program.first_child + i]
+        let declaration = nodes[fn_index]
+        let name_token = declaration.aux_token_index
+        if spelled_reserved(source, tokens, name_token) {
+            try report(mut ck, 104, declaration.token_index)
+        } else if find_function(source, tokens, mut ck, name_token) != 18446744073709551615 {
+            try report(mut ck, 104, declaration.token_index)
+        } else {
+            try push(Function, mut ck.functions, Function { node_index: fn_index, name_token: name_token })
+        }
+        i += 1
+    }
+    i = 0
+    while i < program.child_count {
+        try check_function(source, tokens, nodes, edges, mut ck, edges[program.first_child + i])
+        i += 1
+    }
+    let unsupported = ck.unsupported
+    let Checker { functions: old_functions, params: old_params, locals: old_locals,
+        diagnostics: diagnostics, node_types: node_types, return_type: old_return,
+        unsupported: old_unsupported, loop_depth: old_loops, block_depth: old_blocks } = move ck
+    return CheckResult { diagnostics: move diagnostics, node_types: move node_types, unsupported: unsupported }
+}

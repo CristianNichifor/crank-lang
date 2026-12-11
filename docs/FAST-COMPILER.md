@@ -214,6 +214,85 @@ each run). Wall time on a loaded machine is about 35x for both. The full
 `examples/` and `tests/pass/`, 144 of 148 files hit the E900 subset
 boundary, 3 stop at E001 (non-ASCII), and 1 syntax error matches the oracle.
 
+S1 progress (2026-12-10, local branch `feat/selfhost-s1`, not yet run in CI):
+`selfhost/checker.uni` checks what `parser.uni` accepts and reports E101,
+E103, E104, E105, E108 and E130 at the Python checker's tokens and in its
+order; intrinsic calls and radix or suffixed literals report E900 so the
+caller falls back. It also records each node's resolved type, with
+context-typed literals, for the emitter. `selfhost/wasm_binary.uni` ports
+`wasm_binary.Module` and `selfhost/wasm_numeric.uni` ports the checked
+arithmetic and comparison helpers and `inline`. Smoke evidence: two
+programs through `checker-driver.uni` gave the same codes and line:column as
+`uni.py check`; `wasm-numeric-driver.uni` printed all 76 helpers
+identical to `wasm_numeric.py` (920 lines). The full tests
+(`tests/test_selfhost_checker.py`, `tests/test_selfhost_wasm_numeric.py`)
+have not run.
+
+S1 emitter (branch `feat/selfhost-s1-emit`): `selfhost/emit.uni` ports
+`FunctionEmitter` for the parser's scalar subset (let, return, literals,
+names, calls, unary and binary operators): operand slots (`numeric_local`,
+`numeric_operands` with re-readable operands), range facts that pick
+unchecked `add`/`sub`/`mul` (`value_range`, `exact`), call-count sums and
+float literals. `selfhost/wasm_inline.uni` ports `inline_calls` (single-site
+and leaf expansion, argument forwarding, pooled leaf locals, dead-function
+detection), `selfhost/wasm_passes.uni` ports `flatten_or`, `mask_tests` and
+`tee_pairs`, and `selfhost/emit_module.uni` assembles the module with the
+`uni_run` export. `selfhost/emit-driver.uni` reads a program on stdin and
+writes the `.wasm` to stdout (exit 2: rejected, 3: construct not ported).
+
+Range bounds are a sign and a u64 magnitude that saturate to an infinity
+where Python's unbounded integers leave every type, so no unchecked-op
+decision differs (no i128 needed). Remaining limits make a program
+unsupported (driver exit 3), never different: float literals are converted
+only when they reduce to p / 10**k with p < 2**64 and k <= 18, and a `main`
+with parameters is left to the Python emitter's W001. Functions holding a
+loop are never inlined (the subset has no loops).
+
+Evidence (smoke, not the test suite): six programs covering single-site
+inlining, checked i64 `/` and `%`, u32 comparisons with `and`/`or`, i32
+negation, u64/u8 leaf inlining with a void `main`, a mask test, f32/f64
+literals including `-0.0` and `2.5e-3`, a call-count sum and u64/usize
+ranges above 2**63 gave modules byte-identical to `uni.py build --target
+wasm --wasm-backend direct` (`cmp`, 86-369 bytes each). The random-program
+script `tests/selfhost_emit_fuzz.py` gave 60/60 identical (seed 3) with the
+final driver; earlier driver builds gave 30/30 (seed 1) and 100/100 (seed 2).
+`python3 -m unittest tests.test_selfhost_emit` (the fixed programs) passed
+in 6.1 s; the rest of the test suite has not run on this branch.
+
+End-to-end measurement (branch `feat/selfhost-s2`, 2026-12-10, one run, not
+a gate): `python3 selfhost_e2e.py OUT all` builds `selfhost/emit-driver.uni`
+(lex, parse, check, emit) with `--release` and compiles a generated
+339,435-byte S1-subset file (4,166 functions from the S0 forms plus a `main`)
+both ways. The modules were byte-identical (70 bytes each: `main` calls
+nothing, so dead-function removal leaves one function on both sides). User
+instructions (`native_instruction_profile.py`): native driver 846,672,238;
+`python3 uni.py build --target wasm --wasm-backend direct` 14,765,504,804
+whole process, 17.4x; minus Python startup (`uni.py --help`, 297,517,400),
+14,467,987,404, 17.1x. Artifact: `OUT/e2e-icounts.json`.
+
+S2 progress (branch `feat/selfhost-s2`, local, untested beyond the smoke runs
+below): the parser accepts `mut` bindings, assignment (`=`, `+=`, `-=`,
+`*=`, `/=` to a name), `if`/`else`/`else if`, `while`, `break` and
+`continue`; `for` stays a fallback, since it iterates arrays and slices (the
+language has no integer ranges) and belongs to S3. The checker scopes
+bindings per block and reports E900 (fall back) instead of guessing an E-code
+for assignment to anything but a `mut` local, non-bool conditions, shadowing
+inside nested blocks and a missing return when the body holds a branch or
+loop. The emitter ports `statement` for `if`, `while` (constant-true
+condition without the exit test), `break`/`continue` label depths, plain and
+compound assignment (`plan_assignment`'s snapshot, evaluate, combine,
+store), `branch_range` narrowing inside an `if` and `learn_range` after
+an `if` that ends in `return` (ported after the smoke runs; not yet run).
+Not ported, so the driver exits 3: the inliner's hot loop leaf rule (any
+caller of a call-free loop of at most 192 bytes). `tests/selfhost_emit_fuzz.py --loops` adds mut
+counters, `while` with `if`/`else`, compound assignment and `break`; the
+parser oracle in `tests/test_selfhost_parser.py` covers the new nodes.
+Evidence: two smoke programs (a fuzz program with `--loops`, seed 7; a
+program with `branch_range` narrowing on a let and a parameter plus
+`continue`) gave byte-identical modules (`cmp`, 738 bytes for the first); a
+third with an `as` cast fell back (exit 3) as expected. The fuzz script, the unit tests and the parser
+oracle have not run on this branch.
+
 The remaining native cost is partly Crank's own code generation, not the
 parser's algorithm, and is worth fixing in the compiler. In the emitted C, every `source[pos]`
 is a bounds-checked `uni_index` even directly after a `pos < source.len`

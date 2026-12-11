@@ -1,0 +1,232 @@
+module selfhost.wasm_passes
+
+import wasm_binary.{append,uleb,sleb}
+import core.owned_list.{List,with_capacity,push,len,as_slice}
+
+// Code rewrites the Python Direct Wasm emitter applies to every function,
+// ported from wasm_code.py for the opcodes the scalar emitter produces:
+// flatten_or, mask_tests and tee_pairs, applied in that order. fold_offsets
+// and forward_loads only touch memory instructions, which this subset never
+// emits.
+
+export type Instruction {
+    opcode: u8
+    // LEB immediate (local, call, branch depth) or block type; 0 otherwise.
+    immediate: u64
+    start: usize
+    size: usize
+}
+
+fn read_uleb(code: []u8, at: usize) -> u64 {
+    mut value: u64 = 0
+    mut scale: u64 = 1
+    mut pos = at
+    while code[pos] >= 128 {
+        value += (code[pos] - 128) as u64 * scale
+        scale *= 128
+        pos += 1
+    }
+    return value + code[pos] as u64 * scale
+}
+
+fn leb_size(code: []u8, at: usize) -> usize {
+    mut pos = at
+    while code[pos] >= 128 { pos += 1 }
+    return pos - at + 1
+}
+
+// Instructions of a scalar function body. Opcodes outside the subset are
+// read as immediate-free, as the emitter never produces them.
+export fn decode(code: []u8) -> !List(Instruction) {
+    mut out = try with_capacity(Instruction, code.len / 2 + 1)
+    mut pos: usize = 0
+    while pos < code.len {
+        let opcode = code[pos]
+        mut size: usize = 1
+        mut immediate: u64 = 0
+        if opcode == 2 or opcode == 3 or opcode == 4 {
+            immediate = code[pos + 1] as u64
+            size = 2
+        } else if opcode == 12 or opcode == 13 or opcode == 16 or opcode == 32 or opcode == 33 or opcode == 34 {
+            immediate = read_uleb(code, pos + 1)
+            size = 1 + leb_size(code, pos + 1)
+        } else if opcode == 65 or opcode == 66 {
+            size = 1 + leb_size(code, pos + 1)
+        } else if opcode == 67 {
+            size = 5
+        } else if opcode == 68 {
+            size = 9
+        }
+        try push(Instruction, mut out, Instruction { opcode: opcode, immediate: immediate, start: pos, size: size })
+        pos += size
+    }
+    return move out
+}
+
+fn raw(code: []u8, item: Instruction) -> []u8 { return code[item.start..item.start + item.size] }
+
+fn comparison(opcode: u8) -> bool { return opcode >= 69 and opcode <= 90 }
+
+// (pops, pushes) of a straight-line instruction as pops * 4 + pushes; 255
+// for one that ends the walk.
+fn stack_effect(opcode: u8) -> u8 {
+    if opcode == 32 or opcode == 35 or (opcode >= 65 and opcode <= 68) { return 1 }
+    if opcode == 34 or (opcode >= 40 and opcode <= 53) { return 5 }
+    if opcode == 33 { return 4 }
+    if opcode >= 54 and opcode <= 62 { return 8 }
+    if opcode == 69 or opcode == 80 or (opcode >= 103 and opcode <= 105) or (opcode >= 121 and opcode <= 123) or
+       (opcode >= 139 and opcode <= 145) or (opcode >= 153 and opcode <= 159) or (opcode >= 167 and opcode <= 196) {
+        return 5
+    }
+    if opcode >= 70 and opcode <= 166 { return 9 }
+    return 255
+}
+
+// wasm_code.flatten_or: 'a; if (result i32) i32.const 1 else b end' becomes
+// 'a; b; i32.or' when a and b are comparisons and b is at most four
+// local reads, constants and comparisons.
+export fn flatten_or(code: []u8, out: mut List(u8)) -> !void {
+    let decoded = try decode(code)
+    let items = as_slice(Instruction, decoded)
+    let count = items.len
+    mut flags = try with_capacity(bool, count)
+    mut index: usize = 0
+    while index < count {
+        let item = items[index]
+        let flag_view = as_slice(bool, flags)
+        let last_flag = flag_view.len > 0 and flag_view[flag_view.len - 1]
+        if item.opcode == 4 and item.immediate == 127 and last_flag and index + 2 < count and
+           items[index + 1].size == 2 and code[items[index + 1].start] == 65 and code[items[index + 1].start + 1] == 1 and
+           items[index + 2].opcode == 5 {
+            mut end = index + 3
+            while end < count and end - index - 3 <= 4 and
+                  (items[end].opcode == 32 or items[end].opcode == 65 or items[end].opcode == 66 or comparison(items[end].opcode)) {
+                end += 1
+            }
+            mut depth: i64 = 0
+            mut at = index + 3
+            while at < end {
+                let effect = stack_effect(items[at].opcode)
+                let pops = (effect / 4) as i64
+                let pushes = (effect % 4) as i64
+                if depth >= pops { depth = depth - pops + pushes } else { depth = 0 - count as i64 }
+                at += 1
+            }
+            if end < count and items[end].opcode == 11 and end > index + 3 and comparison(items[end - 1].opcode) and depth == 1 {
+                at = index + 3
+                while at < end {
+                    try append(mut out, raw(code, items[at]))
+                    try push(bool, mut flags, false)
+                    at += 1
+                }
+                try push(u8, mut out, 114)
+                try push(bool, mut flags, true)
+                index = end + 1
+                continue
+            }
+        }
+        try append(mut out, raw(code, item))
+        try push(bool, mut flags, item.opcode >= 69 and item.opcode <= 102)
+        index += 1
+    }
+    return
+}
+
+// wasm_code.tee_pairs: local.set x; local.get x becomes local.tee x.
+export fn tee_pairs(code: []u8, out: mut List(u8)) -> !void {
+    let decoded = try decode(code)
+    let items = as_slice(Instruction, decoded)
+    mut index: usize = 0
+    while index < items.len {
+        let item = items[index]
+        if item.opcode == 33 and index + 1 < items.len and items[index + 1].opcode == 32 and
+           items[index + 1].immediate == item.immediate {
+            try push(u8, mut out, 34)
+            try uleb(mut out, item.immediate)
+            index += 2
+            continue
+        }
+        try append(mut out, raw(code, item))
+        index += 1
+    }
+    return
+}
+
+// The constant c of '[local.get local;] i32.const c; i32.eq' at 'at', when
+// c is below 64; 255 otherwise. 'local' below 0 means no leading read.
+fn mask_term(code: []u8, items: []Instruction, at: usize, local: i64) -> u8 {
+    mut pos = at
+    if local >= 0 {
+        if pos >= items.len or items[pos].opcode != 32 or items[pos].immediate != local as u64 { return 255 }
+        pos += 1
+    }
+    if pos + 1 >= items.len or items[pos].opcode != 65 or items[pos + 1].opcode != 70 { return 255 }
+    let item = items[pos]
+    if item.size == 2 and code[item.start + 1] < 64 { return code[item.start + 1] }
+    return 255
+}
+
+// wasm_code.mask_tests: 'x == c1 or x == c2 or ...' over one i32 local and
+// three or more constants below 64 becomes one bit test,
+// '(mask >> x) & (x < 64)'; a leading local.tee becomes local.set and reads.
+export fn mask_tests(code: []u8, out: mut List(u8)) -> !void {
+    let decoded = try decode(code)
+    let items = as_slice(Instruction, decoded)
+    let count = items.len
+    mut index: usize = 0
+    while index < count {
+        let item = items[index]
+        if item.opcode == 32 or item.opcode == 34 {
+            let first = mask_term(code, items, index + 1, -1)
+            mut constants = try with_capacity(u8, 4)
+            try push(u8, mut constants, first)
+            mut at = index + 3
+            if first != 255 {
+                while true {
+                    let constant = mask_term(code, items, at, item.immediate as i64)
+                    if constant == 255 or at + 3 >= count or items[at + 3].opcode != 114 { break }
+                    try push(u8, mut constants, constant)
+                    at += 4
+                }
+            }
+            if as_slice(u8, constants).len >= 3 {
+                mut mask: u64 = 0
+                for constant in as_slice(u8, constants) {
+                    mut bit: u64 = 1
+                    mut shift: u8 = 0
+                    while shift < constant { bit *= 2; shift += 1 }
+                    if mask / bit % 2 == 0 { mask += bit }
+                }
+                if item.opcode == 34 {
+                    try push(u8, mut out, 33)
+                    try uleb(mut out, item.immediate)
+                }
+                try push(u8, mut out, 66)
+                if mask >= 9223372036854775808 {
+                    let base: i64 = -9223372036854775807
+                    let one: i64 = 1
+                    try sleb(mut out, base - one + (mask - 9223372036854775808) as i64)
+                } else {
+                    try sleb(mut out, mask as i64)
+                }
+                try push(u8, mut out, 32)
+                try uleb(mut out, item.immediate)
+                try push(u8, mut out, 173)
+                try push(u8, mut out, 136)
+                try push(u8, mut out, 167)
+                try push(u8, mut out, 32)
+                try uleb(mut out, item.immediate)
+                try push(u8, mut out, 65)
+                try push(u8, mut out, 192)
+                try push(u8, mut out, 0)
+                try push(u8, mut out, 73)
+                try push(u8, mut out, 113)
+                index = at
+                continue
+            }
+        }
+        try append(mut out, raw(code, item))
+        index += 1
+    }
+    return
+}
