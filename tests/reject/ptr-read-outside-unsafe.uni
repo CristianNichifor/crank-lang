@@ -1,0 +1,8 @@
+// expect: E375
+import "base:ptr"
+
+fn main() -> i32 {
+    let p = ptr.null(u8)
+    print(ptr.read(p))
+    return 0
+}

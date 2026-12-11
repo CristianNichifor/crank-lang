@@ -55,7 +55,7 @@ class SessionNativeEvidenceTests(unittest.TestCase):
             from frontend import Fault, reject_foreign_features
             pure = 'fn main()->i32 { return 7 }\\n'
             additions = (
-                'fn hidden(comptime T:Type,x:T)->T { unsafe { return x } }',
+                'fn hidden(comptime T:Type,x:T,a:mut NativeAllocator)->T { return x }',
                 'extern "C" fn external(x:i32)->i32;',
                 'extern "C" allocator pool;',
             )
@@ -98,7 +98,7 @@ class SessionNativeEvidenceTests(unittest.TestCase):
         from modules import ModuleLoader
         sources = (
             'type Box(comptime T:Type) { value:T }\nfn main()->i32 { return 7 }',
-            'fn hidden(comptime T:Type,x:T)->T { unsafe { return x } }\nfn main()->i32 { return 7 }',
+            'fn hidden(comptime T:Type,x:T,a:mut NativeAllocator)->T { return x }\nfn main()->i32 { return 7 }',
             'extern "C" fn external(x:i32)->i32;\nfn main()->i32 { return 7 }',
             'extern "C" allocator pool;\nfn main()->i32 { return 7 }',
             'type Box(comptime T:Type) { value:T }\n'
@@ -131,8 +131,8 @@ class SessionNativeEvidenceTests(unittest.TestCase):
         self.assertIsNone(native_only_feature_token(program))
         nested = Parser('fn nested(x:[]NativeAllocator)->i32 { return 1 }').program()
         self.assertIs(native_only_feature_token(nested), nested.children[0].attrs['params'][0].token)
-        unsafe_function = Parser('fn hidden()->i32 { unsafe { return 9 } }').program().children[0]
-        program.children.append(unsafe_function)
+        native_function = Parser('fn hidden(a:mut NativeAllocator)->i32 { return 9 }').program().children[0]
+        program.children.append(native_function)
         self.assertIsNotNone(native_only_feature_token(program))
 
 

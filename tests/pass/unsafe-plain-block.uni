@@ -1,0 +1,20 @@
+fn total(values: [3]u32) -> u32 {
+    mut sum: u32 = 0
+    unsafe {
+        for value in values {
+            sum += value
+        }
+    }
+    return sum
+}
+
+fn main() -> i32 {
+    let values = [3]u32 {3, 4, 5}
+    let total_value = total(values)
+    print(total_value)
+    unsafe {
+        let doubled = total_value * 2
+        print(doubled)
+    }
+    return 0
+}

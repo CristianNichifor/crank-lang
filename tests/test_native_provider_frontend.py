@@ -163,18 +163,18 @@ class NativeProviderFrontendTests(unittest.TestCase):
         from runtime import Interpreter
         sources = [
             'fn helper(comptime T:Type,a:mut NativeAllocator) {}',
-            'fn helper(comptime T:Type) { unsafe { assert(true) } }',
+            'fn helper(comptime T:Type) -> i32 { unsafe { return c_value(1) } }',
         ]
         for source in sources:
             with self.subTest(source=source):
-                ir = self.compile(source+' fn main() {}')
+                ir = self.compile('extern "C" fn c_value(x:i32)->i32; '+source+' fn main() {}' if 'c_value' in source else source+' fn main() {}')
                 self.assertNotIn('helper', ir.functions)
                 self.assertIsNotNone(ir.source_native_only_token)
                 for target in ('wasm', 'direct wasm', 'native freestanding'):
                     with self.subTest(target=target):
                         with self.assertRaises(Fault) as caught: reject_foreign_features(ir, target)
                         self.assertEqual(caught.exception.diagnostic.code, 'E212')
-                        self.assertEqual(caught.exception.diagnostic.token.text, 'a' if 'NativeAllocator' in source else 'unsafe')
+                        self.assertEqual(caught.exception.diagnostic.token.text, 'a' if 'NativeAllocator' in source else 'extern')
                 with self.assertRaises(Fault): Interpreter(ir)
         ordinary = self.compile('fn helper(comptime T:Type) {} fn main() {}')
         self.assertIsNone(ordinary.source_native_only_token)

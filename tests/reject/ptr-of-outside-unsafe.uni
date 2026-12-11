@@ -1,0 +1,8 @@
+// expect: E375
+import "base:ptr"
+
+fn main() -> i32 {
+    let x: i32 = 1
+    let p = ptr.of(ref x)
+    return 0
+}

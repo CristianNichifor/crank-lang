@@ -279,6 +279,49 @@ class CBackend:
             checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(value, self.ty(base))})")
             return f"({value}).data[{checked}]"
         self.fail(n, "Expression does not denote mutable storage")
+    def raw_pointer(self, n, ty):
+        """Lower the base:ptr shapes the checker marks to real memory access.
+
+        The checker's address-word lowering only traps at null; here a pointer
+        from ptr.of is a real C address carried in a uni_u64 word, so reads and
+        writes are byte copies through it (UNSAFE-MODEL-DESIGN section 10).
+        Returns None for marked nodes that keep their ordinary lowering.
+        """
+        attrs = n.attrs
+        word = "__UINTPTR_TYPE__"
+        if "raw_source" in attrs:
+            place = n.children[0]
+            if attrs["raw_aggregate"]:
+                raw = self.byte_storage(place)
+                start = raw if raw is not None else f"({self.base_place(place)}).data"
+            else:
+                start = f"&({self.place(place)})"
+            return self.temporary(ty, f"(uni_u64)({word})({start})")
+        if "raw_read" in attrs:
+            address = self.expr(n.children[0].children[1])
+            self.line(f"if (!{address}) uni_trap();")
+            value_type = Ty("bool") if n.kind == "binary" else ty
+            value = self.temporary(value_type, f"({self.ctype(value_type)})0", track=False)
+            self.line(f"__builtin_memcpy(&{value}, (const void *)({word}){address}, sizeof {value});")
+            return value
+        if "raw_write" in attrs:
+            evaluated, checked = n.children[1].children
+            value_node = evaluated.children[0]
+            if "raw_value" in value_node.attrs: value_node = value_node.children[0]
+            # Strict left to right: the pointer, then the value, then the check.
+            address_node = checked.children[0].children[1]
+            address = self.temporary(self.ty(address_node), self.expr(address_node), track=False)
+            value = self.temporary(self.ty(value_node), self.expr(value_node), track=False)
+            self.line(f"if (!{address}) uni_trap();")
+            self.line(f"__builtin_memcpy((void *)({word}){address}, &{value}, sizeof {value});")
+            return "0"
+        if attrs.get("raw_offset"):
+            address_node, moved = n.children[0].children
+            count = self.expr(moved.children[1].children[1].children[0])
+            address = self.expr(address_node)
+            self.line(f"if (!{address} && {count}) uni_trap();")
+            return self.temporary(ty, f"(uni_u64)((uni_i64){address} + (uni_i64){count} * {attrs['raw_offset']})")
+        return None
     def readonly_address(self, node, target):
         source = self.ty(node)
         synthetic_length = (node.kind == "member" and node.value == "len"
@@ -421,6 +464,10 @@ class CBackend:
 
     def expr(self, n):
         k, ty = n.kind, n.attrs.get("resolved", VOID)
+        attrs = n.attrs
+        if "raw_address" in attrs or "raw_read" in attrs or "raw_write" in attrs:
+            lowered = self.raw_pointer(n, ty)
+            if lowered is not None: return lowered
         if k == "deref":
             raw = self.byte_storage(n)
             if raw is not None:
@@ -483,6 +530,9 @@ class CBackend:
             return self.temporary(ty, result)
         if k == "index": return self.place(n) if owns(ty,self.ir.records) else self.temporary(ty, self.place(n))
         if k == "cast":
+            if "target_pointer_words" in n.attrs:
+                # A pointer is one target word: sizeof(void *) is 4 on wasm32, 8 on native.
+                return self.temporary(ty, f"((uni_u64){n.attrs['target_pointer_words']} * (uni_u64)sizeof(void *))")
             v = self.expr(n.children[0]); source = self.ty(n.children[0])
             return self.temporary(ty, self.cast(v, source, ty))
         if k == "prefix":
@@ -1615,7 +1665,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         node = pending.pop()
         if node.token.file:
             token_paths.add(str(node.token.file))
-        foreign |= node.kind == "unsafe" or bool(node.attrs.get("foreign"))
+        foreign |= bool(node.attrs.get("foreign"))
         declarations |= bool(node.attrs.get("foreign"))
         pending.extend(expression_children(node))
         pending.extend(node.attrs.get("body", ()))
@@ -1624,7 +1674,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         reject_foreign_features(program, target)
     foreign_objects = tuple(foreign_objects)
     if (foreign or foreign_objects) and target != "native":
-        raise ValueError("C imports, unsafe blocks and foreign objects require --target native")
+        raise ValueError("C imports and foreign objects require --target native")
     if declarations and not foreign_objects:
         raise ValueError("C imports require explicit --foreign-object native opt-in")
     foreign_inputs = foreign_object_inputs(foreign_objects)

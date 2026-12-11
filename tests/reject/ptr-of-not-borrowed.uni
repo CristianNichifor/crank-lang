@@ -1,0 +1,10 @@
+// expect: E103
+import "base:ptr"
+
+fn main() -> i32 {
+    let x: i32 = 1
+    unsafe {
+        let p = ptr.of(x)
+    }
+    return 0
+}

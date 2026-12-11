@@ -1,0 +1,11 @@
+// expect: R031
+import "base:ptr"
+
+fn main() -> i32 {
+    let values = [2]u8 {1, 2}
+    unsafe {
+        let end = ptr.offset(ptr.of(ref values), 2)
+        print(ptr.read(end))
+    }
+    return 0
+}

@@ -1,0 +1,16 @@
+// expect: R030
+// prints: 1
+import "base:ptr"
+
+fn noisy() -> i32 {
+    print(1)
+    return 3
+}
+
+fn main() -> i32 {
+    let p = ptr.null(i32)
+    unsafe {
+        ptr.write(p, noisy())
+    }
+    return 0
+}

@@ -1,0 +1,31 @@
+// expect: 6 9
+import "base:ptr"
+
+fn total(values: []u32) -> u32 {
+    mut sum: u32 = 0
+    unsafe {
+        let first = ptr.of(ref values)
+        mut i: i64 = 0
+        while i < 3 {
+            sum = sum + ptr.read(ptr.offset(first, i))
+            i = i + 1
+        }
+    }
+    return sum
+}
+
+fn bump(cell: mut u32) {
+    unsafe {
+        let p = ptr.of_mut(mut cell)
+        ptr.write(p, ptr.read(p) + 7)
+    }
+}
+
+fn main() -> i32 {
+    mut values = [3]u32 {1, 2, 3}
+    print(total(values[0..3]))
+    mut c: u32 = 2
+    bump(mut c)
+    print(c)
+    return 0
+}

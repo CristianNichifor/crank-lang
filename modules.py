@@ -8,6 +8,7 @@ from collections import OrderedDict
 import copy
 import hashlib
 import re
+from frontend import RAW_POINTER_TYPES, PTR_INTRINSIC_PREFIX, PTR_OPERATIONS
 from frontend import Parser, Checker, Node, Ty, Fault, Diagnostic, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT
 
 _RESERVED_NAME = re.compile(r"m\d+__")
@@ -118,6 +119,9 @@ def bundled_core(path):
 # from core/ until the files move; base: admits only the freestanding modules.
 COLLECTION_ROOTS = {"base": BUNDLED_CORE, "core": BUNDLED_CORE}
 BASE_MODULES = frozenset({"fixed_buffers", "pool", "views"})
+# Modules the compiler provides without a source file. Each member maps to an
+# intrinsic symbol that no source spelling can produce (E207 reserves "@").
+COMPILER_MODULES = {"base:ptr": {name: PTR_INTRINSIC_PREFIX + name for name in PTR_OPERATIONS}}
 # vendor: is reserved and ships no binding yet, so it stays an unknown collection.
 RESERVED_COLLECTIONS = frozenset({"base", "core", "vendor"})
 # project: is implicit: the directory of the nearest crank.toml at or above the
@@ -237,7 +241,7 @@ def parse_import(node, named=None):
             raise Fault("E291", f"Unknown collection {collection}", node.token,
                         "Known collections: " + ", ".join(sorted({*COLLECTION_ROOTS, *roots}))
                         + "; name a root with --collection name=dir or crank.toml")
-    if collection == "base" and module_path not in BASE_MODULES:
+    if collection == "base" and module_path not in BASE_MODULES and f"base:{module_path}" not in COMPILER_MODULES:
         raise Fault("E292", f"Module {module_path} is not part of base:", node.token,
                     f'base: holds only freestanding modules; import "core:{module_path}"')
     module_name = f"{collection}:{module_path}"
@@ -463,6 +467,8 @@ class ModuleLoader:
         for n in decls.values():
             if n.attrs.get("export_core") and not in_core and not n.attrs.get("pub_package"):
                 self.error("E002", "export(core) is only allowed in bundled core.* modules", n.token)
+            if n.attrs.get("foreign") and in_core:
+                self.error("E374", "core: modules cannot declare extern functions", n.token)
         self.core_only[path] = {name for name, n in decls.items() if n.attrs.get("export_core")}
         for name, node in decls.items():
             if node.kind == "fn":
@@ -478,14 +484,18 @@ class ModuleLoader:
         for n in program.children:
             if n.kind != "import": continue
             module_name, names, namespace = parse_import(n, self.named_collections)
-            target = self.resolve_import(path, module_name)
-            symbols = self.visit(target, import_token=n.token)
-            if names and not in_core and module_name.startswith("core.") and bundled_core(target):
-                self.selective_core_imports.append((n.token, module_name, names))
-            # Names the target exports only to its package, hidden from this importer.
-            package_only = self.core_only[Path(target).resolve()]
-            if package_only and same_package(path, Path(target).resolve()): package_only = frozenset()
-            scope = "core.* modules" if bundled_core(target) else "modules in its package"
+            if module_name in COMPILER_MODULES:
+                # Compiler-provided module: its members are intrinsics, not source.
+                symbols, package_only, scope = COMPILER_MODULES[module_name], frozenset(), "base: modules"
+            else:
+                target = self.resolve_import(path, module_name)
+                symbols = self.visit(target, import_token=n.token)
+                if names and not in_core and module_name.startswith("core.") and bundled_core(target):
+                    self.selective_core_imports.append((n.token, module_name, names))
+                # Names the target exports only to its package, hidden from this importer.
+                package_only = self.core_only[Path(target).resolve()]
+                if package_only and same_package(path, Path(target).resolve()): package_only = frozenset()
+                scope = "core.* modules" if bundled_core(target) else "modules in its package"
             if namespace is not None:
                 if namespace in namespaces or namespace in imported or namespace in renamed:
                     self.error("E293", f"Namespace {namespace} conflicts with another module symbol", n.token,
@@ -543,7 +553,8 @@ class ModuleLoader:
             else:
                 name = t.name if t.name in parameters else mapping.get(t.name, t.name)
                 known = (t.name in parameters or t.name in mapping or t.name in TYPES | {"IO"}
-                         or t.elem is not None or t.name in resolved_symbols)
+                         or t.elem is not None or t.name in resolved_symbols
+                         or t.name in RAW_POINTER_TYPES or t.name == "Opaque")
             if not known and (strict or argument or t.args):
                 code = "E130" if argument or t.args else "E102"
                 self.error(code, f"Unknown type {t.name} in this module", context.token)
