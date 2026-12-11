@@ -532,7 +532,7 @@ class ArenaProvenance:
             current = project(self.values.get(location.binding, Value()).pv, location.path) if location else {}
             operands = [self.expr(arg) for arg in args[1:]]
             old = project(current, ELEMENT)
-            if name == 'buffer_grow':
+            if name in {'buffer_grow', 'buffer_append'}:
                 self.found.allocates_from |= frozenset(current.get(SLAB, ())) or frozenset({Atom('system', 0)})
             if name in {'buffer_push', 'buffer_replace'}:
                 incoming = operands[0] if name == 'buffer_push' else operands[1]

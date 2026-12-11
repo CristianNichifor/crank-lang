@@ -19,13 +19,28 @@ fn space(byte: u8) -> bool { return byte == 32 or byte == 10 or byte == 9 or byt
 
 fn digit(byte: u8) -> bool { return byte >= 48 and byte <= 57 }
 
+// Scans a local copy of the position: a byte read may alias Stats, so a loop
+// over s.pos would load and store it through memory on every byte.
 fn skip(data: []u8, s: mut Stats) {
-    while s.pos < data.len and space(data[s.pos]) { s.pos += 1 }
+    mut pos = s.pos
+    while pos < data.len and space(data[pos]) { pos += 1 }
+    s.pos = pos
 }
 
 fn expect(data: []u8, s: mut Stats, byte: u8) -> !void {
     if s.pos >= data.len or data[s.pos] != byte { return fail("error") }
     s.pos += 1
+    return
+}
+
+// The member colon with the whitespace around it, in one local scan.
+fn colon(data: []u8, s: mut Stats) -> !void {
+    mut pos = s.pos
+    while pos < data.len and space(data[pos]) { pos += 1 }
+    if pos >= data.len or data[pos] != 58 { return fail("error") }
+    pos += 1
+    while pos < data.len and space(data[pos]) { pos += 1 }
+    s.pos = pos
     return
 }
 
@@ -35,9 +50,12 @@ fn escape(byte: u8) -> bool {
 }
 
 // Starts at the opening quote.
+// Characters are the scanned bytes less one per escape, so the plain-byte
+// loop advances only the position.
 fn string(data: []u8, s: mut Stats) -> !void {
-    mut pos = s.pos + 1
-    mut count: u64 = 0
+    let start = s.pos + 1
+    mut pos = start
+    mut escapes: u64 = 0
     while true {
         if pos >= data.len { return fail("error") }
         let byte = data[pos]
@@ -45,15 +63,15 @@ fn string(data: []u8, s: mut Stats) -> !void {
         if byte == 92 {
             pos += 1
             if pos >= data.len or !escape(data[pos]) { return fail("error") }
+            escapes += 1
         } else if byte < 32 or byte > 126 {
             return fail("error")
         }
         pos += 1
-        count += 1
     }
     s.pos = pos + 1
     s.strings += 1
-    s.chars += count
+    s.chars += ((pos - start) as u64) - escapes
     return
 }
 
@@ -92,15 +110,18 @@ fn enter(data: []u8, s: mut Stats, depth: u64) -> !void {
 
 // After a member or element: a comma (true) or the closing byte (false).
 fn separator(data: []u8, s: mut Stats, close: u8) -> !bool {
-    skip(data, mut s)
-    if s.pos >= data.len { return fail("error") }
-    let byte = data[s.pos]
-    s.pos += 1
+    mut pos = s.pos
+    while pos < data.len and space(data[pos]) { pos += 1 }
+    if pos >= data.len { return fail("error") }
+    let byte = data[pos]
+    pos += 1
     if byte == 44 {
-        skip(data, mut s)
+        while pos < data.len and space(data[pos]) { pos += 1 }
+        s.pos = pos
         return true
     }
     if byte != close { return fail("error") }
+    s.pos = pos
     return false
 }
 
@@ -115,9 +136,7 @@ fn object(data: []u8, s: mut Stats, depth: u64) -> !void {
     while more {
         if s.pos >= data.len or data[s.pos] != 34 { return fail("error") }
         try string(data, mut s)
-        skip(data, mut s)
-        try expect(data, mut s, 58)
-        skip(data, mut s)
+        try colon(data, mut s)
         try value(data, mut s, depth)
         more = try separator(data, mut s, 125)
     }
@@ -139,11 +158,13 @@ fn array(data: []u8, s: mut Stats, depth: u64) -> !void {
     return
 }
 
+// One bounds check for the three bytes after the literal's first.
 fn literal(data: []u8, s: mut Stats, a: u8, b: u8, c: u8) -> !void {
-    s.pos += 1
-    try expect(data, mut s, a)
-    try expect(data, mut s, b)
-    try expect(data, mut s, c)
+    let pos = s.pos
+    if data.len - pos < 4 or data[pos + 1] != a or data[pos + 2] != b or data[pos + 3] != c {
+        return fail("error")
+    }
+    s.pos = pos + 4
     return
 }
 

@@ -1,17 +1,20 @@
 module benchmarks.programs.group_by
-import core.map.{new, len, increment}
+import core.map.{new, len, get_or_add}
+import core.owned_list.{List, with_capacity, push}
 
-// Groups "key,value" rows with core.map: one map counts rows per key, one sums
-// their values. Prints rows, distinct keys, the value total, the largest
-// per-key sum and the sum of squared counts (kept incrementally: core.map has
-// no iteration).
+// Groups "key,value" rows: one core.map lookup per row maps the key to its
+// group's index in a core.owned_list, and the group's count and sum are
+// updated in place there. Prints rows, distinct keys, the value total, the
+// largest per-key sum and the sum of squared counts (kept incrementally).
+type Group { count: u64, sum: u64 }
+
 fn key_byte(byte: u8) -> bool {
     return (byte >= 97 and byte <= 122) or (byte >= 48 and byte <= 57) or byte == 95
 }
 
 fn group(data: []u8) -> !void {
-    mut counts = try new(u64, 1024)
-    mut sums = try new(u64, 1024)
+    mut slots = try new(usize, 1024)
+    mut groups = try with_capacity(Group, 1024)
     mut rows: u64 = 0
     mut total: u64 = 0
     mut top: u64 = 0
@@ -33,14 +36,19 @@ fn group(data: []u8) -> !void {
         }
         if digits == 0 or value > 4294967295 { return fail("error") }
         if pos < data.len { pos += 1 }
-        let seen = try increment(u64, mut counts, key, 1)
-        let sum = try increment(u64, mut sums, key, value)
+        let fresh = groups.storage.len
+        let at = try get_or_add(usize, mut slots, key, fresh)
+        if at == fresh { try push(Group, mut groups, Group {count: 0, sum: 0}) }
+        groups.storage[at].count += 1
+        groups.storage[at].sum += value
+        let seen = groups.storage[at].count
+        let sum = groups.storage[at].sum
         rows += 1
         total += value
         squares += 2 * seen - 1
         if sum > top { top = sum }
     }
-    print("rows", rows, "groups", len(u64, mut counts), "total", total, "top", top, "squares", squares)
+    print("rows", rows, "groups", len(usize, mut slots), "total", total, "top", top, "squares", squares)
     return
 }
 
