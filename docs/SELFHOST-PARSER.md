@@ -26,7 +26,10 @@ range. Token indices refer to the lossless lexer result, so names, operators,
 and literal spellings remain source-backed; the AST stores no source views.
 The caller retains source for the token lifetime. Allocation failures propagate
 as `!` errors; syntax errors return `ParseResult` records so the driver can
-report their code and source span separately. Partial arenas remain owned by
+report their code and source span separately. Inside the parser every fallible
+step is `try` at its line: `reject` records the code and token and fails, so the
+first error unwinds straight to `parse`, which turns it into the `ParseResult`
+and lets any other failure propagate. Partial arenas remain owned by
 the result and are released when the caller leaves scope.
 
 Node kind codes are program=1, function=2, parameter=3, binding=4, return=5,
