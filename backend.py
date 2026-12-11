@@ -84,7 +84,8 @@ class CBackend:
         self.external_functions = external
         # Internal functions a caller-supplied native entry references; they
         # keep hidden external linkage instead of unit-local static linkage.
-        self.native_shared_functions = set()
+        # Callback bodies are reached from their C symbol wrapper in the entry unit.
+        self.native_shared_functions = {name for name, fn in self.foreign_functions.items() if fn.attrs.get("callback")}
         self.function_symbols = {name: "uni_" + name if name in external else f"u_function_{i}"
                                  for i, name in enumerate(self.ir.functions)}
         integers = {"bool", "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize"}
@@ -113,6 +114,8 @@ class CBackend:
     def line(self, text): self.lines.append("    " * self.indent + text)
     def ctype(self, ty):
         if ty.name in CTYPES: return CTYPES[ty.name]
+        c_spelling = self.c_boundary_ctype(ty)
+        if c_spelling is not None: return c_spelling
         if ty in self.types: return self.types[ty][0]
         name = f"uni_type_{len(self.types)}"
         self.types[ty] = (name, "")
@@ -121,8 +124,31 @@ class CBackend:
         del self.types[ty]
         self.types[ty] = (name, decl)
         return name
+    @property
+    def c_records(self):
+        return {name: r for name, r in self.ir.records.items() if getattr(r, "attrs", {}).get("c_layout")}
+    def c_boundary_ctype(self, ty):
+        """C spelling of base:c types: pointers, CFn typedefs and C-layout structs."""
+        from c_interop import is_c_pointer, is_c_function, c_type_name
+        if is_c_pointer(ty): return c_type_name(ty, None)
+        if is_c_function(ty):
+            if ty not in self.types:
+                name = f"uni_cfn_{len(self.types)}"
+                signature = ty.args[0]
+                # C spellings (int64_t, not the guest's uni_i64) so the typedef is
+                # the exact type of the C prototype that receives it.
+                params = ", ".join(c_type_name(p, None) for p in signature.args) or "void"
+                self.types[ty] = (name, f"typedef {c_type_name(signature.elem, None)} (*{name})({params});")
+            return self.types[ty][0]
+        record = self.ir.records.get(ty.name) if not ty.args else None
+        if record is not None and getattr(record, "attrs", {}).get("c_layout"): return f"struct {ty.name}"
+        return None
     def declaration(self, rep, name):
         if isinstance(rep, Scalar): return f"{rep.ctype} {name}"
+        if isinstance(rep, Pointer) and rep.pointee.name == "fn" and rep.pointee.size is None:
+            signature = rep.pointee
+            params = ", ".join(self.ctype(p) for p in signature.args) or "void"
+            return f"{self.ctype(signature.elem)} (*{name})({params})"
         if isinstance(rep, Reference): return f"{self.ctype(rep.ty)} {name}"
         if isinstance(rep, Pointer):
             pointee = "char" if rep.pointee.name == "char" else self.ctype(rep.pointee)
@@ -278,6 +304,9 @@ class CBackend:
                 return f"({value}).data[(uni_u64)(uni_i64){idx}]"
             checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(value, self.ty(base))})")
             return f"({value}).data[{checked}]"
+        if n.kind == "cast" and n.attrs.get("raw_mutable"):
+            # c.mut_slice_from: a local descriptor; writes go through .data to C memory.
+            return self.temporary(n.attrs["type"], self.expr(n))
         self.fail(n, "Expression does not denote mutable storage")
     def raw_pointer(self, n, ty):
         """Lower the base:ptr shapes the checker marks to real memory access.
@@ -468,6 +497,38 @@ class CBackend:
         if "raw_address" in attrs or "raw_read" in attrs or "raw_write" in attrs:
             lowered = self.raw_pointer(n, ty)
             if lowered is not None: return lowered
+        if k == "c_null": return "NULL"
+        if k == "c_errno": return "((int32_t)errno)"
+        if k == "cast" and n.attrs.get("c_pointer_of"):
+            # The place, not a copy: C reads and writes the guest's own elements.
+            source_node = n.children[0]
+            source = (self.place(source_node) if self.ty(source_node).name == "array"
+                      and source_node.kind in {"name", "member", "index", "deref"} else self.expr(source_node))
+            return f"(({self.ctype(n.attrs['type'])})({source}.data))"
+        if k == "cast" and n.attrs.get("c_cast"):
+            return f"(({self.ctype(n.attrs['type'])})({self.expr(n.children[0])}))"
+        if k == "cast" and n.attrs.get("c_write"):
+            pointee = n.attrs["pointee"]
+            pointer, value = self.expr(n.children[0]), self.expr(n.children[1])
+            self.line(f"*({self.ctype(pointee)} *)({pointer}) = {value};")
+            return "0"
+        if k == "cast" and n.attrs.get("c_slice_from"):
+            # A borrowed view: the C pointer and the element count, no copy.
+            pointer, count = self.expr(n.children[0]), self.expr(n.children[1])
+            return f"(({self.ctype(n.attrs['type'])}){{.data=(void *)({pointer}), .len=({count})}})"
+        if k == "cast" and n.attrs.get("c_offset"):
+            pointer, count = self.expr(n.children[0]), self.expr(n.children[1])
+            return f"(({self.ctype(n.attrs['type'])})({pointer}) + ({count}))"
+        if k == "cast" and n.attrs.get("c_read"):
+            pointee = n.attrs["type"]
+            pointer = self.expr(n.children[0])
+            return self.temporary(pointee, f"(*(const {self.ctype(pointee)} *)({pointer}))")
+        if k == "cast" and n.attrs.get("c_non_null"):
+            # try c.non_null(p): one compare; null fails with a fixed message.
+            pointer = self.expr(n.children[0])
+            return self.temporary(ty, f"({self.ctype(ty)}){{.failed = ({pointer}) == NULL, "
+                                      f".error = {self.text('c.non_null: null pointer')}, .value = {pointer}}}")
+        if k == "c_function": return n.value
         if k == "deref":
             raw = self.byte_storage(n)
             if raw is not None:
@@ -476,6 +537,8 @@ class CBackend:
                 return value
             place = self.place(n)
             return place if owns(ty,self.ir.records) else self.temporary(ty,place)
+        if k == "function_ref":
+            return self.temporary(ty, self.function_symbols[n.value])
         if k == "literal":
             if type(n.value) is str: value = self.text(n.value)
             elif type(n.value) is bool: value = str(int(n.value))
@@ -739,8 +802,13 @@ class CBackend:
                 self.line(f"uni_write({self.text('}')});")
         else: raise ValueError(f"Printing {ty} is not supported; handle errors with try/catch")
     def call(self, n):
-        name, args = self.ir.call_parts(n)
         ty = self.ty(n)
+        if n.attrs.get("indirect"):
+            callee, *args = n.children
+            target = self.expr(callee)
+            values = [self.adapt(self.expr(arg), self.ty(arg), want) for arg, want in zip(args, self.ty(callee).args)]
+            return self.temporary(ty, f"{target}({', '.join(values)})")
+        name, args = self.ir.call_parts(n)
         if name == "view": return self.borrow(args[0])
         if name == "read_stdin":
             result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
@@ -911,7 +979,7 @@ class CBackend:
                                         and next_step.index == step.index)
                     if not already_captured:
                         captured.append(replace(step, kind=StepKind.CAPTURE_VALUE))
-                elif step.kind == StepKind.BORROW and step.target_type == Ty("slice", Ty("u8")):
+                elif step.kind == StepKind.BORROW and step.target_type is not None and step.target_type.name == "slice":
                     # BORROW of an existing slice can otherwise remain a live
                     # descriptor expression until INVOKE; capture it now.
                     captured.append(replace(step, kind=StepKind.CAPTURE_VALUE))
@@ -920,15 +988,17 @@ class CBackend:
             if foreign:
                 arguments = []
                 for parameter, value in zip(parameters, values):
-                    if parameter.ty == Ty("slice", Ty("u8")):
-                        pointer = "uint8_t *" if parameter.mutable else "const uint8_t *"
+                    if parameter.ty.name == "slice":
+                        from c_interop import c_type_name
+                        element = c_type_name(parameter.ty.elem, None)
+                        pointer = f"{element} *" if parameter.mutable else f"const {element} *"
                         arguments.extend((f"({pointer})({value}.data)",
                                           f"(size_t)({value}.len)"))
                     else:
                         arguments.append(value)
-                self.line("uni_foreign_active = 1;")
+                self.line("uni_foreign_depth++;")
                 result = self.temporary(ty, f"{fn.attrs['c_symbol']}({', '.join(arguments)})")
-                self.line("uni_foreign_active = 0;")
+                self.line("uni_foreign_depth--;")
                 return result
             cap = fn.attrs.get("using")
             if cap: values.append(next(v for c,v in reversed(self.caps) if c == cap))
@@ -1179,7 +1249,7 @@ class CBackend:
             if self.provider_enabled:
                 self.line("uni_provider_entry_guard(&uni_native_provider_runtime);")
             elif self.foreign_functions:
-                self.line("if (uni_foreign_active) uni_trap();")
+                self.line("if (uni_foreign_depth) uni_trap();")
         if entering:
             for node, pointer in getattr(self, "raw_backings", ()):
                 self.line(f"unsigned char *{pointer} = __builtin_alloca_with_align(sizeof({self.ctype(node.attrs['resolved'])}), 128);")
@@ -1434,22 +1504,30 @@ class CBackend:
                 parameters.extend(expanded)
                 has_slices |= is_slice
             parameter_text = ", ".join(parameters) or "void"
-            declarations.append(f"{types[str(fn.attrs['return'])]} {fn.attrs['c_symbol']}({parameter_text});")
+            from c_interop import foreign_c_type
+            declarations.append(f"{foreign_c_type(fn.attrs['return'], types)} {fn.attrs['c_symbol']}({parameter_text});")
         if self.provider_enabled:
             declarations = ['#include "uni_allocator_provider.h"', *declarations,
                             *(f"extern const uni_allocator_provider_v1 {n.attrs['c_symbol']};"
                               for n in self.native_providers.values())]
-        standard_headers = "#include <stdint.h>\n" + ("#include <stddef.h>\n" if has_slices else "")
+        standard_headers = "#include <stdint.h>\n" + ("#include <stddef.h>\n" if has_slices or self.c_records else "")
+        if self.c_records:
+            # Trusted C sources include this header, so the asserts pin both views.
+            from c_interop import c_struct_definitions
+            declarations = [*c_struct_definitions(self.c_records), *declarations]
         return ("#pragma once\n" + standard_headers + "#ifdef __cplusplus\nextern \"C\" {\n#endif\n"
                 + "\n".join(dict.fromkeys(declarations)) + "\n#ifdef __cplusplus\n}\n#endif\n")
 
     @staticmethod
     def foreign_parameter_types(parameter, scalar_types):
         ty = parameter.attrs["type"]
-        if ty == Ty("slice", Ty("u8")):
-            return (("uint8_t *" if parameter.attrs["mutable"] else "const uint8_t *",
+        if ty.name == "slice":
+            from c_interop import c_type_name
+            element = c_type_name(ty.elem, None)
+            return ((f"{element} *" if parameter.attrs["mutable"] else f"const {element} *",
                      "size_t"), True)
-        return ((scalar_types[str(ty)],), False)
+        from c_interop import foreign_c_type
+        return ((foreign_c_type(ty, scalar_types),), False)
 
     def generate(self):
         signatures = [self.signature(fn) + ";" for fn in self.ir.functions.values()]
@@ -1521,6 +1599,10 @@ class CBackend:
             module = str(fn.token.file or "<memory>")
             native_modules.setdefault(module, []).append((fn, body, signature))
         function_body_count = len(bodies)
+        from c_interop import callback_wrapper
+        for name, fn in self.foreign_functions.items():
+            if fn.attrs.get("callback") and name in self.function_symbols:
+                bodies.append(callback_wrapper(fn, self.function_symbols[name]))
         # Plain scalar exports have a stable public ABI; richer functions remain internal.
         manifest = {}
         for public, name in self.ir.exports.items():
@@ -1540,7 +1622,7 @@ class CBackend:
                 entry=f"{self.ctype(ret)} r={main_call}; if(r.failed) {{{report} return 1; }} return " + ("r.value;" if ret.elem!=VOID else "0;")
             else: entry="return " + main_call + ";"
             guard = ("uni_provider_entry_guard(&uni_native_provider_runtime); " if self.provider_enabled else
-                     "if (uni_foreign_active) uni_trap(); " if self.foreign_functions else "")
+                     "if (uni_foreign_depth) uni_trap(); " if self.foreign_functions else "")
             bodies.append("int uni_run(void) { " + guard + entry + " }")
             bodies.append("#ifndef __wasm__\nint main(void) { return uni_run(); }\n#endif")
             manifest["__run"]={"symbol":"uni_run","params":[],"return":"i32"}
@@ -1566,8 +1648,8 @@ class CBackend:
             header = "#define UNI_FREESTANDING 1\n" + header
         if self.foreign_functions:
             if not self.provider_enabled:
-                header += "\n#include <stdint.h>\nUNI_RUNTIME_STORAGE int uni_foreign_active UNI_RUNTIME_INIT(= 0);\n"
-            if any(p.attrs["type"] == Ty("slice", Ty("u8"))
+                header += "\n#include <stdint.h>\n#include <errno.h>\n#if defined(__wasm__) && !defined(__wasm_atomics__)\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE\n#else\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE _Thread_local\n#endif\n/* Foreign calls this runtime is inside on this thread (INTEROP-DESIGN A.3). */\nUNI_FOREIGN_DEPTH_STORAGE unsigned uni_foreign_depth UNI_RUNTIME_INIT(= 0);\n"
+            if any(p.attrs["type"].name == "slice"
                    for fn in self.foreign_functions.values() for p in fn.attrs["params"]):
                 header += "#include <stddef.h>\n"
             foreign_types = {"i32": "int32_t", "u32": "uint32_t", "i64": "int64_t",
@@ -1579,7 +1661,11 @@ class CBackend:
                     expanded, _ = self.foreign_parameter_types(p, foreign_types)
                     parameters.extend(expanded)
                 parameter_text = ", ".join(parameters) or "void"
-                prototypes[fn.attrs["c_symbol"]] = f"extern {foreign_types[str(fn.attrs['return'])]} {fn.attrs['c_symbol']}({parameter_text});"
+                from c_interop import foreign_c_type
+                prototypes[fn.attrs["c_symbol"]] = f"extern {foreign_c_type(fn.attrs['return'], foreign_types)} {fn.attrs['c_symbol']}({parameter_text});"
+            if self.c_records:
+                from c_interop import c_struct_definitions
+                header += "#include <stddef.h>\n" + "\n".join(c_struct_definitions(self.c_records)) + "\n"
             header += "\n".join(prototypes.values()) + "\n"
         if self.provider_enabled:
             header += "\n" + "\n".join(f"extern const uni_allocator_provider_v1 {n.attrs['c_symbol']};" for n in self.native_providers.values()) + "\n"
@@ -1641,7 +1727,8 @@ NATIVE_ALLOC_PROFILE = False
 
 def build(checker, output, target="both", optimize=False, *, native_artifact=None,
           profile="hosted", wasm_memory_pages=None, native_lto="none",
-          foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None):
+          foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
+          foreign_headers=()):
     if target not in {"both", "native", "wasm"}:
         raise ValueError(f"Unknown build target: {target}")
     target_cpu_option(target_cpu, target, optimize)
@@ -1704,7 +1791,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
             staged = _build_artifacts(emitter, source, manifest, compiler, Path(staging),
                                       target, optimize, native_artifact, debug_dir=output,
                                       native_lto=native_lto, foreign_objects=staged_inputs,
-                                      foreign_inputs=foreign_inputs, target_cpu=target_cpu)
+                                      foreign_inputs=foreign_inputs, target_cpu=target_cpu,
+                                      foreign_headers=foreign_headers)
             verify_foreign_inputs(foreign_inputs)
             for path, digest in snapshots.items():
                 if digest_file(path) != digest:
@@ -1801,7 +1889,7 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
 
 def _build_artifacts(emitter, source, manifest, compiler, output, target, optimize,
                      native_artifact, *, debug_dir=None, wasm_memory_pages=None, native_lto="none",
-                     foreign_objects=(), foreign_inputs=(), target_cpu=None):
+                     foreign_objects=(), foreign_inputs=(), target_cpu=None, foreign_headers=()):
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
     (output/"module.ir.json").write_text(json.dumps(emitter.ir.dump(),indent=2)+"\n")
@@ -1815,6 +1903,12 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
     (output/"module.h").write_text("#ifndef UNIFIED_MODULE_H\n#define UNIFIED_MODULE_H\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n"+"\n".join(declarations)+"\n#ifdef __cplusplus\n}\n#endif\n#endif\n")
     if emitter.foreign_functions or emitter.provider_enabled:
         (output / "module.imports.h").write_text(emitter.foreign_header())
+    if foreign_headers:
+        if not emitter.foreign_functions:
+            raise ValueError("--foreign-header checks extern \"C\" declarations; the program has none")
+        from c_interop import run_foreign_header_probe
+        run_foreign_header_probe(compiler, (output / "module.imports.h").read_text(), emitter.c_records,
+                                 foreign_headers, output)
     common=[compiler,"-std=c11","-O2" if optimize else "-O0","-g","-ffp-contract=off","-fno-fast-math","-Wall","-Werror","-Wno-unused-variable","-Wno-unused-function",str(cfile)]
     if debug_dir is not None:
         common.append(f"-fdebug-prefix-map={output}={debug_dir}")

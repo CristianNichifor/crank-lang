@@ -12,6 +12,9 @@ from ownership import owns
 TEMPORARY = -1
 CONTEXT = -2
 EXPIRED = -3
+# A c.slice_from view borrows from its enclosing unsafe block; the checker
+# keeps it inside the block (E371), so the block is a live origin here.
+UNSAFE_BLOCK = -4
 
 
 class Origins:
@@ -160,6 +163,8 @@ class Origins:
             return left | right if node.value == "catch" and borrowed_type(node.attrs["resolved"]) else set()
         for child in expression_children(node):
             self.expression(child, borrowed, exclusive)
+        if kind == "cast" and node.attrs.get("raw_slice"):
+            return {UNSAFE_BLOCK}
         if node.attrs.get("resolved") and node.attrs["resolved"].name in {"array", "buffer"}:
             return {TEMPORARY}
         if kind == "record":
@@ -240,6 +245,8 @@ class Origins:
             self.fail("E171", "A view must refer to stable local storage or a read-only slice parameter, not a temporary or context", node)
         if returned:
             for root in roots:
+                if root == UNSAFE_BLOCK:
+                    self.fail("E371", "A slice from c.slice_from cannot be returned: it borrows from its unsafe block", node)
                 info = self.info[root]
                 if not self.returned_parameter(root, info):
                     self.fail("E171", "Returned views may originate only from read-only slice or ref parameters; this path refers to local, owned, or mutable storage", node)

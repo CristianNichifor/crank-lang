@@ -1,0 +1,7 @@
+// expect: E377
+import "base:c"
+
+fn main() -> i32 {
+    let f = c.null(u8) as fn(i32) -> i32
+    return 0
+}

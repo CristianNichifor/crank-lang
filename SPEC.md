@@ -31,7 +31,8 @@ foreign-result = foreign-scalar | "void" ;
 parameter    = ["comptime"] identifier ":" ["mut"] type ;
 test         = "test" string block ;
 type         = identifier | "[" affine-integer "]" type | "[]" type | "!" type
-             | "Buffer" "(" type ")" | identifier "(" type {"," type} ")" ;
+             | "Buffer" "(" type ")" | identifier "(" type {"," type} ")"
+             | "fn" "(" [type {"," type}] ")" ["->" type] ;
 block        = "{" { statement [";"] } "}" ;
 statement    = ("let" | "mut") identifier [":" type] "=" expression
              | lvalue assignment-op expression
@@ -881,6 +882,97 @@ are unsupported. The public-entry active-call guard is a synchronous diagnostic,
 not a sandbox or concurrency guarantee. See [the full contract and runnable
 example](docs/C-INTEROP.md). Pointer/callback transport and user-defined allocator
 implementations remain future work.
+
+### base:c types, pointers and callbacks
+
+`import "base:c"` binds `c` (docs/INTEROP-DESIGN.md section 1). Native only,
+like every C form; the types keep the bare spellings already in the tree.
+
+- `extern "C" type Name { field: T, ... }` is a record with C layout: fields in
+  declaration order, C padding, never reordered. Fields are C scalars (not
+  `usize`/`isize`), fixed arrays, other C-layout records, pointers and `CFn`.
+  `module.imports.h` carries the `struct` with `_Static_assert` on size,
+  alignment and every offset. Fields have their declared names, so C code
+  reads `p.x`; each shares an anonymous union with the backend spelling
+  `f_<name>`, which leaves the layout unchanged. `--foreign-header H`
+  (repeatable, native only) compiles a probe that includes `H` in place of
+  the generated structs, with the generated prototypes and layout asserts; a
+  differing prototype, missing field or layout is **E213** naming it.
+  `extern "C" type Name;` is an opaque handle:
+  it has no size and appears only behind a pointer. Invalid layout is **E213**.
+- `Ptr(T)`/`MutPtr(T)` are non-null; `NullablePtr(T)`/`NullableMutPtr(T)`
+  may be null. All four are one C pointer. Non-null converts to nullable and
+  writable to read-only at a call; nothing converts back. A nullable pointer
+  where a non-null one is required is **E218**; `try c.non_null(p)` is the one
+  conversion, a compare and a branch at that line. `c.null(T)` is the null
+  constant.
+- `CFn(fn(A..) -> R)` is a C function pointer. `extern "C" fn name(..) -> R {
+  body }` defines a callback with that C symbol: no `using`, generics,
+  comptime, `mut`/`ref` parameters or `!T` result (**E215**). The symbol
+  traps unless the calling thread is inside a foreign call: each foreign
+  call raises a per-thread depth, and the callback saves it, clears it for
+  its body and restores it. A call from another thread, or after the
+  runtime returned to its host, traps; a retained callback called during a
+  later foreign call on the same thread runs. `c.function_of(name)`
+  names a callback; a mismatched `CFn` signature is E215.
+- Pointer and `CFn` values bind to locals: `c.null`, `c.function_of`,
+  `c.non_null` and pointer-returning foreign calls may be named before the
+  foreign call that uses them. In a program with `extern "C"` functions they
+  keep their C pointer type; `base:ptr` storage in such a program is not
+  lowered yet.
+- Inside `unsafe` (**E375** outside): `c.pointer_of(s)` / `c.pointer_of(mut s)`
+  gives `Ptr(T)` / `MutPtr(T)` to the first element of an array or slice (the
+  place itself, not a copy); `c.cast(p, U)` retypes keeping mutability;
+  `c.read(p)` loads, `c.write(p, v)` stores through a `MutPtr`, and
+  `c.offset(p, n: i64)` moves by `n` elements, unchecked. Each is one C
+  expression. Reading or writing through a nullable pointer is E218.
+- Inside `unsafe`: `c.slice_from(p, n: u64)` is a `[]T` view of `n`
+  elements at `p`, and `c.mut_slice_from(p, n)` a writable one over a
+  `MutPtr`, passed as `mut c.mut_slice_from(p, n)`. No copy is made;
+  indexing keeps its bounds check against `n`. The view borrows from the
+  enclosing `unsafe` block: returning or storing it is **E371**.
+- An exported function whose signature mentions a pointer or `CFn`, or an
+  exported non-C record with such a field, is **E214**: the safe surface is
+  slices, owners and `extern "C" type` values.
+- An `unsafe` block containing no operation that needs it is warning
+  **W370**.
+- `c.size_of(T)` and `c.align_of(T)` fold to `usize` constants of the C
+  layout; an opaque handle has none (E213).
+- `c.errno()` (in `unsafe`) reads the thread's `errno` as `i32`. It must be
+  in the statement right after the foreign call it reports on, or the first
+  statement of that statement's branch (**E219**), so no other call can
+  overwrite it first.
+- Foreign parameters also take `[]T` / `mut []T` of `i32`/`u32`/`i64`/`u64`/
+  `f32`/`f64` or an `extern "C" type`, as a pointer and `size_t` count; C-layout
+  records cross by value as parameters and results. Narrow scalars and `bool`
+  stay record-field-only.
+- Casting between a pointer and a function or `CFn` is **E377**.
+- `core:` modules declare no `extern "C"` item (**E374**).
+
+## Function values (slice 1: non-capturing)
+
+`fn(P1, ..., Pn) -> R` is the type of a non-capturing function value; `-> R`
+is omitted for `void`. Naming a top-level function where no local binding of
+that name is in scope produces its value. A local of function type is called
+with ordinary call syntax, `f(x)`; a function value stored in a record field
+is read into a local first (`let g = r.apply; g(x)`), since calls are
+qualified and `value.method()` is not a call through a field.
+
+- Parameters and result are numbers or `bool` (`void` result allowed), so a
+  value is a plain code address with the callee's ordinary calling convention
+  (E711 otherwise).
+- Only functions without `comptime`, `mut` or read-only `ref` parameters,
+  without a capability and without `extern` linkage are values (E710).
+- Function values are copyable, own nothing, and cannot be printed.
+- Lowering: the interpreter keeps the callee name; C uses a function pointer;
+  Direct Wasm stores the callee's slot in one funcref table and calls it with
+  `call_indirect`. The table and element section exist only in modules that
+  take a function value, so programs without function values are unchanged.
+
+Capturing closures are a later slice: they need an environment record whose
+ownership and lifetime follow the existing value rules, a two-word value
+(code, environment) and a decision on allocation authority for escaping
+environments; none of that is in this slice.
 
 ## Concrete generic data
 

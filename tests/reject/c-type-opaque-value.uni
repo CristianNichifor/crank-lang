@@ -1,0 +1,7 @@
+// expect: E213
+extern "C" type Stream;
+extern "C" type Holder { stream: Stream }
+
+fn main() -> i32 {
+    return 0
+}

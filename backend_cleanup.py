@@ -140,6 +140,10 @@ class DestructionPlans:
             return DestructionPlan(ty, owns, actions)
         if ty.name in {'void', 'bool', 'str', 'i32', 'u32', 'i64', 'u64', 'usize', 'u8', 'f32', 'f64', 'Allocator', 'SystemAllocator'}:
             return DestructionPlan(ty, False)
+        if ty.name == 'fn' and ty.size is None:
+            return DestructionPlan(ty, False)
+        if ty.name in {'Ptr', 'MutPtr', 'NullablePtr', 'NullableMutPtr', 'CFn'}:
+            return DestructionPlan(ty, False)  # raw and C function pointers own nothing
         raise ValueError(f'Unknown destruction type: {ty}')
 
 

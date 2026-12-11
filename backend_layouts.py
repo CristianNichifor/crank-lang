@@ -224,6 +224,14 @@ class BackendLayouts:
             self._active.remove(ty)
 
     def _representation(self, ty):
+        if ty.name in ('Ptr', 'MutPtr', 'NullablePtr', 'NullableMutPtr') and len(ty.args) == 1:
+            # base:c raw pointer: one machine word; the pointee stays symbolic.
+            return Pointer(Ty('u8'), const=ty.name in ('Ptr', 'NullablePtr'))
+        if ty.name == 'CFn' and len(ty.args) == 1:
+            return Pointer(ty.args[0], const=True)
+        if ty.name == 'fn' and ty.size is None:
+            # A non-capturing function value is a bare code address.
+            return Pointer(ty, const=True)
         if ty.name == 'ref':
             if ty.elem is None:
                 raise ValueError('Missing reference pointee type')

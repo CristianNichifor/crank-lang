@@ -1,0 +1,9 @@
+// expect: E214
+export type Cell {
+    tag: i32,
+    at: MutPtr(u8),
+}
+
+fn main() -> i32 {
+    return 0
+}

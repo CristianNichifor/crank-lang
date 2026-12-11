@@ -69,7 +69,7 @@ class ScalarCContractTests(ScalarCTestCase):
         local = self.compile('fn main()->i32 {let unsafe=3 return unsafe}')
         self.assertEqual(Interpreter(local).run('main'), 3)
         source, _ = CBackend(ir).generate()
-        self.assertNotIn('uni_foreign_active', source)
+        self.assertNotIn('uni_foreign_depth', source)
         self.assertNotIn('foreign_functions', ir.dump())
 
     def test_foreign_calls_require_lexical_unsafe_in_each_function(self):

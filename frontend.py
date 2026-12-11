@@ -221,6 +221,7 @@ class Ty:
         if self.size == "id": return f"Id({self.elem})"
         if self.name == "error": return f"!{self.elem}"
         if self.name == "ref": return f"ref {self.elem}"
+        if self.name == "fn": return f"fn({', '.join(map(str, self.args))})" + ("" if self.elem == VOID else f" -> {self.elem}")
         if self.args: return f"{self.name}({', '.join(map(str, self.args))})"
         return self.name
 
@@ -270,6 +271,20 @@ RESERVED_DECLARATIONS = TYPES | {"key_hash", "key_equal", "key_policy_check","pr
                                  "view", "IO", "Slab", "Id"} | SLAB_INTRINSICS | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
 
 
+def function_type(params, result):
+    """fn(P...) -> R: a non-capturing function value (a code address)."""
+    return Ty("fn", result, None, params)
+
+
+def is_function_type(ty):
+    return ty.name == "fn" and ty.size is None
+
+
+# Slice 1 of function values passes only scalars, so a value is a plain code
+# address with the callee's ordinary calling convention on every backend.
+FUNCTION_VALUE_SCALARS = frozenset(NUMBERS | {"bool"})
+
+
 def slab_type(element):
     """Slab(T): a Buffer(T) layout with a distinct, append-only type."""
     return Ty("buffer", element, "slab")
@@ -307,7 +322,8 @@ def is_id(ty):
     return ty.name == "u32" and ty.size == "id"
 
 
-RAW_POINTER_TYPES = frozenset(("Ptr", "MutPtr"))
+# Nullable forms carry null as their empty state (INTEROP-DESIGN section 1.4).
+RAW_POINTER_TYPES = frozenset(("Ptr", "MutPtr", "NullablePtr", "NullableMutPtr"))
 _PLAIN_SCALARS = frozenset(("i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
                             "isize", "usize", "f32", "f64", "bool"))
 
@@ -346,6 +362,38 @@ def pointer_words(ty):
         element = pointer_words(ty.elem)
         return element and (element[0] * ty.size, element[1])
     return (1, 1) if ty.name in RAW_POINTER_TYPES else None
+
+
+def mentions_raw_pointer(ty):
+    """True when ty is or contains Ptr, MutPtr, their nullable forms, or CFn."""
+    if not isinstance(ty, Ty): return False
+    if ty.name in RAW_POINTER_TYPES or ty.name == "CFn": return True
+    return mentions_raw_pointer(ty.elem) or any(mentions_raw_pointer(arg) for arg in ty.args)
+
+
+def check_exported_pointers(checker):
+    """E214: no exported signature or exported record field mentions a pointer.
+
+    Pointers carry no origin, so the checker cannot reason about them across
+    a module boundary; a wrapper exposes slices, owners or extern "C" values
+    (INTEROP-DESIGN A.2, UNSAFE-MODEL-DESIGN 4). extern "C" declarations are
+    the C boundary itself and keep their pointers.
+    """
+    for n in checker.program.children:
+        if not n.attrs.get("export") or n.attrs.get("foreign"): continue
+        if n.kind == "fn":
+            for p in n.attrs.get("params", []):
+                if mentions_raw_pointer(p.attrs.get("type")):
+                    checker.fail("E214", f"Exported function {n.value} takes a raw pointer in {p.value}", p,
+                                 "Keep the pointer inside the module: export a function over slices or owners.")
+            if mentions_raw_pointer(n.attrs.get("return")):
+                checker.fail("E214", f"Exported function {n.value} returns a raw pointer", n,
+                             "Keep the pointer inside the module: export a function over slices or owners.")
+        elif n.kind == "type" and not n.attrs.get("c_layout"):
+            for field in n.children:
+                if mentions_raw_pointer(field.attrs.get("type")):
+                    checker.fail("E214", f"Exported type {n.value} has the raw pointer field {field.value}", field,
+                                 "Keep the record private to the module, or store an index or handle instead.")
 
 
 def plain_pointee(ty):
@@ -572,6 +620,14 @@ class Parser:
     def typ(self, qualified=True):
         if self.accept("!"): return Ty("error", self.typ())
         if self.accept("ref"): return Ty("ref", self.typ())
+        if self.accept("fn"):
+            self.expect("(")
+            params = []
+            if not self.accept(")"):
+                params.append(self.typ())
+                while self.accept(","): params.append(self.typ())
+                self.expect(")")
+            return function_type(tuple(params), self.typ() if self.accept("->") else VOID)
         if self.accept("["):
             if self.accept("]"): return Ty("slice", self.typ())
             n = self.expr(record=False)
@@ -688,6 +744,9 @@ class Parser:
             abi = self.take()
             if abi.kind != "string" or abi.text != '"C"':
                 raise Fault("E210", 'Only extern "C" is supported', abi)
+            if self.t.text == "type":
+                from c_interop import parse_extern_type
+                return parse_extern_type(self, t)
             if self.accept("allocator"):
                 name = self.ident().text
                 self.expect(";")
@@ -721,8 +780,12 @@ class Parser:
             attrs = {"params": params, "return": ret, "using": using, "constraints": constraints}
             if bounds: attrs["bounds"] = bounds
             if foreign:
-                self.expect(";")
                 attrs.update(foreign=True, foreign_abi="C", c_symbol=name)
+                if self.t.text == "{":
+                    # A body makes a C-callable callback (INTEROP-DESIGN section 1.5).
+                    attrs["callback"] = True
+                    return Node("fn", t, name, self.block(), attrs)
+                self.expect(";")
                 return Node("fn", t, name, attrs=attrs)
             if getattr(self, "in_trait", False):
                 if self.t.text != "{": return Node("fn", t, name, attrs=attrs)
@@ -970,7 +1033,15 @@ class Checker:
         self.assumptions = []
         self.loop = 0
         self.unsafe_depth = 0
+        # Operations that need lexical unsafe, counted for W370 (unused unsafe).
+        self.unsafe_operations = 0
+        self.warnings = []
+        # Bindings that hold a c.slice_from view, by Binding identity (E371).
+        self.raw_slice_bindings = set()
         self.pointer_operand = 0
+        # True while a callback's C signature is checked (c_interop).
+        self.c_boundary = False
+        self.previous_statement = None
         self.current = None
         self.instances = set()
         self.active_iteration = set()
@@ -1056,6 +1127,8 @@ class Checker:
             pending.extend(f.attrs["type"] for f in declaration.children)
         return False
     def nominal_declaration(self, ty, node=None):
+        if ty.name in RAW_POINTER_TYPES or ty.name == "CFn":
+            return None  # one machine word with no declaration behind it
         if ty.args and ty.name in self.data.templates:
             declaration = self.data.symbolic_declaration(ty, node or self.current, self.generics)
             self.records.update(self.data.concrete)
@@ -1065,7 +1138,10 @@ class Checker:
         return self.records.get(ty.name)
     def admitted_pointee(self, ty, node):
         pointee = ty.args[0] if len(ty.args) == 1 else None
-        if pointee is None or not plain_pointee(pointee):
+        record = self.records.get(pointee.name) if pointee is not None else None
+        if record is not None and record.attrs.get("c_layout") and not pointee.args:
+            pass
+        elif pointee is None or not plain_pointee(pointee):
             self.fail("E370", f"{ty.name} cannot address {pointee if pointee is not None else 'this type'}", node,
                       "A raw pointer addresses Opaque or plain data: integers, floats, bool, fixed arrays of plain data, or another pointer.")
     def valid_type(self, ty, node, allow_slice=False):
@@ -1081,6 +1157,21 @@ class Checker:
             return
         if ty.name not in ALLOCATOR_TYPES and mentions_arena(ty):
             self.fail("E172", "Arena cannot be embedded in another value type", node)
+        if is_function_type(ty):
+            if (any(p.name not in FUNCTION_VALUE_SCALARS or p.elem is not None for p in ty.args)
+                    or not (ty.elem == VOID or (ty.elem.name in FUNCTION_VALUE_SCALARS and ty.elem.elem is None))):
+                self.fail("E711", f"Function type {ty} may only take and return scalar values", node,
+                          "Function values pass numbers and bool; wrap other data in a direct call.")
+            return
+        if ty.name == "CFn":
+            from c_interop import valid_c_function_type, c_layout_records
+            if not valid_c_function_type(ty, c_layout_records(self.records)):
+                self.fail("E215", f"CFn({', '.join(map(str, ty.args))}) is not a C function type", node,
+                          "CFn(fn(A..) -> R) takes C scalars, pointers, CFn and extern C types.")
+            return
+        declaration = self.records.get(ty.name) if not ty.args else None
+        if declaration is not None and declaration.attrs.get("c_opaque"):
+            self.fail("E213", f"Opaque handle {ty.name} has no size; hold it behind Ptr or MutPtr", node)
         if ty.args:
             if ty.name in RAW_POINTER_TYPES:
                 self.admitted_pointee(ty, node)
@@ -1176,6 +1267,9 @@ class Checker:
             """Return ('done', info) or ('push', frame)."""
             if ty is None:
                 return "done", None
+            if is_function_type(ty) or ty.name in RAW_POINTER_TYPES or ty.name == "CFn":
+                # Pointers and C function pointers are one copyable machine word.
+                return "done", ("copy", 0)
             if ty.args and ty.name not in self.data.templates:
                 if node is not None:
                     self.fail("E130", f"{ty.name} is not a generic record or enum", node)
@@ -1283,6 +1377,14 @@ class Checker:
                    or self.printable(field.attrs["type"], visiting)
                    for field in declaration.children)
     def expect_type(self, want, got, node):
+        if want.name in RAW_POINTER_TYPES or want.name == "CFn":
+            from c_interop import nullability_violation, pointer_converts
+            if nullability_violation(want, got):
+                self.fail("E218", f"{got} may be null where {want} is required", node,
+                          "Test it at this line: try c.non_null(p).")
+            if pointer_converts(want, got): return
+            if want.name == "CFn" and got != want:
+                self.fail("E215", f"Callback signature {got} does not match {want}", node)
         if got.name == 'ref' and want.name in _SCALAR_NAMES:
             got = self.read_through(node, got)
         # Unsuffixed numeric literals are context-typed; other conversions are explicit.
@@ -1357,8 +1459,14 @@ class Checker:
         for ty, node in data_arguments:
             try: self.valid_type(ty, node)
             except Fault as error: self.diagnostics.append(error.diagnostic)
+        from c_interop import c_layout_records, validate_c_layout
+        c_records = c_layout_records(self.records)
         for n in self.records.values():
             seen = set()
+            if n.attrs.get("c_layout"):
+                try: validate_c_layout(n, c_records)
+                except Fault as e: self.diagnostics.append(e.diagnostic)
+                continue
             if n.kind == "enum" and not n.children:
                 self.diagnostics.append(Diagnostic("E190", "An enum must declare at least one variant",n.token))
             for f in n.children:
@@ -1402,9 +1510,11 @@ class Checker:
             except Fault as e: self.diagnostics.append(e.diagnostic); visiting.clear()
         from key_policies import validate_declarations
         validate_declarations(self)
+        check_exported_pointers(self)
         for n in self.program.children:
             if n.kind in {"fn", "test"}:
                 self.scopes = [{}]; self.caps = []; self.loop = 0; self.unsafe_depth = 0
+                self.previous_statement = None
                 self.active_iteration = set()
                 self.current = n
                 self.ret = n.attrs.get("return", VOID)
@@ -1414,8 +1524,12 @@ class Checker:
                 self.assumptions = []
                 try:
                     if n.attrs.get("foreign"):
-                        validate_foreign_declaration(n)
-                        continue
+                        if n.attrs.get("callback"):
+                            from c_interop import validate_callback
+                            validate_callback(n, c_records)
+                        validate_foreign_declaration(n, c_records)
+                        if not n.attrs.get("callback"): continue
+                    self.c_boundary = bool(n.attrs.get("callback"))
                     if n.attrs.get("trait_dispatch") and not n.attrs.get("trait_default"): continue
                     self.assumptions = affine.constraints(n.attrs.get("constraints", []), self.integer_params)
                     for condition in self.assumptions:
@@ -1454,6 +1568,7 @@ class Checker:
                                       "Keep capabilities in locals, parameters and record fields.")
                     if self.ret.name in ALLOCATOR_TYPES:
                         self.fail("E172", "Arena cannot be returned", n)
+                    self.c_boundary = False
                     cap = n.attrs.get("using")
                     if cap:
                         if cap not in self.contexts: self.fail("E140", f"Unknown context {cap}", n)
@@ -1479,8 +1594,12 @@ class Checker:
         return False
     def block(self, body):
         self.scopes.append({})
+        # The statement before this one; a nested block's first statement
+        # inherits it so c.errno can sit on a failure branch (E219).
+        inherited = self.previous_statement
         try:
-            for n in body:
+            for index, n in enumerate(body):
+                self.previous_statement = body[index - 1] if index else inherited
                 try: self.stmt(n)
                 except Fault as e: self.diagnostics.append(e.diagnostic)
         finally: self.scopes.pop()
@@ -1498,6 +1617,8 @@ class Checker:
         if root is None or root == "context" or (n.kind == "prefix" and n.value == "mut"):
             self.fail("E122", "A borrow requires a stable local, parameter, or alias place", n)
     def mutable(self, n, owning_ok=False):
+        if n.kind == "cast" and n.attrs.get("raw_mutable"):
+            return  # c.mut_slice_from: writable C memory, the unsafe author's contract
         if n.attrs.get('readonly_slice_projection'):
             self.fail('E110', 'Views of owning elements cannot grant mutable access', n)
         if n.attrs.get("owning_element_projection") and not owning_ok:
@@ -1575,6 +1696,14 @@ class Checker:
         for binding in bindings:
             self.scopes[-1][binding.value] = Binding(binding.attrs["type"], False)
         n.attrs.update({"bindings": bindings, "resolved": ty, "type": ty, "owning": owns(ty, self.records)})
+    def raw_derived_slice(self, node):
+        """A c.slice_from view, directly or through a local bound to one (E371)."""
+        if node.kind == "cast" and node.attrs.get("raw_slice"): return True
+        if node.kind == "name":
+            for scope in reversed(self.scopes):
+                if node.value in scope:
+                    return id(scope[node.value]) in self.raw_slice_bindings
+        return False
     def stmt(self, n):
         if n.kind == "bind":
             if n.value in self.integer_params or n.value in self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
@@ -1592,6 +1721,7 @@ class Checker:
             self.expect_type(want, ty, n.children[0])
             if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
             self.scopes[-1][n.value] = Binding(want, n.attrs["mutable"])
+            if self.raw_derived_slice(n.children[0]): self.raw_slice_bindings.add(id(self.scopes[-1][n.value]))
             n.attrs["resolved"] = want
         elif n.kind == "destructure":
             self.check_destructure(n)
@@ -1599,9 +1729,15 @@ class Checker:
             left, right = n.children
             ty = self.expr(left); self.mutable(left)
             self.expect_type(ty, self.expr(right), right)
+            if self.raw_derived_slice(right):
+                self.fail("E371", "A slice from c.slice_from cannot be stored: it borrows from its unsafe block", right,
+                          "Copy the elements into owned storage inside the unsafe block.")
             if n.value != "=" and ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Compound assignment requires numeric operands", n)
         elif n.kind == "return":
             got = self.expr(n.children[0], readonly_slice=self.ret.name == "slice") if n.children else VOID
+            if n.children and self.raw_derived_slice(n.children[0]):
+                self.fail("E371", "A slice from c.slice_from cannot be returned: it borrows from its unsafe block", n.children[0],
+                          "Copy the elements into owned storage inside the unsafe block.")
             if n.children: self.expect_type(self.ret, got, n.children[0])
             elif self.ret not in {VOID, Ty("error", VOID)}: self.fail("E103", f"Expected a return value of type {self.ret}", n)
         elif n.kind == "expr" and self.sequence_ptr_write(n):
@@ -1674,9 +1810,13 @@ class Checker:
         elif n.kind == "unsafe":
             if in_core_collection(n.token):
                 self.fail("E374", "core: modules cannot contain unsafe blocks", n)
+            operations_before = self.unsafe_operations
             self.unsafe_depth += 1
             try: self.block(n.attrs["body"])
             finally: self.unsafe_depth -= 1
+            if self.unsafe_operations == operations_before:
+                self.warnings.append(Diagnostic("W370", "unsafe block contains no operation that needs it", n.token,
+                                                "Remove the unsafe marker so it never overstates what the block does."))
         elif n.kind == "with":
             if n.value not in self.contexts: self.fail("E140", f"Unknown context {n.value}", n)
             self.expect_type(Ty(n.value), self.expr(n.children[0]), n.children[0])
@@ -1732,6 +1872,8 @@ class Checker:
             return source.elem
         if k == "literal":
             return BOOL if type(n.value) is bool else INT if type(n.value) is int else FLOAT if type(n.value) is float else STRING
+        if k == "function_ref":
+            return self.function_value(n)
         if k == "name":
             if n.value in self.active_iteration:
                 self.fail("E112", f"Collection {n.value!r} is exclusively accessed by mutable iteration", n, "Access the current loop element instead.")
@@ -1740,6 +1882,8 @@ class Checker:
                 return Ty(self.caps[-1])
             if n.value in TYPES or n.value in self.generics or n.value in self.records:
                 self.fail("E130", "Type values are only supported as comptime call arguments", n)
+            if n.value in self.functions and not any(n.value in scope for scope in self.scopes):
+                return self.function_value(n)
             binding = self.lookup(n.value, n)
             if binding.borrowed_alias:
                 n.attrs["borrowed_projection"] = True
@@ -1818,8 +1962,30 @@ class Checker:
                 n.attrs["borrowed_projection"] = True
                 if source.attrs.get("alias_mut"): n.attrs["alias_mut"] = True
             return base.elem
+        if k == "c_errno": return n.attrs["type"]
+        if k in ("c_null", "c_function"):
+            # Folded base:c operands (c_interop.check_c_operation); with raw
+            # pointer storage they bind to locals like any other pointer.
+            return n.attrs["type"]
+        if k == "cast" and any(n.attrs.get(a) for a in ("c_non_null", "c_pointer_of", "c_cast", "c_read", "c_write", "c_offset", "c_slice_from")):
+            # Re-check of a folded base:c expression (c_interop).
+            self.pointer_operand += 1
+            try:
+                for child in n.children: self.expr(child)
+            finally: self.pointer_operand -= 1
+            return n.attrs["type"]
         if k == "cast":
-            source = self.value_expr(n.children[0]); target = n.attrs["type"]
+            target = n.attrs["type"]
+            pointer_like = lambda ty: ty.name in RAW_POINTER_TYPES or ty.name == "CFn" or is_function_type(ty)
+            if pointer_like(target):
+                self.pointer_operand += 1
+                try: source = self.value_expr(n.children[0])
+                finally: self.pointer_operand -= 1
+            else: source = self.value_expr(n.children[0])
+            if pointer_like(source) and pointer_like(target) and (
+                    (source.name in RAW_POINTER_TYPES) != (target.name in RAW_POINTER_TYPES)):
+                self.fail("E377", f"Cannot cast {source} to {target}: pointers and functions do not convert", n,
+                          "Pass a callback with c.function_of(name); carry data through a MutPtr(Opaque) user-data parameter.")
             self.valid_type(target, n)
             if self.capability_type(source) or self.capability_type(target):
                 self.fail("E141", "Host capabilities cannot be cast", n)
@@ -1899,6 +2065,7 @@ class Checker:
         arity = 2 if operation in ("equal", "write") else 1
         if operation in PTR_UNSAFE_OPERATIONS and not self.unsafe_depth:
             self.fail("E375", f"ptr.{operation} requires lexical unsafe", n)
+        if operation in PTR_UNSAFE_OPERATIONS: self.unsafe_operations += 1
         if operation == "offset": return self.check_ptr_offset(n, args)
         if operation in PTR_SOURCE_OPERATIONS: return self.check_ptr_source(n, operation, args)
         if operation in PTR_UNSAFE_OPERATIONS: return self.check_ptr_access(n, operation, args)
@@ -1949,6 +2116,25 @@ class Checker:
             n.kind, n.value, n.children = "cast", None, [Node("literal", n.token, value)]
             n.attrs = {"type": result}
         return self.expr(n)
+    def function_value(self, n):
+        fn = self.functions[n.value]
+        params = fn.attrs["params"]
+        if (fn.attrs.get("foreign") or fn.attrs["using"] or any(p.attrs["comptime"] or p.attrs["mutable"] or p.attrs.get("readonly") for p in params)
+                or fn.attrs.get("type_params")):
+            self.fail("E710", f"Function {n.value} cannot be used as a value", n,
+                      "Only plain functions without comptime, mut or capability parameters are values.")
+        ty = function_type(tuple(p.attrs["type"] for p in params), fn.attrs["return"])
+        self.valid_type(ty, n)
+        # A distinct kind keeps every binding-based pass away from it.
+        n.kind = "function_ref"
+        return ty
+    def indirect_call(self, n, ty):
+        args = n.children[1:]
+        if len(args) != len(ty.args): self.fail("E108", f"{n.children[0].value} expects {len(ty.args)} arguments, found {len(args)}", n)
+        for want, arg in zip(ty.args, args):
+            self.expect_type(want, self.expr(arg), arg)
+        n.attrs["indirect"] = True
+        return ty.elem
     def check_ptr_offset(self, n, args):
         """Lower ptr.offset(p, count) over the address word.
 
@@ -2110,14 +2296,23 @@ class Checker:
         if self.trait_dispatch and callee.kind == "member":
             from traits import resolve_call
             resolve_call(self, n)
+        if callee.kind == "name" and any(callee.value in scope for scope in self.scopes):
+            binding = self.lookup(callee.value, callee)
+            if is_function_type(binding.ty):
+                callee.attrs["resolved"] = binding.ty
+                return self.indirect_call(n, binding.ty)
         name, args = self.call_parts(n)
         n.attrs["callee"] = name
         from key_policies import INTRINSICS, check_call
         if name in INTRINSICS: return check_call(self, n, name, args)
         if name.startswith(PTR_INTRINSIC_PREFIX): return self.check_ptr_operation(n, name[len(PTR_INTRINSIC_PREFIX):], args)
+        if name.startswith("@c."):
+            from c_interop import check_c_operation
+            return check_c_operation(self, n, name[len("@c."):], args)
         if name in ALLOCATOR_INTRINSICS:
             if name == "native_allocator":
                 if not self.unsafe_depth: self.fail("E210", "native_allocator requires lexical unsafe", n)
+                self.unsafe_operations += 1
                 if len(args) != 1 or args[0].kind != "name" or args[0].value not in self.native_providers:
                     self.fail("E210", "native_allocator expects a declared native allocator descriptor", n)
                 n.attrs["native_provider_symbol"] = self.native_providers[args[0].value].attrs["c_symbol"]
@@ -2345,6 +2540,7 @@ class Checker:
             self.fail("E101", f"Unknown function {name}", n, f"Did you mean {hint[0]}?" if hint else "")
         if fn.attrs.get("foreign") and not self.unsafe_depth:
             self.fail("E211", f"Foreign call {name} requires a lexical unsafe block", n)
+        if fn.attrs.get("foreign"): self.unsafe_operations += 1
         cap = fn.attrs["using"]
         if cap and cap not in self.caps: self.fail("E140", f"Call to {name} requires using {cap}", n, f"Declare using {cap} or bind it with a with block.")
         if cap and "context" in self.active_iteration:
@@ -2386,6 +2582,12 @@ class Checker:
                 # callee gets a borrowed reference and no owner can escape the call.
                 got = self.expr(actual, projection_base=True)
                 self.check_projection(actual, got, owning_ok=True)
+            elif fn.attrs.get("foreign"):
+                # A foreign argument is a pointer operand: c.null and c.function_of
+                # lower to one C expression in the call, with no storage.
+                self.pointer_operand += 1
+                try: got = self.expr(actual, readonly_slice=want.name == "slice")
+                finally: self.pointer_operand -= 1
             else:
                 got = self.expr(actual, readonly_slice=want.name == "slice")
             injected = explicit and want == Ty("Allocator") and got.name in ALLOCATOR_TYPES
@@ -2485,26 +2687,28 @@ def compile_source(source):
 FOREIGN_SCALARS = frozenset(Ty(name) for name in ("i32", "u32", "i64", "u64", "f32", "f64"))
 _C_KEYWORDS = frozenset("auto break case char const continue default do double else enum extern float for goto if inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while _Alignas _Alignof _Atomic _Bool _Complex _Generic _Imaginary _Noreturn _Static_assert _Thread_local".split())
 
-def validate_foreign_declaration(fn):
-    """The scalar C ABI is deliberately closed and independent of Uni aliases."""
+def validate_foreign_declaration(fn, c_records=None):
+    """The C ABI is closed: scalars, []u8, and with base:c pointers, CFn and extern "C" types."""
+    from c_interop import foreign_call_type, foreign_slice
+    c_records = c_records or {}
     def reject(message, node=fn): raise Fault("E210", message, node.token)
     symbol = fn.attrs.get("c_symbol", "")
     if (not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", symbol) or symbol in _C_KEYWORDS
             or symbol == "main" or symbol.startswith(("uni_", "UNI_", "u_function_"))):
         reject(f"Reserved or invalid C symbol {symbol!r}")
-    if not fn.attrs.get("foreign") or fn.attrs.get("foreign_abi") != "C" or fn.children or fn.attrs.get("using") or fn.attrs.get("constraints"):
+    if not fn.attrs.get("foreign") or fn.attrs.get("foreign_abi") != "C" or (fn.children and not fn.attrs.get("callback")) or fn.attrs.get("using") or fn.attrs.get("constraints"):
         reject('extern "C" declarations cannot have a body, using, or constraints')
     names = set()
     for param in fn.attrs["params"]:
         if param.value in names: reject(f"Duplicate foreign parameter {param.value}", param)
         names.add(param.value)
         ty = param.attrs["type"]
-        byte_slice = ty == Ty("slice", Ty("u8"))
+        byte_slice = ty == Ty("slice", Ty("u8")) or foreign_slice(ty, c_records)
         if (param.attrs.get("comptime") or param.attrs.get("readonly")
-                or not (ty in FOREIGN_SCALARS or byte_slice)
+                or not (ty in FOREIGN_SCALARS or byte_slice or foreign_call_type(ty, c_records))
                 or (param.attrs.get("mutable") and not byte_slice)):
-            reject("Foreign parameters require i32/u32/i64/u64/f32/f64 or []u8/mut []u8", param)
-    if fn.attrs["return"] not in FOREIGN_SCALARS | {VOID}:
+            reject("Foreign parameters require i32/u32/i64/u64/f32/f64, []u8/mut []u8, or base:c pointer, CFn and extern C types", param)
+    if fn.attrs["return"] not in FOREIGN_SCALARS | {VOID} and not foreign_call_type(fn.attrs["return"], c_records):
         reject("Foreign results require i32/u32/i64/u64/f32/f64 or void")
 
 def validate_native_provider_declaration(node):
