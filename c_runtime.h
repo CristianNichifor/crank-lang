@@ -211,11 +211,11 @@ static __attribute__((unused)) int uni_input(uni_u8 *data, uni_u32 capacity) {
     return (int)n;
 }
 static __attribute__((unused)) int uni_output(const uni_u8 *data, uni_u32 count) {
-    if (fwrite(data,1,count,stdout)!=count || fflush(stdout)) return -1;
+    if ((count && fwrite(data,1,count,stdout)!=count) || fflush(stdout)) return -1;
     return 0;
 }
 static __attribute__((unused)) int uni_error_output(const uni_u8 *data, uni_u32 count) {
-    if (fwrite(data,1,count,stderr)!=count || fflush(stderr)) return -1;
+    if ((count && fwrite(data,1,count,stderr)!=count) || fflush(stderr)) return -1;
     return 0;
 }
 #endif

@@ -334,8 +334,9 @@ class CBackend(NativeBoundsFacts):
                 f"return ({result}){{.f_swapped=swapped, .f_observed=observed}};")
     def lower_atomic(self, signature, body, atomic):
         """Compiler __atomic builtins on native; Wasm memory is not shared, so it keeps the plain body."""
-        plain = body.removeprefix(signature).lstrip("\n")
-        return f"{signature}\n#ifndef __wasm__\n{{ {atomic} }}\n#else\n{plain}\n#endif"
+        # mark_unused_names may have annotated the signature line, so split the body itself.
+        signature, _, plain = body.partition("\n")
+        return f"{signature}\n#ifndef __wasm__\n{{ {atomic} }}\n#else\n{plain.lstrip(chr(10))}\n#endif"
     def internal_call(self, name, call):
         if name not in self.internal_results: return call
         ty = self.ir.functions[name].attrs["return"]
