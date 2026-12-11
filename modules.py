@@ -666,7 +666,7 @@ class ModuleLoader:
                 self.error(code, f"Unknown type {t.name} in this module", context.token)
             element = ty(t.elem, context, parameters, strict, argument)
             args = tuple(ty(arg, context, parameters, strict, argument=True) for arg in t.args)
-            return Ty(name, element, t.size, args)
+            return Ty(name, element, ty(t.size, context, parameters, strict), args)
         # An exported alias names its target in this module's spelling.
         self.exported_aliases[path] = {name: ty(target, program, frozenset())
                                        for name, target in program.attrs.get("exported_aliases", {}).items()}
