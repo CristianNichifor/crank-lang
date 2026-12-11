@@ -809,7 +809,6 @@ class ModuleLoader:
             restamp(minted)
             unit.attrs["params"] = unit.attrs["params"][1:]
             unit.children.insert(0, minted)
-            return
     def discover(self, path, implicit_modules=()):
         """Resolve and rewrite fresh module trees without running the checker.
 
