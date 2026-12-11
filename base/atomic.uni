@@ -39,7 +39,7 @@ export fn swap(comptime T: Type, target: mut Cell(T), value: T, order: Order) ->
 }
 
 export fn compare_exchange(comptime T: Type, target: mut Cell(T), expected: T, desired: T,
-                           success: Order, failure: Order) -> Exchanged(T) {
+    success: Order, failure: Order) -> Exchanged(T) {
     let observed = target.value
     if observed == expected {
         target.value = desired

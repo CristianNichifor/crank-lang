@@ -1,5 +1,5 @@
 // expect: E761
-import base.atomic.{Cell,cell}
+import base.atomic.{Cell, cell}
 type Counter { hits: Cell(u64) }
 fn main() -> i32 {
     let counter = Counter { hits: cell(u64, 1) }

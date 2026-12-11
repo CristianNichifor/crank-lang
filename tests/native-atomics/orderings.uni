@@ -1,4 +1,4 @@
-import base.atomic.{Cell,Order,cell,load,store,swap,compare_exchange,wrapping_add}
+import base.atomic.{Cell, Order, cell, load, store, swap, compare_exchange, wrapping_add}
 
 // acquire, release and acq_rel are unsafe orderings (E763), and unsafe is
 // native only (E212), so this program is not in the four-backend corpus.
