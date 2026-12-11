@@ -325,7 +325,7 @@ class CBackend(NativeBoundsFacts):
             nodes = list(walk(fn))
             cache[fn.value] = (result is not None and result.name in {"ref", "slice"}
                                and len(nodes) <= self.LOOKUP_NODES
-                               and not any(n.kind == "call" and self.ir.call_parts(n)[0] == fn.value for n in nodes))
+                               and not self.reaches_itself(fn))
         return cache[fn.value]
     def atomic_body(self, fn, signature):
         """Native C11 body of a base:atomic operation on the cell's storage, else None."""
@@ -366,6 +366,18 @@ class CBackend(NativeBoundsFacts):
         # mark_unused_names may have annotated the signature line, so split the body itself.
         signature, _, plain = body.partition("\n")
         return f"{signature}\n#ifndef __wasm__\n{{ {atomic} }}\n#else\n{plain.lstrip(chr(10))}\n#endif"
+    def reaches_itself(self, fn):
+        # GCC rejects always_inline on any call cycle, mutual recursion included.
+        from arena_provenance import walk
+        seen, stack = set(), [fn.value]
+        while stack:
+            for n in walk(self.ir.functions[stack.pop()]):
+                if n.kind != "call": continue
+                callee = self.ir.call_parts(n)[0]
+                if callee == fn.value: return True
+                if callee in self.ir.functions and callee not in seen:
+                    seen.add(callee); stack.append(callee)
+        return False
     def single_call_functions(self):
         # Functions with exactly one call site in the IR, not calling
         # themselves and not kept out of line as growth paths. One unit
