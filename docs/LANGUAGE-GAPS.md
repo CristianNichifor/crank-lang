@@ -1,7 +1,7 @@
 # Language gaps: what Crank lacks to be a production systems language
 
 Status: inventory and design index, 2026-12-10; rows refreshed 2026-12-11
-against `origin/dev` at 26269ac (merges #121, #122, #125-#130, #132).
+against `origin/dev` at 6430d82b (merges #121, #122, #125-#141). Checklist and lanes: [COMPLETENESS.md](COMPLETENESS.md).
 Design only; no code changes. Every statement about current behaviour cites
 `file:line` at the 2026-12-10 base 3db5a65 unless a PR number, a branch or
 "2026-12-11" is named; rows refreshed on 2026-12-11 cite the PR that changed
@@ -71,7 +71,7 @@ overloading; the last is decision D1-1 in DESIGN-ORDER.md section 5).
 | Views are stored only in records that borrow from named bindings; not in mutable bindings, buffers, enum or error payloads | Addressed in part by #122 (stored views slices 1-2) and #129: view fields borrowed from named slice or array bindings and pinned while the record lives (SPEC.md:118-121, docs/STORED-VIEWS.md), disjoint subslices of one root in one call, mut view records tied to one `mut []T` parameter, view fields in generic records, and `![]T` results rooted at a parameter (SPEC.md:180-182). Still rejected: mutable bindings (E170), stored slices in buffers, enum payloads and error payloads (SPEC.md:178, 479) | `docs/STORED-VIEWS.md`; `docs/design-handles` section 4; `feat/stored-views` | X3 for the remainder |
 | Enum variants carry at most one payload type | `variant = identifier ["(" type ")"]` (SPEC.md:19) | **NONE** (4.3) | X3 |
 | No tuples, no multiple return values | `type` production has no tuple form (SPEC.md:32-33) | **NONE** (4.3) | X3 |
-| No type aliases, no distinct (newtype) types | `declaration` lists record, enum, context, function, foreign function, test only (SPEC.md:14-15); `keypolicy` is the one nominal wrapper (SPEC.md:850) | **NONE** (4.4) | L |
+| Type aliases exist; no distinct (newtype) types | `type Name = Existing` is a transparent alias (#141 and earlier; SPEC.md "Constants and type aliases", E709; `tests/pass/const-alias.crk`). Distinct types are still records with one private field; `keypolicy` is the one nominal wrapper | aliases: 4.4 (met). Distinct types: `docs/DISTINCT-TYPES-DESIGN.md` (proposal) | aliases met; distinct types E3 (3.15) |
 | No narrow integers | `NUMBERS = {i32, i64, u8, u32, u64, usize, f32, f64}` (frontend.py:233): no `i8`, `i16`, `u16` | *in flight* (numerics) | X5 (C layouts need them) |
 | `usize` is 64 bits on every target | SPEC.md:599; native needs 8-byte pointers (SPEC.md:562) | **NONE** (4.7) | R |
 | Untagged unions, bit fields, packed and aligned layouts | not in grammar (SPEC.md:13-48) | `docs/design-interop` section 1 (`extern "C" type`), C layer only | X5 |
@@ -86,7 +86,7 @@ overloading; the last is decision D1-1 in DESIGN-ORDER.md section 5).
 | Function values and closures: dynamic dispatch and trait-object calls remain | Function values, non-escaping closures and escaping `own fn` closures built with `closure_in` landed in #121 (SPEC.md:1111-1230, docs/CLOSURES-DESIGN.md) | `docs/design-traits` section 3; `feat/closures-s1b`, `feat/closures-env-ptr` (merged by #121) | X3 (met for function values) |
 | No dynamic dispatch | same | `docs/design-traits` (`dyn`, lock 3) | L |
 | Hard limit of 256 function specializations and 256 data instances per compilation | SPEC.md:97-98, SPEC.md:769 | D1-4: specialise always, revisit with counts | X6 (the self-hosted compiler is the first program that can hit it) |
-| No compile-time evaluation beyond affine integer forms | "general compile-time execution are not accepted" (SPEC.md:86-87). Re-checked 2026-12-11 against a Jai `#run` proposal: FFI wrappers are covered by `bindgen` (docs/INTEROP-DESIGN.md section 1.7), serializers by trait `= derive` (SPEC.md:1632), policy checks by capability effects (docs/CAPABILITY-EFFECTS-DESIGN.md); docs/TOOLING-DESIGN.md:122 keeps "a build never runs project code" | **NONE** (4.2) | X3 for constants, L for general evaluation |
+| No compile-time evaluation beyond affine integer forms and constants | Module constants landed: `const NAME: T = expression` over integers and `bool`, folded with checked semantics, usable as array lengths, plus constant integer arrays as static tables (SPEC.md "Constants and type aliases", E705-E708; `tests/pass/const-export`, `tests/pass/const-shadow`). "general compile-time execution are not accepted" (SPEC.md:86-87). Re-checked 2026-12-11 against a Jai `#run` proposal: FFI wrappers are covered by `bindgen` (docs/INTEROP-DESIGN.md section 1.7), serializers by trait `= derive` (SPEC.md:1632), policy checks by capability effects (docs/CAPABILITY-EFFECTS-DESIGN.md); docs/TOOLING-DESIGN.md:122 keeps "a build never runs project code" | 4.2 (constants met) | constants met; L for general evaluation |
 | No generic constraints over values except `where` intervals | SPEC.md:88-94 | none needed; recorded limit | L |
 
 ### 3.3 Memory
@@ -114,7 +114,7 @@ overloading; the last is decision D1-1 in DESIGN-ORDER.md section 5).
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
-| `match` is a statement over one enum: no wildcard, guard, nested pattern, literal pattern or match expression | SPEC.md:275-278; `match-arm` (SPEC.md:47) | **NONE** (4.1) | E6 (a parser and checker written in Crank are match-heavy), X3 preferred |
+| `match` is a statement; no guards or match expression (both refused, 4.1 rules 4-5) | Wildcard arm, integer and `bool` literal arms, inclusive ranges and one level of nested variant patterns landed (SPEC.md "Enums and exhaustive matching": `match-arm`, E700-E704; `tests/pass/match-wildcard-literals.crk`, `tests/pass/match-nested.crk`, `tests/pass/match-wildcard-owner.crk`); #141 qualifies patterns | 4.1 (G1, G2 met) | met |
 | `if` is a statement; no expression form | SPEC.md:39 | **NONE** (4.1) | L |
 | No labelled `break`/`continue` | bare keywords (SPEC.md:46); docs/ITERATION.md adds no label | `docs/ITERATION.md`; `feat/iteration`; flagged in Q2 | X3 |
 | `for` over built-in sequences and library iterators; no ranges as values | #122 (`feat/generic-for-mut`) added generic and `mut` iteration, mut returns and place functions (`base/iter.crk`, `core/code_points.crk`; docs/ITERATION.md); #133 binds read-only buffer loops over plain records in place. "Owning-element iteration is limited" (SPEC.md:178) | `docs/ITERATION.md`; `feat/iteration`, `feat/generic-for-mut` (merged by #122) | X3 (library iterators met) |
@@ -126,7 +126,7 @@ overloading; the last is decision D1-1 in DESIGN-ORDER.md section 5).
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
 | Imports are selective only, with a bundled `core.*` fallback | SPEC.md:52-53, SPEC.md:528 | `feat/collections` (docs/COLLECTIONS.md: `base:`, `core:`, `vendor:`, qualified imports, E290-E295) | E3 |
-| No named collection roots from the CLI or a config file | no such flag in crank.py:200-255 | `feat/collections` | E3 |
+| Named collection roots from the CLI or a config file exist | `--collection name=dir` and the `[collections]` table of `crank.toml`, found at or above the source (`modules.py` `CONFIG_FILE`; SPEC.md "Modules and target contract", E296; `tests/test_collection_imports.py`) | `feat/collections` (merged) | met |
 | Record fields are public by default while declarations are private by default | SPEC.md:542 | **NONE**; kept as is (Q3) | R |
 | No directory modules or re-exports | one file is one module (SPEC.md:528-532) | `feat/collections` (optional directory re-exports) | X3 |
 | No conditional compilation by target or profile | only CLI `--profile` (crank.py:213) | **NONE** (4.7) | X5 |
@@ -168,16 +168,17 @@ overloading; the last is decision D1-1 in DESIGN-ORDER.md section 5).
 | --- | --- | --- | --- |
 | C imports take six scalar types and `[]u8` only | SPEC.md:27-30, SPEC.md:727-730 | `docs/design-interop` sections 1-4 (E213-E217) | X5 |
 | Exports are scalar-only and not a WIT ABI | SPEC.md:591-594 | `docs/design-interop` section 6 | X5 |
+| No WASI host beyond standard streams | `crank build --wasi` emits a WASI preview 1 command module (`_start`) whose stdout, stdin and exit status use `fd_write`, `fd_read` and `proc_exit`, on both Wasm backends (`wasi_target.py`; `tests/test_wasi.py`); `os.args` and `os.env` use `args_get`/`environ_get` (`wasi_os.py`). No `path_open` or preopens, so `core:fs` is unavailable under WASI; Direct Wasm cannot print floats with `--wasi` (E213; fix on `feat/direct-wasi-floats`); no Component Model | `docs/INTEROP-DESIGN.md` (WASI 0.1 / 0.2 choice) | X5 (stdio met; files and components open) |
 | `main` takes `()` or `(host: Host)` | `Host` tokens landed in #109 and #116 (SPEC.md:741-790, E141-E144); #126 puts `Host` and `stdio` in the prelude and adapts every root export that takes a `Host`, including Direct Wasm | `docs/design-stdlib` section 3; `feat/host-capabilities`, `feat/host-io` (merged by #109, #116) | X2 (met) |
 | `IO` is bound from `Host`; its fields are still erased at run time | #126: `with IO = stdio(host)` is the only way to bind `IO`; the literal `IO {}` is E141 everywhere outside `core.host` (SPEC.md:780-785). `IO` is typed from the `Host` stream rights, but `read_stdin` and `write_stdout` still use the fixed host imports and no backend reads a handle (SPEC.md:778-782). SPEC.md:658 still calls `IO` an empty context | same; `docs/RESOURCE-PROFILES.md` | X2 (typed capability met; runtime handle open) |
-| No random, environment, network or process capability; clock exists | Monotonic clock: `time.monotonic(host)` and `time.Clock` (#126, SPEC.md:1450-1475; Wasm imports `env.monotonic_ns`). Files: `Host.files` (SPEC.md:669). Random, environment, network and `Exec` absent | files, arguments, process exit: `docs/design-stdlib`. Random, network, `Exec`: **NONE** (4.5) | X5 for random (WASI worlds), L for network |
+| No random, network or process capability; clock, arguments and environment exist | Monotonic clock: `time.monotonic(host)` and `time.Clock` (#126, SPEC.md:1450-1475; Wasm imports `env.monotonic_ns`). Arguments and environment: `os.args(host, mut alloc)` and `os.env(host, mut alloc, name)` (#134; `frontend.py` `os.args`, `os_host.py`, WASI `args_get`/`environ_get` in `wasi_os.py`; `tests/test_os_host.py`). Files: `Host.files` (SPEC.md:669). Random, network and `Exec` absent | files, process exit: `docs/design-stdlib`. Random, network, `Exec`: **NONE** (4.5) | X5 for random (WASI worlds), L for network |
 
 ### 3.11 Tooling
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
-| No formatter | commands are run, check, test, ast, tokens, ir, effects, build, call, verify, profile, demo, play, playground (crank.py:203, 210-254) | `docs/design-tooling` section 2; `feat/formatter` | E6 |
-| No language server | same | `docs/design-tooling` section 1 | R |
+| Formatter exists | `crank fmt FILES [--check]` rewrites files in the canonical layout (`source_formatter.py`; `.github/workflows/format.yml` checks the tree; `tests/test_formatter.py`) | `docs/design-tooling` section 2 (merged) | met |
+| Language server exists | `crank lsp` serves LSP on stdio: diagnostics, hover, references, rename, completion, signature help, inlay hints, semantic tokens and formatting (#136; `lsp_server.py`, `tests/test_lsp_server.py`) | `docs/design-tooling` section 1 (merged) | met |
 | No debug information | "no ... custom native debug backend" (SPEC.md:589) | `docs/design-tooling` section 4 | R |
 | No documentation generator or doc comments | comments are `//` only (SPEC.md:51) | `docs/design-tooling` section 5 | R |
 | No optimisation pipeline of its own | "no SSA optimization pipeline" (SPEC.md:589) | none; clang and the Direct Wasm peepholes carry it | L |
