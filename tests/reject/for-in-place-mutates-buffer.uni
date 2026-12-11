@@ -1,0 +1,12 @@
+// expect: E172
+type Pair { key: u32, value: u32 }
+fn main() -> !i32 {
+    mut rows = try buffer_reserve(Pair, 4)
+    try buffer_push(mut rows, Pair { key: 1, value: 10 })
+    mut total: u32 = 0
+    for row in rows {
+        total += row.value
+        try buffer_push(mut rows, Pair { key: 2, value: 20 })
+    }
+    return total as i32
+}

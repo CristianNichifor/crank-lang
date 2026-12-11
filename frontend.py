@@ -2672,7 +2672,18 @@ class Checker:
                 self.fail('E122', 'Borrowed iteration requires storable owning elements', n)
             if ty.name in {'slice', 'array'} and borrowed and n.attrs['mutable']:
                 self.fail('E172', 'Views of owning elements cannot be iterated mutably', n)
-            if borrowed:
+            # A read-only loop over a buffer of plain records binds each element
+            # in place, as for owning elements, instead of copying it out: the
+            # buffer is borrowed for the loop, so it cannot change under the alias,
+            # and ref x.field keeps the buffer's origin.
+            # A generic record element (Entry(V)) is a record on every
+            # specialization: owning ones alias already, plain ones alias here.
+            in_place = (ty.name == 'buffer' and not n.attrs['mutable'] and not borrowed
+                        and ((ty.elem.name in self.records and self.plain_value(ty.elem))
+                             or (bool(ty.elem.args) and self.buffer_element_kind(ty.elem) == 'dependent')))
+            if in_place:
+                n.attrs["in_place"] = True
+            if borrowed or in_place:
                 if ty.name != 'slice': self.borrow_place(source)
                 n.attrs["borrow_alias"] = True
                 if n.attrs["mutable"]: n.attrs["alias_mutable"] = True
@@ -2685,10 +2696,10 @@ class Checker:
             if n.attrs["mutable"]: self.mutable(source, owning_ok=True)
             root = self.root(source)
             old_iteration = self.active_iteration.copy()
-            if (n.attrs["mutable"] or (ty.name == "buffer" and not borrowed)) and root:
+            if (n.attrs["mutable"] or (ty.name == "buffer" and not borrowed and not in_place)) and root:
                 if n.value == root: self.fail("E112", "Mutable iteration variable must differ from its collection", n)
                 self.active_iteration.add(root)
-            self.scopes.append({n.value: Binding(ty.elem, n.attrs["mutable"], borrowed, bool(n.attrs.get("alias_mutable")))})
+            self.scopes.append({n.value: Binding(ty.elem, n.attrs["mutable"], borrowed or in_place, bool(n.attrs.get("alias_mutable")))})
             self.loop += 1; self.block(n.attrs["body"]); self.loop -= 1; self.scopes.pop()
             self.active_iteration = old_iteration
         elif n.kind == "unsafe":
