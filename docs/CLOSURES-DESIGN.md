@@ -251,8 +251,9 @@ hand-inlined loop on native, Clang Wasm and Direct Wasm (instruction counts,
 
 ### 7.1 Two-word lowering: benchmark comparison plan
 
-Not run yet (the gate is skipped on this branch until the owner's test
-window). Compare three builds of the same programs:
+The standard gate (section 7 command, with --suites config-arena run
+separately) exited 0 on a80e488; this three-way comparison itself is still
+not run. Compare three builds of the same programs:
 
 - A: `feat/closures-escaping` 9ee240a, inline environments (enum of
   environments).
