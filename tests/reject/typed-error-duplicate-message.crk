@@ -1,0 +1,3 @@
+// expect: E310
+error E { A = "same", B = "same" }
+fn main() -> i32 { return 0 }

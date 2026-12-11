@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import threading
 from tempfile import TemporaryDirectory
-from frontend import Fault, Ty, VOID, BOOL, NUMBERS, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS, static_tables
+from frontend import Fault, Ty, VOID, BOOL, NUMBERS, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS, static_tables, entry_result, error_messages
 from ir import lower, _lower_owned_fresh
 from ownership import owns
 from call_count_sums import call_count_additions
@@ -153,7 +153,7 @@ class CBackend(NativeBoundsFacts):
         self.internal_results = {
             name for name, fn in self.ir.functions.items()
             if name not in external and not fn.attrs.get("c_symbol")
-            and fn.attrs["return"].name == "error"
+            and fn.attrs["return"].name == "error" and fn.attrs["return"].size is None
             and (fn.attrs["return"].elem == VOID or fn.attrs["return"].elem.name in integers)}
         self.layouts = BackendLayouts(self.ir.records)
         self.destruction = DestructionPlans(self.ir.records)
@@ -915,7 +915,8 @@ class CBackend(NativeBoundsFacts):
             v = self.expr(n.children[0])
             if n.value == "try":
                 self.line(f"if ({v}.failed) {{"); self.indent += 1
-                ret = self.temporary(self.return_type, f"({self.ctype(self.return_type)}){{.failed=1, .error={v}.error}}", track=False)
+                error = f".failed={v}.failed" if self.return_type.size is not None else f".failed=1, .error={v}.error"
+                ret = self.temporary(self.return_type, f"({self.ctype(self.return_type)}){{{error}}}", track=False)
                 self.cleanup(0)
                 self.line(f"return {self.returned(ret)};"); self.indent -= 1; self.line("}")
                 result = "0" if ty==VOID else self.temporary(ty, f"{v}.value")
@@ -1029,8 +1030,8 @@ class CBackend(NativeBoundsFacts):
         if ty.name == "error":
             out = self.temporary(BOOL, f"{a}.failed == {b}.failed")
             self.line(f"if ({out}) {{"); self.indent += 1
-            self.line(f"if ({a}.failed) {out} = uni_str_eq({a}.error, {b}.error);")
-            self.line("else {"); self.indent += 1
+            if ty.size is None: self.line(f"if ({a}.failed) {out} = uni_str_eq({a}.error, {b}.error);")
+            self.line("else {" if ty.size is None else f"if (!{a}.failed) {{"); self.indent += 1
             eq = "1" if ty.elem == VOID else self.equal(f"{a}.value", f"{b}.value", ty.elem)
             self.line(f"{out} = {eq};"); self.indent -= 1; self.line("}")
             self.indent -= 1; self.line("}")
@@ -1469,6 +1470,7 @@ class CBackend(NativeBoundsFacts):
                 cond = values[0] if name == "assert" else self.equal_values(values[0],self.ty(args[0]),values[1],self.ty(args[1]))
                 self.line(f"if (!({cond})) uni_trap();")
                 return "0"
+            if name == "fail" and ty.size is not None: return self.temporary(ty, f"({self.ctype(ty)}){{.failed={values[0]}.tag}}")
             if name == "fail": return self.temporary(ty, f"({self.ctype(ty)}){{.failed=1, .error={values[0]}}}")
             if not never_negative(args[0], self.nonnegative_bindings):
                 self.line(f"if ({values[0]} < 0) uni_trap();")
@@ -2289,13 +2291,20 @@ class CBackend(NativeBoundsFacts):
             manifest[public]={"symbol":"uni_"+name,"params":[str(p.attrs["type"]) for p in fn.attrs["params"]],"return":str(fn.attrs["return"])}
         if "main" in self.ir.functions:
             fn=self.ir.functions["main"]
-            if fn.attrs["params"] or fn.attrs.get("using") or fn.attrs["return"] not in {VOID,Ty("i32"),Ty("error",VOID),Ty("error",Ty("i32"))}:
-                self.fail(fn,"main must take no parameters/capability and return void, i32, !void, or !i32")
+            if fn.attrs["params"] or fn.attrs.get("using") or not entry_result(fn.attrs["return"]):
+                self.fail(fn,"main must take no parameters/capability and return void, i32, !void, !i32, E!void or E!i32")
             ret=fn.attrs["return"]
             main_call = self.internal_call("main", self.function_symbols["main"] + "()")
             if ret == VOID: entry=main_call + "; return 0;"
             elif ret.name=="error":
-                report = "" if self.profile == "freestanding" else f" uni_write(r.error); uni_write({self.text(chr(10))});"
+                messages = error_messages(self.ir.records, ret)
+                if self.profile == "freestanding": report = ""
+                elif messages is None: report = f" uni_write(r.error); uni_write({self.text(chr(10))});"
+                else:
+                    # The only reader of the messages: the table exists for a typed main alone.
+                    table = ", ".join(self.text(message) for message in messages)
+                    report = (f" static const uni_str messages[] = {{{table}}};"
+                              f" uni_write(messages[r.failed - 1]); uni_write({self.text(chr(10))});")
                 entry=f"{self.ctype(ret)} r={main_call}; if(r.failed) {{{report} return 1; }} return " + ("r.value;" if ret.elem!=VOID else "0;")
             else: entry="return " + main_call + ";"
             guard = ("uni_provider_entry_guard(&uni_native_provider_runtime); " if self.provider_enabled else
