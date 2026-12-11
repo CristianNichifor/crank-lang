@@ -93,14 +93,14 @@ Wasmtime 51.0.0 is installed using the two Linux wheel SHA-256 hashes in
 The full serial command remains:
 
 ```sh
-python3 uni.py verify
+./crank verify
 ```
 
 For debugging a specific phase:
 
 ```sh
-python3 uni.py verify --phase units
-python3 uni.py verify --phase corpus
+./crank verify --phase units
+./crank verify --phase corpus
 python3 scripts/check_wasmtime.py --output-dir outputs/wasmtime-local
 ```
 
@@ -108,8 +108,8 @@ To reproduce an individual shard locally, pass its zero-based index and fixed
 shard count:
 
 ```sh
-python3 uni.py verify --phase units --shard-index 0 --shard-count 5
-python3 uni.py verify --phase corpus --shard-index 0 --shard-count 4
+./crank verify --phase units --shard-index 0 --shard-count 5
+./crank verify --phase corpus --shard-index 0 --shard-count 4
 ```
 
 The default commands above still run the complete unsharded local phase.
@@ -122,7 +122,7 @@ uploaded artifact paths are unchanged. To run all five unit and four corpus
 shards at once and validate their union with the aggregate's inventory checks:
 
 ```sh
-python3 uni.py verify --parallel [--phase units|corpus] [--jobs N]
+./crank verify --parallel [--phase units|corpus] [--jobs N]
 ```
 
 The summary is written to `outputs/conformance/parallel-<phase>.json`; each

@@ -64,7 +64,7 @@ another use of the same map. `Entry` and `Bucket` are module-private.
 [Indexed collection changes](INDEXED-COLLECTIONS.md) shows how `update`, `take`
 and `remove` handle owning values.
 
-[Example](../examples/map-words.uni) output, identical on all four engines:
+[Example](../examples/map-words.crk) output, identical on all four engines:
 
 ```text
 grow sum 1226 live 0

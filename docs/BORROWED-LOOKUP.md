@@ -48,7 +48,7 @@ results, nested borrowed wrappers, public reference exports and raw pointer
 operations are excluded. Internal C/Wasm reference representations do not extend
 the public scalar ABI. No cross-thread sharing permission is implied.
 
-[borrowed-lookup.uni](../examples/borrowed-lookup.uni) exercises two simultaneous
+[borrowed-lookup.crk](../examples/borrowed-lookup.crk) exercises two simultaneous
 value references, a stored-key reference, a present empty value, a missing key,
 zero allocation during lookup and zero live owners after cleanup.
 

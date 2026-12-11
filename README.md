@@ -9,9 +9,10 @@ Python bootstrap implementation; it is not self-hosted.
 Development snapshots are identified by their Git commit; specification milestone
 labels are not product versions. See the [versioning policy](docs/VERSIONING.md).
 
-The implementation and historical documentation currently use the name
-**Unified**, the `uni.py` command, and `.uni` source files. The Crank project name
-does not change those interfaces yet.
+The command is `crank` (`./crank` from the repository root) and sources end in
+`.crk`. The old `uni.py` command and `.uni` files still work for a grace
+period, with a deprecation warning (E818 for `.uni`). Some historical documents
+still use the earlier name **Unified**.
 
 ## What works
 
@@ -59,16 +60,16 @@ owners or defers; recoverable error propagation does run cleanup.
 From the repository root, with Python installed:
 
 ```sh
-python3 uni.py run examples/telemetry.uni
+./crank run examples/telemetry.crk
 ```
 
 Native compilation requires Clang; Clang Wasm also requires `wasm-ld`, and the
 included Wasm runners use Node:
 
 ```sh
-python3 uni.py build examples/telemetry.uni --target native -o outputs/telemetry
+./crank build examples/telemetry.crk --target native -o outputs/telemetry
 ./outputs/telemetry/program
-python3 uni.py verify
+./crank verify
 ```
 
 Bound live heap bytes on any backend with `--memory-limit`; an allocation past
@@ -76,7 +77,7 @@ it fails through its `!T` result, and on Wasm it also sizes linear memory
 (see [SPEC.md](SPEC.md#memory-limit)):
 
 ```sh
-python3 uni.py run examples/telemetry.uni --backend native --memory-limit 64MiB
+./crank run examples/telemetry.crk --backend native --memory-limit 64MiB
 ```
 
 See the [quickstart](docs/MVP-QUICKSTART.md) and

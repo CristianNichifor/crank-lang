@@ -23,7 +23,7 @@ Implemented since the initial prototype:
 
 ## Verification on 2026-12-03
 
-The final `python3 uni.py verify` run passed **252 / 252** conformance cases. The
+The final `./crank verify` run passed **252 / 252** conformance cases. The
 machine-readable record is `outputs/conformance/report.json`; its elapsed time was
 35.53 seconds on this machine. That is test-suite duration, not a compilation-speed
 benchmark.

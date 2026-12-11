@@ -66,8 +66,8 @@ without a citation is a decision or a plan, not a description of what exists.
 - `native_allocator` needs lexical `unsafe` and a declared descriptor
   (`frontend.py:1657`).
 - Core library entry points already take the authority as an argument:
-  `core/owned_list.uni:61`, `core/map.uni:268`, `core/key_map.uni:211`,
-  `core/set.uni:47`, `core/arena_text.uni:7`, `core/arena_bytebuf.uni:5`.
+  `core/owned_list.crk:61`, `core/map.crk:268`, `core/key_map.crk:211`,
+  `core/set.crk:47`, `core/arena_text.crk:7`, `core/arena_bytebuf.crk:5`.
 - There is no ambient routing: no `using` allocator, no vtable, no user
   deallocator ABI (`docs/ALLOCATOR-AUTHORITY.md:25`).
 - The language does have one implicit mechanism: `using C` passes a context
@@ -77,7 +77,7 @@ without a citation is a decision or a plan, not a description of what exists.
 
 ### Profiles and bounds
 
-- `--profile` accepts `hosted` (default) and `freestanding` (`uni.py:213`,
+- `--profile` accepts `hosted` (default) and `freestanding` (`crank.py:213`,
   `resource_profile.py:12`). Freestanding requires the Wasm target
   (`resource_profile.py:27`).
 - Freestanding rejects reachable default-heap and hosted-arena allocation
@@ -86,7 +86,7 @@ without a citation is a decision or a plan, not a description of what exists.
   reachable allocation comes from a fixed local region
   (`docs/FREESTANDING.md:21`). The emitted module is checked for no imports
   and no `memory.grow` (`resource_profile.py:325`).
-- `--wasm-memory-pages N` (2 to 65,536, Wasm only: `uni.py:215`,
+- `--wasm-memory-pages N` (2 to 65,536, Wasm only: `crank.py:215`,
   `resource_profile.py:36`) makes initial and maximum memory equal
   (`backend.py:1786`, `direct_wasm.py:288`), verified on the binary
   (`resource_profile.py:361`) and recorded in `module.memory.json`
@@ -127,7 +127,7 @@ the freestanding profile.**
 | `allocator_reserve`, `allocator_bytebuf_with_capacity` | `base:` | Work with any provider, including a fixed region |
 | `Arena`, `arena_from_slice`, `arena_reserve`, `arena_remaining`, `arena_reset` | `base:` | Fixed backing needs no heap (`docs/FIXED-REGIONS.md:5`) |
 | `Buffer`, `ByteBuf`, slices, `!T`, `Slab`/`Id` when merged | `base:` | Storage shapes; their fresh storage comes from the authority passed in |
-| Pool | `base:pool` | After it takes an allocator; today it calls `buffer_reserve` (`core/pool.uni:24`), so today it is hosted |
+| Pool | `base:pool` | After it takes an allocator; today it calls `buffer_reserve` (`core/pool.crk:24`), so today it is hosted |
 | `system_allocator()`, `SystemAllocator` | `core:mem` | `malloc` on native, `memory.grow` on Wasm |
 | `arena(bytes)` | `core:mem` | Its backing is a system allocation (`c_arena_runtime.h:93`) |
 | `buffer`, `buffer_fill`, `buffer_reserve`, `clone` | `core:mem` | Shorthand for the system provider (`SPEC.md:520`) |
@@ -157,7 +157,7 @@ implemented):
 - `vendor:` is defined with its pinning format, but no binding ships until a
   real program needs one. Nothing in this design depends on a vendor module.
 
-Rules for new code (existing `core/*.uni` files do not move):
+Rules for new code (existing `core/*.crk` files do not move):
 
 1. A module written for `base:` calls no default-domain constructor and no
    `system_allocator()`. Fresh storage comes only from an
@@ -172,11 +172,11 @@ Mapping of today's files, for planning only:
 
 | File today | Target |
 | --- | --- |
-| `core/pool.uni` | `base:pool` once rule 1 holds |
-| `core/owned_list.uni`, `core/map.uni`, `core/key_map.uni`, `core/set.uni`, `core/key_set.uni` | `core:collections/<name>`, for example `core:collections/map`; their `_in` functions already satisfy rule 2 |
-| `core/text.uni`, `core/arena_text.uni`, `core/utf8.uni` | `core:text` |
-| `core/bytes.uni`, `core/bytebuf.uni`, `core/arena_bytebuf.uni` | `core:bytes` |
-| `core/io.uni` | `core:io` |
+| `core/pool.crk` | `base:pool` once rule 1 holds |
+| `core/owned_list.crk`, `core/map.crk`, `core/key_map.crk`, `core/set.crk`, `core/key_set.crk` | `core:collections/<name>`, for example `core:collections/map`; their `_in` functions already satisfy rule 2 |
+| `core/text.crk`, `core/arena_text.crk`, `core/utf8.crk` | `core:text` |
+| `core/bytes.crk`, `core/bytebuf.crk`, `core/arena_bytebuf.crk` | `core:bytes` |
+| `core/io.crk` | `core:io` |
 
 ## D3: explicit allocator arguments
 
@@ -294,15 +294,15 @@ Binary-trees over `Slab(Node)`, executed instructions. Native: user-space
 
 | Program | Native | Clang Wasm | Direct Wasm |
 | --- | --- | --- | --- |
-| Official `main.uni`, every push `try` | 1,495.8M (`counts.json:10`) | 334.2M (`counts.json:60`) | 422.3M (`counts.json:92`) |
+| Official `main.crk`, every push `try` | 1,495.8M (`counts.json:10`) | 334.2M (`counts.json:60`) | 422.3M (`counts.json:92`) |
 | Sticky `slab_push` prototype, hand-edited C | 1,376.8M (`51f2e28:benchmarks/programs/sticky-slab-proto/counts.json:18`) | not measured | not measured |
-| `main_pair.uni`: a parent pushes both children, every push `try` | 1,254.2M (`counts.json:38`) | 311.6M (`counts.json:100`) | 406.7M (`counts.json:116`) |
-| `main_pair.uni` with the second push proven by a reserve of two, hand-edited | 1,254.2M (`counts.json:45`) | 305.2M (`counts.json:108`) | not measured |
+| `main_pair.crk`: a parent pushes both children, every push `try` | 1,254.2M (`counts.json:38`) | 311.6M (`counts.json:100`) | 406.7M (`counts.json:116`) |
+| `main_pair.crk` with the second push proven by a reserve of two, hand-edited | 1,254.2M (`counts.json:45`) | 305.2M (`counts.json:108`) | not measured |
 | C `-O3` | 1,266.3M (`counts.json:52`) | | |
 
 `counts.json` above is
 `d70cb4f:benchmarks/programs/reserve-proof-proto/counts.json`. The program
-source is `d70cb4f:benchmarks/programs/reserve-proof-proto/main_pair.uni:12`.
+source is `d70cb4f:benchmarks/programs/reserve-proof-proto/main_pair.crk:12`.
 
 Reading:
 
@@ -335,7 +335,7 @@ Phase 2 is done when all of these hold:
    supports the profile, and an unsupported pair is rejected with a
    diagnostic, never built as hosted.
 2. `--memory-limit` bounds native, Clang Wasm, Direct Wasm and the
-   interpreter. `examples/bounded-memory.uni` returns its expected results
+   interpreter. `examples/bounded-memory.crk` returns its expected results
    on all four under one stated budget each.
 3. Exhaustion tests cover exact fit, fragmentation, growth, clone with the
    source intact, and cleanup back to zero live allocations, per backend.

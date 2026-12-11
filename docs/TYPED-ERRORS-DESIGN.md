@@ -50,8 +50,8 @@ failure other than by printing it.
   51, `input read failed` 7, `invalid arena size` 7, `buffer full` 6,
   `output write failed` 5, `buffer empty` 4. `feat/host-io` adds
   `stream is not readable` and its siblings; D3 plans a string table
-  mapped from errno. No `.uni` file uses `error` as an identifier
-  (`grep -rnE "\berror\b" --include=*.uni .` outside string literals: 0).
+  mapped from errno. No `.crk` file uses `error` as an identifier
+  (`grep -rnE "\berror\b" --include=*.crk .` outside string literals: 0).
 
 So the set of errors is already small and static. The strings are names
 written as prose.
@@ -311,7 +311,7 @@ their meaning and apply to typed errors unchanged.
 
 ## 9. Mapping onto collections
 
-No existing `core/*.uni` file moves. New declarations are written so they
+No existing `core/*.crk` file moves. New declarations are written so they
 land in these places later:
 
 | Enum | Home | Variants (message kept equal to today's string) |
@@ -387,5 +387,5 @@ branches. T8 is where D3.2 and D5 pick this design up.
   packages exist (D6).
 - The bridge makes behaviour during migration differ from the end state.
   W311 keeps every use visible.
-- `error` as a keyword: no current `.uni` source uses it as an
+- `error` as a keyword: no current `.crk` source uses it as an
   identifier, but the six queued branches were not checked.

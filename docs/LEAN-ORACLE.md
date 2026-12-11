@@ -25,7 +25,7 @@ once and reused forever.
 
 ## What "out of band" means here
 
-- The compiler never imports, calls or waits for Lean. `uni.py` builds and
+- The compiler never imports, calls or waits for Lean. `crank` builds and
   tests with no Lean installed.
 - Proofs live beside the compiler and name the rule and the Python function
   they cover. A CI job (`leanprover/lean-action`) builds them; it is

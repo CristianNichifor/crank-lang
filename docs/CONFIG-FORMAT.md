@@ -1,6 +1,6 @@
 # Configuration format
 
-[The report example](../examples/config-report.uni) reads a configuration from
+[The report example](../examples/config-report.crk) reads a configuration from
 stdin. The parser validates UTF-8 before parsing any lines. A leading BOM is a
 syntax error. Lines end in LF or CRLF, and the final terminator is optional.
 Any CR outside CRLF is a syntax error, including in comments.
@@ -61,8 +61,8 @@ Malformed or incomplete input produces no partial summary.
 From the repository root:
 
 ```sh
-python3 uni.py run examples/config-report.uni < examples/config/sample.cfg
-python3 uni.py run examples/config-report.uni < examples/config/malformed.cfg
+./crank run examples/config-report.crk < examples/config/sample.cfg
+./crank run examples/config-report.crk < examples/config/malformed.cfg
 ```
 
 The [valid sample](../examples/config/sample.cfg) produces:
@@ -80,7 +80,7 @@ error duplicate-key bytes 41 45
 To run the same input on direct Wasm:
 
 ```sh
-python3 uni.py build examples/config-report.uni --target wasm --wasm-backend direct -o outputs/config-report
+./crank build examples/config-report.crk --target wasm --wasm-backend direct -o outputs/config-report
 node wasm-call.mjs outputs/config-report < examples/config/sample.cfg
 ```
 

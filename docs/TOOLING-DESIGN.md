@@ -19,7 +19,7 @@ check it.
 
 | # | Decision |
 | --- | --- |
-| T1 | The user command is `crank`. `uni.py` stays as an alias with the same argument parser until the queued branches merge, then is removed. |
+| T1 | The user command is `crank`. `crank` stays as an alias with the same argument parser until the queued branches merge, then is removed. |
 | T2 | `crank.toml` is the only project file. It holds `[package]`, `[collections]`, `[build]`, `[target.<name>]` and `[test]`. A command-line flag always overrides it. Nothing is read from the environment. |
 | T3 | No registry, no version solving and no fetching. A dependency is a directory named as a collection root. How it got on disk is the user's business. |
 | T4 | `crank.lock` records the SHA-256 of every file a build may read from a root outside the project. Builds verify, and never write, the lock. |
@@ -35,7 +35,7 @@ check it.
 
 | Crank goal | What tooling must do |
 | --- | --- |
-| Performance beating C, Rust, Go, Zig | No tooling feature adds an instruction to a program that does not use it. Lock verification, tests and `core:testing` are absent from a normal build artifact. Tooling's own time is measured with `uni.py profile --compiler` (`uni.py:247`). |
+| Performance beating C, Rust, Go, Zig | No tooling feature adds an instruction to a program that does not use it. Lock verification, tests and `core:testing` are absent from a normal build artifact. Tooling's own time is measured with `crank profile --compiler` (`crank.py:247`). |
 | Safety | A build reads only pinned bytes from outside the project; `unsafe` in a pinned root is visible at the root manifest (E805). |
 | Zero cost when unused | A project with no `crank.toml` and no named root never looks for one (`feat/collections:docs/COLLECTIONS.md:114-116`). No lock, no hashing. |
 | Explicit allocators and capabilities | Tests get no ambient authority. `core:crank` functions take an arena argument. No tool reads the environment for behaviour. |
@@ -47,21 +47,21 @@ check it.
 
 | Area | State | Evidence |
 | --- | --- | --- |
-| Command | `python3 uni.py <command> FILE`; commands `run check test ast tokens ir effects build call verify profile demo play playground` | `uni.py:203-255` |
+| Command | `./crank <command> FILE`; commands `run check test ast tokens ir effects build call verify profile demo play playground` | `crank.py:203-255` |
 | Imports | selective only, `import module.path.{a,b}`; resolved beside the importer, then bundled `core.*` | `SPEC.md:52-53`, `SPEC.md:528`, `modules.py:117-129`, `modules.py:241-242` (E203) |
-| Collections | `import "core:text"`, `--collection NAME=DIR`, `[collections]` in `crank.toml`, implicit `project:` | queued: `feat/collections:docs/COLLECTIONS.md:93-116`, `feat/collections:uni.py:200-202` |
+| Collections | `import "core:text"`, `--collection NAME=DIR`, `[collections]` in `crank.toml`, implicit `project:` | queued: `feat/collections:docs/COLLECTIONS.md:93-116`, `feat/collections:crank.py:200-202` |
 | Manifest | only the `[collections]` table, on `feat/collections`; nothing on `dev` | as above |
 | Lockfile | none. Native foreign objects are hashed and re-checked after staging | `native_build.py:295-322`, `native_build.py:477-489` |
 | Source snapshots | a build records SHA-256 of each source text it read | `backend.py:1607` |
-| Profiles | `hosted` and `freestanding`; freestanding requires `--target wasm` | `resource_profile.py:12`, `resource_profile.py:24-28`, `uni.py:213` |
-| Memory bound | `--wasm-memory-pages` on `dev`; `--memory-limit` queued | `uni.py:215`, `feat/memory-limit:uni.py:216-227` |
+| Profiles | `hosted` and `freestanding`; freestanding requires `--target wasm` | `resource_profile.py:12`, `resource_profile.py:24-28`, `crank.py:213` |
+| Memory bound | `--wasm-memory-pages` on `dev`; `--memory-limit` queued | `crank.py:215`, `feat/memory-limit:crank.py:216-227` |
 | Tests | `test "name" { block }` parses to a `test` node; lowering turns each into a parameterless `void` function `__test_<i>` with no context; both Wasm and native manifests export them | `frontend.py:586-589`, `ir.py:383-390`, `backend.py:1470`, `direct_wasm.py:352-353` |
-| Test runner | `uni.py test --backend interpreter|native|wasm|direct-wasm|all`. `all` runs interpreter, native and Clang Wasm; **Direct Wasm is not in `all`**. Each native test is one `python3 uni.py call` process | `uni.py:209`, `uni.py:343-347` |
-| Compile-fail fixtures | files with a first line `// expect: E172`, collected by the conformance gate | `tests/reject/*.uni`, `conformance.py:194-196` |
+| Test runner | `crank test --backend interpreter|native|wasm|direct-wasm|all`. `all` runs interpreter, native and Clang Wasm; **Direct Wasm is not in `all`**. Each native test is one `./crank call` process | `crank.py:209`, `crank.py:343-347` |
+| Compile-fail fixtures | files with a first line `// expect: E172`, collected by the conformance gate | `tests/reject/*.crk`, `conformance.py:194-196` |
 | Fuzzing | seeded generator of whole programs, run on all four backends, output and outcome compared, with a minimiser | `fuzz_differential.py:1-10`, `:361`, `:411`, `:438`, `:473` |
-| Formatter | none. The lexer keeps a lossless token stream | `frontend.py:370`, `frontend.py:425`, `uni.py:290-292` (`tokens` command) |
-| fix-imports | `uni.py fix-imports [paths] --check` | queued: `feat/collections:uni.py:261-263`, `feat/collections:fix_imports.py` |
-| Compiler as library | Python only: `compile_path`, `SemanticSession`. Crank-side: `selfhost/lexer.uni`, `selfhost/parser.uni` | `modules.py:403`, `semantic_session.py:132`, `selfhost/` |
+| Formatter | none. The lexer keeps a lossless token stream | `frontend.py:370`, `frontend.py:425`, `crank.py:290-292` (`tokens` command) |
+| fix-imports | `crank fix-imports [paths] --check` | queued: `feat/collections:crank.py:261-263`, `feat/collections:fix_imports.py` |
+| Compiler as library | Python only: `compile_path`, `SemanticSession`. Crank-side: `selfhost/lexer.crk`, `selfhost/parser.crk` | `modules.py:403`, `semantic_session.py:132`, `selfhost/` |
 | Debug flags | native C is always compiled with `-g`; no `-ffile-prefix-map` appears in `backend.py` or `native_build.py` | `backend.py:1740`; `grep -n file-prefix-map backend.py native_build.py` returns nothing |
 
 Not checked for this design: whether a `--release` build drops unreferenced
@@ -70,14 +70,14 @@ source from two checkout paths are byte-identical. Slice 1 measures both.
 
 ## 1. The `crank` command (T1)
 
-`uni.py` becomes `crank`. The name `uni` describes nothing the user does and
+`crank` becomes `crank`. The name `uni` describes nothing the user does and
 does not match the language name; the SPEC title is already "Crank language
 specification" (`SPEC.md:1`).
 
 Rules:
 
-1. `crank` is a launcher that calls the same `main()` as `uni.py` (`uni.py:200`).
-   `uni.py` keeps working, with the same parser, until the six queued
+1. `crank` is a launcher that calls the same `main()` as `crank` (`crank.py:200`).
+   `crank` keeps working, with the same parser, until the six queued
    branches merge; it is then deleted in one commit. No file moves before that.
 2. A command either reads or writes, and its name says which. `check`, `test`,
    `fmt --check`, `fix --check`, `lock --check` never write outside the
@@ -90,24 +90,24 @@ Rules:
 
 | Command | Does | From today |
 | --- | --- | --- |
-| `crank check [FILE]` | parse, resolve, type-check, profile-validate; no artifact | `check` (`uni.py:203`) |
+| `crank check [FILE]` | parse, resolve, type-check, profile-validate; no artifact | `check` (`crank.py:203`) |
 | `crank run [FILE] [--backend B]` | build and run `main` | `run` |
-| `crank build [FILE or TARGET]` | write artifacts and evidence files | `build` (`uni.py:210-229`) |
-| `crank test [PATH] [--backend B] [--filter TEXT] [--seed N] [--count N]` | run test blocks, section 5 | `test` (`uni.py:203-209`) |
+| `crank build [FILE or TARGET]` | write artifacts and evidence files | `build` (`crank.py:210-229`) |
+| `crank test [PATH] [--backend B] [--filter TEXT] [--seed N] [--count N]` | run test blocks, section 5 | `test` (`crank.py:203-209`) |
 | `crank fmt [PATHS] [--check]` | canonical layout, section 6 | new |
 | `crank fix <rule> [PATHS] [--check]`, `crank fix --list` | named mechanical rewrites, section 6 | `fix-imports` (queued) |
 | `crank lock [--check]` | write or verify `crank.lock`, section 3 | new |
 | `crank env [--json]` | print the resolved manifest path, collection table, profile, memory limit, backends and tool versions | new |
 | `crank lsp` | language server on stdio, section 7 | new |
-| `crank profile FILE` | allocation, function and compiler-phase profiles | `profile` (`uni.py:242-251`) |
-| `crank dev tokens|ast|ir|effects FILE` | dumps | `uni.py:203` |
-| `crank dev verify|demo|play|playground|call|fuzz` | conformance gate, demos, export call, program fuzzer | `uni.py:230-255`, `fuzz_differential.py` |
+| `crank profile FILE` | allocation, function and compiler-phase profiles | `profile` (`crank.py:242-251`) |
+| `crank dev tokens|ast|ir|effects FILE` | dumps | `crank.py:203` |
+| `crank dev verify|demo|play|playground|call|fuzz` | conformance gate, demos, export call, program fuzzer | `crank.py:230-255`, `fuzz_differential.py` |
 
 Flags shared by every command that compiles: `--collection NAME=DIR`,
 `--profile`, `--memory-limit` (alias `--wasm-memory-pages`), `--release`,
 `--unlocked`, `--json`. `--backend` takes `interpreter`, `native`, `wasm`,
 `direct-wasm` or `all`, and `all` means four, which fixes the gap at
-`uni.py:344`.
+`crank.py:344`.
 
 Compared:
 
@@ -138,12 +138,12 @@ shared = "../shared"
 parsers = "third_party/parsers"
 
 [build]                     # defaults for every target
-entry = "src/main.uni"
+entry = "src/main.crk"
 profile = "hosted"          # hosted | bounded | freestanding
 backends = ["native", "direct-wasm"]
 
 [target.plugin]             # crank build plugin
-entry = "src/plugin.uni"
+entry = "src/plugin.crk"
 profile = "freestanding"
 backends = ["direct-wasm"]
 memory-limit = "1MiB"
@@ -156,7 +156,7 @@ release = true
 [test]
 backends = ["interpreter", "native", "wasm", "direct-wasm"]
 count = 100                 # iterations of each property test
-steps = 200000              # interpreter step budget (uni.py:207)
+steps = 200000              # interpreter step budget (crank.py:207)
 ```
 
 Rules:
@@ -167,7 +167,7 @@ Rules:
 2. Precedence: flag, then `[target.<name>]`, then `[build]`, then the built-in
    default. `crank env` prints the value and which of the four supplied it.
 3. The manifest is read only when a command needs it: a named root, a target
-   name, no FILE argument, or `crank test`/`lock`/`env`. `crank build file.uni`
+   name, no FILE argument, or `crank test`/`lock`/`env`. `crank build file.crk`
    on a file with only `base:`/`core:` imports does no manifest I/O, keeping
    the property at `feat/collections:docs/COLLECTIONS.md:114-116`.
 4. Every value that changes an artifact joins the session key next to
@@ -212,8 +212,8 @@ path = "../shared"
 origin = "https://git.example/shared#3ddf8b8"   # optional note, copied from the previous lock; never fetched
 tree = "sha256:<hex over the sorted 'path<TAB>digest' lines below>"
 files = [
-  ["text/wrap.uni", "sha256:<hex>"],
-  ["text/width.uni", "sha256:<hex>"],
+  ["text/wrap.crk", "sha256:<hex>"],
+  ["text/width.crk", "sha256:<hex>"],
 ]
 
 [[vendor]]
@@ -223,7 +223,7 @@ manifest = "sha256:<hex of vendor.toml>"
 
 Rules:
 
-1. `crank lock` is the only writer. It hashes every `.uni` file under each
+1. `crank lock` is the only writer. It hashes every `.crk` file under each
    named root and each used vendor binding's `vendor.toml`. Output is sorted
    by name then path, with `
 ` line ends, so the file is byte-stable.
@@ -252,7 +252,7 @@ Rules:
 ### Offline and reproducible
 
 A build opens no socket. That is not a mode: no code path in the compiler
-fetches (`grep -n "urllib|http|socket" uni.py modules.py backend.py` is the
+fetches (`grep -n "urllib|http|socket" crank modules.py backend.py` is the
 slice-1 check, to be recorded in CI).
 
 "Reproducible" is defined as: same compiler commit, same `crank.toml`, same
@@ -464,14 +464,14 @@ compare; that is the point of Crank's runner.
    deprecation warning. `crank fix --list` prints rule, warning code and
    the version that removes the old form.
 2. Rules at the start: `imports` (selective `core.*` imports to qualified
-   collection imports; today `fix-imports`, `feat/collections:uni.py:261`,
+   collection imports; today `fix-imports`, `feat/collections:crank.py:261`,
    warning E806), `visibility` (`export` to `pub`, E807), `method-calls`
    (`value.method()` to a qualified call, E808), `sort-imports`.
 3. A rule that cannot prove the rewrite keeps meaning at some site leaves
    that site alone and reports E816 there with the reason; it never guesses.
 4. `crank fix` output is formatted. `crank fmt` never applies a fix.
-5. `uni.py fix-imports` stays as an alias for `crank fix imports` for as
-   long as `uni.py` exists.
+5. `crank fix-imports` stays as an alias for `crank fix imports` for as
+   long as `crank` exists.
 
 Compared: `gofmt` has no style options and `go fix` applies API
 migrations as a separate command (https://pkg.go.dev/cmd/gofmt,
@@ -521,7 +521,7 @@ Module list as in `feat/collections:docs/COLLECTIONS.md:225-240`: `token`,
 
 6. No stability promise before the self-hosted compiler reaches its fixpoint
    stage. The package version is the compiler version.
-7. Existing `selfhost/lexer.uni` and `selfhost/parser.uni` are not moved by
+7. Existing `selfhost/lexer.crk` and `selfhost/parser.crk` are not moved by
    this design; new code is written to the names above so the move is a
    rename.
 
@@ -561,8 +561,8 @@ Crank follows Go and Odin: parser in the standard library, one checker.
 | `docs/MEMORY-DESIGN.md` (`docs/memory-design`) | Profiles and `--memory-limit` semantics are taken from D4/D5 unchanged; section 4 here only fixes selection order and errors. Tests allocate through explicit authorities, and a test that exhausts a bound fails at its `try` line (D6/D7 one failure rule). `core:crank` takes arenas as arguments (D3). |
 | `docs/CONCURRENCY-DESIGN.md` (`docs/concurrency-design`) | The runner starts no tasks inside a test program. A test that uses `task_scope` picks its executor explicitly; with `task.sequential()` the result is deterministic and compared on four backends. Tests with a parallel executor compare outcome and final output only. Parallelism of the test run itself is across processes (`--jobs`), outside the language. |
 | Traits (`feat/traits-2`) | Property tests do not need traits: draws are concrete qualified functions. A later `testing.Arbitrary` trait may let `testing.next(T, r)` work for user types; it must specialise statically and stay within the 256-specialisation limit (`SPEC.md:97`). The LSP index sink must record trait method resolution so definition lands on the chosen impl. |
-| `docs/design-tooling` | Sections 4 to 6 there (debug info, docs, self-hosting) are unchanged. Its `[dependencies]` table, git revisions and `uni.py deps lock` are replaced by sections 2 and 3 here. |
-| C interop (`SPEC.md:717-740`, D5) | `--foreign-object` (`uni.py:219`) stays for project objects; vendor bindings list their objects in `vendor.toml` and the build passes them through the same staging and digest check (`native_build.py:471-489`). |
+| `docs/design-tooling` | Sections 4 to 6 there (debug info, docs, self-hosting) are unchanged. Its `[dependencies]` table, git revisions and `crank deps lock` are replaced by sections 2 and 3 here. |
+| C interop (`SPEC.md:717-740`, D5) | `--foreign-object` (`crank.py:219`) stays for project objects; vendor bindings list their objects in `vendor.toml` and the build passes them through the same staging and digest check (`native_build.py:471-489`). |
 
 ## Per-backend lowering notes
 
@@ -573,10 +573,10 @@ Crank follows Go and Odin: parser in the standard library, one checker.
 | `hosted` | default | default | default | default |
 | `bounded` | live-byte counter in the allocation model (MEMORY-DESIGN, to build) | counter in `uni_allocate`, compiled only under `bounded` (to build) | initial pages = maximum pages (exists) | same (exists) |
 | `freestanding` | E809 | E809 today (`resource_profile.py:27`) | supported, artifact verified (`resource_profile.py:325`) | supported |
-| Unit test entry | call the test function in process, fresh interpreter per test | one `tests` executable per module: `tests --run <index> [--seed S --size N]`, one child process per test so a trap ends only that test; replaces one Python `uni.py call` process per test (`uni.py:346`) | one module, one fresh instance per test under the existing Node host (`wasm-call.mjs`) | same host, module from the direct emitter; exports `__test_<i>` as today (`direct_wasm.py:352`) |
+| Unit test entry | call the test function in process, fresh interpreter per test | one `tests` executable per module: `tests --run <index> [--seed S --size N]`, one child process per test so a trap ends only that test; replaces one Python `crank call` process per test (`crank.py:346`) | one module, one fresh instance per test under the existing Node host (`wasm-call.mjs`) | same host, module from the direct emitter; exports `__test_<i>` as today (`direct_wasm.py:352`) |
 | Property test | runner loops over seeds in Python, calling the test with a fresh `Random` | seed and size passed as two `u64` scalars to an exported adapter that builds the `Random` and calls the test; scalar-only exports are kept (`SPEC.md:328`) | same adapter as a Wasm export | same |
 | Test trap | `Fault` caught by the runner | non-zero exit or signal of the child | Wasm trap caught by the host | same |
-| `using IO` in a test | runner passes an empty reader and a capturing writer (`uni.py:27` `evaluate(..., input_reader=...)`) | child's stdin closed, stdout piped | host `env.write` import captures (`SPEC.md:674`) | same |
+| `using IO` in a test | runner passes an empty reader and a capturing writer (`crank.py:27` `evaluate(..., input_reader=...)`) | child's stdin closed, stdout piped | host `env.write` import captures (`SPEC.md:674`) | same |
 | Vendor C binding | SKIP: the interpreter does not call C | linked from the binding's listed `.a` | linked if a wasm32 archive is listed, else E812 | E812: the direct emitter links no C objects |
 | Non-test build | test blocks not lowered | no `__test_` symbols | no `__test_` exports | no `__test_` exports |
 | Reproducibility | step count | emitted C identical; binary needs `-ffile-prefix-map` | same as native for C; `.wasm` to be measured | `.wasm` identical |
@@ -592,7 +592,7 @@ E296 (invalid `[collections]` table) belongs to the collections block,
 E290-E299, owned by `feat/collections`; this design only refers to it. The
 `crank fix` deprecation warnings move out of that block to E806-E808 so the
 collections block keeps E296 and leaves E297-E299 free. `feat/collections`
-still emits E297-E299 (`modules.py`, `uni.py --deprecations`); it renames
+still emits E297-E299 (`modules.py`, `crank --deprecations`); it renames
 them when it adopts this table.
 
 | Code | Meaning | Registry today |
@@ -615,7 +615,8 @@ them when it adopts this table.
 | E815 | `core:testing` reachable from a non-test entry point | free |
 | E816 | `crank fix` left a site unchanged because the rewrite is not provably meaning-preserving | free |
 | E817 | `--reproduce-check` found differing artifacts | free |
-| E818-E819 | unassigned | free |
+| E818 | warning: a source file still named `.uni`; rename it to `.crk` (on by default; `--no-deprecations` silences it) | taken by the CLI and extension rename |
+| E819 | unassigned | free |
 
 ## Slice plan
 
@@ -626,15 +627,15 @@ reports no increase on the six benchmark programs.
 
 | # | Slice | Depends on | Measurable exit |
 | --- | --- | --- | --- |
-| T-1 | `crank` launcher; `dev` command group; `--backend all` includes Direct Wasm; `crank env` | none | `crank <c>` and `uni.py <c>` give identical output for every existing command on `examples/semantics.uni`; `crank test --backend all` prints four backend tags per test |
+| T-1 | `crank` launcher; `dev` command group; `--backend all` includes Direct Wasm; `crank env` | none | `crank <c>` and `crank <c>` give identical output for every existing command on `examples/semantics.crk`; `crank test --backend all` prints four backend tags per test |
 | T-2 | Baseline measurements this design left unchecked | T-1 | recorded in the PR with commands: (a) are `__test_` symbols present in a `--release` native binary and Direct Wasm module; (b) two Direct Wasm builds from two checkout paths compared with `cmp`; (c) the same for emitted C and the native binary |
-| T-3 | Test blocks not lowered outside `crank test`; test body is `!void`; `using IO` on tests; E813, E814 | T-2 | no `__test_` export in `crank build` output on all three compiled backends; artifact size of `examples/semantics.uni` does not grow; instruction-neutral |
-| T-4 | One runner module shared with `fuzz_differential.py`; native `tests` executable; DIVERGED and SKIP reporting | T-3 | a fixture with a deliberately backend-dependent test is reported DIVERGED; wall time of `crank test --backend native` on a 20-test file is lower than today's per-test `uni.py call`, both measured with the same command |
+| T-3 | Test blocks not lowered outside `crank test`; test body is `!void`; `using IO` on tests; E813, E814 | T-2 | no `__test_` export in `crank build` output on all three compiled backends; artifact size of `examples/semantics.crk` does not grow; instruction-neutral |
+| T-4 | One runner module shared with `fuzz_differential.py`; native `tests` executable; DIVERGED and SKIP reporting | T-3 | a fixture with a deliberately backend-dependent test is reported DIVERGED; wall time of `crank test --backend native` on a 20-test file is lower than today's per-test `crank call`, both measured with the same command |
 | T-5 | `core:testing` `Random`, property tests, size halving, `testdata/seeds.toml`, E815 | T-4, `feat/collections` merged | the first 1000 draws for seed 0 are byte-identical on four backends; a seeded failing property reports the same `(seed, size)` on all four; a program not importing `core:testing` is instruction-neutral |
 | T-6 | `[build]`, `[target.*]`, `[test]`, `[package]`; E800, E809, E810; session-key fields | `feat/collections`, `feat/memory-limit` merged | rejection fixtures for each code; a build with no manifest performs zero manifest `stat` calls (counted with `strace -c -e trace=newfstatat,openat` filtered on `crank.toml`) |
 | T-7 | `crank lock`, verification on read, `--unlocked`, E802, E805 | T-6 | one byte changed in a pinned file gives E802 naming it; compiler phase time for a program with a 50-file pinned root rises by less than the SHA-256 time of those files, measured with `profile --compiler` |
 | T-8 | `build.json`, `-ffile-prefix-map`, `--reproduce-check`, E817; CI grep for network modules | T-2 | `--reproduce-check` passes for the six benchmark programs on native, Clang Wasm and Direct Wasm from two checkout paths; instruction-neutral |
-| T-9 | `crank fmt` with contracts (a), (b), (c) | none | all three contracts hold for every `.uni` file under `examples/`, `tests/pass/`, `core/`, `selfhost/`; formatting the tree itself waits for a quiet point (DESIGN-ORDER D6.2) |
+| T-9 | `crank fmt` with contracts (a), (b), (c) | none | all three contracts hold for every `.crk` file under `examples/`, `tests/pass/`, `core/`, `selfhost/`; formatting the tree itself waits for a quiet point (DESIGN-ORDER D6.2) |
 | T-10 | `crank fix` with rules `imports`, `visibility`, `method-calls`, `sort-imports`; E816 | T-9, `feat/collections` | after each rule, lowered IR of every fixture is unchanged and the matching warning count is zero |
 | T-11 | Vendor verification: `vendor.toml` check, E811, E812, SKIP on other backends | T-7, a first real binding | tamper fixture gives E811; the binding's tests pass native and print SKIP elsewhere |
 | T-12 | `crank lsp` stage 1 with index sink | T-9 | diagnostics latency on the 10k-line program recorded; build with sink absent is neutral in `profile --compiler` |
@@ -651,7 +652,7 @@ Each has a recommendation; the design above already assumes it.
 | --- | --- | --- |
 | Q1 | May a project supply its own `vendor:` bindings, or is `vendor:` only what ships with the compiler? | Bundled only, so `vendor:` keeps one resolution place and "audited" keeps one meaning. Project third-party code is a named root pinned by `crank.lock` and gated by `allow-unsafe`. |
 | Q2 | Should a `crank fetch` ever exist? | Not now. `origin` in the lock is a note only. Revisit when a second project consumes a shared root; a fetcher would be a separate tool that produces a directory and never runs during a build. |
-| Q3 | When does `uni.py` disappear, and does the `.uni` extension change? | Remove `uni.py` once the six queued branches merge. Decide the extension separately; if it changes, do it as a `crank fix` rule at the same quiet point as the tree-wide format. |
+| Q3 | When does `crank` disappear, and does the `.crk` extension change? | Remove `crank` once the six queued branches merge. Decide the extension separately; if it changes, do it as a `crank fix` rule at the same quiet point as the tree-wide format. |
 | Q4 | Is four backends the default for `crank test`? A build is about 0.6 s, mostly Clang (`ROADMAP.md:25`). | Yes; correctness first. `[test] backends` and `--backend interpreter` give a fast edit loop, and CI passes `--require-all-backends`. |
 | Q5 | Shrinking by size halving, or integrated shrinking of the draw sequence? | Size halving first: it needs no change to tests or to `Random`, and works identically on four backends. Revisit with data on how large reported failures are. |
 | Q6 | SHA-256 or BLAKE3 for the lock? | SHA-256: already used for foreign objects and source snapshots (`native_build.py:322`, `backend.py:1607`), no new dependency, and hashing is not on a measured hot path. |

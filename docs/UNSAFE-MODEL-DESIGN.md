@@ -106,7 +106,7 @@ arithmetic operators, user-visible `restrict`/`noalias` annotations.
 - **Unaligned reads** already exist for bytes: `load_u64_le` reads "at any
   alignment" and traps unless in bounds (`SPEC.md:125-126`).
 - **Uninitialised storage is unreachable**: indexing spare buffer capacity
-  traps (`SPEC.md:210`, `tests/trap/owning-buffer-uninitialized-index.uni`
+  traps (`SPEC.md:210`, `tests/trap/owning-buffer-uninitialized-index.crk`
   listed at `conformance.py:68`).
 - **Sanitiser coverage**: conformance builds the module and its foreign
   object with `-fsanitize=address,undefined` and fails on live allocations
@@ -527,7 +527,7 @@ Notes:
   which today treat the word `unsafe` itself as native-only.
 - The memory bound is unaffected: raw access allocates nothing, so
   `--memory-limit` (owner decision; today the flag in the tree is
-  `--wasm-memory-pages`, `uni.py:215`) needs no pointer-specific rule.
+  `--wasm-memory-pages`, `crank.py:215`) needs no pointer-specific rule.
   Foreign allocations are outside the guest bound, as they are today.
 - Direct Wasm must write back a cached `mut` scalar before any `base:ptr`
   write only if a pointer could address it. Since locals are not addressable
@@ -548,7 +548,7 @@ Notes:
   through raw pointers is a violation of A1.
 - **Collections (`docs/COLLECTIONS.md`, branch `feat/collections`).** The
   roots `base:`, `core:`, `vendor:` carry rule U13. `base:ptr` and
-  `base:mmio` are new `base:` modules; no existing `core/*.uni` file
+  `base:mmio` are new `base:` modules; no existing `core/*.crk` file
   moves or changes.
 - **Traits (`feat/traits-2`).** `Ptr(T)` implements no trait and cannot be
   a `dyn` capture or an erased value. A generic `fn f(comptime T: Type)`

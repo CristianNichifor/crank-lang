@@ -13,7 +13,7 @@ From the repository root on a supported Linux native ELF host, with Clang:
 mkdir -p outputs/native-c-interop-inputs
 clang -std=c11 -fPIC -c examples/native-c-interop/scalar.c \
   -o outputs/native-c-interop-inputs/scalar.o
-python3 uni.py build examples/native-c-interop/main.uni --target native \
+./crank build examples/native-c-interop/main.crk --target native \
   --foreign-object outputs/native-c-interop-inputs/scalar.o \
   -o outputs/native-c-interop
 ./outputs/native-c-interop/program
@@ -32,7 +32,7 @@ clang -std=c11 -fPIC -c examples/native-c-buffers/bytes.c \
   -o outputs/native-c-buffers-inputs/bytes.o
 ar rcs outputs/native-c-buffers-inputs/libbytes.a \
   outputs/native-c-buffers-inputs/bytes.o
-python3 uni.py build examples/native-c-buffers/main.uni --target native \
+./crank build examples/native-c-buffers/main.crk --target native \
   --foreign-object outputs/native-c-buffers-inputs/libbytes.a \
   -o outputs/native-c-buffers
 ./outputs/native-c-buffers/program

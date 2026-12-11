@@ -21,7 +21,7 @@ does not prove termination, absence of resource exhaustion, safety for
 autovectorization, or general purity. Consumers must not infer purity from
 absence of a `mut` formal or `using` declaration.
 
-Run `python uni.py effects FILE` to print a deterministic JSON report with
+Run `python crank effects FILE` to print a deterministic JSON report with
 schema `uni.function_effects` and version `1`. The command parses, checks, and
 lowers the source before analysis. It does not create an interpreter or invoke
 the program, native foreign functions, or allocator callbacks. The report is

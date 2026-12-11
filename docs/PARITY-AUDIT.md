@@ -47,7 +47,7 @@ These come from the owner and are not reopened:
    wrappers. Named roots by CLI or config, no registry. File = module, private
    by default, `export` to publish. **No implicit allocator context**:
    allocators and capabilities are explicit arguments. Existing
-   `core/*.uni` files are not moved; new modules are named so they map onto
+   `core/*.crk` files are not moved; new modules are named so they map onto
    these collections.
 5. **Zero cost when unused** and **naming with no hidden intent** (ROADMAP.md).
 
@@ -76,7 +76,7 @@ These come from the owner and are not reopened:
 | L8 | Optional type | `NULL` | `Option<T>` | `nil` | `?T` | **none** (each library invents one) | **des** `docs/design-stdlib` (`Option(T)`) | G5 |
 | L9 | Tuples / multiple returns | no | tuples | multiple results | anonymous structs | **no (decided)**: return a named record (GAPS 4.3) | none | G4 (destructuring only) |
 | L10 | Slices and views | pointer + length by hand | `&[T]`, `&mut [T]` | slices (GC) | `[]T` | **dev**: `[]T` read-only views with origins, owning buffers, proven bounds-check elision (SPEC.md "Read-only views", "Proven check elision") | **br** `feat/stored-views`, `feat/fallible-views` (views in records), `feat/field-borrows` (disjoint field borrows) | none at parity level |
-| L11 | Strings | `char*`, no encoding | `str`/`String`, UTF-8 | `string`, bytes, UTF-8 by convention | `[]const u8` | **dev**: `str` UTF-8 literal type, `core/utf8.uni` validation, `core/text.uni`, `core/bytebuf.uni` | **br** `feat/str-bytes` (`str` as `[]u8` view), `feat/text-intern` (`core/text_builder.uni`, `core/text_intern.uni`), `feat/iteration` (`core/code_points.uni`) | G6 |
+| L11 | Strings | `char*`, no encoding | `str`/`String`, UTF-8 | `string`, bytes, UTF-8 by convention | `[]const u8` | **dev**: `str` UTF-8 literal type, `core/utf8.crk` validation, `core/text.crk`, `core/bytebuf.crk` | **br** `feat/str-bytes` (`str` as `[]u8` view), `feat/text-intern` (`core/text_builder.crk`, `core/text_intern.crk`), `feat/iteration` (`core/code_points.crk`) | G6 |
 | L12 | Iterators | no | `Iterator` trait + adapters | range-over-func (1.23) | by convention (`next()`) | **dev**: `for` over built-in sequences only | **br** `feat/iteration` (slices 1-5: trait-based `for item in PLACE`), `feat/generic-for-mut`, `feat/itermut-map` | G7 |
 | L13 | Compile-time evaluation | preprocessor, `constexpr` (C23, objects only) | `const fn`, const generics | constants only | `comptime` (general) | **dev**: affine integer `comptime` forms and `where` intervals; general execution rejected (SPEC.md:81) | **br** `feat/static-tables` (module constant arrays as read-only tables) | G8 |
 | L14 | Error handling | return codes, `errno` | `Result<T, E>` + `?` | `error` values | error unions `!T` + `try`, error return traces | **dev**: `!T`, `try` at the failing line, string errors | **br** `feat/typed-errors` (typed error unions, `main` may return one); **des** `docs/typed-errors-design` | G9 |
@@ -103,17 +103,17 @@ These come from the owner and are not reopened:
 
 | # | Feature | C | Rust | Go | Zig | Crank dev | Crank branches | Gap |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| S1 | Formatted output, interpolation | `printf` (unchecked) | `format!`, checked at compile time | `fmt.Printf` (vet-checked) | `std.fmt.format`, checked at comptime | **dev**: `print` of one supported value | **br** `feat/format-f1-on-dev` (`core/format_digits.uni`), `feat/format-f2` (`core/format.uni`, fmt-mixed C twin), `feat/float-format`, `feat/print-floats`, `perf/float-ryu` (shortest round-trip floats); **des** `docs/text-format-design` 4.6 (checked format strings as sugar over the builder) | S1 |
-| S2 | Sorting | `qsort` | `sort`, `sort_unstable`, `sort_by` | `slices.Sort`, `sort` | `std.sort.pdq`, `block` (stable) | **none** (no sort function in any `.uni` file on any local branch, by `git grep` for `fn sort`, `fn insertion_sort` and `fn quicksort`) | none | S2 |
+| S1 | Formatted output, interpolation | `printf` (unchecked) | `format!`, checked at compile time | `fmt.Printf` (vet-checked) | `std.fmt.format`, checked at comptime | **dev**: `print` of one supported value | **br** `feat/format-f1-on-dev` (`core/format_digits.crk`), `feat/format-f2` (`core/format.crk`, fmt-mixed C twin), `feat/float-format`, `feat/print-floats`, `perf/float-ryu` (shortest round-trip floats); **des** `docs/text-format-design` 4.6 (checked format strings as sugar over the builder) | S1 |
+| S2 | Sorting | `qsort` | `sort`, `sort_unstable`, `sort_by` | `slices.Sort`, `sort` | `std.sort.pdq`, `block` (stable) | **none** (no sort function in any `.crk` file on any local branch, by `git grep` for `fn sort`, `fn insertion_sort` and `fn quicksort`) | none | S2 |
 | S3 | Searching | `bsearch` | `binary_search` | `slices.BinarySearch` | `std.sort.binarySearch` | **none** | none | S2 |
 | S4 | Hashing | none | `Hash` trait, SipHash default, `BuildHasher` | `hash/maphash` (seeded) | `std.hash`, `autoHash`, Wyhash | **dev**: `hash_bytes_unstable`, seeded multiply-mix with a fixed default seed (docs/KEYED-HASH.md); key policies | **br** `perf/open-map` (open addressing) | S3 |
-| S5 | Hash map and set | none | `HashMap`, `HashSet` | `map` built-in | `std.HashMap`, `ArrayHashMap` | **dev**: `core/map.uni`, `core/set.uni`, `core/key_map.uni`, `core/key_set.uni` | **br** `perf/open-map`, `perf/map-arena-keys`; **des** `docs/borrowed-key-map` (`core/span_map.uni`) | none at parity level |
-| S6 | Growable list | none | `Vec` | slices + `append` | `ArrayList` | **dev**: owning buffers, `core/owned_list.uni`, `core/fixed_buffers.uni` | **br** `feat/buffer-append` | none |
+| S5 | Hash map and set | none | `HashMap`, `HashSet` | `map` built-in | `std.HashMap`, `ArrayHashMap` | **dev**: `core/map.crk`, `core/set.crk`, `core/key_map.crk`, `core/key_set.crk` | **br** `perf/open-map`, `perf/map-arena-keys`; **des** `docs/borrowed-key-map` (`core/span_map.crk`) | none at parity level |
+| S6 | Growable list | none | `Vec` | slices + `append` | `ArrayList` | **dev**: owning buffers, `core/owned_list.crk`, `core/fixed_buffers.crk` | **br** `feat/buffer-append` | none |
 | S7 | Deque, heap, ordered map | none | `VecDeque`, `BinaryHeap`, `BTreeMap` | `container/heap`, `container/list` | `PriorityQueue`, `Treap` | **none** | none | S4 |
-| S8 | Handles, pools, slabs | none | crates (`slab`, `slotmap`) | none | `MemoryPool` | **dev**: slabs and ids, `core/pool.uni` | **br** `feat/generational-pool` (non-recycled identity tokens); **des** `docs/design-handles` | none (Crank leads) |
-| S9 | Byte and text building | `snprintf` | `String`, `Write` | `strings.Builder`, `bytes.Buffer` | `ArrayList(u8).writer()` | **dev**: `core/bytebuf.uni`, `core/arena_bytebuf.uni`, `core/arena_text.uni` | **br** `feat/text-intern` (`core/text_builder.uni`, interning) | S1 |
-| S10 | Unicode | none | `char`, `chars()` | `rune`, `unicode` | `std.unicode` | **dev**: `core/utf8.uni` (validation) | **br** `feat/iteration` (`core/code_points.uni`), `perf/codepoint-step` | S5 |
-| S11 | Files and streams | `stdio` | `std::fs`, `std::io` | `os`, `io` | `std.fs`, `std.io` | **dev**: `read_stdin`/`write_stdout`, `core/io.uni` | **br** `feat/host-capabilities`, `feat/host-io` (`core/host.uni`, `core/fs.uni`), `feat/explicit-host-alloc` (allocator explicit in reads), `feat/phase2-exhaustion` | none once merged |
+| S8 | Handles, pools, slabs | none | crates (`slab`, `slotmap`) | none | `MemoryPool` | **dev**: slabs and ids, `core/pool.crk` | **br** `feat/generational-pool` (non-recycled identity tokens); **des** `docs/design-handles` | none (Crank leads) |
+| S9 | Byte and text building | `snprintf` | `String`, `Write` | `strings.Builder`, `bytes.Buffer` | `ArrayList(u8).writer()` | **dev**: `core/bytebuf.crk`, `core/arena_bytebuf.crk`, `core/arena_text.crk` | **br** `feat/text-intern` (`core/text_builder.crk`, interning) | S1 |
+| S10 | Unicode | none | `char`, `chars()` | `rune`, `unicode` | `std.unicode` | **dev**: `core/utf8.crk` (validation) | **br** `feat/iteration` (`core/code_points.crk`), `perf/codepoint-step` | S5 |
+| S11 | Files and streams | `stdio` | `std::fs`, `std::io` | `os`, `io` | `std.fs`, `std.io` | **dev**: `read_stdin`/`write_stdout`, `core/io.crk` | **br** `feat/host-capabilities`, `feat/host-io` (`core/host.crk`, `core/fs.crk`), `feat/explicit-host-alloc` (allocator explicit in reads), `feat/phase2-exhaustion` | none once merged |
 | S12 | Arguments, environment | `argv`, `getenv` | `std::env` | `os.Args`, `os.Getenv` | `std.process.args` | **none** (`main` takes no arguments) | **br** `feat/os-args` (`os.args`, `os.env` intrinsics) | S6 |
 | S13 | Time and clocks | `time.h` | `std::time` | `time` | `std.time` | **none** | **br** `feat/tasks-c1-on-dev`, `feat/tasks-host` (`time.Clock` from the `Host` capability) | none once merged |
 | S14 | Random numbers | `rand` (weak) | crate `rand`; `getrandom` | `math/rand/v2`, `crypto/rand` | `std.Random`, `std.crypto.random` | **none** | none; **des** GAPS 4.5 (`host.random` token) | S7 |
@@ -121,22 +121,22 @@ These come from the owner and are not reopened:
 | S16 | Networking | sockets (POSIX) | `std::net` | `net`, `net/http` | `std.net`, `std.http` | **none** | none; GAPS 4.5: waits for concurrency | S9 |
 | S17 | Synchronisation (mutex, condition, once) | pthreads | `Mutex`, `RwLock`, `Condvar`, `OnceLock` | `sync` | `std.Thread.Mutex` etc. | **none** | none | S10 |
 | S18 | Float maths | `math.h` | `f64::sin` etc. | `math` | `std.math` | **dev**: IEEE operators | **br** `feat/numerics-n1` (`float.sqrt`) | S11 |
-| S19 | Parsing numbers from text | `strtol`, `strtod` | `str::parse` | `strconv` | `std.fmt.parseInt`, `parseFloat` | **dev**: in `core/config*.uni` for its own format only | none | S12 |
-| S20 | Serialisation (JSON etc.) | none | crate `serde` | `encoding/json` | `std.json` | **dev**: `core/config.uni` (own format, docs/CONFIG-FORMAT.md) | none | S13 |
+| S19 | Parsing numbers from text | `strtol`, `strtod` | `str::parse` | `strconv` | `std.fmt.parseInt`, `parseFloat` | **dev**: in `core/config*.crk` for its own format only | none | S12 |
+| S20 | Serialisation (JSON etc.) | none | crate `serde` | `encoding/json` | `std.json` | **dev**: `core/config.crk` (own format, docs/CONFIG-FORMAT.md) | none | S13 |
 | S21 | Wasm system interface | n/a | `wasm32-wasip1/2` targets | `GOOS=wasip1` | `wasm32-wasi` | **dev**: own host ABI (HOST-ABI.md) | **br** `feat/wasi-p1` (`--wasi` emits WASI preview 1 command modules) | none once merged |
 
 ## 3. Tooling
 
 | # | Feature | C | Rust | Go | Zig | Crank dev | Crank branches | Gap |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| T1 | Driver command | `cc` | `cargo` | `go` | `zig` | **dev**: `uni.py run/check/test/build/...` | **br** `feat/crank-cli` (`crank` with `dev` and `env`); **des** `docs/tooling-design` T1 | T1 |
+| T1 | Driver command | `cc` | `cargo` | `go` | `zig` | **dev**: `crank run/check/test/build/...` | **br** `feat/crank-cli` (`crank` with `dev` and `env`); **des** `docs/tooling-design` T1 | T1 |
 | T2 | Build system | make, CMake | Cargo + `build.rs` | `go build`, no scripts | `build.zig` | **dev**: whole-program `build`, native incremental units (docs/native-incremental.md), `--release`, `--native-lto` | **br** `perf/release-incremental`; **des** `docs/tooling-design` T2 (`crank.toml`, collection roots), T6 (profiles) | T2 |
 | T3 | Package manager | none | Cargo + crates.io | modules + proxy, `go.sum` | `build.zig.zon`, content hashes, no registry | **none** | **des** `docs/tooling-design` T4-T5 (`crank.lock`, `vendor:` pinning, offline); `feat/collections` (named roots) | T3 |
-| T4 | Tests | none (frameworks) | `#[test]`, `cargo test`, doc tests | `_test.go`, `go test`, benchmarks, fuzzing | `test` blocks, leak-checking allocator | **dev**: `test "name" { }`, `uni.py test --backend all` | **br** `feat/crank-cli` (test blocks lowered only for `test`); **des** GAPS 4.8, `docs/tooling-design` T7-T8 | T4 |
-| T5 | Fuzzing and benchmarks of user code | libFuzzer | `cargo fuzz`, `criterion` | `go test -fuzz`, `-bench` | `std.testing.fuzz` (0.14) | **none** (the benchmark gate is for the compiler) | **br** `feat/uni-profile` (`uni.py profile`, native instruction counts) | T4 |
-| T6 | Formatter | clang-format | rustfmt | gofmt | `zig fmt` | **none** | **br** `feat/formatter` (`uni.py fmt`) | none once merged |
-| T7 | Language server | clangd | rust-analyzer | gopls | zls | **none** | **br** `feat/crank-lsp` (`uni.py lsp`: diagnostics, navigation, hover, rename, completion, formatting), `feat/crank-lsp-2` | none once merged |
-| T8 | Debugger support | DWARF | DWARF + pretty printers | DWARF + Delve | DWARF | **none** | **br** `feat/debug-lines` (`#line` directives: gdb/lldb, `addr2line`, sanitizers name `.uni` lines; Clang Wasm DWARF lines) | T5 |
+| T4 | Tests | none (frameworks) | `#[test]`, `cargo test`, doc tests | `_test.go`, `go test`, benchmarks, fuzzing | `test` blocks, leak-checking allocator | **dev**: `test "name" { }`, `crank test --backend all` | **br** `feat/crank-cli` (test blocks lowered only for `test`); **des** GAPS 4.8, `docs/tooling-design` T7-T8 | T4 |
+| T5 | Fuzzing and benchmarks of user code | libFuzzer | `cargo fuzz`, `criterion` | `go test -fuzz`, `-bench` | `std.testing.fuzz` (0.14) | **none** (the benchmark gate is for the compiler) | **br** `feat/uni-profile` (`crank profile`, native instruction counts) | T4 |
+| T6 | Formatter | clang-format | rustfmt | gofmt | `zig fmt` | **none** | **br** `feat/formatter` (`crank fmt`) | none once merged |
+| T7 | Language server | clangd | rust-analyzer | gopls | zls | **none** | **br** `feat/crank-lsp` (`crank lsp`: diagnostics, navigation, hover, rename, completion, formatting), `feat/crank-lsp-2` | none once merged |
+| T8 | Debugger support | DWARF | DWARF + pretty printers | DWARF + Delve | DWARF | **none** | **br** `feat/debug-lines` (`#line` directives: gdb/lldb, `addr2line`, sanitizers name `.crk` lines; Clang Wasm DWARF lines) | T5 |
 | T9 | Documentation generator | Doxygen | rustdoc | go doc | `zig build-lib -femit-docs` (autodoc) | **none**; `//` comments only | **des** `docs/design-tooling` section 5 (per LANGUAGE-GAPS 3.11) | T6 |
 | T10 | Profiling | perf, gprof | perf, `cargo flamegraph` | pprof | perf, Tracy | **dev**: compiler profiling (docs/PROFILING.md, docs/COMPILER-PROFILE.md) | **br** `feat/uni-profile` | T4 |
 | T11 | Sanitizers | ASan, UBSan, TSan | Miri, sanitizers | race detector | safety checks in Debug/ReleaseSafe | **dev**: checked semantics (traps) | **br** `feat/kernel-k0` (UBSan, reproducible C), `feat/parallel-alloc` (TSan) | none |
@@ -267,14 +267,14 @@ and Miri; Zig and C define pointer rules by the standard or reference.
 UNSAFE-MODEL-DESIGN.md. Missing: a checking mode. Minimal: the interpreter
 already tracks allocations; extend it to validate raw-pointer provenance and
 bounds per access (trap codes R030-R035 already reserved on
-`docs/unsafe-model-design`), so `uni.py test --backend interp` is Crank's
+`docs/unsafe-model-design`), so `crank test --backend interp` is Crank's
 Miri. Zero cost on compiled backends.
 *Effort:* S to merge the U branches in order; M for the interpreter checks.
 
 **G13. C interop beyond scalars.** Zig imports C headers directly; Rust uses
 bindgen; Go uses cgo.
 *Design:* keep the compiler free of a C parser. A tool `crank bind
-header.h --out vendor/name.uni` (driven by clang's JSON AST dump) writes an
+header.h --out vendor/name.crk` (driven by clang's JSON AST dump) writes an
 `extern "C"` wrapper file that a human audits and commits; `crank.lock`
 pins its content hash, which is exactly the `vendor:` rule. Struct layouts
 come from `feat/unsafe-extern`/`-2`. Callbacks follow GENERICS-DESIGN G6.
@@ -314,7 +314,7 @@ phase 5; the design notes nbody's gap is not SIMD.
 
 **G18. Inline assembly.** C extensions, Rust `asm!`, Zig `asm volatile`;
 Go uses separate assembly files.
-*Design:* follow Go, not Rust: no assembly in `.uni` source. An assembly
+*Design:* follow Go, not Rust: no assembly in `.crk` source. An assembly
 file is a `vendor:` artifact (content-pinned, audited), linked by the
 native build and called through `extern "C"` inside `unsafe`. The few
 instructions safe code needs (spin-loop hint, fences, cycle counter) become
@@ -331,7 +331,7 @@ handler and stack limit from GAPS 4.6 (`trap_handler`, R011,
 
 **G20. Conditional compilation.** C `#if`, Rust `cfg`, Go build tags,
 Zig comptime branches.
-*Design:* GAPS 4.7: per-file variants `name.linux.uni`, `name.wasm32.uni`
+*Design:* GAPS 4.7: per-file variants `name.linux.crk`, `name.wasm32.crk`
 with identical exported signatures (E715), no `#if`. This is Go's model and
 keeps every compiled line checked.
 *Effort:* M.
@@ -341,7 +341,7 @@ keeps every compiled line checked.
 *Design:* no run-time reflection. `= derive` for the built-in traits only
 (`Eq`, `Hash`, `Ord`, `Debug` from TEXT-FORMAT-DESIGN 4.3): the
 compiler writes the field-by-field impl as ordinary source that
-`uni.py ast` can show, so nothing is hidden. No user macros.
+`crank ast` can show, so nothing is hidden. No user macros.
 *Effort:* M.
 
 ### 4.2 Standard library
@@ -350,7 +350,7 @@ compiler writes the field-by-field impl as ordinary source that
 format strings at compile time; Go checks with `vet`; C `printf` is
 unchecked.
 *Design:* TEXT-FORMAT-DESIGN.md: digit kernels in `base:format`
-(implemented as `core/format_digits.uni`, `core/format_float.uni` on the
+(implemented as `core/format_digits.crk`, `core/format_float.crk` on the
 format and float branches; they map onto `base:format` without moving
 files), a writer over an explicit sink in `core:format`, `Display`/`Debug`
 traits, and checked format strings as sugar that expands to qualified
@@ -364,7 +364,7 @@ implicitly. `print` stays the one-value statement.
 
 **S2. Sorting and searching.** All four have sort; Rust, Go and Zig have
 stable and unstable sorts and binary search.
-*Design:* a new module `core/sort.uni` that maps onto `base:sort`
+*Design:* a new module `core/sort.crk` that maps onto `base:sort`
 (in-place, no allocation, no OS):
 `sort.unstable(T, items: mut []T) where T: Ord` (pattern-defeating
 quicksort with insertion sort below 16 elements, heapsort fallback so the
@@ -391,14 +391,14 @@ constructors take the seed as an argument; `main` obtains it once from
 **S4. Deque, heap and ordered map.** Rust `VecDeque`, `BinaryHeap`,
 `BTreeMap`; Go `container/heap`; Zig `PriorityQueue`.
 *Design:* three new files, each taking its allocator as an argument and
-returning `!T` from every growing call: `core/ring.uni` (`ring.push_back`,
-`ring.pop_front -> Option(T)`), `core/heap.uni` over `Ord`,
-`core/sorted_map.uni` as a sorted array with binary search (B-tree only if
+returning `!T` from every growing call: `core/ring.crk` (`ring.push_back`,
+`ring.pop_front -> Option(T)`), `core/heap.crk` over `Ord`,
+`core/sorted_map.crk` as a sorted array with binary search (B-tree only if
 counts show inserts dominate). Names say what they are; no `Deque` alias.
 *Effort:* M each.
 
 **S5. Unicode.** Rust and Go iterate code points; Go has `unicode` tables.
-*Design:* `core/code_points.uni` on `feat/iteration` covers iteration.
+*Design:* `core/code_points.crk` on `feat/iteration` covers iteration.
 Add `unicode.category` and simple case folding from generated static
 tables (`feat/static-tables`); no normalisation in `core:`.
 *Effort:* M.
@@ -448,7 +448,7 @@ writer (S1). No reflection: records serialise through a `= derive`d trait
 ### 4.3 Tooling
 
 **T1. Driver.** *Design:* `feat/crank-cli` plus TOOLING-DESIGN.md T1: one
-`crank` command, `uni.py` stays the prototype entry. *Effort:* S to merge.
+`crank` command, `crank` stays the prototype entry. *Effort:* S to merge.
 
 **T2. Build system.** Zig's `build.zig` is a program; Cargo has
 `build.rs`; Go has no build scripts.
@@ -474,7 +474,7 @@ instruction profiles. *Effort:* M (selection, traps, parameters) + M (fuzz,
 bench).
 
 **T5. Debugger.** *Design:* `feat/debug-lines` gives source lines. Missing:
-source names and types. Emit C locals under their `.uni` names (prefix only
+source names and types. Emit C locals under their `.crk` names (prefix only
 on collision) and ship a gdb/lldb Python pretty-printer file for `str`,
 views, buffers and enums, generated from the layout tables. Direct Wasm gets
 a `name` section first, DWARF later. *Effort:* M.

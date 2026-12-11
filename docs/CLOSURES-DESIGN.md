@@ -247,7 +247,7 @@ belong to the D1 range E220-E239, where E229-E231 already name them.
 
 ## 7. Benchmark and gate
 
-`benchmarks/closures/main.uni`: `each(items, fn [copy k, ref acc_limit] ...)`
+`benchmarks/closures/main.crk`: `each(items, fn [copy k, ref acc_limit] ...)`
 summing a large slice, against the same loop written by hand in one program,
 both printed. Gate: `python3 bench_changed.py --base origin/dev --candidate
 HEAD --samples 1 --exclude-suites config-arena --max-count-increase 1`;
@@ -272,11 +272,11 @@ not run. Compare three builds of the same programs:
 Programs, all in `benchmarks/closures-escaping/` and all accepted by A, B
 and C with the same checksum on the interpreter:
 
-- `main.uni` (`direct`, `through_closure`): one literal reaches the site,
+- `main.crk` (`direct`, `through_closure`): one literal reaches the site,
   the devirtualised case.
-- `dispatch.uni` (`direct_many`, `through_many`): nine literals reach one
+- `dispatch.crk` (`direct_many`, `through_many`): nine literals reach one
   site, the full dispatcher, against the same bodies behind a branch.
-- `moves.uni` (`moves`): a signature whose largest environment is 256 bytes,
+- `moves.crk` (`moves`): a signature whose largest environment is 256 bytes,
   moved twice per round; recursion depth equals `rounds`, so profile with
   `rounds <= 10000`.
 
@@ -305,11 +305,11 @@ Command (to run after 23:00 Copenhagen):
 `python3 bench_changed.py --base 8adf685 --candidate HEAD --samples 1
 --exclude-suites config-arena --max-count-increase 1` on `feat/closures-env-ptr`.
 Record each number with its command and artifact path. Under D all three
-programs take the two-word form (`moves.uni`'s 256-byte array capture
+programs take the two-word form (`moves.crk`'s 256-byte array capture
 included), so metric 2 is two words against C's tag plus buffer handle.
 
-Smoke parity only (not a benchmark), 2026-12-10: `python3 uni.py run
-[--backend native|wasm|direct-wasm] benchmarks/closures-escaping/dispatch.uni`
+Smoke parity only (not a benchmark), 2026-12-10: `./crank run
+[--backend native|wasm|direct-wasm] benchmarks/closures-escaping/dispatch.crk`
 prints `checksum 276891` on all four backends under D, as under C; the
 interpreter reports 43686 steps under D against 48528 under C (C from a
 `git archive 8adf685` export).

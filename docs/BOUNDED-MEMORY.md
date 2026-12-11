@@ -48,13 +48,13 @@ Always use the recorded hash to identify the binary covered by the evidence.
 
 ## Compile and exercise exhaustion
 
-The [bounded-memory example](../examples/bounded-memory.uni) tries fill, owning
+The [bounded-memory example](../examples/bounded-memory.crk) tries fill, owning
 reservation and clone requests that exceed the space in a two-page instance.
 Its bitmask reports which operations returned the expected allocation error,
 while checks inside the program validate surviving values and cleanup.
 
 ```sh
-python3 uni.py build examples/bounded-memory.uni --target wasm --wasm-backend direct --wasm-memory-pages 2 -o outputs/bounded-memory
+./crank build examples/bounded-memory.crk --target wasm --wasm-backend direct --wasm-memory-pages 2 -o outputs/bounded-memory
 node wasm-call.mjs outputs/bounded-memory arena_probe
 node wasm-call.mjs outputs/bounded-memory live
 ```

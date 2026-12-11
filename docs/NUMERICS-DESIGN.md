@@ -38,7 +38,7 @@ operator overloading.
   `__builtin_*_overflow` or a division test for 64-bit multiply
   (backend.py:1297-1307); Direct Wasm checks at the type's own width
   (wasm_numeric.py:143-187, u8 at :211). `--release` changes the Clang level
-  only (uni.py:221); it never removes a check.
+  only (crank.py:221); it never removes a check.
 - **Checks are dropped only by proof**: range facts (SPEC.md:483-488) and
   additions bounded by call count, which lower to a defined 64-bit wrapping
   add (SPEC.md:409-434).
@@ -132,7 +132,7 @@ arithmetic outside the type.
 
 **I7. Legacy spellings.** Bare `wrapping_add` and `wrapping_mul` keep
 working, mean `int.wrapping_add/mul` at u64, and warn (W380) once qualified
-imports land. They become E384 in a later slice. No existing `core/*.uni` file
+imports land. They become E384 in a later slice. No existing `core/*.crk` file
 moves for this.
 
 ## 4. Narrow integers and usize
@@ -323,7 +323,7 @@ lane arithmetic and 16 for `f64x2.div/sqrt` (estimate, two scalar f64 ops).
   `base:int`, `base:float`, `base:simd` (intrinsics, no OS) and `core:math`
   (depends on `base:float` only). `base:` admits a fixed module list (E292),
   so that list gains a name in the slice that adds each module. No existing
-  `core/*.uni` file moves. Hash code in the map work uses
+  `core/*.crk` file moves. Hash code in the map work uses
   `int.wrapping_mul`, `int.mul_wide`, `int.rotate_left`.
 - **Traits** (`feat/traits-2`). The `base:int` calls are compiler intrinsics
   over the built-in types, not trait methods, and there is no operator
@@ -397,7 +397,7 @@ Commands, run from the worktree root with
 `$S/crank/program`, `$S/control`, `$S/noguard`; scratch, not kept in the repo):
 
 ```
-python3 uni.py build benchmarks/programs/nbody/main.uni --target native \
+./crank build benchmarks/programs/nbody/main.crk --target native \
     --release --native-artifact exe -o $S/crank
 clang -std=c11 -O3 -g -Wall -Wextra benchmarks/programs/nbody/main.c \
     -o $S/c/program -lm

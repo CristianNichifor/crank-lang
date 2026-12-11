@@ -1,11 +1,11 @@
 # Profiling
 
-`uni.py profile` measures a Crank program or the compiler. Every mode prints
+`crank profile` measures a Crank program or the compiler. Every mode prints
 a table, or one JSON document with `--json` (each carries `schema` and
 `version`). Exactly one mode is given per run. The program's own output is
 discarded; standard input is passed to it.
 
-## Allocations: `profile --alloc prog.uni [--backend interpreter|native|both] < input`
+## Allocations: `profile --alloc prog.crk [--backend interpreter|native|both] < input`
 
 Schema `uni.profile.alloc` v1. Rows are the whole run (`totals`), each
 allocation domain (`system` heap, `arena` blocks) and, in the interpreter,
@@ -43,7 +43,7 @@ it, so ordinary builds pay nothing. Differences from the interpreter:
 
 Clang Wasm and Direct Wasm have no allocation hook; use the interpreter.
 
-## Function cost: `profile --functions prog.uni < input`
+## Function cost: `profile --functions prog.crk < input`
 
 Schema `uni.profile.functions` v1, native release build only. Reports
 user-space instructions, branches, branch misses and minor faults
@@ -56,9 +56,9 @@ Per-function executed Wasm instructions (Direct and Clang Wasm, exact) are
 measured by `wasm_instruction_profile.py`, either for an exported function
 taking a round count or, with `--main [--input FILE]`, for one whole run of
 `main` with the given stdin (start-up included, like the native count). It
-is not yet wired into `uni.py profile`.
+is not yet wired into `crank profile`.
 
-## Compiler: `profile --compiler file.uni [--memory]`
+## Compiler: `profile --compiler file.crk [--memory]`
 
 Schema `uni.profile.compiler` v1. Compiles the file to a native program in a
 scratch directory and aggregates `compiler_profile.py` phases: calls,

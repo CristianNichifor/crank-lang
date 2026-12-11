@@ -1,6 +1,6 @@
 # Graph analyzer prototype
 
-Run with `python3 uni.py run applications/graph_analyzer/main.uni`. The program reads stdin and reports distinct node and edge counts plus whether the directed graph contains a cycle:
+Run with `./crank run applications/graph_analyzer/main.crk`. The program reads stdin and reports distinct node and edge counts plus whether the directed graph contains a cycle:
 
 ```text
 nodes 3 edges 2 cycle false
@@ -14,5 +14,5 @@ The program reads the complete stdin buffer before checking its accepted-input l
 
 ```sh
 python3 -m unittest tests.test_graph_analyzer
-python3 uni.py test applications/graph_analyzer/main.uni
+./crank test applications/graph_analyzer/main.crk
 ```

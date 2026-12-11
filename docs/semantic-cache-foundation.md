@@ -9,7 +9,7 @@ Neither API introduces a performance claim.
 ```python
 from semantic_dependencies import capture_manifest
 
-manifest = capture_manifest("examples/numeric.uni")
+manifest = capture_manifest("examples/numeric.crk")
 identity = manifest.key
 same = manifest.revalidate()  # Resolves and checks the whole program again.
 ```
@@ -139,7 +139,7 @@ session.close()
 Run from the compiler root:
 
 ```sh
-python -I -S semantic_session.py /tmp/semantic-client.py examples/numeric.uni
+python -I -S semantic_session.py /tmp/semantic-client.py examples/numeric.crk
 ```
 
 This runs the client in the same interpreter as the compiler and session. The

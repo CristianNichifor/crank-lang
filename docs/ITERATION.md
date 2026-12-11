@@ -53,7 +53,7 @@ E392.
         return found
     }
 
-Home in the module layout: `base:iter`, the file `base/iter.uni` (module
+Home in the module layout: `base:iter`, the file `base/iter.crk` (module
 `base.iter`; freestanding, no OS, no allocator). `base.*` imports resolve to
 the bundled `base` directory the way `core.*` does. `core:` collections
 implement the trait in their own modules, which the orphan rule already
@@ -154,8 +154,8 @@ instead of implementing `Iter`.
 ## Cost
 
 Deterministic executed Wasm instructions per round of a 64-item filtered count
-(`benchmarks/iteration/loop_for.uni` against the same loop written by hand in
-`loop_hand.uni`), from
+(`benchmarks/iteration/loop_for.crk` against the same loop written by hand in
+`loop_hand.crk`), from
 `python3 wasm_instruction_profile.py --rounds 0 1000 --json <source>`:
 
 | engine      | hand loop | for-in |
@@ -166,8 +166,8 @@ Deterministic executed Wasm instructions per round of a 64-item filtered count
 No calls remain in either engine (`call` class 0): the impl methods are leaf
 functions and are inlined.
 
-A word count over the bytes of a 64-byte `Text` (`words_for.uni`, the built-in
-loop over `text.as_bytes(t)`, against `words_hand.uni`), same command:
+A word count over the bytes of a 64-byte `Text` (`words_for.crk`, the built-in
+loop over `text.as_bytes(t)`, against `words_hand.crk`), same command:
 
 | engine      | hand loop | for-in |
 |-------------|-----------|--------|
@@ -178,7 +178,7 @@ Direct Wasm is cheaper for the loop than for the hand-written index, which
 pays a bounds check per byte.
 
 Native user-space instructions of a whole run with `verify(1000000)` in `main`
-(`uni.py build --target native --release`, then
+(`crank build --target native --release`, then
 `python3 native_instruction_profile.py --json PROGRAM`); startup jitter is a
 few tens of instructions:
 
@@ -187,8 +187,8 @@ few tens of instructions:
 | filtered   | 625,238,163 | 625,238,197 |
 | word count | 601,241,808 | 601,241,789 |
 
-Code points of a 70-byte mixed-width `Text` (`points_for.uni` against
-`points_hand.uni`), same Wasm command, `total` per round:
+Code points of a 70-byte mixed-width `Text` (`points_for.crk` against
+`points_hand.crk`), same Wasm command, `total` per round:
 
 | engine      | hand loop | for-in |
 |-------------|-----------|--------|
@@ -216,7 +216,7 @@ alone, 4699 with an ASCII fast path, both before the threading. A cursor that pa
 2787.
 
 Mutable iteration, `(x + 7) % 97` over 64 `i32` skipping 32
-(`benchmarks/iteration/mut_for.uni` against `mut_hand.uni`, which indexes
+(`benchmarks/iteration/mut_for.crk` against `mut_hand.crk`, which indexes
 `r.data[i]`), same Wasm command, `total` per round:
 
 | engine      | hand loop | for mut |

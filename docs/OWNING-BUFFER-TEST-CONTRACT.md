@@ -25,7 +25,7 @@ Only initialized indices are addressable. Supported observations include the col
 
 Growth allocates while the old slab and children remain live. It relocates exactly the initialized prefix without cloning or destroying children, publishes the new backing and capacity with length unchanged, then raw-releases only the old slab. An empty prefix is not copied. Fallible interpreter staging also precedes mutation. Oversize or allocation failure returns `allocation failed` and preserves the descriptor, prefix and child owners. Allocation success still depends on available blocks and existing allocator fragmentation; total free bytes alone do not guarantee success. Peak memory includes both slabs.
 
-Both operations are restricted to eligible owning-record buffers. Live borrowed aliases and views prevent mutation under existing origin rules. Freestanding builds reject both operations. The [growth example](../examples/owning-buffer-growth.uni) demonstrates pop, preserved values and final cleanup.
+Both operations are restricted to eligible owning-record buffers. Live borrowed aliases and views prevent mutation under existing origin rules. Freestanding builds reject both operations. The [growth example](../examples/owning-buffer-growth.crk) demonstrates pop, preserved values and final cleanup.
 
 `buffer_capacity(items) -> usize` reads the logical reserved capacity of an eligible owning-record buffer. The operand is evaluated once and remains subject to ordinary read access and temporary cleanup. Capacity spans initialized and spare slots. It remains unchanged by pop, including pop on an empty reservation. Allocator rounding and whole-block reuse have no effect on the reported count.
 

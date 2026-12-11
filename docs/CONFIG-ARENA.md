@@ -51,7 +51,7 @@ thresholds across native, Wasm, interpreter or reference ports are not promised.
 
 ## Report program
 
-`examples/config-arena-report.uni` reads input using the existing default input
+`examples/config-arena-report.crk` reads input using the existing default input
 allocator, then creates a 64 MiB hosted arena. It parses and summarizes entries
 into scalar counters/digest, destroys the parsed owners and arena, and checks
 `live_allocations() == 0` before emitting the scalar report. Input allocation,
