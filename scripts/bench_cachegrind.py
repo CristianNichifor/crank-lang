@@ -22,6 +22,8 @@ docs/BENCH-MEASUREMENT.md.
 import argparse
 from fractions import Fraction
 import json
+import math
+import os
 import random
 import shutil
 import statistics
@@ -41,6 +43,10 @@ MAX_INSTRUCTION_INCREASE = 0.001
 # Fixed simulated caches: results must not follow the host CPU.
 CACHES = ('--I1=32768,8,64', '--D1=32768,8,64', '--LL=8388608,16,64')
 SEED = 173205
+# A timing sample shorter than this is repeated inside the sample so it spans
+# many ticks of a coarse VM clock (GitHub's Hyper-V runners tick at 64 Hz).
+MIN_SAMPLE_MS = 50.0
+MAX_REPEATS = 64
 
 
 def build(args):
@@ -177,10 +183,34 @@ def cachegrind(args):
         raise SystemExit(gate_message(offenders, args.max_instruction_increase))
 
 
-def timed(program, data):
-    start = time.perf_counter_ns()
-    subprocess.run([program], input=data, stdout=subprocess.DEVNULL, check=False, timeout=600)
-    return (time.perf_counter_ns() - start) / 1e6
+def run_once(program, input_path):
+    """One run: (child CPU ms, wall ms). CPU is the child's user+sys from
+    wait4's rusage, charged from the scheduler's nanosecond runtime, so it is
+    not quantised by the VM's coarse clock tick the way short wall times are."""
+    with open(input_path, 'rb') as stdin:
+        start = time.perf_counter_ns()
+        child = subprocess.Popen([program], stdin=stdin, stdout=subprocess.DEVNULL)
+        _, status, usage = os.wait4(child.pid, 0)
+        wall = (time.perf_counter_ns() - start) / 1e6
+    child.returncode = os.waitstatus_to_exitcode(status)
+    return (usage.ru_utime + usage.ru_stime) * 1e3, wall
+
+
+def timed(program, input_path, repeats=1):
+    """One timing sample: the program run `repeats` times back to back,
+    returned as per-run (CPU ms, wall ms)."""
+    cpu = wall = 0.0
+    for _ in range(repeats):
+        c, w = run_once(program, input_path)
+        cpu, wall = cpu + c, wall + w
+    return cpu / repeats, wall / repeats
+
+
+def repeats_for(programs, input_path):
+    """Runs per sample so one sample spans at least MIN_SAMPLE_MS of wall time
+    (many 15.625 ms Hyper-V clock ticks); both arms use the same count."""
+    slowest = max(statistics.median(timed(p, input_path)[1] for _ in range(3)) for p in programs)
+    return max(1, min(MAX_REPEATS, math.ceil(MIN_SAMPLE_MS / max(slowest, 0.1))))
 
 
 def bootstrap(ratios, rng, resamples=2000):
@@ -195,32 +225,45 @@ def timing(args):
     for workload in candidate['workloads']:
         if workload not in base['workloads']:
             continue
-        data = (args.candidate / workload / 'input').read_bytes()
+        data = args.candidate / workload / 'input'
         for key in KEYS:
             programs = {arm: root / workload / key / 'program'
                         for arm, root in (('base', args.base), ('candidate', args.candidate))}
             for arm in programs:  # warm the page cache
                 timed(programs[arm], data)
-            samples = {'base': [], 'candidate': []}
+            repeats = repeats_for(programs.values(), data)
+            samples = {measure: {'base': [], 'candidate': []} for measure in ('cpu', 'wall')}
             for pair in range(args.pairs):
                 order = ('base', 'candidate') if pair % 2 == 0 else ('candidate', 'base')  # ABBA
                 for arm in order:
-                    samples[arm].append(timed(programs[arm], data))
-            ratios = [c / b for b, c in zip(samples['base'], samples['candidate'])]
-            low, high = bootstrap(ratios, rng)
-            median = statistics.median(ratios)
-            report['results'].setdefault(workload, {})[key] = {
-                'samples_ms': samples, 'median_ratio': median, 'ci95': [low, high]}
-            rows.append((workload, key, f"{statistics.median(samples['base']):.2f}",
-                         f"{statistics.median(samples['candidate']):.2f}", f'{median:.3f}x',
-                         f'{low:.3f}-{high:.3f}'))
+                    cpu, wall = timed(programs[arm], data, repeats)
+                    samples['cpu'][arm].append(cpu)
+                    samples['wall'][arm].append(wall)
+            result = {'repeats_per_sample': repeats}
+            for measure, arms in samples.items():
+                ratios = [c / b for b, c in zip(arms['base'], arms['candidate']) if b > 0]
+                low, high = bootstrap(ratios, rng) if ratios else (math.nan, math.nan)
+                result[measure] = {'samples_ms': arms, 'median_ratio': statistics.median(ratios) if ratios else math.nan,
+                                   'ci95': [low, high]}
+            report['results'].setdefault(workload, {})[key] = result
+            cpu, wall = result['cpu'], result['wall']
+            rows.append((workload, key, str(repeats),
+                         f"{statistics.median(cpu['samples_ms']['base']):.2f}",
+                         f"{statistics.median(cpu['samples_ms']['candidate']):.2f}",
+                         f"{cpu['median_ratio']:.3f}x", f"{cpu['ci95'][0]:.3f}-{cpu['ci95'][1]:.3f}",
+                         f"{statistics.median(wall['samples_ms']['base']):.2f}",
+                         f"{statistics.median(wall['samples_ms']['candidate']):.2f}",
+                         f"{wall['median_ratio']:.3f}x"))
     (args.out / 'timing.json').write_text(json.dumps(report, indent=2) + '\n')
     lines = [f'## Paired timing: direction only ({args.pairs} ABBA pairs, shared runner)', '',
-             'Wall time on a shared VM is noisy. Read the ratio as a direction; the '
-             'evidence is the Cachegrind table. The C port is a control: its ratio '
-             'should straddle 1.', '',
-             '| Program | Build | Base median ms | Candidate median ms | Median ratio | 95% CI |',
-             '| --- | --- | ---: | ---: | ---: | ---: |']
+             'Timing on a shared VM is noisy. Read the ratio as a direction; the '
+             'evidence is the Cachegrind table. The primary figure is child CPU time '
+             '(user+sys from wait4); wall time is secondary. Times are per run; a '
+             f'program faster than {MIN_SAMPLE_MS:.0f} ms runs Runs times inside each sample. '
+             'The C port is a control: its ratio should straddle 1.', '',
+             '| Program | Build | Runs | Base CPU ms | Candidate CPU ms | CPU ratio | CPU 95% CI '
+             '| Base wall ms | Candidate wall ms | Wall ratio |',
+             '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |']
     lines += ['| ' + ' | '.join(row) + ' |' for row in rows]
     (args.out / 'timing.md').write_text('\n'.join(lines) + '\n')
     print('\n'.join(lines))

@@ -197,6 +197,13 @@ def profile(args):
     else: print("\n\n".join(render(report) for report in reports))
     return 0
 
+def collection_arguments(parser):
+    parser.add_argument("--collection", action="append", default=[], metavar="NAME=DIR",
+                        help="Name a collection root for import \"NAME:path\"; overrides crank.toml")
+    parser.add_argument("--deprecations", action="store_true",
+                        help="Warn about legacy selective core.* imports (E297), export and export(core) "
+                             "(E298) and value.method() calls (E299)")
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
@@ -205,11 +212,13 @@ def main():
         s.add_argument("file")
         s.add_argument("--json", action="store_true", help="Emit machine-readable diagnostics and results")
         s.add_argument("--steps", type=int, default=200_000)
+        collection_arguments(s)
         if command in {"run","test"}:
             s.add_argument("--backend",choices=["interpreter","native","wasm","direct-wasm","all"] if command=="test" else ["interpreter","native","wasm","direct-wasm"],default="interpreter")
     s = sub.add_parser("build", help="Compile a complete program and scalar exports through C/Clang")
     s.add_argument("file"); s.add_argument("-o", "--output", default=str(ROOT / "outputs"))
     s.add_argument("--target", choices=["both", "native", "wasm"], default="both")
+    collection_arguments(s)
     s.add_argument("--profile", choices=["hosted", "freestanding"], default="hosted",
                    help="Freestanding requires --target wasm and prohibits host I/O and allocation")
     s.add_argument("--wasm-memory-pages", type=int, metavar="N",
@@ -251,6 +260,9 @@ def main():
     s.add_argument("--backend", choices=["interpreter", "native", "both"], default="interpreter")
     s.add_argument("--json", action="store_true")
     s.add_argument("--steps", type=int, default=50_000_000)
+    s = sub.add_parser("fix-imports", help="Rewrite selective core.* imports into qualified collection imports")
+    s.add_argument("paths", nargs="*", help="Files or directories (default: the current directory)")
+    s.add_argument("--check", action="store_true", help="Only report files that would change; exit 1 when any would")
     sub.add_parser("demo", help="Run all examples, rejection cases, and cross-backend smoke checks")
     sub.add_parser("play", help="Interactive terminal explorer")
     s = sub.add_parser("playground", help="Serve an editor on localhost")
@@ -275,6 +287,9 @@ def main():
             from conformance import verify
             return verify(args.phase, args.shard_index, args.shard_count, args.output_dir)
         if args.command == "profile": return profile(args)
+        if args.command == "fix-imports":
+            from fix_imports import fix_imports
+            return fix_imports(args.paths, check=args.check)
         if args.command == "demo": return demo()
         if args.command == "play": return play()
         if args.command == "playground":
@@ -294,7 +309,17 @@ def main():
             validate_wasm_memory_pages(args.wasm_memory_pages, args.target)
             if args.wasm_fuse_try_push is not None and (args.target != "wasm" or args.wasm_backend != "direct"):
                 raise ValueError("--wasm-fuse-try-push requires --target wasm --wasm-backend direct")
+        if args.collection:
+            from modules import set_cli_collections
+            set_cli_collections(args.collection)
         source = Path(args.file).read_text()
+        if args.deprecations:
+            from modules import ModuleLoader
+            resolver = ModuleLoader()
+            resolver.record_method_calls = True
+            try: resolver.discover(args.file)
+            except Fault: pass  # The compile below reports it.
+            for d in resolver.deprecations(): print("warning: " + d.render(source, args.file), file=sys.stderr)
         if args.command == "tokens":
             _, parser, _, diagnostics = compile_source(source)
             print(json.dumps([vars(t) for t in parser.lossless], indent=2)); return 1 if diagnostics else 0
