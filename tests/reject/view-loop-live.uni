@@ -1,6 +1,6 @@
 // expect: E172
 fn main() {
-    mut data = [2]i32 {1,2}
+    mut data = [2]i32 {1, 2}
     let borrowed = data.view()
     mut i = 0
     while i < 2 {

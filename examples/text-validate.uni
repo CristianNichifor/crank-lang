@@ -1,4 +1,4 @@
-import core.text.{Text,from_bytes,from_slice,len,byte_at,eq_slice,into_bytes}
+import core.text.{Text, from_bytes, from_slice, len, byte_at, eq_slice, into_bytes}
 
 fn bad_slice() -> !void {
     let raw = [2]u8 { 195, 40 }
