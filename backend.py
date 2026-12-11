@@ -511,6 +511,14 @@ class CBackend:
                 f"({self.ctype(ty)}){{" + ", ".join(f".f_{name}={self.adapt(v,self.ty(operand),types[name])}" for name, v, operand in zip(fields, values, operands)) + ("0" if not fields else "") + "}")
         if k == "slice":
             source = self.borrow(n.children[0])
+            count = self.counted_end(n.children[1], n.children[2])
+            if count is not None:
+                # s[a..a + k]: one check covers the addition and the bounds,
+                # since a + k <= len exactly when k <= len and a <= len - k.
+                start = self.expr(n.children[1])
+                length = self.expr(count)
+                self.line(f"if ({length} > {source}.len || {start} > {source}.len - {length}) uni_trap();")
+                return self.temporary(ty, f"({self.ctype(ty)}){{{start} ? {source}.data + {start} : {source}.data, {length}}}")
             start = self.expr(n.children[1])
             end = self.expr(n.children[2])
             self.line(f"uni_range((uni_i64){start}, (uni_i64){end}, {source}.len);")
@@ -561,6 +569,20 @@ class CBackend:
             return self.temporary(ty, result)
         if k == "call": return self.call(n)
         self.fail(n, f"Unsupported typed IR expression {k}")
+    def counted_end(self, start, end):
+        """k when end is the checked usize sum start + k of a repeated pure start, else None."""
+        if not (end.kind == "binary" and end.value == "+" and id(end) not in self.call_count_sums
+                and self.ty(end) == Ty("usize")):
+            return None
+        def same(a, b):
+            if a.kind != b.kind or a.value != b.value or len(a.children) != len(b.children):
+                return False
+            if a.kind == "name":
+                return a.attrs.get("binding") is not None and a.attrs.get("binding") == b.attrs.get("binding")
+            if a.kind not in {"member", "deref", "literal"}:
+                return False
+            return all(same(x, y) for x, y in zip(a.children, b.children))
+        return end.children[1] if same(start, end.children[0]) else None
     def equal_values(self, a, left_type, b, right_type):
         if left_type.name == "error" and left_type != right_type:
             b = self.temporary(left_type, self.adapt(b, right_type, left_type))
