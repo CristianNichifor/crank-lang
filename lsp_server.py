@@ -33,7 +33,7 @@ import sys
 from urllib.parse import unquote, urlparse
 
 from frontend import Fault
-from modules import ModuleLoader, ParseCache
+from modules import LEGACY_SUFFIX, SOURCE_SUFFIX, ModuleLoader, ParseCache, source_file
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _SUGGESTION = re.compile(r"Did you mean '?([A-Za-z_][A-Za-z0-9_]*)'?\?")
@@ -172,12 +172,12 @@ def _outline(declaration):
 
 
 def _project_files(root):
-    """The first _WORKSPACE_FILE_LIMIT .uni files under root in path order, pruning hidden directories."""
+    """The first _WORKSPACE_FILE_LIMIT .crk (or legacy .uni) files under root in path order, pruning hidden directories."""
     import os
     files = []
     for folder, directories, names in os.walk(root):
         directories[:] = sorted(d for d in directories if not d.startswith("."))
-        files.extend(Path(folder) / name for name in sorted(names) if name.endswith(".uni"))
+        files.extend(Path(folder) / name for name in sorted(names) if name.endswith((SOURCE_SUFFIX, LEGACY_SUFFIX)))
         if len(files) >= _WORKSPACE_FILE_LIMIT:
             break
     return files[:_WORKSPACE_FILE_LIMIT]
@@ -229,7 +229,7 @@ def _collection_module(importer, collection, module_path):
     else:
         roots = {"base": modules.BUNDLED_CORE, "core": modules.BUNDLED_CORE}
     root = roots.get(collection)
-    return None if root is None else Path(root).joinpath(*module_path.split("/")).with_suffix(".uni")
+    return None if root is None else source_file(Path(root).joinpath(*module_path.split("/")))[0]
 
 
 class SymbolIndex:
@@ -463,10 +463,10 @@ class Server:
                 declarations.setdefault(short_name(node.attrs.get("display_name", node.value)), []).append((file, node))
         for file, source in list(index.sources.items()):
             for listed in _IMPORT_LIST.finditer(source):
-                module_file = "/" + listed.group(1).replace(".", "/") + ".uni"
+                module_file = "/" + listed.group(1).replace(".", "/") + "."
                 for name in re.finditer(r"[A-Za-z_][A-Za-z0-9_]*", listed.group(2)):
                     node = next((node for declared, node in declarations.get(name.group(), ())
-                                 if declared.endswith(module_file)), None)
+                                 if declared.rpartition(".")[0].endswith(module_file[:-1])), None)
                     site = None if node is None else index.site(node.token, node.value)
                     if site is None:
                         continue
