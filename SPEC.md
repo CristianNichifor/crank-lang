@@ -105,6 +105,24 @@ Forwarded symbolic arguments must be proven within the integer domain. Specializ
 reuses identical type/value argument tuples, including recursive calls. Exceeding
 a limit produces a diagnostic; these limits do not bound total source or build size.
 
+A call passes every comptime argument or none. With none, the checker infers the
+whole comptime block from the types of that call's runtime arguments and rewrites
+the call to the explicit form before specialization, so keys, budgets and every
+backend see the program as if the arguments had been written. Matching is exact
+and structural, left to right: a `Type` parameter binds where the declared type
+names it (`T`, `[]T`, `Box(T)`), a `usize` parameter only where it is a bare
+array length (`[N]T`, not `[N + 1]T`). Nothing is widened, viewed or borrowed to
+make a match, and nothing flows from the expected result type. A numeric literal
+binds nothing and is typed after the other arguments. E360 reports a parameter the
+arguments do not determine, or an inferred type with no spelling as a comptime
+argument; E361 reports two arguments that determine different values. Passing only
+part of the block stays E108. An inferred `Type` argument gets the same bound
+checks as a written one (E223), and once bound it fixes its associated types, so
+a later `fallback: T.Item` argument is checked against them. A function with a
+`for mut` over a comptime type takes its comptime arguments explicitly (E360).
+`crank check --explain-generics` prints each rewritten call. Data constructors
+and type positions are never inferred.
+
 `let` prevents mutation through that binding, including its fields/elements. A
 mutable parameter requires `mut` at the call site. Overlapping argument roots are
 rejected if one has exclusive access. Mutable iteration blocks the original
