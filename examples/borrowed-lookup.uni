@@ -25,7 +25,7 @@ fn work() -> !usize {
     assert_eq(live_allocations(), before)
     assert_eq(text.as_bytes(first), text.as_bytes(second))
     assert_eq(text.as_bytes(empty_ref).len, 0)
-    assert_eq(text.as_bytes(stored_key), [1]u8 {97})
+    assert_eq(stored_key, [1]u8 {97})
     assert(check_missing(table) == missing_error())
     return text.as_bytes(first).len
 }

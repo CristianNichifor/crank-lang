@@ -487,7 +487,7 @@ fn main() -> !void {
     def test_internals_stay_private(self):
         prefix = MAP + 'fn main() -> !void { mut m = try new(i32, 1) mut n = try new(i32, 1) '
         for statement in ['print(m.count)', 'print(m.buckets.len)', 'm.active = 0', 'print(m)', 'assert(m == n)',
-                          'let Map(i32) {buckets: b, active: a, count: c} = move m',
+                          'let Map(i32) {buckets: b, keys: k, dead_key_bytes: d, active: a, count: c} = move m',
                           'assert(new(i32, 1) == new(i32, 1))']:
             with self.subTest(statement=statement):
                 self.rejected(prefix + statement + ' return }\n', ('E206',))
