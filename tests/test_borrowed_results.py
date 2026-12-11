@@ -234,14 +234,13 @@ class BorrowedResultTests(unittest.TestCase):
     def test_map_missing_value_is_distinct_from_present_empty_owner(self):
         self.compare('''
             import core.map.{Map,new,add,get_ref,get_key_ref}
-            import core.text.{as_bytes}
             fn work()->!i32 {
                 mut map=try new(Buffer(u8),8)
                 let empty=try buffer_reserve(u8,0)
                 try add(Buffer(u8),mut map,[1]u8{97},move empty)
                 let found=try get_ref(Buffer(u8),map,[1]u8{97})
                 let stored_key=try get_key_ref(Buffer(u8),map,[1]u8{97})
-                assert_eq(found.len,0) assert_eq(as_bytes(stored_key),[1]u8{97})
+                assert_eq(found.len,0) assert_eq(stored_key,[1]u8{97})
                 let missing=get_ref(Buffer(u8),map,[1]u8{98})
                 let fallback=missing catch try get_ref(Buffer(u8),map,[1]u8{97})
                 assert_eq(fallback.len,0)

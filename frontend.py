@@ -280,7 +280,7 @@ ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reser
                         "allocator_read_stdin", "allocator_read_host_file"}
 ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_from_address", "arena_reserve", "arena_remaining", "arena_reset"}
 BUFFER_INDEXED_MUTATION_INTRINSICS = {"buffer_replace", "buffer_swap_remove"}
-BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow"} | BUFFER_INDEXED_MUTATION_INTRINSICS
+BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow", "buffer_append"} | BUFFER_INDEXED_MUTATION_INTRINSICS
 BYTEBUF_MUTATION_INTRINSICS = {"bytebuf_reserve", "bytebuf_append_slice", "bytebuf_clear"}
 BYTEBUF_INSPECTION_INTRINSICS = {"bytebuf_len", "bytebuf_capacity"}
 BYTEBUF_INTRINSICS = BYTEBUF_MUTATION_INTRINSICS | BYTEBUF_INSPECTION_INTRINSICS | {
@@ -515,10 +515,28 @@ def mentions_arena(ty):
     return False
 
 
+def fallible_view(ty):
+    """An error union whose success payload is a read-only view: ![]T."""
+    return isinstance(ty, Ty) and ty.name == "error" and isinstance(ty.elem, Ty) and ty.elem.name == "slice"
+
+
 def borrowed_type(ty):
     """The two ephemeral borrowed descriptor forms admitted by this slice."""
     return isinstance(ty, Ty) and (ty.name == "ref" or (
         ty.name == "error" and isinstance(ty.elem, Ty) and ty.elem.name == "ref"))
+
+
+def bound_at_most(low, high):
+    """low <= high for stable subslice bounds: literals compare, equal names or lengths match."""
+    if low.kind == "literal" and high.kind == "literal": return low.value <= high.value
+    if low.kind == "name" and high.kind == "name": return low.value == high.value
+    if low.kind == "member" and high.kind == "member": return low.children[0].value == high.children[0].value
+    return False
+
+
+def disjoint_spans(a, b):
+    """Two checked ranges of one root, [start, end) each, that cannot overlap."""
+    return bound_at_most(a[2], b[1]) or bound_at_most(b[2], a[1])
 
 
 def open_slice_base(n):
@@ -1753,7 +1771,7 @@ class Checker:
         elif pointee is None or not plain_pointee(pointee):
             self.fail("E370", f"{ty.name} cannot address {pointee if pointee is not None else 'this type'}", node,
                       "A raw pointer addresses Opaque or plain data: integers, floats, bool, fixed arrays of plain data, or another pointer.")
-    def valid_type(self, ty, node, allow_slice=False):
+    def valid_type(self, ty, node, allow_slice=False, allow_fallible_view=False):
         if mentions_ref(ty):
             if not allow_slice or not borrowed_type(ty):
                 self.fail("E172", "Borrowed results cannot be nested or stored in value types", node)
@@ -1813,7 +1831,8 @@ class Checker:
                 size = affine.as_affine(ty.size)
                 if not size.symbols <= self.integer_params: self.fail("E180", "Array lengths may only reference integer comptime parameters", node)
                 if not size.terms: affine.concrete(size,node.token,affine.MAX_ARRAY)
-            self.valid_type(ty.elem, node)
+            # ![]T is admitted only as a function result, with the same origins as a []T result.
+            self.valid_type(ty.elem, node, allow_slice=allow_fallible_view and fallible_view(ty))
         elif ty.name not in TYPES and ty.name not in self.records and ty.name not in self.generics:
             match = INT_WIDE_RECORD_NAME.fullmatch(ty.name)
             if match is not None:
@@ -2177,7 +2196,8 @@ class Checker:
                                   and not self.owns_value(f.attrs["type"].elem))
                     self.valid_type(f.attrs["type"], f, allow_slice=view_field)
                     if self.view_record(f.attrs["type"]):
-                        self.fail("E713", f"View-carrying record {f.attrs['type']} cannot be stored in another value type", f)
+                        inner = self.records[f.attrs["type"].name].attrs.get("display_name", f.attrs["type"])
+                        self.fail("E713", f"View-carrying record {inner} cannot be stored in another value type", f)
                     if f.attrs["type"].name in ALLOCATOR_TYPES:
                         self.fail("E172", "Arena cannot be stored in a record, enum or context", f)
                     if f.attrs["type"].name in {"void","Type"}: self.fail("E103", "Fields must have runtime value types", f)
@@ -2284,7 +2304,7 @@ class Checker:
                             self.fail("E172", "ref parameters require a storable read-only value type", p)
                         self.scopes[0][p.value] = Binding(p.attrs["type"], p.attrs["mutable"],
                             bool(p.attrs.get("readonly") and self.owns_value(p.attrs["type"])))
-                    self.valid_type(self.ret, n, allow_slice=True)
+                    self.valid_type(self.ret, n, allow_slice=True, allow_fallible_view=True)
                     if n.attrs.get("export") and n.attrs.get("module_id", 0) == 0 and not self.in_capability_module():
                         for p in params:
                             if self.capability_type(p.attrs["type"]):
@@ -2294,7 +2314,10 @@ class Checker:
                             self.fail("E144", "A host capability cannot escape through a public export", n,
                                       "Keep capabilities in locals, parameters and record fields.")
                     if self.mut_view_record(self.ret):
-                        self.fail("E713", f"View-carrying record {self.ret} has a mut view field and cannot be returned", n, "Keep it in a local or pass it as a parameter.")
+                        # The caller's one exclusive argument becomes the record's only writable source.
+                        mutable = [p for p in params if p.attrs["mutable"]]
+                        if len(mutable) != 1 or mutable[0].attrs["type"].name != "slice":
+                            self.fail("E713", f"View-carrying record {self.ret} has a mut view field and can be returned only from a function with exactly one mut parameter, a mut []T", n, "Keep it in a local or pass it as a parameter.")
                     if self.ret.name in ALLOCATOR_TYPES:
                         self.fail("E172", "Arena cannot be returned", n)
                     self.c_boundary = False
@@ -2577,7 +2600,7 @@ class Checker:
             if n.value != "=" and ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Compound assignment requires numeric operands", n)
         elif n.kind == "return":
             got = (self.typed_constant(n.children[0], self.ret.elem if self.ret.name == "error" else self.ret)
-                   or self.expr(n.children[0], readonly_slice=self.ret.name == "slice")) if n.children else VOID
+                   or self.expr(n.children[0], readonly_slice=self.ret.name == "slice" or fallible_view(self.ret))) if n.children else VOID
             if n.children and self.raw_derived_slice(n.children[0]):
                 self.fail("E371", "A slice from c.slice_from cannot be returned: it borrows from its unsafe block", n.children[0],
                           "Copy the elements into owned storage inside the unsafe block.")
@@ -3453,6 +3476,7 @@ class Checker:
                 "buffer_push": (2, "a mutable buffer and an item"),
                 "buffer_pop": (1, "one mutable buffer"),
                 "buffer_grow": (2, "a mutable buffer and a minimum capacity"),
+                "buffer_append": (2, "a mutable buffer and a slice of its elements"),
                 "buffer_replace": (3, "a mutable buffer, an index, and an item"),
                 "buffer_swap_remove": (2, "a mutable buffer and an index"),
             }[name]
@@ -3472,6 +3496,11 @@ class Checker:
             if name == "buffer_pop":
                 return Ty("error", ty.elem)
             argument = args[1]
+            if name == "buffer_append":
+                if self.buffer_element_kind(ty.elem, site=place) != "copy":
+                    self.fail("E122", "buffer_append requires a buffer with copyable elements", place)
+                self.expect_type(Ty("slice", ty.elem), self.expr(argument, readonly_slice=True), argument)
+                return Ty("error", VOID)
             expected = ty.elem if name == "buffer_push" else Ty("usize")
             self.expect_type(expected, self.expr(argument), argument)
             if name in BUFFER_INDEXED_MUTATION_INTRINSICS:
@@ -3695,10 +3724,18 @@ class Checker:
             for r in list(roots):
                 binding = next((s[r] for s in reversed(self.scopes) if r in s), None)
                 if binding is not None: roots |= binding.view_sources
+            bounds = self.subslice_bounds(actual)
             for r in roots:
-                if any(old == r and (explicit or was_mut) for old, was_mut in accesses):
+                here = bounds if bounds and r == bounds[0] else None
+                for old, was_mut, span in accesses:
+                    if old != r or not (explicit or was_mut): continue
+                    if here and span and disjoint_spans(here, span):
+                        # origins.py reads this to keep the storage check range-precise too.
+                        arg.attrs["disjoint_subslice"] = True
+                        continue
                     self.fail("E112", f"Overlapping access to {r!r} in call to {name}", arg, "Make an explicit value copy before the call.")
-            accesses.extend((r, explicit) for r in roots)
+            if bounds: arg.attrs["subslice_span"] = True
+            accesses.extend((r, explicit, bounds if bounds and r == bounds[0] else None) for r in roots)
         constraints = fn.attrs.get("constraints", [])
         integer_names = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _USIZE} if constraints else ()
         for condition in affine.constraints(constraints, integer_names):
@@ -3746,6 +3783,21 @@ class Checker:
         self.expect_type(BYTEBUF, self.expr(target, projection_base=readonly), target)
         return usize if readonly else Ty("buffer", Ty("u8"))
 
+    def subslice_bounds(self, n):
+        """(root, start, end) of name[a..b] whose bounds cannot change while the call's
+        arguments are evaluated: integer literals, immutable names, and the base length.
+        Slicing traps unless start <= end <= len, so equal or ordered bounds prove disjointness."""
+        if n.kind != "slice" or n.children[0].kind != "name": return None
+        base = n.children[0].value
+        def stable(e):
+            if e.kind == "literal": return type(e.value) is int
+            if e.kind == "member": return e.value == "len" and e.children[0].kind == "name" and e.children[0].value == base
+            if e.kind == "name":
+                binding = next((s[e.value] for s in reversed(self.scopes) if e.value in s), None)
+                return binding is not None and not binding.mutable
+            return False
+        start, end = n.children[1], n.children[2]
+        return (base, start, end) if stable(start) and stable(end) else None
     def read_roots(self, n):
         root = self.root(n)
         if root: return {root}

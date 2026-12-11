@@ -34,7 +34,7 @@ fn main() -> !void {
     mut values: i32 = 0
     mut seen: usize = 0
     for entry in map {
-        keys += as_bytes(entry.key).len
+        keys += entry.key_length
         values += entry.value * entry.value
         seen += 1
     }

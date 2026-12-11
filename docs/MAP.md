@@ -1,6 +1,10 @@
 # core.map
 
-A bounded string-keyed table. Keys are valid UTF-8 stored as [`Text`](TEXT.md).
+A bounded string-keyed table. Keys are valid UTF-8 bytes copied into one
+map-owned key buffer; each entry records where its key starts, its length and
+its hash. Removing an entry leaves its key bytes in the buffer; an insert
+compacts the buffer in place once removed bytes reach both the live key bytes
+and the bucket count, using a scratch copy of the live keys.
 Lookups compare bytes and buckets are chained. There is no iteration or
 ordering guarantee.
 
@@ -9,7 +13,7 @@ ordering guarantee.
 | `new(V, n) -> !Map(V)` | `n == 0` gives one bucket; more than 1048576 fails with `map too large`; otherwise `n` rounds up to a power of two. |
 | `new_in(V, mut a, n) -> !Map(V)` | Same bucket bounds as `new`; allocates fresh outer and bucket slabs in `a`. |
 | `add_in(V, mut a, mut m, key, value) -> !void` | Same insert-only contract as `add`; fresh key copies, buckets and rehash scratch use `a`. |
-| `add_bytes_in(V, mut a, mut m, key: Buffer(u8), value) -> !void` | Same insert-only contract as `add_in`, but consumes `key` and stores that buffer as the key instead of copying it. Every error drops the key buffer and the value once. |
+| `add_bytes_in(V, mut a, mut m, key: Buffer(u8), value) -> !void` | Same insert-only contract as `add_in`, for a key built in a buffer: copies its bytes into the key buffer and consumes `key`. Every error drops the key buffer and the value once. |
 | `set_in(V, mut a, mut m, key, value) -> !void` | Copyable `V`; same insert-or-overwrite contract as `set`, with fresh allocations in `a`. |
 | `len(V, mut m) -> usize` | Entry count. |
 | `contains(V, mut m, key: []u8) -> bool` | Bytewise lookup, no validation: an invalid slice matches no stored key. |
@@ -21,7 +25,9 @@ ordering guarantee.
 | `take(V, mut m, key) -> !V` | Any `V`. Removes the entry, drops the stored key and returns its value. Returns `key not found` when absent. |
 | `remove(V, mut m, key) -> bool` | Any `V`. Removes the entry and drops both its key and value. Returns `true` when removed or `false` when absent. |
 
-`add`, `set` and `update` validate UTF-8 before looking up a key. `contains`,
+`add`, `set` and `update` reject an invalid key with `invalid UTF-8`; `add` and
+`set` validate only a key they are about to insert, since an invalid key equals
+no stored key. `contains`,
 `get`, `take` and `remove` compare bytes without validating, so an invalid key
 is absent. `update`, `take` and `remove` allocate nothing and retain the
 existing capacity. `take` and `remove` decrement the count on success.
@@ -34,7 +40,7 @@ its integer limit, insertion returns `map too large`. Every error leaves the
 
 The hash is [`hash_bytes_unstable`](TEXT.md): unstable, non-cryptographic, no
 collision resistance, and a fixed default seed. A bucket is `hash & (buckets - 1)`. Each operation costs O(chain length). The table
-doubles when `count >= 2 * buckets` (up to 1048576 buckets), which bounds the
+doubles when `count >= 4 * buckets` (`2 * buckets` for the `_in` inserts) (up to 1048576 buckets), which bounds the
 *average* chain only; keys that share a bucket make every operation O(n) and n
 inserts O(n^2). Correctness never depends on the hash. The example generates
 keys that collide for every table size up to 64 to show this.
@@ -43,7 +49,8 @@ keys that collide for every table size up to 64 to show this.
 
 Growth doubles in place, with three passes. Passes 1 and 2 only reserve
 capacity (outer buffer at most `2 * buckets`, each target bucket the exact count
-it will receive, one scratch buffer for the longest bucket). Buckets at an index
+it will receive). Pass 3 moves only the entries whose new hash bit is set, each
+once, into its target bucket. Buckets at an index
 at or above the active count are empty and unreachable. Pass 3 moves whole
 owners into capacity already held and then publishes the new bucket count with
 one store; a violated obligation there **traps** (no unwinding), never returns an
@@ -76,16 +83,17 @@ too large
 ## Explicit arena allocation
 
 `new_in`, `add_in` and `set_in` take an explicit `mut Allocator`. The supplied arena
-controls each fresh key copy, newly created bucket slab and rehash scratch slab.
-Growing an existing slab uses its original domain. A table may therefore contain
+controls the key buffer created by `new_in`, newly created bucket slabs and
+rehash scratch slabs. Growing an existing slab, the key buffer included, uses its
+original domain. A table may therefore contain
 storage from several arenas and the default allocator; the supplied arena is
 not required to match the table's existing slabs. Inserted owning values keep
 their own allocation domains. Their storage is transferred, never copied into
 the supplied arena.
 
 The default APIs keep their default allocation policy. An ordinary `add` to an
-arena-backed map creates its new key and buckets in the default domain, while
-existing slabs still grow in their original domains. `update`, `take` and
+arena-backed map creates new buckets in the default domain, while existing slabs,
+the key buffer included, still grow in their original domains. `update`, `take` and
 `remove` work across these domains without allocating.
 
 The algorithms are the same in both variants: bucket-count rounding and bounds,
@@ -100,9 +108,9 @@ See [Arena collections](ARENA-COLLECTIONS.md) for lifetime and budget details.
 
 ## Shared borrowed lookup
 
-`get_ref(V,map,key)` borrows a stored value and `get_key_ref(V,map,key)` borrows
-the stored Text key. Both take `ref Map(V)`, return `!ref` results, and report
-`key not found` on absence. They allocate nothing and do not consume query bytes.
+`get_ref(V,map,key)` borrows a stored value and
+`get_key_ref(V,map,key) -> ![]u8` borrows the stored key bytes from the key
+buffer. Both lookups take `ref Map(V)` and report `key not found` on absence. They allocate nothing and do not consume query bytes.
 Existing mutable/copy-returning APIs remain unchanged. The entire result pins
 the map and its backing domains; mutation and relocation are excluded while
 a dependent reference is live. See [the borrowed lookup contract](BORROWED-LOOKUP.md)

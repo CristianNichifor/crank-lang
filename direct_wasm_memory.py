@@ -457,7 +457,9 @@ class MemoryEmitter(FunctionEmitter):
         return self.expr(n.children[0]) if n.attrs["tag"] == niche else const(-1, "i32")
 
     def can_promote(self, binding, ty):
-        return not binding.attrs.get("readonly") and ty.name in SCALARS and binding.attrs["binding"] not in self.address_taken
+        # A reference is an address: like a scalar, it lives in a local.
+        return (not binding.attrs.get("readonly") and (ty.name in SCALARS or ty.name == "ref")
+                and binding.attrs["binding"] not in self.address_taken)
 
     def local(self, ty):
         index = self.param_count + len(self.locals)
@@ -555,6 +557,59 @@ class MemoryEmitter(FunctionEmitter):
     def error_value(self, ty, message):
         result = self.slot(ty)
         return self.write_failure(result, ty, message) + result
+
+    BYTE_SEQUENCES = {"array", "slice", "buffer"}
+
+    def byte_view(self, node):
+        """(code, data, length): a u8 sequence operand as pointer and length.
+
+        A subslice operand s[a..b] runs the slice expression's checks in its
+        order but yields s.data + a and b - a without a descriptor slot.
+        Otherwise the operand's address is captured, and data and length are
+        read where they are used, after both operands, as the equality helper
+        would read them."""
+        ty = node.attrs["resolved"]
+        if node.kind == "slice":
+            source, start, end = node.children
+            source_type = source.attrs["resolved"]
+            if source_type.name not in self.BYTE_SEQUENCES:
+                return None
+            base_code = self.expr(source) if source_type.name == "slice" else self.base_place(source)
+            code, base = self.capture(base_code, Ty("u32"))
+            part, first = self.capture(self.index_value(start), Ty("i64")); code += part
+            part, last = self.capture(self.index_value(end), Ty("i64")); code += part
+            code += trap_if(local_get(first) + const(0, "i64") + OP["i64.lt_s"])
+            code += trap_if(local_get(last) + local_get(first) + OP["i64.lt_s"])
+            code += trap_if(local_get(last) + self.length(local_get(base), source_type) + OP["i64.gt_u"])
+            part, data = self.capture(self.element(local_get(base), source_type, local_get(first)), Ty("u32"))
+            code += part
+            part, length = self.capture(local_get(last) + local_get(first) + OP["i64.sub"], Ty("usize"))
+            return code + part, local_get(data), local_get(length)
+        code, base = self.reuse(self.expr(node), Ty("u32"))
+        return code, self.data(local_get(base), ty), self.length(local_get(base), ty)
+
+    def byte_equality(self, left, right):
+        """Equality of two u8 sequences without descriptor slots, or None.
+
+        Lengths compare first; equal lengths call the word-at-a-time
+        bytes_equal helper. Operands evaluate left to right as before."""
+        types = left.attrs["resolved"], right.attrs["resolved"]
+        if not all(ty.name in self.BYTE_SEQUENCES and ty.elem == Ty("u8") for ty in types):
+            return None
+        first = self.byte_view(left)
+        if first is None:
+            return None
+        second = self.byte_view(right)
+        if second is None:
+            return None
+        (left_code, left_data, left_length), (right_code, right_data, right_length) = first, second
+        code = left_code + right_code
+        part, length = self.capture(left_length, Ty("usize")); code += part
+        code += local_get(length) + right_length + OP["i64.eq"]
+        code += OP["if"] + VALTYPE["i32"]
+        code += left_data + right_data + local_get(length) + call(self.backend.bytes_equality())
+        code += OP["else"] + const(0, "i32") + OP["end"]
+        return code
 
     def equal_values(self, left, right, node):
         left_type, right_type = left.attrs["resolved"], right.attrs["resolved"]
@@ -1344,7 +1399,9 @@ class MemoryEmitter(FunctionEmitter):
             payload = add_offset(local_get(base), self.layout(source_type).offset("payload", "v_" + str(n.attrs["tag"])))
             return code + self.read(payload, ty) + self.clear(local_get(base), source_type)
         if k == "binary" and n.value in {"==", "!="} and is_aggregate(n.children[0].attrs["resolved"]):
-            code = self.equal_values(*n.children, n)
+            code = self.byte_equality(*n.children)
+            if code is None:
+                code = self.equal_values(*n.children, n)
             return code + (OP["i32.eqz"] if n.value == "!=" else b"")
         if k == "call":
             return self.invoke(n)
@@ -1590,6 +1647,56 @@ class MemoryEmitter(FunctionEmitter):
         code += buffer + capacity + store(Ty("usize"), layout.offset("capacity"))
         code += local_get(old) + call(self.backend.allocator.release)
         code += OP["else"] + self.write_static_failure(result, ty, "allocation failed", n)
+        return code + OP["end"] + OP["end"] + result
+
+    def append_buffer(self, n, destination, operand):
+        ty, buffer_ty = n.attrs["resolved"], destination.attrs["resolved"]
+        code, address = self.reuse(self.place(destination), Ty("u32"))
+        buffer = local_get(address)
+        slice_ty = Ty("slice", buffer_ty.elem)
+        part, source = self.capture(self.borrow(operand, slice_ty), slice_ty)
+        code += part
+        part, count = self.capture(self.length(local_get(source), slice_ty), Ty("usize"))
+        code += part
+        part, length = self.capture(self.length(buffer, buffer_ty), Ty("usize"))
+        code += part
+        layout = self.layout(buffer_ty)
+        width = self.layout(buffer_ty.elem).size
+        limit = CAP // width
+        result = self.slot(ty)
+        code += self.zero(result, ty)
+        code += local_get(count) + const(limit, "i64") + local_get(length) + OP["i64.sub"]
+        code += OP["i64.gt_u"] + OP["if"] + BLOCK_VOID
+        code += self.write_static_failure(result, ty, "allocation failed", n) + OP["else"]
+        code += local_get(count) + OP["i64.eqz"] + OP["i32.eqz"] + OP["if"] + BLOCK_VOID
+        part, needed = self.capture(local_get(length) + local_get(count) + OP["i64.add"], Ty("usize"))
+        code += part
+        part, capacity = self.capture(buffer + load(Ty("usize"), layout.offset("capacity")), Ty("usize"))
+        code += part
+        def scaled(value):
+            return local_get(value) + const(width, "i64") + OP["i64.mul"] + OP["i32.wrap_i64"]
+        tail = self.data(buffer, buffer_ty) + scaled(length) + OP["i32.add"]
+        tail += self.data(local_get(source), slice_ty) + scaled(count) + memory_copy()
+        tail += buffer + local_get(needed) + store(Ty("usize"), layout.offset("len"))
+        code += local_get(needed) + local_get(capacity) + OP["i64.gt_u"] + OP["if"] + BLOCK_VOID
+        # One geometric step amortizes repeated appends; past the limit it falls back to the exact need.
+        code += local_get(capacity) + const(limit // 2, "i64") + OP["i64.le_u"]
+        code += local_get(capacity) + const(2, "i64") + OP["i64.mul"] + local_get(needed) + OP["i64.gt_u"] + OP["i32.and"]
+        code += OP["if"] + BLOCK_VOID + local_get(capacity) + const(2, "i64") + OP["i64.mul"] + local_set(capacity)
+        code += OP["else"] + local_get(needed) + local_set(capacity) + OP["end"]
+        original = self.data(buffer, buffer_ty) if self.backend.arena_enabled else None
+        part, fresh = self.tee(self.checked_buffer_allocation(local_get(capacity), width, original), Ty("u32"))
+        code += part + OP["if"] + BLOCK_VOID
+        part, old = self.capture(self.data(buffer, buffer_ty), Ty("u32"))
+        code += part
+        code += local_get(length) + OP["i64.eqz"] + OP["i32.eqz"] + OP["if"] + BLOCK_VOID
+        code += local_get(fresh) + local_get(old) + scaled(length) + memory_copy() + OP["end"]
+        code += buffer + local_get(fresh) + store(Ty("u32"), layout.offset("data"))
+        code += buffer + local_get(capacity) + store(Ty("usize"), layout.offset("capacity"))
+        code += local_get(old) + call(self.backend.allocator.release)
+        code += tail
+        code += OP["else"] + self.write_static_failure(result, ty, "allocation failed", n) + OP["end"]
+        code += OP["else"] + tail + OP["end"]
         return code + OP["end"] + OP["end"] + result
 
     def make_bytebuf(self, n, count):
@@ -1839,6 +1946,8 @@ class MemoryEmitter(FunctionEmitter):
             return self.take_buffer_slot(n, args[0].children[0], args[1])
         if name == "buffer_grow":
             return self.grow_buffer(n, args[0].children[0], args[1])
+        if name == "buffer_append":
+            return self.append_buffer(n, args[0].children[0], args[1])
         if name not in self.backend.functions:
             if name == "assert_eq" and is_aggregate(args[0].attrs["resolved"]):
                 code = self.equal_values(*args, n)
@@ -2236,6 +2345,29 @@ class MemoryEmitter(FunctionEmitter):
         code += OP["br"] + uleb(0) + OP["end"] + OP["end"]
         self.labels.pop(); self.labels.pop()
         return code
+
+
+def bytes_equality_code():
+    """Body of DirectWasmBackend.bytes_equality: params p (0), q (1), n (2)."""
+    p, q, n = local_get(0), local_get(1), local_get(2)
+    def advance(width):
+        return (p + const(width, "i32") + OP["i32.add"] + local_set(0)
+                + q + const(width, "i32") + OP["i32.add"] + local_set(1)
+                + n + const(width, "i64") + OP["i64.sub"] + local_set(2))
+    def differ(op, ne):
+        return (p + memory_op(op) + q + memory_op(op) + OP[ne]
+                + OP["if"] + BLOCK_VOID + const(0, "i32") + OP["return"] + OP["end"])
+    code = OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
+    code += n + const(8, "i64") + OP["i64.lt_u"] + OP["br_if"] + uleb(1)
+    code += differ("i64.load", "i64.ne") + advance(8) + OP["br"] + uleb(0)
+    code += OP["end"] + OP["end"]
+    code += n + const(4, "i64") + OP["i64.ge_u"] + OP["if"] + BLOCK_VOID
+    code += differ("i32.load", "i32.ne") + advance(4) + OP["end"]
+    code += OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
+    code += n + OP["i64.eqz"] + OP["br_if"] + uleb(1)
+    code += differ("i32.load8_u", "i32.ne") + advance(1) + OP["br"] + uleb(0)
+    code += OP["end"] + OP["end"]
+    return code + const(1, "i32")
 
 
 def equality_helper(backend, left, right, node):
