@@ -154,7 +154,7 @@ fn find(comptime V: Type, map: mut Map(V), b: usize, h: u64, key: []u8) -> usize
 // and drops the value once; a failed growth attempt is not an insert failure.
 fn append(comptime V: Type, map: mut Map(V), h: u64, key: []u8, value: V) -> !void {
     if map.count == 18446744073709551615 { return fail("map too large") }
-    if map.count >= map.active * 2 and map.active < 1048576 {
+    if map.count >= map.active * 4 and map.active < 1048576 {
         rehash(V, mut map) catch assert(true)
     }
     let b = slot(map.active, h)
@@ -318,6 +318,8 @@ fn rehash_in(comptime V: Type, a: mut Allocator, map: mut Map(V)) -> !void {
 }
 
 // The count limit and opportunistic growth that precede every arena insert.
+// Explicit-allocator maps keep load 2 and four-entry first slabs: callers size
+// fixed regions and arenas by that growth schedule.
 fn prepare_in(comptime V: Type, a: mut Allocator, map: mut Map(V)) -> !void {
     if map.count == 18446744073709551615 { return fail("map too large") }
     if map.count >= map.active * 2 and map.active < 1048576 {

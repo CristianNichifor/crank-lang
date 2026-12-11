@@ -34,7 +34,7 @@ its integer limit, insertion returns `map too large`. Every error leaves the
 
 The hash is [`hash_bytes_unstable`](TEXT.md): unstable, non-cryptographic, no
 collision resistance, and a fixed default seed. A bucket is `hash & (buckets - 1)`. Each operation costs O(chain length). The table
-doubles when `count >= 2 * buckets` (up to 1048576 buckets), which bounds the
+doubles when `count >= 4 * buckets` (`2 * buckets` for the `_in` inserts) (up to 1048576 buckets), which bounds the
 *average* chain only; keys that share a bucket make every operation O(n) and n
 inserts O(n^2). Correctness never depends on the hash. The example generates
 keys that collide for every table size up to 64 to show this.
