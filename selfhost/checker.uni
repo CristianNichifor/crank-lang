@@ -1,9 +1,9 @@
 module selfhost.checker
 
 import lexer.{Token}
-import parser.{Node,ParseResult}
-import names.{reserved_name,type_name}
-import core.owned_list.{List,with_capacity,push,pop,replace,len,as_slice}
+import parser.{Node, ParseResult}
+import names.{reserved_name, type_name}
+import core.owned_list.{List, with_capacity, push, pop, replace, len, as_slice}
 
 // Type checker for the scalar subset that parser.uni accepts. It mirrors
 // frontend.Checker for that subset: the same E-codes at the same tokens, in
@@ -157,7 +157,7 @@ fn literal_type(source: []u8, tokens: []Token, index: usize) -> u8 {
 // frontend.Checker.expect_type for scalar types. 'node' is the expression whose
 // token anchors the diagnostic.
 fn expect_type(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
-               ck: mut Checker, want: u8, got: u8, node: usize) -> !u8 {
+    ck: mut Checker, want: u8, got: u8, node: usize) -> !u8 {
     let n = nodes[node]
     mut literal_node = node
     mut negated = false
@@ -211,7 +211,7 @@ fn find_function(source: []u8, tokens: []Token, ck: mut Checker, name_token: usi
 }
 
 fn call(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
-        ck: mut Checker, index: usize) -> !u8 {
+    ck: mut Checker, index: usize) -> !u8 {
     let n = nodes[index]
     let callee = nodes[edges[n.first_child]]
     if spelled_reserved(source, tokens, callee.token_index) {
@@ -237,7 +237,7 @@ fn call(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
 }
 
 fn unary(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
-         ck: mut Checker, index: usize) -> !u8 {
+    ck: mut Checker, index: usize) -> !u8 {
     let n = nodes[index]
     let operand = try expr(source, tokens, nodes, edges, mut ck, edges[n.first_child])
     if operand == 0 { return 0 }
@@ -251,7 +251,7 @@ fn unary(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
 }
 
 fn binary(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
-          ck: mut Checker, index: usize) -> !u8 {
+    ck: mut Checker, index: usize) -> !u8 {
     let n = nodes[index]
     let left = edges[n.first_child]
     let right = edges[n.first_child + 1]
@@ -276,7 +276,7 @@ fn binary(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
     }
     if op == 144115188075871549 or op == 144115188075871521 { return 9 }
     if op == 72057594037927996 or op == 72057594037927998 or
-       op == 144115188075871548 or op == 144115188075871550 {
+    op == 144115188075871548 or op == 144115188075871550 {
         if !numeric(left_type) { return try report(mut ck, 103, n.token_index) }
         return 9
     }
@@ -286,14 +286,14 @@ fn binary(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
 }
 
 fn expr(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
-        ck: mut Checker, index: usize) -> !u8 {
+    ck: mut Checker, index: usize) -> !u8 {
     let code = try expr_type(source, tokens, nodes, edges, mut ck, index)
     if code != 0 { resolve(mut ck, index, code) }
     return code
 }
 
 fn expr_type(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
-             ck: mut Checker, index: usize) -> !u8 {
+    ck: mut Checker, index: usize) -> !u8 {
     let n = nodes[index]
     if n.kind == 6 {
         let literal = scan_literal(source, tokens, n.token_index)
@@ -321,7 +321,7 @@ fn local_declared(source: []u8, tokens: []Token, ck: mut Checker, name_token: us
 }
 
 fn statement(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
-             ck: mut Checker, index: usize) -> !void {
+    ck: mut Checker, index: usize) -> !void {
     let n = nodes[index]
     if n.kind == 4 {
         let init = edges[n.first_child]
@@ -378,7 +378,7 @@ fn statement(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
 
 // Statements of a nested block; its bindings go out of scope at the end.
 fn block(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
-         ck: mut Checker, index: usize) -> !void {
+    ck: mut Checker, index: usize) -> !void {
     let n = nodes[index]
     let saved = len(Binding, mut ck.locals)
     ck.block_depth += 1
@@ -405,7 +405,7 @@ fn find_local(source: []u8, tokens: []Token, ck: mut Checker, name_token: usize)
 // every other target (parameters, immutable lets, unknown names, non-name
 // targets) falls back, as do compound operators on bool.
 fn assignment(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
-              ck: mut Checker, index: usize) -> !void {
+    ck: mut Checker, index: usize) -> !void {
     let n = nodes[index]
     let target = edges[n.first_child]
     let value = edges[n.first_child + 1]
@@ -431,7 +431,7 @@ fn clear_bindings(ck: mut Checker) -> !void {
 }
 
 fn check_function(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
-            ck: mut Checker, index: usize) -> !void {
+    ck: mut Checker, index: usize) -> !void {
     let n = nodes[index]
     try clear_bindings(mut ck)
     ck.return_type = n.type_code

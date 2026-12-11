@@ -1,6 +1,6 @@
 module selfhost.parse_count_driver
 
-import parser.{Node,ParseResult,parse}
+import parser.{Node, ParseResult, parse}
 import core.owned_list.{len}
 
 // Parses stdin like parser-driver.uni but prints only the header line, so

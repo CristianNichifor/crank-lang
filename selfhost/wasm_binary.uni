@@ -1,6 +1,6 @@
 module selfhost.wasm_binary
 
-import core.owned_list.{List,with_capacity,push,replace,len,as_slice}
+import core.owned_list.{List, with_capacity, push, replace, len, as_slice}
 
 // Core WebAssembly binary encoding, ported from wasm_binary.py so the
 // self-hosted Direct Wasm emitter produces the same bytes: minimal LEB128,
@@ -203,7 +203,7 @@ export fn export_function(module: mut Module, name: []u8, index: usize) -> !void
 
 // Imports must precede defined-function declarations, as in Python.
 export fn import_function(module: mut Module, module_name: []u8, name: []u8,
-                          params: []u8, result: u8) -> !usize {
+    params: []u8, result: u8) -> !usize {
     if len(usize, mut module.functions) != module.import_count {
         return fail("function imports must precede defined function declarations")
     }
@@ -317,7 +317,7 @@ export fn encode(module: mut Module) -> !List(u8) {
         return fail("data segment exceeds declared initial memory")
     }
     mut out = try with_capacity(u8, 64 + len(u8, mut module.bodies))
-    try append(mut out, [8]u8{0, 97, 115, 109, 1, 0, 0, 0})
+    try append(mut out, [8]u8 {0, 97, 115, 109, 1, 0, 0, 0})
     let signature_count = len(Signature, mut module.signatures)
     if signature_count > 0 {
         mut payload = try with_capacity(u8, 16)

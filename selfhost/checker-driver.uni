@@ -1,9 +1,9 @@
 module selfhost.checker_driver
 
-import parser.{Node,ParseResult,parse}
-import lexer.{Token,lex}
-import checker.{Diagnostic,CheckResult,check}
-import core.owned_list.{len,as_slice}
+import parser.{Node, ParseResult, parse}
+import lexer.{Token, lex}
+import checker.{Diagnostic, CheckResult, check}
+import core.owned_list.{len, as_slice}
 
 fn code_name(code: u32) -> str {
     if code == 1 { return "E001" }
@@ -33,7 +33,7 @@ fn drive() -> !void using IO {
         else if parsed.error_code == 9 { parse_code = 900 }
         if parsed.error_span_direct {
             print("ERR", code_name(parse_code), parsed.error_token, parsed.error_start, parsed.error_end,
-                  parsed.error_line, parsed.error_col)
+                parsed.error_line, parsed.error_col)
         } else {
             let tokens = try lex(view(source))
             let token = as_slice(Token, tokens)[parsed.error_token]
@@ -50,7 +50,7 @@ fn drive() -> !void using IO {
         if result.unsupported and diagnostic.code != 900 { continue }
         let token = token_view[diagnostic.token_index]
         print("ERR", code_name(diagnostic.code), diagnostic.token_index, token.start, token.end,
-              token.line, token.col)
+            token.line, token.col)
         count += 1
         if result.unsupported { break }
     }

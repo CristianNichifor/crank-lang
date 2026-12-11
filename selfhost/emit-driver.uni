@@ -1,10 +1,10 @@
 module selfhost.emit_driver
 
-import parser.{ParseResult,parse}
-import lexer.{Token,lex}
-import checker.{Diagnostic,CheckResult,check}
-import emit_module.{EmitResult,emit_module}
-import core.owned_list.{len,as_slice}
+import parser.{ParseResult, parse}
+import lexer.{Token, lex}
+import checker.{Diagnostic, CheckResult, check}
+import emit_module.{EmitResult, emit_module}
+import core.owned_list.{len, as_slice}
 
 // Reads a scalar program on stdin and writes its Direct Wasm module to
 // stdout: crank run selfhost/emit-driver.uni < prog.uni > prog.wasm.

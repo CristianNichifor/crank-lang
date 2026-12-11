@@ -1,7 +1,7 @@
 module selfhost.wasm_numeric
 
-import wasm_binary.{uleb,sleb,local_get,local_set,local_tee,i64_const,f32_const,f64_const}
-import core.owned_list.{List,with_capacity,push,as_slice}
+import wasm_binary.{uleb, sleb, local_get, local_set, local_tee, i64_const, f32_const, f64_const}
+import core.owned_list.{List, with_capacity, push, as_slice}
 
 // Checked scalar Wasm helpers, ported from wasm_numeric.py for the scalar
 // subset: arithmetic (+ - * / %) and comparisons on the eight numeric types.
@@ -338,7 +338,6 @@ export fn negate(code: u8) -> !Helper {
     return Helper { param_type: w, result: w, locals: try with_capacity(u8, 0), code: move body,
         stack_ops: true }
 }
-
 
 // wasm_numeric.inline for operands held in caller locals: the helper body
 // with each parameter read replaced by its operand local and each helper

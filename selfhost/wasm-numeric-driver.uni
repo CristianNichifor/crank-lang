@@ -1,6 +1,6 @@
 module selfhost.wasm_numeric_driver
 
-import wasm_numeric.{Helper,arithmetic,comparison}
+import wasm_numeric.{Helper, arithmetic, comparison}
 import core.owned_list.{as_slice}
 
 // Prints every arithmetic and comparison helper as

@@ -1,20 +1,20 @@
 module selfhost.wasm_binary_driver
 
-import wasm_binary.{Module,new_module,declare_function,define_function,export_function,local_get,op,encode,sleb,uleb}
-import core.owned_list.{List,with_capacity,as_slice}
+import wasm_binary.{Module, new_module, declare_function, define_function, export_function, local_get, op, encode, sleb, uleb}
+import core.owned_list.{List, with_capacity, as_slice}
 
 // Encodes (func (export "add") (param i32 i32) (result i32) local.get 0
 // local.get 1 i32.add) and prints its bytes, for comparison with
 // wasm_binary.Module in Python.
 fn drive() -> !void using IO {
     mut module = try new_module()
-    let index = try declare_function(mut module, [2]u8{127, 127}, 127)
+    let index = try declare_function(mut module, [2]u8 {127, 127}, 127)
     mut code = try with_capacity(u8, 8)
     try local_get(mut code, 0)
     try local_get(mut code, 1)
     try op(mut code, 106)
-    try define_function(mut module, index, [3]u8{126, 126, 127}, as_slice(u8, code))
-    try export_function(mut module, [3]u8{97, 100, 100}, index)
+    try define_function(mut module, index, [3]u8 {126, 126, 127}, as_slice(u8, code))
+    try export_function(mut module, [3]u8 {97, 100, 100}, index)
     let bytes = try encode(mut module)
     for byte in as_slice(u8, bytes) { print(byte) }
     return

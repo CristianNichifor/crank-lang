@@ -1,7 +1,7 @@
 module selfhost.wasm_passes
 
-import wasm_binary.{append,uleb,sleb}
-import core.owned_list.{List,with_capacity,push,len,as_slice}
+import wasm_binary.{append, uleb, sleb}
+import core.owned_list.{List, with_capacity, push, len, as_slice}
 
 // Code rewrites the Python Direct Wasm emitter applies to every function,
 // ported from wasm_code.py for the opcodes the scalar emitter produces:
@@ -75,7 +75,7 @@ fn stack_effect(opcode: u8) -> u8 {
     if opcode == 33 { return 4 }
     if opcode >= 54 and opcode <= 62 { return 8 }
     if opcode == 69 or opcode == 80 or (opcode >= 103 and opcode <= 105) or (opcode >= 121 and opcode <= 123) or
-       (opcode >= 139 and opcode <= 145) or (opcode >= 153 and opcode <= 159) or (opcode >= 167 and opcode <= 196) {
+    (opcode >= 139 and opcode <= 145) or (opcode >= 153 and opcode <= 159) or (opcode >= 167 and opcode <= 196) {
         return 5
     }
     if opcode >= 70 and opcode <= 166 { return 9 }
@@ -96,11 +96,11 @@ export fn flatten_or(code: []u8, out: mut List(u8)) -> !void {
         let flag_view = as_slice(bool, flags)
         let last_flag = flag_view.len > 0 and flag_view[flag_view.len - 1]
         if item.opcode == 4 and item.immediate == 127 and last_flag and index + 2 < count and
-           items[index + 1].size == 2 and code[items[index + 1].start] == 65 and code[items[index + 1].start + 1] == 1 and
-           items[index + 2].opcode == 5 {
+        items[index + 1].size == 2 and code[items[index + 1].start] == 65 and code[items[index + 1].start + 1] == 1 and
+        items[index + 2].opcode == 5 {
             mut end = index + 3
             while end < count and end - index - 3 <= 4 and
-                  (items[end].opcode == 32 or items[end].opcode == 65 or items[end].opcode == 66 or comparison(items[end].opcode)) {
+            (items[end].opcode == 32 or items[end].opcode == 65 or items[end].opcode == 66 or comparison(items[end].opcode)) {
                 end += 1
             }
             mut depth: i64 = 0
@@ -140,7 +140,7 @@ export fn tee_pairs(code: []u8, out: mut List(u8)) -> !void {
     while index < items.len {
         let item = items[index]
         if item.opcode == 33 and index + 1 < items.len and items[index + 1].opcode == 32 and
-           items[index + 1].immediate == item.immediate {
+        items[index + 1].immediate == item.immediate {
             try push(u8, mut out, 34)
             try uleb(mut out, item.immediate)
             index += 2

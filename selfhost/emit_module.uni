@@ -1,12 +1,12 @@
 module selfhost.emit_module
 
 import lexer.{Token}
-import parser.{Node,ParseResult}
-import emit.{EmittedFunction,emit_function}
-import wasm_inline.{Entry,Functions,new_functions,add_function,inline_calls,loop_leaf_called}
-import wasm_passes.{Instruction,decode,flatten_or,mask_tests,tee_pairs}
-import wasm_binary.{Module,new_module,append,uleb,call,i32_const,declare_function,declare_signature,define_function,export_function,encode}
-import core.owned_list.{List,with_capacity,push,len,as_slice}
+import parser.{Node, ParseResult}
+import emit.{EmittedFunction, emit_function}
+import wasm_inline.{Entry, Functions, new_functions, add_function, inline_calls, loop_leaf_called}
+import wasm_passes.{Instruction, decode, flatten_or, mask_tests, tee_pairs}
+import wasm_binary.{Module, new_module, append, uleb, call, i32_const, declare_function, declare_signature, define_function, export_function, encode}
+import core.owned_list.{List, with_capacity, push, len, as_slice}
 
 // Whole-module Direct Wasm emission for the scalar subset, following
 // DirectWasmBackend.generate without memory, imports or exports other than
@@ -24,7 +24,7 @@ fn is_main(source: []u8, tokens: []Token, index: usize) -> bool {
     let token = tokens[index]
     if token.end - token.start != 4 { return false }
     return source[token.start] == 109 and source[token.start + 1] == 97 and
-        source[token.start + 2] == 105 and source[token.start + 3] == 110
+    source[token.start + 2] == 105 and source[token.start + 3] == 110
 }
 
 fn unsupported() -> !EmitResult {
@@ -66,12 +66,12 @@ export fn emit_module(source: []u8, tokens: []Token, parsed: ref ParseResult, no
         let emitted = try emit_function(source, tokens, nodes, edges, types, functions, i)
         if emitted.unsupported { return try unsupported() }
         try add_function(mut table, as_slice(u8, emitted.params), emitted.result,
-                         as_slice(u8, emitted.locals), as_slice(u8, emitted.code))
+            as_slice(u8, emitted.locals), as_slice(u8, emitted.code))
         let named_main = is_main(source, tokens, nodes[functions[i]].aux_token_index)
         if named_main {
             // Direct Wasm rejects (W001) a main with parameters or another result.
             if as_slice(u8, emitted.params).len != 0 or (emitted.result != 0 and emitted.result != 127) or
-               (emitted.result == 127 and nodes[functions[i]].type_code != 1) {
+            (emitted.result == 127 and nodes[functions[i]].type_code != 1) {
                 return try unsupported()
             }
             main_index = i
@@ -119,18 +119,18 @@ export fn emit_module(source: []u8, tokens: []Token, parsed: ref ParseResult, no
             mut teed = try with_capacity(u8, e.code_count)
             try tee_pairs(as_slice(u8, masked), mut teed)
             try define_function(mut module, map_view[i] as usize,
-                                locals[e.locals_start..e.locals_start + e.locals_count], as_slice(u8, teed))
+                locals[e.locals_start..e.locals_start + e.locals_count], as_slice(u8, teed))
         }
         i += 1
     }
     if main_index < functions.len {
-        let none = [0]u8{}
+        let none = [0]u8 {}
         let run = try declare_function(mut module, none[0..0], 127)
         mut run_code = try with_capacity(u8, 8)
         try call(mut run_code, map_view[main_index])
         if main_void { try i32_const(mut run_code, 0) }
         try define_function(mut module, run, none[0..0], as_slice(u8, run_code))
-        try export_function(mut module, [7]u8{117, 110, 105, 95, 114, 117, 110}, run)
+        try export_function(mut module, [7]u8 {117, 110, 105, 95, 114, 117, 110}, run)
     }
     let bytes = try encode(mut module)
     return EmitResult { supported: true, bytes: move bytes }

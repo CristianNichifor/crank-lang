@@ -1,8 +1,8 @@
 module selfhost.wasm_inline
 
-import wasm_binary.{append,uleb}
-import wasm_passes.{Instruction,decode}
-import core.owned_list.{List,with_capacity,push,pop,replace,len,as_slice}
+import wasm_binary.{append, uleb}
+import wasm_passes.{Instruction, decode}
+import core.owned_list.{List, with_capacity, push, pop, replace, len, as_slice}
 
 // Call inlining, ported from wasm_inline.py for loop-free scalar code. A
 // callee with a single call site that nothing outside the module refers to is
@@ -207,7 +207,7 @@ fn callee_type(table: ref Functions, e: Entry, index: usize) -> u8 {
 // Caller locals for the callee's parameters and locals (_slots). Appends
 // new caller locals to 'caller_locals'.
 fn slots(table: ref Functions, callee: Entry, caller: usize, caller_params: usize, pooled: bool,
-         pool: mut List(PoolSlot), caller_locals: mut List(u8)) -> !List(u32) {
+    pool: mut List(PoolSlot), caller_locals: mut List(u8)) -> !List(u32) {
     let total = callee.params_count + callee.locals_count
     mut mapping = try with_capacity(u32, total)
     mut used = try with_capacity(u8, total)
@@ -266,7 +266,7 @@ fn bare(items: []Instruction, count: usize) -> bool {
 
 // _expansion: code replacing one call of 'callee'.
 fn expansion(table: ref Functions, callee: ref Body, mapping: []u32, forwards: []Forward,
-             caller_code: []u8, out: mut List(u8)) -> !void {
+    caller_code: []u8, out: mut List(u8)) -> !void {
     let e = callee.entry
     let code = as_slice(u8, table.code)[e.code_start..e.code_start + e.code_count]
     mut p = e.params_count
@@ -461,7 +461,7 @@ export fn inline_calls(table: mut Functions, keep: []bool) -> !List(bool) {
                         }
                     }
                     let mapping = try slots(ref table, choices[target].entry, index, ce.params_count,
-                                            choices[target].kind == 2, mut pool, mut caller_locals)
+                        choices[target].kind == 2, mut pool, mut caller_locals)
                     let start = len(u8, mut pieces)
                     try expansion(ref table, ref callee, as_slice(u32, mapping), forward_view, code_view, mut pieces)
                     try push(Part, mut parts, Part { start: start, size: len(u8, mut pieces) - start })
@@ -480,8 +480,8 @@ export fn inline_calls(table: mut Functions, keep: []bool) -> !List(bool) {
             let code_count = len(u8, mut table.code) - code_start
             let locals_count = len(u8, mut caller_locals)
             let previous = replace(Entry, mut table.entries, index, Entry { params_start: ce.params_start,
-                params_count: ce.params_count, result: ce.result, locals_start: locals_start,
-                locals_count: locals_count, code_start: code_start, code_count: code_count })
+                    params_count: ce.params_count, result: ce.result, locals_start: locals_start,
+                    locals_count: locals_count, code_start: code_start, code_count: code_count })
             changed = true
             index += 1
         }

@@ -1,11 +1,11 @@
 module selfhost.emit
 
 import lexer.{Token}
-import parser.{Node,ParseResult}
+import parser.{Node, ParseResult}
 import checker.{CheckResult}
-import wasm_binary.{Module,new_module,append,uleb,local_get,local_set,local_tee,call,i32_const,i64_const,f32_const,f64_const,declare_function,export_function,define_function,encode}
-import wasm_numeric.{Helper,arithmetic,comparison,negate,wasm_type}
-import core.owned_list.{List,with_capacity,push,pop,len,as_slice}
+import wasm_binary.{Module, new_module, append, uleb, local_get, local_set, local_tee, call, i32_const, i64_const, f32_const, f64_const, declare_function, export_function, define_function, encode}
+import wasm_numeric.{Helper, arithmetic, comparison, negate, wasm_type}
+import core.owned_list.{List, with_capacity, push, pop, len, as_slice}
 
 // Direct Wasm function emitter for the scalar subset the self-hosted checker
 // accepts, ported from direct_wasm.FunctionEmitter (memory-free path). The
@@ -285,7 +285,7 @@ fn numeric_local(em: mut Emitter, role: u8, index: u32, valtype_code: u8) -> !u3
     }
     let slot = try new_local(mut em, valtype_code)
     try push(NumericLocal, mut em.numeric_locals, NumericLocal { role: role, index: index,
-        valtype: valtype_code, slot: slot })
+            valtype: valtype_code, slot: slot })
     return slot
 }
 
@@ -316,7 +316,7 @@ fn slot_range(em: mut Emitter, slot: u32) -> FoundRange {
 
 // direct_wasm.FunctionEmitter.value_range for an integer-typed node.
 fn value_range(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u8,
-               em: mut Emitter, index: usize) -> Range {
+    em: mut Emitter, index: usize) -> Range {
     let n = nodes[index]
     let code = types[index]
     if n.kind == 6 {
@@ -351,7 +351,7 @@ fn value_range(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, typ
 
 // Range of the mathematical result of an integer +, - or *.
 fn exact_range(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u8,
-               em: mut Emitter, index: usize, operator: u8) -> Range {
+    em: mut Emitter, index: usize, operator: u8) -> Range {
     let a = value_range(source, tokens, nodes, edges, types, mut em, child(nodes, edges, index, 0))
     let b = value_range(source, tokens, nodes, edges, types, mut em, child(nodes, edges, index, 1))
     if operator == 1 { return Range { low: add_bounds(a.low, b.low), high: add_bounds(a.high, b.high) } }
@@ -365,7 +365,7 @@ fn exact_range(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, typ
 
 // True when a checked +, - or * provably stays inside its result type.
 fn exact(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u8,
-         em: mut Emitter, index: usize, operator: u8) -> bool {
+    em: mut Emitter, index: usize, operator: u8) -> bool {
     let code = types[index]
     if !integer(code) or code == 3 { return false }
     let result = exact_range(source, tokens, nodes, edges, types, mut em, index, operator)
@@ -497,7 +497,7 @@ fn numeric(em: mut Emitter, form: ref Helper, out: mut List(u8)) -> !void {
     }
     let scratch = try scratch_slots(mut em, form)
     mut body = try with_capacity(u8, code.len + 8)
-    let none = [0]u8{}
+    let none = [0]u8 {}
     try inline_body(form, as_slice(Operand, operands), none[0..0], as_slice(u32, scratch), mut body)
     let slots = as_slice(Operand, operands)
     // Spill in reverse; the first operand is kept on the stack with a tee
@@ -584,7 +584,7 @@ fn function_index(source: []u8, tokens: []Token, nodes: []Node, functions: []usi
 }
 
 fn expr(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u8, functions: []usize,
-        em: mut Emitter, index: usize, out: mut List(u8)) -> !void {
+    em: mut Emitter, index: usize, out: mut List(u8)) -> !void {
     if em.unsupported { return }
     let n = nodes[index]
     let code = types[index]
@@ -707,7 +707,7 @@ fn expr(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u
 }
 
 fn statement(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u8, functions: []usize,
-             em: mut Emitter, index: usize, out: mut List(u8)) -> !void {
+    em: mut Emitter, index: usize, out: mut List(u8)) -> !void {
     if em.unsupported { return }
     let n = nodes[index]
     if n.kind == 4 {
@@ -761,7 +761,7 @@ fn statement(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types
 // direct_wasm.FunctionEmitter.block: bindings and ranges learned inside end
 // at the closing brace.
 fn block(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u8, functions: []usize,
-         em: mut Emitter, index: usize, out: mut List(u8)) -> !void {
+    em: mut Emitter, index: usize, out: mut List(u8)) -> !void {
     let n = nodes[index]
     let saved_env = len(Binding, mut em.env)
     let saved_ranges = len(SlotRange, mut em.ranges)
@@ -820,7 +820,7 @@ type Narrowed {
 // "if x < A { ... }" for one ordering of a name with an integer literal,
 // starting from the slot's known range or an immutable parameter's type.
 fn branch_range(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u8,
-                em: mut Emitter, condition: usize) -> Narrowed {
+    em: mut Emitter, condition: usize) -> Narrowed {
     let none = Narrowed { found: false, slot: 0, range: type_range(1) }
     let n = nodes[condition]
     if n.kind != 11 { return none }
@@ -862,7 +862,7 @@ type Learned {
 // The or-terms of a learn_range condition: each 'x < A' or 'x > B' of one
 // local with an integer literal. False when a term has another shape.
 fn learn_terms(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
-               em: mut Emitter, index: usize, learned: mut Learned) -> bool {
+    em: mut Emitter, index: usize, learned: mut Learned) -> bool {
     let n = nodes[index]
     if n.kind != 11 { return false }
     let operator = binary_operator(source, tokens, n.token_index)
@@ -893,7 +893,7 @@ fn learn_terms(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
 // direct_wasm.FunctionEmitter.learn_range: after "if x < A or x > B { ...
 // return }" the rest of the block sees A <= x <= B.
 fn learn_range(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u8,
-               em: mut Emitter, index: usize) -> !void {
+    em: mut Emitter, index: usize) -> !void {
     if !learns_range(nodes, edges, index) { return }
     mut learned = Learned { ok: false, slot: 0, name: 0, has_low: false, low: finite(false, 0),
         has_high: false, high: finite(false, 0) }
@@ -916,7 +916,7 @@ fn learn_range(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, typ
 // local with the value through the arithmetic helper (plan_assignment's
 // SNAPSHOT, EVALUATE, COMBINE, STORE).
 fn assignment(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u8, functions: []usize,
-              em: mut Emitter, index: usize, out: mut List(u8)) -> !void {
+    em: mut Emitter, index: usize, out: mut List(u8)) -> !void {
     let n = nodes[index]
     let target = child(nodes, edges, index, 0)
     let value = child(nodes, edges, index, 1)
@@ -939,7 +939,7 @@ fn assignment(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, type
 }
 
 fn if_statement(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u8, functions: []usize,
-                em: mut Emitter, index: usize, out: mut List(u8)) -> !void {
+    em: mut Emitter, index: usize, out: mut List(u8)) -> !void {
     let n = nodes[index]
     let condition = child(nodes, edges, index, 0)
     let narrowed = branch_range(source, tokens, nodes, edges, types, mut em, condition)
@@ -969,7 +969,7 @@ fn if_statement(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, ty
 // block { loop { <condition> i32.eqz br_if 1 <body> br 0 } }; a constant
 // true condition leaves out the exit test.
 fn while_statement(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u8, functions: []usize,
-                   em: mut Emitter, index: usize, out: mut List(u8)) -> !void {
+    em: mut Emitter, index: usize, out: mut List(u8)) -> !void {
     try push(u8, mut out, 2)
     try push(u8, mut out, 64)
     try push(u8, mut out, 3)
@@ -1007,7 +1007,7 @@ export type EmittedFunction {
 // One function's body as the Python emitter leaves it before inlining:
 // statements, then unreachable for a non-void function.
 export fn emit_function(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u8,
-                        functions: []usize, self_index: usize) -> !EmittedFunction {
+    functions: []usize, self_index: usize) -> !EmittedFunction {
     let fn_node = functions[self_index]
     let f = nodes[fn_node]
     let param_count = f.value_code
@@ -1183,7 +1183,7 @@ fn narrow(value: Rounded, width: i64) -> Rounded {
 }
 
 fn float_literal(source: []u8, tokens: []Token, index: usize, code: u8, negated: bool,
-                 em: mut Emitter, out: mut List(u8)) -> !void {
+    em: mut Emitter, out: mut List(u8)) -> !void {
     let parsed = decimal(source, tokens, index)
     if !parsed.ok { em.unsupported = true; return }
     if parsed.numerator == 0 {
@@ -1220,7 +1220,7 @@ fn float_literal(source: []u8, tokens: []Token, index: usize, code: u8, negated:
 // non-negative literals totalling at most one. Such a sum counts completed
 // calls, so it is emitted as a wrapping i64.add. -1 means "not a count".
 fn count_weight(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u8,
-                functions: []usize, self_index: usize, ret: u8, index: usize, sums: mut List(usize)) -> !i64 {
+    functions: []usize, self_index: usize, ret: u8, index: usize, sums: mut List(usize)) -> !i64 {
     if types[index] != ret { return -1 }
     let n = nodes[index]
     if n.kind == 6 {
@@ -1246,7 +1246,7 @@ fn count_weight(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, ty
 }
 
 fn call_count_additions(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, types: []u8,
-                        functions: []usize, self_index: usize, sums: mut List(usize)) -> !void {
+    functions: []usize, self_index: usize, sums: mut List(usize)) -> !void {
     let fn_node = functions[self_index]
     let f = nodes[fn_node]
     let ret = f.type_code
@@ -1258,7 +1258,7 @@ fn call_count_additions(source: []u8, tokens: []Token, nodes: []Node, edges: []u
         if nodes[statement_node].kind == 5 {
             if nodes[statement_node].child_count != 1 { return }
             let total = try count_weight(source, tokens, nodes, edges, types, functions, self_index, ret,
-                                         child(nodes, edges, statement_node, 0), mut found)
+                child(nodes, edges, statement_node, 0), mut found)
             if total < 0 or total > 1 { return }
         }
         i += 1
