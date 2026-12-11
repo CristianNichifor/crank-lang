@@ -221,6 +221,7 @@ class Ty:
         if self.size == "id": return f"Id({self.elem})"
         if self.name == "error": return f"!{self.elem}"
         if self.name == "ref": return f"ref {self.elem}"
+        if self.name == "fn": return f"fn({', '.join(map(str, self.args))})" + ("" if self.elem == VOID else f" -> {self.elem}")
         if self.args: return f"{self.name}({', '.join(map(str, self.args))})"
         return self.name
 
@@ -268,6 +269,20 @@ RESERVED_DECLARATIONS = TYPES | {"key_hash", "key_equal", "key_policy_check","pr
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations", "identity_token",
                                  "buffer_capacity", "Buffer", "read_stdin", "write_stdout",
                                  "view", "IO", "Slab", "Id"} | SLAB_INTRINSICS | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
+
+
+def function_type(params, result):
+    """fn(P...) -> R: a non-capturing function value (a code address)."""
+    return Ty("fn", result, None, params)
+
+
+def is_function_type(ty):
+    return ty.name == "fn" and ty.size is None
+
+
+# Slice 1 of function values passes only scalars, so a value is a plain code
+# address with the callee's ordinary calling convention on every backend.
+FUNCTION_VALUE_SCALARS = frozenset(NUMBERS | {"bool"})
 
 
 def slab_type(element):
@@ -510,6 +525,14 @@ class Parser:
     def typ(self, qualified=True):
         if self.accept("!"): return Ty("error", self.typ())
         if self.accept("ref"): return Ty("ref", self.typ())
+        if self.accept("fn"):
+            self.expect("(")
+            params = []
+            if not self.accept(")"):
+                params.append(self.typ())
+                while self.accept(","): params.append(self.typ())
+                self.expect(")")
+            return function_type(tuple(params), self.typ() if self.accept("->") else VOID)
         if self.accept("["):
             if self.accept("]"): return Ty("slice", self.typ())
             n = self.expr(record=False)
@@ -806,6 +829,26 @@ class Parser:
         if instance is not None:
             attrs["instance_type"] = instance
         return Node("record", token, name or token.text, attrs=attrs)
+    def closure_literal(self, t):
+        """fn [mode name, ...](p: T, ...) -> R { body }"""
+        self.expect("[")
+        captures = []
+        while self.t.text != "]":
+            mode = self.take()
+            if mode.text not in {"ref", "copy", "mut", "move"} or self.t.kind != "id":
+                raise Fault("E235", "A capture is a mode (ref, copy, mut or move) and a local name", mode)
+            name = self.ident()
+            captures.append(Node("capture", name, name.text, attrs={"mode": mode.text}))
+            if not self.accept(","): break
+        self.expect("]"); self.expect("(")
+        params = []
+        while self.t.text != ")":
+            p = self.ident(); self.expect(":")
+            params.append(Node("param", p, p.text, attrs={"type": self.typ(), "mutable": False, "comptime": False}))
+            if not self.accept(","): break
+        self.expect(")")
+        ret = self.typ() if self.accept("->") else VOID
+        return Node("closure", t, None, self.block(), {"captures": captures, "params": params, "return": ret})
     def expr(self, minimum=0, record=True, applied_record=True):
         tokens = self.tokens
         t = self.take()
@@ -832,6 +875,8 @@ class Parser:
                 if not self.accept(","): break
             self.expect("}")
             n = Node("array", t, children=elems, attrs={"type": ty})
+        elif text == "fn" and self.t.text == "[":
+            n = self.closure_literal(t)
         elif kind == "id":
             n = Node("name", t, text)
             if record and tokens[self.pos].text == "{" and text[:1].isupper():
@@ -1013,6 +1058,12 @@ class Checker:
             return
         if ty.name not in ALLOCATOR_TYPES and mentions_arena(ty):
             self.fail("E172", "Arena cannot be embedded in another value type", node)
+        if is_function_type(ty):
+            if (any(p.name not in FUNCTION_VALUE_SCALARS or p.elem is not None for p in ty.args)
+                    or not (ty.elem == VOID or (ty.elem.name in FUNCTION_VALUE_SCALARS and ty.elem.elem is None))):
+                self.fail("E711", f"Function type {ty} may only take and return scalar values", node,
+                          "Function values pass numbers and bool; wrap other data in a direct call.")
+            return
         if ty.args:
             self.resolve_data_type(ty, node)
             return
@@ -1105,6 +1156,8 @@ class Checker:
             """Return ('done', info) or ('push', frame)."""
             if ty is None:
                 return "done", None
+            if is_function_type(ty):
+                return "done", ("copy", 0)
             if ty.args and ty.name not in self.data.templates:
                 if node is not None:
                     self.fail("E130", f"{ty.name} is not a generic record or enum", node)
@@ -1331,6 +1384,8 @@ class Checker:
             except Fault as e: self.diagnostics.append(e.diagnostic); visiting.clear()
         from key_policies import validate_declarations
         validate_declarations(self)
+        import closures
+        closures.collect_templates(self)
         for n in self.program.children:
             if n.kind in {"fn", "test"}:
                 self.scopes = [{}]; self.caps = []; self.loop = 0; self.unsafe_depth = 0
@@ -1356,7 +1411,16 @@ class Checker:
                             if p.attrs["mutable"]: self.fail("E180", "Compile-time parameters are immutable", p)
                         else: seen_runtime = True
                         if p.value in self.scopes[0]: self.fail("E104", f"Duplicate parameter {p.value}", p)
-                        self.valid_type(p.attrs["type"], p, True)
+                        if p.attrs.get("readonly") and is_function_type(p.attrs["type"]) and any(
+                                q.attrs["comptime"] and q.attrs["type"] != _TYPE_TYPE for q in params):
+                            self.fail("E233", "Functions with comptime usize parameters cannot take ref fn parameters yet", p,
+                                      "Take the length as a runtime parameter.")
+                        if p.attrs.get("readonly") and is_function_type(p.attrs["type"]):
+                            # A ref fn is specialised to direct calls, so the scalar-only
+                            # rule of thin function values (E711) does not apply.
+                            for part in (*p.attrs["type"].args, p.attrs["type"].elem):
+                                if part != VOID: self.valid_type(part, p, True)
+                        else: self.valid_type(p.attrs["type"], p, True)
                         if p.attrs['type'].name == 'slice' and p.attrs['mutable'] and self.owning_element(p.attrs['type'].elem):
                             self.fail('E172', 'Views of owning elements are read-only', p)
                         if borrowed_type(p.attrs["type"]) and p.attrs["mutable"]:
@@ -1387,7 +1451,7 @@ class Checker:
                     if cap:
                         if cap not in self.contexts: self.fail("E140", f"Unknown context {cap}", n)
                         self.caps.append(cap)
-                    reused = ((self._source_body_reuse is not None
+                    reused = not closures.must_check(self, n) and ((self._source_body_reuse is not None
                                and self._source_body_reuse.skip_source_body_check(n, self))
                               or (self._analysis_reuse is not None
                                   and self._analysis_reuse.skip_body_check(n, self)))
@@ -1397,7 +1461,8 @@ class Checker:
                         self.block(n.children)
                         if self.ret != VOID and not self.returns(n.children):
                             self.fail("E105", f"Function {n.value} may finish without returning {self.ret}", n)
-                except Fault as e: self.diagnostics.append(e.diagnostic)
+                except Fault as e: closures.report(self, e.diagnostic)
+        closures.drop_templates(self)
         return self.diagnostics
     def returns(self, body):
         for n in body:
@@ -1411,7 +1476,9 @@ class Checker:
         try:
             for n in body:
                 try: self.stmt(n)
-                except Fault as e: self.diagnostics.append(e.diagnostic)
+                except Fault as e:
+                    import closures
+                    closures.report(self, e.diagnostic)
         finally: self.scopes.pop()
     def root(self, n):
         if n.kind == "prefix" and n.value == "mut": return self.root(n.children[0])
@@ -1657,6 +1724,10 @@ class Checker:
             return source.elem
         if k == "literal":
             return BOOL if type(n.value) is bool else INT if type(n.value) is int else FLOAT if type(n.value) is float else STRING
+        if k == "function_ref":
+            return self.function_value(n)
+        if k == "closure":
+            self.fail("E233", "A closure literal must be an argument to a ref fn parameter", n)
         if k == "name":
             if n.value in self.active_iteration:
                 self.fail("E112", f"Collection {n.value!r} is exclusively accessed by mutable iteration", n, "Access the current loop element instead.")
@@ -1665,6 +1736,8 @@ class Checker:
                 return Ty(self.caps[-1])
             if n.value in TYPES or n.value in self.generics or n.value in self.records:
                 self.fail("E130", "Type values are only supported as comptime call arguments", n)
+            if n.value in self.functions and not any(n.value in scope for scope in self.scopes):
+                return self.function_value(n)
             binding = self.lookup(n.value, n)
             if binding.borrowed_alias:
                 n.attrs["borrowed_projection"] = True
@@ -1812,6 +1885,25 @@ class Checker:
                 self.fail("E103", "Operator requires integer operands", n)
             return at
         self.fail("E199", f"Unsupported expression {k}", n)
+    def function_value(self, n):
+        fn = self.functions[n.value]
+        params = fn.attrs["params"]
+        if (fn.attrs.get("foreign") or fn.attrs["using"] or any(p.attrs["comptime"] or p.attrs["mutable"] or p.attrs.get("readonly") for p in params)
+                or fn.attrs.get("type_params")):
+            self.fail("E710", f"Function {n.value} cannot be used as a value", n,
+                      "Only plain functions without comptime, mut or capability parameters are values.")
+        ty = function_type(tuple(p.attrs["type"] for p in params), fn.attrs["return"])
+        self.valid_type(ty, n)
+        # A distinct kind keeps every binding-based pass away from it.
+        n.kind = "function_ref"
+        return ty
+    def indirect_call(self, n, ty):
+        args = n.children[1:]
+        if len(args) != len(ty.args): self.fail("E108", f"{n.children[0].value} expects {len(ty.args)} arguments, found {len(args)}", n)
+        for want, arg in zip(ty.args, args):
+            self.expect_type(want, self.expr(arg), arg)
+        n.attrs["indirect"] = True
+        return ty.elem
     def call_parts(self, n):
         callee, *args = n.children
         if callee.kind == "name": return callee.value, args
@@ -1841,6 +1933,17 @@ class Checker:
                 if args: self.expect_type(payload,self.expr(args[0]),args[0])
                 n.attrs.update({"enum_constructor":owner_type if owner_type.args else owner,"tag":tag})
                 return owner_type
+        if (callee.kind == "name" and callee.value in getattr(self, "closure_templates", ())
+                and not any(callee.value in scope for scope in self.scopes)):
+            import closures
+            checked = closures.specialise_call(self, n)
+            if checked is not None: return checked
+            callee = n.children[0]
+        if callee.kind == "name" and any(callee.value in scope for scope in self.scopes):
+            binding = self.lookup(callee.value, callee)
+            if is_function_type(binding.ty):
+                callee.attrs["resolved"] = binding.ty
+                return self.indirect_call(n, binding.ty)
         if self.trait_dispatch and callee.kind == "member":
             from traits import resolve_call
             resolve_call(self, n)

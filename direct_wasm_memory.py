@@ -1685,6 +1685,9 @@ class MemoryEmitter(FunctionEmitter):
         return self.flush_params(lent) + code + reload
 
     def invoke_call(self, n):
+        if n.attrs.get("indirect"):
+            callee, *args = n.children
+            return self.eager(args) + self.expr(callee) + self.backend.indirect_call(callee.attrs["resolved"])
         name, args = self.backend.ir.call_parts(n)
         ty = n.attrs["resolved"]
         if name in IO_INTRINSICS:

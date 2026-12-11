@@ -560,7 +560,7 @@ class ModuleLoader:
         known_methods = {method for methods in self.trait_table.values() for method in methods}
         def check_function_operands(callee, arguments, parameters, strict, name=None):
             if name is None: name = mapping.get(callee.value)
-            if strict and name is None and callee.value not in RESERVED_DECLARATIONS and callee.value not in trait_methods:
+            if strict and name is None and callee.value not in RESERVED_DECLARATIONS and callee.value not in callables and callee.value not in trait_methods:
                 self.error("E101", f"Unknown function {callee.value} in this module", callee.token)
             for index in self.type_operands.get(name, ()):
                 if index < len(arguments):
@@ -570,8 +570,13 @@ class ModuleLoader:
         certify_call = self._certify_source_call
         method_calls = self.method_calls if self.record_method_calls and not in_core else None
         certifying = has_calls = False
+        # Parameters of function type are called by name; they are locals, not
+        # module functions, so the strict unknown-function check skips them.
+        callables = set()
         def rewrite(n, parameters=frozenset(), strict=not entry, *, _call_head=False):
-            nonlocal certifying, has_calls
+            nonlocal certifying, has_calls, callables
+            if n.kind == "fn":
+                callables = {param.value for param in n.attrs["params"] if param.attrs["type"].name == "fn"}
             if n.attrs.get("type_params"):
                 parameters = {param.value for param in n.attrs["type_params"]}
                 strict = True

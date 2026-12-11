@@ -470,6 +470,10 @@ def _checked_facts(function, nodes, binding_ids, local_binding_info, fallback, t
 def _function_calls(nodes, ir, fallback):
     direct = []
     for node in nodes:
+        if node.kind == 'function_ref':
+            # Taking a value depends on the function's signature like a call does.
+            direct.append(('function', node.value))
+            continue
         if node.kind != 'call':
             continue
         name = node.attrs.get('callee')

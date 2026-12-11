@@ -12,6 +12,12 @@ from backend_layouts import BackendLayouts
 from ownership import owns
 from call_count_sums import call_count_additions, wrap
 
+@dataclass(frozen=True)
+class FunctionValue:
+    """A non-capturing function value: only the callee's name."""
+    name: str
+
+
 @dataclass
 class Cell:
     value: object
@@ -497,6 +503,7 @@ class Interpreter:
         if k == "prefix" and n.value == "ref":
             return ReadonlyReference(self.ref(n.children[0]))
         if k == "literal": return n.value
+        if k == "function_ref": return FunctionValue(n.value)
         if k == "name":
             if n.value == "context": return self.capabilities[-1][1]
             return self.cell(n.value, n).get()
@@ -670,6 +677,11 @@ class Interpreter:
         return result
 
     def call(self, n):
+        if n.attrs.get("indirect"):
+            fn = self.checker.functions[self.expr(n.children[0]).name]
+            bindings = {p.value: Cell(self.adapt(self.expr(arg), arg.attrs["resolved"], p.attrs["type"], arg))
+                        for p, arg in zip(fn.attrs["params"], n.children[1:])}
+            return self.invoke(fn, bindings)
         name, args = self.checker.call_parts(n)
         if name == "system_allocator": return SystemAllocator()
         if name in {"allocator_reserve", "allocator_bytebuf_with_capacity"}:

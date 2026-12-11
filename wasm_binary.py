@@ -161,6 +161,10 @@ def local_tee(index):
     return OP['local.tee'] + _u32(index)
 
 
+def call_indirect(type_index):
+    return b'\x11' + uleb(type_index) + b'\x00'
+
+
 def call(index):
     return OP['call'] + _u32(index)
 
@@ -220,6 +224,8 @@ class Module:
         self._min_pages = None
         self._data = []
         self._globals = []
+        # Function indices reachable through call_indirect; slot i is table[i].
+        self._table = []
 
     def _index(self, index):
         _u32(index)
@@ -276,6 +282,24 @@ class Module:
         self._imports.append(b''.join(names) + b'\x00' + _u32(self._functions[index]))
         return index
 
+    def signature_index(self, params: tuple[str, ...], result: str | None) -> int:
+        """The type index call_indirect checks a function value against."""
+        signature = (tuple(params), result)
+        if signature not in self._signature_indices:
+            self._signature_indices[signature] = len(self._signatures)
+            self._signatures.append(signature)
+        return self._signature_indices[signature]
+
+    def table_slot(self, index: int) -> int:
+        """The table-0 slot holding function index; added on first use only."""
+        self._index(index)
+        if index not in self._table:
+            self._table.append(index)
+        return self._table.index(index)
+
+    def table_functions(self) -> tuple[int, ...]:
+        return tuple(self._table)
+
     def add_data(self, offset: int, data: bytes) -> None:
         """Append active data for memory 0; enforce initial-memory bounds at encode."""
         _u32(offset)
@@ -330,6 +354,9 @@ class Module:
                 if index in dead:
                     raise ValueError(f'Export {name!r} refers to removed function {index}')
                 self._exports[name] = (0, mapping[index])
+        if any(index in dead for index in self._table):
+            raise ValueError('A table slot refers to a removed function')
+        self._table = [mapping[index] for index in self._table]
         bodies = {}
         for index, body in self._bodies.items():
             if index in dead:
@@ -407,6 +434,9 @@ class Module:
             data += _section(2, _vector(self._imports))
         if len(self._functions) > first_defined:
             data += _section(3, _vector([_u32(i) for i in self._functions[first_defined:]]))
+        if self._table:
+            # One funcref table sized exactly to its segment: no growth, no null slot.
+            data += _section(4, _vector([b'\x70\x01' + _u32(len(self._table)) + _u32(len(self._table))]))
         if self._memory is not None:
             data += _section(5, _vector([self._memory]))
         if self._globals:
@@ -417,6 +447,8 @@ class Module:
                 raw = name.encode('utf-8')
                 exports.append(_u32(len(raw)) + raw + bytes([kind]) + _u32(index))
             data += _section(7, _vector(exports))
+        if self._table:
+            data += _section(9, _vector([b'\x00' + const(0, 'i32') + OP['end'] + _vector([_u32(i) for i in self._table])]))
         if len(self._functions) > first_defined:
             data += _section(10, _vector([_u32(len(self._bodies[i])) + self._bodies[i]
                                          for i in range(first_defined, len(self._functions))]))
