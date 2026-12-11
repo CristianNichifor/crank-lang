@@ -90,6 +90,21 @@ class EncodingTests(unittest.TestCase):
         self.assertEqual(count, 2)
         self.assertEqual(bodies[start:start + size], b'\x03\x02\x7f\x01\x7c\x01\x7f\x20\x00\x0b')
 
+    def test_failure_status_calls_get_unlikely_branch_hints(self):
+        module = Module()
+        status = module.declare_function(('i32',), 'i32')
+        caller = module.declare_function(('i32',), None, 'caller')
+        module.define_function(status, (), local_get(0))
+        module.define_function(caller, ('i32',), local_get(0) + call(status) + OP['if'] + BLOCK_VOID + OP['end'])
+        self.assertEqual(list(sections(module.encode())), [1, 3, 7, 10])
+        module.failure_status_functions = frozenset({status})
+        parts = sections(module.encode())
+        self.assertEqual(list(parts), [1, 3, 7, 0, 10])
+        name = b'metadata.code.branch_hint'
+        # Function 1, one hint: the if sits after the one-group local
+        # declaration (3 bytes), local.get 0 and call 0 (2 bytes each).
+        self.assertEqual(parts[0], bytes([len(name)]) + name + b'\x01\x01\x01\x07\x01\x00')
+
     def test_invalid_module_operations_are_rejected_without_partial_declaration(self):
         module = Module()
         first = module.declare_function((), None, 'same')

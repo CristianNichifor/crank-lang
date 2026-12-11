@@ -497,6 +497,9 @@ class DirectWasmBackend:
                 define_wasi_start(self, index)
         if unreferenced:
             self.drop_functions(unreferenced)
+        # Every internal result returns an i32 status, nonzero on failure.
+        self.module.failure_status_functions = frozenset(
+            self.functions[name] for name in self.internal_results if name in self.functions)
         return self.module.encode(), self.manifest
 
     def function_value(self, name):

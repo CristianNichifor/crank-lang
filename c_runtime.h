@@ -23,6 +23,9 @@ typedef unsigned int uni_u32;
 typedef long long uni_i64;
 typedef unsigned long long uni_u64;
 typedef struct { const char *data; uni_u64 len; } uni_str;
+/* Failure is the cold path of every try: keep success on the fall-through. */
+#define UNI_LIKELY(x) __builtin_expect(!!(x), 1)
+#define UNI_UNLIKELY(x) __builtin_expect(!!(x), 0)
 /* Internal (non-exported) calls return scalar error results without a result
    struct; the message travels through a side slot written only on failure.
    Native returns the value and the flag in two registers. wasm32 would return
@@ -145,11 +148,11 @@ static void uni_task_group(uni_task **tasks, unsigned n) {
 typedef struct { uni_u64 value; uni_u64 failed; } uni_ires;
 #define UNI_IRES(T) uni_ires
 #define UNI_IPACK(T, x) __extension__ ({ T uni_r = (x); uni_ires uni_o = {0, 0}; \
-    if (uni_r.failed) { uni_ires_error.data = uni_r.error.data; \
+    if (UNI_UNLIKELY(uni_r.failed)) { uni_ires_error.data = uni_r.error.data; \
         uni_ires_error.len = uni_r.error.len; uni_o.failed = 1; } \
     else { uni_o.value = (uni_u64)uni_r.value; } uni_o; })
 #define UNI_IUNPACK(T, V, x) __extension__ ({ uni_ires uni_i = (x); T uni_r = {0}; \
-    if (uni_i.failed) { uni_r.failed = 1; uni_r.error.data = uni_ires_error.data; \
+    if (UNI_UNLIKELY(uni_i.failed)) { uni_r.failed = 1; uni_r.error.data = uni_ires_error.data; \
         uni_r.error.len = uni_ires_error.len; } \
     else { uni_r.value = (V)uni_i.value; } uni_r; })
 #else
@@ -157,18 +160,27 @@ __attribute__((weak, visibility("hidden"))) uni_u32 uni_ires_failed;
 #define UNI_IRES(T) uni_u64
 #define UNI_IWIDE(r) (sizeof((r).value) > 4)
 #define UNI_IPACK(T, x) __extension__ ({ T uni_r = (x); uni_u64 uni_o = 0; \
-    if (uni_r.failed) { uni_ires_error.data = uni_r.error.data; \
+    if (UNI_UNLIKELY(uni_r.failed)) { uni_ires_error.data = uni_r.error.data; \
         uni_ires_error.len = uni_r.error.len; \
         if (UNI_IWIDE(uni_r)) uni_ires_failed = 1; else uni_o = 1ULL << 32; } \
     else uni_o = UNI_IWIDE(uni_r) ? (uni_u64)uni_r.value \
                                   : (uni_u64)uni_r.value & 0xffffffffULL; uni_o; })
 #define UNI_IUNPACK(T, V, x) __extension__ ({ uni_u64 uni_i = (x); T uni_r = {0}; \
-    if (UNI_IWIDE(uni_r) ? uni_ires_failed : (uni_u32)(uni_i >> 32)) { \
+    if (UNI_UNLIKELY(UNI_IWIDE(uni_r) ? uni_ires_failed : (uni_u32)(uni_i >> 32))) { \
         if (UNI_IWIDE(uni_r)) uni_ires_failed = 0; \
         uni_r.failed = 1; uni_r.error.data = uni_ires_error.data; \
         uni_r.error.len = uni_ires_error.len; } \
     else uni_r.value = (V)uni_i; uni_r; })
 #endif
+/* A fallible call with no value returns only its status, one register on
+   both targets: nonzero means failed and the message is in uni_ires_error. */
+typedef uni_u32 uni_istatus;
+#define UNI_ISPACK(T, x) __extension__ ({ T uni_r = (x); uni_istatus uni_o = 0; \
+    if (UNI_UNLIKELY(uni_r.failed)) { uni_ires_error.data = uni_r.error.data; \
+        uni_ires_error.len = uni_r.error.len; uni_o = 1; } uni_o; })
+#define UNI_ISUNPACK(T, x) __extension__ ({ uni_istatus uni_i = (x); T uni_r = {0}; \
+    if (UNI_UNLIKELY(uni_i)) { uni_r.failed = 1; uni_r.error.data = uni_ires_error.data; \
+        uni_r.error.len = uni_ires_error.len; } uni_r; })
 
 /* UNI_FLOAT_FORMATTER: the C backend puts c_pow5_tables.h and c_float_ryu.h here when the program prints a float. */
 
