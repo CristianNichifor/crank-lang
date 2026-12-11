@@ -1,0 +1,2 @@
+export const LIMIT: i32 = 100
+export const COUNT: i32 = 3

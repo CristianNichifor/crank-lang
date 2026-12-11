@@ -1,0 +1,8 @@
+import adders.{make_adder}
+
+fn main() -> !void {
+    mut space = try arena(128)
+    let add = try make_adder(mut space, 2)
+    print("add", add(4))
+    return
+}

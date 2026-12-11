@@ -454,6 +454,12 @@ class ArenaProvenance:
         return Value()
 
     def call(self, node, constructor=False):
+        if node.attrs.get('indirect'):
+            # A function value takes and returns only scalars and EnvPtr (E711),
+            # and closure_env_read is read-only, so the callee can neither store
+            # nor return rooted storage: the call observes its operands only.
+            for operand in node.children: self.expr(operand)
+            return Value()
         name, args = self.ir.call_parts(node)
         if name in self.ir.foreign_functions:
             for arg in args: self.expr(arg)
@@ -566,6 +572,12 @@ class ArenaProvenance:
             self.found.allocates_from |= frozenset(values[0].pv.get(SLAB, ())) or frozenset({Atom('system', 0)})
         if name == 'view': return Value(prefix(project(values[0].pv, ELEMENT), ELEMENT), values[0].backing | self.address(args[0]))
         if name == 'bytebuf_into_bytes': return Value({SLAB: values[0].pv.get(SLAB, frozenset())})
+        if name == 'closure_env_address':
+            # The word points into the buffer's storage: keep its slab and
+            # the buffer's own backing so a reset still sees it live.
+            slab = frozenset(values[0].pv.get(SLAB, ()))
+            return Value({SLAB: slab}, values[0].backing | self.address(args[0]) | slab)
+        if name == 'closure_env_read': return Value(values[0].pv, values[0].backing | frozenset(values[0].pv.get(SLAB, ())))
         known = {'slab_reserve', 'slab_push', 'slab_clear', 'buffer', 'buffer_reserve', 'buffer_fill', 'buffer_capacity', 'clone', 'live_allocations', 'identity_token',
                  'read_stdin', 'write_stdout', 'write_stderr', 'read_host_file', 'write_host_file', 'print', 'assert', 'assert_eq', 'fail', 'sqrt', 'wrapping_add', 'wrapping_mul', 'load_u64_le', 'load_u32_le',
                  'bytebuf_with_capacity', 'bytebuf_len', 'bytebuf_capacity'} | BYTEBUF_MUTATION_INTRINSICS | NUMERIC_INTRINSICS
@@ -624,8 +636,18 @@ class ArenaProvenance:
                     if node.attrs.get('borrow_alias'):
                         location = self.place(init)
                         roots = value.atoms() | set(self.address(init))
-                        self.found.restricted |= frozenset(roots)
-                        if self.enforce and any(a.kind in {'local', 'arena'} for a in roots): fail(node, 'Rooted alias bindings require a checked authority model')
+                        if location is None or node.attrs.get('mutable'):
+                            # Only enum_lowering emits borrow_alias binds (the
+                            # scrutinee and payload of a match borrow), and the
+                            # checker binds both immutable. A read-only alias of
+                            # a known place is recorded as that place, so every
+                            # read refreshes the owner's liveness and any store,
+                            # return or deferred use is charged to the owner, as
+                            # for a read-only iteration binding. An unplaced or
+                            # mutable alias cannot be attributed and stays
+                            # restricted.
+                            self.found.restricted |= frozenset(roots)
+                            if self.enforce and any(a.kind in {'local', 'arena'} for a in roots): fail(node, 'Rooted alias bindings require a checked authority model')
                         if location: self.alias(identity, location)
                         value = Value(value.pv, value.backing | self.address(init))
                 self.bind(identity, value, node)

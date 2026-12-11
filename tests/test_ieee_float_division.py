@@ -16,8 +16,8 @@ CASES = (('x', 'zero', 'inf'), ('-x', 'zero', '-inf'), ('zero', 'zero', 'nan'),
          ('x', '-zero', '-inf'), ('-x', '-zero', 'inf'), ('-zero', 'zero', 'nan'),
          ('nan', 'x', 'nan'), ('x', 'nan', 'nan'), ('nan', 'zero', 'nan'),
          ('inf', 'inf', 'nan'), ('inf', 'zero', 'inf'), ('-inf', 'zero', '-inf'),
-         ('inf', '-zero', '-inf'), ('x', 'inf', '0'), ('x', '-inf', '-0'),
-         ('-zero', 'x', '-0'), ('zero', '-x', '-0'), ('x', 'x', '1'))
+         ('inf', '-zero', '-inf'), ('x', 'inf', '0.0'), ('x', '-inf', '-0.0'),
+         ('-zero', 'x', '-0.0'), ('zero', '-x', '-0.0'), ('x', 'x', '1.0'))
 LITERALS = (('x / 0.0', 'inf'), ('x / -0.0', '-inf'), ('0.0 / zero', 'nan'),
             ('-x / 0.0', '-inf'), ('1.0 / 0.0', 'inf'), ('0.0 / 0.0', 'nan'))
 

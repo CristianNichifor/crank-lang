@@ -46,6 +46,17 @@ class RawAllocation:
     @property
     def end(self): return self.base + self.size * len(self.places)
 
+@dataclass(frozen=True)
+class EnvPointer:
+    """An own fn environment word: element 0 of the arena environment buffer."""
+    place: object
+
+def shortest_float_text(value, width):
+    """The text core/format_float prints, from its Python mirror float_text."""
+    from float_text import float_text
+    return float_text(value, width)
+
+
 @dataclass
 class Cell:
     value: object
@@ -322,7 +333,10 @@ class Interpreter:
         if n.kind == "name": return self.cell(n.value, n)
         if n.kind == "member": return Ref(self.expr(n.children[0]), n.value)
         if n.kind == "index":
-            items = self.expr(n.children[0]); i = self.expr(n.children[1])
+            base = n.children[0]
+            # A static table is one shared tuple: indexing reads it in place.
+            items = base.attrs["static_table"].values if base.kind == "static_table" else self.expr(base)
+            i = self.expr(n.children[1])
             if not 0 <= i < len(items): raise Fault("R004", f"Index {i} is outside 0..{len(items) - 1}", n.token)
             return Ref(items, i)
         if n.kind == "enum_borrow":
@@ -541,9 +555,14 @@ class Interpreter:
                 except Continue: continue
                 except Break: break
         elif n.kind == "for":
-            items = self.expr(n.children[0])
+            source = n.children[0]
             aliases = n.attrs["mutable"] or n.attrs.get("borrow_alias")
-            if not aliases and not isinstance(items,(Buffer, Slice)): items=copy.deepcopy(items)
+            if source.kind == "static_table" and not aliases:
+                # Scalar elements of the shared tuple need no copy.
+                items = source.attrs["static_table"].values
+            else:
+                items = self.expr(source)
+                if not aliases and not isinstance(items,(Buffer, Slice)): items=copy.deepcopy(items)
             for i in range(len(items)):
                 self.tick(n)
                 element = Ref(items, i) if aliases else Cell(copy.deepcopy(items[i]))
@@ -581,6 +600,7 @@ class Interpreter:
             return ReadonlyReference(self.ref(n.children[0]))
         if k == "literal": return n.value
         if k == "function_ref": return FunctionValue(n.value)
+        if k == "static_table": return list(n.attrs["static_table"].values)
         if k == "name":
             if n.value == "context": return self.capabilities[-1][1]
             return self.cell(n.value, n).get()
@@ -945,6 +965,57 @@ class Interpreter:
             result.value.initialized = len(raw)
         return result
 
+    def numeric_intrinsic(self, name, values, type_name, n):
+        """base:int and base:float operations on Python values."""
+        if name == "float.sqrt":
+            x = values[0]
+            root = math.nan if x < 0 or x != x else math.sqrt(x)
+            return struct.unpack("f", struct.pack("f", root))[0] if type_name == "f32" else root
+        bits = int(type_name[1:])
+        mask = (1 << bits) - 1
+        raw = values[0] & mask
+        signed = type_name.startswith("i")
+        low, high = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if signed else (0, mask)
+        if name == "int.add_carry":
+            total = values[0] + values[1] + int(values[2])
+            return {"value": total & mask, "carry": total > mask}
+        if name == "int.mul_wide":
+            product = values[0] * values[1]
+            return {"low": product & mask, "high": product >> bits}
+        if name in {"int.checked_add", "int.checked_sub", "int.checked_mul"}:
+            a, b = values
+            exact = a + b if name == "int.checked_add" else a - b if name == "int.checked_sub" else a * b
+            return Result(exact) if low <= exact <= high else Result(error="integer overflow")
+        if name in {"int.saturating_add", "int.saturating_sub", "int.saturating_mul"}:
+            a, b = values
+            exact = a + b if name == "int.saturating_add" else a - b if name == "int.saturating_sub" else a * b
+            return min(max(exact, low), high)
+        if name in {"int.floor_div", "int.floor_rem"}:
+            a, b = values
+            if b == 0: raise Fault("R005", "Division by zero", n.token)
+            if name == "int.floor_rem": return a % b
+            if not low <= a // b <= high: raise Fault("R002", f"Integer overflow for {type_name}: {a // b}", n.token)
+            return a // b
+        if name in {"int.count_ones", "int.leading_zeros", "int.trailing_zeros", "int.byte_swap"}:
+            if name == "int.byte_swap": result = int.from_bytes(raw.to_bytes(bits // 8, "little"), "big")
+            elif name == "int.count_ones": result = raw.bit_count()
+            elif name == "int.leading_zeros": result = bits - raw.bit_length()
+            else: result = bits if raw == 0 else (raw & -raw).bit_length() - 1
+        else:
+            b = values[1]
+            if name in {"int.rotate_left", "int.rotate_right"}:
+                if not 0 <= b < bits: raise Fault("R005", f"Rotate count {b} is outside 0..{bits - 1}", n.token)
+                count = b if name == "int.rotate_left" else (bits - b) % bits
+                result = ((raw << count) | (raw >> (bits - count))) & mask
+            elif name == "int.wrapping_shift_left":
+                if not 0 <= b < bits: raise Fault("R005", f"Shift amount must be in 0..{bits - 1}", n.token)
+                result = (raw << b) & mask
+            else:
+                a = values[0]
+                result = (a + b if name == "int.wrapping_add" else a - b if name == "int.wrapping_sub" else a * b) & mask
+        if type_name.startswith("i") and result >> (bits - 1): result -= 1 << bits
+        return result
+
     def call(self, n):
         if n.attrs.get("indirect"):
             fn = self.checker.functions[self.expr(n.children[0]).name]
@@ -1125,6 +1196,10 @@ class Interpreter:
             self.release(source)
             self.transfer(result, self.resource_scopes[-1])
             return result
+        if name == "closure_env_address":
+            return EnvPointer(Ref(self.expr(args[0]).data, 0))
+        if name == "closure_env_read":
+            return ReadonlyReference(self.expr(args[0]).place)
         if name == "buffer_capacity":
             buffer = self.expr(args[0])
             # Legacy constructors reserve exactly their logical length.
@@ -1279,6 +1354,9 @@ class Interpreter:
             value = (a + b if name == "wrapping_add" else a * b) & ((1 << width) - 1)
             signed = name == "wrapping_add" and self.resolve(n.attrs["resolved"]).name.startswith("i")
             return value - (1 << width) if signed and value >> (width - 1) else value
+        if name in {"f64_to_bits", "f32_to_bits"}:
+            fmt = "<d" if name == "f64_to_bits" else "<f"
+            return int.from_bytes(struct.pack(fmt, self.expr(args[0])), "little")
         if name in {"load_u64_le", "load_u32_le"}:
             source, at = [self.expr(arg) for arg in args]
             width = 8 if name == "load_u64_le" else 4
@@ -1331,7 +1409,7 @@ class Interpreter:
     def format(self, value, ty):
         ty=self.resolve(ty)
         if ty.name=="bool": return "true" if value else "false"
-        if ty.name in {"f32","f64"}: return format(value,".9g" if ty.name=="f32" else ".17g")
+        if ty.name in {"f32","f64"}: return shortest_float_text(value, 32 if ty.name=="f32" else 64)
         if ty.name in {"array","slice","buffer"}: return "["+", ".join(self.format(v,ty.elem) for v in value)+"]"
         if ty.name in self.checker.records and self.checker.records[ty.name].kind == "enum":
             declaration = self.checker.records[ty.name]

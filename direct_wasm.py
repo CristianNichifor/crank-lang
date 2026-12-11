@@ -8,7 +8,7 @@ import json
 import math
 import struct
 from tempfile import TemporaryDirectory
-from frontend import BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, INT_CHECKED_INTRINSICS
+from frontend import BYTEBUF_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, INT_CHECKED_INTRINSICS, INT_WIDE_INTRINSICS
 from ir import lower, _lower_owned_fresh
 from backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
 from wasm_binary import memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call, call_indirect
@@ -29,12 +29,23 @@ from call_count_sums import module_call_count_additions
 
 IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file",
                  "allocator_read_stdin", "allocator_read_host_file"}
+FLOAT_FORMATTER_MODULE = "core.format_float"
+
+
+class FloatFormatterRequired(Exception):
+    """The program prints floats on a host that has no float formatter.
+
+    The caller recompiles with core/format_float as an implicit module
+    (see modules.ModuleLoader.discover) and builds again.
+    """
 
 
 class DirectWasmBackend:
     no_trap = False
     def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None, memory_limit=None, fuse_try_push=True,
-                 inline_numeric=True, elide_frames=True, inline_calls=True, _owned_lowering=False):
+                 inline_numeric=True, elide_frames=True, inline_calls=True, _owned_lowering=False,
+                 wasi=False):
+        self.wasi = wasi
         from frontend import reject_foreign_features
         reject_foreign_features(checker.program if not hasattr(checker, "exports") else checker, "Direct Wasm")
         if type(fuse_try_push) is not bool:
@@ -59,6 +70,11 @@ class DirectWasmBackend:
         self.inlined = set()
         self.removed = set()
         self.frameless = set()
+        # Export map of core/format_float when the build compiled it in for
+        # float output; None leaves float printing to the host.
+        self.float_formatter = getattr(checker, "implicit_symbols", {}).get(FLOAT_FORMATTER_MODULE)
+        self.float_writers = {}
+        self.can_recompile = False
         if hasattr(checker, "exports"):
             self.ir = checker
         else:
@@ -86,6 +102,7 @@ class DirectWasmBackend:
         self.memory = False
         self.equalities = {}
         self.strings = {}
+        self.tables = {}
         self.pool_end = STACK_TOP
         self.needs_allocator = False
         self.identity_global = None
@@ -93,6 +110,55 @@ class DirectWasmBackend:
         self.allocator = None
 
     internal_results = internal_result_ids = frozenset()
+    # Source file of the compiled-in core/format_float, once generate() knows it.
+    formatter_source = None
+
+    def formatter_function_indices(self):
+        """Indices of core/format_float functions: printing a float waits on output,
+        so the formatter keeps one copy of each helper rather than one per call site."""
+        if self.float_formatter is None:
+            return frozenset()
+        entries = [name for name in self.float_formatter.values() if name in self.ir.functions]
+        if not entries:
+            return frozenset()
+        source = self.ir.functions[entries[0]].token.file
+        return frozenset(self.functions[name] for name, fn in self.ir.functions.items()
+                         if fn.token.file == source and name in self.functions)
+
+    def drop_unreached_formatter_functions(self):
+        """Keep only the core/format_float functions a printed float width calls.
+
+        The formatter is compiled in whole, but a program that prints only
+        f64 never runs the f32 path; dropping it before function indices are
+        reserved keeps its code out of the module. User functions stay, so
+        every one of them is still checked and emitted.
+        """
+        functions = self.ir.functions
+        entries = [name for name in self.float_formatter.values() if name in functions]
+        if not entries:
+            return
+        source = self.formatter_source = functions[entries[0]].token.file
+        owned = {name for name, fn in functions.items() if fn.token.file == source}
+        pending = [self.float_formatter[f"append_f{width}_bits"] for width in self.float_writers]
+        reached = set()
+        while pending:
+            name = pending.pop()
+            if name in reached or name not in owned:
+                continue
+            reached.add(name)
+            nodes = [functions[name]]
+            while nodes:
+                node = nodes.pop()
+                if node.kind == "call":
+                    pending.append(self.ir.call_parts(node)[0])
+                attrs = node.attrs
+                nodes.extend(node.children)
+                nodes.extend(attrs.get("body", ()))
+                nodes.extend(attrs.get("else", ()))
+                if "fields" in attrs:
+                    nodes.extend(attrs["fields"].values())
+        for name in owned - reached:
+            del functions[name]
 
     def signature(self, fn):
         params, result = signature(fn)
@@ -117,6 +183,23 @@ class DirectWasmBackend:
             self.strings[data] = self.pool_end
             self.pool_end += len(data)
         return self.strings[data], len(data)
+
+    def intern_table(self, table, node):
+        """Place a static table in the data pool, aligned like its type."""
+        if table.symbol not in self.tables:
+            layout = self.layouts.layout(table.ty, "wasm32")
+            stride = self.layouts.layout(table.ty.elem, "wasm32").size
+            if layout.size != stride * len(table.values):
+                self.fail(node, f"unexpected layout for static table {table.ty}")
+            elem = table.ty.elem
+            signed = elem.name.startswith("i")
+            data = b"".join(int(v).to_bytes(stride, "little", signed=signed) for v in table.values)
+            start = -(-self.pool_end // layout.alignment) * layout.alignment
+            if start + len(data) > 1 << 32:
+                self.fail(node, "static data exceeds wasm32 address space")
+            self.tables[table.symbol] = (start, data)
+            self.pool_end = start + len(data)
+        return self.tables[table.symbol][0]
 
     def fail(self, node, message):
         raise Fault("W001", "Direct Wasm: " + message, node.token)
@@ -170,14 +253,15 @@ class DirectWasmBackend:
         statements = {"bind", "destructure", "assign", "return", "expr", "with", "defer", "drop", "if", "while", "for", "break", "continue", "unsafe"}
         expressions = {"literal", "name", "function_ref", "binary", "prefix", "cast", "call",
                        "array", "record", "variant", "member", "index", "slice",
-                       "enum_is", "enum_take", "enum_borrow", "deref"}
+                       "enum_is", "enum_take", "enum_borrow", "deref", "static_table"}
         allocation_calls = {"buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations",
                             "arena", "arena_from_slice", "arena_reserve", "arena_remaining", "arena_reset",
                             "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity",
                             "allocator_read_stdin", "allocator_read_host_file",
                             "slab_reserve", "slab_push", "slab_clear"}
         allocation_calls |= BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS
-        supported = NUMERIC_INTRINSICS | {"identity_token", "assert", "assert_eq", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "view", "fail", "buffer_capacity"} | allocation_calls
+        supported = NUMERIC_INTRINSICS | {"identity_token", "assert", "assert_eq", "sqrt", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "f64_to_bits", "f32_to_bits", "view", "fail", "buffer_capacity",
+                     "closure_env_address", "closure_env_read"} | allocation_calls
         def expression(n):
             if n.kind not in expressions:
                 self.fail(n, f"unsupported expression {n.kind}")
@@ -191,6 +275,8 @@ class DirectWasmBackend:
             self.type(n.attrs["resolved"], n, allow_void=True)
             if n.kind == "literal" and n.attrs["resolved"].name == "str":
                 self.intern_string(n.value, n)
+            if n.kind == "static_table":
+                self.intern_table(n.attrs["static_table"], n)
             if n.kind == "prefix" and n.value not in {"-", "!", "mut", "try", "move", "ref"}:
                 self.fail(n, f"unsupported prefix {n.value}")
             if n.kind == "call" and n.attrs.get("indirect"):
@@ -217,7 +303,8 @@ class DirectWasmBackend:
                 elif name in INT_CHECKED_INTRINSICS:
                     self.intern_string("integer overflow", n)
                 runtime_args = ([args[0], args[2]] if name in {"arena_reserve", "allocator_reserve"} else
-                                args[1:] if name in BUFFER_TYPE_OPERANDS else args)
+                                args[1:] if name in BUFFER_TYPE_OPERANDS else
+                                args[:1] if name == "closure_env_read" else args)
                 for arg in runtime_args: expression(arg)
             else:
                 for child in n.children: expression(child)
@@ -284,6 +371,11 @@ class DirectWasmBackend:
 
     def generate(self):
         self.validate()
+        if self.wasi:
+            from wasi_target import install_wasi_imports
+            if "main" not in self.ir.functions:
+                raise ValueError("E216 --wasi requires a main function")
+            install_wasi_imports(self)
         if self.arena_enabled:
             self.arena_table = align(self.pool_end)
             self.pool_end = self.arena_table + 256
@@ -297,10 +389,13 @@ class DirectWasmBackend:
             # Intern formatting data and declare imports before fixing the heap base
             # and reserving indices for allocator, I/O and language functions.
             install_io_imports(self)
+        if self.float_formatter is not None:
+            self.drop_unreached_formatter_functions()
         if self.memory_limit is not None:
             # Static data ends at pool_end, above the stack below STACK_TOP.
             self.wasm_memory_pages = memory_limit_pages(self.memory_limit, static_pages(align(self.pool_end)))
-        if self.memory or self.wasm_memory_pages is not None:
+        # WASI preview 1 hosts read and write through the exported "memory".
+        if self.memory or self.wasm_memory_pages is not None or self.wasi:
             pages = max(MEMORY_PAGES, (self.pool_end + WASM_PAGE_BYTES - 1) // WASM_PAGE_BYTES)
             maximum = None if self.needs_allocator and not self.region_only else pages
             if self.wasm_memory_pages is not None:
@@ -322,6 +417,9 @@ class DirectWasmBackend:
             for data, offset in self.strings.items():
                 if data:
                     self.module.add_data(offset, data)
+            for offset, data in self.tables.values():
+                if data:
+                    self.module.add_data(offset, data)
             if self.needs_allocator:
                 self.install_allocator()
         if needs_host:
@@ -330,6 +428,9 @@ class DirectWasmBackend:
         for name, fn in self.ir.functions.items():
             params, result = self.signature(fn)
             self.functions[name] = self.module.declare_function(params, result)
+        if self.float_writers:
+            from direct_wasm_io import define_float_writers
+            define_float_writers(self)
         if self.memory and self.elide_frames:
             from direct_wasm_memory import call_cycle_functions
             cyclic = call_cycle_functions(self.ir)
@@ -362,8 +463,10 @@ class DirectWasmBackend:
             keep.update(self.module.table_functions())
             if "main" in self.functions:
                 keep.add(self.functions["main"])
+            # Float writers are defined outside language code and call these.
+            keep.update(self.functions[name] for name in self.float_writer_callees())
             names = {index: name for name, index in self.functions.items()}
-            inlined, unreferenced = wasm_inline.inline_calls(emitted, keep)
+            inlined, unreferenced = wasm_inline.inline_calls(emitted, keep, compact=self.formatter_function_indices())
             self.inlined = {names[index] for index in inlined}
             self.removed = {names[index] for index in unreferenced}
         for index, function in emitted.items():
@@ -389,6 +492,9 @@ class DirectWasmBackend:
                 if main.attrs["return"] == VOID: code += const(0, "i32")
             self.module.define_function(index, locals_, code)
             self.manifest["__run"] = {"symbol": "uni_run", "params": [], "return": "i32"}
+            if self.wasi:
+                from wasi_target import define_wasi_start
+                define_wasi_start(self, index)
         if unreferenced:
             self.drop_functions(unreferenced)
         return self.module.encode(), self.manifest
@@ -402,6 +508,10 @@ class DirectWasmBackend:
         params = tuple(SCALARS[p.name] for p in ty.args)
         result = None if ty.elem == VOID else SCALARS[ty.elem.name]
         return call_indirect(self.module.signature_index(params, result))
+    def float_writer_callees(self):
+        if not self.float_writers:
+            return ()
+        return tuple(self.float_formatter[f"append_f{width}_bits"] for width in self.float_writers)
 
     def drop_functions(self, indices):
         """Remove functions no code reaches and renumber the index maps."""
@@ -448,6 +558,15 @@ class FunctionEmitter:
         self.env = {p.value: i for i, p in enumerate(self.params)}
         self.labels = []
 
+    def numeric_in_place(self):
+        """Whether checked numeric operations expand here rather than call a shared helper.
+
+        core/format_float calls the helpers: its code is in every module that
+        prints a float, and the time to print one is the host write."""
+        backend = self.backend
+        return backend.inline_numeric and (backend.formatter_source is None
+                                           or self.fn.token.file != backend.formatter_source)
+
     def local(self, ty):
         index = len(self.params) + len(self.locals)
         self.locals.append(self.backend.type(ty, self.fn))
@@ -470,7 +589,7 @@ class FunctionEmitter:
         The operands are on the stack, or in the locals `operands` when given."""
         form = self.backend.numeric_form(category, *args, node=node)
         pushes = b"".join(local_get(i) for i in operands or ())
-        if not self.backend.inline_numeric:
+        if not self.numeric_in_place():
             return pushes + call(self.backend.helper(category, *args, node=node))
         if form.stack_ops is not None:
             return pushes + form.stack_ops
@@ -510,7 +629,7 @@ class FunctionEmitter:
         kinds = [None] * stacked + [self.rereadable(code) for code in codes]
         direct = [kind == "const" or (kind == "local" and None not in kinds[i + 1:])
                   for i, kind in enumerate(kinds)]
-        if (not self.backend.inline_numeric or form.stack_ops is not None
+        if (not self.numeric_in_place() or form.stack_ops is not None
                 or len(kinds) != len(form.params) or True not in direct):
             return b"".join(codes) + self.numeric(category, args, node)
         code, sets, operands = b"", [], []
@@ -610,12 +729,57 @@ class FunctionEmitter:
         general = local_get(r) + divisor + OP["i64.div_s"] + local_get(b) + OP["i64.ne"] + local_get(a) + OP["i64.eqz"] + OP["i32.eqz"] + OP["i32.and"]
         return code, r, local_get(b) + c(minimum) + OP["i64.eq"] + general + local_get(a) + c(-1) + OP["i64.eq"] + OP["select"]
 
+    def wide_arithmetic(self, name, args, ty):
+        """int.add_carry and int.mul_wide into a fresh record slot.
+
+        wasm32 has no 128-bit multiply, so a 64-bit product is four i64.mul on
+        32-bit halves; a 32-bit product is exact in one i64.mul."""
+        from direct_wasm_memory import add_offset
+        fields = self.backend.ir.records[ty.name].children
+        element = fields[0].attrs["type"]
+        carrier = "i64" if element.name == "u64" else "i32"
+        op = lambda suffix: OP[f"{carrier}.{suffix}"]
+        code, slots = self.eager_slots(args)
+        a, b = slots[0], slots[1]
+        first, second = self.numeric_local("wide", 0, carrier), self.numeric_local("wide", 1, carrier)
+        if name == "int.add_carry":
+            carry_in = local_get(slots[2]) + (OP["i64.extend_i32_u"] if carrier == "i64" else b"")
+            code += local_get(a) + local_get(b) + op("add") + local_tee(first) + carry_in + op("add") + local_set(second)
+            # carry = (a + b) <u a  |  (a + b + c) <u (a + b)
+            flag = local_get(first) + local_get(a) + op("lt_u") + local_get(second) + local_get(first) + op("lt_u") + OP["i32.or"]
+            values = [local_get(second), flag]
+        elif carrier == "i32":
+            product = self.numeric_local("wide", 2, "i64")
+            code += local_get(a) + OP["i64.extend_i32_u"] + local_get(b) + OP["i64.extend_i32_u"] + OP["i64.mul"] + local_set(product)
+            values = [local_get(product) + OP["i32.wrap_i64"],
+                      local_get(product) + const(32, "i64") + OP["i64.shr_u"] + OP["i32.wrap_i64"]]
+        else:
+            half = lambda slot, high: local_get(slot) + const(32, "i64") + OP["i64.shr_u"] if high else local_get(slot) + const(0xFFFFFFFF, "i64") + OP["i64.and"]
+            low_low, middle = self.numeric_local("wide", 2, "i64"), self.numeric_local("wide", 3, "i64")
+            code += half(a, False) + half(b, True) + OP["i64.mul"] + local_set(first)       # aL*bH
+            code += half(a, True) + half(b, False) + OP["i64.mul"] + local_set(second)      # aH*bL
+            code += half(a, False) + half(b, False) + OP["i64.mul"] + local_set(low_low)
+            # Each term is below 2**32, so the middle column cannot overflow 64 bits.
+            code += (local_get(low_low) + const(32, "i64") + OP["i64.shr_u"] + half(first, False) + OP["i64.add"]
+                     + half(second, False) + OP["i64.add"] + local_set(middle))
+            values = [half(low_low, False) + local_get(middle) + const(32, "i64") + OP["i64.shl"] + OP["i64.or"],
+                      half(a, True) + half(b, True) + OP["i64.mul"] + half(first, True) + OP["i64.add"]
+                      + half(second, True) + OP["i64.add"] + local_get(middle) + const(32, "i64") + OP["i64.shr_u"] + OP["i64.add"]]
+        destination = self.slot(ty)
+        layout = self.layout(ty)
+        if sum(self.layout(field.attrs["type"]).size for field in fields) != layout.size:
+            code += self.zero(destination, ty)
+        for field, value in zip(fields, values):
+            code += self.write(add_offset(destination, layout.offset("f_" + field.value)), value, field.attrs["type"])
+        return code + destination
+
     def numeric_intrinsic(self, name, args, ty):
         """base:int and base:float operations as single Wasm instructions.
 
         Wasm clz/ctz already give the width for zero, and a 32-bit add, sub or
         mul keeps the low 32 bits, so only rotates need code around the opcode."""
         if name == "float.sqrt": return self.eager(args) + OP[f"{ty.name}.sqrt"]
+        if name in INT_WIDE_INTRINSICS: return self.wide_arithmetic(name, args, ty)
         if name in INT_CHECKED_INTRINSICS:
             self.backend.fail(args[0], f"{name} must be the direct operand of try in an error-returning function")
         carrier = "i64" if ty.name in {"i64", "u64"} else "i32"
@@ -777,7 +941,11 @@ class FunctionEmitter:
                     return self.expr(left) + shift
             operand_type = left.attrs["resolved"].name
             if n.value in {"==", "!=", "<", "<=", ">", ">="}:
-                return self.eager(n.children) + self.numeric("comparison", (n.value, "i32" if operand_type == "bool" else operand_type), n)
+                return self.eager(n.children) + self.numeric("comparison", (n.value, "i32" if operand_type == "bool" else
+                                                                       # A function value is a table slot and an
+                                                                       # environment pointer an address.
+                                                                       "u32" if operand_type in {"fn", "EnvPtr"} else
+                                                                       operand_type), n)
             if n.value == "+" and id(n) in self.backend.call_count_sums():
                 # Counts completed calls (SPEC "Additions bounded by call count").
                 return self.expr(left) + self.expr(right) + OP["i64.add"]
@@ -810,6 +978,8 @@ class FunctionEmitter:
             if name == "wrapping_add" and ty.name in {"i32", "u32", "u8"}:
                 return code + OP["i32.add"] + (const(255, "i32") + OP["i32.and"] if ty.name == "u8" else b"")
             if name in {"wrapping_add", "wrapping_mul"}: return code + OP["i64.add" if name == "wrapping_add" else "i64.mul"]
+            if name == "f64_to_bits": return code + OP["i64.reinterpret_f64"]
+            if name == "f32_to_bits": return code + OP["i32.reinterpret_f32"]
             if name in self.backend.functions: return code + call(self.backend.functions[name])
             if name == "identity_token": return self.backend.emit_identity_token()
             if name == "sqrt": return code + self.numeric("sqrt", (ty.name,), n)
@@ -993,8 +1163,27 @@ class FunctionEmitter:
 
 
 def build(checker, output, *, profile="hosted", wasm_memory_pages=None, memory_limit=None, fuse_try_push=True,
-          _owned_lowering=False, no_trap=False):
+          _owned_lowering=False, wasi=False, recompile=None, no_trap=False):
+    """Build a module; recompile(implicit_modules) returns a fresh checker when
+    the program needs a bundled module compiled in (float output under --wasi)."""
+    try:
+        return _build(checker, output, profile=profile, wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit,
+                      fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering, wasi=wasi,
+                      can_recompile=recompile is not None, no_trap=no_trap)
+    except FloatFormatterRequired:
+        if recompile is None:
+            from wasi_target import float_output_error
+            raise float_output_error() from None
+        return _build(recompile((FLOAT_FORMATTER_MODULE,)), output, profile=profile,
+                      wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit, fuse_try_push=fuse_try_push,
+                      _owned_lowering=_owned_lowering, wasi=wasi, no_trap=no_trap)
+
+
+def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned_lowering, wasi,
+           memory_limit=None, can_recompile=False, no_trap=False):
     validate_profile(profile, "wasm")
+    from wasi_target import validate_wasi
+    validate_wasi(wasi, "wasm", profile)
     validate_wasm_memory_pages(wasm_memory_pages, "wasm")
     validate_memory_limit(memory_limit)
     wasm_memory_pages = resolve_wasm_memory_pages(wasm_memory_pages, memory_limit, "wasm")
@@ -1003,12 +1192,16 @@ def build(checker, output, *, profile="hosted", wasm_memory_pages=None, memory_l
         from backend import reject_trapping_operations
         reject_trapping_operations(checker, profile)
     emitter = DirectWasmBackend(checker, profile=profile, wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit,
-                                fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering)
+                                fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering, wasi=wasi)
     emitter.no_trap = no_trap
+    emitter.can_recompile = can_recompile
     from compiler_profile import phase
     with phase("Direct Wasm emission"):
         binary, manifest = emitter.generate()
     wasm_memory_pages = emitter.wasm_memory_pages
+    if wasi:
+        from wasi_target import verify_wasi_imports
+        verify_wasi_imports(binary)
     if profile == "freestanding":
         profile_verified = verify_freestanding_wasm(binary, fixed_memory=emitter.region_only)
     if wasm_memory_pages is not None:

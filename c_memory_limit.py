@@ -60,16 +60,16 @@ EDITS = {'c_arena_runtime.h': [('#else\n    block->state=1; --uni_live_allocatio
                   '   --memory-limit build so every backend charges the same slab schedule. */\n'
                   '#if defined(__wasm__) || defined(UNI_MEMORY_LIMIT)\n'),
                  ('    uni_u64 *p=((uni_u64 *)ptr)-2;\n'
-                  '    uni_alloc_profile_release(0,p[0]); free(p); --uni_live_allocations;\n',
+                  '    uni_alloc_profile_release(0,p[0]); free(p); UNI_COUNT_DOWN(uni_live_allocations);\n',
                   '    uni_u64 *p=((uni_u64 *)ptr)-2;\n'
                   '#ifdef UNI_ALLOC_PROFILE\n'
                   '    uni_alloc_profile_release(0,p[0]);\n'
                   '#endif\n'
-                  '    UNI_MEMORY_REFUND((p[0]+15)&~15ULL); free(p); --uni_live_allocations;\n'),
+                  '    UNI_MEMORY_REFUND((p[0]+15)&~15ULL); free(p); UNI_COUNT_DOWN(uni_live_allocations);\n'),
                  ('    if (!p) return 0;\n'
-                  '    p[0]=bytes; ++uni_live_allocations; uni_alloc_profile_allocate(0,bytes);\n',
+                  '    p[0]=bytes; UNI_COUNT_UP(uni_live_allocations); uni_alloc_profile_allocate(0,bytes);\n',
                   '    if (!p) return 0;\n'
-                  '    p[0]=bytes; ++uni_live_allocations; UNI_MEMORY_CHARGE((bytes+15)&~15ULL);\n'
+                  '    p[0]=bytes; UNI_COUNT_UP(uni_live_allocations); UNI_MEMORY_CHARGE((bytes+15)&~15ULL);\n'
                   '#ifdef UNI_ALLOC_PROFILE\n'
                   '    uni_alloc_profile_allocate(0,bytes);\n'
                   '#endif\n'),

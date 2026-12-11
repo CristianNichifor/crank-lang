@@ -78,6 +78,106 @@ class NativeLTOTests(unittest.TestCase):
         self.assertEqual(len(self.compile(target="both", native_lto="thin")), 4)
         self.assertEqual(self.compile(native_lto="thin"), [])
 
+    def test_thin_link_reuses_cached_backends_of_unchanged_modules(self):
+        self.main.write_text('import dep.{twice}\nfn main()->i32 {return twice(11)}')
+        self.dep.write_text('export fn twice(n:i32)->i32 {return n * 2}\nexport fn other(n:i32)->i32 {return n + 1}')
+        self.compile(optimize=True, native_lto="thin")
+        first = native_build.thinlto_cache_entries(self.output)
+        self.assertTrue(first)
+        self.execute(22)
+        self.compile(optimize=True, native_lto="thin")
+        self.assertEqual(native_build.thinlto_cache_entries(self.output), first)
+        # Editing a function nothing imports rebuilds its module's backend
+        # only; the runtime, entry and importing modules keep their entries.
+        self.dep.write_text('export fn twice(n:i32)->i32 {return n * 2}\nexport fn other(n:i32)->i32 {return n + 2}')
+        self.compile(optimize=True, native_lto="thin")
+        added = native_build.thinlto_cache_entries(self.output) - first
+        self.assertTrue(added)
+        self.assertLess(len(added), len(first))
+        self.execute(22)
+
+    def test_profile_counts_backend_jobs_not_reused(self):
+        from compiler_profile import CompilerProfiler
+        with CompilerProfiler() as profile:
+            self.compile(optimize=True, native_lto="thin")
+        self.assertGreater(profile.counters["native_thinlto_backends_compiled"], 0)
+        with CompilerProfiler() as profile:
+            self.compile(optimize=True, native_lto="thin")
+        self.assertEqual(profile.counters["native_thinlto_backends_compiled"], 0)
+        with CompilerProfiler() as profile:
+            self.compile(optimize=True)
+        self.assertNotIn("native_thinlto_backends_compiled", profile.counters)
+
+    def test_staged_thin_link_publishes_cache_entries_only_on_success(self):
+        self.compile(optimize=True, native_lto="thin")
+        before = native_build.thinlto_cache_entries(self.output)
+        build(self.checker(), self.output, target="wasm", wasm_memory_pages=3)
+        self.dep.write_text('export fn twice(n:i32)->i32 {return n * 3}')
+        real_run = subprocess.run
+        def fail_link(command, **kwargs):
+            if "-shared" in command:
+                raise subprocess.CalledProcessError(1, command, stderr="injected LTO link failure")
+            return real_run(command, **kwargs)
+        with patch("backend.subprocess.run", side_effect=fail_link):
+            with self.assertRaises(subprocess.CalledProcessError):
+                build(self.checker(), self.output, target="both", optimize=True, native_lto="thin")
+        self.assertEqual(native_build.thinlto_cache_entries(self.output), before)
+        self.compile(target="both", optimize=True, native_lto="thin")
+        self.assertLess(before, native_build.thinlto_cache_entries(self.output))
+        self.execute(33)
+
+    def test_single_call_shared_functions_are_marked_for_inlining(self):
+        self.dep.write_text('export fn once(n:i32)->i32 {return n * 2}\n'
+                            'export fn twice(n:i32)->i32 {return n + 1}')
+        self.main.write_text('import dep.{once,twice}\n'
+                             'fn main()->i32 {return once(twice(10)) - twice(0) + 1}')
+        emitter = CBackend(self.checker())
+        emitter.generate()
+        marked = [line for body in emitter.native_modules.values()
+                  for line in body.splitlines() if "UNI_SINGLE_CALL" in line]
+        once = emitter.function_symbols[next(name for name in emitter.ir.functions if name.endswith("once"))]
+        twice = emitter.function_symbols[next(name for name in emitter.ir.functions if name.endswith("twice"))]
+        self.assertTrue(any(once + "(" in line for line in marked))
+        self.assertFalse(any(twice + "(" in line for line in marked))
+        self.compile(optimize=True, native_lto="thin")
+        self.execute(22)
+        self.compile()
+        self.execute(22)
+
+    def test_calls_from_unreachable_library_exports_do_not_count(self):
+        self.dep.write_text('export fn helper(n:i32)->i32 {return n * 2}\n'
+                            'export fn unused(n:i32)->i32 {return helper(n) + 1}')
+        self.main.write_text('import dep.{helper}\nfn main()->i32 {return helper(11)}')
+        emitter = CBackend(self.checker())
+        emitter.generate()
+        helper = next(name for name in emitter.ir.functions if name.endswith("helper"))
+        self.assertIn(helper, emitter.single_call_functions())
+        self.compile(optimize=True, native_lto="thin")
+        self.execute(22)
+
+    def test_new_shared_function_recompiles_only_units_that_use_it(self):
+        other = self.root / "other.uni"
+        other.write_text('export fn three()->i32 {return 3}')
+        self.main.write_text('import dep.{twice}\nimport other.{three}\n'
+                             'fn main()->i32 {return twice(11) + three() - 3}')
+        self.compile()
+        self.execute(22)
+        self.dep.write_text('export fn twice(n:i32)->i32 {return n * 2}\n'
+                            'export fn plus(n:i32)->i32 {return n + 1}')
+        self.main.write_text('import dep.{twice,plus}\nimport other.{three}\n'
+                             'fn main()->i32 {return plus(twice(11)) - 1 + three() - 3}')
+        # dep defines the new shared function and main calls it; the runtime,
+        # other and the entry keep their objects.
+        self.assertEqual(len(self.compile()), 2)
+        self.execute(22)
+
+    def test_thin_cache_options_stay_out_of_object_keys(self):
+        self.compile(optimize=True, native_lto="thin")
+        self.assertFalse(any("thinlto-cache" in option for option in self.report["link"]["options"]))
+        self.assertFalse(any("thinlto-cache" in option for option in self.report["command"]))
+        self.assertEqual(native_build.thinlto_cache_options("full", self.output), [])
+        self.assertEqual(native_build.thinlto_cache_options("none", self.output), [])
+
     def test_invalid_selection_fails_before_creating_output(self):
         for target, mode in (("native", "bad"), ("wasm", "thin")):
             with self.assertRaises(ValueError):
@@ -161,3 +261,66 @@ class NativeLTOTests(unittest.TestCase):
                                      "UBSAN_OPTIONS": "halt_on_error=1"})
         self.assertEqual(result.returncode, 7, result.stderr.decode())
         self.assertEqual(result.stderr, b"")
+
+
+
+@unittest.skipUnless(shutil.which("clang"), "Clang required")
+class DefaultReleaseLTOTests(unittest.TestCase):
+    """`auto` (the CLI default) picks ThinLTO for release when LLD exists."""
+    setUp = support.NativeIncrementalTests.setUp
+    checker = support.NativeIncrementalTests.checker
+    compile = support.NativeIncrementalTests.compile
+    execute = support.NativeIncrementalTests.execute
+
+    def tearDown(self):
+        native_build.release_thinlto_linker.cache_clear()
+
+    def test_resolution_rule(self):
+        with patch("native_build.release_thinlto_linker", return_value="/usr/bin/ld.lld"):
+            resolve = native_build.resolve_native_lto
+            self.assertEqual(resolve("auto", optimize=True, target="native"), "thin")
+            self.assertEqual(resolve("auto", optimize=True, target="both"), "thin")
+            self.assertEqual(resolve("auto", optimize=True, target="wasm"), "none")
+            self.assertEqual(resolve("auto", optimize=False, target="native"), "none")
+            self.assertEqual(resolve("full", optimize=True, target="native"), "full")
+        with patch("native_build.release_thinlto_linker", return_value=None):
+            self.assertEqual(native_build.resolve_native_lto("auto", optimize=True, target="native"), "none")
+        with self.assertRaises(ValueError):
+            native_build.resolve_native_lto("bad", optimize=True, target="native")
+
+    def test_detection_runs_once(self):
+        native_build.release_thinlto_linker.cache_clear()
+        with patch("native_build.shutil.which", return_value="/usr/bin/ld.lld") as which:
+            for _ in range(3):
+                native_build.resolve_native_lto("auto", optimize=True, target="native")
+        self.assertEqual(which.call_count, 1)
+
+    @unittest.skipUnless(shutil.which("ld.lld"), "LLD required")
+    def test_auto_release_links_thin_with_the_persistent_cache(self):
+        self.assertEqual(len(self.compile(optimize=True, native_lto="auto")), 4)
+        self.assertIn("-flto=thin", self.report["command"])
+        self.assertTrue(native_build.thinlto_cache_directory(self.output).is_dir())
+        self.execute(22)
+        self.assertEqual(self.compile(optimize=True, native_lto="auto"), [])
+
+    def test_auto_release_without_lld_compiles_one_unit(self):
+        with patch("native_build.release_thinlto_linker", return_value=None):
+            self.assertEqual(len(self.compile(optimize=True, native_lto="auto")), 1)
+        self.assertFalse(any(arg.startswith("-flto") for arg in self.report["command"]))
+        self.assertFalse(native_build.thinlto_cache_directory(self.output).exists())
+        self.execute(22)
+
+    def test_auto_debug_and_wasm_builds_do_not_use_lto(self):
+        self.assertEqual(len(self.compile(native_lto="auto")), 4)
+        self.assertIn("-O0", self.report["command"])
+        self.assertFalse(any(arg.startswith("-flto") for arg in self.report["command"]))
+        build(self.checker(), self.root / "wasm", target="wasm", optimize=True, native_lto="auto")
+
+    def test_cli_release_defaults_to_auto(self):
+        root = Path(__file__).resolve().parents[1]
+        subprocess.run([sys.executable, root / "uni.py", "build", self.main, "--target", "native",
+                        "--release", "-o", self.output], check=True, capture_output=True, timeout=60)
+        report = json.loads((self.output / ".native-cache/build.json").read_text())
+        thin = shutil.which("ld.lld") is not None
+        self.assertEqual("-flto=thin" in report["command"], thin)
+        self.execute(22)

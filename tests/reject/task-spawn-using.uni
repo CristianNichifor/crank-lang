@@ -1,0 +1,11 @@
+// expect: E302
+fn report(n: i64) -> !void using IO {
+    print(n)
+    return
+}
+fn main() -> !void {
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, report(1)
+    }
+    return
+}

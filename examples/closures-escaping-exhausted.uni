@@ -1,0 +1,15 @@
+// Creating an escaping closure fails at its try line when the arena is exhausted.
+fn attempt(capacity: usize) -> !i32 {
+    mut space = try arena(capacity)
+    let a: i32 = 1
+    let b: i32 = 2
+    let f = try closure_in(mut space, fn [copy a, copy b](x: i32) -> i32 { return x + a + b })
+    return f(0)
+}
+
+fn main() -> !void {
+    let small = attempt(4) catch -1
+    let large = attempt(64) catch -2
+    print("small", small, "large", large)
+    return
+}

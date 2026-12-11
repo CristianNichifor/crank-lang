@@ -1,0 +1,3 @@
+// expect: E706
+const N: u8 = 250 + 6
+fn main() {}

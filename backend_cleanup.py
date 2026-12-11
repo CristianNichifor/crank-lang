@@ -144,6 +144,9 @@ class DestructionPlans:
             return DestructionPlan(ty, False)
         if ty.name in {'Ptr', 'MutPtr', 'NullablePtr', 'NullableMutPtr', 'CFn'}:
             return DestructionPlan(ty, False)  # raw and C function pointers own nothing
+        if ty.name == 'EnvPtr':
+            # The environment buffer, not its address, owns the captures.
+            return DestructionPlan(ty, False)
         raise ValueError(f'Unknown destruction type: {ty}')
 
 

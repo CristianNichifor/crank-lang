@@ -67,10 +67,29 @@ def install_io_imports(backend):
             needed.add("write_bytes" if name == "write_stdout" else "write_error")
             backend.intern_string("output write failed", node)
 
-    backend.io_imports = {name: backend.module.import_function("env", name, *signature)
-                          for name, signature in IMPORTS.items() if name in needed}
+    floats = sorted(int(ty.name[1:]) for ty in printed if ty.name in {"f32", "f64"})
+    # A build that can recompile (uni.py build) prints floats with the compiled
+    # core/format_float on every host, so no Direct Wasm module needs a host
+    # formatter; WASI hosts have none, so --wasi always does.
+    compiled = backend.float_formatter is not None or backend.can_recompile or getattr(backend, "wasi", False)
+    if floats and compiled:
+        if backend.float_formatter is None:
+            from direct_wasm import FloatFormatterRequired
+            raise FloatFormatterRequired()
+        # Floats print through the compiled core/format_float, not a host import.
+        needed.discard("number")
+
+    if getattr(backend, "wasi", False):
+        from wasi_target import install_wasi_io
+        backend.io_imports = install_wasi_io(backend, needed, main or backend.io_calls[0][1])
+    else:
+        backend.io_imports = {name: backend.module.import_function("env", name, *signature)
+                              for name, signature in IMPORTS.items() if name in needed}
     if "write" in needed:
         backend.write_import = backend.io_imports["write"]
+    if floats and compiled:
+        # After the imports: Wasm numbers imported functions first.
+        declare_float_writers(backend, floats, main or backend.io_calls[0][1])
 
     # Build printers while their punctuation can still enter the static pool.
     backend.printers = {
@@ -80,6 +99,47 @@ def install_io_imports(backend):
     for ty, node in printed.items():
         locals_, code = printer(backend, ty, node)
         backend.module.define_function(backend.printers[ty], locals_, code)
+
+
+def declare_float_writers(backend, widths, node):
+    """Reserve one writer per printed float width: writer(bits) prints its text.
+
+    Bodies come later (define_float_writers), once the formatter's function
+    index is known. The Buffer(u8) header and its FLOAT_TEXT_CAPACITY bytes
+    live in static data, which is safe because printing never re-enters
+    itself, and keeps float output free of allocation.
+    """
+    base, _ = backend.intern_string("\0" * (24 + FLOAT_TEXT_CAPACITY + 8) + "uni-float-text", node)
+    backend.float_buffer = (base + 7) & ~7
+    backend.float_writers = {
+        width: backend.module.declare_function(("i64" if width == 64 else "i32",), None)
+        for width in widths
+    }
+
+
+# The longest shortest-round-trip text is 24 bytes ("-2.2250738585072014e-308").
+FLOAT_TEXT_CAPACITY = 32
+
+
+def define_float_writers(backend):
+    buffer = backend.layouts.layout(Ty("buffer", Ty("u8")), "wasm32")
+    data, length, capacity = (buffer.offset(field) for field in ("data", "len", "capacity"))
+    base = const(backend.float_buffer, "i32")
+    text = const(backend.float_buffer + buffer.size, "i32")
+    for width, index in backend.float_writers.items():
+        name = backend.float_formatter[f"append_f{width}_bits"]
+        params, result = backend.signature(backend.ir.functions[name])
+        if params != ("i32", "i64" if width == 64 else "i32") or result != "i32":
+            raise AssertionError(f"{name} lost its internal-result ABI: {params} -> {result}")
+        code = (base + text + memory_op("i32.store", offset=data)
+                + base + const(0, "i64") + memory_op("i64.store", offset=length)
+                + base + const(FLOAT_TEXT_CAPACITY, "i64") + memory_op("i64.store", offset=capacity)
+                + base + local_get(0) + call(backend.functions[name])
+                # Only a full buffer fails, which the capacity rules out.
+                + OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
+                + text + base + memory_op("i64.load", offset=length) + OP["i32.wrap_i64"]
+                + call(backend.write_import))
+        backend.module.define_function(index, (), code)
 
 
 def text_write(backend, text, node):
@@ -107,6 +167,9 @@ def printer(backend, ty, node):
         return (), code + call(backend.write_import)
     if ty.name == "bool":
         return (), value + OP["if"] + BLOCK_VOID + text("true") + OP["else"] + text("false") + OP["end"]
+    if ty.name in {"f32", "f64"} and backend.float_writers:
+        bits = OP["i32.reinterpret_f32" if ty.name == "f32" else "i64.reinterpret_f64"]
+        return (), value + bits + call(backend.float_writers[int(ty.name[1:])])
     if ty.name in {"f32", "f64"}:
         if ty.name == "f32":
             value += OP["f64.promote_f32"]

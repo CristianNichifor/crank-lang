@@ -32,7 +32,7 @@ parameter    = ["comptime"] identifier ":" ["mut"] type ;
 test         = "test" string block ;
 type         = identifier | "[" affine-integer "]" type | "[]" type | "!" type
              | "Buffer" "(" type ")" | identifier "(" type {"," type} ")"
-             | "fn" "(" [type {"," type}] ")" ["->" type] ;
+             | ["own"] "fn" "(" [type {"," type}] ")" ["->" type] ;
 block        = "{" { statement [";"] } "}" ;
 statement    = ("let" | "mut") identifier [":" type] "=" expression
              | lvalue assignment-op expression
@@ -45,7 +45,11 @@ statement    = ("let" | "mut") identifier [":" type] "=" expression
              | "with" identifier "=" expression block
              | "defer" call
              | "break" | "continue" | expression ;
-match-arm    = identifier "." identifier ["(" identifier ")"] block ;
+match-arm    = identifier "." identifier ["(" (identifier | variant-pattern) ")"] block
+             | match-literal [".." "=" match-literal] block
+             | "_" block ;
+match-literal = ["-"] integer | "true" | "false" ;
+variant-pattern = identifier "." identifier ["(" identifier ")"] ;
 ```
 
 Arrays use `[N]T { elements }`; records use `Name { field: value }`. Record
@@ -253,6 +257,37 @@ cleanup against the current backing. Intervening growth is allowed; moving a roo
 with a pending deferred use is rejected. A shortened prefix can therefore trap at
 cleanup. See [operational contract](docs/OPERATIONAL-CONTRACT.md).
 
+## Constants and type aliases
+
+`const NAME: T = expression` declares an immutable module constant. `T` is an
+integer type or `bool`; the initialiser uses literals, other constants and
+arithmetic, folded by the compiler with checked semantics, so a constant never
+fails at run time and emits no initialiser code. A reference reads as a literal
+of that value with the declared type `T` (so `let x = BIG` has type `T`, and
+a use where another type is expected is E103), and an integer constant,
+local or imported, is usable as an array length. Constants and aliases are private to their module
+unless declared with `export`; an importer names them in a selective import
+like any other export. Errors: E705 initialiser or type
+not constant, E706 overflow, division by zero or shift out of range, E707 cycle,
+E708 owning or capability type. A parameter, `let`, destructuring, `for` or
+match binding of the same name shadows a local or imported constant for the
+rest of its scope.
+
+A constant may also be a fixed-length array of an integer type or `bool`,
+written with an array initialiser: `const POW5: [4]u64 = [4]u64 { 1, 5, 25, 125 }`.
+Each element folds like a scalar constant. The table is read-only static data
+built once by the compiler (C `static const` storage natively and under Clang
+Wasm, a data segment in Direct Wasm, one shared tuple in the interpreter), so
+a reference never rebuilds it. `POW5[i]` is a load with the usual bounds rule:
+it traps when `i` is out of range and needs no check when the index is proven
+in range. A table can be copied into a local, passed as a read-only `[]T` view
+and exported; writing through it is E110, and using it where an integer
+constant is required (an array length, another constant's initialiser) is E705.
+
+`type Name = Existing` is a transparent alias: it introduces no new type
+identity and is substituted wherever it is named. A cyclic alias is E709.
+Distinct types stay records with one private field.
+
 ## Enums and exhaustive matching
 
 An enum declares one or more distinct variants, each with no payload or one typed
@@ -277,8 +312,18 @@ Constructors are `Message.Empty()` and `Message.Bytes(value)`. Unit constructors
 require empty parentheses; unit declarations and unit match patterns omit them.
 `match` is a statement and evaluates its scrutinee exactly once. Every variant of
 that enum must appear exactly once, qualified by its enum name. Missing, duplicate,
-and foreign variants are errors. There are no wildcard arms, guards, nested
-patterns, or match expressions. An exhaustive match whose every arm provably
+and foreign variants are errors, unless a single final wildcard arm `_ { ... }`
+covers the variants not named (E700 when it is repeated or not last); a match
+without it stays exhaustive, so adding a variant is still an error there. A
+match on an integer or `bool` scrutinee takes literal arms and inclusive
+integer ranges (`48..=57`), tested in source order. Arms must have the
+scrutinee type, be non-empty, lie inside its range and not overlap (E701), and
+must cover the type unless `_` is present (E702). Other scrutinee types,
+including `str`, are rejected (E704). A payload pattern may itself be one
+variant pattern (`Token.Operator(Op.Neg)`); arms sharing an outer variant form
+one inner match, exhaustive over the inner enum unless `_` is present, whose
+body then also runs for the inner variants left out. Deeper nesting is E703.
+There are no guards or match expressions. An exhaustive match whose every arm provably
 returns satisfies the enclosing function's return requirement.
 
 An enum copies by value only if none of its payload types contains an owner.
@@ -1052,7 +1097,102 @@ qualified and `value.method()` is not a call through a field.
 Capturing closures are a later slice: they need an environment record whose
 ownership and lifetime follow the existing value rules, a two-word value
 (code, environment) and a decision on allocation authority for escaping
-environments; none of that is in this slice.
+environments; none of that is in this slice. The decisions are in
+[docs/CLOSURES-DESIGN.md](docs/CLOSURES-DESIGN.md).
+
+## Closures (slice 1: non-escaping literals)
+
+`fn [mode name, ...](p: P, ...) -> R { body }` is a closure literal. Its
+capture list is always written (`[]` for none); a capture is `copy x` (the
+value at creation), `ref x` (a read-only borrow of the enclosing place) or
+`mut x` (an exclusive borrow, passed as an explicit `mut` argument). `copy`
+and `ref` captures are read-only inside the body. `ref fn(P...) -> R` is a parameter
+type: a borrowed callable that the callee may call or pass on to another
+`ref fn` parameter, never store or return.
+
+- A literal is allowed only as an argument to a `ref fn` parameter of a
+  named function (E233); a named top-level function is also accepted there.
+- Captures are checked as extra arguments of that call, so the argument
+  overlap rule (E112) covers them.
+- Each literal specialises the callee: its body becomes a function whose
+  leading parameters are the captures, the callee is cloned with the
+  `ref fn` parameter replaced by those captures, and `f(x)` in the clone is
+  a direct call. The environment is the call's own arguments: no allocation
+  and no indirect call. A `ref` capture of a number or `bool` is passed by
+  value, since the borrow already forbids writes during the call.
+- Unlike thin `fn` values (E711), a `ref fn` type may take and return any
+  value type, including records, slices and `!T`, since every call is direct.
+- `try` in the body returns from the closure.
+- A `ref fn` parameter passed on to another `ref fn` parameter becomes, in
+  each specialisation, a literal with the same captures that calls the
+  original target, so the next callee is specialised in turn.
+- E229: the body uses an enclosing local it did not capture. E232: `move`
+  capture (escaping slice), or `copy` of an owner. E234: parameters or
+  result differ from the `ref fn` type. E235: duplicate capture, capture of a
+  non-local, or a parameter shadowing a capture.
+
+## Escaping closures (`own fn`)
+
+`own fn(P1, ..., Pn) -> R` is an owning, escaping callable. It is created
+only by `closure_in(space, literal)`, which charges the environment to the
+named `Arena` and is fallible, so the creating line carries `try`:
+
+```
+fn make_adder(space: mut Arena, k: i32) -> !own fn(i32) -> i32 {
+    return try closure_in(mut space, fn [copy k](x: i32) -> i32 { return x + k })
+}
+```
+
+- A closure literal is `fn [captures](params) -> R { body }`; every
+  enclosing local the body reads is listed (E229).
+- Escaping captures are `copy x` (a copy of a non-owner) or `move x` (the
+  environment takes the owner and the source binding is consumed). `ref` and
+  `mut` captures cannot escape, and `copy` of an owner or `move` of a
+  non-owner is E232. Duplicate captures, captures of non-locals and
+  parameters shadowing a capture are E235.
+- A literal anywhere other than the last argument of `closure_in` or a
+  `ref fn` argument is E233 (one code for every stray literal); `closure_in`
+  with a first argument that is not an `Arena` is E231.
+- An `own fn` local or parameter is called with ordinary call syntax
+  `f(x)`; a `ref own fn` parameter borrows one. Values move like any owner,
+  can be returned and stored in record fields; a field is read into a local
+  before it is called.
+- Inside the body, `copy` captures are immutable values and `move` captures
+  are read through a borrow of the environment. The body is checked as its
+  own function: `try` returns from the closure, and it may create and call
+  further escaping closures.
+- An `own fn` is an owner: a plain use that would copy it is E160 (write
+  `move f`, `ref f`, or pass it to a `ref` parameter), and it can be
+  captured only with `move`.
+- Drop: the environment drops its `move` captures exactly once, in capture
+  order, when the last owner of the value goes out of scope.
+
+Lowering is done on the checked source tree, so every backend sees ordinary
+records, enums, arena buffers, `match` and direct calls and no backend has
+closure-specific code. The value is a code word and an environment handle:
+each `own fn` signature becomes an enum whose tag selects the closure
+literal and whose payload is a one-element `Buffer` of the literal's
+environment record, reserved from the `closure_in` arena, so the value's
+size does not depend on any environment. Each body is a function taking the
+captures before its parameters; each creation reserves and fills the
+environment and builds the variant; each call dispatches on the code word
+and calls the body directly. A whole-program flow pass finds the literals
+that can reach each call site (through bindings, moves, returns, `own fn`
+parameters and record fields); a site reached by at most four calls a dispatcher that
+handles only those directly, so one literal costs a tag compare and an
+inlinable call. The checker runs a probe pass and a check of the rewritten
+program only when the program uses `closure_in` or `own fn`; other programs
+are checked once and compile unchanged.
+
+- Origin: an `own fn` local's origin is every arena named in its
+  initialiser (the `closure_in` arena, or an `Arena` argument of the call
+  that returned it). A call through it after `arena_reset` of an origin, in
+  source order within the function, is E230.
+
+Not yet enforced: E230 across branches and loops is approximated by source
+order, and an arena moved or destroyed (rather than reset) is not tracked;
+the environment is an arena-rooted buffer, so arena provenance (reset and
+destruction with live dependent owners) still rejects a dangling environment.
 
 ## Concrete generic data
 
@@ -1216,6 +1356,61 @@ to direct calls; `key_policy_check(P,K)` becomes constant true after validation.
 Invalid registrations/type pairing report E184, forbidden transitive policy
 effects E185. Hash/equality laws remain a documented caller obligation.
 See docs/KEY-POLICIES.md. Owning-key readonly borrowing is not provided yet.
+
+## Structured tasks (slice C1)
+
+Slice C1 of [docs/CONCURRENCY-DESIGN.md](docs/CONCURRENCY-DESIGN.md) runs
+tasks under the sequential executor (strategy A): a task runs to completion
+at its `spawn`, on the caller's stack.
+
+```
+try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
+    let a = try spawn tasks, checksum(left)
+    let b = try spawn tasks, checksum(right)
+    total = try task.join(move a)
+}
+```
+
+- `task_scope` is error-valued and is written `try task_scope` (E306).
+  `return`, `break` and `continue` cannot leave the block (E307).
+- `spawn scope, f(args)` takes a direct call to a named function (E301)
+  that declares no `using` (E302), inside the block of the scope it names
+  (E300). The handle has the layout of the function's `!T` result.
+- `task.join(move handle)` is the only use of a handle, and `spawn` the
+  only use of a scope name (E303). At the closing brace the tasks not
+  joined explicitly are joined in spawn order and the first error is the
+  scope's result; an error leaving the body propagates at its own `try`.
+- `task.Policy.fail_fast`: after a task fails, a later `spawn` of the
+  scope does not call its function and its handle holds `task cancelled`.
+  `task.Policy.join_all` runs every task.
+
+`task_forms.py` rewrites the forms into existing statements before
+checking, so no backend has a task node and a program without the forms
+never loads the module. Limits of this slice, each rejected with E309: the
+executor must be `task.sequential()`; a task is bound with `let` and
+joined at the top level of its block; a spawn names the innermost scope; the
+spawned function has no `comptime` parameter. `task` is a compiler-known
+name here until `base:task` exists as a module (collection roots).
+
+## Cancellation tokens (slice C2)
+
+- `task.Cancel` is a copyable token. `let cancel = task.cancel_token(scope)`
+  at the top level of the scope's block (E309 elsewhere; E300 when the name
+  is not a task scope in lexical scope) reads the scope's flag at every use,
+  so a spawn passes the state current at that spawn.
+- `try task.check(cancel)` is an explicit cancellation point: it fails with
+  `task cancelled`, or `deadline exceeded` when a deadline set the flag.
+- `task.never_cancelled()` is a token that never reads cancelled; it needs
+  no scope.
+- Under `fail_fast` a failed task sets the flag, so a later spawn does not
+  start and a later `task.check` in the body fails with `task cancelled`
+  (rule 1: the body error wins). Under `join_all` the flag stays clear.
+- The token is the cancellation state (0 running, 1 cancelled, 2 deadline).
+  No form sets the deadline state yet: `time.cancel_after` needs the
+  `core:time` clock capability. `task.request_cancel` and
+  `task.scope_under` are not implemented.
+- A program that names no cancellation form compiles to the same C and
+  Direct Wasm as before this slice.
 
 ## Static traits
 

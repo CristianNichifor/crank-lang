@@ -1,0 +1,3 @@
+// expect: E702
+fn f(x: bool) { match x { true { } } }
+fn main() {}
