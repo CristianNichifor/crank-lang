@@ -307,9 +307,29 @@ class CBackend(NativeBoundsFacts):
         if cap: params.append(f"{self.ctype(Ty(cap))} *u_context __attribute__((unused))")
         linkage = "" if fn.value in self.external_functions else "static inline __attribute__((unused)) "
         if linkage and self.grows_storage(fn): linkage += "__attribute__((noinline)) "
+        elif linkage and self.borrowed_lookup(fn): linkage += "UNI_LOOKUP "
         result = self.ctype(fn.attrs['return'])
         if fn.value in self.internal_results: result = f"UNI_IRES({result})"
         return f"{linkage}{result} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
+    # IR nodes of the largest borrowed lookup that is always inlined.
+    LOOKUP_NODES = 96
+    def borrowed_lookup(self, fn):
+        # A small function returning a reference or view into its arguments
+        # (core.map get_ref, get_key_ref) is always inlined. Clang's budget
+        # weighs the out-of-line body: one more bounds check on a lookup
+        # (a key-buffer slice) tips it, and the caller then loses the key
+        # length it knows, so the hash and compare stay generic loops.
+        # Inlined, the reference needs no result struct either.
+        cache = self.__dict__.setdefault("_borrowed_lookup", {})
+        if fn.value not in cache:
+            from arena_provenance import walk
+            result = fn.attrs["return"]
+            if result.name == "error": result = result.elem
+            nodes = list(walk(fn))
+            cache[fn.value] = (result is not None and result.name in {"ref", "slice"}
+                               and len(nodes) <= self.LOOKUP_NODES
+                               and not self.reaches_itself(fn))
+        return cache[fn.value]
     def atomic_body(self, fn, signature):
         """Native C11 body of a base:atomic operation on the cell's storage, else None."""
         match = _ATOMIC_OPERATION.search(fn.value)
@@ -349,6 +369,18 @@ class CBackend(NativeBoundsFacts):
         # mark_unused_names may have annotated the signature line, so split the body itself.
         signature, _, plain = body.partition("\n")
         return f"{signature}\n#ifndef __wasm__\n{{ {atomic} }}\n#else\n{plain.lstrip(chr(10))}\n#endif"
+    def reaches_itself(self, fn):
+        # GCC rejects always_inline on any call cycle, mutual recursion included.
+        from arena_provenance import walk
+        seen, stack = set(), [fn.value]
+        while stack:
+            for n in walk(self.ir.functions[stack.pop()]):
+                if n.kind != "call": continue
+                callee = self.ir.call_parts(n)[0]
+                if callee == fn.value: return True
+                if callee in self.ir.functions and callee not in seen:
+                    seen.add(callee); stack.append(callee)
+        return False
     def single_call_functions(self):
         # Functions with exactly one call site in the IR, not calling
         # themselves and not kept out of line as growth paths. One unit
@@ -791,6 +823,14 @@ class CBackend(NativeBoundsFacts):
                 f"({self.ctype(ty)}){{" + ", ".join(f".f_{name}={self.adapt(v,self.ty(operand),types[name])}" for name, v, operand in zip(fields, values, operands)) + ("0" if not fields else "") + "}")
         if k == "slice":
             source = self.borrow(n.children[0])
+            count = self.counted_end(n.children[1], n.children[2])
+            if count is not None:
+                # s[a..a + k]: one check covers the addition and the bounds,
+                # since a + k <= len exactly when k <= len and a <= len - k.
+                start = self.expr(n.children[1])
+                length = self.expr(count)
+                self.line(f"if ({length} > {source}.len || {start} > {source}.len - {length}) uni_trap();")
+                return self.temporary(ty, f"({self.ctype(ty)}){{{start} ? {source}.data + {start} : {source}.data, {length}}}")
             start = self.expr(n.children[1])
             end = self.expr(n.children[2])
             self.line(f"uni_range((uni_i64){start}, (uni_i64){end}, {source}.len);")
@@ -851,6 +891,20 @@ class CBackend(NativeBoundsFacts):
             return self.temporary(ty, result)
         if k == "call": return self.call(n)
         self.fail(n, f"Unsupported typed IR expression {k}")
+    def counted_end(self, start, end):
+        """k when end is the checked usize sum start + k of a repeated pure start, else None."""
+        if not (end.kind == "binary" and end.value == "+" and id(end) not in self.call_count_sums
+                and self.ty(end) == Ty("usize")):
+            return None
+        def same(a, b):
+            if a.kind != b.kind or a.value != b.value or len(a.children) != len(b.children):
+                return False
+            if a.kind == "name":
+                return a.attrs.get("binding") is not None and a.attrs.get("binding") == b.attrs.get("binding")
+            if a.kind not in {"member", "deref", "literal"}:
+                return False
+            return all(same(x, y) for x, y in zip(a.children, b.children))
+        return end.children[1] if same(start, end.children[0]) else None
     def equal_values(self, a, left_type, b, right_type):
         if left_type.name == "error" and left_type != right_type:
             b = self.temporary(left_type, self.adapt(b, right_type, left_type))
@@ -861,10 +915,14 @@ class CBackend(NativeBoundsFacts):
             if byte_slices:
                 self.line("#ifndef __wasm__")
                 self.line('_Static_assert(sizeof(size_t) >= sizeof(uni_u64), "slice length does not fit size_t");')
+                self.line("#endif")
                 # Keys are mostly short: up to 16 bytes compare as two
-                # overlapping words inline instead of calling libc.
+                # overlapping words inline instead of calling memcmp. Wasm
+                # too: a key length known at the call site folds to one load
+                # pair, where a byte loop stays a loop. A wasm32 length fits
+                # its 32-bit size type, as every byte lies in linear memory.
                 self.line(f"if ({out} && {length} != 0) {{")
-                self.line(f"    const uni_u8 *uni_p = ({a}).data, *uni_q = ({b}).data; size_t uni_n = (size_t){length};")
+                self.line(f"    const uni_u8 *uni_p = ({a}).data, *uni_q = ({b}).data; __SIZE_TYPE__ uni_n = (__SIZE_TYPE__){length};")
                 self.line("    if (uni_n > 16) {")
                 self.line(f"        {out} = memcmp(uni_p, uni_q, uni_n) == 0;")
                 self.line("    } else if (uni_n >= 8) {")
@@ -881,7 +939,7 @@ class CBackend(NativeBoundsFacts):
                 self.line(f"        {out} = uni_p[0] == uni_q[0] && uni_p[uni_n >> 1] == uni_q[uni_n >> 1] && uni_p[uni_n - 1] == uni_q[uni_n - 1];")
                 self.line("    }")
                 self.line("}")
-                self.line("#else")
+                return out
             index = self.fresh("eq")
             self.line(f"for (uni_u64 {index}=0; {out} && {self.below(index, length)}; ++{index}) {{")
             self.indent += 1
@@ -889,8 +947,6 @@ class CBackend(NativeBoundsFacts):
                                      f"{b}.data[{index}]", right_type.elem)
             self.line(f"{out} = {test};")
             self.indent -= 1; self.line("}")
-            if byte_slices:
-                self.line("#endif")
             return out
         return self.equal(a,b,left_type)
 
