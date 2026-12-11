@@ -131,40 +131,40 @@ ALLOCATION_FAILED = (1, b'allocation failed\n')
 
 # Exact stdout/status pinned from the reference interpreter when the corpus was written.
 GROWABLE = [
-    ('examples/storage-collections.uni', b'123\n'),
-    ('examples/owning-rows.uni',
+    ('examples/storage-collections.crk', b'123\n'),
+    ('examples/owning-rows.crk',
      b'rows 3 capacity 4 live 4\npass 1 score 40\npass 2 score 40\nfull, live 0\n'
      b'popped live 4\npopped group cells 3 name 7\nremaining rows 1 capacity 4\n'),
-    ('examples/record-destructure.uni',
+    ('examples/record-destructure.crk',
      b'bytes 4 live 1\nsplit 17 live 0\nfailed, live 0\npair 3 4 99 live 0\n'),
-    ('examples/scoped-alias.uni',
+    ('examples/scoped-alias.crk',
      b'scalars 16\nnested 81 live 0\nrows 310 live 0\ndeferred 1007\n'),
-    ('examples/text-validate.uni',
+    ('examples/text-validate.crk',
      b'len 14 first 72 live 1\neq true false false\nrange error, live 1\nslice rejected, live 1\n'
      b'bytes rejected, live 1\nempty 0 true\nfrom_bytes 2 75\nround trip 14 0 live 1\n'),
-    ('examples/map-words.uni',
+    ('examples/map-words.crk',
      b'grow sum 1226 live 0\ncollisions sum 36 live 0\nduplicate, live same true\n'
      b'invalid key, live same true\nowning len 6 live 0\nempty 0\ntoo large\n'),
-    ('examples/config-report.uni', CONFIG_FILES),
-    ('examples/config-hashed-report.uni', CONFIG_FILES),
+    ('examples/config-report.crk', CONFIG_FILES),
+    ('examples/config-hashed-report.crk', CONFIG_FILES),
 ]
 # A fixed linear-memory ceiling (--wasm-memory-pages). Kept apart from the growable corpus.
 BOUNDED = [
-    ('examples/bounded-memory.uni', 2, [('__run', 0, b''), ('arena_probe', 7, b''), ('live', 0, b'')]),
+    ('examples/bounded-memory.crk', 2, [('__run', 0, b''), ('arena_probe', 7, b''), ('live', 0, b'')]),
 ]
-BOUNDED_OOM = ('examples/config-hashed-report.uni', 6)
+BOUNDED_OOM = ('examples/config-hashed-report.crk', 6)
 FOUNDATIONS = [
-    ('tests/pass/fixed-region.uni', b'47\n', 47),
-    ('tests/pass/key-policy.uni', b'38\n', 38),
-    ('tests/pass/allocator-authority.uni', b'43\n', 43),
-    ('examples/owning-key-policies.uni', b'42\n', 42),
+    ('tests/pass/fixed-region.crk', b'47\n', 47),
+    ('tests/pass/key-policy.crk', b'38\n', 38),
+    ('tests/pass/allocator-authority.crk', b'43\n', 43),
+    ('examples/owning-key-policies.crk', b'42\n', 42),
 ]
 # Read-only descriptors/results use the existing internal ABI. These examples
 # assert zero live allocations before emitting their exact CLI output.
 READONLY = [
-    ('examples/readonly-views.uni', b'readonly 42\n'),
-    ('examples/borrowed-lookup.uni', b'borrowed lookup 5\n'),
-    ('examples/owning-slices.uni', b'owning slices 9\n'),
+    ('examples/readonly-views.crk', b'readonly 42\n'),
+    ('examples/borrowed-lookup.crk', b'borrowed lookup 5\n'),
+    ('examples/owning-slices.crk', b'owning slices 9\n'),
 ]
 READONLY_INPUT = bytes(range(256)) * 3
 READONLY_INPUT_OUTPUT = b'readonly input 768 32399\n'
@@ -233,7 +233,7 @@ def big_config():
 
 
 def build(root, source, backend, out, pages=None, profile=None):
-    command = [sys.executable, str(root / 'uni.py'), 'build', str(source),
+    command = [sys.executable, str(root / 'crank'), 'build', str(source),
                '--target', 'wasm', '--wasm-backend', backend, '-o', str(out)]
     if backend == 'clang' and profile != 'freestanding':
         command.append('--release')
@@ -273,7 +273,7 @@ def main():
     root, dest = args.compiler_root.resolve(), args.output_dir.resolve()
     if (dest / 'report.json').exists():
         raise SystemExit(f'{dest} already holds evidence; choose a fresh --output-dir')
-    sources = sorted(root.glob('*.py')) + sorted((root / 'core').glob('*.uni')) + sorted(root.glob('c_*runtime*.h'))
+    sources = sorted(root.glob('*.py')) + sorted((root / 'core').glob('*.crk')) + sorted(root.glob('c_*runtime*.h'))
     sources += [root / 'scripts/check_wasmtime.py', root / 'docs/PORTABILITY.md']
     sources += [root / name for name, _ in GROWABLE] + [root / name for name, _, _ in BOUNDED]
     sources += [root / name for name, _, _ in FOUNDATIONS]
@@ -366,7 +366,7 @@ def main():
             for source, expected in READONLY:
                 run_group('readonly', backend, source, None,
                           [('__run', b'', (0, expected))])
-            fixture = dest / 'readonly-input.uni'
+            fixture = dest / 'readonly-input.crk'
             fixture.parent.mkdir(parents=True, exist_ok=True)
             fixture.write_text(READONLY_INPUT_SOURCE)
             evidence['readonly_input_source_sha256'] = sha(fixture)
@@ -377,7 +377,7 @@ def main():
                        ('__run', READONLY_INPUT, (0, READONLY_INPUT_OUTPUT)),
                        ('live', b'', (0, b''))])
         if 'fixed-region' in selected:
-            fixture = dest / 'fixed-region-nested.uni'
+            fixture = dest / 'fixed-region-nested.crk'
             fixture.parent.mkdir(parents=True, exist_ok=True)
             fixture.write_text(FIXED_NESTED_SOURCE)
             evidence['fixed_region_source_sha256'] = sha(fixture)
@@ -387,7 +387,7 @@ def main():
     # Fresh-instance trap parity: one trapping call per instance; nothing runs after a trap.
     trap_dir = dest / 'trap'
     trap_dir.mkdir(parents=True, exist_ok=True)
-    trap_source = trap_dir / 'trap.uni'
+    trap_source = trap_dir / 'trap.crk'
     trap_source.write_text(TRAP_SOURCE)
     evidence['trap_source_sha256'] = sha(trap_source)
     for backend in (('direct', 'clang') if 'trap' in selected else ()):
@@ -409,7 +409,7 @@ def main():
                           'input_sha256':digest(b''),'round':0,'args':[3]})
         else:
             raise AssertionError((backend, 'out-of-bounds index did not trap'))
-        evidence['variants'].append({'group': 'trap', 'backend': backend, 'source': 'trap.uni',
+        evidence['variants'].append({'group': 'trap', 'backend': backend, 'source': 'trap.crk',
                                      'command': command, 'sha256': sha(out / 'module.wasm'),
                                      'checked_calls': 3, 'calls': calls,
                                      'trap_code': 'UNREACHABLE'})

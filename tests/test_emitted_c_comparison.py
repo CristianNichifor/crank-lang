@@ -23,7 +23,7 @@ def emitted_receipt(config, *, measured=False, hits=(0, 2, 1)):
         sample = {
             'scenario': scenario,
             'duration_ns': index + 10 if measured else None,
-            'sources': {'worker0.uni': str(index if index != 1 else 0)},
+            'sources': {'worker0.crk': str(index if index != 1 else 0)},
         }
         if not (artifact_only and config['arm'] == candidate_arm):
             sample['emission_counters'] = {
@@ -152,7 +152,7 @@ class EmittedCComparisonTests(unittest.TestCase):
             script.write_text(textwrap.dedent('''
                 from pathlib import Path
                 from emitted_c import CEmissionSession
-                path = Path(__file__).with_name('main.uni')
+                path = Path(__file__).with_name('main.crk')
                 path.write_text('fn leaf(x:i32)->i32 { return x+1 }\\n'
                                 'fn main()->i32 { return leaf(40) }\\n')
                 session = CEmissionSession()

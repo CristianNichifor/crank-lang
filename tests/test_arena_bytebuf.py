@@ -16,7 +16,7 @@ class ArenaByteBufTests(unittest.TestCase):
 
     def compile(self, source):
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'probe.uni'
+            path = Path(directory) / 'probe.crk'
             path.write_text(source)
             return checked(path)
 

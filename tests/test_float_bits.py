@@ -19,19 +19,19 @@ EXPECTED.append(str(struct.unpack("<I", struct.pack("<f", 1.5))[0]))
 class FloatBitsTests(unittest.TestCase):
     def test_every_backend_returns_the_encoding(self):
         with tempfile.TemporaryDirectory() as directory:
-            source = Path(directory) / "bits.uni"
+            source = Path(directory) / "bits.crk"
             source.write_text(PROGRAM)
             for backend in ("interpreter", "native", "wasm", "direct-wasm"):
                 with self.subTest(backend=backend):
-                    result = subprocess.run([sys.executable, str(ROOT / "uni.py"), "run", "--backend", backend, str(source)],
+                    result = subprocess.run([sys.executable, str(ROOT / "crank"), "run", "--backend", backend, str(source)],
                                             capture_output=True, text=True, check=True, timeout=300)
                     self.assertEqual(result.stdout.splitlines()[:4], EXPECTED)
 
     def test_rejects_a_non_float_operand(self):
         with tempfile.TemporaryDirectory() as directory:
-            source = Path(directory) / "bad.uni"
+            source = Path(directory) / "bad.crk"
             source.write_text("fn main() -> void {\n    print(f64_to_bits(1 as u64))\n    return\n}\n")
-            result = subprocess.run([sys.executable, str(ROOT / "uni.py"), "run", str(source)],
+            result = subprocess.run([sys.executable, str(ROOT / "crank"), "run", str(source)],
                                     capture_output=True, text=True, timeout=300)
             self.assertNotEqual(result.returncode, 0)
 

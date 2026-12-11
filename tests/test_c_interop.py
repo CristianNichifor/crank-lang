@@ -77,12 +77,12 @@ class LayoutTest(unittest.TestCase):
 class LayoutConstantTest(unittest.TestCase):
     def test_size_and_align_fold_to_the_c_layout(self):
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / 'main.uni'
+            path = Path(folder) / 'main.crk'
             path.write_text('import \"base:c\"\n\n'
                             'extern \"C\" type Header { tag: u32, flags: u8, len: u64 }\n\n'
                             'fn main() {\n    print(c.size_of(Header))\n    print(c.align_of(Header))\n'
                             '    print(c.size_of(Ptr(Header)))\n}\n')
-            result = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', path],
+            result = subprocess.run([sys.executable, ROOT / 'crank', 'run', path],
                                     capture_output=True, text=True, timeout=60)
         self.assertEqual(result.stdout.split()[:3], ['16', '8', '8'], result.stderr)
 
@@ -94,10 +94,10 @@ class NativeCallbackTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
         (root / 'foreign.c').write_text(c_source)
-        (root / 'main.uni').write_text(program)
+        (root / 'main.crk').write_text(program)
         subprocess.run([CLANG, '-std=c11', '-fPIC', '-c', root / 'foreign.c', '-o', root / 'foreign.o'], check=True)
-        subprocess.run([sys.executable, ROOT / 'uni.py', 'build', '--target', 'native',
-                        '--foreign-object', root / 'foreign.o', '-o', root / 'out', root / 'main.uni'],
+        subprocess.run([sys.executable, ROOT / 'crank', 'build', '--target', 'native',
+                        '--foreign-object', root / 'foreign.o', '-o', root / 'out', root / 'main.crk'],
                        check=True, capture_output=True, text=True)
         return root / 'out'
 
@@ -505,12 +505,12 @@ class ForeignHeaderProbeTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
         (root / 'foreign.c').write_text(HEADER_PROBE_C)
-        (root / 'main.uni').write_text(RECORD_RESULT_PROGRAM)
+        (root / 'main.crk').write_text(RECORD_RESULT_PROGRAM)
         (root / 'point.h').write_text(header)
         subprocess.run([CLANG, '-std=c11', '-fPIC', '-c', root / 'foreign.c', '-o', root / 'foreign.o'], check=True)
-        return subprocess.run([sys.executable, ROOT / 'uni.py', 'build', '--target', 'native',
+        return subprocess.run([sys.executable, ROOT / 'crank', 'build', '--target', 'native',
                                '--foreign-object', root / 'foreign.o', '--foreign-header', root / 'point.h',
-                               '-o', root / 'out', root / 'main.uni'], capture_output=True, text=True)
+                               '-o', root / 'out', root / 'main.crk'], capture_output=True, text=True)
 
     def test_matching_header_builds(self):
         result = self.build('struct Point { double x; double y; };\nstruct Point make_point(double x);\n')

@@ -82,7 +82,7 @@ overloading; the last is decision D1-1 in DESIGN-ORDER.md section 5).
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
-| Type parameters have no bounds; type-dependent operations are checked only after substitution | Addressed by #85 (SPEC.md:1478 Static traits: `trait`, `impl`, `where T: Ord`); `core.sort` (#128) is the first library written on a bound (`core/sort.uni`, `where T: Ord`), which meets the generic-sort entry condition | `docs/design-traits` section 2; `feat/traits-1`, `feat/traits-2` | E3 (met for sort) |
+| Type parameters have no bounds; type-dependent operations are checked only after substitution | Addressed by #85 (SPEC.md:1478 Static traits: `trait`, `impl`, `where T: Ord`); `core.sort` (#128) is the first library written on a bound (`core/sort.crk`, `where T: Ord`), which meets the generic-sort entry condition | `docs/design-traits` section 2; `feat/traits-1`, `feat/traits-2` | E3 (met for sort) |
 | Function values and closures: dynamic dispatch and trait-object calls remain | Function values, non-escaping closures and escaping `own fn` closures built with `closure_in` landed in #121 (SPEC.md:1111-1230, docs/CLOSURES-DESIGN.md) | `docs/design-traits` section 3; `feat/closures-s1b`, `feat/closures-env-ptr` (merged by #121) | X3 (met for function values) |
 | No dynamic dispatch | same | `docs/design-traits` (`dyn`, lock 3) | L |
 | Hard limit of 256 function specializations and 256 data instances per compilation | SPEC.md:97-98, SPEC.md:769 | D1-4: specialise always, revisit with counts | X6 (the self-hosted compiler is the first program that can hit it) |
@@ -117,7 +117,7 @@ overloading; the last is decision D1-1 in DESIGN-ORDER.md section 5).
 | `match` is a statement over one enum: no wildcard, guard, nested pattern, literal pattern or match expression | SPEC.md:275-278; `match-arm` (SPEC.md:47) | **NONE** (4.1) | E6 (a parser and checker written in Crank are match-heavy), X3 preferred |
 | `if` is a statement; no expression form | SPEC.md:39 | **NONE** (4.1) | L |
 | No labelled `break`/`continue` | bare keywords (SPEC.md:46); docs/ITERATION.md adds no label | `docs/ITERATION.md`; `feat/iteration`; flagged in Q2 | X3 |
-| `for` over built-in sequences and library iterators; no ranges as values | #122 (`feat/generic-for-mut`) added generic and `mut` iteration, mut returns and place functions (`base/iter.uni`, `core/code_points.uni`; docs/ITERATION.md); #133 binds read-only buffer loops over plain records in place. "Owning-element iteration is limited" (SPEC.md:178) | `docs/ITERATION.md`; `feat/iteration`, `feat/generic-for-mut` (merged by #122) | X3 (library iterators met) |
+| `for` over built-in sequences and library iterators; no ranges as values | #122 (`feat/generic-for-mut`) added generic and `mut` iteration, mut returns and place functions (`base/iter.crk`, `core/code_points.crk`; docs/ITERATION.md); #133 binds read-only buffer loops over plain records in place. "Owning-element iteration is limited" (SPEC.md:178) | `docs/ITERATION.md`; `feat/iteration`, `feat/generic-for-mut` (merged by #122) | X3 (library iterators met) |
 | `defer` takes only a void call, cannot `try`, cannot transfer an owner; no error-path-only form | SPEC.md:401-402 | `docs/CLEANUP-DESIGN.md`, `feat/cleanup-s1` (not merged) | X2 (capability tokens need a close that can fail) |
 | Return analysis is syntactic and conservative over loops | SPEC.md:65-66 | none needed; recorded limit | L |
 
@@ -126,20 +126,20 @@ overloading; the last is decision D1-1 in DESIGN-ORDER.md section 5).
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
 | Imports are selective only, with a bundled `core.*` fallback | SPEC.md:52-53, SPEC.md:528 | `feat/collections` (docs/COLLECTIONS.md: `base:`, `core:`, `vendor:`, qualified imports, E290-E295) | E3 |
-| No named collection roots from the CLI or a config file | no such flag in uni.py:200-255 | `feat/collections` | E3 |
+| No named collection roots from the CLI or a config file | no such flag in crank.py:200-255 | `feat/collections` | E3 |
 | Record fields are public by default while declarations are private by default | SPEC.md:542 | **NONE**; kept as is (Q3) | R |
 | No directory modules or re-exports | one file is one module (SPEC.md:528-532) | `feat/collections` (optional directory re-exports) | X3 |
-| No conditional compilation by target or profile | only CLI `--profile` (uni.py:213) | **NONE** (4.7) | X5 |
+| No conditional compilation by target or profile | only CLI `--profile` (crank.py:213) | **NONE** (4.7) | X5 |
 
 ### 3.7 Text
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
-| No validated text type | `core.text.Text` exists (`core/text.uni`: `from_slice`, `from_bytes` validate); `bytes(s)` and `view(s)` give a read-only `[]u8` over a `str` (#130, SPEC.md:127-145) | `docs/design-stdlib` (`core.str`, D3.7); `docs/TEXT.md` | E3 (met in `core.text`) |
+| No validated text type | `core.text.Text` exists (`core/text.crk`: `from_slice`, `from_bytes` validate); `bytes(s)` and `view(s)` give a read-only `[]u8` over a `str` (#130, SPEC.md:127-145) | `docs/design-stdlib` (`core.str`, D3.7); `docs/TEXT.md` | E3 (met in `core.text`) |
 | `str` cannot be stored in buffers | "Strings, slices, errors ... are excluded" (SPEC.md:136-137) | `docs/design-stdlib`; `docs/design-handles` | E3 |
 | No general formatting; `print` takes one supported value | `print` unchanged. `core.format_float` prints shortest round-trip `f64` and `f32` (#121, Ryu tables in `c_float_ryu.h`); no format strings | `docs/TEXT-FORMAT-DESIGN.md`; `feat/format-f1`, `feat/format-f2`, `feat/float-format` | E3 |
-| No character or code-point type, no string escapes beyond JSON | Code points are walked by a library iterator, `core.code_points.CodePoints` over a `Text` (`core/code_points.uni`, merged by #122; #126 made its step cheaper); there is still no scalar `char` type | `docs/TEXT-FORMAT-DESIGN.md` should own the type | X3 (iteration met) |
-| No interning | `core/text_intern.uni` merged by #116 | `docs/design-stdlib` (`core.intern`); `feat/text-intern` (merged by #116) | X3 (met) |
+| No character or code-point type, no string escapes beyond JSON | Code points are walked by a library iterator, `core.code_points.CodePoints` over a `Text` (`core/code_points.crk`, merged by #122; #126 made its step cheaper); there is still no scalar `char` type | `docs/TEXT-FORMAT-DESIGN.md` should own the type | X3 (iteration met) |
+| No interning | `core/text_intern.crk` merged by #116 | `docs/design-stdlib` (`core.intern`); `feat/text-intern` (merged by #116) | X3 (met) |
 
 ### 3.8 Numerics
 
@@ -148,7 +148,7 @@ overloading; the last is decision D1-1 in DESIGN-ORDER.md section 5).
 | Wrapping arithmetic only for `u64` add and multiply | SPEC.md:150-152 still says so. Code on dev has more: `INT_BINARY_INTRINSICS` in `frontend.py` lists `int.wrapping_add/sub/mul`, `rotate_left/right`, `wrapping_shift_left`, `saturating_*`, `floor_div/rem` and `checked_*` (numeric intrinsics carried by #121 and #122 `feat/kernel-k4`); no SPEC text or `docs/NUMERICS-DESIGN.md` update yet | `docs/NUMERICS-DESIGN.md`; `feat/numerics-n1` | X3 (SPEC text open) |
 | No saturating or overflow-reporting forms | `int.saturating_*` and `int.checked_*` are in `INT_BINARY_INTRINSICS` (`frontend.py`, #121/#122); not yet in SPEC.md | `docs/NUMERICS-DESIGN.md` | X3 (SPEC text open) |
 | No bit intrinsics (count, byte swap); rotate exists | `int.rotate_left/right` in `frontend.py` (#121/#122); count and byte swap not found in `frontend.py`; two little-endian loads (SPEC.md:153-156) | `docs/NUMERICS-DESIGN.md` | X3 |
-| No 128-bit integers, no SIMD; atomics exist single-threaded | `base:atomic` (`base/atomic.uni`: `Cell(T)`, `Order` with acquire, release and acq_rel needing `unsafe`, E763-E764) merged by #122; native lowers to `__atomic` builtins. 128-bit and SIMD still absent from `NUMBERS` (`frontend.py:248`) | `docs/ATOMICS-DESIGN.md`; `feat/atomics-s1`, `feat/atomics-s2` (merged by #122); numerics for the rest | L (SIMD: Q4) |
+| No 128-bit integers, no SIMD; atomics exist single-threaded | `base:atomic` (`base/atomic.crk`: `Cell(T)`, `Order` with acquire, release and acq_rel needing `unsafe`, E763-E764) merged by #122; native lowers to `__atomic` builtins. 128-bit and SIMD still absent from `NUMBERS` (`frontend.py:248`) | `docs/ATOMICS-DESIGN.md`; `feat/atomics-s1`, `feat/atomics-s2` (merged by #122); numerics for the rest | L (SIMD: Q4) |
 | Float maths library (beyond IEEE operators); float formatting exists | Float printing: `core.format_float` (#121). nbody uses a `sqrt` domain check and float facts (#128: `float_facts.py`). No wider maths library | `docs/NUMERICS-DESIGN.md`, `docs/TEXT-FORMAT-DESIGN.md` | X3 (formatting met) |
 | Shifts are checked multiplications | SPEC.md:567-568; `int.wrapping_shift_left` exists in `frontend.py` | `docs/NUMERICS-DESIGN.md` | L |
 
@@ -176,33 +176,33 @@ overloading; the last is decision D1-1 in DESIGN-ORDER.md section 5).
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
-| No formatter | commands are run, check, test, ast, tokens, ir, effects, build, call, verify, profile, demo, play, playground (uni.py:203, 210-254) | `docs/design-tooling` section 2; `feat/formatter` | E6 |
+| No formatter | commands are run, check, test, ast, tokens, ir, effects, build, call, verify, profile, demo, play, playground (crank.py:203, 210-254) | `docs/design-tooling` section 2; `feat/formatter` | E6 |
 | No language server | same | `docs/design-tooling` section 1 | R |
 | No debug information | "no ... custom native debug backend" (SPEC.md:589) | `docs/design-tooling` section 4 | R |
 | No documentation generator or doc comments | comments are `//` only (SPEC.md:51) | `docs/design-tooling` section 5 | R |
 | No optimisation pipeline of its own | "no SSA optimization pipeline" (SPEC.md:589) | none; clang and the Direct Wasm peepholes carry it | L |
 | No source-level trap location in release builds | not specified | **NONE** (4.6) | R |
 | No performance hints (loop-invariant calls, arena allocation on every loop iteration, large value copies in loops) | diagnostics are E and W codes only; no lint command | **NONE**; warnings only, never a change in behaviour; would use the effects analysis and the JSON diagnostics of docs/TOOLING-DESIGN.md | L |
-| No compiler-throughput gate | opt-in phase profiles (docs/COMPILER-PROFILE.md); the cachegrind gate covers runtime benchmarks only | **NONE**; instructions per source line for `uni.py check` on docs/COMPILER-WORKLOAD.md, count-gated like the benchmarks, no wall-time gate | R |
+| No compiler-throughput gate | opt-in phase profiles (docs/COMPILER-PROFILE.md); the cachegrind gate covers runtime benchmarks only | **NONE**; instructions per source line for `crank check` on docs/COMPILER-WORKLOAD.md, count-gated like the benchmarks, no wall-time gate | R |
 
 ### 3.12 Testing
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
-| `test "name" { }` blocks exist with `uni.py test --backend all` | SPEC.md:31; uni.py:203-209. #130 added test blocks to every `tests/pass` fixture and `uni.py` now reports `no tests: <file> declares no test blocks` instead of 0/0 (`uni.py:100-101`) | exists | not a gap |
-| No test selection, no expected-failure or expected-trap test, no per-test allocator or capability injection | none in uni.py:203-209 | **NONE** (4.8) | X3 |
+| `test "name" { }` blocks exist with `crank test --backend all` | SPEC.md:31; crank.py:203-209. #130 added test blocks to every `tests/pass` fixture and `crank` now reports `no tests: <file> declares no test blocks` instead of 0/0 (`crank.py:100-101`) | exists | not a gap |
+| No test selection, no expected-failure or expected-trap test, no per-test allocator or capability injection | none in crank.py:203-209 | **NONE** (4.8) | X3 |
 | No fuzzing or benchmarks for user code | `fuzz_differential.py` fuzzes the compiler, not user programs (fuzz_differential.py:1-9) | **NONE** (4.8) | R |
 | No coverage | none | **NONE** (4.8) | L |
-| Interpreter step budget is the only runaway guard | R001 (runtime.py:225); `--steps` (uni.py:207) | **NONE** (4.8: per-test budget) | X3 |
+| Interpreter step budget is the only runaway guard | R001 (runtime.py:225); `--steps` (crank.py:207) | **NONE** (4.8: per-test budget) | X3 |
 
 ### 3.13 Build and packages
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
-| No package manifest, lockfile or dependency resolution | `build` compiles one complete program (uni.py:210) | `docs/design-tooling` section 3 (E801-E805); `docs/tooling-design` is the only artefact | X6 |
+| No package manifest, lockfile or dependency resolution | `build` compiles one complete program (crank.py:210) | `docs/design-tooling` section 3 (E801-E805); `docs/tooling-design` is the only artefact | X6 |
 | No separate compilation as a user-visible unit | whole-program typed IR (SPEC.md:557) | `docs/design-tooling`; `docs/COLLECTIONS.md` "Module identity and cache impact" | L |
 | No cross-compilation or target list | native64 and wasm32 layouts only (SPEC.md:559-562) | **NONE** (4.7) | R |
-| Release flags are CLI-only | `--release`, `--target-cpu`, `--native-lto` (`uni.py:261`; `auto` picks thin LTO, #121) | `docs/tooling-design` | R |
+| Release flags are CLI-only | `--release`, `--target-cpu`, `--native-lto` (`crank.py:261`; `auto` picks thin LTO, #121) | `docs/tooling-design` | R |
 | Compiler is Python | ROADMAP.md:68 | `docs/design-tooling` section 6 | X6 |
 
 ### 3.14 Stability
@@ -226,7 +226,7 @@ as of `origin/dev` 26269ac, 2026-12-11.
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
 | Distinct newtypes | Only the one-private-field record convention (4.4, SPEC.md:542-546); no `distinct` form | `docs/DISTINCT-TYPES-DESIGN.md` (proposal; replaces the 4.4 convention) | E3 (raised from L) |
-| Enforced capability effects | `function_effects.py` is informational: its docstring says it certifies neither purity nor optimization safety, and `uni.py` only reports it | `docs/CAPABILITY-EFFECTS-DESIGN.md` (proposal) | E3, part of phase 2 |
+| Enforced capability effects | `function_effects.py` is informational: its docstring says it certifies neither purity nor optimization safety, and `crank` only reports it | `docs/CAPABILITY-EFFECTS-DESIGN.md` (proposal) | E3, part of phase 2 |
 | `DirCap` / `openat` handles and a parsed `Path` type | No merged design; `Host.files` takes a path as `[]u8` (SPEC.md:669-671); an earlier openat sketch is on `docs/design-stdlib` (STDLIB-DESIGN.md) | `docs/CAPABILITY-EFFECTS-DESIGN.md` (proposal) | X3, with file I/O |
 | Typed interpolation builders (`SqlQuery`, `ShellCmd`, `HtmlTemplate`) | none; strings are the only builder input | **NONE**; needs distinct newtypes and traits (#85) | L |
 | Scoped `unsafe(...)` | `unsafe { }` is one unconditional block (SPEC.md:1019-1021) | extends `docs/UNSAFE-MODEL-DESIGN.md` | L |
@@ -237,7 +237,7 @@ as of `origin/dev` 26269ac, 2026-12-11.
 | CBMC on `c_runtime.h` and `c_arena_runtime.h` | no CBMC anywhere in the repository | research | L |
 | MSan / valgrind memcheck | only UBSan (`kernel_k0_checks.py ubsan`, correctness.yml); valgrind is installed for cachegrind only; MemorySanitizer is mentioned as an option in docs/UNSAFE-MODEL-DESIGN.md:439 | **NONE** | R |
 | p95 / p99 for timing rows | gates use instruction counts; no percentile columns in `bench_changed.py` | **NONE** | L |
-| Rename `uni.py` / `.uni` to `crank` / `.crk` | mechanical; `docs/TOOLING-DESIGN.md` already names the command `crank` | one PR, once no other branch is in flight (after `feat/qualified-patterns`) | L |
+| Rename `crank` / `.crk` to `crank` / `.crk` | mechanical; `docs/TOOLING-DESIGN.md` already names the command `crank` | one PR, once no other branch is in flight (after `feat/qualified-patterns`) | L |
 
 Rejected: `__builtin_expect` cold hints on `try` failure paths. Measured in CI
 on 2026-12-11: expressions +2.06%, binary-trees +1.67%, nbody +0.30%
@@ -382,7 +382,7 @@ free E range and needs a registry line.
 2. `usize` stays 64 bits on all tier 1 targets (SPEC.md:599). A 32-bit
    native target is out of scope until an owner decision (Q5).
 3. Conditional compilation is by **file**, not by expression: a module may
-   have variants `name.linux.uni`, `name.wasm32.uni`; the resolver picks one
+   have variants `name.linux.crk`, `name.wasm32.crk`; the resolver picks one
    and all variants must export the same signatures (E715). No `#if`, no
    `when` block: code that is not compiled is not checked, and unchecked
    code breaks the rule that unused definitions are still checked
@@ -391,7 +391,7 @@ free E range and needs a registry line.
 
 ### 4.8 Testing (E717-E718)
 
-1. `uni.py test FILE --filter TEXT` selects tests by substring of the name.
+1. `crank test FILE --filter TEXT` selects tests by substring of the name.
 2. `test "name" traps R004 { ... }` passes only if the body traps with that
    code. Each such test runs in its own process or instance, because a trap
    aborts (4.6).
@@ -401,7 +401,7 @@ free E range and needs a registry line.
    implicit context.
 4. A test that ends with live allocations from the test allocator fails.
    This is the leak check, and it is free because the allocator counts.
-5. `uni.py test --backend all` stays the default in CI: a test passes only
+5. `crank test --backend all` stays the default in CI: a test passes only
    if all four backends agree.
 6. Fuzz and benchmark entry points are ordinary exported functions with a
    fixed signature (`fn fuzz_NAME(input: []u8) -> !void`), driven by
@@ -548,12 +548,12 @@ existing benchmark set.
 | Slice | Content | Measurable exit |
 | --- | --- | --- |
 | G0 | Registry to `docs/DIAGNOSTICS.md` plus the test in 4.9 rule 1 | test fails when a code is removed from the registry; no count change |
-| G1 | Wildcard arm (4.1 rule 1) | `selfhost/parser.uni` compiles with at least one exhaustive match rewritten to `_` and identical output on four backends; E700 reject tests; no count change |
-| G2 | Literal and range arms (4.1 rule 2) | `selfhost/lexer.uni` character classification rewritten as one `match`; Direct Wasm instruction count for the lexer benchmark not above the `if` chain it replaces |
+| G1 | Wildcard arm (4.1 rule 1) | `selfhost/parser.crk` compiles with at least one exhaustive match rewritten to `_` and identical output on four backends; E700 reject tests; no count change |
+| G2 | Literal and range arms (4.1 rule 2) | `selfhost/lexer.crk` character classification rewritten as one `match`; Direct Wasm instruction count for the lexer benchmark not above the `if` chain it replaces |
 | G3 | Named-field variants and destructuring (4.3) | layouts JSON for a converted enum byte-identical to the single-record form; E710-E712 reject tests |
 | G4 | `const` (4.2) | constants usable as array lengths; emitted C and Wasm contain no initialiser code (zero instructions executed before `main`); E705-E708 reject tests |
 | G5 | Trap locations and R011 (4.6 rules 2-4) | every trap test under `tests/trap` reports the same code and line on four backends; a recursion test traps R011 on all four; release binary's loaded segments unchanged in size |
-| G6 | Test filter, trap tests, test parameters, leak check (4.8 rules 1-5) | a deliberately leaking test fails on four backends; a `traps R004` test passes on four; `uni.py test` wall time on the existing corpus within 5% (estimate target, to be measured in the slice) |
+| G6 | Test filter, trap tests, test parameters, leak check (4.8 rules 1-5) | a deliberately leaking test fails on four backends; a `traps R004` test passes on four; `crank test` wall time on the existing corpus within 5% (estimate target, to be measured in the slice) |
 | G7 | File variants (4.7) | one `core` module with `.wasm32` and native variants; E715 and E716 reject tests; module identity hash changes when the variant changes |
 | G8 | `deprecated` and W700; SPEC conformance index (4.9 rules 2-3) | index generated by a script; count of unpinned paragraphs recorded as the baseline |
 | G9 | Clock, random and environment tokens (4.5), after D3.1 | seeded map takes its seed from `host.random`; word-count count gate unchanged against the fixed-seed build |

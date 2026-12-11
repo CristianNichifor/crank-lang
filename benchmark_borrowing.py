@@ -17,7 +17,7 @@ import benchmark_config_arena as arena
 import benchmark_optimizations as control
 
 ROOT=Path(__file__).resolve().parent
-PROGRAM=Path('benchmarks/borrowing/main.uni')
+PROGRAM=Path('benchmarks/borrowing/main.crk')
 ENGINES=('native','direct','clang')
 FUNCTIONS=('control','benchmark','clone_benchmark')
 MARKERS='BORROW_BEGIN\nBORROW_END\n'
@@ -95,7 +95,7 @@ def audit_read_kernel(ir,entry='read_phase'):
 
 
 def build_commands(dest):
-    source=dest/'source';uni=[sys.executable,str(source/'uni.py'),'build',str(source/PROGRAM)]
+    source=dest/'source';uni=[sys.executable,str(source/'crank'),'build',str(source/PROGRAM)]
     return {'native':[*uni,'--target','native','--release','--native-artifact','shared','-o',str(dest/'native')],
             'direct':[*uni,'--target','wasm','--wasm-backend','direct','-o',str(dest/'direct')],
             'clang':[*uni,'--target','wasm','--release','-o',str(dest/'clang')]}

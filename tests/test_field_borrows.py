@@ -11,7 +11,7 @@ from conformance import checked
 from frontend import Fault
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / 'tests' / 'pass' / 'field-borrows.uni'
+FIXTURE = ROOT / 'tests' / 'pass' / 'field-borrows.crk'
 TYPES = """type Pair { left: Buffer(i32), right: Buffer(i32), count: i32 }
 fn bump(total: mut i32) { total += 1 }
 """
@@ -24,7 +24,7 @@ class FieldBorrowTests(unittest.TestCase):
         self.root = Path(temp.name)
 
     def compile(self, body):
-        path = self.root / 'main.uni'
+        path = self.root / 'main.crk'
         path.write_text(TYPES + body)
         return checked(path)
 
@@ -37,18 +37,18 @@ class FieldBorrowTests(unittest.TestCase):
         expected = ['9', '21', '6', '1']
         for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
             with self.subTest(backend=backend):
-                run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', '--backend', backend, FIXTURE],
+                run = subprocess.run([sys.executable, ROOT / 'crank', 'run', '--backend', backend, FIXTURE],
                                      capture_output=True, text=True, cwd=ROOT)
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
                 self.assertEqual(run.stdout.splitlines()[:4], expected)
 
     def test_call_and_alias_fixtures_match_on_every_backend(self):
-        fixtures = {'field-borrow-call-arguments.uni': ['20', '4', '4', '3', '3', '21'],
-                    'field-borrow-element-aliases.uni': ['73', '3', '15', '38', '18']}
+        fixtures = {'field-borrow-call-arguments.crk': ['20', '4', '4', '3', '3', '21'],
+                    'field-borrow-element-aliases.crk': ['73', '3', '15', '38', '18']}
         for name, expected in fixtures.items():
             for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
                 with self.subTest(fixture=name, backend=backend):
-                    run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', '--backend', backend, ROOT / 'tests' / 'pass' / name],
+                    run = subprocess.run([sys.executable, ROOT / 'crank', 'run', '--backend', backend, ROOT / 'tests' / 'pass' / name],
                                          capture_output=True, text=True, cwd=ROOT)
                     self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
                     self.assertEqual(run.stdout.splitlines()[:len(expected)], expected)

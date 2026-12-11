@@ -6,7 +6,7 @@ implemented behavior. It describes data
 representations and algorithms to adopt in the Python compiler so that each
 step improves the current implementation and the self-hosted compiler can
 port the same layout directly. Every step must preserve the existing
-interpreter/native/Wasm agreement, diagnostics and `python3 uni.py verify`.
+interpreter/native/Wasm agreement, diagnostics and `./crank verify`.
 
 ## Implemented so far
 
@@ -64,7 +64,7 @@ for one table per program, which makes ids comparable across modules.
 
 `tests/test_symbol_interning.py` keeps the previous lexer, parser and module
 parser as oracles. It requires identical tokens, trees and faults over every
-`.uni` file in the repository, and identical AST, IR, C and Direct Wasm output on a
+`.crk` file in the repository, and identical AST, IR, C and Direct Wasm output on a
 sample of programs.
 
 Not done yet: `Node` values, scopes, declarations and the checker still use
@@ -88,7 +88,7 @@ strings, and the hash-consed type table is the rest of migration step 1.
   traversal-independent; they are not yet the compiler's internal keys.
 - Direct Wasm emission builds function bodies by repeated `bytes`
   concatenation.
-- `core/map.uni` uses chained buckets with owned keys.
+- `core/map.crk` uses chained buckets with owned keys.
 
 The roadmap's connected-workload profile after #52 still recorded 116 direct
 deep copies from generic-data expansion and 46 from specialization per

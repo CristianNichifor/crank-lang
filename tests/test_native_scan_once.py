@@ -5,7 +5,7 @@ import frontend
 import ir as lowering
 from frontend import Fault, compile_source, reject_foreign_features
 from ir import LoweredNativeEvidence, lower, lower_with_native_evidence
-from uni import evaluate
+from crank import evaluate
 
 PLAIN = ('fn leaf(x:i32)->i32 { return x+1 }\n'
          'fn main()->i32 { return leaf(1)-2 }\n'
@@ -95,7 +95,7 @@ class NativeScanOnceTests(unittest.TestCase):
         from modules import compile_path
         root = Path(__file__).resolve().parent.parent
         lowered = 0
-        for path in sorted((root / 'examples').glob('*.uni')):
+        for path in sorted((root / 'examples').glob('*.crk')):
             try:
                 _, checker, diagnostics, _ = compile_path(path)
                 if diagnostics:

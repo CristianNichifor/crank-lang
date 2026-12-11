@@ -38,9 +38,9 @@ class ProviderProfileIntegrationTests(unittest.TestCase):
     def test_imported_provider_artifacts_and_cache_are_profile_independent(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
-            (directory / 'storage.uni').write_text(
+            (directory / 'storage.crk').write_text(
                 'module storage\nexport extern "C" allocator custom_storage;\n')
-            source = directory / 'main.uni'
+            source = directory / 'main.crk'
             source.write_text('''import storage.{custom_storage}
             fn work()->!i32 {unsafe {
                 mut p=try native_allocator(custom_storage)
@@ -101,14 +101,14 @@ class ProviderProfileIntegrationTests(unittest.TestCase):
     def test_unused_generic_native_type_rejection_preserves_failed_cli_profile(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
-            source = directory / 'main.uni'
+            source = directory / 'main.crk'
             source.write_text('fn helper(comptime T:Type,a:mut NativeAllocator) {} fn main() {}')
             environment = dict(os.environ)
             environment.pop('UNI_COMPILER_PROFILE', None)
             for target in ('wasm', 'both'):
                 with self.subTest(target=target):
                     output = directory / target
-                    args = [sys.executable, str(ROOT / 'uni.py'), 'build', str(source),
+                    args = [sys.executable, str(ROOT / 'crank'), 'build', str(source),
                             '--target', target, '-o', str(output)]
                     plain = subprocess.run(args, env=environment, capture_output=True,
                                            text=True, timeout=60)

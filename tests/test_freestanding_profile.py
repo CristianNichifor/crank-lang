@@ -214,12 +214,12 @@ class FreestandingProfileTests(unittest.TestCase):
             verify_freestanding_wasm(artifact(imported=True))
 
     def test_imported_public_function_is_only_a_root_if_called(self):
-        module = self.directory / 'calculations.uni'
+        module = self.directory / 'calculations.crk'
         module.write_text('fn implementation() { print(12) }\n'
                           'export fn noisy() { implementation() }\n'
                           'export fn pure(x: i32) -> i32 { return x + 2 }\n'
                           'fn main() { noisy() }\n')
-        main = self.directory / 'main.uni'
+        main = self.directory / 'main.crk'
         for noisy in (False, True):
             main.write_text('import calculations.{noisy,pure}\n'
                             + ('fn main() { noisy() }' if noisy else
@@ -247,12 +247,12 @@ class FreestandingProfileTests(unittest.TestCase):
                         self.assertEqual(len(proof['excluded_functions']), 3)
 
     def test_cli_target_and_api_compatibility(self):
-        source = self.directory / 'entry.uni'
+        source = self.directory / 'entry.crk'
         source.write_text('fn main() -> !i32 { return 7 }')
         out = self.directory / 'cli'
 
         def cli(*args):
-            return subprocess.run([sys.executable, ROOT / 'uni.py', 'build', source, '-o', out,
+            return subprocess.run([sys.executable, ROOT / 'crank', 'build', source, '-o', out,
                                    *args], capture_output=True, text=True, timeout=30)
 
         for engine in ENGINES:

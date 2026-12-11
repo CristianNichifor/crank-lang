@@ -3,7 +3,7 @@
 For one CLI invocation, set `UNI_COMPILER_PROFILE` to a new JSON path:
 
 ```sh
-UNI_COMPILER_PROFILE=outputs/profile/build.json python3 uni.py build examples/config-arena-report.uni --target native --native-artifact exe -o outputs/profile/native
+UNI_COMPILER_PROFILE=outputs/profile/build.json ./crank build examples/config-arena-report.crk --target native --native-artifact exe -o outputs/profile/native
 ```
 
 The recorder is disabled by default, including clock reads. Importing `uni` does

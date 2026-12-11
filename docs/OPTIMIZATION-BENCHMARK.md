@@ -5,7 +5,7 @@ from one candidate snapshot, plus Direct Wasm compiled by baseline commit
 `fddf64a` and by the candidate. The baseline abbreviation is resolved to the full
 commit before `git archive` creates an immutable source archive in the output
 directory. The candidate sources are copied into a separate pinned snapshot.
-No branch or worktree is changed. The arena parser and every `core/*.uni` source
+No branch or worktree is changed. The arena parser and every `core/*.crk` source
 must match between snapshots. Compiler code changes and native flag changes are
 recorded as distinct comparisons.
 

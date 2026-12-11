@@ -26,7 +26,7 @@ class WasmAggregateTests(unittest.TestCase):
         self.assertEqual(self.differential(checker, cases), expected)
 
     def test_browser_example_and_interpreter(self):
-        checker = self.checked((ROOT / 'examples/direct-aggregates.uni').read_text())
+        checker = self.checked((ROOT / 'examples/direct-aggregates.crk').read_text())
         typed = lower(checker)
         vm = Interpreter(typed, limit=200000)
         for test in typed.tests:
@@ -213,7 +213,7 @@ class WasmAggregateTests(unittest.TestCase):
         self.assert_values(source, [('value', [])], [17])
 
     def test_mutable_slice_descriptor_fixture(self):
-        path = ROOT / 'tests/pass/mutable-slice-descriptors.uni'
+        path = ROOT / 'tests/pass/mutable-slice-descriptors.crk'
         checker = self.checked(path.read_text())
         typed = lower(checker)
         self.assertEqual(len(typed.tests), 1)
@@ -224,7 +224,7 @@ class WasmAggregateTests(unittest.TestCase):
                          [{'value': '0'}, {'value': None}])
 
     def test_nested_array_view_return_fixture_and_backing_identity(self):
-        path = ROOT / 'tests/pass/nested-array-view-return.uni'
+        path = ROOT / 'tests/pass/nested-array-view-return.crk'
         checker = self.checked(path.read_text())
         typed = lower(checker)
         self.assertEqual(len(typed.tests), 1)

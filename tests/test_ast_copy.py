@@ -22,8 +22,8 @@ class AstCopyTests(unittest.TestCase):
     def test_scalar_token_state_aliases_survive_both_graph_orders_and_shared_state(self):
         for state_first in (False, True):
             with self.subTest(state_first=state_first):
-                token = Token('id', 'value', 0, 5, 1, 1, 'source.uni')
-                other = Token('id', 'other', 8, 13, 2, 1, 'other.uni')
+                token = Token('id', 'value', 0, 5, 1, 1, 'source.crk')
+                other = Token('id', 'other', 8, 13, 2, 1, 'other.crk')
                 other.__dict__ = token.__dict__
                 state = vars(token)
                 graph = [state, token, other, token] if state_first else [token, state, other, token]
@@ -35,22 +35,22 @@ class AstCopyTests(unittest.TestCase):
                 self.assertIsNot(cloned_token, token)
                 self.assertIsNot(cloned_state, state)
                 self.assertEqual(list(cloned_state.items()), list(state.items()))
-                cloned_state['file'] = 'changed.uni'
-                self.assertEqual(cloned_token.file, 'changed.uni')
-                self.assertEqual(cloned[2].file, 'changed.uni')
-                self.assertEqual(token.file, 'source.uni')
+                cloned_state['file'] = 'changed.crk'
+                self.assertEqual(cloned_token.file, 'changed.crk')
+                self.assertEqual(cloned[2].file, 'changed.crk')
+                self.assertEqual(token.file, 'source.crk')
 
     def test_token_copy_obeys_preseeded_object_and_state_memo(self):
-        token = Token('id', 'value', 0, 5, 1, 1, 'source.uni')
-        existing = Token('id', 'memo', 0, 4, 1, 1, 'memo.uni')
+        token = Token('id', 'value', 0, 5, 1, 1, 'source.crk')
+        existing = Token('id', 'memo', 0, 4, 1, 1, 'memo.crk')
         self.assertIs(copy.deepcopy(token, {id(token): existing}), existing)
-        replacement_state = dict(vars(token), file='state-memo.uni')
+        replacement_state = dict(vars(token), file='state-memo.crk')
         memo = {id(vars(token)): replacement_state}
         cloned = copy.deepcopy(token, memo)
         self.assertIs(vars(cloned), replacement_state)
         self.assertIs(memo[id(token)], cloned)
-        self.assertEqual(cloned.file, 'state-memo.uni')
-        self.assertEqual(token.file, 'source.uni')
+        self.assertEqual(cloned.file, 'state-memo.crk')
+        self.assertEqual(token.file, 'source.crk')
         memo = {}
         cloned = copy.deepcopy(token, memo)
         self.assertIs(memo[id(token)], cloned)
@@ -58,7 +58,7 @@ class AstCopyTests(unittest.TestCase):
         self.assertTrue(any(value is vars(token) for value in memo.get(id(memo), ())))
 
     def test_atomic_memo_overrides_match_original_hook_on_current_python(self):
-        token = Token('id', 'value', 0, 5, 1, 1, 'source.uni')
+        token = Token('id', 'value', 0, 5, 1, 1, 'source.crk')
         key = next(iter(vars(token)))
         for overrides in ({id(key): 'copied-key'}, {id(token.text): 'copied-value'}):
             with self.subTest(overrides=overrides):
@@ -80,7 +80,7 @@ class AstCopyTests(unittest.TestCase):
         values = ('value', 12345, True, 1.25, b'value', None)
         for value in values:
             with self.subTest(value_type=type(value)):
-                token = Token('id', value, 0, 5, 1, 1, 'source.uni')
+                token = Token('id', value, 0, 5, 1, 1, 'source.crk')
                 key = next(key for key in vars(token) if key == 'text')
                 overrides = ({id(key): 'memo-key'}, {id(value): 'memo-value'})
                 for override in overrides:
@@ -113,7 +113,7 @@ class AstCopyTests(unittest.TestCase):
                 if name == '__dict__':
                     observations.append(name)
                 return super().__getattribute__(name)
-        token = ObservedToken('id', 'value', 0, 5, 1, 1, 'source.uni')
+        token = ObservedToken('id', 'value', 0, 5, 1, 1, 'source.crk')
         copy.deepcopy(token)
         candidate_accesses = tuple(observations)
         observations.clear()
@@ -133,7 +133,7 @@ class AstCopyTests(unittest.TestCase):
                 return result
         for token_type in (Token, ExtendedToken):
             with self.subTest(token_type=token_type):
-                token = token_type('id', 'value', 0, 5, 1, 1, CopiedString('source.uni'))
+                token = token_type('id', 'value', 0, 5, 1, 1, CopiedString('source.crk'))
                 token.metadata = {'items': [1, 2], 'token': token}
                 token.items_alias = token.metadata['items']
                 token.state_alias = vars(token)
@@ -151,14 +151,14 @@ class AstCopyTests(unittest.TestCase):
                     self.assertIsNot(result.metadata, token.metadata)
                     self.assertIsNot(result.items_alias, token.items_alias)
                     self.assertIsNot(result.unknown, token.unknown)
-                    self.assertEqual(result.file, 'source.uni-copied')
+                    self.assertEqual(result.file, 'source.crk-copied')
                 cloned.items_alias.append(3)
                 self.assertEqual(token.items_alias, [1, 2])
                 self.assertEqual(reference.items_alias, [1, 2])
-        scalar_extension = Token('id', 'value', 0, 5, 1, 1, CopiedString('source.uni'))
-        self.assertEqual(copy.deepcopy(scalar_extension).file, 'source.uni-copied')
+        scalar_extension = Token('id', 'value', 0, 5, 1, 1, CopiedString('source.crk'))
+        self.assertEqual(copy.deepcopy(scalar_extension).file, 'source.crk-copied')
         # A non-exact string key must retain its own deepcopy behavior as well.
-        plain = Token('id', 'value', 0, 5, 1, 1, 'source.uni')
+        plain = Token('id', 'value', 0, 5, 1, 1, 'source.crk')
         vars(plain)[CopiedString('extension')] = 7
         copied_plain = copy.deepcopy(plain)
         self.assertIn('extension-copied', vars(copied_plain))
@@ -169,7 +169,7 @@ class AstCopyTests(unittest.TestCase):
                 observations.append('hash')
                 return super().__hash__()
         class UnknownValue(metaclass=ObservedMetaclass): pass
-        plain = Token('id', 'value', 0, 5, 1, 1, 'source.uni')
+        plain = Token('id', 'value', 0, 5, 1, 1, 'source.crk')
         plain.unknown = UnknownValue()
         copy.deepcopy(plain)
         candidate_observations = tuple(observations)
@@ -204,7 +204,7 @@ class AstCopyTests(unittest.TestCase):
                fn main()->i32{return (work() catch 0) as i32}''',
         )
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'main.uni'
+            path = Path(directory) / 'main.crk'
             for source in programs:
                 with self.subTest(source=source):
                     path.write_text(source)
@@ -223,7 +223,7 @@ class AstCopyTests(unittest.TestCase):
                     self.assertEqual(outputs[0], outputs[1])
 
     def test_graph_aliases_cycles_extensions_and_locations_remain_independent(self):
-        token = Token('id', 'value', 0, 5, 1, 1, 'source.uni')
+        token = Token('id', 'value', 0, 5, 1, 1, 'source.crk')
         child = Node('name', token, 'value', attrs={'resolved': Ty('i32')})
         node = Node('root', token, children=[child, child], attrs={'same': child})
         node.attrs['self'] = node
@@ -237,10 +237,10 @@ class AstCopyTests(unittest.TestCase):
         self.assertIs(cloned.state_alias, cloned.__dict__)
         self.assertIs(cloned.token, cloned.children[0].token)
         self.assertIsNot(cloned.token, token)
-        cloned.token.file = 'other.uni'
+        cloned.token.file = 'other.crk'
         cloned.children[0].attrs['resolved'] = Ty('u64')
         cloned.children.append(Node('extra', cloned.token))
-        self.assertEqual(token.file, 'source.uni')
+        self.assertEqual(token.file, 'source.crk')
         self.assertEqual(child.attrs['resolved'], Ty('i32'))
         self.assertEqual(len(node.children), 2)
 

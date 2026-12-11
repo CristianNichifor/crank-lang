@@ -82,7 +82,7 @@ class BufferFoundationTests(unittest.TestCase):
         self.assertEqual(err.exception.diagnostic.code, 'E122')
 
     def test_value_and_evaluation_fixtures_on_reused_instances(self):
-        for name in ('buffer-fill-order.uni', 'buffer-fill-values.uni'):
+        for name in ('buffer-fill-order.crk', 'buffer-fill-values.crk'):
             with self.subTest(name=name):
                 checker = self.checked((FIXTURES / name).read_text())
                 typed = lower(checker)

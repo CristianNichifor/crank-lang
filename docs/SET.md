@@ -27,7 +27,7 @@ adversarial guarantee. A duplicate is found before any allocation.
 
 [Indexed collection changes](INDEXED-COLLECTIONS.md) includes a removal example.
 
-[Example](../examples/set-words.uni) output, identical on all four engines:
+[Example](../examples/set-words.crk) output, identical on all four engines:
 
 ```text
 fresh 12 again 0 size 12 no allocation true

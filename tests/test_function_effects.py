@@ -11,7 +11,7 @@ from function_effects import compute_function_effects
 class FunctionEffectsTests(unittest.TestCase):
     def program(self, source):
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / 'program.uni'
+            path = Path(folder) / 'program.crk'
             path.write_text(source)
             return checked(path)
 

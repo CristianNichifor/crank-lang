@@ -44,8 +44,8 @@ class OwningBufferTests(unittest.TestCase):
 
     def test_partial_construction_and_moves_on_reused_instances(self):
         for fixture, name, vectors in [
-            ('owning-buffer-construction.uni', 'rollback', [(4, 45), (0, 1), (3, 34), (1, 12)]),
-            ('owning-buffer-transfer.uni', 'transfer', [(7, 91), (0, 3), (3, 304), (1, 102)]),
+            ('owning-buffer-construction.crk', 'rollback', [(4, 45), (0, 1), (3, 34), (1, 12)]),
+            ('owning-buffer-transfer.crk', 'transfer', [(7, 91), (0, 3), (3, 304), (1, 102)]),
         ]:
             with self.subTest(fixture=fixture):
                 checker = self.checked((FIXTURES / fixture).read_text())
@@ -324,7 +324,7 @@ class OwningBufferTests(unittest.TestCase):
             type Tagged { mode: Mode, item: Item }
             fn tagged() -> !Buffer(Tagged) { return buffer_reserve(Tagged, 3) }
             // Nested owners are storable since the nested-admission stage; lifetime
-            // coverage lives in tests/pass/storage-{owning-enum-elements,nested-*}.uni.
+            // coverage lives in tests/pass/storage-{owning-enum-elements,nested-*}.crk.
             enum Owned { None, Bytes(Buffer(u8)) }
             fn owned() -> !Buffer(Owned) { return buffer_reserve(Owned, 3) }
             type Field { e: Owned }

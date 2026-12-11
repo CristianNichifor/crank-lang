@@ -353,7 +353,7 @@ decision.
     `base:` and `vendor:` arch file variants inside `unsafe` (**E729**
     elsewhere), and is passed through to the C compiler's `asm` statement
     with declared inputs, outputs and clobbers.
-  - Kconfig: `name.linux.uni` variants do not scale to thousands of
+  - Kconfig: `name.linux.crk` variants do not scale to thousands of
     `CONFIG_` symbols. Recommendation: configuration is a set of
     compile-time constants imported from a generated module
     (`vendor:linux/config`), used in ordinary `if`; both branches are
@@ -455,7 +455,7 @@ decision.
 
 - **Today.** Hand-written scalar `extern "C" fn` declarations
   (SPEC.md:25, :717-756).
-- **In flight.** `uni.py bindgen` runs Clang's AST dump "offline and by
+- **In flight.** `crank bindgen` runs Clang's AST dump "offline and by
   hand, never during a build", commits the output, and skips "variadic,
   union, bitfield, `long double`, function-like macro, inline function"
   (INTEROP-DESIGN.md:256-269). Cross-language inlining needs pinned LLVM
@@ -515,7 +515,7 @@ decision.
 - **Decision.**
   - New command `crank emit-c --target linux-kernel -o dir/`: writes C and
     stops. No compiler is invoked, no runtime is linked.
-  - A Kbuild rule turns `.uni` into `.c`, then Kbuild compiles it like any
+  - A Kbuild rule turns `.crk` into `.c`, then Kbuild compiles it like any
     other file. Flags, sanitizers, prefix maps and module signing are then
     Kbuild's, which gives R22 and R23 without Crank doing anything except
     emitting no timestamps or absolute paths in the C (including in

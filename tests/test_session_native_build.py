@@ -29,7 +29,7 @@ class SessionNativeBuildTests(unittest.TestCase):
             from backend import build as fresh_build
             import subprocess
 
-            source = root / 'main.uni'
+            source = root / 'main.crk'
             cached_out = root / 'cached'
             fresh_out = root / 'fresh'
             original = ('fn leaf(x:i32)->i32 { return x+1 }\\n'
@@ -87,7 +87,7 @@ class SessionNativeBuildTests(unittest.TestCase):
             from pathlib import Path
             import json
 
-            source = root / 'main.uni'
+            source = root / 'main.crk'
             source.write_text('export fn answer()->i32 { return 42 }\\n'
                               'fn main()->i32 { return answer() }')
             session = CEmissionSession()
@@ -136,7 +136,7 @@ class SessionNativeBuildTests(unittest.TestCase):
             from immutable_ir import _ImageBuilder, freeze_function
             from unittest.mock import patch
 
-            source = root / 'main.uni'
+            source = root / 'main.crk'
             source.write_text('fn main()->i32 { return 1 }')
             output = root / 'output'
             session = CEmissionSession()
@@ -212,7 +212,7 @@ class SessionNativeBuildTests(unittest.TestCase):
             from unittest.mock import patch
             import backend
 
-            source = root / 'main.uni'
+            source = root / 'main.crk'
             original = ('fn leaf(x:i32)->i32 { return x+1 }\\n'
                         'fn other(x:i32)->i32 { return x+2 }\\n'
                         'fn main()->i32 { return leaf(1)+other(2) }')
@@ -268,7 +268,7 @@ class SessionNativeBuildTests(unittest.TestCase):
             from unittest.mock import patch
             import backend
 
-            source = root / 'main.uni'
+            source = root / 'main.crk'
             source.write_text('fn main()->i32 { return 1 }')
             output = root / 'output'
             session = CEmissionSession()
@@ -302,8 +302,8 @@ class SessionNativeBuildTests(unittest.TestCase):
             from unittest.mock import patch
             import backend
 
-            dependency = root / 'dep.uni'
-            source = root / 'main.uni'
+            dependency = root / 'dep.crk'
+            source = root / 'main.crk'
             dependency_text = 'export fn leaf(x:i32)->i32 { return x+1 }'
             dependency.write_text(dependency_text)
             source.write_text('import dep.{leaf}\\nfn main()->i32 { return leaf(40) }')
@@ -334,7 +334,7 @@ class SessionNativeBuildTests(unittest.TestCase):
         self.client('''
             from emitted_c import CEmissionSession
 
-            source = root / 'main.uni'
+            source = root / 'main.crk'
             source.write_text('extern "C" fn foreign_value(x:i32)->i32;\\n'
                               'fn main()->i32 {unsafe {return foreign_value(1)}}')
             session = CEmissionSession()

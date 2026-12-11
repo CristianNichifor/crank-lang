@@ -12,9 +12,9 @@ from direct_wasm import DirectWasmBackend
 from modules import _compile_path_owned, compile_path
 
 ROOT = Path(__file__).resolve().parents[1]
-CORPUS = ('examples/generic-data.uni', 'examples/generic-functions.uni',
-          'selfhost/parser-driver.uni', 'examples/compiler-workload/main.uni',
-          'examples/owning-rows.uni', 'examples/direct-aggregates.uni')
+CORPUS = ('examples/generic-data.crk', 'examples/generic-functions.crk',
+          'selfhost/parser-driver.crk', 'examples/compiler-workload/main.crk',
+          'examples/owning-rows.crk', 'examples/direct-aggregates.crk')
 SOURCE = ('type Box(comptime T:Type){value:T}\n'
           'fn first(x:Box(i32))->i32{return x.value}\n'
           'fn twice(x:i32)->i32{return x+x}\n'
@@ -55,7 +55,7 @@ class OwnedBuildTests(unittest.TestCase):
 
     def test_owned_build_skips_concrete_root_copies_and_consumes_checker(self):
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'main.uni'
+            path = Path(directory) / 'main.crk'
             path.write_text(SOURCE)
             copied = []
 

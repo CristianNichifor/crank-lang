@@ -22,10 +22,10 @@ SOURCE = """fn main() -> !i32 {
 class SqrtDomainCheckTests(unittest.TestCase):
     def test_only_the_unproven_operand_keeps_its_trap(self):
         with TemporaryDirectory() as scratch:
-            source = Path(scratch) / 'main.uni'
+            source = Path(scratch) / 'main.crk'
             source.write_text(SOURCE)
             out = Path(scratch) / 'out'
-            subprocess.run([sys.executable, str(ROOT / 'uni.py'), 'build', '--target', 'native',
+            subprocess.run([sys.executable, str(ROOT / 'crank'), 'build', '--target', 'native',
                             '--native-artifact', 'exe', '-o', str(out), str(source)],
                            check=True, capture_output=True)
             emitted = (out / 'module.c').read_text()

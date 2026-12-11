@@ -8,11 +8,11 @@ the collision attack in the next section still applies to the fixed seed.
 ## Problem
 
 `core.map`, `core.set` and the config tables bucket keys with
-`hash_bytes_unstable` ([core/text.uni](../core/text.uni)): a public function
+`hash_bytes_unstable` ([core/text.crk](../core/text.crk)): a public function
 with public constants (originally the fold `h = (h * 31 + byte) % 1000000007`).
 The function and its constants are public, so anyone who controls keys can
 choose a set that lands in one bucket for every table size
-([examples/map-words.uni](../examples/map-words.uni) does it for sizes up to
+([examples/map-words.crk](../examples/map-words.crk) does it for sizes up to
 64). Each operation then scans one O(n) chain and n inserts cost O(n^2).
 For a config file or any parsed input this is a denial-of-service path.
 Growth does not help: doubling keeps colliding keys together.

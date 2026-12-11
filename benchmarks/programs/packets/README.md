@@ -1,6 +1,6 @@
 # Packet report
 
-[The Uni program](../../../examples/packet-report.uni) validates a binary capture on stdin and writes one summary line to stdout. The C, Rust, Go and Zig files implement the same workload using their standard libraries. A capture is a sequence of frames with no file header, padding or terminator.
+[The Uni program](../../../examples/packet-report.crk) validates a binary capture on stdin and writes one summary line to stdout. The C, Rust, Go and Zig files implement the same workload using their standard libraries. A capture is a sequence of frames with no file header, padding or terminator.
 
 | Frame field | Width | Encoding |
 | --- | --- | --- |
@@ -17,7 +17,7 @@ The first frame is empty and has tag 1. The second has tag 3 and payload bytes `
 
 ```sh
 python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex("01 00 00 01 03 02 00 00 ff 04"))' > /tmp/packets.bin
-python3 uni.py run examples/packet-report.uni < /tmp/packets.bin
+./crank run examples/packet-report.crk < /tmp/packets.bin
 ```
 
 ```text

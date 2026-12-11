@@ -34,7 +34,7 @@ class ForeignBitcodeTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.output = self.root / 'out'
-        path = self.root / 'main.uni'
+        path = self.root / 'main.crk'
         path.write_text(SOURCE)
         _, checker, diagnostics, _ = compile_path(path)
         self.assertEqual(diagnostics, [])
@@ -117,7 +117,7 @@ class ForeignBitcodeTests(unittest.TestCase):
 
     def test_cli_flag_requires_native_target(self):
         bitcode = self.compile_c('kernel.bc', '-flto=thin')
-        done = subprocess.run([sys.executable, ROOT / 'uni.py', 'build', self.root / 'main.uni',
+        done = subprocess.run([sys.executable, ROOT / 'crank', 'build', self.root / 'main.crk',
                                '--target', 'wasm', '--foreign-bitcode', bitcode, '-o', self.output],
                               capture_output=True, text=True, timeout=60)
         self.assertNotEqual(done.returncode, 0)

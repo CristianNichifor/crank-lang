@@ -83,7 +83,7 @@ def build(variant, snapshots, output, *, measured=False):
     revision, backend = VARIANTS[variant]
     repo = snapshots / revision
     output.mkdir(parents=True)
-    command = [sys.executable, str(repo / "uni.py"), "build", str(repo / WORKLOAD), "-o", str(output),
+    command = [sys.executable, str(repo / "crank"), "build", str(repo / WORKLOAD), "-o", str(output),
                "--profile", "freestanding", "--target", "wasm", "--wasm-backend", backend]
     if backend == "clang":
         command.append("--release")

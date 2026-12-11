@@ -264,7 +264,7 @@ class StoredViewTests(unittest.TestCase):
 
     def test_unsound_stored_views_are_rejected(self):
         for name in FIXTURES:
-            path = REJECTS / f'{name}.uni'
+            path = REJECTS / f'{name}.crk'
             want = re.search(r'expect: (E\d+)', path.read_text())[1]
             with self.subTest(name=name), self.assertRaises(Fault) as caught:
                 checked(path)

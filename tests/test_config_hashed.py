@@ -23,8 +23,8 @@ from test_config_program import oracle, vectors, diagnostic
 import benchmark_config_hashed as harness
 
 ROOT = Path(__file__).resolve().parents[1]
-HASHED = ROOT / 'examples/config-hashed-report.uni'
-LINEAR = ROOT / 'examples/config-report.uni'
+HASHED = ROOT / 'examples/config-hashed-report.crk'
+LINEAR = ROOT / 'examples/config-report.crk'
 OOM = (1, b'allocation failed\n')
 
 
@@ -136,7 +136,7 @@ class HashedConfigTests(unittest.TestCase):
                     run = subprocess.run([self.native[name]], input=wire, capture_output=True, timeout=15)
                     self.assertEqual((run.returncode, run.stdout), want, (name, run.stderr))
         for wire, want in self.cases[:2]:
-            run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', HASHED], input=wire,
+            run = subprocess.run([sys.executable, ROOT / 'crank', 'run', HASHED], input=wire,
                                  capture_output=True, timeout=30)
             self.assertEqual((run.returncode, run.stdout), want, run.stderr)
 
@@ -232,7 +232,7 @@ class HashedConfigTests(unittest.TestCase):
     def test_only_duplicate_key_becomes_a_diagnostic(self):
         # Map.add's other errors must propagate as operational failures,
         # never be reported as duplicate-key. Read the parse body directly.
-        source = (ROOT / 'core/config_hashed.uni').read_text()
+        source = (ROOT / 'core/config_hashed.crk').read_text()
         body = source[source.index('export fn parse'):]
         self.assertEqual(body.count('add(usize, mut index'), 1)
         self.assertIn('if added == duplicate_key() {', body)

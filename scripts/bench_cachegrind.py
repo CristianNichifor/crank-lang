@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic native benchmark evidence for shared CI runners.
 
-The five benchmark programs' native release builds (Crank, uni.py --release)
+The five benchmark programs' native release builds (Crank, crank --release)
 and their C ports run under Cachegrind with a fixed simulated cache, so the
 numbers do not depend on the runner's CPU or its neighbours:
 

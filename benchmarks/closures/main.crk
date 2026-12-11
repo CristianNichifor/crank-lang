@@ -1,5 +1,5 @@
 // A closure passed to a ref fn parameter versus the same loop written by hand.
-// Profile: python3 wasm_instruction_profile.py benchmarks/closures/main.uni --function <closure_loop|inlined_loop>
+// Profile: python3 wasm_instruction_profile.py benchmarks/closures/main.crk --function <closure_loop|inlined_loop>
 fn fold_range(rounds: i64, step: ref fn(i64, i64) -> i64) -> i64 {
     mut acc: i64 = 1
     mut i: i64 = 0

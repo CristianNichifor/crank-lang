@@ -11,7 +11,7 @@ from conformance import checked
 from direct_wasm import build as build_direct
 
 ROOT = Path(__file__).resolve().parents[1]
-PROGRAM = ROOT / 'examples/packet-report.uni'
+PROGRAM = ROOT / 'examples/packet-report.crk'
 PORTS = ROOT / 'benchmarks/programs/packets'
 
 
@@ -66,7 +66,7 @@ class PacketProgramTests(unittest.TestCase):
                                  result.stderr.decode(errors='replace'))
 
     def test_interpreter(self):
-        self.compare([sys.executable, ROOT / 'uni.py', 'run', PROGRAM, '--steps', '4000000'])
+        self.compare([sys.executable, ROOT / 'crank', 'run', PROGRAM, '--steps', '4000000'])
 
     @unittest.skipUnless(shutil.which('clang'), 'Clang required for native Uni')
     def test_native(self):

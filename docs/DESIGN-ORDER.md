@@ -76,14 +76,14 @@ Blocking facts behind the arrows:
 
 | Slice | Touches | Note |
 | --- | --- | --- |
-| D6.0 timing receipt, D6.1 `uni.py fmt` | script, new module | D6.2 (format the tree) waits for a quiet point: it conflicts with every open branch |
+| D6.0 timing receipt, D6.1 `crank fmt` | script, new module | D6.2 (format the tree) waits for a quiet point: it conflicts with every open branch |
 | D6.3 IR `loc`, D6.5 Wasm `name` section | `ir.py`, `wasm_binary.py` | debug-info groundwork |
 | D6.7 checker index sink + LSP | `frontend.py` (sink), new module | records the latency that decides per-module reuse |
 | D6.11 self-host lexer parity | `selfhost/` | |
 | D2.1 `Slab`/`Id`, checked | `frontend.py`, backends | no proof yet; counts unchanged |
 | D1.1 traits, static | `frontend.py`, new `traits.py`, `ir.py` | no backend change |
 | D5.1 `extern "C" type` | `frontend.py`, `backend.py` | native only |
-| D3.7 `core.str`, `core.intern`; D3.6 `slice_writer`/`buf_writer` part | `core/*.uni` | pure library; stream `Writer` waits for D3.1. X1 needs a design note first |
+| D3.7 `core.str`, `core.intern`; D3.6 `slice_writer`/`buf_writer` part | `core/*.crk` | pure library; stream `Writer` waits for D3.1. X1 needs a design note first |
 
 D2.1, D1.1, D5.1 and D6.7 all edit `frontend.py`. Release them to review
 one at a time in that order; the others stay draft and rebase.
@@ -135,7 +135,7 @@ Owner-approved. A slice that needs to break one stops and asks.
 Codes in the tree today (`rg -o "E[0-9]{3}" *.py`): E001-E003, E101-E108,
 E110-E112, E120-E122, E130, E140, E150, E151, E160, E170-E172, E180-E185,
 E190-E193, E199, E201-E207, E210-E212, W001, and E290-E294 on
-`feat/collections`; traps R001-R006, R010, R099. `selfhost/parser.uni` uses
+`feat/collections`; traps R001-R006, R010, R099. `selfhost/parser.crk` uses
 E900. D1, D2 and D4 each proposed E220 onwards; the ranges below remove the
 overlap. A design takes new codes only from its own range.
 
@@ -165,7 +165,7 @@ overlap. A design takes new codes only from its own range.
 | E740-E749 | resource profiles | none yet | reserved |
 | E750-E751 | trap handler (`docs/language-gaps` 4.6) | E750, E751 | new; moved from E713-E714 |
 | E760-E769 | atomics (`docs/atomics-design`) | E760-E768 | new |
-| E800-E819 | packages and tooling (D6, `docs/tooling-design`) | E800, E802, E805-E817 | E801, E803 and E804 released to the free pool; E806-E808 take the `crank fix` warnings from E297-E299 |
+| E800-E819 | packages and tooling (D6, `docs/tooling-design`) | E800, E802, E805-E818 | E801, E803 and E804 released to the free pool; E806-E808 take the `crank fix` warnings from E297-E299; E818 warns on a `.uni` source during the `.crk` grace period |
 | E900-E909 | self-hosted compiler limits | E900 | none |
 | R011 | stack overflow trap (`docs/language-gaps` 4.6) | R011 | new |
 | R020-R029 | superseded D4 concurrency traps | none | **superseded**; the new D4 has no deadlock trap (no channels) |
@@ -209,7 +209,7 @@ design's author or the owner.
 | 12 | D1's examples used a generic record named `Box(T)`; D2 makes `Box(T)` a built-in owner | D1's example renamed `Wrapper(T)`. **Applied** to D1 |
 | 13 | D6 listed "growable arenas for AST/IR" and "a real `IO` capability" as prerequisites; D2 section 5 and D3 specify slabs, pools and `Host` tokens | **Applied** to D6 |
 | 14 | D3 reads `CC` but puts process spawning out of scope; a self-hosted driver must run clang | S1/S2 gates compare emitted C; a script runs clang. A process capability is a later `Host` token, named `Exec` so it does not collide with D4's `Spawn` |
-| 15 | D6.10 fetches git dependencies; D3 has no network capability | `uni.py deps lock` stays a Python tool until a network token is designed; builds never fetch |
+| 15 | D6.10 fetches git dependencies; D3 has no network capability | `crank deps lock` stays a Python tool until a network token is designed; builds never fetch |
 | 16 | D4.6 (`env.task_spawn`), D3.4 (preview 1 imports) and D5.8 (components) each change the Wasm host contract | One HOST-ABI.md revision per slice, in the order D3.4, D5.8, D4.6; threads stay a core-module profile until WASI standardises them |
 
 Shared terminology, to use in every design and in SPEC.md:

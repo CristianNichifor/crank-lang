@@ -14,7 +14,7 @@ def receipt(config, *, measured=False):
     samples = []
     for index, scenario in enumerate(scenarios):
         row = {'scenario': scenario, 'duration_ns': index + 10 if measured else None,
-               'sources': {'module.uni': str(index if index != 1 else 0)}}
+               'sources': {'module.crk': str(index if index != 1 else 0)}}
         if arm == 'session':
             row['cache_before'] = {'hits': 1 if index >= 2 else 0,
                                    'misses': 1 if index >= 1 else 0, 'size': 0 if index == 0 else 1}

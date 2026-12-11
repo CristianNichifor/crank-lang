@@ -21,11 +21,11 @@ class IncrementalCallReuseTests(unittest.TestCase):
                 from ir import lower
                 from frontend import Fault
                 from benchmark_semantic_session import canonical_ir_sha256
-                helper = root / 'helper.uni'
+                helper = root / 'helper.crk'
                 source = ('module helper\nexport fn step(comptime N:usize,x:i32)->i32 '
                           'where N<=8 { return x+N as i32 }')
                 helper.write_text(source)
-                entry = root / 'main.uni'
+                entry = root / 'main.crk'
                 entry.write_text('import helper.{step}\nfn main()->i32 { return step(3,10) }')
                 def fresh():
                     _, checker, diagnostics, _ = ModuleLoader(stable_identities=True).load(entry)
@@ -130,9 +130,9 @@ class IncrementalCallReuseTests(unittest.TestCase):
                 # Add a new generic specialization before the existing calls in
                 # worker0 without changing the import graph. This renumbers the
                 # concrete callee while worker1's own source key stays stable.
-                generic = work / 'bench' / 'generic.uni'
+                generic = work / 'bench' / 'generic.crk'
                 generic_text = generic.read_text()
-                worker0 = work / 'bench' / 'worker0.uni'
+                worker0 = work / 'bench' / 'worker0.crk'
                 worker0_text = worker0.read_text()
                 worker0.write_text(worker0_text.replace(
                     'export fn score_0',
@@ -151,7 +151,7 @@ class IncrementalCallReuseTests(unittest.TestCase):
 
                 # A newly imported generic caller is a distinct conservative
                 # invalidation case; it must still produce exact fresh output.
-                extra = work / 'bench' / 'extra.uni'
+                extra = work / 'bench' / 'extra.crk'
                 extra.write_text('module bench.extra\nimport generic.{identity}\n'
                                  'export fn use_i64(x:i64)->i64 { return identity(i64, x) }\n')
                 main_text = main.read_text()

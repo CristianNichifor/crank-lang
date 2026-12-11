@@ -45,10 +45,10 @@ SOURCE = textwrap.dedent('''\
 @unittest.skipUnless(shutil.which('clang'), 'Clang is not installed')
 class TryStatusAbiTests(unittest.TestCase):
     def build(self, directory, *flags):
-        source = Path(directory) / 'try_status.uni'
+        source = Path(directory) / 'try_status.crk'
         source.write_text(SOURCE)
         output = Path(directory) / 'out'
-        subprocess.run([sys.executable, str(ROOT / 'uni.py'), 'build', str(source), '-o', str(output),
+        subprocess.run([sys.executable, str(ROOT / 'crank'), 'build', str(source), '-o', str(output),
                         '--target', 'native', *flags], check=True, capture_output=True, text=True, timeout=120)
         return output
 

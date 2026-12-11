@@ -12,8 +12,8 @@ import ir
 from frontend import Node, Token, Ty, clone_ast
 
 ROOT = Path(__file__).resolve().parents[1]
-CORPUS = ('examples/generic-data.uni', 'selfhost/parser-driver.uni',
-          'examples/compiler-workload/main.uni', 'core/map.uni', 'core/key_set.uni')
+CORPUS = ('examples/generic-data.crk', 'selfhost/parser-driver.crk',
+          'examples/compiler-workload/main.crk', 'core/map.crk', 'core/key_set.crk')
 
 # Values a copy shares with its source: scalars plus immutable types.
 SHARED = frozenset({str, int, bool, float, bytes, type(None), Ty, affine.Affine})
@@ -99,7 +99,7 @@ class CloneAstTests(unittest.TestCase):
                 self.assertEqual(outputs[0], outputs[1])
 
     def test_aliases_cycles_state_and_extensions_match_deepcopy(self):
-        token = Token('id', 'value', 0, 5, 1, 1, 'source.uni')
+        token = Token('id', 'value', 0, 5, 1, 1, 'source.crk')
         length = affine.Affine(3)
         child = Node('name', token, 'value', attrs={'resolved': Ty('i32'), 'size': length})
         node = Node('root', token, children=[child, child], attrs={'same': child})
@@ -116,16 +116,16 @@ class CloneAstTests(unittest.TestCase):
         self.assertIs(cloned.state_alias, cloned.__dict__)
         self.assertIs(cloned.token, cloned.children[0].token)
         self.assertIs(cloned.children[0].attrs['size'], length)
-        cloned.token.file = 'other.uni'
+        cloned.token.file = 'other.crk'
         cloned.children.append(Node('extra', cloned.token))
-        self.assertEqual(token.file, 'source.uni')
+        self.assertEqual(token.file, 'source.crk')
         self.assertEqual(len(node.children), 2)
 
     def test_unknown_values_and_subclasses_use_deepcopy_with_shared_memo(self):
         class Extended(Node):
             pass
 
-        token = Token('id', 'value', 0, 5, 1, 1, 'source.uni')
+        token = Token('id', 'value', 0, 5, 1, 1, 'source.crk')
         token.meta = ['mutable']
         inner = Node('leaf', token)
         extended = Extended('extended', token, children=[inner])
@@ -155,7 +155,7 @@ class CopyDepthTests(unittest.TestCase):
     LEVELS = 300
 
     def chain(self):
-        token = Token('id', 'value', 0, 5, 1, 1, 'source.uni')
+        token = Token('id', 'value', 0, 5, 1, 1, 'source.crk')
         node = Node('leaf', token)
         for _ in range(self.LEVELS):
             node = Node('binary', token, '+', [node, Node('leaf', token)])

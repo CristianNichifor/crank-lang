@@ -5,7 +5,7 @@ bodies across successful edits. It compiles and emits before returning the
 mutable compatibility IR, so callers cannot mutate that IR before the current
 emission consults the cache.
 
-Save this as `emit_client.py` next to `main.uni`, then invoke it through the
+Save this as `emit_client.py` next to `main.crk`, then invoke it through the
 compiler's strict bootstrap so the repository is placed on the isolated
 interpreter's import path:
 
@@ -18,14 +18,14 @@ from emitted_c import CEmissionSession
 
 session = CEmissionSession()
 try:
-    result = session.compile("main.uni")
+    result = session.compile("main.crk")
     print(result.source)
     print(f"reused {result.body_hits} C bodies")
 finally:
     session.close()
 ```
 
-Use `session.emit("main.uni")` when you only need the C bundle. It returns
+Use `session.emit("main.crk")` when you only need the C bundle. It returns
 the same `source`, `manifest`, `native_header`, `native_modules`, `native_entry`,
 `body_hits` and `eligible_bodies_emitted` fields as `compile()`, with no `ir` or
 `compilation` field. Both methods finish checking the program and assembling
@@ -53,7 +53,7 @@ from emitted_c import CEmissionSession
 
 session = CEmissionSession()
 try:
-    result = session.build("main.uni", "out", native_artifact="exe")
+    result = session.build("main.crk", "out", native_artifact="exe")
     print(result.artifacts)
     print(f"reused {result.body_hits} C bodies and {result.native_objects_reused} native objects")
 finally:

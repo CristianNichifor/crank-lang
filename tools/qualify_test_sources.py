@@ -20,10 +20,10 @@ from modules import _COLLECTION_IMPORT  # noqa: E402
 
 SKIP = {"test_fix_imports.py", "test_collection_deprecations.py", "test_qualify_test_sources.py"}
 # A literal near these words pins a legacy form on purpose and is left alone.
-KEEP = re.compile(r"E80[678]|deprecat|legacy\.uni|shadow")
+KEEP = re.compile(r"E80[678]|deprecat|legacy\.crk|shadow")
 LEGACY = re.compile(r"import core\.[A-Za-z0-9_.]+\.\{")
 SOURCE_HINT = re.compile(r"\bfn\s+\w+\s*\(|\bimport\b")
-PLACEHOLDER = str(ROOT / "tests" / "_inline_source.uni")
+PLACEHOLDER = str(ROOT / "tests" / "_inline_source.crk")
 
 
 EXTRA_NAMESPACES = set()
@@ -71,7 +71,7 @@ def qualify_methods(source):
     return qualify_methods(rewritten) if rewritten != source else rewritten
 
 
-SCRATCH = Path(__import__("os").environ.get("QUALIFY_SCRATCH", "/tmp")) / "qualify_inline.uni"
+SCRATCH = Path(__import__("os").environ.get("QUALIFY_SCRATCH", "/tmp")) / "qualify_inline.crk"
 NEGATIVE = re.compile(r"assertRaises|reject|[Ff]ault|diagnostic|E[0-9]{3}|error|fails")
 
 

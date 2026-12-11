@@ -545,7 +545,7 @@ def direct_module(source):
 
 
 def clang_module(source, directory):
-    subprocess.run([sys.executable, str(ROOT / 'uni.py'), 'build', str(source), '--target', 'wasm',
+    subprocess.run([sys.executable, str(ROOT / 'crank'), 'build', str(source), '--target', 'wasm',
                     '--release', '-o', str(directory)], check=True, capture_output=True, text=True, timeout=300)
     return (Path(directory) / 'module.wasm').read_bytes(), json.loads((Path(directory) / 'module.json').read_text())
 
@@ -568,7 +568,7 @@ def profile_source(source, function, low, high, engines=('direct', 'clang'), v8=
 
 
 def load_program(program, engine, directory):
-    """(binary, names, stack_global) of PROGRAM: a .uni source built by ENGINE, a .wasm file or a build directory."""
+    """(binary, names, stack_global) of PROGRAM: a .crk source built by ENGINE, a .wasm file or a build directory."""
     program = Path(program)
     if program.is_dir(): program = program / 'module.wasm'
     if program.suffix == '.wasm':
@@ -624,8 +624,8 @@ def main_mode(options):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('source', nargs='?', type=Path, default=Path('benchmarks/borrowing/main.uni'),
-                        help='.uni source; in --main mode also a .wasm module or a build directory')
+    parser.add_argument('source', nargs='?', type=Path, default=Path('benchmarks/borrowing/main.crk'),
+                        help='.crk source; in --main mode also a .wasm module or a build directory')
     parser.add_argument('args', nargs='*', help='--main mode: program arguments (a Wasm main takes none)')
     parser.add_argument('--main', action='store_true',
                         help='Run uni_run (main) once instead of an export taking a round count')

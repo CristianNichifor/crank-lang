@@ -47,7 +47,7 @@ workload limit. The standalone ports stop reading after 1 MiB plus one byte.
 From the repository root:
 
 ```sh
-python3 uni.py run examples/expression-evaluator.uni < benchmarks/programs/expressions/sample.txt
+./crank run examples/expression-evaluator.crk < benchmarks/programs/expressions/sample.txt
 ```
 
 For large inputs under the interpreter, raise the CLI instruction budget with

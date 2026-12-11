@@ -23,7 +23,7 @@ fn main() {}
 '''
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp)
-            program = path / 'tokens.uni'
+            program = path / 'tokens.crk'
             program.write_text(source)
             ir = checked(program)
             vm = Interpreter(ir)
@@ -43,7 +43,7 @@ fn main() {}
 '''
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp)
-            program = path / 'tokens.uni'
+            program = path / 'tokens.crk'
             program.write_text(source)
             ir = checked(program)
             out = path / 'direct'
@@ -68,8 +68,8 @@ fn main() {}
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp)
             for name, source in sources.items():
-                (path / (name + '.uni')).write_text(source)
-            _, checker, diagnostics, _ = compile_path(path / 'main.uni')
+                (path / (name + '.crk')).write_text(source)
+            _, checker, diagnostics, _ = compile_path(path / 'main.crk')
             self.assertEqual(diagnostics, [])
             ir = lower(checker)
             _, manifest = build(ir, path / 'native', target='native')
@@ -82,7 +82,7 @@ fn main() {}
 
     def test_counter_exhaustion_traps_before_wrapping(self):
         with tempfile.TemporaryDirectory() as temp:
-            program = Path(temp) / 'tokens.uni'
+            program = Path(temp) / 'tokens.crk'
             program.write_text('export fn token()->u64 { return identity_token() }\nfn main() {}\n')
             ir = checked(program)
             vm = Interpreter(ir)

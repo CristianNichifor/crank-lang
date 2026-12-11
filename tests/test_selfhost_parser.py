@@ -8,8 +8,8 @@ from frontend import Parser, lex
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DRIVER = ROOT / 'selfhost' / 'parser-driver.uni'
-FIXTURE = ROOT / 'tests' / 'fixtures' / 'selfhost-parser-input.uni'
+DRIVER = ROOT / 'selfhost' / 'parser-driver.crk'
+FIXTURE = ROOT / 'tests' / 'fixtures' / 'selfhost-parser-input.crk'
 KIND_NAMES = {
     1: 'program', 2: 'fn', 3: 'param', 4: 'bind', 5: 'return',
     6: 'literal', 7: 'literal', 8: 'name', 9: 'call', 10: 'prefix',
@@ -134,7 +134,7 @@ class SelfhostParserTests(unittest.TestCase):
     def parse_worker(self, source, timeout=20, backend='interpreter'):
         source_bytes = source if isinstance(source, bytes) else source.encode('ascii')
         return subprocess.run(
-            [sys.executable, str(ROOT / 'uni.py'), 'run', str(DRIVER),
+            [sys.executable, str(ROOT / 'crank'), 'run', str(DRIVER),
              '--backend', backend],
             input=source_bytes, capture_output=True, cwd=ROOT, timeout=timeout,
         )

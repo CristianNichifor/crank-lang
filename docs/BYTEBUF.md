@@ -2,7 +2,7 @@
 
 `ByteBuf` is an opaque move-only byte builder. It owns backing storage, an initialized length and a logical capacity. Only the initialized prefix may become readable bytes; spare capacity is never exposed. The existing `Buffer(u8)` representation is unchanged.
 
-Import operations from [core.bytebuf](../core/bytebuf.uni):
+Import operations from [core.bytebuf](../core/bytebuf.crk):
 
 | Operation | Contract |
 | --- | --- |
@@ -27,11 +27,11 @@ Nonempty finish transfers the original backing without copying, even when capaci
 
 ## Binary example
 
-[bytebuf-join](../examples/bytebuf-join.uni) reads chunks encoded as a one-byte length followed by that many arbitrary payload bytes. It appends each complete payload and a line feed, builds the whole result before writing stdout, then checks final live allocations. Input `03 41 00 ff 00 01 42` produces output bytes `41 00 ff 0a 0a 42 0a`; empty input produces empty output, both with exit 0. Input `01 41 03 42` produces only `truncated chunk\n` and exits 1.
+[bytebuf-join](../examples/bytebuf-join.crk) reads chunks encoded as a one-byte length followed by that many arbitrary payload bytes. It appends each complete payload and a line feed, builds the whole result before writing stdout, then checks final live allocations. Input `03 41 00 ff 00 01 42` produces output bytes `41 00 ff 0a 0a 42 0a`; empty input produces empty output, both with exit 0. Input `01 41 03 42` produces only `truncated chunk\n` and exits 1.
 
 ```sh
 python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex("03 41 00 ff 00 01 42"))' > /tmp/bytebuf-chunks.bin
-python3 uni.py run examples/bytebuf-join.uni < /tmp/bytebuf-chunks.bin
+./crank run examples/bytebuf-join.crk < /tmp/bytebuf-chunks.bin
 ```
 
 This is binary storage, not UTF-8 validation or an owned text type. Those remain separate work.

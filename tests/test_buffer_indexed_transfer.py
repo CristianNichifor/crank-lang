@@ -8,7 +8,7 @@ from ir import lower
 from runtime import Cell, Interpreter
 import test_direct_wasm as scalar
 
-FIXTURE = Path(__file__).parent / 'pass/buffer-replace-swap-remove.uni'
+FIXTURE = Path(__file__).parent / 'pass/buffer-replace-swap-remove.crk'
 
 class IndexedTransferTests(unittest.TestCase):
     checked = scalar.DirectWasmTests.checked

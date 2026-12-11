@@ -7,20 +7,20 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-FIXTURE = ROOT / "tests" / "pass" / "task-scope.uni"
-SELECTED = ROOT / "tests" / "exit" / "task-scope-selected-error.uni"
-CANCEL = ROOT / "tests" / "pass" / "task-cancel.uni"
-REQUEST = ROOT / "tests" / "pass" / "task-request-cancel.uni"
-SHADOW = ROOT / "tests" / "pass" / "task-cancel-shadow.uni"
-DEADLINE = ROOT / "tests" / "pass" / "task-deadline.uni"
-LIVE_DEADLINE = ROOT / "tests" / "pass" / "task-deadline-live.uni"
-ARGUMENTS = ROOT / "tests" / "pass" / "task-spawn-arguments.uni"
-PARALLEL = ROOT / "tests" / "pass" / "task-parallel.uni"
-ALLOCATING = ROOT / "tests" / "pass" / "task-parallel-alloc.uni"
-QUALIFIED = ROOT / "tests" / "pass" / "task-parallel-qualified.uni"
-SPAWN_ERRORS = {"spawn-argument-type.uni": ("E103", ":10:40:"), "spawn-argument-count.uni": ("E108", ":10:39:")}
-REJECTS = sorted((ROOT / "tests" / "reject").glob("task-*.uni"))
-PLAIN = ROOT / "examples" / "errors.uni"
+FIXTURE = ROOT / "tests" / "pass" / "task-scope.crk"
+SELECTED = ROOT / "tests" / "exit" / "task-scope-selected-error.crk"
+CANCEL = ROOT / "tests" / "pass" / "task-cancel.crk"
+REQUEST = ROOT / "tests" / "pass" / "task-request-cancel.crk"
+SHADOW = ROOT / "tests" / "pass" / "task-cancel-shadow.crk"
+DEADLINE = ROOT / "tests" / "pass" / "task-deadline.crk"
+LIVE_DEADLINE = ROOT / "tests" / "pass" / "task-deadline-live.crk"
+ARGUMENTS = ROOT / "tests" / "pass" / "task-spawn-arguments.crk"
+PARALLEL = ROOT / "tests" / "pass" / "task-parallel.crk"
+ALLOCATING = ROOT / "tests" / "pass" / "task-parallel-alloc.crk"
+QUALIFIED = ROOT / "tests" / "pass" / "task-parallel-qualified.crk"
+SPAWN_ERRORS = {"spawn-argument-type.crk": ("E103", ":10:40:"), "spawn-argument-count.crk": ("E108", ":10:39:")}
+REJECTS = sorted((ROOT / "tests" / "reject").glob("task-*.crk"))
+PLAIN = ROOT / "examples" / "errors.crk"
 
 
 def run(*command, check=True):
@@ -31,7 +31,7 @@ def run(*command, check=True):
 
 
 def uni(*arguments, check=True):
-    return run(sys.executable, ROOT / "uni.py", *arguments, check=check)
+    return run(sys.executable, ROOT / "crank", *arguments, check=check)
 
 
 def build(source, folder, *options):
@@ -57,7 +57,7 @@ class TaskScopeTest(unittest.TestCase):
 
     def test_deadline_failure_reads_deadline_exceeded(self):
         with tempfile.TemporaryDirectory() as folder:
-            source = Path(folder) / "deadline.uni"
+            source = Path(folder) / "deadline.crk"
             source.write_text(DEADLINE.read_text().replace("print(expired_now(test) catch -1)", "print(try expired_now(test))"))
             done = uni("run", source, check=False)
             self.assertEqual(done.returncode, 1)
@@ -119,7 +119,7 @@ fn main() {
 }
 """
         with tempfile.TemporaryDirectory() as folder:
-            fixture = Path(folder) / "small.uni"
+            fixture = Path(folder) / "small.crk"
             fixture.write_text(source)
             self.agree(fixture, ["fan 4883"])
             native = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4")
@@ -175,7 +175,7 @@ fn main() {
 }
 """
         with tempfile.TemporaryDirectory() as folder:
-            fixture = Path(folder) / "effects.uni"
+            fixture = Path(folder) / "effects.crk"
             fixture.write_text(source)
             expected = ["noisy 5", "noisy 6", "fan 26"]
             self.agree(fixture, expected)
@@ -213,7 +213,7 @@ fn main() {
 }
 """
         with tempfile.TemporaryDirectory() as folder:
-            fixture = Path(folder) / "hazard.uni"
+            fixture = Path(folder) / "hazard.crk"
             fixture.write_text(source)
             self.agree(fixture, ["hazard 384"])
             native = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4")
@@ -249,7 +249,7 @@ fn main() {
 }
 """
         with tempfile.TemporaryDirectory() as folder:
-            fixture = Path(folder) / "closure-cost.uni"
+            fixture = Path(folder) / "closure-cost.crk"
             fixture.write_text(source)
             self.agree(fixture, ["fan 862"])
             native = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4")
@@ -313,7 +313,7 @@ fn main() {
 """
         source = f"fn mid(x: i64) -> i64 {{\n    return {terms}\n}}\n\n{fan(2)}\n{fan(4)}\nfn main() {{\n    print(\"pair\", fan2(1000) catch -1)\n    print(\"wide\", fan4(1000) catch -1)\n}}\n"
         with tempfile.TemporaryDirectory() as folder:
-            fixture = Path(folder) / "batch.uni"
+            fixture = Path(folder) / "batch.crk"
             fixture.write_text(source)
             plain = build(fixture, Path(folder) / "plain", "--target", "native")
             native = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4")
@@ -347,8 +347,8 @@ export fn fan(base: i64) -> !i64 {
 }
 """
         with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / "fanlib.uni").write_text(library)
-            fixture = Path(folder) / "main.uni"
+            (Path(folder) / "fanlib.crk").write_text(library)
+            fixture = Path(folder) / "main.crk"
             fixture.write_text('import fanlib.{fan}\n\nfn main() {\n    print("fan", fan(3) catch -1)\n}\n')
             self.agree(fixture, ["fan 41"])
             native = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4")
@@ -392,7 +392,7 @@ export fn fan(base: i64) -> !i64 {
         uni("test", FIXTURE)
 
     def test_user_code_never_writes_a_cancel_token(self):
-        for name in ("cancel-token-assigned.uni", "cancel-token-mut-lent.uni"):
+        for name in ("cancel-token-assigned.crk", "cancel-token-mut-lent.crk"):
             done = uni("check", ROOT / "tests" / "reject" / name, check=False)
             self.assertIn("error[E110]: Cannot mutate cancel token 'cancel'", done.stdout + done.stderr, name)
 
@@ -408,8 +408,8 @@ export fn fan(base: i64) -> !i64 {
         self.assertLessEqual({"E300", "E301", "E302", "E303", "E306", "E307"}, codes)
 
     def test_a_program_without_tasks_never_loads_the_rewrite(self):
-        probe = ("import sys; sys.argv = ['uni.py', 'check', sys.argv[1]]; import runpy\n"
-                 "try: runpy.run_path(sys.argv[0] if False else 'uni.py', run_name='__main__')\n"
+        probe = ("import sys; sys.argv = ['crank', 'check', sys.argv[1]]; import runpy\n"
+                 "try: runpy.run_path(sys.argv[0] if False else 'crank', run_name='__main__')\n"
                  "except SystemExit: pass\n"
                  "print('task_forms' in sys.modules)")
         self.assertEqual(run(sys.executable, "-c", probe, PLAIN).stdout.splitlines()[-1], "False")

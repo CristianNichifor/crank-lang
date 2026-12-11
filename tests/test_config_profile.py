@@ -116,7 +116,7 @@ class ConfigNativeAnchorTests(unittest.TestCase):
         source, _ = emitter.generate()
         profile_config_native.derive_sources(emitter, source)
         parse = profile_config_native.function_region(source, profile_config_native.function_symbol(
-            emitter, 'core/config.uni', 'parse'))
+            emitter, 'core/config.crk', 'parse'))
         loop = profile_config_native.duplicate_region(source, parse)[0]
         self.assertEqual(loop[0].count('const '), 1)
         changed = source[:loop.start()] + loop[0].replace('const ', '', 1) + source[loop.end():]

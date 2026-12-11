@@ -39,10 +39,10 @@ fn main() -> !i32 {
 class RepeatedIndexTests(unittest.TestCase):
     def test_second_store_reuses_the_first_check_and_still_traps(self):
         with TemporaryDirectory() as tmp:
-            source = Path(tmp, 'repeated.uni')
+            source = Path(tmp, 'repeated.crk')
             source.write_text(SOURCE)
             out = Path(tmp, 'out')
-            subprocess.run([sys.executable, str(ROOT / 'uni.py'), 'build', '--target', 'native',
+            subprocess.run([sys.executable, str(ROOT / 'crank'), 'build', '--target', 'native',
                             '--native-artifact', 'exe', '-o', str(out), str(source)],
                            check=True, capture_output=True, timeout=120)
             emitted = (out / 'module.c').read_text()

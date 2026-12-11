@@ -16,7 +16,7 @@ and cleanup paths.
 
 ## Emitted-code evidence
 
-The checked `examples/config-arena-report.uni` fixture was emitted with the
+The checked `examples/config-arena-report.crk` fixture was emitted with the
 `fddf64a` MemoryEmitter and the candidate MemoryEmitter. These are static Wasm
 instruction counts, not dynamic executions or performance samples. Loads include
 both descriptor and payload accesses; calls count emitted call sites. Frames are

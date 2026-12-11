@@ -212,7 +212,7 @@ closures do not cross C (DESIGN-ORDER, D5 row).
 No new syntax. A wrapper is ordinary code: call, test, `fail`.
 
 ```uni
-// vendor/posix/file.uni  (illustrative; the collection syntax is feat/collections)
+// vendor/posix/file.crk  (illustrative; the collection syntax is feat/collections)
 import "base:c"
 
 extern "C" fn write(fd: i32, bytes: []u8) -> i64;   // ssize_t write(int, const void *, size_t)
@@ -253,12 +253,12 @@ Ownership transfer keeps D5 section 4 (`take` / `give ... in A`, E216).
 
 Keep D5 section 5 and pin it:
 
-- `python3 uni.py bindgen HEADER --match PATTERN -o FILE.uni` runs
+- `./crank bindgen HEADER --match PATTERN -o FILE.crk` runs
   `clang -Xclang -ast-dump=json -fsyntax-only` and writes Crank declarations.
   It runs **offline and by hand**, never during a build.
 - The output starts with a provenance comment: header SHA-256, every included
   project header's SHA-256, `clang --version`, target triple, the exact flags
-  and the match pattern. `uni.py bindgen --check FILE.uni` regenerates and
+  and the match pattern. `crank bindgen --check FILE.crk` regenerates and
   compares; a difference is **E324**. CI runs the check; a build does not.
 - The output lives under the package in `vendor:` and is committed. Reviewers
   see the diff when a header changes.
@@ -427,8 +427,8 @@ collection root named on the command line or in the project configuration
 
 ```text
 vendor/zlib/
-  zlib.uni            the safe API; file = module; the only exported surface
-  raw.uni             uni.py bindgen output: extern declarations, records, constants
+  zlib.crk            the safe API; file = module; the only exported surface
+  raw.crk             crank bindgen output: extern declarations, records, constants
   package.json        manifest (below)
   c/                  upstream sources and headers, unmodified
 ```
@@ -446,14 +446,14 @@ artifacts and Python needs no extra parser):
                "archive_sha256": "<64 hex>"},
   "sources": [{"path": "c/inflate.c", "sha256": "<64 hex>"}],
   "headers": [{"path": "c/zlib.h", "sha256": "<64 hex>"}],
-  "bindings": {"path": "raw.uni", "header": "c/zlib.h", "match": "inflate*|z_stream*"},
+  "bindings": {"path": "raw.crk", "header": "c/zlib.h", "match": "inflate*|z_stream*"},
   "c_flags": ["-std=c11", "-DZ_SOLO"],
   "targets": ["x86_64-linux-gnu"]
 }
 ```
 
 - `origin` is a record of where the bytes came from. No tool in the build
-  path opens it. A person fetches and unpacks; `uni.py vendor verify` rehashes
+  path opens it. A person fetches and unpacks; `crank vendor verify` rehashes
   every listed file and the bindings provenance (section 1.7).
 - Every C source and header that the build reads is listed with its SHA-256.
   An unlisted file under `c/`, a missing file or a hash mismatch is **E323**.
@@ -490,7 +490,7 @@ artifacts and Python needs no extra parser):
 ### 3.4 Wrapping unsafe C behind a safe, qualified API
 
 ```uni
-// vendor/zlib/zlib.uni  (illustrative syntax)
+// vendor/zlib/zlib.crk  (illustrative syntax)
 import "base:c"
 import "vendor:zlib/raw"
 
@@ -562,8 +562,8 @@ green: programs that do not use the feature change no count.
 | C3 | `base:c` pointers, typed opaque handles, nullable forms (D5 slice 3) | row `non-null`: `try c.non_null` adds at most 2 instructions per call over the C `if (!p)` version (expected 0) | E214, E218 |
 | C4 | Callbacks with depth counter (D5 slice 4) | row `callback` (C loop calling a Crank comparator): at most 4 over a C comparator on ELF, equal under bitcode; reentry tests trap | E215 |
 | C5 | `c.errno`, `c.terminated_in`, status wrappers; `take`/`give` (D5 slice 5) | row `status-wrapper`: success path equal to C `if (n < 0)` caller; failure path allocates nothing (`live_allocations()` = 0) | E216, E219 |
-| C6 | `uni.py bindgen` with provenance and `--check` (D5 slice 6) | golden output for three headers; `--check` fails on a one-byte header change; no build invokes it | E324 |
-| V1 | Vendor manifest, `uni.py vendor verify`, source builds into the native cache | two builds in different directories: byte-identical `program`; build with network disabled succeeds; tampered source rejected | E323 |
+| C6 | `crank bindgen` with provenance and `--check` (D5 slice 6) | golden output for three headers; `--check` fails on a one-byte header change; no build invokes it | E324 |
+| V1 | Vendor manifest, `crank vendor verify`, source builds into the native cache | two builds in different directories: byte-identical `program`; build with network disabled succeeds; tampered source rejected | E323 |
 | V2 | First package: `vendor:zlib` inflate with arena allocator | inflate of a fixed corpus within 1% instructions of a C driver linked to the same objects under LTO; zero `malloc` calls (checked by linking a `malloc` that traps) | - |
 | W1 | `extern "wasm"` user imports on both Wasm backends | `wasm_instruction_profile.py` row: import call adds at most 2 instructions (marker) over a raw `call`; Clang Wasm and Direct Wasm outputs agree | E320, E321 |
 | W2 | WASI 0.1 host adapter for `core:io` / `core:fs`, all four engines | word-count on Wasmtime: zero guest-side byte copies between read buffer and tokenizer (copy-byte counter of the count gate unchanged from the in-memory variant) | - |
@@ -618,7 +618,7 @@ D6's E801-E805 are used as assigned and not redefined.
   `value.method()`.
 - **Collections.** `base:c` is freestanding and has no OS dependency;
   WASI lives in `core:`'s host adapter; C wrappers live in `vendor:`. No
-  existing `core/*.uni` file moves. No implicit allocator context anywhere,
+  existing `core/*.crk` file moves. No implicit allocator context anywhere,
   including callbacks.
 
 ## 7. Changes to D5 (appendix A)
@@ -853,7 +853,7 @@ or nested owner passed to `take`, `give` of a non-admitted type).
 
 ### A.5 Header ingestion (optional tool)
 
-`python3 uni.py bindgen header.h --match 'png_*' -o png.uni` runs
+`./crank bindgen header.h --match 'png_*' -o png.crk` runs
 `clang -Xclang -ast-dump=json -fsyntax-only` and writes reviewable Crank source:
 `extern "C" type`s, `extern "C" fn` declarations, `Opaque` for incomplete types,
 and a comment per skipped declaration with the reason (variadic, bitfield,
@@ -888,7 +888,7 @@ Resources and capabilities. WIT-ingested interfaces become Crank modules with a
 that context, so authority is visible in signatures:
 
 ```uni
-import "wasi:filesystem/types@0.2.3" as fs      // generated by uni.py wit-bindgen
+import "wasi:filesystem/types@0.2.3" as fs      // generated by crank wit-bindgen
 
 fn count_lines(dir: fs.Descriptor, name: Text) -> !u64 using fs.Fs {
     let file = try fs.open_at(dir, name, fs.READ)   // own<descriptor>, dropped at scope end
@@ -1033,7 +1033,7 @@ exactly today's module (no `cabi_realloc`, no extra imports).
 | 3 | `Ptr`/`MutPtr`/`Opaque`, unsafe intrinsics, lexical origin for `slice_from_raw` (E214) | M (~600) |
 | 4 | Callbacks: `extern "C" fn` with body, `CFn`, `c_fn`, depth counter, effects (E215); `interop-sort` benchmark | M (~600) |
 | 5 | `take`/`give ... in A` over provider descriptors (E216) | M (~450) |
-| 6 | `uni.py bindgen` tool and its golden tests | S (~350) |
+| 6 | `crank bindgen` tool and its golden tests | S (~350) |
 | 7 | WIT type mapping and canonical ABI lift/lower for scalars, strings, lists, records (Clang + Direct Wasm), `cabi_realloc` | L (~900) |
 | 8 | `wasi:cli/command` world: interpreter and native shims, `--wasm-host wasi-p2`, component packaging, `wasi-word-count` benchmark | L (~800) |
 | 9 | Resources: `own`/`borrow` as owners/loans, capability contexts, `wit-bindgen` ingestion (E217), `wasi:filesystem` subset | L (~900) |

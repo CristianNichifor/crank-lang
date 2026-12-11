@@ -45,7 +45,7 @@ class BorrowedAccessTests(unittest.TestCase):
     def test_scoped_cleanup_and_index_capture_on_reused_instances(self):
         for file in ('exits', 'origins', 'lifetimes'):
             with self.subTest(file=file):
-                _, checker, diagnostics, _ = compile_path(FIXTURES / f'borrowed-access-{file}.uni')
+                _, checker, diagnostics, _ = compile_path(FIXTURES / f'borrowed-access-{file}.crk')
                 self.assertEqual(diagnostics, [])
                 ir = lower(checker)
                 vm = Interpreter(ir)
@@ -72,14 +72,14 @@ class BorrowedAccessTests(unittest.TestCase):
                 directory = Path(temp)
                 compile_wasm = build_direct if backend == 'direct' else build
                 options = {} if backend == 'direct' else {'target': 'wasm'}
-                pure = self.checked((FIXTURES / 'borrowed-access-origins.uni').read_text())
+                pure = self.checked((FIXTURES / 'borrowed-access-origins.crk').read_text())
                 compile_wasm(pure, directory, profile='freestanding', wasm_memory_pages=2, **options)
                 binary = (directory / 'module.wasm').read_bytes()
                 self.assertEqual(verify_freestanding_wasm(binary), {'imports': 0, 'memory_grow': 0})
                 self.assertEqual(verify_wasm_memory(binary, 2)['max_pages'], 2)
                 self.assertEqual(self.execute(directory, [('__test_0', []), ('__test_1', [])]),
                                  [{'value': None}] * 2)
-                owner = self.checked((FIXTURES / 'borrowed-access-exits.uni').read_text())
+                owner = self.checked((FIXTURES / 'borrowed-access-exits.crk').read_text())
                 with self.assertRaises(Fault) as caught:
                     compile_wasm(owner, directory, profile='freestanding', **options)
                 self.assertEqual(caught.exception.diagnostic.code, 'P001')
@@ -87,7 +87,7 @@ class BorrowedAccessTests(unittest.TestCase):
                 self.assertEqual(self.execute(directory, [('__test_0', [])] * 2), [{'value': None}] * 2)
 
     def test_visitor_parser_fails_cleanly_after_committing_a_row(self):
-        example = (scalar.ROOT / 'examples/borrowed-visitor.uni').read_text()
+        example = (scalar.ROOT / 'examples/borrowed-visitor.crk').read_text()
         checker = self.checked(example + """
             fn count(input:[]u8) -> !i32 {
                 let batch = try parse(input)
@@ -119,7 +119,7 @@ class BorrowedAccessTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as temp:
                 build(ir, temp, target='both')
                 self.assertEqual(self.execute(Path(temp), calls), expected)
-                proc = subprocess.run([sys.executable, scalar.ROOT / 'uni.py', 'call', temp, name],
+                proc = subprocess.run([sys.executable, scalar.ROOT / 'crank', 'call', temp, name],
                                       capture_output=True, timeout=15)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
 
@@ -200,7 +200,7 @@ class BorrowedAccessTests(unittest.TestCase):
                               'E171')
         self.rejected(ROWS + FORWARD + 'fn bad(rows:Buffer(Row),fallback:[]u8)->[]u8 { '
                       'for row in rows { return forward(row.bytes) } return fallback }', 'E171')
-        source = (FIXTURES / 'borrowed-access-origins.uni').read_text()
+        source = (FIXTURES / 'borrowed-access-origins.crk').read_text()
         for change in ('words[0]=Word.Skip()', 'fallback[0]=0'):
             with self.subTest(change=change):
                 self.rejected(source + '''

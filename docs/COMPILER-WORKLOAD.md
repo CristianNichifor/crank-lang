@@ -1,6 +1,6 @@
 # Small compiler-style workload
 
-`examples/compiler-workload/main.uni` runs a bounded, multi-module source
+`examples/compiler-workload/main.crk` runs a bounded, multi-module source
 processing pipeline using existing language features and core libraries. It is
 an integration workload, not a production compiler, benchmark, or evidence that
 an arbitrary large application compiles.
@@ -38,15 +38,15 @@ duplicates, unknown names, forward references, and self references fail.
 
 The separate imported modules implement these stages:
 
-- `lexer.uni` owns a `List(Token)`; each token owns validated `Text` spelling,
+- `lexer.crk` owns a `List(Token)`; each token owns validated `Text` spelling,
   including punctuation. Sources larger than 65,536 bytes are rejected.
-- `parser.uni` borrows the token slice and builds postorder `List(Node)` storage.
+- `parser.crk` borrows the token slice and builds postorder `List(Node)` storage.
   Nodes contain scalar child indexes and independently owned `Text` names;
   empty names are also valid owners. There are no recursive storage types.
-- `evaluator.uni` borrows the AST, stores scalar results by node index, and owns
+- `evaluator.crk` borrows the AST, stores scalar results by node index, and owns
   a `Map(u32)` of symbol names and values. References use `get_ref` to borrow
   values; declaration insertion copies the name into the map's owned key.
-- `main.uni` sequences the stages. `parse_owned` consumes tokens and returns
+- `main.crk` sequences the stages. `parse_owned` consumes tokens and returns
   the AST, so token storage is destroyed before evaluation begins. The AST
   therefore cannot depend on token spelling storage.
 

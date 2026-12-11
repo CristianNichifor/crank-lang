@@ -94,7 +94,7 @@ becomes an instance of G1.1 instead of a separate departure.
 **Rule G1.7 (rewrite).** A successful inference rewrites the call to the
 explicit form before `Lowerer.specialize` (ir.py:157). The specialisation
 key, the 256 budget, incremental identities and every backend see the same
-program as if the arguments had been typed. `uni.py check --explain-generics`
+program as if the arguments had been typed. `crank check --explain-generics`
 prints each rewritten call with file:line.
 
 Diagnostics: E360 parameter not determined by the arguments; E361 two
@@ -276,7 +276,7 @@ instance requests a new instance of the same template with strictly larger
 arguments is rejected at depth 64 with the chain printed, instead of running
 to the budget. Same-key recursion keeps reusing one instance (SPEC.md:99).
 
-**Rule G5.4 (report).** `uni.py build --generic-report <path>` writes JSON:
+**Rule G5.4 (report).** `crank build --generic-report <path>` writes JSON:
 per template the instance count and, per instance, the argument tuple, the
 requesting site, emitted bytes (C text for native and Clang Wasm,
 code-section bytes for Direct Wasm) and whether the body was merged

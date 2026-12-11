@@ -38,7 +38,7 @@ class StandardProgramTests(unittest.TestCase):
                     bench.execute(dest, key, case, TOOLS)
             if bench.interpreted(workload, case):
                 source = bench.source_path(workload)
-                run = subprocess.run([sys.executable, bench.ROOT / 'uni.py', 'run', source, '--steps', '200000'],
+                run = subprocess.run([sys.executable, bench.ROOT / 'crank', 'run', source, '--steps', '200000'],
                                      input=case.data, capture_output=True, timeout=120)
                 with self.subTest(case=case.name, engine='interpreter'):
                     bench.check_outcome(case, run.returncode, run.stdout, 'interpreter')

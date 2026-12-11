@@ -764,7 +764,7 @@ There is no user allocator interface yet.
 
 ### Memory limit
 
-`uni.py run`, `test` and `build` take `--memory-limit <bytes>`, one bound on
+`crank run`, `test` and `build` take `--memory-limit <bytes>`, one bound on
 live heap bytes with the same outcome on the interpreter, native, Clang Wasm and
 Direct Wasm. The value is an integer with an optional unit: `B`, `KiB`, `MiB`,
 `GiB` (powers of 1024) or `KB`, `MB`, `GB` (powers of 1000), e.g. `64MiB`.
@@ -846,8 +846,8 @@ rights: u32 }`, and `Host { stdin, stdout, stderr: Stream }`.
   `dev`). A program that takes `Host` runs `mint` and `stdio` once at
   entry.
 
-Fixtures: `tests/exit/host-capabilities.uni` (the corpus checks its
-`// exit:` and `// output:` header), `tests/reject/host-*.uni`,
+Fixtures: `tests/exit/host-capabilities.crk` (the corpus checks its
+`// exit:` and `// output:` header), `tests/reject/host-*.crk`,
 `tests/test_host_capabilities.py`.
 
 ## Modules and target contract
@@ -882,7 +882,14 @@ way (`shapes.Shape.Circle(2)`, `shapes.Point { x: 1, y: 2 }`). `pub` and
 `pub(package)` limits importers to the declaring file's directory. A selective
 import of a bundled `core.*` module is deprecated (warning E806, shown with
 `--deprecations`). See [collections](docs/COLLECTIONS.md) for the design,
-the migration from selective imports and the slices not yet implemented. Source identifiers beginning with `m` followed by digits and `__` are
+the migration from selective imports and the slices not yet implemented.
+
+Source files end in `.crk`. An import resolves `name.crk` first and falls
+back to an existing `name.crk` for a grace period; every source still named
+`.crk`, the entry file included, warns E818 (silenced by `--no-deprecations`).
+Rename such files with `git mv`; the fallback will be removed.
+
+Source identifiers beginning with `m` followed by digits and `__` are
 reserved for compiler-generated names (E207); this closes forged private-symbol
 access and is a source-compatibility restriction.
 

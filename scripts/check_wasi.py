@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare WASI preview 1 builds (--wasi) of examples/*.uni with native output.
+"""Compare WASI preview 1 builds (--wasi) of examples/*.crk with native output.
 
 Each example whose main uses only the hosted intrinsics (print, read_stdin,
 write_stdout, exit status) is built natively and with --wasi for Clang Wasm and
@@ -80,7 +80,7 @@ def run(command, timeout=120):
 
 def check(example, scratch):
     native_dir = scratch / example.stem / "native"
-    code, out, err = run([sys.executable, str(ROOT / "uni.py"), "build", str(example), "--target", "native",
+    code, out, err = run([sys.executable, str(ROOT / "crank"), "build", str(example), "--target", "native",
                           "-o", str(native_dir)])
     if code:
         return {"example": example.name, "skipped": "native build: " + err.decode(errors="replace").strip()[-200:]}
@@ -90,7 +90,7 @@ def check(example, scratch):
     report = {"example": example.name, "native_status": native[0], "backends": {}}
     for backend in ("clang", "direct"):
         out_dir = scratch / example.stem / backend
-        code, out, err = run([sys.executable, str(ROOT / "uni.py"), "build", str(example), "--target", "wasm",
+        code, out, err = run([sys.executable, str(ROOT / "crank"), "build", str(example), "--target", "wasm",
                               "--wasi", "--wasm-backend", backend, "-o", str(out_dir)])
         if code:
             report["backends"][backend] = {"skipped": err.decode(errors="replace").strip().splitlines()[-1][:200]}
@@ -111,7 +111,7 @@ def main():
     if args.run:
         # With --run the positional words are the guest's program arguments.
         return run_module(args.run, args.examples, args.env)
-    examples = [Path(p) for p in args.examples] or sorted((ROOT / "examples").glob("*.uni"))
+    examples = [Path(p) for p in args.examples] or sorted((ROOT / "examples").glob("*.crk"))
     with tempfile.TemporaryDirectory(prefix="uni-wasi-") as scratch:
         with ThreadPoolExecutor(args.jobs) as pool:
             reports = list(pool.map(lambda e: check(e, Path(scratch)), examples))

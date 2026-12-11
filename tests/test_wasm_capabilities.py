@@ -15,7 +15,7 @@ class WasmCapabilityTests(unittest.TestCase):
     differential = scalar.DirectWasmTests.differential
 
     def test_scoped_contexts_on_reused_instance(self):
-        path = Path(__file__).parent / 'pass' / 'wasm-capability-scopes.uni'
+        path = Path(__file__).parent / 'pass' / 'wasm-capability-scopes.crk'
         checker = self.checked(path.read_text())
         typed = lower(checker)
         vm = Interpreter(typed)

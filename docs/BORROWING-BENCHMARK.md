@@ -2,7 +2,7 @@
 
 `benchmark_borrowing.py` checks and compares the same scalar workload through
 native C/Clang, Direct Wasm and Clang Wasm. Its source is
-`benchmarks/borrowing/main.uni`; the independent byte-level digest oracle is in
+`benchmarks/borrowing/main.crk`; the independent byte-level digest oracle is in
 `tests/test_borrowing_workload.py`. There are no benchmark measurements merely
 because this harness or its tests exist.
 

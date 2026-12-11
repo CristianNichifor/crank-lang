@@ -5,7 +5,7 @@ actions" item 5 (binary-trees needs "checked handles or arena pointers") and
 the stored-view restriction E120.
 
 Sources read: ROADMAP.md, docs/PRINCIPLES.md (branch `docs/principles`),
-SPEC.md, core/pool.uni, the POOL, ARENAS, ALLOCATION-DOMAINS-DESIGN and
+SPEC.md, core/pool.crk, the POOL, ARENAS, ALLOCATION-DOMAINS-DESIGN and
 BORROWED-RESULTS-DESIGN docs, and binary-trees `main.{uni,c}`.
 docs/BORROWED-KEY-MAP.md does not exist on `dev`.
 
@@ -195,7 +195,7 @@ still differs from C:
 ## 2. `Pool(T)` and `Handle(T)`: checked handles
 
 When entries are removed, no static proof exists, so the check stays and is
-made cheaper and typed. This is a library change to core/pool.uni.
+made cheaper and typed. This is a library change to core/pool.crk.
 
 - `Handle` becomes `Handle(T)`: a handle to a `Pool(Text)` cannot be passed
   to a `Pool(Node)`. Wrong-type use is a compile error instead of a
@@ -381,7 +381,7 @@ tree is E212.
 ## Benchmarks that gate it
 
 - **binary-trees** (existing, `PROGRAM_WORKLOADS` in bench_changed.py:227):
-  `main.uni` is rewritten as in section 1. Gate: executed instructions fall
+  `main.crk` is rewritten as in section 1. Gate: executed instructions fall
   against `origin/dev`; the ratio to C is recorded.
 - **expr-tree** (new): parse and evaluate a boxed `Expr`, with C, Rust, Go
   and Zig ports. Gates `Box` and iterative destruction.
@@ -412,7 +412,7 @@ Each slice is one pull request into `dev`, with its fixtures and counts.
 | 2 | Brand analysis H1-H6, E240-E244, proof text in SPEC.md | origins.py, arena_provenance.py, SPEC.md, tests/reject | 500 lines |
 | 3 | Remove the proven check on all four backends; rewrite binary-trees; record counts | backend.py, direct_wasm_memory.py, ir_verify.py, benchmarks | 250 lines |
 | 4 | `Box(T)`, E121 relaxation, iterative destruction, expr-tree benchmark | frontend.py, ownership.py, backend_cleanup.py, direct_wasm.py, runtime.py | 700 lines |
-| 5 | Typed 8-byte `Handle(T)` in core/pool.uni, pool-churn benchmark | core/pool.uni, docs/POOL.md, tests/test_pool.py | 200 lines |
+| 5 | Typed 8-byte `Handle(T)` in core/pool.crk, pool-churn benchmark | core/pool.crk, docs/POOL.md, tests/test_pool.py | 200 lines |
 | 6 | View-carrying records, E245, narrowed E120, `arena_put` and `arena_box` | frontend.py, generic_data.py, origins.py, wasm_arena.py, c_arena_runtime.h | 700 lines |
 | 7 | Niche layout for `enum { None, Some(Id(T)) }` | enum_lowering.py, backend_layouts.py, direct_wasm.py | 300 lines |
 | 8 | Sibling brands: `type Tree { nodes: Slab(Node), root: Id(Node) in nodes }` | origins.py, frontend.py | 400 lines |

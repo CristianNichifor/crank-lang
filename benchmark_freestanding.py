@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 SUPPORT = ROOT / "benchmarks" / "freestanding"
-UNI = ROOT / "examples" / "freestanding-kernel.uni"
+UNI = ROOT / "examples" / "freestanding-kernel.crk"
 C = SUPPORT / "kernel.c"
 NODE_RUNNER = SUPPORT / "wasm_runner.mjs"
 LIMIT = 1 << 20
@@ -29,7 +29,7 @@ VARIANTS = {
     "handwritten-c-native": "module.so",
 }
 COMPILER_SOURCES = (
-    "uni.py", "modules.py", "frontend.py", "ir.py", "enum_lowering.py", "ownership.py",
+    "crank.py", "modules.py", "frontend.py", "ir.py", "enum_lowering.py", "ownership.py",
     "liveness.py", "origins.py", "affine.py", "compiler_data.py", "resource_profile.py", "backend.py", "c_runtime.h",
     "backend_access.py", "backend_cleanup.py", "backend_layouts.py", "backend_ops.py",
     "backend_sequence.py", "direct_wasm.py", "direct_wasm_memory.py", "direct_wasm_io.py",
@@ -81,7 +81,7 @@ def build_command(variant, directory):
     if variant == "handwritten-c-native":
         return ["clang", "-std=c11", "-O2", "-g", "-ffp-contract=off", "-fno-fast-math",
                 "-shared", "-fPIC", str(C), "-o", str(directory / VARIANTS[variant])]
-    cli = [sys.executable, str(ROOT / "uni.py"), "build", str(UNI), "-o", str(directory)]
+    cli = [sys.executable, str(ROOT / "crank"), "build", str(UNI), "-o", str(directory)]
     if variant == "unified-native":
         return cli + ["--profile", "hosted", "--target", "native", "--native-artifact", "shared", "--release"]
     flags = cli + ["--profile", "freestanding", "--target", "wasm", "--wasm-backend"]

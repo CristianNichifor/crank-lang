@@ -1,0 +1,529 @@
+#!/usr/bin/env python3
+"""The Crank command line (run it as ./crank). No third-party Python dependencies."""
+from pathlib import Path
+import argparse
+import base64
+import json
+import subprocess
+import sys
+import time
+if __name__ == "__main__" and sys.argv[1:2] == ["build"]:
+    # A build is one short process whose objects live until exit, so cyclic
+    # collection only re-traverses them; start before the compiler imports.
+    import gc
+    gc.disable()
+from frontend import compile_source, Fault
+from ir import lower_with_native_evidence
+from modules import compile_path
+
+ROOT = Path(__file__).resolve().parent
+
+def load(path):
+    p = Path(path)
+    source = p.read_text()
+    ast, checker, diagnostics, sources = compile_path(p)
+    return source, ast, None, checker, diagnostics
+
+def format_value(value):
+    from runtime import Result
+    if isinstance(value, Result): return f'error: {value.error}' if value.error is not None else str(value.value)
+    return str(value)
+
+def memory_limit_argument(text):
+    from resource_profile import parse_memory_limit
+    try: return parse_memory_limit(text)
+    except ValueError as error: raise argparse.ArgumentTypeError(str(error))
+
+
+def evaluate(source, action="run", name="playground.crk", steps=200_000, compiled=None, input_reader=None,
+             memory_limit=None):
+    # The interpreter is only needed to run code; builds skip its import.
+    from runtime import Interpreter, Result
+    start = time.perf_counter()
+    if compiled is None: ast, parser, checker, diagnostics = compile_source(source)
+    else:
+        ast, checker, diagnostics = compiled
+        parser = None
+    typed = native_evidence = None
+    if not diagnostics:
+        try: typed, native_evidence = lower_with_native_evidence(checker)
+        except Fault as e: diagnostics = [e.diagnostic]
+    output = []
+    chunks = []
+    output_bytes = 0
+    def emit(line):
+        nonlocal output_bytes
+        encoded=(line+"\n").encode("utf-8")
+        output_bytes += len(encoded)
+        if output_bytes > 65536:
+            raise Fault("R001", "Output limit exceeded (64 KiB)", ast.token)
+        output.append(line)
+        chunks.append(encoded)
+    def emit_bytes(data):
+        nonlocal output_bytes
+        output_bytes += len(data)
+        if output_bytes > 65536: raise Fault("R001","Output limit exceeded (64 KiB)",ast.token)
+        text=data.decode("utf-8",errors="replace")
+        output.append(text); chunks.append(data)
+    result = {"ok": not diagnostics, "output": output, "diagnostics": [d.render(source, name) for d in diagnostics],
+              "issues": [{"code": d.code, "message": d.message, "line": d.token.line, "column": d.token.col, "start": d.token.start, "end": d.token.end, "hint": d.hint} for d in diagnostics],
+              "warnings": render_warnings(checker, source, name),
+              "tokens": len(parser.lossless) if parser else None, "functions": list(checker.functions), "steps": 0}
+    if not diagnostics:
+        try:
+            if action == "effects":
+                from function_effects import compute_function_effects
+                report = {
+                    "schema": "uni.function_effects",
+                    "version": 1,
+                    "scope": "Informational may-effects only; this report certifies neither purity nor optimization safety.",
+                    "functions": compute_function_effects(typed),
+                }
+                output.append(json.dumps(report, indent=2, sort_keys=True))
+            else:
+                vm = Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence, memory_limit=memory_limit)
+            if action == "run":
+                value = vm.run()
+                if isinstance(value, Result):
+                    if value.error is not None:
+                        emit(value.error); result["ok"] = False
+                    else: value=value.value
+                if isinstance(value,int):
+                    result["exit_code"]=value
+                    result["ok"]=value==0
+            elif action == "test":
+                total = passed = 0
+                for node in typed.tests:
+                    total += 1
+                    # Independent runtime state and budget for each test.
+                    vm = Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence, memory_limit=memory_limit)
+                    try:
+                        vm.test(node); passed += 1; output.append(f"PASS {node.attrs['test_name']}")
+                    except Fault as e:
+                        output.append(f"FAIL {node.attrs['test_name']}")
+                        result["diagnostics"].append(e.diagnostic.render(source, name))
+                # A file without test blocks must say so instead of reporting 0/0.
+                output.append(f"{passed}/{total} tests passed" if total else f"no tests: {name} declares no test blocks")
+                result["ok"] = passed == total
+            elif action == "check": output.append("Type and access checks passed.")
+            elif action == "ast": output.append(json.dumps(ast.dump(), indent=2))
+            elif action == "ir": output.append(json.dumps(typed.dump(), indent=2))
+            elif action == "effects": pass
+            else: raise ValueError(f"Unknown action {action}")
+            if action != "effects": result["steps"] = vm.steps
+        except Fault as e:
+            result["ok"] = False
+            result["diagnostics"].append(e.diagnostic.render(source, name))
+        except (ValueError, RecursionError, OverflowError) as e:
+            result["ok"] = False
+            result["diagnostics"].append(str(e))
+    result["action"]=action
+    raw=b"".join(chunks)
+    result["stdout"]=raw.decode("utf-8",errors="replace")
+    result["stdout_base64"]=base64.b64encode(raw).decode()
+    result["milliseconds"] = round((time.perf_counter() - start) * 1000, 3)
+    return result
+
+def render_warnings(checker, source, name):
+    return list(dict.fromkeys(d.render(source, name) for d in getattr(checker, "warnings", ())))
+
+def report_warnings(checker, source, name):
+    for line in render_warnings(checker, source, name): print(line, file=sys.stderr)
+
+def display(result):
+    if result.get("action")=="run":
+        sys.stdout.buffer.write(base64.b64decode(result.get("stdout_base64","")))
+        sys.stdout.buffer.flush()
+    else:
+        for line in result["output"]: print(line)
+    for line in result.get("warnings", ()): print(line, file=sys.stderr)
+    for line in result["diagnostics"]: print(line, file=sys.stderr)
+    tokens=f"; {result['tokens']} tokens" if result['tokens'] is not None else ""
+    print(f"[{result['milliseconds']:.2f} ms{tokens}; {result['steps']} interpreter steps]", file=sys.stderr)
+    return result.get("exit_code",0 if result["ok"] else 1)
+
+def demo():
+    """One-command smoke demonstration, including native/Wasm when installed."""
+    failures = 0
+    for p in sorted((ROOT / "examples").glob("*.crk")):
+        print(f"\n--- {p.name}: run ---", flush=True)
+        failures += display(evaluate(p.read_text(), "run", str(p)))
+        print(f"--- {p.name}: tests ---", flush=True)
+        failures += display(evaluate(p.read_text(), "test", str(p)))
+    print("\n--- Expected compile-time rejections ---", flush=True)
+    for p in sorted((ROOT / "examples" / "invalid").glob("*.crk")):
+        result = evaluate(p.read_text(), "check", str(p))
+        expected = p.read_text().splitlines()[0].removeprefix("// expect: ").strip()
+        found = any(f"[{expected}]" in d for d in result["diagnostics"])
+        print(f"{'PASS' if found else 'FAIL'} {p.name}: expected {expected}")
+        if not found: failures += 1; display(result)
+    print("\n--- Native and WebAssembly numeric exports ---", flush=True)
+    from backend import build
+    try:
+        _, _, _, checker, ds = load(ROOT / "examples" / "numeric.crk")
+        artifacts, manifest = build(checker, ROOT / "outputs")
+        for p in artifacts: print(p.relative_to(ROOT))
+        for name, args, expected in [("sum_to", ["100"], "5050"), ("square", ["12"], "144"), ("clamp", ["20", "0", "10"], "10")]:
+            native = subprocess.run([sys.executable, str(ROOT / "crank"), "call", str(ROOT / "outputs"), name, *args], capture_output=True, text=True, timeout=5)
+            wasm = subprocess.run(["node", str(ROOT / "wasm-call.mjs"), str(ROOT / "outputs"), name, *args], capture_output=True, text=True, timeout=5)
+            valid = native.returncode == wasm.returncode == 0 and float(native.stdout) == float(wasm.stdout) == float(expected)
+            print(f"{'PASS' if valid else 'FAIL'} {name}: native={native.stdout.strip()}, wasm={wasm.stdout.strip()}")
+            if not valid: failures += 1
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        failures += 1; print(f"Backend demo failed: {e}", file=sys.stderr)
+    print(f"\n{'All demonstrations passed.' if not failures else f'{failures} demonstration(s) failed.'}")
+    return 1 if failures else 0
+
+def play():
+    files = sorted((ROOT / "examples").glob("*.crk"))
+    selected = 0
+    state = {"output": ["Choose an action below."], "diagnostics": [], "ok": True}
+    while True:
+        if sys.stdout.isatty(): print("\033[2J\033[H", end="")
+        print("UNIFIED LANGUAGE — THROWAWAY PROTOTYPE\n")
+        print(f"Program: {files[selected].name}\nStatus: {'OK' if state['ok'] else 'REJECTED'}\n")
+        for line in (state["output"] + state["diagnostics"])[-20:]: print(line)
+        print("\n[r] run  [t] tests  [c] check  [s] source  [n] next example  [q] quit")
+        try: command = input("> ").strip().lower()
+        except (EOFError, KeyboardInterrupt): print(); return 0
+        if command == "q": return 0
+        if command == "n": selected = (selected + 1) % len(files); state = {"output": ["Example selected."], "diagnostics": [], "ok": True}
+        elif command == "s": state = {"output": files[selected].read_text().splitlines(), "diagnostics": [], "ok": True}
+        elif command in {"r", "t", "c"}: state = evaluate(files[selected].read_text(), {"r": "run", "t": "test", "c": "check"}[command], str(files[selected]))
+
+def profile(args):
+    if args.alloc + args.compiler + args.functions != 1:
+        raise ValueError("profile needs exactly one of --alloc, --functions or --compiler")
+    reports = []
+    if args.functions:
+        import function_profile
+        data = sys.stdin.buffer.read() if not sys.stdin.isatty() else b""
+        folder = ROOT / "outputs" / "profile" / (Path(args.file).stem + "-functions")
+        reports.append(function_profile.profile_native(args.file, folder, data))
+        render = function_profile.render
+    elif args.alloc:
+        import alloc_profile
+        data = sys.stdin.buffer.read() if not sys.stdin.isatty() else b""
+        if args.backend in {"interpreter", "both"}:
+            reports.append(alloc_profile.profile_interpreter(args.file, args.steps, lambda *size: data)[0])
+        if args.backend in {"native", "both"}:
+            folder = ROOT / "outputs" / "profile" / Path(args.file).stem
+            reports.append(alloc_profile.profile_native(args.file, folder, data))
+        render = alloc_profile.render
+    else:
+        import compiler_phase_report
+        reports.append(compiler_phase_report.profile_compiler(args.file, memory=args.memory))
+        render = compiler_phase_report.render
+    if args.json: print(json.dumps(reports[0] if len(reports) == 1 else reports, indent=2))
+    else: print("\n\n".join(render(report) for report in reports))
+    return 0
+
+def print_deprecations(sink, entry):
+    """Print the warnings the command's own compile collected; they never fail it."""
+    import modules
+    modules.DEPRECATION_SINK = None
+    source = None
+    for diagnostic in sink.warnings():
+        if source is None and not diagnostic.token.file:
+            source = Path(entry).read_text()
+        print("warning: " + diagnostic.render(source or "", entry), file=sys.stderr)
+
+
+class DeferredColorHelpFormatter(argparse.HelpFormatter):
+    """Resolve the help colour theme only when help or an error is rendered.
+
+    argparse creates a formatter for every add_argument call; resolving the
+    theme there imports _colorize on every invocation, including builds.
+    """
+    def _set_color(self, color):
+        self._requested_color = color
+
+    def __getattr__(self, name):
+        if name in ("_theme", "_decolor") and "_requested_color" in self.__dict__:
+            super()._set_color(self.__dict__.pop("_requested_color"))
+            return getattr(self, name)
+        raise AttributeError(name)
+
+
+def collection_arguments(parser):
+    parser.add_argument("--collection", action="append", default=[], metavar="NAME=DIR",
+                        help="Name a collection root for import \"NAME:path\"; overrides crank.toml")
+    parser.add_argument("--deprecations", action="store_true",
+                        help="Also warn about export and export(core) (E807); legacy selective core.* "
+                             "imports (E806) and value.method() calls (E808) always warn")
+    parser.add_argument("--no-deprecations", action="store_true",
+                        help="Silence every deprecation warning (E806, E807, E808, E818)")
+
+def main():
+    p = argparse.ArgumentParser(prog="crank", description=__doc__, formatter_class=DeferredColorHelpFormatter)
+    # An explicit prog skips formatting the parent usage (it has no positionals).
+    sub = p.add_subparsers(dest="command", required=True, prog=p.prog)
+    for command in ["run", "check", "test", "ast", "tokens", "ir", "effects"]:
+        s = sub.add_parser(command, formatter_class=DeferredColorHelpFormatter)
+        s.add_argument("file")
+        s.add_argument("--json", action="store_true", help="Emit machine-readable diagnostics and results")
+        s.add_argument("--steps", type=int, default=200_000)
+        collection_arguments(s)
+        if command in {"run","test"}:
+            s.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES",
+                           help="Bound live heap bytes, e.g. 64MiB; an allocation past it fails through its !T result")
+            s.add_argument("--backend",choices=["interpreter","native","wasm","direct-wasm","all"] if command=="test" else ["interpreter","native","wasm","direct-wasm"],default="interpreter")
+    s = sub.add_parser("build", help="Compile a complete program and scalar exports through C/Clang", formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("file"); s.add_argument("-o", "--output", default=str(ROOT / "outputs"))
+    s.add_argument("--target", choices=["both", "native", "wasm"], default="both")
+    collection_arguments(s)
+    s.add_argument("--profile", choices=["hosted", "freestanding"], default="hosted",
+                   help="Freestanding requires --target wasm or native and prohibits host I/O and allocation")
+    s.add_argument("--no-trap", action="store_true",
+                   help="Reject every operation that could trap unless proven safe (E720)")
+    s.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES",
+                   help="Bound live heap bytes, e.g. 64MiB; an allocation past it fails through its !T result")
+    s.add_argument("--wasm-memory-pages", type=int, metavar="N",
+                   help="Deprecated, use --memory-limit. Fix initial and maximum Wasm memory to N pages (2–65536), requires --target wasm")
+    s.add_argument("--native-artifact", choices=["exe", "shared", "both"],
+                   help="Select native link products (default: shared library plus executable when main exists)")
+    s.add_argument("--foreign-object", action="append", default=[], metavar="PATH",
+                   help="Link a trusted native ELF .o or regular .a archive (repeatable, ordered, native only)")
+    s.add_argument("--foreign-header", action="append", default=[], metavar="PATH",
+                   help="Check the generated C declarations against this C header (repeatable, native only)")
+    s.add_argument("--foreign-bitcode", action="append", default=[], metavar="PATH",
+                   help="Link a trusted LLVM bitcode .bc built by the same Clang (repeatable; needs --native-lto)")
+    s.add_argument("--release", action="store_true", help="Optimize: Clang -O3 native, -O2 Wasm, instead of -O0")
+    s.add_argument("--threads", type=int, metavar="N", default=0,
+                   help="Native only: run spawns with no observable effect on N threads (caller included); default sequential")
+    s.add_argument("--target-cpu", metavar="NAME",
+                   help="Native release only: tune for a CPU (Clang -march/-mcpu, e.g. native, x86-64-v3); default portable")
+    s.add_argument("--native-lto", choices=["auto", "none", "thin", "full"], default="auto",
+                   help="Native link-time optimization through LLD (default: auto, which is thin for "
+                        "--release when ld.lld is on PATH and none otherwise); none compiles a release "
+                        "build as one C unit; thin keeps per-module reuse through a persistent ThinLTO "
+                        "backend cache")
+    s.add_argument("--wasm-fuse-try-push", action=argparse.BooleanOptionalAction, default=None,
+                   help="Immediate try-push fusion; direct Wasm only, default on")
+    s.add_argument("--wasi", action="store_true",
+                   help="Wasm: emit a WASI preview 1 command module (wasi_snapshot_preview1, _start)")
+    s.add_argument("--wasm-backend", choices=["clang", "direct"], default="clang",
+                   help="Experimental direct emitter requires --target wasm and no --release")
+    s = sub.add_parser("call", help="Call a compiled native export; run this in a separate process", formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("directory"); s.add_argument("name"); s.add_argument("args", nargs="*")
+    s = sub.add_parser("verify", help="Run interpreter/native/Wasm conformance and rejection tests", formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("--phase", choices=["all", "units", "corpus"], default="all",
+                   help="Run the complete serial gate (default), only unit tests, or only the fixture corpus")
+    s.add_argument("--shard-index", type=int)
+    s.add_argument("--shard-count", type=int)
+    s.add_argument("--output-dir", help="Evidence directory (default: outputs/conformance for the full gate, "
+                   "otherwise a per-phase/shard subdirectory)")
+    s.add_argument("--parallel", action="store_true",
+                   help="Run every units and corpus shard concurrently and validate their union")
+    s.add_argument("--jobs", type=int, help="Concurrent shard processes for --parallel (default: all)")
+    s = sub.add_parser("profile", help="Measure a program's allocations or the compiler's phases", formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("file")
+    s.add_argument("--alloc", action="store_true", help="Allocations per call site and domain")
+    s.add_argument("--functions", action="store_true",
+                   help="Native release run: instructions, branches, faults, peak RSS, per-function share via perf")
+    s.add_argument("--compiler", action="store_true", help="Compiler phase times for a native build of FILE")
+    s.add_argument("--memory", action="store_true", help="With --compiler: tracemalloc peak (slows the compile)")
+    s.add_argument("--backend", choices=["interpreter", "native", "both"], default="interpreter")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--steps", type=int, default=50_000_000)
+    s = sub.add_parser("fix-imports", help="Rewrite selective core.* imports into qualified collection imports", formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("paths", nargs="*", help="Files or directories (default: the current directory)")
+    s.add_argument("--check", action="store_true", help="Only report files that would change; exit 1 when any would")
+    s.add_argument("--calls", action="store_true",
+                   help="Also rewrite every value.method(...) call (E808) into method(value, ...)")
+    sub.add_parser("demo", help="Run all examples, rejection cases, and cross-backend smoke checks", formatter_class=DeferredColorHelpFormatter)
+    sub.add_parser("play", help="Interactive terminal explorer", formatter_class=DeferredColorHelpFormatter)
+    sub.add_parser("lsp", help="Language server on stdio: diagnostics, navigation, hover, rename, completion and formatting", formatter_class=DeferredColorHelpFormatter)
+    s = sub.add_parser("playground", help="Serve an editor on localhost", formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("--port", type=int, default=8765)
+    s = sub.add_parser("fmt", help="Rewrite files in the canonical layout", formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("files", nargs="+")
+    s.add_argument("--check", action="store_true", help="Change nothing; exit 1 when a file is not formatted")
+    s.add_argument("--skip-invalid", action="store_true", help="Leave files with lexical or parse errors alone")
+    args = p.parse_args()
+    sink = None
+    try:
+        if args.command == "fmt":
+            from source_formatter import format_file
+            return max(format_file(f, check=args.check, skip_invalid=args.skip_invalid) for f in args.files)
+        if args.command == "verify":
+            if args.parallel:
+                if args.shard_index is not None or args.shard_count is not None or args.output_dir:
+                    raise ValueError("--parallel chooses its own shards and output directories")
+                from scripts.verify_parallel import run_parallel
+                return run_parallel(args.phase, jobs=args.jobs)
+            if args.jobs is not None:
+                raise ValueError("--jobs requires --parallel")
+            from conformance import verify
+            return verify(args.phase, args.shard_index, args.shard_count, args.output_dir)
+        if args.command == "profile": return profile(args)
+        if args.command == "fix-imports":
+            from fix_imports import fix_imports
+            return fix_imports(args.paths, check=args.check, calls=args.calls)
+        if args.command == "demo": return demo()
+        if args.command == "play": return play()
+        if args.command == "lsp":
+            from lsp_server import serve
+            return serve()
+        if args.command == "playground":
+            from playground import serve
+            serve(args.port); return 0
+        if args.command == "call":
+            from backend import native_call
+            value=native_call(args.directory, args.name, args.args)
+            if value is not None: print(format_value(value))
+            return 0
+        if args.command == "build":
+            # One-shot process: its trees live until exit, so collections only re-traverse them.
+            import gc
+            gc.disable()
+            from resource_profile import validate_profile, validate_wasm_memory_pages
+            validate_profile(args.profile, args.target)
+            validate_wasm_memory_pages(args.wasm_memory_pages, args.target)
+            if args.wasm_memory_pages is not None:
+                if args.memory_limit is not None:
+                    p.error("--wasm-memory-pages and --memory-limit cannot be combined; use --memory-limit")
+                print("note: --wasm-memory-pages is deprecated; --memory-limit derives the Wasm page count",
+                      file=sys.stderr)
+            if args.wasm_fuse_try_push is not None and (args.target != "wasm" or args.wasm_backend != "direct"):
+                raise ValueError("--wasm-fuse-try-push requires --target wasm --wasm-backend direct")
+        if args.collection:
+            from modules import set_cli_collections
+            set_cli_collections(args.collection)
+        source = Path(args.file).read_text()
+        if not args.no_deprecations:
+            import modules
+            sink = modules.DEPRECATION_SINK = modules.DeprecationSink(exports=args.deprecations)
+        if args.command == "tokens":
+            _, parser, _, diagnostics = compile_source(source)
+            print(json.dumps([vars(t) for t in parser.lossless], indent=2)); return 1 if diagnostics else 0
+        if args.command == "build":
+            # The build never reads the AST and lowers the checker once.
+            from modules import _compile_path_owned
+            checker, diagnostics, source_inputs = _compile_path_owned(args.file)
+            report_warnings(checker, source, args.file)
+            if diagnostics:
+                for d in diagnostics: print(d.render(source, args.file), file=sys.stderr)
+                return 1
+            if args.foreign_header and args.target != "native":
+                raise ValueError("--foreign-header requires --target native")
+            if args.foreign_object and (args.target != "native" or args.wasm_backend == "direct"):
+                raise ValueError("--foreign-object requires --target native with the Clang backend")
+            if args.foreign_bitcode and (args.target != "native" or args.wasm_backend == "direct"):
+                raise ValueError("E320: --foreign-bitcode requires --target native with the Clang backend")
+            if args.wasm_backend == "direct":
+                if args.target != "wasm" or args.release:
+                    raise ValueError("Direct Wasm requires --target wasm and does not support --release")
+                if args.native_artifact is not None:
+                    raise ValueError("--native-artifact requires --target native or both")
+                if args.native_lto not in {"auto", "none"}:
+                    raise ValueError("--native-lto requires --target native or both")
+                if args.target_cpu is not None:
+                    raise ValueError("--target-cpu requires --release and --target native or both")
+                from direct_wasm import build
+
+                def recompile(implicit_modules):
+                    checker, diagnostics, _ = _compile_path_owned(args.file, implicit_modules)
+                    if diagnostics:
+                        raise ValueError("bundled module failed to check: " + diagnostics[0].render(source, args.file))
+                    return checker
+                if checker.printed_float_widths:
+                    # Known from checking: lower and emit once, with the formatter in.
+                    from direct_wasm import FLOAT_FORMATTER_MODULE
+                    checker = recompile((FLOAT_FORMATTER_MODULE,))
+                artifacts, _ = build(checker, args.output, profile=args.profile,
+                                     wasm_memory_pages=args.wasm_memory_pages, memory_limit=args.memory_limit,
+                                     fuse_try_push=args.wasm_fuse_try_push is not False,
+                                     _owned_lowering=True, no_trap=args.no_trap, wasi=args.wasi, recompile=recompile)
+            else:
+                import backend
+                from backend import build
+                if args.threads < 0: raise ValueError("--threads takes a count of at least 0")
+                backend.NATIVE_THREADS = args.threads
+                artifacts, _ = build(checker, args.output, args.target, args.release,
+                                     native_artifact=args.native_artifact, profile=args.profile,
+                                     wasm_memory_pages=args.wasm_memory_pages, native_lto=args.native_lto,
+                                     foreign_objects=args.foreign_object, source_inputs=source_inputs,
+                                     _owned_lowering=True, target_cpu=args.target_cpu, wasi=args.wasi,
+                                     foreign_headers=args.foreign_header, no_trap=args.no_trap,
+                                     foreign_bitcode=args.foreign_bitcode,
+                                     memory_limit=getattr(args, "memory_limit", None))
+            for path in artifacts: print(path)
+            return 0
+        ast, checker, diagnostics, _ = compile_path(args.file)
+        selected=getattr(args,"backend","interpreter")
+        if selected!="interpreter" and args.command in {"run","test"}:
+            if not (selected == "all" and args.command == "test"): report_warnings(checker, source, args.file)
+            if diagnostics:
+                for d in diagnostics: print(d.render(source,args.file),file=sys.stderr)
+                return 1
+            from backend import build
+            from conformance import command, no_core_dump
+            folder=ROOT/"outputs"/"local"/Path(args.file).stem
+            if selected == "direct-wasm":
+                from direct_wasm import build as build_direct
+                folder = folder / "direct-wasm"
+                _,manifest=build_direct(checker,folder,memory_limit=args.memory_limit)
+            else:
+                _,manifest=build(checker,folder,target="both" if selected=="all" else selected,
+                                 memory_limit=getattr(args, "memory_limit", None))
+            if args.command=="run":
+                cmd=[str(folder/"program")] if selected=="native" else ["node",str(ROOT/"wasm-call.mjs"),str(folder),"__run"]
+                return subprocess.run(cmd,timeout=30,preexec_fn=no_core_dump).returncode
+            failures=0
+            if selected=="all": failures+=display(evaluate(source,"test",args.file,args.steps,(ast,checker,diagnostics)))
+            for backend in (["native","wasm"] if selected=="all" else [selected]):
+                for name,spec in manifest.items():
+                    if not name.startswith("__test_"): continue
+                    cmd=[sys.executable,ROOT/"crank","call",folder,name] if backend=="native" else ["node",ROOT/"wasm-call.mjs",folder,name]
+                    result=command(cmd)
+                    print(result.stdout.decode(),end="")
+                    if result.returncode:
+                        failures+=1; print(result.stderr.decode(),file=sys.stderr)
+                    print(f"{'PASS' if result.returncode==0 else 'FAIL'} [{backend}] {spec['test_name']}")
+            return 1 if failures else 0
+        result = evaluate(source, args.command, args.file, args.steps, (ast,checker,diagnostics), sys.stdin.buffer.read,
+                          memory_limit=getattr(args, "memory_limit", None))
+        if args.json: print(json.dumps(result)); return 0 if result["ok"] else 1
+        return display(result)
+    except Fault as e:
+        print(e.diagnostic.render(source, args.file), file=sys.stderr); return 1
+    except subprocess.CalledProcessError as e:
+        print(e.stderr or str(e), file=sys.stderr); return 1
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        print(f"error: {e}", file=sys.stderr); return 1
+    except KeyboardInterrupt:
+        print("\nStopped.", file=sys.stderr); return 130
+    finally:
+        if sink is not None:
+            print_deprecations(sink, args.file)
+
+def run():
+    """Run the command line and exit with its status (the crank entry script calls this)."""
+    from compiler_profile import install_from_environment, phase
+    # The outer CLI consumes the opt-in setting; subprocesses cannot overwrite it.
+    try:
+        profiler = install_from_environment()
+    except (OSError, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        sys.exit(1)
+    try:
+        with phase("compiler invocation"):
+            code = main()
+    except SystemExit as error:
+        code = error.code if isinstance(error.code, int) else (0 if error.code is None else 1)
+        if profiler is not None:
+            profiler.finish("complete" if code == 0 else "failed", code)
+        raise
+    except BaseException:
+        if profiler is not None:
+            profiler.finish("error", None)
+        raise
+    else:
+        if profiler is not None:
+            profiler.finish("complete" if code == 0 else "failed", code)
+        sys.exit(code)
+
+
+if __name__ == "__main__":
+    run()

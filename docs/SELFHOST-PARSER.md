@@ -1,7 +1,7 @@
 # Bounded self-hosted parser
 
-`selfhost/parser.uni` parses a limited scalar program subset using
-`selfhost/lexer.uni`. It accepts `fn` declarations with typed scalar
+`selfhost/parser.crk` parses a limited scalar program subset using
+`selfhost/lexer.crk`. It accepts `fn` declarations with typed scalar
 parameters/returns, immutable `let` declarations, `return`, number and boolean
 literals, names, named calls, parentheses, unary `-`/`!`, and arithmetic,
 comparison, `and`, and `or` operators. Operator precedence follows
@@ -14,7 +14,7 @@ and E004 marks input, node, edge, parameter, or argument limits.
 
 Input is limited to 1 MiB, AST storage to 65,536 nodes and 65,536 child edges,
 and parameter/call argument lists to 256 items. The stdin driver reads the full
-input before the parser applies its source limit. Raising `uni.py run --steps`
+input before the parser applies its source limit. Raising `crank run --steps`
 may be necessary for large inputs because interpreter fuel is a separate limit.
 The parser stops at its first
 error and does not implement the frontend parser's declaration/statement
@@ -41,5 +41,5 @@ functions it points to `fn`, while `aux_token_index` points to the function
 name. Other nodes set both indices to their primary token.
 
 Run the driver on source from stdin with
-`python3 uni.py run selfhost/parser-driver.uni`. Run the focused differential
+`./crank run selfhost/parser-driver.crk`. Run the focused differential
 checks with `python3 -m unittest tests.test_selfhost_parser -v`.

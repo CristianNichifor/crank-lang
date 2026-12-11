@@ -132,8 +132,8 @@ class OwnedLoweringTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / 'helpers.uni').write_text(helpers)
-            path = root / 'main.uni'
+            (root / 'helpers.crk').write_text(helpers)
+            path = root / 'main.crk'
             path.write_text(main)
 
             def compile_owned(owned):
@@ -184,7 +184,7 @@ class OwnedLoweringTests(unittest.TestCase):
         '''
 
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'main.uni'
+            path = Path(directory) / 'main.crk'
             path.write_text(source)
 
             def count_function_root_copies(owned):

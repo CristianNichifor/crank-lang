@@ -92,7 +92,7 @@ class CheckedDependencyWalkTests(unittest.TestCase):
         from ir import lower
         from modules import ModuleLoader
         root = Path(__file__).resolve().parents[1]
-        for name in ('record-buffer.uni', 'storage-collections.uni', 'views.uni'):
+        for name in ('record-buffer.crk', 'storage-collections.crk', 'views.crk'):
             with self.subTest(name=name):
                 _, checker, diagnostics, _ = ModuleLoader(stable_identities=True).load(
                     root / 'examples' / name)

@@ -13,7 +13,7 @@ from semantic_dependencies import _RecordingLoader, capture_manifest
 
 class OwnedProducerTests(unittest.TestCase):
     def write_source(self, directory, source):
-        path = Path(directory) / "main.uni"
+        path = Path(directory) / "main.crk"
         path.write_text(source)
         return path
 
@@ -79,7 +79,7 @@ class OwnedProducerTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             loader._check_and_lower_owned_fresh()
         with self.assertRaises(RuntimeError):
-            loader.discover("unused.uni")
+            loader.discover("unused.crk")
 
         with tempfile.TemporaryDirectory() as directory:
             path = self.write_source(directory, "fn main()->i32 { return 1 }")

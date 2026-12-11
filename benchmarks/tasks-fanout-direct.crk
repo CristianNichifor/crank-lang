@@ -1,4 +1,4 @@
-// The hand-written loop of direct calls that tasks-fanout.uni is measured against.
+// The hand-written loop of direct calls that tasks-fanout.crk is measured against.
 fn work(n: u64) -> !u64 {
     if n == 4000000000 { return fail("unreachable input") }
     return n % 1000 + 7

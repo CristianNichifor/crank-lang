@@ -48,13 +48,13 @@ class WasmOwnershipTests(unittest.TestCase):
 
     def test_size_checks_and_clone_on_reused_storage(self):
         lengths = [0, 257, 129, 8388609, 2**61 + 1, 2**64 - 1, 257]
-        self.compare_fixture('wasm-owner-allocation.uni',
+        self.compare_fixture('wasm-owner-allocation.crk',
                              [('allocation', [str(n)]) for n in lengths],
                              [0, 42, 42, 7, 7, 7, 42])
 
     def test_transfer_through_result_enum_record_array(self):
         lengths = [2, 67108865, 3, 2**64 - 1] * 8
-        self.compare_fixture('wasm-owner-transfer.uni',
+        self.compare_fixture('wasm-owner-transfer.crk',
                              [('transfer', [str(n)]) for n in lengths], [42, 17, 42, 17] * 8)
 
     def test_return_capture_and_lifo_defers_without_heap(self):
@@ -108,16 +108,16 @@ class WasmOwnershipTests(unittest.TestCase):
         self.compare_engines(checker, [('value', [])], [{'value': '1297'}])
 
     def test_nested_defers_on_fallthrough_return_break_continue_propagation(self):
-        self.compare_fixture('wasm-owner-exits.uni',
+        self.compare_fixture('wasm-owner-exits.crk',
                              [('check_exits', [str(i)]) for i in list(range(5)) * 4],
                              [142491424, 1490000, 1490014, 142491424, 1490007] * 4)
 
     def test_owning_catch_and_shadowed_defer_bindings(self):
         cases = [('branches', [str(i)]) for i in [1, 0] * 8]
-        self.compare_fixture('wasm-owner-branches.uni', cases, [3, 9] * 8)
+        self.compare_fixture('wasm-owner-branches.crk', cases, [3, 9] * 8)
 
     def test_condition_temporaries_and_pending_argument_ownership(self):
-        self.compare_fixture('condition-cleanup.uni', [], [])
+        self.compare_fixture('condition-cleanup.crk', [], [])
 
     def test_failed_clone_preserves_source_and_reclaims_heap(self):
         checker = self.checked("""

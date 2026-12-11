@@ -49,7 +49,7 @@ class WasmtimeRunnerTests(unittest.TestCase):
             self.assertEqual(sum(v['checked_calls'] for v in report['variants']),48)
             self.assertIn('tests/test_wasmtime_runner.py',report['sources'])
             for source,_ in runner.READONLY:self.assertIn(source,report['sources'])
-            self.assertEqual(report['readonly_input_source_sha256'],runner.sha(dest/'readonly-input.uni'))
+            self.assertEqual(report['readonly_input_source_sha256'],runner.sha(dest/'readonly-input.crk'))
             for variant in report['variants']:
                 if variant['pages'] is None:
                     self.assertEqual(variant['memory_limits'][0][1],None)

@@ -62,7 +62,7 @@ class ImmutableIRTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.path = Path(temporary.name) / 'main.uni'
+        self.path = Path(temporary.name) / 'main.crk'
         self.path.write_text(SOURCE)
 
     def compile(self):
@@ -106,7 +106,7 @@ class ImmutableIRTests(unittest.TestCase):
         retained_attrs['snapshot_metadata']['third'] = ['new']
         retained_attrs['params'].append(fn)
         retained_children.clear()
-        fn.token.file = 'mutated.uni'
+        fn.token.file = 'mutated.crk'
         fn.token.line = 999
         self.assertEqual(thaw_function(snapshot).dump(), expected)
         self.assert_deeply_immutable(snapshot)

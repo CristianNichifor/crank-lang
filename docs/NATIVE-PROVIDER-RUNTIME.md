@@ -36,7 +36,7 @@ For example, build and run with explicit trusted objects:
 ```sh
 mkdir -p outputs/provider-inputs
 clang -std=c11 -I. -fPIC -c custom_storage.c -o outputs/provider-inputs/custom_storage.o
-python3 uni.py build main.uni --target native --native-artifact exe \
+./crank build main.crk --target native --native-artifact exe \
   --foreign-object outputs/provider-inputs/custom_storage.o -o outputs/provider
 outputs/provider/program
 ```
@@ -173,8 +173,8 @@ safety or absence of all stale-pointer bugs.
 
 Provider-free emission was compared with baseline
 `24d0950603909af7305631c10e26addddf72a5b9` for
-`tests/pass/arena-collections.uni`, `tests/pass/allocator-authority.uni`,
-`examples/native-c-interop/main.uni` and `tests/pass/text.uni`: generated C,
+`tests/pass/arena-collections.crk`, `tests/pass/allocator-authority.crk`,
+`examples/native-c-interop/main.crk` and `tests/pass/text.crk`: generated C,
 manifest, layouts, applicable scalar import header, native common header, module
 bodies and entry source were identical. Only the baseline extraction prefix in
 native-module source-path keys was normalized, with no source/body text

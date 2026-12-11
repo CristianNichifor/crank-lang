@@ -1,6 +1,6 @@
 # Owned packet report
 
-[The program](../examples/owned-packet-report.uni) reads a binary capture to EOF
+[The program](../examples/owned-packet-report.crk) reads a binary capture to EOF
 and accepts the same wire format as [packet-report](../benchmarks/programs/packets/README.md).
 A capture contains consecutive frames with no file header, padding or terminator.
 
@@ -31,7 +31,7 @@ From the repository root, write a five-frame example and run it:
 
 ```sh
 python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex("01 00 00 01 03 02 00 00 ff 04 02 01 00 01 04 01 02 00 10 20 33 02 01 00 aa ad"))' > /tmp/owned-packets.bin
-python3 uni.py run examples/owned-packet-report.uni < /tmp/owned-packets.bin
+./crank run examples/owned-packet-report.crk < /tmp/owned-packets.bin
 ```
 
 ```text
@@ -44,7 +44,7 @@ Success prints one line and exits 0. Empty stdin prints
 For direct Wasm, build and run the same input:
 
 ```sh
-python3 uni.py build examples/owned-packet-report.uni --target wasm --wasm-backend direct -o outputs/owned-packets
+./crank build examples/owned-packet-report.crk --target wasm --wasm-backend direct -o outputs/owned-packets
 node wasm-call.mjs outputs/owned-packets < /tmp/owned-packets.bin
 ```
 

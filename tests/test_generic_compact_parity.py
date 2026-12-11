@@ -17,7 +17,7 @@ from frontend import Checker, Fault
 from ir import Lowerer
 import incremental_functions as reuse
 
-path = root / 'main.uni'
+path = root / 'main.crk'
 session = CEmissionSession(reuse_unchanged_bundle=False)
 
 @contextmanager
@@ -108,7 +108,7 @@ class GenericCompactParityTests(unittest.TestCase):
 
     def test_generic_revisions_type_arguments_and_failed_signature_rollback(self):
         self.client(r'''
-            lib = root / 'lib.uni'
+            lib = root / 'lib.crk'
             generic = 'export fn identity(comptime T:Type,x:T)->T { return x }\n'
             caller = 'export fn caller(x:i32)->i32 { return identity(i32,x) }\n'
             lib.write_text(generic)
@@ -154,7 +154,7 @@ class GenericCompactParityTests(unittest.TestCase):
 
     def test_comptime_constraint_revisions_and_diagnostic_rollback(self):
         self.client(r'''
-            lib = root / 'lib.uni'
+            lib = root / 'lib.crk'
             generic = ('export fn step(comptime N:usize,x:i32)->i32 '
                        'where N<=8 { return x }\n')
             lib.write_text(generic)
@@ -184,7 +184,7 @@ class GenericCompactParityTests(unittest.TestCase):
 
     def test_registration_order_import_retarget_and_emission_rollback(self):
         self.client(r'''
-            left, right = root / 'left.uni', root / 'rght.uni'
+            left, right = root / 'left.crk', root / 'rght.crk'
             generic = ('export fn keep()->i32 { return 7 }\n'
                        'export fn identity(comptime T:Type,x:T)->T { return x }\n')
             left.write_text(generic)
@@ -271,8 +271,8 @@ class GenericCompactParityTests(unittest.TestCase):
         self.client(r'''
             generic = ('export fn keep()->i32 { return 7 }\n'
                        'export fn identity(comptime T:Type,x:T)->T { return x }\n')
-            (root / 'left.uni').write_text(generic)
-            (root / 'rght.uni').write_text(generic.replace('keep', 'also').replace('return x', 'return x+x'))
+            (root / 'left.crk').write_text(generic)
+            (root / 'rght.crk').write_text(generic.replace('keep', 'also').replace('return x', 'return x+x'))
             imports = ('import left.{keep}\nimport rght.{also}\n'
                        'import left.{identity}\n')
             # Runtime i64 parameters keep the caller on byte replay. Registration

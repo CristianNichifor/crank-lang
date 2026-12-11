@@ -12,7 +12,7 @@ from native_callback_effects import (compute_native_callback_effects,
 class NativeCallbackEffectsTests(unittest.TestCase):
     def program(self, source):
         with tempfile.TemporaryDirectory() as folder:
-            path=Path(folder)/'program.uni'
+            path=Path(folder)/'program.crk'
             path.write_text(source)
             return checked(path)
 

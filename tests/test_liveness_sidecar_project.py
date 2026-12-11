@@ -14,7 +14,7 @@ from modules import ModuleLoader
 
 
 FILES = {
-    'main.uni': '''
+    'main.crk': '''
 import worker.{make, score}
 export fn adjust(value:i32)->i32 { return value+1 }
 fn main()->!i32 {
@@ -22,12 +22,12 @@ fn main()->!i32 {
     return adjust(score(mut row))
 }
 ''',
-    'model.uni': '''
+    'model.crk': '''
 export enum State { Idle, Ready(i32) }
 export type Row { id:i32, bytes:Buffer(u8), state:State }
 export fn identity(comptime T:Type, value:T)->T { return value }
 ''',
-    'worker.uni': '''
+    'worker.crk': '''
 import model.{Row, State, identity}
 export fn make(seed:i32)->!Row {
     mut bytes=try buffer_reserve(u8,2)
@@ -54,7 +54,7 @@ class LivenessSidecarProjectTests(unittest.TestCase):
                 (root / name).write_text(source)
 
             def compile_result(adapted):
-                _, checker, diagnostics, _ = ModuleLoader(stable_identities=True).load(root / 'main.uni')
+                _, checker, diagnostics, _ = ModuleLoader(stable_identities=True).load(root / 'main.crk')
                 self.assertEqual(diagnostics, [], [item.message for item in diagnostics])
                 if adapted:
                     with patch.object(liveness, 'analyze_liveness', pilot._analyze_liveness_with_sidecars), \
@@ -71,10 +71,10 @@ class LivenessSidecarProjectTests(unittest.TestCase):
             previous = compile_result(False)
             self.assertEqual(compile_result(True), previous)
             for filename, old, new in (
-                ('main.uni', 'return value+1', 'return value+2'),
-                ('model.uni', 'id:i32, bytes:Buffer(u8), state:State',
+                ('main.crk', 'return value+1', 'return value+2'),
+                ('model.crk', 'id:i32, bytes:Buffer(u8), state:State',
                  'state:State, bytes:Buffer(u8), id:i32'),
-                ('model.uni', 'return value }', 'let copy=value return copy }'),
+                ('model.crk', 'return value }', 'let copy=value return copy }'),
             ):
                 with self.subTest(edit=filename, before=old):
                     path = root / filename
@@ -86,7 +86,7 @@ class LivenessSidecarProjectTests(unittest.TestCase):
                     self.assertEqual(compile_result(True), expected)
                     previous = expected
 
-            worker = root / 'worker.uni'
+            worker = root / 'worker.crk'
             good = worker.read_text()
             worker.write_text(good.replace('bytes:move bytes', 'bytes:bytes'))
             diagnostics = []

@@ -28,9 +28,9 @@ record specific local experiments, not universal performance guarantees.
 From this directory:
 
 ```sh
-python3 uni.py run examples/telemetry.uni
-python3 uni.py run examples/telemetry.uni --backend native
-python3 uni.py run examples/telemetry.uni --backend wasm
+./crank run examples/telemetry.crk
+./crank run examples/telemetry.crk --backend native
+./crank run examples/telemetry.crk --backend wasm
 ```
 
 All three run the **whole program**, including records, arrays, generic mutable
@@ -40,7 +40,7 @@ it does not contact a server.
 Build persistent artifacts and run the executable independently of Python:
 
 ```sh
-python3 uni.py build examples/telemetry.uni -o outputs/telemetry
+./crank build examples/telemetry.crk -o outputs/telemetry
 ./outputs/telemetry/program
 node wasm-call.mjs outputs/telemetry __run
 ```
@@ -54,7 +54,7 @@ reproducible runner commands and [contributing](../CONTRIBUTING.md) for the full
 ## Try the real multi-file CLI
 
 ```sh
-python3 uni.py build examples/cli/main.uni -o outputs/byte-report
+./crank build examples/cli/main.crk -o outputs/byte-report
 ./outputs/byte-report/program < examples/cli/sample.txt
 node wasm-call.mjs outputs/byte-report __run < examples/cli/sample.txt
 ```
@@ -75,20 +75,20 @@ This checksum is a simple byte sum, not a cryptographic checksum.
 ## Test and inspect
 
 ```sh
-python3 uni.py test examples/buffers.uni --backend all
-python3 uni.py verify
-python3 uni.py check examples/telemetry.uni --json
-python3 uni.py ast examples/telemetry.uni
-python3 uni.py ir examples/telemetry.uni
-python3 uni.py tokens examples/telemetry.uni
-python3 uni.py demo
-python3 uni.py fmt --check examples/telemetry.uni
+./crank test examples/buffers.crk --backend all
+./crank verify
+./crank check examples/telemetry.crk --json
+./crank ast examples/telemetry.crk
+./crank ir examples/telemetry.crk
+./crank tokens examples/telemetry.crk
+./crank demo
+./crank fmt --check examples/telemetry.crk
 ```
 
 `fmt` rewrites files in the one canonical layout and `fmt --check` only
 reports files that differ (exit 1); see [FORMATTER.md](FORMATTER.md).
 
-`python3 uni.py lsp` serves the Language Server Protocol on stdio:
+`./crank lsp` serves the Language Server Protocol on stdio:
 diagnostics, definition, references, highlights, hover, rename, signature
 help, completion, inlay hints for inferred binding types, document and
 workspace symbols, folding, semantic tokens, quick fixes from "did you mean"
@@ -111,16 +111,16 @@ directly executing a generated binary has no language-level instruction budget.
 
 Two stdin-driven programs exercise the current language without external dependencies:
 
-- [Expression evaluator](../examples/expression-evaluator.uni): checked integer arithmetic,
+- [Expression evaluator](../examples/expression-evaluator.crk): checked integer arithmetic,
   precedence, parentheses, unary minus and a summary across input lines.
-- [Packet report](../examples/packet-report.uni): validates binary frames, checks their
+- [Packet report](../examples/packet-report.crk): validates binary frames, checks their
   checksums and reports counts, payload sizes and a rolling digest.
 
 Each has equivalent C, Rust, Go and Zig sources and documented protocols under
 [benchmarks/programs](../benchmarks/programs/README.md). Run the evaluator directly:
 
 ```sh
-python3 uni.py run examples/expression-evaluator.uni --backend direct-wasm < benchmarks/programs/expressions/sample.txt
+./crank run examples/expression-evaluator.crk --backend direct-wasm < benchmarks/programs/expressions/sample.txt
 ```
 
 It prints `4 20`. The playground also accepts expression input in its Wasm input
@@ -146,15 +146,15 @@ conversion tools. The default Wasm backend still uses Clang and supports the ful
 current language.
 
 ```sh
-python3 uni.py test examples/direct-scalar.uni --backend direct-wasm
-python3 uni.py run examples/direct-scalar.uni --backend direct-wasm
-python3 uni.py build examples/direct-scalar.uni --target wasm --wasm-backend direct -o outputs/direct-scalar
+./crank test examples/direct-scalar.crk --backend direct-wasm
+./crank run examples/direct-scalar.crk --backend direct-wasm
+./crank build examples/direct-scalar.crk --target wasm --wasm-backend direct -o outputs/direct-scalar
 node wasm-call.mjs outputs/direct-scalar factorial 5
 python3 benchmark_direct.py stage1
-python3 uni.py test examples/direct-aggregates.uni --backend direct-wasm
-python3 uni.py test examples/direct-errors.uni --backend direct-wasm
-python3 uni.py test examples/direct-ownership.uni --backend direct-wasm
-python3 uni.py test examples/direct-capabilities.uni --backend direct-wasm
+./crank test examples/direct-aggregates.crk --backend direct-wasm
+./crank test examples/direct-errors.crk --backend direct-wasm
+./crank test examples/direct-ownership.crk --backend direct-wasm
+./crank test examples/direct-capabilities.crk --backend direct-wasm
 ```
 
 This supports every numeric scalar plus bool/void, checked arithmetic/casts,
@@ -184,7 +184,7 @@ Aggregate/addressable programs use a bounded shadow stack in
 linear memory; scalar-only programs retain the memory-free representation.
 Static string bytes occupy additional memory above the stack, sized at compilation.
 Owning programs allocate from a growable heap above the static data; non-owning
-programs retain fixed memory. See `examples/direct-ownership.uni` for reuse and cleanup.
+programs retain fixed memory. See `examples/direct-ownership.crk` for reuse and cleanup.
 The aggregate calling convention is internal; public exports remain scalar.
 `test --backend all` retains the three full-language
 reference execution paths. `verify` additionally compares every supported fixture
@@ -197,18 +197,18 @@ uses SpiderMonkey through GJS when available.
 ## Browser and terminal playgrounds
 
 ```sh
-python3 uni.py playground
+./crank playground
 # Open http://127.0.0.1:8765
 
-python3 uni.py play
+./crank play
 ```
 
 The browser can interpret/check/test edited source, inspect its AST, and **compile
 and run the current source as Wasm**. Select Clang for the full language or Direct
-for the supported subset; start with `direct-scalar.uni`, `direct-aggregates.uni`, or `direct-errors.uni`. Compiling
+for the supported subset; start with `direct-scalar.crk`, `direct-aggregates.crk`, or `direct-errors.crk`. Compiling
 also loads the current program’s public exports into the call panel. Wasm executes in a worker with a five-second
 timeout. The export panel initially loads the prebuilt numeric example; compiling replaces
-it with your current program’s exports. To rebuild the initial example, run `python3 uni.py build examples/numeric.uni`.
+it with your current program’s exports. To rebuild the initial example, run `./crank build examples/numeric.crk`.
 
 The editor works with one in-memory source file; use the CLI for real module
 imports. It does not save edits. The server binds to loopback only; Ctrl+C stops it.
@@ -238,7 +238,7 @@ Records can declare `private field: T` to enforce module-owned invariants.
 Only the defining module can construct a record with private fields or access
 those fields; callers use exported functions while retaining normal whole-value
 ownership. Generic specialization preserves the defining module's access rights.
-See the [private-field example](../tests/pass/private-fields.uni).
+See the [private-field example](../tests/pass/private-fields.crk).
 
 Types include `bool`, `i32`, `i64`, `u8`, `u32`, `u64`, `usize`, `f32`, `f64`,
 `str`, fixed arrays `[N]T`, read-only views `[]T`, buffers `Buffer(T)`, records,
@@ -289,7 +289,7 @@ Count and value evaluate once, in that order, even for empty or oversized reques
 an error from either operand propagates before allocation. Strings, slices, owning enums,
 errors, contexts, generic element types and owning elements remain excluded.
 `clone` creates independent backing storage, including nested record/array values.
-Try the [record-buffer byte histogram](../examples/record-buffer.uni).
+Try the [record-buffer byte histogram](../examples/record-buffer.crk).
 
 For admitted copyable elements and finite nested owning records, enums, arrays and buffers,
 `buffer_reserve(Item, capacity)` creates a valid
@@ -303,8 +303,8 @@ tied to the original owner.
 `buffer_pop(mut items)` returns the last element or returns `buffer empty`, retaining
 reserved backing. `buffer_grow(mut items, minimum)` explicitly increases capacity;
 allocation failure leaves all existing elements intact. Growth temporarily needs
-both old and new backing. Try the [pop and growth example](../examples/owning-buffer-growth.uni).
-Try the [owning chunk collection](../examples/owning-buffer.uni), and see the
+both old and new backing. Try the [pop and growth example](../examples/owning-buffer-growth.crk).
+Try the [owning chunk collection](../examples/owning-buffer.crk), and see the
 [precise admission and transfer contract](../docs/OWNING-BUFFER-TEST-CONTRACT.md).
 
 The allocator has
@@ -346,8 +346,8 @@ regardless of the active variant. Match and handle the error before printing its
 supported payload. Structural equality has no general constant-cost guarantee.
 
 ```sh
-python3 uni.py run examples/enums.uni --backend wasm
-python3 uni.py test tests/pass/enums.uni --backend all
+./crank run examples/enums.crk --backend wasm
+./crank test tests/pass/enums.crk --backend all
 ```
 
 ### Bounded integer compile-time parameters
@@ -366,8 +366,8 @@ are still checked. This is a bounded expression language, not arbitrary compile-
 execution; [SPEC.md](../SPEC.md) defines the limits and proof rules.
 
 ```sh
-python3 uni.py run examples/comptime.uni --backend wasm
-python3 uni.py test tests/pass/comptime.uni --backend all
+./crank run examples/comptime.crk --backend wasm
+./crank test tests/pass/comptime.crk --backend all
 ```
 
 Scoped borrowed access allows `match borrow value` to inspect an enum without
@@ -375,31 +375,31 @@ consuming it, and `for row in rows` to visit owning-buffer elements without copy
 them. Aliases are immutable and keep their original root alive and frozen until
 scope cleanup completes. Inner copyable buffers can feed read-only slice helpers;
 returned views require a read-only slice or `ref` parameter origin. Try the
-[length-prefixed row visitor](../examples/borrowed-visitor.uni), which visits an owning
+[length-prefixed row visitor](../examples/borrowed-visitor.crk), which visits an owning
 enum twice before consuming it. See the [borrow contract](../docs/BORROWED-ACCESS-CONTRACT.md).
 
 Concrete generic records and enums use explicit type arguments, for example
 `type Box(comptime T: Type) { value: T }` and `Box(i32) {value: 7}`.
 Each instance retains ordinary value, ownership and borrow rules. Try the
-[generic data example](../examples/generic-data.uni), which uses numeric and owning
+[generic data example](../examples/generic-data.crk), which uses numeric and owning
 instances of the same templates. See the [supported subset and limits](../docs/GENERIC-DATA-CONTRACT.md).
 
 Generic functions can accept and return these data shapes using explicit
-`comptime T: Type` arguments. [core.fixed_buffers](../core/fixed_buffers.uni) implements
+`comptime T: Type` arguments. [core.fixed_buffers](../core/fixed_buffers.crk) implements
 filled fixed buffers and checked copying access in Unified itself. Run the
-[importing example](../examples/generic-functions.uni); see the
+[importing example](../examples/generic-functions.crk); see the
 [definition and specialization rules](../docs/GENERIC-FUNCTIONS.md).
 
-[core.owned_list](../core/owned_list.uni) adds library-defined construction, append and
+[core.owned_list](../core/owned_list.crk) adds library-defined construction, append and
 LIFO extraction for admitted copyable and nested owning elements. Append normally doubles full capacity
 with checked arithmetic, retrying the exact minimum once if the larger allocation
 fails. Repeated fallback can still cause quadratic relocation; reserve known counts.
 `buffer_capacity` reads logical buffer capacity without consuming the owner.
 Every buffer now carries capacity; legacy constructors expose capacity equal to
 length. `move` of a complete copyable local copies and preserves its source.
-The [storage example](../examples/storage-collections.uni) prints `123` and checks
+The [storage example](../examples/storage-collections.crk) prints `123` and checks
 that all allocations are released; see the [operational contract](../docs/OPERATIONAL-CONTRACT.md).
-The [owning rows example](../examples/owning-rows.uni) combines owning enum variants,
+The [owning rows example](../examples/owning-rows.crk) combines owning enum variants,
 nested buffers, relocation, borrowed traversal and popped-owner cleanup. Storage
 elements have a 64-edge type-height bound; recursive nominal types remain excluded.
 The [owned packet reporter](../docs/OWNED-PACKET-REPORT.md) parses real binary frames,
@@ -409,17 +409,17 @@ the existing compiler primitives without new syntax or code-generation changes.
 
 [ByteBuf](../docs/BYTEBUF.md) builds owned bytes with reserve, append and clear/reuse.
 Finishing transfers the initialized bytes into `Buffer(u8)` without copying;
-reserved-empty finish releases its backing. The [binary chunk joiner](../examples/bytebuf-join.uni)
+reserved-empty finish releases its backing. The [binary chunk joiner](../examples/bytebuf-join.crk)
 exercises embedded NUL/non-UTF-8 bytes and failure cleanup.
 [core.utf8.validate](../docs/UTF8.md) checks an existing read-only byte slice without
-allocation. The [UTF-8 echo example](../examples/utf8-echo.uni) preserves valid bytes
+allocation. The [UTF-8 echo example](../examples/utf8-echo.crk) preserves valid bytes
 exactly and rejects malformed input before echoing it. Validation does not create
 an immutable Text type or protect bytes from later mutation.
 
 The [configuration parser](../docs/CONFIG-FORMAT.md) combines UTF-8 validation,
 ByteBuf decoding and an owned List into a source-library application. It supports
 sections and quoted values, reports typed original-byte spans, and rejects duplicate
-section/key pairs. Run `python3 uni.py run examples/config-report.uni < examples/config/sample.cfg`.
+section/key pairs. Run `./crank run examples/config-report.crk < examples/config/sample.cfg`.
 This deliberately small format is not TOML. Duplicate detection currently scans
 prior entries and has quadratic worst-case work; performance measurements remain pending.
 
@@ -456,15 +456,15 @@ Map/Set shared lookups can return `!ref T`: a nonowning reference on success or
 before an error wrapper is inspected. Several shared results may coexist;
 mutation, removal and relocation remain excluded while they are live. No owning
 value is copied. See the [borrowed lookup contract](../docs/BORROWED-LOOKUP.md) and
-[example](../examples/borrowed-lookup.uni). Read-only collection traversal is covered
+[example](../examples/borrowed-lookup.crk). Read-only collection traversal is covered
 by the [owning-slice contract](../docs/OWNING-SLICES.md) and
-[example](../examples/owning-slices.uni).
+[example](../examples/owning-slices.crk).
 
 `core.views` supplies generic `take` and byte-oriented `trim_ascii`. Try:
 
 ```sh
-python3 uni.py run examples/views.uni --backend native
-python3 uni.py test tests/pass/origins.uni --backend all
+./crank run examples/views.crk --backend native
+./crank test tests/pass/origins.crk --backend all
 python3 benchmark.py local --target wasm
 ```
 
@@ -502,10 +502,10 @@ zero-global-state goal.
 ### Modules and core library
 
 ```text
-// math.uni
+// math.crk
 export fn twice(x: i32) -> i32 { return x * 2 }
 
-// main.uni
+// main.crk
 import math.{twice}
 fn main() { print(twice(21)) }
 ```
@@ -544,8 +544,8 @@ process termination, or host exceptions. The test runner disables child core dum
 Build a heap-free kernel without host imports:
 
 ```bash
-python3 uni.py build examples/freestanding-kernel.uni --target wasm --profile freestanding --wasm-backend direct -o outputs/freestanding-direct
-python3 uni.py build examples/freestanding-kernel.uni --target wasm --profile freestanding --release -o outputs/freestanding-clang
+./crank build examples/freestanding-kernel.crk --target wasm --profile freestanding --wasm-backend direct -o outputs/freestanding-direct
+./crank build examples/freestanding-kernel.crk --target wasm --profile freestanding --release -o outputs/freestanding-clang
 node wasm-call.mjs outputs/freestanding-direct checksum 12345 100000
 ```
 

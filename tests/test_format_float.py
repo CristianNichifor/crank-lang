@@ -2,7 +2,7 @@ import json, math, random, struct, subprocess, sys, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PROGRAM = ROOT / "examples" / "format-float.uni"
+PROGRAM = ROOT / "examples" / "format-float.crk"
 
 
 def sample_values():
@@ -26,7 +26,7 @@ class FormatFloatTests(unittest.TestCase):
     def test_direct_wasm_matches_python_repr(self):
         values = sample_values()
         data = b"".join(struct.pack("<d", v) for v in values)
-        result = subprocess.run([sys.executable, str(ROOT / "uni.py"), "run", "--backend", "direct-wasm", str(PROGRAM)],
+        result = subprocess.run([sys.executable, str(ROOT / "crank"), "run", "--backend", "direct-wasm", str(PROGRAM)],
                                 input=data, capture_output=True, check=True, timeout=300)
         self.assertEqual(result.stdout.decode().splitlines(), [repr(v) for v in values])
 
@@ -92,8 +92,8 @@ class FormatFloat32Tests(unittest.TestCase):
         data = b"".join(struct.pack("<I", w) for w in words)
         for backend in ("native", "direct-wasm"):
             with self.subTest(backend=backend):
-                result = subprocess.run([sys.executable, str(ROOT / "uni.py"), "run", "--backend", backend,
-                                         str(ROOT / "examples" / "format-float32.uni")],
+                result = subprocess.run([sys.executable, str(ROOT / "crank"), "run", "--backend", backend,
+                                         str(ROOT / "examples" / "format-float32.crk")],
                                         input=data, capture_output=True, check=True, timeout=300)
                 self.assertEqual(result.stdout.decode().splitlines(), [shortest_f32(w) for w in words])
 

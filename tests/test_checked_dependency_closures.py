@@ -112,7 +112,7 @@ class SummaryEquivalenceTests(unittest.TestCase):
 
     def test_recursive_program_matches_reference_summaries(self):
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'main.uni'
+            path = Path(directory) / 'main.crk'
             path.write_text('''
                 fn main()->i32 { return even(4) + chain_a(1) + self_loop(3) }
                 fn even(n:i32)->i32 { if n == 0 { return 1 } return odd(n - 1) }

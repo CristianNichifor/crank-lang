@@ -5,7 +5,7 @@ identifies one pool, one slot and one slot generation. Removing an entry swaps
 the last dense value into its place and updates that value's slot mapping.
 Lookup and removal therefore do not depend on dense order.
 
-See [generational-pool.uni](../examples/generational-pool.uni) for an owning
+See [generational-pool.crk](../examples/generational-pool.crk) for an owning
 `Buffer(u8)` example. It exercises removal and slot reuse, verifies that stale
 and foreign handles fail lookup, and checks that all values and pool storage are
 released when its helper returns.
@@ -34,5 +34,5 @@ The current implementation is single-threaded.
 ## Run the example
 
 ```sh
-python uni.py run examples/generational-pool.uni
+python crank run examples/generational-pool.crk
 ```

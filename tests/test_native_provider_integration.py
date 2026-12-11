@@ -106,7 +106,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
                        check=True, capture_output=True, text=True)
 
     def compile(self, source):
-        path = self.directory / 'main.uni'
+        path = self.directory / 'main.crk'
         path.write_text(source)
         _, checker, diagnostics, _ = compile_path(path)
         if diagnostics:
@@ -208,7 +208,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
         self.assertEqual(len(ir.native_providers), 1)
 
     def test_nested_mixed_domains_list_map_set_and_text(self):
-        source = (ROOT / 'tests/pass/arena-collections.uni').read_text()
+        source = (ROOT / 'tests/pass/arena-collections.crk').read_text()
         source = source.replace('mut slabs = try arena(8192)', 'mut slabs = try native_allocator(custom_storage)')
         source = source.replace('mut children = try arena(512)', 'mut children = try arena(512)')
         source = source.replace('mut keys = try arena(2048)', 'mut keys = try native_allocator(other_storage)')
@@ -393,7 +393,7 @@ class NativeProviderIntegrationTests(unittest.TestCase):
             self.assertFalse((self.directory / target).exists())
 
     def test_module_descriptor_identity_and_native_cache_receipts(self):
-        (self.directory / 'storage.uni').write_text('module storage\nexport extern "C" allocator custom_storage;\n')
+        (self.directory / 'storage.crk').write_text('module storage\nexport extern "C" allocator custom_storage;\n')
         source = 'import storage.{custom_storage}\n' + '''
         fn work()->!i32 {unsafe {
             mut p=try native_allocator(custom_storage)

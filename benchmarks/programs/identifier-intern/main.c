@@ -1,4 +1,4 @@
-// C port of examples/identifier-intern.uni: the same open-addressing interner
+// C port of examples/identifier-intern.crk: the same open-addressing interner
 // (dense u32 ids, cached 64-bit hashes, linear probing at most half full) with
 // a byte-wise multiply-mix hash. Reads stdin, prints the same line.
 #include <stdint.h>

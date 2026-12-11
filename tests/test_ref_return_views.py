@@ -19,8 +19,8 @@ class RefReturnViewTests(unittest.TestCase):
     def compile(self,source):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory)
-            (root/'packets.uni').write_text(PACKETS)
-            path=root/'probe.uni';path.write_text(source)
+            (root/'packets.crk').write_text(PACKETS)
+            path=root/'probe.crk';path.write_text(source)
             return checked(path)
 
     def reject(self,source,codes=('E171','E172','E122','E160')):

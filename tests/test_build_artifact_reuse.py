@@ -14,11 +14,11 @@ class BuildArtifactReuseTests(unittest.TestCase):
     def setUp(self):
         self.directory = Path(tempfile.mkdtemp(prefix="uni-artifact-reuse-"))
         self.addCleanup(shutil.rmtree, self.directory, ignore_errors=True)
-        self.source = self.directory / "main.uni"
+        self.source = self.directory / "main.crk"
         self.output = self.directory / "out"
 
     def build(self, *options):
-        subprocess.run([sys.executable, str(ROOT / "uni.py"), "build", *options, str(self.source),
+        subprocess.run([sys.executable, str(ROOT / "crank"), "build", *options, str(self.source),
                         "-o", str(self.output)], check=True, capture_output=True, text=True, timeout=120)
 
     def run_program(self):

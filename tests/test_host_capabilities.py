@@ -10,7 +10,7 @@ from frontend import Fault, compile_source, expression_children
 from modules import compile_path
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / 'tests/exit/host-capabilities.uni'
+FIXTURE = ROOT / 'tests/exit/host-capabilities.crk'
 REJECTED = {
     'host-capability-forged': 'E141',
     'host-capability-forged-host': 'E141',
@@ -32,22 +32,22 @@ REJECTED = {
     'host-io-literal-helper': 'E141',
     'host-io-literal-main': 'E141',
 }
-STREAMS = ROOT / 'tests/fixtures/host-streams.uni'
-DENIED = ROOT / 'tests/exit/host-stream-denied.uni'
+STREAMS = ROOT / 'tests/fixtures/host-streams.crk'
+DENIED = ROOT / 'tests/exit/host-stream-denied.crk'
 BACKENDS = ('interpreter', 'native', 'wasm', 'direct-wasm')
-FILES = ROOT / 'tests/fixtures/host-files.uni'
-FILES_DENIED = ROOT / 'tests/exit/host-files-denied.uni'
-FILE_READ = ROOT / 'tests/fixtures/host-file-read.uni'
+FILES = ROOT / 'tests/fixtures/host-files.crk'
+FILES_DENIED = ROOT / 'tests/exit/host-files-denied.crk'
+FILE_READ = ROOT / 'tests/fixtures/host-file-read.crk'
 FILE_BACKENDS = BACKENDS
-READ_ARENA = ROOT / 'tests/fixtures/host-read-arena.uni'
-TEST_BLOCK = ROOT / 'tests/fixtures/host-test-block.uni'
+READ_ARENA = ROOT / 'tests/fixtures/host-read-arena.crk'
+TEST_BLOCK = ROOT / 'tests/fixtures/host-test-block.crk'
 
 
 class HostCapabilityTests(unittest.TestCase):
     def test_all_backends_agree(self):
         for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
             with self.subTest(backend=backend):
-                run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', '--backend', backend, FIXTURE],
+                run = subprocess.run([sys.executable, ROOT / 'crank', 'run', '--backend', backend, FIXTURE],
                                      capture_output=True, timeout=300)
                 self.assertEqual(run.returncode, 0, run.stderr.decode())
                 self.assertEqual(run.stdout, b'rw 1 0 0 1\nhost io\n')
@@ -56,7 +56,7 @@ class HostCapabilityTests(unittest.TestCase):
     def test_streams_read_and_write_on_all_backends(self):
         for backend in BACKENDS:
             with self.subTest(backend=backend):
-                run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', '--backend', backend, STREAMS],
+                run = subprocess.run([sys.executable, ROOT / 'crank', 'run', '--backend', backend, STREAMS],
                                      input=b'a\x00b', capture_output=True, timeout=300)
                 self.assertEqual(run.returncode, 0, run.stderr.decode())
                 self.assertEqual(run.stdout, b'a\x00bout\n')
@@ -65,7 +65,7 @@ class HostCapabilityTests(unittest.TestCase):
     def test_missing_write_right_fails_on_all_backends(self):
         for backend in BACKENDS:
             with self.subTest(backend=backend):
-                run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', '--backend', backend, DENIED],
+                run = subprocess.run([sys.executable, ROOT / 'crank', 'run', '--backend', backend, DENIED],
                                      capture_output=True, timeout=300)
                 self.assertEqual(run.returncode, 1, run.stderr.decode())
                 self.assertEqual(run.stdout, b'stream is not writable\n')
@@ -74,7 +74,7 @@ class HostCapabilityTests(unittest.TestCase):
         for backend in FILE_BACKENDS:
             with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
                 target = Path(folder) / 'out.txt'
-                run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', '--backend', backend, FILES],
+                run = subprocess.run([sys.executable, ROOT / 'crank', 'run', '--backend', backend, FILES],
                                      input=str(target).encode(), capture_output=True, timeout=300)
                 self.assertEqual(run.returncode, 1, run.stderr.decode())
                 self.assertEqual(run.stdout, b'hello\nfile open failed\n')
@@ -84,7 +84,7 @@ class HostCapabilityTests(unittest.TestCase):
         # A directory opens on every host but its read fails with EISDIR.
         for backend in FILE_BACKENDS:
             with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
-                run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', '--backend', backend, FILE_READ],
+                run = subprocess.run([sys.executable, ROOT / 'crank', 'run', '--backend', backend, FILE_READ],
                                      input=folder.encode(), capture_output=True, timeout=300)
                 self.assertEqual(run.returncode, 1, run.stderr.decode())
                 self.assertEqual(run.stdout, b'input read failed\n')
@@ -99,7 +99,7 @@ class HostCapabilityTests(unittest.TestCase):
                     source = Path(folder) / 'in.bin'
                     source.write_bytes(b'x' * size)
                     path = str(source).encode()
-                    run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', '--backend', backend, READ_ARENA],
+                    run = subprocess.run([sys.executable, ROOT / 'crank', 'run', '--backend', backend, READ_ARENA],
                                          input=path, capture_output=True, timeout=300)
                     charge = lambda count: 16 + (count + 15) // 16 * 16
                     fits = charge(size) <= 64
@@ -123,7 +123,7 @@ class HostCapabilityTests(unittest.TestCase):
                   "process.exitCode = instance.exports.uni_run();")
         for backend in ('clang', 'direct'):
             with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
-                subprocess.run([sys.executable, ROOT / 'uni.py', 'build', '--target', 'wasm', '--wasm-backend', backend,
+                subprocess.run([sys.executable, ROOT / 'crank', 'build', '--target', 'wasm', '--wasm-backend', backend,
                                 '-o', folder, FILE_READ], check=True, capture_output=True, timeout=300)
                 run = subprocess.run(['node', '--input-type=module', '-e', script, (ROOT / 'wasm-runtime.mjs').as_uri(),
                                       str(Path(folder) / 'module.wasm')], capture_output=True, timeout=300)
@@ -133,7 +133,7 @@ class HostCapabilityTests(unittest.TestCase):
     def test_files_missing_write_right_fails(self):
         for backend in FILE_BACKENDS:
             with self.subTest(backend=backend):
-                run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', '--backend', backend, FILES_DENIED],
+                run = subprocess.run([sys.executable, ROOT / 'crank', 'run', '--backend', backend, FILES_DENIED],
                                      capture_output=True, timeout=300)
                 self.assertEqual(run.returncode, 1, run.stderr.decode())
                 self.assertEqual(run.stdout, b'files are not writable\n')
@@ -141,7 +141,7 @@ class HostCapabilityTests(unittest.TestCase):
     def test_test_blocks_receive_a_host_on_all_backends(self):
         for backend in BACKENDS:
             with self.subTest(backend=backend):
-                run = subprocess.run([sys.executable, ROOT / 'uni.py', 'test', '--backend', backend, TEST_BLOCK],
+                run = subprocess.run([sys.executable, ROOT / 'crank', 'test', '--backend', backend, TEST_BLOCK],
                                      capture_output=True, timeout=300)
                 self.assertEqual(run.returncode, 0, run.stderr.decode())
                 self.assertIn(b'printed from a test\n', run.stdout)
@@ -151,7 +151,7 @@ class HostCapabilityTests(unittest.TestCase):
         for name, code in REJECTED.items():
             with self.subTest(name=name):
                 with self.assertRaises(Fault) as caught:
-                    checked(ROOT / 'tests/reject' / f'{name}.uni')
+                    checked(ROOT / 'tests/reject' / f'{name}.crk')
                 self.assertEqual(caught.exception.diagnostic.code, code)
 
     def test_io_literal_is_rejected_in_main(self):
@@ -166,11 +166,11 @@ class HostCapabilityTests(unittest.TestCase):
 
     def test_root_exports_take_host(self):
         # A root export's leading host: Host is minted by the entry adapter.
-        _, checker, diagnostics, _ = compile_path(ROOT / 'tests/pass/io-order.uni')
+        _, checker, diagnostics, _ = compile_path(ROOT / 'tests/pass/io-order.crk')
         self.assertEqual(diagnostics, [])
-        _, checker, diagnostics, _ = compile_path(ROOT / 'tests/pass/wasm-host-io.uni')
+        _, checker, diagnostics, _ = compile_path(ROOT / 'tests/pass/wasm-host-io.crk')
         self.assertEqual(diagnostics, [])
-        run = subprocess.run([sys.executable, ROOT / 'uni.py', 'run', ROOT / 'tests/pass/io-order.uni'],
+        run = subprocess.run([sys.executable, ROOT / 'crank', 'run', ROOT / 'tests/pass/io-order.crk'],
                              capture_output=True, timeout=300)
         self.assertEqual(run.returncode, 0, run.stderr.decode())
         self.assertEqual(run.stdout, b'before\nraw\nafter\n')
@@ -197,7 +197,7 @@ class HostCapabilityTests(unittest.TestCase):
         self.assertEqual(diagnostics, [])
         backend = CBackend(lower(checker))
         backend.generate()
-        self.assertFalse([name for name in backend.native_modules if name.endswith('core/host.uni')])
+        self.assertFalse([name for name in backend.native_modules if name.endswith('core/host.crk')])
         mint = backend.function_symbols['m1__mint']
         self.assertIn('static inline', backend.native_header.split(mint + '(void)\n')[0].rsplit('\n', 1)[-1])
 

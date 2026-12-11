@@ -30,7 +30,7 @@ class ParseCacheTests(unittest.TestCase):
         return lower(checker).dump(), sources
 
     def test_warm_parse_is_independent_of_checker_and_lowering_mutations(self):
-        path = self.write('main.uni', 'type Box(comptime T:Type){value:T}\n'
+        path = self.write('main.crk', 'type Box(comptime T:Type){value:T}\n'
                           'fn get(comptime T:Type,b:Box(T))->T{return b.value}\n'
                           'fn main()->i32{return get(i32,Box(i32){value:7})}')
         cold = self.checked(path, cache=False)
@@ -42,8 +42,8 @@ class ParseCacheTests(unittest.TestCase):
         self.assertEqual(self.checked(path), cold)
 
     def test_same_size_same_mtime_edit_rechecks_importer(self):
-        lib = self.write('lib.uni', 'export fn value()->i32{return 1}')
-        main = self.write('main.uni', 'import lib.{value}\nfn main()->i32{return value()}')
+        lib = self.write('lib.crk', 'export fn value()->i32{return 1}')
+        main = self.write('main.crk', 'import lib.{value}\nfn main()->i32{return value()}')
         before = self.checked(main)
         timestamp = lib.stat()
         lib.write_text('export fn value()->i32{return 2}')
@@ -57,20 +57,20 @@ class ParseCacheTests(unittest.TestCase):
         self.assertTrue(diagnostics)
 
     def test_module_identity_and_privacy_are_resolved_again(self):
-        self.write('a.uni', 'export fn a()->i32{return 1}')
-        self.write('b.uni', 'export fn b()->i32{return 2}')
-        main = self.write('main.uni', 'import a.{a}\nimport b.{b}\nfn main()->i32{return a()+b()}')
+        self.write('a.crk', 'export fn a()->i32{return 1}')
+        self.write('b.crk', 'export fn b()->i32{return 2}')
+        main = self.write('main.crk', 'import a.{a}\nimport b.{b}\nfn main()->i32{return a()+b()}')
         self.checked(main)
         main.write_text('import b.{b}\nimport a.{a}\nfn main()->i32{return a()+b()}')
         self.assertEqual(self.checked(main), self.checked(main, cache=False))
-        self.write('b.uni', 'fn b()->i32{return 2}')
+        self.write('b.crk', 'fn b()->i32{return 2}')
         with self.assertRaises(Fault) as ctx:
             self.checked(main)
         self.assertEqual(ctx.exception.diagnostic.code, 'E204')
 
     def test_deleted_import_and_new_cycle_are_not_hidden(self):
-        lib = self.write('lib.uni', 'export fn value()->i32{return 1}')
-        main = self.write('main.uni', 'import lib.{value}\nexport fn main()->i32{return value()}')
+        lib = self.write('lib.crk', 'export fn value()->i32{return 1}')
+        main = self.write('main.crk', 'import lib.{value}\nexport fn main()->i32{return value()}')
         self.checked(main)
         lib.unlink()
         with self.assertRaises(Fault) as ctx:
@@ -83,15 +83,15 @@ class ParseCacheTests(unittest.TestCase):
 
     def test_paths_and_diagnostics_do_not_leak_between_equal_sources(self):
         source = 'fn main()->i32{return missing()}'
-        a = self.write('a.uni', source)
-        b = self.write('b.uni', source)
+        a = self.write('a.crk', source)
+        b = self.write('b.crk', source)
         for path in (a, b, a):
             _, _, diagnostics, _ = compile_path(path, parse_cache=self.cache)
             self.assertTrue(diagnostics)
             self.assertEqual(diagnostics[0].token.file, str(path.resolve()))
 
     def test_failures_not_cached_and_reserved_names_still_rejected(self):
-        path = self.write('main.uni', 'fn main(')
+        path = self.write('main.crk', 'fn main(')
         for _ in range(2):
             with self.assertRaises(Fault):
                 self.checked(path)
@@ -110,14 +110,14 @@ class ParseCacheTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ParseCache(invalid)
         self.cache = ParseCache(max_entries=1)
-        a = self.write('a.uni', 'fn main(){}')
-        b = self.write('b.uni', 'fn main(){}')
+        a = self.write('a.crk', 'fn main(){}')
+        b = self.write('b.crk', 'fn main(){}')
         for path in (a, b, a):
             self.checked(path)
         self.assertEqual((self.cache.hits, self.cache.misses), (0, 3))
 
     def test_snapshot_recursion_limit_falls_back_to_fresh_parsing(self):
-        path = self.write('main.uni', 'fn main()->i32{return 7}')
+        path = self.write('main.crk', 'fn main()->i32{return 7}')
         cold = self.checked(path)
         # A cache hit must not expose its private AST if copying fails.
         with patch('modules.copy.deepcopy', side_effect=RecursionError):

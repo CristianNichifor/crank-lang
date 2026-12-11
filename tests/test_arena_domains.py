@@ -16,7 +16,7 @@ class ArenaDomainTests(unittest.TestCase):
 
     def compile(self, source):
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'probe.uni'
+            path = Path(directory) / 'probe.crk'
             path.write_text(source)
             return checked(path)
 
@@ -277,7 +277,7 @@ class ArenaDomainTests(unittest.TestCase):
         ''')
 
     def test_structured_exit_and_zero_growth_fixture(self):
-        path=Path(__file__).resolve().parents[1]/'tests/pass/arena-domains.uni'
+        path=Path(__file__).resolve().parents[1]/'tests/pass/arena-domains.crk'
         self.compare(path.read_text(),20)
 
     def test_pending_compound_temporaries_block_reset(self):

@@ -31,8 +31,8 @@ class GenericFunctionTests(unittest.TestCase):
 
     def modules(self, directory, sources):
         for name, source in sources.items():
-            (directory / (name + '.uni')).write_text(source)
-        _, checker, diagnostics, _ = compile_path(directory / 'main.uni')
+            (directory / (name + '.crk')).write_text(source)
+        _, checker, diagnostics, _ = compile_path(directory / 'main.crk')
         self.assertEqual(diagnostics, [], [d.message for d in diagnostics])
         return lower(checker)
 
@@ -128,16 +128,16 @@ export fn sample()->i32 { if yes() {return read()} return 0 }''',
     def test_module_cannot_capture_callers_private_type_in_type_operand(self):
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)
-            (folder/'library.uni').write_text('fn token(comptime T:Type)->i32{return 1}\n'
+            (folder/'library.crk').write_text('fn token(comptime T:Type)->i32{return 1}\n'
                                              'export fn f(comptime U:Type)->i32{return token(Secret)}')
-            (folder/'main.uni').write_text('import library.{f}\ntype Secret {v:i32}\nfn main(){f(i32)}')
+            (folder/'main.crk').write_text('import library.{f}\ntype Secret {v:i32}\nfn main(){f(i32)}')
             try:
-                _, _, diagnostics, _ = compile_path(folder/'main.uni')
+                _, _, diagnostics, _ = compile_path(folder/'main.crk')
             except Fault as e:
                 diagnostics = [e.diagnostic]
             self.assertTrue(diagnostics)
             self.assertIn(diagnostics[0].code, ('E102','E130','E204'))
-            self.assertEqual(Path(diagnostics[0].token.file).name, 'library.uni')
+            self.assertEqual(Path(diagnostics[0].token.file).name, 'library.crk')
 
     def test_function_and_data_budgets_are_separate_and_cache_hits_are_free(self):
         def unit(count):
@@ -190,7 +190,7 @@ export fn sample()->i32 { if yes() {return read()} return 0 }''',
             'fn bad(b:mut fixed_buffers.FixedBuffer(Owner))->!Owner {return fixed_buffers.get(Owner,mut b,0)}',
         ):
             with self.subTest(body=body), tempfile.TemporaryDirectory() as temp:
-                path = Path(temp) / 'main.uni'
+                path = Path(temp) / 'main.crk'
                 path.write_text('import "core:fixed_buffers"\ntype Owner {data:Buffer(u8)}\n' + body)
                 _, checker, diagnostics, _ = compile_path(path)
                 self.assertEqual(diagnostics, [])
@@ -250,7 +250,7 @@ export fn sample()->i32 { if yes() {return read()} return 0 }''',
                          (second.code, second.token.line, second.token.col))
 
     def test_ownership_fixture_on_repeated_interpreter_calls(self):
-        _, checker, ds, _ = compile_path(ROOT/'tests/pass/generic-function-specialization.uni')
+        _, checker, ds, _ = compile_path(ROOT/'tests/pass/generic-function-specialization.crk')
         self.assertEqual(ds, [], [d.message for d in ds])
         ir = lower(checker)
         vm = Interpreter(ir)

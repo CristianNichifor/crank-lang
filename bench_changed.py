@@ -82,13 +82,13 @@ FRONTEND = ('frontend.py', 'modules.py', 'ir.py', 'ir_verify.py', 'ownership.py'
             'origins.py', 'affine.py', 'arena_provenance.py', 'enum_lowering.py', 'generic_*.py',
             'function_effects.py', 'allocator_effects.py', 'native_callback_effects.py',
             'key_policies.py', 'checked_dependencies.py', 'compiler_data.py', 'immutable_ir.py',
-            'compiler_profile.py', 'uni.py')
+            'compiler_profile.py', 'crank.py', 'crank')
 SESSION = ('semantic_*.py', 'incremental_functions.py', 'resolver_freshness.py',
            'generic_compact_replay.py', 'liveness_sidecar.py', 'benchmark_semantic_session.py',
            'benchmark_scalability.py')
 C_BACKEND = ('backend*.py', 'emitted_c.py', 'native_build.py', 'c_*.h', 'uni_allocator_provider.h')
 DIRECT = ('direct_wasm*.py', 'wasm_*.py', 'wasm-*.mjs', 'wasm_instruction_profile.mjs')
-CORE = ('core/*.uni',)
+CORE = ('core/*.crk',)
 CONFIG = ('benchmark_config_arena*.py', 'config_arena_counters.py', 'benchmarks/config-arena/*',
           'examples/config-arena*')
 PROGRAMS = ('direct_wasm*.py', 'backend*.py', 'core/*', 'examples/*', 'benchmarks/programs/*',
@@ -109,6 +109,18 @@ def _run(command, cwd, env=None, timeout=900):
     return result
 
 
+def _cli(tree):
+    # A base tree from before the rename has uni.py and .uni sources.
+    return 'crank' if (Path(tree) / 'crank').exists() else 'uni.py'
+
+
+def _source(tree, path):
+    path = str(path)
+    if path.endswith('.crk') and not (Path(tree) / path).exists():
+        return path[:-4] + '.uni'
+    return path
+
+
 def _sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()[:16]
 
@@ -121,7 +133,7 @@ def _profile_build(tree, work, source, flags, label):
     profile = work / f'{label}.profile.json'
     profile.unlink(missing_ok=True)
     started = time.perf_counter_ns()
-    _run([sys.executable, 'uni.py', 'build', source, *flags, '-o', out], tree,
+    _run([sys.executable, _cli(tree), 'build', _source(tree, source), *flags, '-o', out], tree,
          env={'UNI_COMPILER_PROFILE': str(profile)})
     wall = (time.perf_counter_ns() - started) / 1e6
     record = json.loads(profile.read_text())
@@ -136,7 +148,7 @@ def _profile_build(tree, work, source, flags, label):
 COMPILE_PHASES = ('resolution', 'parse', 'checking', 'lower', 'specialization', 'ownership',
                   'liveness', 'origins', 'drop insertion', 'IR verification', 'emission',
                   'Direct Wasm emission')
-COMPILE_WORKLOAD = 'examples/compiler-workload/main.uni'
+COMPILE_WORKLOAD = 'examples/compiler-workload/main.crk'
 
 
 def probe_compile(tree, work):
@@ -183,7 +195,7 @@ def probe_edit_reuse(tree, work):
     return timed, static
 
 
-BORROWING = 'benchmarks/borrowing/main.uni'
+BORROWING = 'benchmarks/borrowing/main.crk'
 INSN_KEYS = ('total', 'op_weight', 'call', 'frame_setup', 'load', 'store', 'local', 'trap_guard', 'copy_bytes', 'fill_bytes')
 # memory.copy and memory.fill count as one instruction whatever their size, so
 # the raw total rewards replacing inline loads and stores with bulk calls and
@@ -245,7 +257,7 @@ console.log(JSON.stringify({value, guest_ms: times[times.length >> 1]}));
 def _instructions(tree, work, engine):
     helper = work / 'instructions_helper.py'
     helper.write_text(INSN_HELPER)
-    totals = json.loads(_run([sys.executable, helper, tree, PROFILER, BORROWING, engine], tree).stdout)
+    totals = json.loads(_run([sys.executable, helper, tree, PROFILER, _source(tree, BORROWING), engine], tree).stdout)
     found = {f'{engine} executed {key}': round(totals[key], 3) for key in INSN_KEYS if key in totals}
     cost = executed_cost(*(totals.get(key) for key in ('total', 'op_weight', 'copy_bytes', 'fill_bytes')))
     if cost is not None:
@@ -256,7 +268,7 @@ def _instructions(tree, work, engine):
 def _guest_time(tree, work, engine, flags, export='uni_benchmark', arg=10_000):
     out = work / f'borrowing-{engine}'
     if not (out / 'module.wasm').exists():
-        _run([sys.executable, 'uni.py', 'build', BORROWING, '--target', 'wasm', *flags, '-o', out], tree)
+        _run([sys.executable, _cli(tree), 'build', _source(tree, BORROWING), '--target', 'wasm', *flags, '-o', out], tree)
     # Clang embeds the build directory in the module, so compare its emitted C.
     identity = out / ('module.c' if engine == 'clang' else 'module.wasm')
     runner = work / 'guest-runner.mjs'
@@ -324,7 +336,8 @@ for workload in sys.argv[5].split(','):
     for engine, flags in engines.items():
         out = work / f'{workload}-{engine}'
         if not (out / 'module.wasm').exists():
-            built = subprocess.run([sys.executable, 'uni.py', 'build', str(programs.source_path(workload)), '--target',
+            built = subprocess.run([sys.executable, 'crank' if (tree / 'crank').exists() else 'uni.py', 'build',
+                                    str(programs.source_path(workload)), '--target',
                                     'wasm', *flags, '-o', str(out)], cwd=tree, capture_output=True, timeout=600)
             # A base that cannot build a workload (broken base, not this change)
             # has no count to compare, like a workload the base predates.
@@ -349,8 +362,8 @@ print(json.dumps(result))
 # input (instantiate, IO set-up, one empty read and write); print-numbers is
 # formatted output. A source missing from a tree is skipped in that tree, so
 # its rows appear only on the side that has it.
-MAIN_WORKLOADS = (('host-startup', 'examples/utf8-echo.uni', b''),
-                  ('print-numbers', 'examples/numeric.uni', b''))
+MAIN_WORKLOADS = (('host-startup', 'examples/utf8-echo.crk', b''),
+                  ('print-numbers', 'examples/numeric.crk', b''))
 MAIN_SOURCES = tuple(source for _, source, _ in MAIN_WORKLOADS)
 MAIN_HELPER = r'''
 import base64, importlib.util, json, subprocess, sys
@@ -364,11 +377,14 @@ spec.loader.exec_module(profile)
 MAIN_COUNTS_CODE
 result = {}
 for label, source, stdin in workloads:
+    if source.endswith('.crk') and not (tree / source).exists():
+        source = source[:-4] + '.uni'
     if not (tree / source).exists():
         continue
     out = work / f'main-{label}-{engine}'
     if not (out / 'module.wasm').exists():
-        subprocess.run([sys.executable, 'uni.py', 'build', source, '--target', 'wasm', *flags, '-o', str(out)],
+        subprocess.run([sys.executable, 'crank' if (tree / 'crank').exists() else 'uni.py', 'build', source,
+                        '--target', 'wasm', *flags, '-o', str(out)],
                        cwd=tree, check=True, capture_output=True, timeout=600)
     run = profile.run_main((out / 'module.wasm').read_bytes(), base64.b64decode(stdin),
                            runtime=tree / 'wasm-runtime.mjs')
@@ -437,7 +453,8 @@ for workload in sys.argv[4].split(','):
     cases = {case.name: case for case in programs.GENERATORS[workload]()}
     out = work / f'{workload}-native'
     if not (out / 'program').exists():
-        built = subprocess.run([sys.executable, 'uni.py', 'build', str(programs.source_path(workload)), '--target',
+        built = subprocess.run([sys.executable, 'crank' if (tree / 'crank').exists() else 'uni.py', 'build',
+                                    str(programs.source_path(workload)), '--target',
                                 'native', '--release', '-o', str(out)], cwd=tree, capture_output=True, timeout=600)
         if built.returncode and work.name == 'base':  # see the Wasm helper
             print(f'base cannot build {workload}/native; not compared', file=sys.stderr)
@@ -552,7 +569,7 @@ def resolve(ref):
 
 def export(commit):
     tree = CACHE / 'trees' / commit
-    if not (tree / 'uni.py').exists():
+    if not ((tree / 'crank').exists() or (tree / 'uni.py').exists()):
         staging = Path(tempfile.mkdtemp(prefix=commit[:12] + '.', dir=tree.parent if tree.parent.mkdir(
             parents=True, exist_ok=True) is None else None))
         archive = subprocess.run(['git', 'archive', commit], cwd=ROOT, check=True, capture_output=True).stdout

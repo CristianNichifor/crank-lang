@@ -75,11 +75,11 @@ class IncrementalFunctionTests(unittest.TestCase):
             import ir as lowering
             from unittest.mock import patch
             from runtime import Interpreter
-            helper = root / 'helpers.uni'
+            helper = root / 'helpers.crk'
             helper.write_text('module helpers\\n'
                 'export fn keep(x:i32)->i32 { let n = x+2 return n }\\n'
                 'export fn edit(x:i32)->i32 { return x+1 }\\n')
-            entry = root / 'main.uni'
+            entry = root / 'main.crk'
             entry.write_text('import helpers.{keep,edit}\\n'
                              'fn main()->i32 { return keep(3)+edit(4) }')
             session = FunctionReuseSession()
@@ -125,7 +125,7 @@ class IncrementalFunctionTests(unittest.TestCase):
         self.client('''
             from incremental_functions import FunctionReuseSession
             from semantic_session import CompilerDrift
-            entry = root / 'main.uni'
+            entry = root / 'main.crk'
             entry.write_text('fn main()->i32 { return 1 }')
             session = FunctionReuseSession()
             session.compile(entry)
@@ -142,7 +142,7 @@ class IncrementalFunctionTests(unittest.TestCase):
             from incremental_functions import FunctionReuseSession
             from frontend import Fault
             from modules import ModuleLoader
-            path = root / 'main.uni'
+            path = root / 'main.crk'
             good = ('fn leaf(x:i32)->i32 { return x+1 }\\n'
                     'fn main()->i32 { return leaf(2) }')
             path.write_text(good)
@@ -171,7 +171,7 @@ class IncrementalFunctionTests(unittest.TestCase):
     def test_source_location_edit_invalidates_snapshot_without_changing_binding_ids(self):
         self.client('''
             from incremental_functions import FunctionReuseSession
-            path = root / 'main.uni'
+            path = root / 'main.crk'
             source = 'fn leaf(x:i32)->i32 { let n = x+1 return n }'
             path.write_text(source)
             session = FunctionReuseSession()

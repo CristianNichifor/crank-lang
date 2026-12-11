@@ -33,7 +33,7 @@ Slices still cannot be stored in fields, owning containers or error payloads.
 No pointer/length layout or public export ABI changes, mutable returned views,
 thread sharing rules or allocation policies are introduced.
 
-[owning-slices.uni](../examples/owning-slices.uni) traverses owning enum payloads
+[owning-slices.crk](../examples/owning-slices.crk) traverses owning enum payloads
 through a helper-returned List view and a range, with unchanged live-allocation
 count while views are active and zero live owners after cleanup.
 

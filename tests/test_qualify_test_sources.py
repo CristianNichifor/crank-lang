@@ -26,7 +26,7 @@ class QualifyTestSourcesTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
-        qualify.SCRATCH = self.root / "scratch.uni"
+        qualify.SCRATCH = self.root / "scratch.crk"
 
     def rewrite(self, text):
         path = self.root / "test_sample.py"

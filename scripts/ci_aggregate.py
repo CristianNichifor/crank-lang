@@ -65,15 +65,15 @@ def expected_wasmtime_schedule():
     for source, _expected, _probe in module.FOUNDATIONS:
         for backend in backends: result[('foundation',backend,source)]=calls([('__run',b''),('probe',b'')])
     for backend in backends:
-        result[('fixed-region',backend,'fixed-region-nested.uni')]=calls([('probe',b''),('live',b'')])
+        result[('fixed-region',backend,'fixed-region-nested.crk')]=calls([('probe',b''),('live',b'')])
     for source, _expected in module.READONLY:
         for backend in backends: result[('readonly',backend,source)]=calls([('__run',b'')])
     read=module.READONLY_INPUT; big=module.big_config()
     schedule=[('__run',b''),('__run',read),('__run',big),('__run',read),('live',b'')]
     for backend in backends:
-        result[('readonly',backend,'readonly-input.uni')]=calls(schedule)
+        result[('readonly',backend,'readonly-input.crk')]=calls(schedule)
     for backend in backends:
-        result[('trap',backend,'trap.uni')]=[
+        result[('trap',backend,'trap.crk')]=[
             {'export':'ok','args':[],'input_bytes':0,'input_sha256':digest(b''),'round':0},
             {'export':'at','args':[2],'input_bytes':0,'input_sha256':digest(b''),'round':0},
             {'export':'at','args':[3],'input_bytes':0,'input_sha256':digest(b''),'round':0}]

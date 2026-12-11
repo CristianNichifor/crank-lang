@@ -8,7 +8,7 @@ from frontend import compile_source
 from wasm_binary import Module, _read_uleb
 
 ROOT = Path(__file__).resolve().parents[1]
-EXAMPLE = ROOT / 'examples' / 'function-values.uni'
+EXAMPLE = ROOT / 'examples' / 'function-values.crk'
 EXPECTED = ['twice double 12', 'twice increment 5', 'stored 42', 'chosen 10', 'rechosen 18', 'check true false']
 
 
@@ -32,7 +32,7 @@ class FunctionValueTests(unittest.TestCase):
     def test_four_backends_agree(self):
         for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
             with self.subTest(backend=backend):
-                result = subprocess.run([sys.executable, 'uni.py', 'run', '--backend', backend, str(EXAMPLE)],
+                result = subprocess.run([sys.executable, 'crank', 'run', '--backend', backend, str(EXAMPLE)],
                                         cwd=ROOT, capture_output=True, text=True, check=True)
                 lines = [line for line in result.stdout.splitlines() if not line.startswith('[')]
                 self.assertEqual(lines, EXPECTED)

@@ -15,8 +15,8 @@ from runtime import Cell, Interpreter
 
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / 'tests/pass/utf8-validation.uni'
-ECHO = ROOT / 'examples/utf8-echo.uni'
+FIXTURE = ROOT / 'tests/pass/utf8-validation.crk'
+ECHO = ROOT / 'examples/utf8-echo.crk'
 GOLDEN = bytes.fromhex('ef bb bf 48 00 c2 a2 e2 82 ac f0 9f 98 80 f4 8f bf bf')
 INVALID = b'invalid UTF-8\n'
 
@@ -124,7 +124,7 @@ class Utf8Tests(unittest.TestCase):
         build(ir, clang, target='wasm', optimize=True, wasm_memory_pages=2)
         build_direct(ir, direct, wasm_memory_pages=2)
         wires = echo_vectors()
-        for command in ([sys.executable, ROOT/'uni.py','run',ECHO,'--steps','1000000'], [native/'program']):
+        for command in ([sys.executable, ROOT/'crank','run',ECHO,'--steps','1000000'], [native/'program']):
             for wire in wires:
                 with self.subTest(command=command, wire=wire[:10], length=len(wire)):
                     result = subprocess.run(command, input=wire, capture_output=True, timeout=30)

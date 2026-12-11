@@ -1,5 +1,5 @@
 // Call through a function value versus a direct call of the same function.
-// Profile: python3 wasm_instruction_profile.py benchmarks/function-values/main.uni --function <direct|through_value>
+// Profile: python3 wasm_instruction_profile.py benchmarks/function-values/main.crk --function <direct|through_value>
 fn mix(x: i32) -> i32 {
     return (x * 31 + 7) % 1000003
 }

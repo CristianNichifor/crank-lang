@@ -62,7 +62,7 @@ class StructuralEqualityCodegenTests(unittest.TestCase):
 
     def test_lengths_effects_padding_and_float_semantics_fixture(self):
         runner = direct_tests.DirectWasmTests()
-        checker = checked(ROOT / 'tests/pass/native-byte-equality.uni')
+        checker = checked(ROOT / 'tests/pass/native-byte-equality.crk')
         self.assertEqual(runner.differential(checker, [('__run', []), ('__test_0', [])]),
                          [{'value': '0'}, {'value': None}])
 

@@ -1,6 +1,6 @@
 # Self-hosted lexer slice
 
-`selfhost/lexer.uni` is the first bounded ASCII lexer implementation in Crank.
+`selfhost/lexer.crk` is the first bounded ASCII lexer implementation in Crank.
 It mirrors the lossless token categories and matching order in
 [`frontend.py`](../frontend.py)'s `lex` function: horizontal whitespace,
 comments, line feeds, decimal/exponent numbers, quoted strings, identifiers,
@@ -23,7 +23,7 @@ The list owns its token records; tokens contain no views or source allocation.
 On an error, normal Crank ownership cleanup releases the partially built list
 and the caller-owned input.
 
-Run the token driver with `python3 uni.py run selfhost/driver.uni`; it reads
+Run the token driver with `./crank run selfhost/driver.crk`; it reads
 ASCII source from stdin and prints kind code, byte start/end, line, and column.
 The focused oracle test compares the actual interpreter output to
 `frontend.lex` on valid and malformed ASCII vectors:

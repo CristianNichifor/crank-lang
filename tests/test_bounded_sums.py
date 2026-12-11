@@ -42,10 +42,10 @@ fn main(host: core_host.Host) -> !void {
 class BoundedSumTests(unittest.TestCase):
     def test_entry_proof_keeps_overflow_trap(self):
         with TemporaryDirectory() as tmp:
-            source = Path(tmp, 'sums.uni')
+            source = Path(tmp, 'sums.crk')
             source.write_text(SOURCE)
             out = Path(tmp, 'out')
-            subprocess.run([sys.executable, str(ROOT / 'uni.py'), 'build', str(source), '--target', 'native',
+            subprocess.run([sys.executable, str(ROOT / 'crank'), 'build', str(source), '--target', 'native',
                             '--release', '--native-artifact', 'exe', '-o', str(out)],
                            check=True, capture_output=True, timeout=120)
             emitted = (out / 'module.c').read_text()
@@ -53,7 +53,7 @@ class BoundedSumTests(unittest.TestCase):
             for data, fits in ((b'\xff', True), (b'\xff\xff', False), (b'', True)):
                 with self.subTest(data=data):
                     native = subprocess.run([str(out / 'program')], input=data, capture_output=True, timeout=30)
-                    reference = subprocess.run([sys.executable, str(ROOT / 'uni.py'), 'run', str(source)],
+                    reference = subprocess.run([sys.executable, str(ROOT / 'crank'), 'run', str(source)],
                                                input=data, capture_output=True, timeout=60)
                     first = f'{7 + sum(data)} {sum(data)}\n'.encode()
                     self.assertTrue(native.stdout.startswith(first), native.stdout)
@@ -86,10 +86,10 @@ fn main() {
 }
 """
         with TemporaryDirectory() as tmp:
-            path = Path(tmp, 'shapes.uni')
+            path = Path(tmp, 'shapes.crk')
             path.write_text(source)
             out = Path(tmp, 'out')
-            subprocess.run([sys.executable, str(ROOT / 'uni.py'), 'build', str(path), '--target', 'native',
+            subprocess.run([sys.executable, str(ROOT / 'crank'), 'build', str(path), '--target', 'native',
                             '--release', '--native-artifact', 'exe', '-o', str(out)],
                            check=True, capture_output=True, timeout=120)
             emitted = (out / 'module.c').read_text()

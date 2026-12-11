@@ -1,6 +1,6 @@
 """Clock-free structural counters for the config-arena index workload.
 
-Runs examples/config-arena-report.uni in the reference interpreter of a given
+Runs examples/config-arena-report.crk in the reference interpreter of a given
 source tree and counts library work by Crank function, not by time:
 index growths, key hashes, UTF-8 validations and bytes written into u8
 buffers. Run as a child process with the tree to inspect:
@@ -17,7 +17,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-PROGRAM = 'examples/config-arena-report.uni'
+PROGRAM = 'examples/config-arena-report.crk'
 HASH = 'core.text.hash_bytes_unstable'
 VALIDATE = 'core.utf8.validate'
 PARSE = 'core.config_arena.parse'

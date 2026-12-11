@@ -632,7 +632,7 @@ def execute(source, workdir, release=False):
     from direct_wasm import build as build_direct
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
-    path = workdir / 'main.uni'
+    path = workdir / 'main.crk'
     path.write_text(source)
     typed = checked(path)
     results = {'interpreter': interpret(typed)}

@@ -1,6 +1,6 @@
 """Deterministic local modules with selective imports and private declarations.
 
-`import math.{sum}` loads math.uni relative to the importing file. Only `export`
+`import math.{sum}` loads math.crk relative to the importing file. Only `export`
 declarations are importable; private helpers receive a module-qualified identity.
 """
 from pathlib import Path
@@ -8,10 +8,31 @@ from collections import OrderedDict
 import copy
 import hashlib
 import re
-_BASE_ATOMIC = (Path(__file__).parent / "base" / "atomic.uni").resolve()
+# Crank sources end in .crk. A .uni file still resolves when no .crk file
+# sits at the same place, and warns E818 for the grace period.
+SOURCE_SUFFIX = ".crk"
+LEGACY_SUFFIX = ".uni"
+
+
+def source_file(stem, observe=None):
+    """The source file for a module path without suffix: .crk, else an existing .uni."""
+    target = stem.with_suffix(SOURCE_SUFFIX)
+    is_file = target.is_file()
+    if observe is not None:
+        observe(target, is_file)
+    if is_file:
+        return target, True
+    legacy = stem.with_suffix(LEGACY_SUFFIX)
+    legacy_is_file = legacy.is_file()
+    if observe is not None:
+        observe(legacy, legacy_is_file)
+    return (legacy, True) if legacy_is_file else (target, False)
+
+
+_BASE_ATOMIC = (Path(__file__).parent / "base" / "atomic.crk").resolve()
 from frontend import RAW_POINTER_TYPES, PTR_INTRINSIC_PREFIX, PTR_OPERATIONS
 from c_interop import C_INTRINSIC_PREFIX, C_OPERATIONS
-from frontend import BOOL, Parser, Checker, Node, Ty, Fault, Diagnostic, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes, NUMERIC_INTRINSICS
+from frontend import BOOL, Parser, Checker, Node, Ty, Fault, Diagnostic, Token, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes, NUMERIC_INTRINSICS
 
 _RESERVED_NAME = re.compile(r"m\d+__")
 # Names every non-core module sees without an import (core.host).
@@ -264,20 +285,19 @@ def resolve_import(importer, module_name, *, observe=None, named=None):
     if ':' in module_name:
         collection, module_path = module_name.split(':', 1)
         root = COLLECTION_ROOTS.get(collection) or named()[collection]
-        return root.joinpath(*module_path.split('/')).with_suffix('.uni')
-    target = Path(importer).parent.joinpath(*module_name.split('.')).with_suffix('.uni')
-    local_is_file = target.is_file()
-    if observe is not None:
-        observe(target, local_is_file)
+        stem = root.joinpath(*module_path.split('/'))
+        # The bundled library is all .crk; only a named root may still hold .uni.
+        return stem.with_suffix(SOURCE_SUFFIX) if collection in COLLECTION_ROOTS else source_file(stem)[0]
+    target, local_is_file = source_file(Path(importer).parent.joinpath(*module_name.split('.')), observe)
     if not local_is_file and module_name.startswith(("core.", "base.")):
-        target = Path(__file__).parent.joinpath(*module_name.split('.')).with_suffix('.uni')
+        target = Path(__file__).parent.joinpath(*module_name.split('.')).with_suffix(SOURCE_SUFFIX)
     return target
 
 
 class DeprecationSink:
     """Deprecation warnings of every ModuleLoader.discover while installed.
 
-    uni.py installs one per command, so E806 and E808 come from the compile the
+    crank installs one per command, so E806 and E808 come from the compile the
     command runs anyway instead of a second discover. E807 needs a lexical pass
     over every source, so it is collected only when exports is set.
     """
@@ -287,7 +307,7 @@ class DeprecationSink:
     def collect(self, loader):
         for diagnostic in loader.deprecations(exports=self.exports):
             token = diagnostic.token
-            key = (diagnostic.code, getattr(token, "file", None), token.start)
+            key = (diagnostic.code, getattr(token, "file", None), token.start, diagnostic.message)
             self.found.setdefault(key, diagnostic)
     def warnings(self):
         return list(self.found.values())
@@ -320,6 +340,8 @@ class ModuleLoader:
         self._named_collections = None
         # (import token, module spelling, selected names) of legacy core.* imports.
         self.selective_core_imports = []
+        # (path, import token or None for the entry) of sources still named .uni.
+        self.legacy_sources = []
         # Set before discover to collect (token, method) of value.method() calls.
         self.record_method_calls = DEPRECATION_SINK is not None
         self.method_calls = []
@@ -346,9 +368,14 @@ class ModuleLoader:
         E806: a selective import of a bundled core.* module. E807 (only with
         exports): export and export(core), now spelled pub and pub(package).
         E808: a value.method() call (collected only when record_method_calls
-        was set before discover).
+        was set before discover). E818: a source file named .uni instead of .crk.
         """
         found = self._import_deprecations()
+        found.extend(Diagnostic(
+            "E818", f"Source file {path.name} uses the deprecated .uni extension", token or Token(
+                "id", "", 0, 0, 1, 1, file=str(path)),
+            f"Rename it to {path.stem}.crk (git mv); .uni files resolve only for a grace period")
+            for path, token in self.legacy_sources)
         for path, source in self.sources.items() if exports else ():
             if bundled_core(path): continue
             tokens = [t for t in Parser(source, file=path).lossless if t.text.strip()]
@@ -361,7 +388,7 @@ class ModuleLoader:
         found.extend(Diagnostic(
             "E808", f"Method call syntax value.{method}(...) is deprecated", token,
             f"Call the function by name with the value as its first argument: "
-            f"{method}(value, ...) or namespace.{method}(value, ...); uni.py fix-imports --calls rewrites them")
+            f"{method}(value, ...) or namespace.{method}(value, ...); crank fix-imports --calls rewrites them")
             for token, method in self.method_calls)
         return found
     def _import_deprecations(self):
@@ -369,7 +396,7 @@ class ModuleLoader:
             "E806", f"Selective import of {module_name} is deprecated", token,
             f'Write import "core:{module_name.removeprefix("core.").replace(".", "/")}" and qualify the names: '
             + ", ".join(f'{module_name.rsplit(".", 1)[-1]}.{name}' for name in names)
-            + "; uni.py fix-imports rewrites the file")
+            + "; crank fix-imports rewrites the file")
             for token, module_name, names in self.selective_core_imports]
     def error(self, code, message, token, hint=""):
         raise Fault(code, message, token, hint)
@@ -454,6 +481,8 @@ class ModuleLoader:
         if path in self.inline_sources: source = self.inline_sources[path]
         elif not path.is_file(): self.error("E202", f"Module file not found: {path}", import_token)
         else: source = self.read_source(path)
+        if path.suffix == LEGACY_SUFFIX and path not in self.inline_sources:
+            self.legacy_sources.append((path, import_token))
         self.sources[str(path)] = source
         from compiler_profile import phase
         with phase("parse"):
@@ -501,7 +530,7 @@ class ModuleLoader:
             public[name] = f"@constant_{index}_{name}"
         self.exported_constants[path] = exported_constants
         in_core = bundled_core(path)
-        if in_core and Path(path).name == "host.uni":
+        if in_core and Path(path).stem == "host":
             # Host tokens are affine without owning storage (ownership.affine).
             for n in decls.values():
                 if n.kind == "type": n.attrs["capability"] = True
@@ -858,7 +887,7 @@ class ModuleLoader:
                 self.visit(path,entry=True)
                 self.adapt_entry()
                 self.implicit_symbols = {
-                    name: self.visit(BUNDLED_CORE.parent.joinpath(*name.split('.')).with_suffix('.uni'))
+                    name: self.visit(BUNDLED_CORE.parent.joinpath(*name.split('.')).with_suffix(SOURCE_SUFFIX))
                     for name in implicit_modules}
         finally:
             if DEPRECATION_SINK is not None:

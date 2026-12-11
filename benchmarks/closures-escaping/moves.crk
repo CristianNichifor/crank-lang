@@ -1,7 +1,7 @@
 // Value size: an own fn whose signature has a 256-byte environment, moved
 // through a function every round. The inline lowering copied the largest
 // environment on each move; the arena lowering copies the code word and handle.
-// Profile: python3 wasm_instruction_profile.py benchmarks/closures-escaping/moves.uni --function moves
+// Profile: python3 wasm_instruction_profile.py benchmarks/closures-escaping/moves.crk --function moves
 fn pass(f: own fn(i64) -> i64) -> own fn(i64) -> i64 {
     return move f
 }

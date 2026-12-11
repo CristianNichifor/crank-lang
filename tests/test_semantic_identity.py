@@ -25,7 +25,7 @@ class SemanticIdentityTests(unittest.TestCase):
         path.write_text(source)
         return path
 
-    def identity(self, source, name='lib.uni'):
+    def identity(self, source, name='lib.crk'):
         path = self.write(name, source)
         _, identity = self.cache.parse_with_identity(path.resolve(), path.read_text())
         return identity
@@ -42,11 +42,11 @@ class SemanticIdentityTests(unittest.TestCase):
         return loader, lower(checker)
 
     def test_declaration_ids_survive_unrelated_module_and_declaration_insertion(self):
-        lib = self.write('lib.uni', 'export fn value()->i32{return 7}')
-        main = self.write('main.uni', 'import lib.{value}\nfn main()->i32{return value()}')
+        lib = self.write('lib.crk', 'export fn value()->i32{return 7}')
+        main = self.write('main.crk', 'import lib.{value}\nfn main()->i32{return value()}')
         first, _ = self.load(main)
         before = self.declaration(first.module_identities[str(lib.resolve())], 'value')
-        self.write('extra.uni', 'export fn extra()->i32{return 1}')
+        self.write('extra.crk', 'export fn extra()->i32{return 1}')
         main.write_text('import extra.{extra}\nimport lib.{value}\nfn main()->i32{return value()+extra()}')
         lib.write_text('fn unrelated()->i32{return 3}\nexport fn value()->i32{return 7}')
         second, _ = self.load(main)
@@ -73,7 +73,7 @@ class SemanticIdentityTests(unittest.TestCase):
         # Also instantiate the generic through the ordinary fresh semantic path.
         source = ('fn identity(comptime T:Type,x:T)->T{return x}\n'
                   'fn main()->i32{return identity(i32,3)}')
-        path = self.write('main.uni', source)
+        path = self.write('main.crk', source)
         _, before = self.load(path)
         path.write_text(source.replace('return x}', 'return x+x}'))
         _, after = self.load(path)
@@ -101,7 +101,7 @@ class SemanticIdentityTests(unittest.TestCase):
                 self.assertNotEqual(before.signature_sha256, after.signature_sha256)
 
     def test_warm_parse_reuses_identity_object_without_rebuilding_or_exposing_ast(self):
-        path = self.write('lib.uni', 'export fn value()->i32{return 7}')
+        path = self.write('lib.crk', 'export fn value()->i32{return 7}')
         source = path.read_text()
         ast, identity = self.cache.parse_with_identity(path.resolve(), source)
         ast.children.clear()
@@ -140,10 +140,10 @@ class SemanticIdentityTests(unittest.TestCase):
         self.assertTrue(all(d.ambiguous for d in duplicate.declarations))
         self.assertEqual(duplicate.declarations[0].declaration_id,
                          duplicate.declarations[1].declaration_id)
-        self.assertTrue(compile_path(self.root / 'lib.uni', parse_cache=self.cache)[2])
+        self.assertTrue(compile_path(self.root / 'lib.crk', parse_cache=self.cache)[2])
 
     def test_collection_is_explicit_opt_in(self):
-        path = self.write('main.uni', 'fn main()->i32{return 7}')
+        path = self.write('main.crk', 'fn main()->i32{return 7}')
         cache = ParseCache()
         with patch('semantic_identity.build_module_identity', side_effect=AssertionError('default collected identity')):
             loader = ModuleLoader(parse_cache=cache)
@@ -157,7 +157,7 @@ class SemanticIdentityTests(unittest.TestCase):
             cache.parse_with_identity(path, path.read_text())
 
     def test_opted_in_cold_parse_lexes_once_and_warm_hit_does_not_lex(self):
-        path = self.write('lib.uni', 'export fn value()->i32{return 7}')
+        path = self.write('lib.crk', 'export fn value()->i32{return 7}')
         source = path.read_text()
         spy = Mock(wraps=frontend.lex)
         # Both bindings share one spy: this detects helper-side relexing too.
@@ -169,7 +169,7 @@ class SemanticIdentityTests(unittest.TestCase):
         self.assertIs(warm_identity, identity)
 
     def test_public_identity_inputs_reject_mutable_payloads_and_boolean_indices(self):
-        path = self.write('lib.uni', 'export fn value()->i32{return 7}')
+        path = self.write('lib.crk', 'export fn value()->i32{return 7}')
         source = path.read_text()
         ast, identity = self.cache.parse_with_identity(path.resolve(), source)
         declaration = identity.declarations[0]
@@ -191,7 +191,7 @@ class SemanticIdentityTests(unittest.TestCase):
 
     def test_loader_source_text_identity_separates_newline_bytes_from_semantic_pins(self):
         source = 'export fn value()->i32{return 7}\n'
-        path = self.write('lib.uni', source)
+        path = self.write('lib.crk', source)
         first_loader, _ = self.load(path)
         first = first_loader.module_identities[str(path.resolve())]
         before_bytes = path.read_bytes()
@@ -203,8 +203,8 @@ class SemanticIdentityTests(unittest.TestCase):
         self.assertEqual(first.source_sha256, second.source_sha256)
 
     def test_same_size_mtime_source_changes_and_import_failures_remain_fresh(self):
-        lib = self.write('lib.uni', 'export fn value()->i32{return 1}')
-        main = self.write('main.uni', 'import lib.{value}\nfn main()->i32{return value()}')
+        lib = self.write('lib.crk', 'export fn value()->i32{return 1}')
+        main = self.write('main.crk', 'import lib.{value}\nfn main()->i32{return value()}')
         first_loader, first = self.load(main)
         old_identity = first_loader.module_identities[str(lib.resolve())]
         timestamp = lib.stat()
