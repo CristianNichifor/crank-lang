@@ -31,7 +31,7 @@ fn expect(data: []u8, s: mut Stats, byte: u8) -> !void {
 
 fn escape(byte: u8) -> bool {
     return byte == 34 or byte == 92 or byte == 47 or byte == 98 or byte == 102 or byte == 110
-        or byte == 114 or byte == 116
+    or byte == 114 or byte == 116
 }
 
 // Starts at the opening quote.
@@ -177,13 +177,13 @@ fn value(data: []u8, s: mut Stats, depth: u64) -> !void {
 fn run() -> !i32 using IO {
     let data = try read_stdin()
     mut s = Stats {pos: 0, objects: 0, arrays: 0, strings: 0, chars: 0, numbers: 0, sum: 0,
-                   literals: 0, depth: 0}
+        literals: 0, depth: 0}
     skip(data, mut s)
     try value(data, mut s, 0)
     skip(data, mut s)
     if s.pos != data.len { return fail("error") }
     print("objects", s.objects, "arrays", s.arrays, "strings", s.strings, "chars", s.chars,
-          "numbers", s.numbers, "sum", s.sum, "literals", s.literals, "depth", s.depth)
+        "numbers", s.numbers, "sum", s.sum, "literals", s.literals, "depth", s.depth)
     return 0
 }
 

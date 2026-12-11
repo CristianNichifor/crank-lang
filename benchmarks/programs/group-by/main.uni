@@ -1,5 +1,5 @@
 module benchmarks.programs.group_by
-import core.map.{new,len,increment}
+import core.map.{new, len, increment}
 
 // Groups "key,value" rows with core.map: one map counts rows per key, one sums
 // their values. Prints rows, distinct keys, the value total, the largest
