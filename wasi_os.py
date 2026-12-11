@@ -60,7 +60,7 @@ def install_wasi_collect(backend, kind, fail, payload, layout, messages, cap):
     sizes_get, vector_get = (imports[name] for name in WASI_OS_IMPORTS[kind])
     not_set, host_failed, no_memory = messages
     out, name, name_len, token = range(4)
-    entries, size, block, i, start, j, length, used, old, slot = range(4, 14)
+    entries, size, block, i, start, j, length, used, old, slot, vector = range(4, 15)
     data_at, len_at, cap_at = (payload + layout.offset(field) for field in ("data", "len", "capacity"))
     # The two i32 counts land in the zeroed len field of the result, then it is zeroed again.
     code = local_get(out) + const(len_at, "i32") + OP["i32.add"]
@@ -73,19 +73,22 @@ def install_wasi_collect(backend, kind, fail, payload, layout, messages, cap):
         code += local_get(entries) + const(1, "i32") + OP["i32.le_u"] + OP["if"] + BLOCK_VOID + OP["return"] + OP["end"]
     else:
         code += local_get(entries) + OP["i32.eqz"] + OP["if"] + BLOCK_VOID + fail(not_set) + OP["end"]
-    # Size first: exactly the pointers and the strings, nothing hidden.
+    # The pointer vector starts at the string bytes rounded up to 4: WASI hosts
+    # require aligned u32 pointers (wasmtime traps on an unaligned vector).
+    code += local_get(size) + const(3, "i32") + OP["i32.add"] + const(-4, "i32") + OP["i32.and"] + local_set(vector)
+    # Size first: exactly the pointers, the strings and that padding, nothing hidden.
     code += local_get(entries) + OP["i64.extend_i32_u"] + const(4, "i64") + OP["i64.mul"]
-    code += local_get(size) + OP["i64.extend_i32_u"] + OP["i64.add"]
+    code += local_get(size) + OP["i64.extend_i32_u"] + OP["i64.add"] + const(3, "i64") + OP["i64.add"]
     code += const(cap, "i64") + OP["i64.gt_u"] + OP["if"] + BLOCK_VOID + fail(no_memory) + OP["end"]
-    code += local_get(token) + local_get(entries) + const(4, "i32") + OP["i32.mul"] + local_get(size) + OP["i32.add"]
+    code += local_get(token) + local_get(entries) + const(4, "i32") + OP["i32.mul"] + local_get(vector) + OP["i32.add"]
     code += OP["i64.extend_i32_u"] + call(alloc.allocate_from) + local_tee(block)
     code += OP["i32.eqz"] + OP["if"] + BLOCK_VOID + fail(no_memory) + OP["end"]
     # Strings at the block start, pointers after them: compaction never overwrites a pointer.
-    code += local_get(block) + local_get(size) + OP["i32.add"] + local_get(block) + call(vector_get)
+    code += local_get(block) + local_get(vector) + OP["i32.add"] + local_get(block) + call(vector_get)
     code += OP["if"] + BLOCK_VOID + local_get(block) + call(alloc.release) + fail(host_failed) + OP["end"]
 
     def entry(index):
-        return (local_get(block) + local_get(size) + OP["i32.add"] + local_get(index) + const(4, "i32")
+        return (local_get(block) + local_get(vector) + OP["i32.add"] + local_get(index) + const(4, "i32")
                 + OP["i32.mul"] + OP["i32.add"] + memory_op("i32.load", 0) + local_set(start))
 
     if kind == "args":
@@ -141,5 +144,5 @@ def install_wasi_collect(backend, kind, fail, payload, layout, messages, cap):
     code += local_get(out) + local_get(used) + OP["i64.extend_i32_u"] + memory_op("i64.store", 0, len_at)
     code += local_get(out) + local_get(used) + OP["i64.extend_i32_u"] + memory_op("i64.store", 0, cap_at)
     index = backend.module.declare_function(("i32", "i32", "i32", "i64"), None)
-    backend.module.define_function(index, ("i32",) * 10, code)
+    backend.module.define_function(index, ("i32",) * 11, code)
     return index
