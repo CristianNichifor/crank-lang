@@ -15,7 +15,7 @@ from time import time_ns
 
 from frontend import Fault
 from ir import _lower_owned_fresh, lower
-from modules import ModuleLoader, resolve_import
+from modules import ModuleLoader, PROJECT_COLLECTION, named_collections, resolve_import
 
 FORMAT = "unified.semantic-dependencies.v2"
 ROOT = Path(__file__).resolve().parent
@@ -147,6 +147,9 @@ class DependencyManifest:
     resolution_probes: tuple[ResolutionProbe, ...]
     compiler: CompilerIdentity
     format: str = FORMAT
+    # Named collection roots the program consulted, as (name, resolved
+    # directory) in name order; () when no import names one.
+    collections: tuple[tuple[str, str], ...] = ()
 
     def to_dict(self):
         """Return a detached serialization, never a shared mutable snapshot."""
@@ -154,8 +157,39 @@ class DependencyManifest:
 
     @property
     def key(self):
-        return _digest(json.dumps(self.to_dict(), sort_keys=True,
+        """Digest of the manifest, with modules under a named root keyed by
+        (collection, path within it) so that relocating the root keeps the key.
+
+        The implicit project root stays absolute: the entry path already is.
+        A manifest that consulted no collection table hashes as it always did.
+        """
+        data = self.to_dict()
+        roots = _named_roots(self.collections)
+        if roots:
+            def place(path):
+                located = _locate(path, roots)
+                return path if located is None else f"{located[0]}:{located[1]}"
+            for source in data["sources"]:
+                source["path"] = place(source["path"])
+            for edge in data["imports"]:
+                for field in ("importer", "requested_path", "resolved_path"):
+                    edge[field] = place(edge[field])
+            for probe in data["resolution_probes"]:
+                probe["path"] = place(probe["path"])
+            data["collections"] = [[name, root if name == PROJECT_COLLECTION else ""]
+                                   for name, root in self.collections]
+        return _digest(json.dumps(data, sort_keys=True,
                                   separators=(",", ":")).encode("utf-8"))
+
+    def located_sources(self):
+        """(path, collection, path within the collection) of each source under a named root."""
+        roots = _named_roots(self.collections)
+        found = []
+        for source in self.sources:
+            located = _locate(source.path, roots) if roots else None
+            if located is not None:
+                found.append((source.path, *located))
+        return tuple(found)
 
     def revalidate(self, *, parse_cache=None, verify_executable_hash=False):
         """Resolve and run all checks again, including failed/new imports."""
@@ -164,6 +198,19 @@ class DependencyManifest:
         if current != self:
             raise DependencyChanged("Program or compiler dependencies changed")
         return current
+
+
+def _named_roots(collections):
+    """(root, name) of the named collections, longest root first; project: is not relocatable."""
+    return tuple(sorted(((root, name) for name, root in collections if name != PROJECT_COLLECTION),
+                        key=lambda item: (-len(item[0]), item[1])))
+
+
+def _locate(path, roots):
+    for root, name in roots:
+        if path.startswith(root) and path[len(root):len(root) + 1] == os.sep:
+            return name, path[len(root) + 1:]
+    return None
 
 
 class DependencyChanged(ValueError):
@@ -236,7 +283,7 @@ class _RecordingLoader(ModuleLoader):
     def resolve_import(self, importer, module_name):
         def observe(path, is_file):
             self.resolution_probes.append(ResolutionProbe(str(path.absolute()), is_file))
-        return resolve_import(importer, module_name, observe=observe)
+        return resolve_import(importer, module_name, observe=observe, named=self.named_collections)
 
     def visit(self, path, entry=False, import_token=None):
         if import_token is not None:
@@ -261,6 +308,8 @@ def manifest_still_holds(manifest, resolved_entry):
         for probe in manifest.resolution_probes:
             if Path(probe.path).is_file() != probe.is_file:
                 return False
+        if manifest.collections and _collection_table(manifest.entry_path) != manifest.collections:
+            return False
         for edge in manifest.imports:
             if str(Path(edge.requested_path).resolve()) != edge.resolved_path:
                 return False
@@ -274,6 +323,10 @@ def manifest_still_holds(manifest, resolved_entry):
     except (OSError, ValueError):
         return False
     return True
+
+
+def _collection_table(entry):
+    return tuple((name, str(root)) for name, root in named_collections(entry).items())
 
 
 def capture_manifest(entry, *, parse_cache=None, verify_executable_hash=False):
@@ -320,5 +373,9 @@ def _manifest_for_loader(loader, entry_path, resolved_entry, compiler, *,
     if (_check_compiler and
             _compiler_identity(verify_executable_hash=_verify_executable_hash) != compiler):
         raise DependencyChanged("Compiler implementation changed during checking")
+    collections = loader.collection_table()
+    if collections and _collection_table(entry_path) != collections:
+        raise DependencyChanged("Collection roots changed during checking")
     return DependencyManifest(entry_path, resolved_entry, tuple(identities),
-                              tuple(loader.import_edges), tuple(loader.resolution_probes), compiler)
+                              tuple(loader.import_edges), tuple(loader.resolution_probes), compiler,
+                              collections=collections)
