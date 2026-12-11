@@ -585,6 +585,45 @@ select exactly the same additions. A selected addition is a 64-bit wrapping
 add on every backend, so even the unreachable overflow is defined and
 identical. No observable result, trap or output changes.
 
+### Bounded-loop accumulators
+
+A `+`, `-` or `*` of an accumulator update in a bounded `while` loop is
+emitted without its overflow check when interval arithmetic shows it stays
+inside its type for every step the loop can take (`loop_accumulators.py`).
+The check could never fail, so no result, trap or output changes; the
+interpreter keeps it. All three compiled backends ask the same analysis.
+
+- Step bound: the body's first statements are exit guards `if c { ...;
+  return }` or `if c { ...; break }` with call-free conditions, and one of
+  them is `if m == K`, `m >= K` or `m > K` (`K + 1`) for a literal `K`,
+  where `m` is a counter local `i` or `i - b`. The body's only write of
+  `i` is a top-level `i += 1` after the guard, the loop condition does not
+  write `i` or `b`, and the body holds no `continue`. The entry value of
+  `m` is `i`'s literal initializer, or `0` when `b` is an immutable
+  `let b = i` with no write of `i` between it and the loop. Scanning back
+  from the loop may cross only enclosing `if` statements whose conditions do
+  not write the local, never an enclosing loop. The statements between the
+  guard and the increment then run at most `K - e0` times per entry.
+- Accumulator: a call-free statement `x = f(x)` directly after the guard
+  (or after another such statement), where `x` is an integer local the
+  loop writes nowhere else. Its entry range comes from the initializer or
+  `=` that the same backward scan finds, computed by the rules below.
+- Operand ranges: literals; a completed cast lies in its target type; a
+  local or `v[i]` of two locals has its type's range, narrowed by
+  conjuncts of the loop condition that compare it with a literal (`<`,
+  `<=`, `>`, `>=`, `==`), or by a call of a predicate whose body is a
+  single `return` of such comparisons on its by-value parameters. A
+  condition with any other call proves nothing. Everything before the
+  update is call-free, so these facts still hold there.
+- Proof: starting from the entry value, each step's range is `f` applied
+  to the previous one; every operation of `f` must stay inside its type at
+  every step up to the bound, or no operation of `f` is selected.
+
+The json benchmark's digit loop is the motivating case: at most 18 steps of
+`n * 10 + (data[pos] - 48)` from `0`, with `digit(data[pos])` giving
+`48..57`, end at `10^18 - 1`; a 19th step could reach `10^19 - 1` and
+keeps its checks.
+
 ### Proven check elision
 
 A backend may drop a bounds or overflow check only when the check provably
