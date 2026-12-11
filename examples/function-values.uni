@@ -30,7 +30,7 @@ fn choose(up: bool) -> fn(i32) -> i32 {
 fn main() {
     print("twice double", apply_twice(double, 3))
     print("twice increment", apply_twice(increment, 3))
-    let step = Step{name: 1, apply: double}
+    let step = Step {name: 1, apply: double}
     let g = step.apply
     print("stored", g(21))
     mut h = choose(true)

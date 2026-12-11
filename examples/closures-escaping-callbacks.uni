@@ -10,8 +10,8 @@ fn exercise() -> !i32 {
     let b: i32 = 20
     let f = try closure_in(mut space, fn [copy a](x: i32) -> i32 { return x + a })
     let g = try closure_in(mut space, fn [copy b](x: i32) -> i32 { return x * b })
-    try buffer_push(mut handlers, Handler{run: move f})
-    try buffer_push(mut handlers, Handler{run: move g})
+    try buffer_push(mut handlers, Handler {run: move f})
+    try buffer_push(mut handlers, Handler {run: move g})
     mut total = 0
     for h in handlers {
         let run = ref h.run

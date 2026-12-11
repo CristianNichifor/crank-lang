@@ -12,8 +12,8 @@ fn checked(x: i32) -> !i64 {
 }
 
 fn main() {
-    let points = [2]Point{Point{x: 1, y: 2}, Point{x: 3, y: 4}}
-    let bad = [1]Point{Point{x: -1, y: 0}}
+    let points = [2]Point {Point {x: 1, y: 2}, Point {x: 3, y: 4}}
+    let bad = [1]Point {Point {x: -1, y: 0}}
     let scale: i64 = 10
     print("rich", total(points[0..2], fn [copy scale](p: Point) -> !i64 { return (try checked(p.x)) * scale + p.y as i64 }) catch -1)
     print("bad", total(bad[0..1], fn [copy scale](p: Point) -> !i64 { return (try checked(p.x)) * scale }) catch -1)

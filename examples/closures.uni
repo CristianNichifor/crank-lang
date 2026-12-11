@@ -30,7 +30,7 @@ fn count_where(items: []i32, keep: ref fn(i32) -> bool) -> i64 {
 }
 
 fn main() {
-    let items = [5]i32{1, 2, 3, 4, 5}
+    let items = [5]i32 {1, 2, 3, 4, 5}
     let k: i32 = 3
     let limit: i32 = 4
     each(items[0..5], fn [copy k](x: i32) { print("each", x * k) })
@@ -41,13 +41,13 @@ fn main() {
     mut total: i64 = 0
     mut seen: i32 = 0
     each(items[0..5], fn [copy k, mut total, mut seen](x: i32) {
-        total += (x * k) as i64
-        seen += 1
+            total += (x * k) as i64
+            seen += 1
     })
     print("mut", total, seen)
     countdown(3, fn [copy k](x: i32) { print("down", x * k) })
     print("nest", map_fold(items[0..2], fn [ref items](acc: i64, x: i32) -> i64 {
-        return acc + map_fold(items[0..2], fn [copy x](inner: i64, y: i32) -> i64 { return inner + (x * y) as i64 })
+                return acc + map_fold(items[0..2], fn [copy x](inner: i64, y: i32) -> i64 { return inner + (x * y) as i64 })
     }))
     print("forward", count_where(items[0..5], fn [ref limit](x: i32) -> bool { return x < limit }))
 }

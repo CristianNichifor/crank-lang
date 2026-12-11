@@ -4,7 +4,7 @@ fn make_lookup(space: mut Arena) -> !own fn(i32) -> i32 {
     try buffer_push(mut table, 5)
     try buffer_push(mut table, 7)
     return try closure_in(mut space, fn [move table](i: i32) -> i32 {
-        return table[i as usize]
+            return table[i as usize]
     })
 }
 

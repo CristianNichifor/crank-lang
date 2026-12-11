@@ -6,6 +6,6 @@ fn offset() -> i32 {
 
 export fn make_adder(space: mut Arena, k: i32) -> !own fn(i32) -> i32 {
     return try closure_in(mut space, fn [copy k](x: i32) -> i32 {
-        return x + k + offset()
+            return x + k + offset()
     })
 }

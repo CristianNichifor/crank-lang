@@ -13,7 +13,7 @@ fn exercise() -> !i32 {
     let base: i32 = 100
     let f = try closure_in(mut space, fn [copy base](x: i32) -> i32 { return base + x })
     let g = try closure_in(mut space, fn [copy base](x: i32) -> i32 { return base - x })
-    let h = Handler{id: 1, run: move g}
+    let h = Handler {id: 1, run: move g}
     print("consume", consume(move f))
     let run = ref h.run
     print("field", run(7))
