@@ -1,5 +1,7 @@
 # Resource profiles
 
+> **Superseded** by [MEMORY-DESIGN.md](MEMORY-DESIGN.md) (2026-12-10), which is the design authority for allocators, memory bounds, profiles and the failure model.
+
 A resource profile specifies where an owner obtains storage, how that storage is released, what limits apply, and which host operations a program may invoke. The resource domains below remain design targets. The [freestanding Wasm profile](FREESTANDING.md) adds a narrower enforceable boundary: no reachable heap operations or host imports. The [fixed Wasm memory budget](BOUNDED-MEMORY.md) additionally caps the existing instance allocator’s linear-memory domain. Neither introduces an allocator argument.
 
 ## Implemented baseline

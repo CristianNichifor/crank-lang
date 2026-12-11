@@ -7,6 +7,8 @@ on:
       phase: { required: true, type: string }
       shard-index: { required: false, type: number, default: -1 }
       shard-count: { required: false, type: number, default: 0 }
+      # True for a docs-only pull request: the job reports success, runs nothing.
+      docs-only: { required: false, type: boolean, default: false }
 permissions: { contents: read }
 jobs:
   phase:
@@ -18,19 +20,26 @@ jobs:
       PYTHONDONTWRITEBYTECODE: '1'
       CI_EXPECTED_MACHINE: ${{ inputs.machine }}
     steps:
+      - name: Skip docs-only change
+        if: ${{ inputs.docs-only }}
+        run: echo "Docs-only pull request; correctness phase not needed."
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        if: ${{ !inputs.docs-only }}
         with:
           persist-credentials: false
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        if: ${{ !inputs.docs-only }}
         with:
           python-version: '3.14.0'
           architecture: "${{ inputs.arch }}"
       - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+        if: ${{ !inputs.docs-only }}
         with:
           node-version: '24.11.1'
           architecture: "${{ inputs.arch }}"
           package-manager-cache: false
       - name: Restore pinned reference compiler archive cache
+        if: ${{ !inputs.docs-only }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/unified-reference-archives
@@ -38,20 +47,23 @@ jobs:
       # Only raw, SHA-pinned archives are cached; ci_bootstrap.sh rehashes each
       # cache hit before extraction. A cold run still downloads each archive.
       - name: Install LLVM and pinned reference compilers
+        if: ${{ !inputs.docs-only }}
         run: bash scripts/ci_bootstrap.sh
       - name: Install hash-pinned standalone Wasmtime
+        if: ${{ !inputs.docs-only }}
         run: >-
           python -m pip install --require-hashes --only-binary=:all: -r scripts/ci_requirements.txt
       - name: Record and validate environment
+        if: ${{ !inputs.docs-only }}
         id: environment
         run: python scripts/ci_verify.py metadata
       - name: Run correctness phase
-        if: ${{ !cancelled() && steps.environment.outcome == 'success' }}
+        if: ${{ !cancelled() && !inputs.docs-only && steps.environment.outcome == 'success' }}
         run: >-
           python scripts/ci_verify.py ${{ inputs.phase }}
           ${{ inputs['shard-index'] >= 0 && format('--shard-index {0} --shard-count {1}', inputs['shard-index'], inputs['shard-count']) || '' }}
       - name: Preserve correctness evidence
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !inputs.docs-only }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: correctness-${{ inputs.phase }}${{ inputs['shard-index'] >= 0 && format('-shard-{0}', inputs['shard-index']) || '' }}-${{ inputs.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
