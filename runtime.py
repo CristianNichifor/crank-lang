@@ -256,6 +256,10 @@ class Interpreter:
         self.output = output
         self.input_reader = input_reader
         self.byte_writer = byte_writer
+        import os as host_os
+        # Host data for os.args / os.env; embedders may replace both before run().
+        self.program_args = ()
+        self.environment = dict(host_os.environb)
         self.scopes = [{}]
         self.capabilities = []
         self.type_maps = [{}]
@@ -403,6 +407,11 @@ class Interpreter:
                 self.resource_scopes.pop()
                 ended = self.scopes.pop()
                 if self.__dict__.get("_raw_allocations"): self.end_raw_allocations(ended)
+    def resource_owner(self, value):
+        if isinstance(value, (Buffer, Arena)): return value.owner
+        if isinstance(value, (Result, EnumValue)): return self.resource_owner(value.value)
+        children = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
+        return next((owner for owner in map(self.resource_owner, children) if owner is not None), None)
     def mark_bound(self, value, bound):
         if isinstance(value, (Buffer, Arena)):
             value.bound = bound
@@ -537,6 +546,16 @@ class Interpreter:
             cell = self.cell(n.value, n)
             self.release(cell.get())
             cell.set(None)
+        elif n.kind == "assign" and n.attrs.get("replaces_owner"):
+            dest = self.ref(n.children[0])
+            incoming = self.snapshot(n.children[1])
+            old = dest.get()
+            # The new owner joins the scope that owned the old one: it dies with the record.
+            owner = self.resource_owner(old)
+            self.release(old, n.children[0].attrs["resolved"])
+            dest.set(incoming)
+            self.mark_bound(incoming, True)
+            self.transfer(incoming, owner)
         elif n.kind == "assign":
             dest = self.ref(n.children[0]); before = copy.deepcopy(dest.get())
             value = self.expr(n.children[1])
@@ -1050,6 +1069,15 @@ class Interpreter:
                 self.heap_take(result, capacity)
             self.transfer(result,self.resource_scopes[-1])
             return Result(result)
+        if name in {"os.args", "os.env"}:
+            if name == "os.args":
+                raw = b"".join(bytes(arg) + b"\0" for arg in self.program_args)
+            else:
+                key = self.expr(args[1])
+                raw = self.environment.get(key.encode("utf-8") if isinstance(key, str) else bytes(key))
+                if raw is None: return Result(error="environment variable not set")
+            if len(raw) > 64*1024*1024: return Result(error="allocation failed")
+            return self.read_into(args[0], raw)
         if name == "write_stdout":
             import sys
             data=self.expr(args[0])
@@ -1060,7 +1088,7 @@ class Interpreter:
         if name == "arena_from_address":
             # The interpreter has no memory at a raw address.
             return Result(error="allocation failed")
-        if name in {"read_host_file", "allocator_read_host_file"}:
+        if name == "allocator_read_host_file":
             path = bytes(self.expr(args[-1]))
             if 0 in path: return Result(error="file open failed")
             import os
@@ -1072,11 +1100,7 @@ class Interpreter:
                 with open(handle, "rb", closefd=True) as source: raw = source.read(64*1024*1024+1)
             except OSError: return Result(error="input read failed")
             if len(raw)>64*1024*1024: return Result(error="allocation failed")
-            if name == "allocator_read_host_file": return self.read_into(args[0], raw)
-            result=Buffer(list(raw))
-            if raw: self.live+=1
-            self.transfer(result,self.resource_scopes[-1])
-            return Result(result)
+            return self.read_into(args[0], raw)
         if name == "write_host_file":
             path = bytes(self.expr(args[0])); data = bytes(self.expr(args[1]))
             if 0 in path: return Result(error="file open failed")

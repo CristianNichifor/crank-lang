@@ -19,7 +19,12 @@ IMPORTS = {
     "file_read": (("i32", "i32", "i32"), "i32"),
     "file_write": (("i32", "i32", "i32"), "i32"),
     "file_close": (("i32",), "i32"),
+    "args": (("i32", "i32"), "i32"),
+    "env": (("i32", "i32", "i32", "i32"), "i32"),
 }
+OS_QUERIES = {"os.args": "args", "os.env": "env"}
+OS_MESSAGES = ("environment variable not set", "host query failed", "allocation failed")
+OS_QUERY_ATTEMPTS = 3
 
 
 def install_io_imports(backend):
@@ -58,7 +63,7 @@ def install_io_imports(backend):
             backend.intern_string("allocation failed", node)
         elif name == "__time_monotonic_ns":
             needed.add("monotonic_ns")
-        elif name in {"read_host_file", "allocator_read_host_file"}:
+        elif name == "allocator_read_host_file":
             needed.update({"file_open", "file_read", "file_close"})
             for text in ("files are not available", "file open failed", "input read failed", "allocation failed"):
                 backend.intern_string(text, node)
@@ -69,6 +74,10 @@ def install_io_imports(backend):
         elif name in {"write_stdout", "write_stderr"}:
             needed.add("write_bytes" if name == "write_stdout" else "write_error")
             backend.intern_string("output write failed", node)
+        elif name in OS_QUERIES:
+            needed.add(OS_QUERIES[name])
+            for message in OS_MESSAGES:
+                backend.intern_string(message, node)
 
     floats = sorted(int(ty.name[1:]) for ty in printed if ty.name in {"f32", "f64"})
     # A build that can recompile (uni.py build) prints floats with the compiled
@@ -83,7 +92,10 @@ def install_io_imports(backend):
         needed.discard("number")
 
     if getattr(backend, "wasi", False):
+        from wasi_os import import_wasi_os
         from wasi_target import install_wasi_io
+        backend.wasi_os_needed = needed & {"args", "env"}
+        import_wasi_os(backend, backend.wasi_os_needed)
         backend.io_imports = install_wasi_io(backend, needed, main or backend.io_calls[0][1])
     else:
         backend.io_imports = {name: backend.module.import_function("env", name, *signature)
@@ -229,7 +241,57 @@ def set_error(backend, out, ty, message):
     return code + out + const(len(data), "i64") + memory_op("i64.store", offset=offset + string.offset("len"))
 
 
+def install_os_helpers(backend):
+    """collect(out, name, count, token): size the host payload, allocate it exactly from the
+    caller's allocator, then fill it."""
+    wasi = bool(getattr(backend, "wasi", False) and backend.wasi_os_needed)
+    kinds = backend.wasi_os_needed if wasi else backend.io_imports
+    ty = Ty("error", Ty("buffer", Ty("u8")))
+    layout = backend.layouts.layout(Ty("buffer", Ty("u8")), "wasm32")
+    payload = backend.layouts.layout(ty, "wasm32").offset("value")
+    alloc = backend.allocator
+    backend.os_collect = {}
+    out, name, count, token, total, data, attempt = range(7)
+    for kind in ("args", "env"):
+        if kind not in kinds:
+            continue
+        def fail(message):
+            return set_error(backend, local_get(out), ty, message) + OP["return"]
+
+        if wasi:
+            from wasi_os import install_wasi_collect
+            backend.os_collect[kind] = install_wasi_collect(backend, kind, fail, payload, layout, OS_MESSAGES, CAP)
+            continue
+        prefix = local_get(name) + local_get(count) if kind == "env" else b""
+        query = call(backend.io_imports[kind])
+        # A host whose answer changes between the sizing and the filling call is
+        # asked again: the block is released (an arena block too, so the arena
+        # can still reset) and the payload re-sized, at most OS_QUERY_ATTEMPTS times.
+        code = OP["loop"] + BLOCK_VOID
+        code += prefix + const(0, "i32") + const(0, "i32") + query + local_tee(total)
+        code += const(-1, "i32") + OP["i32.eq"] + OP["if"] + BLOCK_VOID + fail(OS_MESSAGES[0]) + OP["end"]
+        code += local_get(total) + const(0, "i32") + OP["i32.lt_s"] + OP["if"] + BLOCK_VOID + fail(OS_MESSAGES[1]) + OP["end"]
+        code += local_get(total) + OP["i32.eqz"] + OP["if"] + BLOCK_VOID + OP["return"] + OP["end"]
+        code += local_get(total) + const(CAP, "i32") + OP["i32.gt_u"] + OP["if"] + BLOCK_VOID + fail(OS_MESSAGES[2]) + OP["end"]
+        code += local_get(token) + local_get(total) + OP["i64.extend_i32_u"] + call(alloc.allocate_from) + local_tee(data)
+        code += OP["i32.eqz"] + OP["if"] + BLOCK_VOID + fail(OS_MESSAGES[2]) + OP["end"]
+        code += prefix + local_get(data) + local_get(total) + query + local_get(total) + OP["i32.ne"]
+        code += OP["if"] + BLOCK_VOID + local_get(data) + call(alloc.release)
+        code += local_get(attempt) + const(1, "i32") + OP["i32.add"] + local_tee(attempt)
+        code += const(OS_QUERY_ATTEMPTS, "i32") + OP["i32.lt_u"] + OP["br_if"] + b"\x01"
+        code += fail(OS_MESSAGES[1]) + OP["end"]
+        code += OP["end"]
+        code += local_get(out) + local_get(data) + memory_op("i32.store", offset=payload + layout.offset("data"))
+        code += local_get(out) + local_get(total) + OP["i64.extend_i32_u"] + memory_op("i64.store", offset=payload + layout.offset("len"))
+        code += local_get(out) + local_get(total) + OP["i64.extend_i32_u"] + memory_op("i64.store", offset=payload + layout.offset("capacity"))
+        index = backend.module.declare_function(("i32", "i32", "i32", "i64"), None)
+        backend.module.define_function(index, ("i32", "i32", "i32"), code)
+        backend.os_collect[kind] = index
+
+
 def install_io_helpers(backend):
+    if "args" in backend.io_imports or "env" in backend.io_imports or getattr(backend, "wasi_os_needed", None):
+        install_os_helpers(backend)
     if "read" in backend.io_imports:
         backend.read_all = read_all_helper(backend, backend.io_imports["read"], with_handle=False)
     if "file_read" in backend.io_imports:
@@ -395,9 +457,6 @@ def emit_file(emitter, name, args, result, ty):
         code += result + emitter.slot(Ty("u8")) + local_get(handle) + call(backend.read_all_file) + OP["else"]
         code += result + emitter.slot(Ty("u8")) + local_get(handle) + local_get(token) + call(backend.read_all_file_arena)
         code += OP["end"] + local_get(handle) + call(imports["file_close"]) + OP["drop"]
-    elif name == "read_host_file":
-        code += result + emitter.slot(Ty("u8")) + local_get(handle) + call(backend.read_all_file)
-        code += local_get(handle) + call(imports["file_close"]) + OP["drop"]
     else:
         code += local_get(handle) + emitter.data(local_get(data), data_ty)
         code += emitter.length(local_get(data), data_ty) + OP["i32.wrap_i64"] + call(imports["file_write"])
@@ -429,8 +488,18 @@ def emit_io(emitter, node):
         code += result + emitter.slot(Ty("u8")) + call(backend.read_all) + OP["else"]
         code += result + emitter.slot(Ty("u8")) + local_get(token) + call(backend.read_all_arena) + OP["end"]
         return code + result
-    if name in {"read_host_file", "write_host_file", "allocator_read_host_file"}:
+    if name in {"write_host_file", "allocator_read_host_file"}:
         return emit_file(emitter, name, args, result, ty)
+    if name in OS_QUERIES:
+        collect = call(backend.os_collect[OS_QUERIES[name]])
+        code, token = allocator_token(emitter, args[0])
+        if name == "os.args":
+            return code + emitter.zero(result, ty) + result + const(0, "i32") + const(0, "i32") + local_get(token) + collect + result
+        source = args[1].attrs["resolved"]
+        part, value = emitter.capture(emitter.expr(args[1]), source)
+        code += part + emitter.zero(result, ty) + result + emitter.data(local_get(value), source)
+        code += emitter.length(local_get(value), source) + OP["i32.wrap_i64"]
+        return code + local_get(token) + collect + result
 
     source = args[0].attrs["resolved"]
     code, value = emitter.capture(emitter.expr(args[0]), source)
