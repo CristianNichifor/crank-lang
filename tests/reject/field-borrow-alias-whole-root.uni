@@ -1,0 +1,11 @@
+// expect: E172
+type Pair { left: Buffer(i32), right: Buffer(i32), count: i32 }
+type Holder { items: Buffer(Pair), tag: i32 }
+fn reset(h: mut Holder) { h.tag = 0 }
+fn tally(h: mut Holder) {
+    for pair in h.items {
+        h.tag += pair.count
+        reset(mut h)
+    }
+}
+fn main() -> !void { return }

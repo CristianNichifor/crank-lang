@@ -1609,8 +1609,9 @@ class Checker:
         self.previous_statement = None
         self.current = None
         self.instances = set()
-        self.active_iteration = set()
+        self.active_iteration = {}
         self.frozen_iteration = frozenset()
+        self._disjoint_iteration_names = set()
         # Editor tooling may set an object with definition(token, name, ty),
         # reference(token, name, site, ty), initializer(token, name, field, ty)
         # annotation(token, name, declarations) and
@@ -2297,7 +2298,8 @@ class Checker:
             if n.kind in {"fn", "test"}:
                 self.scopes = [{}]; self.caps = []; self.loop = 0; self.unsafe_depth = 0
                 self.previous_statement = None
-                self.active_iteration = set(); self.frozen_iteration = frozenset()
+                self.active_iteration = {}; self.frozen_iteration = frozenset()
+                self._disjoint_iteration_names = set()
                 self.current = n
                 self.ret = n.attrs.get("return", VOID)
                 params = n.attrs.get("params", [])
@@ -2500,6 +2502,55 @@ class Checker:
         if root in self.frozen_iteration:
             self.fail("E112", f"Collection {root!r} cannot be {action} while a for loop iterates it", n,
                       "Read it, or finish the loop first.")
+    def field_path(self, n):
+        # The root name and the field names leading from it up to the first
+        # index or deref. Past an index, places are not statically distinct.
+        chain = []
+        while True:
+            if n.kind == "prefix" and n.value == "mut": n = n.children[0]
+            elif n.kind in {"member", "index", "slice", "deref"}: chain.append(n); n = n.children[0]
+            else: break
+        path = []
+        for node in reversed(chain):
+            if node.kind != "member": break
+            path.append(node.value)
+        return n, tuple(path)
+    def root_type(self, n):
+        base, _ = self.field_path(n)
+        return base.attrs.get("resolved") if base.kind == "name" else None
+    def view_free(self, ty, seen=None):
+        if not isinstance(ty, Ty) or ty.name in {"slice", "ref", "str"} or ty.name in self.generics: return False
+        seen = set() if seen is None else seen
+        if ty.elem is not None and not self.view_free(ty.elem, seen): return False
+        if ty.name in self.records and ty.name not in seen:
+            seen.add(ty.name)
+            return all(self.view_free(f.attrs["type"], seen) for f in self.records[ty.name].children)
+        return True
+    @staticmethod
+    def paths_disjoint(left, right):
+        # Field paths name disjoint places when they differ at their first
+        # divergence; an empty path is the whole root and overlaps everything.
+        return bool(left) and bool(right) and any(a != b for a, b in zip(left, right))
+    def argument_field_path(self, n):
+        # The field path of a call argument that names one place of a view-free
+        # root, or () when the argument may reach the whole root. Index operands
+        # that read the root itself make the argument read more than its path.
+        base, path = self.field_path(n)
+        if base.kind != "name" or not path or not self.view_free(self.root_type(n)): return ()
+        node = n.children[0] if n.kind == "prefix" else n
+        while node is not base:
+            if any(base.value in self.read_roots(c) or self.mentions(c, base.value) for c in node.children[1:]): return ()
+            node = node.children[0]
+        return path
+    def mentions(self, n, name):
+        return (n.kind == "name" and n.value == name) or any(self.mentions(c, name) for c in n.children)
+    def mark_disjoint_iteration_access(self, n):
+        # Two places of one root are disjoint when their field paths differ at
+        # the first divergence; a prefix of the iterated path still overlaps it.
+        base, path = self.field_path(n)
+        if base.kind != "name" or base.value not in self.active_iteration: return
+        if all(any(a != b for a, b in zip(path, held)) for held in self.active_iteration[base.value]):
+            self._disjoint_iteration_names.add(id(base))
     def borrow_place(self, n):
         if n.kind == 'deref': return
         if n.kind in {'member', 'index', 'enum_borrow'}:
@@ -2574,13 +2625,15 @@ class Checker:
         got = self.expr(source)
         self.expect_type(ty, got, source)
         pattern = n.attrs["pattern"]
+        # Privacy first: the field checks below name every field, private ones
+        # included, so they run only where the fields are visible.
+        if any(f.attrs.get("private") for f in declaration.children) and not self.same_module(declaration):
+            self.fail(self.private_code(declaration), f"{self.display(declaration)} has private fields and cannot be destructured here", n)
         names = {f.value for f in declaration.children}
         for field, binding in pattern.items():
             if field not in names: self.fail("E107", f"Type {self.display(declaration)} has no field {field}", binding)
         missing = sorted(names - set(pattern))
         if missing: self.fail("E103", f"Expected fields {', '.join(sorted(names))}; missing {', '.join(missing)}", n)
-        if any(f.attrs.get("private") for f in declaration.children) and not self.same_module(declaration):
-            self.fail(self.private_code(declaration), f"{self.display(declaration)} has private fields and cannot be destructured here", n)
         root = source.children[0] if source.kind == "prefix" and source.value == "move" else source
         bindings = []
         for field in declaration.children:  # declaration order, whatever the pattern order
@@ -2644,7 +2697,17 @@ class Checker:
             self.check_destructure(n)
         elif n.kind == "assign":
             left, right = n.children
-            ty = self.expr(left); self.mutable(left)
+            ty = self.expr(left, projection_base=True)
+            # A plain field reached through an owning element is written in place:
+            # no owner is created, dropped or duplicated by the store.
+            from ownership import owns
+            # A field of an owning element is written in place; an owning field
+            # is replaced with its old owner destroyed first (see below).
+            field = left.kind == "member" and (self.plain_value(ty) or owns(ty, self.records))
+            self.check_projection(left, ty, owning_ok=field)
+            self.mutable(left, owning_ok=field)
+            # Ownership admits only field places; every engine destroys the old owner first.
+            if owns(ty, self.records): n.attrs["replaces_owner"] = True
             if left.kind == "member" and ty.name == "slice" and self.view_record(left.children[0].attrs.get("resolved")):
                 self.fail("E245", f"View field {left.value} is fixed at construction", left)
             if left.kind == "name" and self.view_record(ty):
@@ -2748,10 +2811,16 @@ class Checker:
                 self.check_projection(source, ty, readonly_slice=self.plain_value(ty.elem))
             if n.attrs["mutable"]: self.mutable(source, owning_ok=True)
             root = self.root(source)
+            if root and self.field_path(source)[1] and self.view_free(self.root_type(source)):
+                n.attrs["disjoint_fields"] = True
             old_iteration = self.active_iteration.copy()
             if (n.attrs["mutable"] or (ty.name == "buffer" and not borrowed and not in_place)) and root:
                 if n.value == root: self.fail("E112", "Mutable iteration variable must differ from its collection", n)
-                self.active_iteration.add(root)
+                _, path = self.field_path(source)
+                # Records cannot embed views today (E120); should one ever hold a
+                # view, it could alias a sibling field, so keep the whole root.
+                if not self.view_free(self.root_type(source)): path = ()
+                self.active_iteration[root] = self.active_iteration.get(root, ()) + (path,)
             loop_scope = {}
             declared = loop_scope[n.value] = Binding(ty.elem, n.attrs["mutable"], borrowed or in_place, bool(n.attrs.get("alias_mutable")))
             if self.index_sink is not None: self.index_declaration(n.value, declared, n)
@@ -2835,7 +2904,7 @@ class Checker:
             self.fail("E233", "A closure literal must be an argument to a ref fn parameter or the last argument of closure_in", n,
                       "Pass it to a ref fn parameter, or create an escaping closure with try closure_in(mut space, fn [...](...) { ... }).")
         if k == "name":
-            if n.value in self.active_iteration:
+            if n.value in self.active_iteration and id(n) not in self._disjoint_iteration_names:
                 self.fail("E112", f"Collection {n.value!r} is exclusively accessed by mutable iteration", n, "Access the current loop element instead.")
             if n.value == "context":
                 if not self.caps: self.fail("E140", "context requires a using declaration or with block", n)
@@ -2894,6 +2963,7 @@ class Checker:
             return ty
         if k == "member":
             source = n.children[0]
+            self.mark_disjoint_iteration_access(n)
             base = self.read_through(source, self.expr(source, projection_base=True), owning=True)
             if source.attrs.get("owning_element_projection"):
                 n.attrs["owning_element_projection"] = True
@@ -3632,6 +3702,7 @@ class Checker:
             if is_slab(ty):
                 self.fail("E247", f"{name} requires a Buffer: a Slab is append-only", place)
             self.mutable(place, owning_ok=True)
+            if self.argument_field_path(place): place.attrs["field_place"] = True
             if name == "buffer_pop":
                 return Ty("error", ty.elem)
             argument = args[1]
@@ -3863,18 +3934,22 @@ class Checker:
             for r in list(roots):
                 binding = next((s[r] for s in reversed(self.scopes) if r in s), None)
                 if binding is not None: roots |= binding.view_sources
+            path = self.argument_field_path(actual)
+            if path: actual.attrs["field_place"] = True
             bounds = self.subslice_bounds(actual)
             for r in roots:
                 here = bounds if bounds and r == bounds[0] else None
-                for old, was_mut, span in accesses:
+                own = path if r == root else ()
+                for old, old_path, was_mut, span in accesses:
                     if old != r or not (explicit or was_mut): continue
+                    if self.paths_disjoint(own, old_path): continue
                     if here and span and disjoint_spans(here, span):
                         # origins.py reads this to keep the storage check range-precise too.
                         arg.attrs["disjoint_subslice"] = True
                         continue
                     self.fail("E112", f"Overlapping access to {r!r} in call to {name}", arg, "Make an explicit value copy before the call.")
             if bounds: arg.attrs["subslice_span"] = True
-            accesses.extend((r, explicit, bounds if bounds and r == bounds[0] else None) for r in roots)
+            accesses.extend((r, path if r == root else (), explicit, bounds if bounds and r == bounds[0] else None) for r in roots)
         constraints = fn.attrs.get("constraints", [])
         integer_names = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _USIZE} if constraints else ()
         for condition in affine.constraints(constraints, integer_names):

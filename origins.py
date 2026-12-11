@@ -35,6 +35,11 @@ class Origins:
         self.forced_loans = set()
         self.returned = set()
         self.function = None
+        self.partial = {}
+        self.held_partial = {}
+        self.path_views = set()
+        self.access_paths = {}
+        self.iteration_paths = {}
 
     def fail(self, code, message, node):
         raise Fault(code, message, node.token)
@@ -54,6 +59,49 @@ class Origins:
             node = node.children[0]
         return node.attrs.get("binding") if node.kind == "name" else None
 
+    def access_path(self, node):
+        # The binding and leading field names of a place, up to the first index.
+        chain = []
+        while node.kind in {"member", "index", "slice", "enum_borrow", "deref"} or (node.kind == "prefix" and node.value == "mut"):
+            if node.kind != "prefix": chain.append(node)
+            node = node.children[0]
+        if node.kind != "name" or node.attrs.get("binding") is None: return None
+        path = []
+        for item in reversed(chain):
+            if item.kind != "member": break
+            path.append(item.value)
+        return node, node.attrs["binding"], tuple(path)
+
+    def disjoint_iteration(self, identity, node):
+        # The frontend admitted the access only when its field path diverges from
+        # the iterated one; the iteration's backing is then exactly that root.
+        if node.kind == "name":
+            access = self.access_paths.get(id(node)) or self.iteration_paths.get(node.attrs.get("binding"))
+        else:
+            place = self.access_path(node)
+            access = place and place[1:]
+        held = self.iteration_paths.get(identity)
+        return access is not None and held is not None and self.places_disjoint(access, held)
+
+    def place_chain(self, place):
+        # A path relative to an element alias lies inside the alias's own
+        # iterated path, so each place is also contained by the outer ones.
+        chain, seen = [place], set()
+        while chain[-1][0] in self.iteration_paths and chain[-1][0] not in seen:
+            seen.add(chain[-1][0])
+            chain.append(self.iteration_paths[chain[-1][0]])
+        return chain
+
+    def places_disjoint(self, left, right):
+        # Compare at the innermost anchor both places share; disjoint places
+        # differ at the first divergence of their field paths there.
+        outer = self.place_chain(right)
+        for a in self.place_chain(left):
+            for b in outer:
+                if a[0] == b[0]:
+                    return bool(a[1]) and bool(b[1]) and any(x != y for x, y in zip(a[1], b[1]))
+        return False
+
     def iteration_permissions(self, node):
         return self.iteration_places.get(self.place_identity(node), set())
 
@@ -65,10 +113,12 @@ class Origins:
             identity = self.parents.get(identity)
         return result
 
-    def suspended(self, identity):
+    def suspended(self, identity, node=None):
         # An authority is suspended while any live descendant reborrows through it,
-        # however many levels below.
-        return any(identity in self.ancestors(other) for other in self.iterations)
+        # however many levels below, unless node reaches a field path disjoint from
+        # the descendant's: pair.count beside for mut x in pair.left.
+        return any(identity in self.ancestors(other) and not (node is not None and self.disjoint_iteration(other, node))
+                   for other in self.iterations)
 
     def check_descriptor_locks(self, roots, node):
         # A writable descriptor redirected onto storage while an alias or mutable
@@ -90,11 +140,11 @@ class Origins:
         # exercising authority also covers its ancestors, which it borrowed from.
         allowed = set()
         for grant in self.iteration_permissions(node):
-            if grant in self.iterations and not self.suspended(grant):
+            if grant in self.iterations and not self.suspended(grant, node):
                 allowed.add(grant)
                 allowed |= self.ancestors(grant)
         if any(roots & backing for identity, backing in self.iterations.items()
-               if identity not in allowed):
+               if identity not in allowed and not self.disjoint_iteration(identity, node)):
             self.fail("E172", "Access overlaps an exclusive iteration", node)
 
     def writable_backing(self, node):
@@ -114,7 +164,7 @@ class Origins:
             if identity == through: continue
             # A view-carrying record pins its sources whether or not its
             # scalar fields are mutable; writes through the record itself pass.
-            if identity in self.views and (identity in self.view_records or not self.info[identity]["mutable"]) and identity not in self.parents:
+            if identity in self.views and (identity in self.view_records or not self.info[identity]["mutable"]) and identity not in self.parents and identity not in self.path_views:
                 result.update(self.views[identity])
             if identity in self.redirects:
                 roots, writable = self.redirects[identity]
@@ -122,17 +172,67 @@ class Origins:
                     result.update(roots)
         return result
 
+    def node_path(self, node):
+        # The binding and field path a read or write of node reaches, or None
+        # when it may reach the whole root.
+        if node.kind == "name":
+            return self.access_paths.get(id(node)) or self.iteration_paths.get(node.attrs.get("binding"))
+        place = self.access_path(node)
+        return None if place is None else place[1:]
+
+    def excused(self, roots, node, partial=None):
+        # Roots a call argument holds only at field paths that diverge from the
+        # path node reaches: f(mut p.right, p.left[0]) touches disjoint places.
+        partial = self.partial if partial is None else partial
+        if not roots or not partial: return set()
+        place = self.node_path(node)
+        if place is None: return set()
+        return {root for root in roots if root in partial and all(
+            self.places_disjoint(place, held) for held in partial[root])}
+
+    def field_argument(self, node):
+        # A field place of a view-free root (marked by the checker), or the
+        # element alias of an iteration that walks one field path.
+        return node.attrs.get("field_place") or (node.kind == "name" and node.attrs.get("binding") in self.iteration_paths)
+
+    def reached_roots(self, place):
+        # The storage root a place resolves to: itself, or through element
+        # aliases with field paths the root their outermost iteration walks.
+        anchor = self.place_chain(place)[-1][0]
+        return {anchor} if anchor not in self.views and anchor not in self.redirects else set()
+
     def check_read(self, roots, exclusive, node):
         self.check_iteration_access(roots, node)
-        if self.enforce and roots & exclusive:
+        if self.enforce and (roots & exclusive) - self.excused(roots & exclusive, node):
             self.fail("E172", "Read overlaps an exclusive argument or active mutation", node)
+
+    def write_path(self, node):
+        # The binding and field path a write reaches: a field place, or the
+        # element alias of a field-path iteration.
+        place = self.access_path(node)
+        if place is None: return None
+        name, identity, path = place
+        if identity in self.iteration_paths:
+            return self.iteration_paths[identity]
+        return None if identity in self.views or identity in self.redirects else (identity, path)
+
+    def check_path_loans(self, roots, node):
+        held = roots & self.loan_paths.keys()
+        if not held: return
+        place = self.write_path(node)
+        for root in held:
+            if place is None or place[0] != root or not all(
+                    any(a != b for a, b in zip(place[1], path)) for path in self.loan_paths[root]):
+                self.fail("E172", f"Cannot mutate or move {self.info[root]['name']} while a read-only iteration of it is live", node)
 
     def check_write(self, roots, borrowed, exclusive, node):
         self.check_iteration_access(roots, node)
+        if self.enforce: self.check_path_loans(roots, node)
         through = self.place_identity(node)
         if self.enforce and any(roots & self.views[r] for r in self.live & self.active & self.view_records if r != through):
             self.fail("E715", "Cannot mutate storage borrowed by a live view-carrying record", node)
-        if self.enforce and roots & (self.loans(self.place_identity(node)) | borrowed | exclusive):
+        if self.enforce and roots & (self.loans(self.place_identity(node)) | (borrowed - self.excused(roots & borrowed, node, self.held_partial))
+                                     | (exclusive - self.excused(roots & exclusive, node))):
             names = [self.info[r]["name"] for r in sorted(roots) if r >= 0]
             self.fail("E172", f"Cannot mutate or move {', '.join(names) or 'storage'} while a read-only view or argument is live", node)
 
@@ -151,6 +251,9 @@ class Origins:
             self.check_read(roots, exclusive, node)
             return roots
         if kind in {"member", "index", "slice", "enum_borrow", "deref"}:
+            place = self.access_path(node)
+            if place is not None and id(place[0]) not in self.access_paths:
+                self.access_paths[id(place[0])] = place[1:]
             roots = self.expression(node.children[0], borrowed, exclusive)
             for child in node.children[1:]:
                 self.expression(child, borrowed | roots, exclusive)
@@ -214,6 +317,10 @@ class Origins:
         writes = set(exclusive)
         # Roots held or written only by subslices the checker proved disjoint.
         span_held, span_writes = set(), set()
+        # Field paths are tracked only for roots this call's own arguments hold;
+        # a nested call sees every outer root as whole.
+        outer_partial, outer_held_partial = self.partial, self.held_partial
+        self.partial, self.held_partial = {}, {}
         actual_origins = []
         for index, argument in enumerate(arguments):
             if index == TYPE_OPERAND_POSITIONS.get(name):
@@ -235,6 +342,12 @@ class Origins:
                 self.require_writable_redirect(actual)
                 self.check_write(roots, seen_held, seen_writes, actual)
                 if span: span_writes.update(roots - writes)
+                place = self.node_path(actual) if self.field_argument(actual) else None
+                for root in roots:
+                    if place is not None and place[1] and root in self.reached_roots(place) and (root not in writes or root in self.partial):
+                        self.partial[root] = self.partial.get(root, ()) + (place,)
+                    else:
+                        self.partial.pop(root, None)
                 writes.update(roots)
             else:
                 # Slice arguments and builtin inspection keep storage borrowed for
@@ -243,7 +356,14 @@ class Origins:
                 inspected = not function and name in {"view", "print", "assert_eq", "clone", "write_stdout", "write_stderr", "write_host_file", "allocator_read_host_file"}
                 if is_view or inspected:
                     if span: span_held.update(roots - held)
+                    place = self.node_path(actual) if self.field_argument(actual) else None
+                    for root in roots:
+                        if place is not None and place[1] and root in self.reached_roots(place) and (root not in held or root in self.held_partial):
+                            self.held_partial[root] = self.held_partial.get(root, ()) + (place,)
+                        else:
+                            self.held_partial.pop(root, None)
                     held.update(roots)
+        self.partial, self.held_partial = outer_partial, outer_held_partial
         if function and function.attrs.get("using"):
             self.check_write({CONTEXT}, held, writes, node)
         if name in {"view", "arena_from_slice"}:
@@ -358,14 +478,24 @@ class Origins:
         source = node.children[0]
         entry = self.redirects.copy()
         outer_loans, outer_iterations = self.forced_loans, self.iterations
+        outer_loan_paths = self.loan_paths
         initial = ()
         if node.kind == "for":
             roots = self.expression(source)
             identity = node.attrs["binding"]
             initial = (identity,)
             self.forced_loans = outer_loans.copy()
+            place = self.access_path(source)
+            field_place = place is not None and place[2] and node.attrs.get("disjoint_fields")
             if node.attrs.get("borrow_alias") and not node.attrs.get("alias_mutable"):
-                self.bind_alias(node, roots)
+                if field_place and roots == {place[1]}:
+                    # A read-only element alias of one field keeps only that
+                    # field path loaned; sibling fields stay writable.
+                    self.bind_origins(node, roots)
+                    self.path_views.add(identity)
+                    self.loan_paths = {**self.loan_paths, place[1]: self.loan_paths.get(place[1], ()) + (place[2],)}
+                else:
+                    self.bind_alias(node, roots)
             elif node.attrs["mutable"]:
                 self.require_writable_redirect(source)
                 self.check_write(roots, set(), set(), source)
@@ -373,10 +503,18 @@ class Origins:
                 self.info[identity]["origins"] = set(roots)
                 self.iteration_places[identity] = self.iteration_permissions(source) | {identity}
                 self.iterations = {**outer_iterations, identity: roots}
+                # Through an outer element alias the path is relative to that
+                # alias: pair.left beside pair.count, both inside one element.
+                through_alias = place is not None and place[1] in outer_iterations and roots == self.views.get(place[1])
+                if field_place and (roots == {place[1]} or through_alias):
+                    self.iteration_paths[identity] = place[1:]
                 parent = self.place_identity(source)
                 self.parents[identity] = parent if parent in outer_iterations else None
             elif source.attrs["resolved"].name in {"slice", "buffer"}:
-                self.forced_loans.update(roots)
+                if field_place and roots == {place[1]}:
+                    self.loan_paths = {**self.loan_paths, place[1]: self.loan_paths.get(place[1], ()) + (place[2],)}
+                else:
+                    self.forced_loans.update(roots)
         head = entry
         while True:
             self.redirects = head.copy()
@@ -394,6 +532,7 @@ class Origins:
                 break
             head = next_head
         self.forced_loans, self.iterations = outer_loans, outer_iterations
+        self.loan_paths = outer_loan_paths
 
     def block(self, body, initial=()):
         outer_active, outer_loans, outer_iterations = self.active, self.forced_loans, self.iterations
@@ -498,6 +637,12 @@ class Origins:
         self.redirects = {}
         self.iterations = {}
         self.iteration_places = {}
+        self.iteration_paths = {}
+        self.access_paths = {}
+        self.loan_paths = {}
+        self.partial = {}
+        self.held_partial = {}
+        self.path_views = set()
         self.parents = {}
         self.locks = {}
         self.scopes = []
