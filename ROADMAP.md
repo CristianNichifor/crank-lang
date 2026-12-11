@@ -5,7 +5,38 @@ cases, checked runtime failures, and ownership/lifetime sanitizer coverage.
 The implementation history up to 2026-12-10 is in
 [docs/ROADMAP-HISTORY.md](docs/ROADMAP-HISTORY.md).
 
-## Status (2026-12-10)
+## Status (2026-12-11)
+
+Merged into `dev` today:
+
+- #121, #122: trains A and B. Closures and escaping `own fn`, shortest-float
+  printing, ThinLTO by default, parallel task cutoff; unsafe and `base:c`
+  pointers, kernel builds, `base:atomic`, bounds facts, generic and `mut`
+  iteration.
+- #125: direct copies into destinations, cheaper `try`.
+- #126: train C. `IO` is bound from `Host` with `stdio(host)` and the
+  `IO {}` literal is E141; `task.request_cancel`, `time.Clock` and live task
+  deadlines; codepoint step on Wasm and native; `Host` in the prelude.
+- #127: faster map lookups and word-at-a-time ASCII validation.
+- #128: `core.sort`, and sort, nbody and packets workloads.
+- #129: stored and fallible borrowed views.
+- #130: `str` bytes as a read-only `[]u8` view, `bytes(s)` in `core.text`,
+  test blocks in every pass fixture.
+- #132: benchmark programs bind `IO` from the host; `bench_changed.py` skips
+  a workload the base cannot build.
+
+Open: #131 (draft) stores map keys in one buffer; #133 binds read-only
+buffer loops over plain records in place, which #131 needs.
+
+## Competitor results, 2026-12-11 run
+
+CI run 48815845550; the coordinator fills in the table at the marker.
+
+<!-- COMPETITOR-2026-12-11 -->
+
+## Competitor results, 2026-12-10 run
+
+The table below is the 2026-12-10 run, unchanged.
 
 Competitor CI run on `dev` after #71, large inputs, native wall time
 relative to C (lower is better):
@@ -22,35 +53,32 @@ relative to C (lower is better):
 Rust, Go and Zig run in the same competitor job; this table tracks the C
 baseline only.
 
-- Builds take about 0.6 s, mostly in clang.
-- Comparisons are moving to release defaults: C `-O3`, Rust
-  `opt-level=3`, Zig `ReleaseSafe` (as the harness builds it). At `-O3`,
-  nbody executes 91.6M instructions against 70.8M for C; this is under
-  investigation.
-
-## Decisions (2026-12-10)
-
-- **Stack protector stays on** in native builds.
-- **Count gate** weighs copy bytes and expensive Wasm instructions
-  (i64 div/rem 20, i32 12, f64 div/sqrt 8, f32 6, `call_indirect` 4,
-  `memory.grow` 100).
-- **Discovery reuse:** a verified `SemanticSession` hit reuses discovery.
-- **Native release** builds at `-O3` (pending merge); `--target-cpu` is
-  opt-in only.
-- **Additions bounded by call count** are accepted on all four backends
-  ([SPEC.md, Additions bounded by call count](SPEC.md#additions-bounded-by-call-count)).
-- **Fused try `buffer_push`** is pending a timing decision.
-
 ## Next actions: performance close-out
 
-1. Seeded hash and a Swiss-table map.
+State on `dev` at 26269ac. Nothing below is measured as done unless a
+number says so.
+
+1. **Map.** #127 is merged (faster lookups, rehash moves only relocating
+   entries, load 4). The shared key buffer is PR #131 (draft): it needs
+   `get_key_ref` to return `![]u8` (#129, merged) and, for the borrowing
+   workload, the in-place buffer loops of PR #133 (open). Its own gate run
+   reached word-count medium 0.971 against C instructions, short of the 0.95
+   target, and failed on compile wall time only. Seeded hash and a
+   Swiss-table map are still branches (`perf/seeded-hash-2`,
+   `perf/swiss-map-3`), not merged.
 2. `mut` exclusivity: emit `restrict` or copy to locals where exclusivity
-   is proven.
-3. nbody at `-O3` (91.6M vs 70.8M instructions).
-4. Direct Wasm config-arena (~1.3x warm by instructions).
+   is proven. Scalar `mut` parameters are already `restrict` in emitted C
+   (SPEC.md, Mutable parameter exclusivity); the rest is open.
+3. nbody at `-O3` (91.6M vs 70.8M instructions on 2026-12-10). Native
+   release builds now compile at `-O3` (`backend.py:2659`) and #128 added
+   float facts and a `sqrt` domain check; the instruction count has not been
+   re-measured here.
+4. Direct Wasm config-arena (~1.3x warm by instructions); not re-measured.
 5. binary-trees: the last gap needs a language feature (checked handles or
    arena pointers).
 6. Build time: emitted C size and include-scan overlap.
+7. Fused try `buffer_push`: still waits on a timing decision. #125 landed
+   always-inline small fallible leaves and status-only results.
 
 ## Phases ahead
 
@@ -61,7 +89,7 @@ unused.
 
 | Phase | Scope | Entry | Exit |
 | --- | --- | --- | --- |
-| 2. Runtime and resource profiles | Allocators, bounded memory, host capabilities | Performance close-out done | Allocator and memory bounds selectable per profile; `IO {}` (today an empty marker) becomes a real capability ([resource profiles](docs/RESOURCE-PROFILES.md), [bounded memory](docs/BOUNDED-MEMORY.md), [host ABI](HOST-ABI.md)) |
+| 2. Runtime and resource profiles | Allocators, bounded memory, host capabilities | Performance close-out done (map key buffer, #131, is open) | Allocator and memory bounds selectable per profile; `IO {}` becomes a real capability: #126 binds it from `Host` with `stdio(host)` and makes the literal E141, while its fields are still erased at run time, so no backend reads a handle yet ([resource profiles](docs/RESOURCE-PROFILES.md), [bounded memory](docs/BOUNDED-MEMORY.md), [host ABI](HOST-ABI.md)) |
 | 3. Library foundations for self-hosting | Strings and interning, file I/O, collections, compiler data | Phase 2 capabilities for file I/O | Library covers what the compiler needs ([compiler data layout](docs/COMPILER-DATA-LAYOUT.md)) |
 | 4. Concurrency | Async, cancellation, structured concurrency | Phase 2 host capabilities | Structured tasks with cancellation on all four backends |
 | 5. Interop | WASI, Component Model | Phase 2 capabilities; phase 4 for async interfaces | Programs run under a WASI host and as components (today: env host contract only) |

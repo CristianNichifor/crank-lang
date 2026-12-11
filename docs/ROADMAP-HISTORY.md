@@ -3,6 +3,30 @@
 Implementation history moved verbatim from [ROADMAP.md](../ROADMAP.md) on
 2026-12-10 (relative links adjusted for this folder).
 
+## Status and decisions (2026-12-10)
+
+Moved from [ROADMAP.md](../ROADMAP.md) on 2026-12-11. The competitor table of
+that run stays in ROADMAP.md.
+
+- Builds take about 0.6 s, mostly in clang.
+- Comparisons are moving to release defaults: C `-O3`, Rust
+  `opt-level=3`, Zig `ReleaseSafe` (as the harness builds it). At `-O3`,
+  nbody executes 91.6M instructions against 70.8M for C; this is under
+  investigation.
+
+### Decisions (2026-12-10)
+
+- **Stack protector stays on** in native builds.
+- **Count gate** weighs copy bytes and expensive Wasm instructions
+  (i64 div/rem 20, i32 12, f64 div/sqrt 8, f32 6, `call_indirect` 4,
+  `memory.grow` 100).
+- **Discovery reuse:** a verified `SemanticSession` hit reuses discovery.
+- **Native release** builds at `-O3` (pending merge); `--target-cpu` is
+  opt-in only.
+- **Additions bounded by call count** are accepted on all four backends
+  ([SPEC.md, Additions bounded by call count](../SPEC.md#additions-bounded-by-call-count)).
+- **Fused try `buffer_push`** is pending a timing decision.
+
 ## Status for new sessions (2026-12-10)
 
 Merged into `dev` on 2026-12-10, each measured with alternating paired runs:
@@ -272,9 +296,7 @@ private C-emission handoff. Inspectable `compile()` snapshots and public IR
 verification remain intact. Dependency fallback propagation now uses a reverse
 call-graph worklist; this bounds that propagation step, not total dependency
 summary construction, whose transitive closures remain explicit. These changes
-need frozen paired measurements before claiming a cold-build speedup.
-
-Session requests now materialize final dependency summaries only for staged
+need frozen paired measurements before claiming a cold-build speedup.Session requests now materialize final dependency summaries only for staged
 reuse candidates. All functions still contribute checked facts, direct edges,
 identity checks and fallback propagation. The public summary API remains
 complete. Native-only reuse gating consumes the Lowerer's existing source
@@ -297,8 +319,7 @@ Both paths preserve specialization order and remap generated names.
 
 The production session also skips source body checking for unchanged,
 certified call-free scalar functions with nongeneric signatures. Admission
-requires the intrinsic-only nominal namespace, no generic-data rewrite, and no
-native-only source evidence. Source declaration, signature and global checks
+requires the intrinsic-only nominal namespace, no generic-data rewrite, and nonative-only source evidence. Source declaration, signature and global checks
 remain fresh. An admitted body still thaws once, and lowering consumes that
 same root before it would copy the source function. This removes a body-check
 visit on eligible hits.
@@ -573,5 +594,4 @@ after the full sanitizer gate. Hashed collections remain a route out of quadrati
 duplicate lookup; Wasm allocator profiling remains a separate experiment.
 Introduce an owned Text type only with enforceable construction and mutation rules.
 Measure the collection policy against real workloads before making throughput claims. Lexically replaceable allocators need owner-domain
-provenance and domain lifetime checks. Reflection and application libraries should
-follow these foundations rather than become compiler-specific services.
+provenance and domain lifetime checks. Reflection and application libraries shouldfollow these foundations rather than become compiler-specific services.
