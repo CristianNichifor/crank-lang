@@ -729,13 +729,43 @@ path), `input read failed` (the file opened but a read failed, for example a
 directory) or `file write failed`; the text is the same on all four backends.
 A Wasm host without file access fails with `files are not available`.
 `write_file` creates or truncates. Reads share
-the stdin read-all loop and its 64 MiB ceiling. The `read_host_file`,
-`write_host_file` and `allocator_read_host_file` intrinsics are reserved to
-`core.*` modules (E204).
+the stdin read-all loop and its 64 MiB ceiling.
 
-Reading into an allocator. `read_stream` and `read_file` are
-`allocator_read_stdin(mut space)` and `allocator_read_host_file(mut space,
-path)`: the host writes straight into storage owned by `space`, with no
+File handles. `core.fs` opens a `core.host.File` token (private
+`handle: i32`, the host's descriptor, and `rights: u32`) from a `Files`
+token and streams through it:
+
+- `open_read(ref Files, path: []u8) -> !File` needs the read right and
+  yields a File with only the read right; `create(ref Files, path: []u8) ->
+  !File` needs the write right, creates or truncates, and yields a File with
+  only the write right. Both fail as `read_file` and `write_file` do.
+- `read(mut File, into: mut []u8) -> !usize` makes one host read of at most
+  `into.len` bytes (at most 2^30 per call) and returns the count; 0 means end
+  of file. `read_all(mut File, space: mut Allocator) -> !Buffer(u8)` reads the
+  rest of the file into `space`, as below. Both fail with `file is not
+  readable` without the read right, then `input read failed`.
+- `write(mut File, data: []u8) -> !void` writes every byte, continuing short
+  writes, or fails with `file is not writable` or `file write failed`.
+- `close(File) -> !void` consumes the token and fails with `file close
+  failed` when the host reports an error. A `File` is affine like every
+  token: a use after `close(move f)` is E160. Until `Drop` lands, a File
+  that is never closed keeps its handle open until the process exits.
+
+`read_file` and `write_file` are written over these: open, `read_all` or
+`write`, close. `read_file` returns the read's result and discards the
+close status of a read-only handle; `write_file` closes on every path and
+reports the write failure first, then the close failure. Natively a handle is
+a POSIX file descriptor (`open` with `O_CLOEXEC`, `read`, `write`,
+`close`, retried on `EINTR`); on Wasm it is the `env.file_open` handle; the
+interpreter uses `os.open`. The `host_file_open`, `host_file_read`,
+`host_file_write`, `host_file_close` and `allocator_read_file` intrinsics and
+`core.host.file_from_handle` and `file_handle` are reserved to `core.*`
+modules (E204); `read_host_file` and `write_host_file` are removed (E204).
+Fixtures: `tests/fixtures/host-file-stream.crk`, `tests/reject/host-file-*.crk`.
+
+Reading into an allocator. `read_stream` and `read_all` are
+`allocator_read_stdin(mut space)` and `allocator_read_file(mut space,
+handle)`: the host writes straight into storage owned by `space`, with no
 temporary buffer and no second copy. Growth follows the allocator:
 
 - Arena: an arena is a fixed bump region and nothing else allocates during
@@ -754,8 +784,9 @@ temporary buffer and no second copy. Growth follows the allocator:
 - A native provider exposes no free tail: the input is read as for
   SystemAllocator, copied once into an exact provider block, and the
   temporary block is released.
-On Wasm, `core.fs` imports `env.file_open`, `file_read`, `file_write` and
-`file_close` (HOST-ABI.md) only when a program calls it.
+On Wasm, `core.fs` imports each of `env.file_open`, `file_read`, `file_write`
+and `file_close` (HOST-ABI.md) only when a program reaches the function that
+uses it.
 `buffer(T, usize)`, `buffer_fill(usize, value)`, `buffer_reserve(Item, usize)`
 and `clone` explicitly allocate; their allocator has
 process/Wasm-instance lifetime. A per-allocation 64 MiB ceiling provides predictable

@@ -1088,28 +1088,50 @@ class Interpreter:
         if name == "arena_from_address":
             # The interpreter has no memory at a raw address.
             return Result(error="allocation failed")
-        if name == "allocator_read_host_file":
-            path = bytes(self.expr(args[-1]))
-            if 0 in path: return Result(error="file open failed")
+        if name == "host_file_open":
             import os
-            # os.open, like fopen and Node openSync, opens a directory; the read
-            # then fails, so every backend reports the same error text.
-            try: handle = os.open(path, os.O_RDONLY)
-            except OSError: return Result(error="file open failed")
-            try:
-                with open(handle, "rb", closefd=True) as source: raw = source.read(64*1024*1024+1)
-            except OSError: return Result(error="input read failed")
-            if len(raw)>64*1024*1024: return Result(error="allocation failed")
-            return self.read_into(args[0], raw)
-        if name == "write_host_file":
-            path = bytes(self.expr(args[0])); data = bytes(self.expr(args[1]))
+            path = bytes(self.expr(args[0])); write = self.expr(args[1])
             if 0 in path: return Result(error="file open failed")
-            try: target = open(path, "wb")
+            # os.open, like open(2) and Node openSync, opens a directory; the read
+            # then fails, so every backend reports the same error text.
+            flags = (os.O_WRONLY | os.O_CREAT | os.O_TRUNC) if write else os.O_RDONLY
+            try: handle = os.open(path, flags | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0), 0o666)
             except OSError: return Result(error="file open failed")
+            if handle > 0x7fffffff:
+                os.close(handle)
+                return Result(error="file open failed")
+            return Result(handle)
+        if name == "host_file_read":
+            import os
+            handle = self.expr(args[0]); into = self.expr(args[1].children[0])
+            try: raw = os.read(handle, len(into)) if len(into) else b""
+            except OSError: return Result(error="input read failed")
+            for index, byte in enumerate(raw): into[index] = byte
+            return Result(len(raw))
+        if name == "host_file_write":
+            import os
+            handle = self.expr(args[0]); data = memoryview(bytes(self.expr(args[1])))
             try:
-                with target: target.write(data)
+                while data: data = data[os.write(handle, data):]
             except OSError: return Result(error="file write failed")
             return Result()
+        if name == "host_file_close":
+            import os
+            try: os.close(self.expr(args[0]))
+            except OSError: return Result(error="file close failed")
+            return Result()
+        if name == "allocator_read_file":
+            import os
+            handle = self.expr(args[1]); chunks = []; total = 0
+            try:
+                while total <= 64*1024*1024:
+                    chunk = os.read(handle, 64*1024*1024 + 1 - total)
+                    if not chunk: break
+                    chunks.append(chunk); total += len(chunk)
+            except OSError: return Result(error="input read failed")
+            if total > 64*1024*1024: return Result(error="allocation failed")
+            return self.read_into(args[0], b"".join(chunks))
+
         if name == "write_stderr":
             import sys
             data=self.expr(args[0])

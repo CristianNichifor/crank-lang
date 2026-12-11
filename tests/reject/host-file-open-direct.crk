@@ -1,0 +1,5 @@
+// expect: E204
+fn main() -> !void {
+    let handle = try host_file_open([1]u8 { 120 }, false)
+    return
+}

@@ -5,10 +5,10 @@ _ARENA_TYPES = frozenset({'Arena', 'Allocator', 'SystemAllocator', 'NativeAlloca
 _ARENA_CALLS = frozenset({
     'arena', 'arena_from_slice', 'arena_from_address', 'arena_reserve', 'arena_remaining', 'arena_reset',
     'system_allocator', 'allocator_reserve', 'allocator_bytebuf_with_capacity',
-    'allocator_read_stdin', 'allocator_read_host_file', 'os.args', 'os.env'})
+    'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'})
 _AUTHORITY_CALLS = frozenset({'system_allocator', 'allocator_reserve',
                               'allocator_bytebuf_with_capacity',
-                              'allocator_read_stdin', 'allocator_read_host_file', 'os.args', 'os.env'})
+                              'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'})
 _AUTHORITY_TYPES = frozenset({'Allocator', 'SystemAllocator', 'NativeAllocator'})
 # Walk categories by exact class, resolved once per class with isinstance.
 _SKIP, _TYPE, _NODE, _DICT, _SEQUENCE = range(5)

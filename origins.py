@@ -353,7 +353,7 @@ class Origins:
                 # Slice arguments and builtin inspection keep storage borrowed for
                 # the entire call, including evaluation of later arguments.
                 is_view = parameter is not None and (parameter.attrs["type"].name == "slice" or borrowed_type(parameter.attrs["type"]) or parameter.attrs.get("readonly"))
-                inspected = not function and name in {"view", "print", "assert_eq", "clone", "write_stdout", "write_stderr", "write_host_file", "allocator_read_host_file"}
+                inspected = not function and name in {"view", "print", "assert_eq", "clone", "write_stdout", "write_stderr", "host_file_open", "host_file_write"}
                 if is_view or inspected:
                     if span: span_held.update(roots - held)
                     place = self.node_path(actual) if self.field_argument(actual) else None

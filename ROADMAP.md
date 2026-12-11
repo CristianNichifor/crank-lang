@@ -103,7 +103,7 @@ unused.
 
 | Phase | Scope | Entry | Exit |
 | --- | --- | --- | --- |
-| 2. Runtime and resource profiles | Allocators, bounded memory, host capabilities | Performance close-out done (map key buffer, #131, is open) | Allocator and memory bounds selectable per profile; `IO {}` becomes a real capability: #126 binds it from `Host` with `stdio(host)` and makes the literal E141, while its fields are still erased at run time, so no backend reads a handle yet ([resource profiles](docs/RESOURCE-PROFILES.md), [bounded memory](docs/BOUNDED-MEMORY.md), [host ABI](HOST-ABI.md)) |
+| 2. Runtime and resource profiles | Allocators, bounded memory, host capabilities | Performance close-out done (map key buffer, #131, is open) | Allocator and memory bounds selectable per profile; `IO {}` becomes a real capability: #126 binds it from `Host` with `stdio(host)` and makes the literal E141, while its fields are still erased at run time; `core.fs` `File` tokens carry real host handles with streaming `read`/`write` on all four backends ([resource profiles](docs/RESOURCE-PROFILES.md), [bounded memory](docs/BOUNDED-MEMORY.md), [host ABI](HOST-ABI.md)) |
 | 3. Library foundations for self-hosting | Strings and interning, file I/O, collections, compiler data | Phase 2 capabilities for file I/O | Library covers what the compiler needs ([compiler data layout](docs/COMPILER-DATA-LAYOUT.md)) |
 | 4. Concurrency | Async, cancellation, structured concurrency | Phase 2 host capabilities | Structured tasks with cancellation on all four backends |
 | 5. Interop | WASI, Component Model | Phase 2 capabilities; phase 4 for async interfaces | Programs run under a WASI host and as components (today: env host contract only) |

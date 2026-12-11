@@ -282,7 +282,9 @@ TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "slab_reserve": 0, "
                           "closure_env_read": 1}
 ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
 ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity",
-                        "allocator_read_stdin", "allocator_read_host_file"}
+                        "allocator_read_stdin", "allocator_read_file"}
+# File handle primitives behind core.fs (HOST-ABI.md file_* imports).
+HOST_FILE_INTRINSICS = frozenset({"host_file_open", "host_file_read", "host_file_write", "host_file_close"})
 ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_from_address", "arena_reserve", "arena_remaining", "arena_reset"}
 BUFFER_INDEXED_MUTATION_INTRINSICS = {"buffer_replace", "buffer_swap_remove"}
 BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow", "buffer_append"} | BUFFER_INDEXED_MUTATION_INTRINSICS
@@ -326,7 +328,7 @@ RESERVED_DECLARATIONS = TYPES | {"closure_in", "key_hash", "key_equal", "key_pol
                                  "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le", "f64_to_bits", "f32_to_bits",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations", "identity_token",
                                  "buffer_capacity", "Buffer", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file", "closure_env_address", "closure_env_read", "__time_monotonic_ns",
-                                 "view", "IO", "Slab", "Id"} | SLAB_INTRINSICS | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
+                                 "view", "IO", "Slab", "Id"} | HOST_FILE_INTRINSICS | SLAB_INTRINSICS | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
 
 
 def function_type(params, result):
@@ -3525,7 +3527,7 @@ class Checker:
                 return Ty("SystemAllocator")
             arity = {"allocator_reserve": 3, "allocator_read_stdin": 1}.get(name, 2)
             in_core = self.current is not None and bool(self.current.attrs.get("core_module"))
-            if name == "allocator_read_host_file" and not in_core:
+            if name == "allocator_read_file" and not in_core:
                 self.fail("E204", f"{name} is reserved to core.* modules", n, "Use core.fs with the host.files capability.")
             if name == "allocator_read_stdin" and "IO" not in self.caps and not in_core:
                 self.fail("E140", f"{name} requires using IO or a with IO block", n)
@@ -3540,8 +3542,8 @@ class Checker:
             self.mutable(source, owning_ok=True)
             target.attrs["allocator_provider_type"] = provider
             if name == "allocator_read_stdin": return Ty("error", Ty("buffer", Ty("u8")))
-            if name == "allocator_read_host_file":
-                self.expect_type(Ty("slice", Ty("u8")), self.expr(args[1], readonly_slice=True), args[1])
+            if name == "allocator_read_file":
+                self.expect_type(Ty("i32"), self.expr(args[1]), args[1])
                 return Ty("error", Ty("buffer", Ty("u8")))
             if name == "allocator_reserve":
                 if args[1].kind != "name": self.fail("E108", "allocator_reserve expects an element type", args[1])
@@ -3600,12 +3602,9 @@ class Checker:
         if name == "read_host_file":
             self.fail("E204", "read_host_file is removed", n, "Use fs.read_file(files, mut alloc, path) from core.fs.")
         if name == "write_host_file":
-            if not (self.current is not None and self.current.attrs.get("core_module")):
-                self.fail("E204", f"{name} is reserved to core.* modules", n, "Use core.fs with the host.files capability.")
-            if len(args) != 2: self.fail("E108", f"{name} expects a path and a byte slice", n)
-            for arg in args:
-                self.expect_type(Ty("slice", Ty("u8")), self.expr(arg, readonly_slice=True), arg)
-            return Ty("error", VOID)
+            self.fail("E204", "write_host_file is removed", n, "Use fs.write_file(files, path, bytes) or fs.create from core.fs.")
+        if name in HOST_FILE_INTRINSICS:
+            return self.host_file_call(name, args, n)
         if name in {"read_stdin","write_stdout","write_stderr"}:
             in_core = self.current is not None and bool(self.current.attrs.get("core_module"))
             if name == "write_stderr" and not in_core:
@@ -3976,6 +3975,30 @@ class Checker:
                           f"Required: {declaration}. Supply valid arguments or strengthen the caller's where constraints.")
         if mapping: self.instances.add((name, tuple(str(mapping.get(p.value, "")) for p in params if p.attrs["comptime"])))
         return self.substitute(fn.attrs["return"], mapping)
+    def host_file_call(self, name, args, n):
+        """File handle primitives behind core.fs: the handle is a host descriptor
+        that only core.host can wrap in a File token, so these are core-only."""
+        if not (self.current is not None and self.current.attrs.get("core_module")):
+            self.fail("E204", f"{name} is reserved to core.* modules", n, "Use core.fs with the host.files capability.")
+        arity = 1 if name == "host_file_close" else 2
+        if len(args) != arity: self.fail("E108", f"{name} expects {arity} argument{'s' if arity != 1 else ''}", n)
+        if name == "host_file_open":
+            self.expect_type(Ty("slice", Ty("u8")), self.expr(args[0], readonly_slice=True), args[0])
+            self.expect_type(Ty("bool"), self.expr(args[1]), args[1])
+            return Ty("error", Ty("i32"))
+        self.expect_type(Ty("i32"), self.expr(args[0]), args[0])
+        if name == "host_file_close": return Ty("error", VOID)
+        if name == "host_file_write":
+            self.expect_type(Ty("slice", Ty("u8")), self.expr(args[1], readonly_slice=True), args[1])
+            return Ty("error", VOID)
+        return self.read_into_view(name, args[1])
+    def read_into_view(self, name, target):
+        if target.kind != "prefix" or target.value != "mut":
+            self.fail("E111", f"{name} requires an explicit mut []u8 argument", target)
+        place = target.children[0]
+        self.expect_type(Ty("slice", Ty("u8")), self.expr(place), place)
+        self.mutable(place)
+        return Ty("error", Ty("usize"))
     def bytebuf_call(self, name, args, node):
         arity = 2 if name in {"bytebuf_reserve", "bytebuf_append_slice", "bytebuf_with_capacity_in"} else 1
         if len(args) != arity:

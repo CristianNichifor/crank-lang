@@ -1,0 +1,4 @@
+// expect: E204
+import core.host.{File, file_from_handle}
+fn forge() -> File { return file_from_handle(0, 3) }
+fn main() {}

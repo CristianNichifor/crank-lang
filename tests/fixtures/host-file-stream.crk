@@ -1,0 +1,33 @@
+import "core:host" as core_host
+import "core:fs"
+import "core:io"
+
+// stdin holds a path: write it in two pieces through a File, read it back in
+// 4-byte chunks, then read from a File opened only for writing.
+fn main(host: core_host.Host) -> !void {
+    mut space = system_allocator()
+    let path = try io.read_stream(host.stdin, mut space)
+    mut out = try fs.create(host.files, path)
+    try fs.write(mut out, view("hello "))
+    try fs.write(mut out, view("world\n"))
+    try fs.close(move out)
+    mut input = try fs.open_read(host.files, path)
+    mut chunk = [4]u8 { 0, 0, 0, 0 }
+    mut total: usize = 0
+    mut pieces: usize = 0
+    while true {
+        let got = try fs.read(mut input, mut chunk)
+        if got == 0 { break }
+        try io.write_stream(host.stdout, chunk[0..got])
+        total = total + got
+        pieces = pieces + 1
+    }
+    try fs.close(move input)
+    print(total, pieces)
+    // A File carries only the right it was opened with.
+    mut again = try fs.create(host.files, path)
+    let denied = fs.read(mut again, mut chunk)
+    try fs.close(move again)
+    try denied
+    return
+}

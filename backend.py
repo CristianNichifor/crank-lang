@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import threading
 from tempfile import TemporaryDirectory
-from frontend import Fault, Ty, VOID, BOOL, NUMBERS, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS, static_tables
+from frontend import Fault, Ty, VOID, BOOL, NUMBERS, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS, static_tables, HOST_FILE_INTRINSICS
 from ir import lower, _lower_owned_fresh
 from ownership import owns
 from call_count_sums import call_count_additions
@@ -1280,20 +1280,32 @@ class CBackend(NativeBoundsFacts):
             self.line(f"{result}.value.capacity={result}.value.len;")
             self.line(f"{result}.failed={result}.error.len != 0;")
             return result
-        if name == "allocator_read_host_file":
+        if name == "allocator_read_file":
             self.uses_files = True
             authority = self.place(args[0].children[0])
-            path=self.expr(args[1]); result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
-            self.line(f"{result}.error=uni_read_file_from({authority},{path}.data,{self.length(path,self.ty(args[1]))},&{result}.value.data,&{result}.value.len);")
+            handle=self.expr(args[1]); result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
+            self.line(f"{result}.error=uni_read_file_from({authority},{handle},&{result}.value.data,&{result}.value.len);")
             self.line(f"{result}.value.capacity={result}.value.len;")
             self.line(f"{result}.failed={result}.error.len != 0;")
             return result
-        if name == "write_host_file":
+        if name in HOST_FILE_INTRINSICS:
             self.uses_files = True
-            path=self.expr(args[0]); data=self.expr(args[1]); result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
-            self.line(f"{result}.error=uni_write_file({path}.data,{self.length(path,self.ty(args[0]))},{data}.data,{self.length(data,self.ty(args[1]))});")
+            result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")
+            if name == "host_file_open":
+                path=self.expr(args[0]); write=self.expr(args[1])
+                call=f"uni_file_open({path}.data,{self.length(path,self.ty(args[0]))},{write} ? 1 : 0,&{result}.value)"
+            elif name == "host_file_read":
+                handle=self.expr(args[0]); into=self.expr(args[1].children[0])
+                call=f"uni_file_read_some({handle},{into}.data,{self.length(into,self.ty(args[1].children[0]))},&{result}.value)"
+            elif name == "host_file_write":
+                handle=self.expr(args[0]); data=self.expr(args[1])
+                call=f"uni_file_write_all({handle},{data}.data,{self.length(data,self.ty(args[1]))})"
+            else:
+                call=f"uni_file_close_status({self.expr(args[0])})"
+            self.line(f"{result}.error={call};")
             self.line(f"{result}.failed={result}.error.len != 0;")
             return result
+
         if name in {"write_stdout", "write_stderr"}:
             writer = "uni_output" if name == "write_stdout" else "uni_error_output"
             value=self.expr(args[0]); result=self.temporary(ty,f"({self.ctype(ty)}){{0}}")

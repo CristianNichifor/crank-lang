@@ -35,7 +35,12 @@ themselves; the low-level instance facade does not have manifest type informatio
 | `file_write` | `(i32 handle, i32 pointer, i32 length) -> i32` | As `write_bytes`, to an open file. |
 | `file_close` | `(i32 handle) -> i32` | Close the handle; zero for success, nonzero for failure. |
 
-The four `file_*` imports exist only in modules that call `core.fs`.
+The `file_*` imports exist only in modules that call `core.fs`, each only when
+the program reaches the function that uses it. The handle is the one a
+`core.host.File` token carries (SPEC.md, "File handles"): `core.fs.read` is one
+`file_read` of at most 2^30 bytes, `write` one `file_write` of all its bytes and
+`close` one `file_close`. Native builds use POSIX file descriptors for the same
+handles.
 | `args` | `(i32 pointer, i32 capacity) -> i32` | Program arguments after the program name, each followed by NUL; return the full length (negative for failure) and copy at most capacity bytes. |
 | `env` | `(i32 name, i32 name_length, i32 pointer, i32 capacity) -> i32` | Value of the named environment variable; return its full length, -1 when unset, -2 for failure, and copy at most capacity bytes. |
 

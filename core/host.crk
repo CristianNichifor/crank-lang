@@ -43,6 +43,20 @@ export fn can_write(s: ref Stream) -> bool { return (s.rights & 2) != 0 }
 // core.io dispatches on the handle; user code never sees it.
 export(core) fn stream_handle(s: ref Stream) -> i32 { return s.handle }
 
+// An open file: handle is the host descriptor, rights 1 read, 2 write.
+// Only core.fs opens one (from a Files token) and only core.fs closes it.
+export type File {
+    private handle: i32,
+    private rights: u32
+}
+
+export(core) fn file_from_handle(handle: i32, rights: u32) -> File {
+    return File { handle: handle, rights: rights }
+}
+export(core) fn file_handle(f: ref File) -> i32 { return f.handle }
+export fn file_can_read(f: ref File) -> bool { return (f.rights & 1) != 0 }
+export fn file_can_write(f: ref File) -> bool { return (f.rights & 2) != 0 }
+
 export fn files_read_only(f: Files) -> Files { return Files { rights: f.rights & 1 } }
 export fn files_write_only(f: Files) -> Files { return Files { rights: f.rights & 2 } }
 export fn files_can_read(f: ref Files) -> bool { return (f.rights & 1) != 0 }
