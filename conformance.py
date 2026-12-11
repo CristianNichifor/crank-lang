@@ -91,6 +91,7 @@ DIRECT_REQUIRED = {
     "tests/pass/private-fields.crk", "tests/pass/private-fields-local.crk",
     "tests/pass/record-destructure.crk", "tests/exit/record-destructure-order.crk",
     "tests/exit/record-destructure-once.crk", "tests/pass/qualified-patterns.crk",
+    "tests/pass/drop.crk", "tests/pass/must-consume.crk", "tests/pass/cleanup-exit-order.crk",
     "tests/pass/text.crk", "examples/text-validate.crk",
     "tests/pass/collection-imports.crk",
     "tests/pass/scoped-alias.crk", "examples/scoped-alias.crk",
