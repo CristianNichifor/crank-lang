@@ -169,15 +169,6 @@ __attribute__((weak, visibility("hidden"))) uni_u32 uni_ires_failed;
         uni_r.error.len = uni_ires_error.len; } \
     else uni_r.value = (V)uni_i; uni_r; })
 #endif
-/* A fallible call with no value returns only its status, one register on
-   both targets: nonzero means failed and the message is in uni_ires_error. */
-typedef uni_u32 uni_istatus;
-#define UNI_ISPACK(T, x) __extension__ ({ T uni_r = (x); uni_istatus uni_o = 0; \
-    if (uni_r.failed) { uni_ires_error.data = uni_r.error.data; \
-        uni_ires_error.len = uni_r.error.len; uni_o = 1; } uni_o; })
-#define UNI_ISUNPACK(T, x) __extension__ ({ uni_istatus uni_i = (x); T uni_r = {0}; \
-    if (uni_i) { uni_r.failed = 1; uni_r.error.data = uni_ires_error.data; \
-        uni_r.error.len = uni_ires_error.len; } uni_r; })
 
 /* UNI_FLOAT_FORMATTER: the C backend puts c_pow5_tables.h and c_float_ryu.h here when the program prints a float. */
 

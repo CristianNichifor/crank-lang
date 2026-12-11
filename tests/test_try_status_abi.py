@@ -1,4 +1,4 @@
-"""Internal !void results travel as one status word; small fallible leaves inline."""
+"""Small fallible leaves inline; internal !void results keep the packed result."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -52,12 +52,11 @@ class TryStatusAbiTests(unittest.TestCase):
                         '--target', 'native', *flags], check=True, capture_output=True, text=True, timeout=120)
         return output
 
-    def test_void_results_return_one_status_word(self):
+    def test_small_fallible_leaves_inline(self):
         with tempfile.TemporaryDirectory() as directory:
             output = self.build(directory)
             c = (output / 'module.c').read_text()
-            self.assertIn('uni_istatus', c)
-            self.assertIn('static inline __attribute__((always_inline)) __attribute__((unused)) uni_istatus', c)
+            self.assertIn('static inline __attribute__((always_inline)) __attribute__((unused)) UNI_IRES(', c)
             run = subprocess.run([str(output / 'program')], capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 1)
             self.assertEqual(run.stdout.splitlines(), ['caught 1', 'negative step'])

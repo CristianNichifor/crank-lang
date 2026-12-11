@@ -313,7 +313,7 @@ class CBackend(NativeBoundsFacts):
             linkage = ALWAYS_INLINE + "__attribute__((unused)) "
         result = self.ctype(fn.attrs['return'])
         if fn.value in self.internal_results:
-            result = "uni_istatus" if fn.attrs['return'].elem == VOID else f"UNI_IRES({result})"
+            result = f"UNI_IRES({result})"
         return f"{linkage}{result} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
     def atomic_body(self, fn, signature):
         """Native C11 body of a base:atomic operation on the cell's storage, else None."""
@@ -428,11 +428,10 @@ class CBackend(NativeBoundsFacts):
     def internal_call(self, name, call):
         if name not in self.internal_results: return call
         ty = self.ir.functions[name].attrs["return"]
-        if ty.elem == VOID: return f"UNI_ISUNPACK({self.ctype(ty)}, {call})"
         return f"UNI_IUNPACK({self.ctype(ty)}, {self.ctype(Ty('u8') if ty.elem == VOID else ty.elem)}, {call})"
     def returned(self, value):
         if not self.internal_result: return value
-        macro = "UNI_ISPACK" if self.return_type.elem == VOID else "UNI_IPACK"
+        macro = "UNI_IPACK"
         return f"{macro}({self.ctype(self.return_type)}, {value})"
     def below(self, index, bound):
         """Loop condition; a zero-length array loop never runs, and i<0 on
