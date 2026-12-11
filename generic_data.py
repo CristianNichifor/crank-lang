@@ -60,7 +60,7 @@ class GenericData:
             if declaration is None or declaration.kind not in _DATA_DECLARATIONS or ty.name in self.templates:
                 self.fail("E130", f"{ty} is not an admitted generic data argument", node)
 
-    def check_field_type(self, ty, parameters, node):
+    def check_field_type(self, ty, parameters, node, view_ok=False):
         if mentions_ref(ty): self.fail("E172", "Borrowed results cannot be stored in fields or variant payloads", node)
         if ty.name in {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}:
             self.fail("E172", f"{ty.name} cannot be stored in generic records or enums", node)
@@ -71,7 +71,11 @@ class GenericData:
         elif ty.name in self.templates:
             self.application(ty, node)
         elif ty.name == "slice":
-            self.fail("E120", "Views cannot be embedded in generic records or enums", node)
+            # A generic record may hold a view field; the frontend checks each
+            # instance's fields and origins like a non-generic record's.
+            if not view_ok or ty.elem is None:
+                self.fail("E120", "Views can be fields only of records, not enums, arrays or nested views", node)
+            self.check_field_type(ty.elem, parameters, node)
         elif ty.name in {"array", "error", "buffer"}:
             if ty.elem is None:
                 self.fail("E102", f"Unknown type {ty.name}", node)
@@ -110,7 +114,7 @@ class GenericData:
                 names.add(field.value)
                 ty = field.attrs["type"]
                 if declaration.kind != "enum" or ty != VOID:
-                    self.check_field_type(ty, parameters, field)
+                    self.check_field_type(ty, parameters, field, view_ok=declaration.kind == "type")
 
     def dependencies(self, node):
         parameters = {param.value for param in node.attrs.get("type_params", ())}

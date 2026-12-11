@@ -46,7 +46,7 @@ fn read_phase(map: ref Map(Parcel), list: ref List(Parcel), rounds: usize) -> !u
         digest = bytes_digest(digest, as_bytes(first.label))
         digest = fold(digest, second.serial as u64)
         digest = bytes_digest(digest, as_bytes(second.label))
-        digest = bytes_digest(digest, as_bytes(stored_key))
+        digest = bytes_digest(digest, stored_key)
         if iteration % 16 == 0 {
             for parcel in parcels {
                 digest = fold(digest, parcel.serial as u64)
@@ -88,7 +88,7 @@ fn read_phase_clone(map: ref Map(Parcel), list: ref List(Parcel), rounds: usize)
         digest = try bytes_digest_clone(digest, as_bytes(first.label))
         digest = fold(digest, second.serial as u64)
         digest = try bytes_digest_clone(digest, as_bytes(second.label))
-        digest = try bytes_digest_clone(digest, as_bytes(stored_key))
+        digest = try bytes_digest_clone(digest, stored_key)
         if iteration % 16 == 0 {
             for parcel in parcels {
                 digest = fold(digest, parcel.serial as u64)

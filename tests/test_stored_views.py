@@ -1,0 +1,274 @@
+"""Stored views slice 1 (docs/STORED-VIEWS.md): mutable subslices and
+view-carrying records, compared across the four backends."""
+import re
+import unittest
+from pathlib import Path
+
+from conformance import checked
+from frontend import Fault
+import test_arena_domains as helpers
+
+REJECTS = Path(__file__).parent / 'reject'
+FIXTURES = ('stored-view-return', 'stored-view-nested', 'stored-view-temporary-source',
+            'stored-view-local-write', 'stored-view-local-alias', 'stored-view-return-local',
+            'stored-view-outlive', 'stored-view-returned-outlives', 'stored-view-array-value',
+            'stored-view-readonly-into-mut', 'stored-view-field-assign',
+            'stored-view-readonly-write', 'stored-view-mut-alias', 'mutable-subslice-overlap',
+            'mutable-subslice-mutable-bound', 'mutable-subslice-unrelated-bounds',
+            'stored-view-return-mut-pinned', 'stored-view-return-mut-alias', 'stored-view-return-mut-local',
+            'stored-view-generic-owning', 'stored-view-generic-nested', 'stored-view-generic-local-write',
+            'stored-view-generic-field-assign', 'stored-view-generic-enum')
+
+SUBSLICE = '''
+fn put_digits(out: mut []u8, value: u32) -> usize {
+    mut v = value
+    mut n: usize = 0
+    mut tmp = [10]u8 {0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+    while v > 0 or n == 0 {
+        tmp[n] = (48 + v % 10) as u8
+        v = v / 10
+        n += 1
+    }
+    mut i: usize = 0
+    while i < n {
+        out[i] = tmp[n - 1 - i]
+        i += 1
+    }
+    return n
+}
+
+export fn probe() -> usize {
+    mut buf = [8]u8 {0, 0, 0, 0, 0, 0, 0, 0}
+    mut at: usize = 1
+    at += put_digits(mut buf[at..], 42)
+    at += put_digits(mut buf[at..6], 7)
+    return at * 1000000 + (buf[1] as usize) * 10000 + (buf[2] as usize) * 100 + buf[3] as usize
+}
+'''
+
+VIEW_RECORDS = '''
+type Writer {
+    out: mut []u8,
+    at: usize,
+}
+
+type CodePoints {
+    text: []u8,
+    at: usize,
+}
+
+fn put(w: mut Writer, b: u8) {
+    w.out[w.at] = b
+    w.at += 1
+}
+
+fn next(it: mut CodePoints) -> i32 {
+    if it.at >= it.text.len { return -1 }
+    let lead = it.text[it.at] as i32
+    if lead < 128 {
+        it.at += 1
+        return lead
+    }
+    if lead < 224 {
+        let cp = (lead - 192) * 64 + (it.text[it.at + 1] as i32 - 128)
+        it.at += 2
+        return cp
+    }
+    let cp = (lead - 224) * 4096 + (it.text[it.at + 1] as i32 - 128) * 64 + (it.text[it.at + 2] as i32 - 128)
+    it.at += 3
+    return cp
+}
+
+fn render(scratch: mut []u8, text: []u8) -> usize {
+    mut w = Writer {out: scratch, at: 0}
+    mut it = CodePoints {text: text, at: 0}
+    mut cp = next(mut it)
+    while cp >= 0 {
+        if cp < 128 { put(mut w, cp as u8) } else { put(mut w, 63) }
+        cp = next(mut it)
+    }
+    return w.at
+}
+
+export fn probe() -> usize {
+    mut buf = [8]u8 {0, 0, 0, 0, 0, 0, 0, 0}
+    let text = [6]u8 {65, 195, 169, 226, 130, 172}
+    let n = render(mut buf, text)
+    return n * 1000000 + (buf[0] as usize) * 10000 + (buf[1] as usize) * 100 + buf[2] as usize
+}
+'''
+
+LOCAL_AND_RETURNED = '''type Writer {
+    out: mut []u8,
+    at: usize,
+}
+
+type Cursor {
+    text: []u8,
+    at: usize,
+}
+
+fn put(w: mut Writer, b: u8) {
+    w.out[w.at] = b
+    w.at += 1
+}
+
+fn skip(text: []u8, n: usize) -> Cursor {
+    return Cursor {text: text[n..], at: 0}
+}
+
+fn peek(c: Cursor) -> u8 {
+    return c.text[c.at]
+}
+
+export fn probe() -> usize {
+    mut buf = [4]u8 {0, 0, 0, 0}
+    let text = [5]u8 {10, 20, 30, 40, 50}
+    mut w = Writer {out: buf[0..], at: 0}
+    let c = skip(text, 1)
+    put(mut w, peek(c))
+    put(mut w, c.text.len as u8)
+    let local = Cursor {text: text[3..], at: 1}
+    put(mut w, peek(local))
+    let n = w.at
+    return n * 1000000 + (buf[0] as usize) * 10000 + (buf[1] as usize) * 100 + buf[2] as usize
+}
+'''
+
+DISJOINT_SUBSLICES = '''
+fn swap_halves(left: mut []u8, right: mut []u8) {
+    mut i: usize = 0
+    while i < left.len {
+        let t = left[i]
+        left[i] = right[i]
+        right[i] = t
+        i += 1
+    }
+}
+
+fn copy_into(out: mut []u8, src: []u8) {
+    mut i: usize = 0
+    while i < src.len {
+        out[i] = src[i]
+        i += 1
+    }
+}
+
+export fn probe() -> usize {
+    mut buf = [6]u8 {1, 2, 3, 4, 5, 6}
+    let k: usize = 3
+    swap_halves(mut buf[0..k], mut buf[k..])
+    swap_halves(mut buf[5..], mut buf[2..3])
+    copy_into(mut buf[0..1], buf[5..])
+    return (buf[0] as usize) * 100000 + (buf[1] as usize) * 10000 + (buf[2] as usize) * 1000 + (buf[3] as usize) * 100 + (buf[4] as usize) * 10 + buf[5] as usize
+}
+'''
+
+RETURNED_MUT_VIEW = '''
+type Writer {
+    out: mut []u8,
+    label: []u8,
+    at: usize,
+}
+
+fn writer_at(out: mut []u8, label: []u8, at: usize) -> Writer {
+    return Writer {out: out[at..], label: label, at: 0}
+}
+
+fn put(w: mut Writer, b: u8) {
+    w.out[w.at] = b + w.label[0]
+    w.at += 1
+}
+
+export fn probe() -> usize {
+    mut buf = [6]u8 {0, 0, 0, 0, 0, 0}
+    let label = [1]u8 {10}
+    mut w = writer_at(mut buf[0..], label[0..], 2)
+    put(mut w, 1)
+    put(mut w, 2)
+    let n = w.at
+    return n * 1000000 + (buf[1] as usize) * 10000 + (buf[2] as usize) * 100 + buf[3] as usize
+}
+'''
+
+GENERIC_VIEW_RECORDS = '''
+type Cursor(comptime T: Type) {
+    items: []T,
+    at: usize,
+}
+
+type Sink(comptime T: Type) {
+    out: mut []T,
+    at: usize,
+}
+
+fn take_u8(c: mut Cursor(u8)) -> u8 {
+    let v = c.items[c.at]
+    c.at += 1
+    return v
+}
+
+fn take_u32(c: mut Cursor(u32)) -> u32 {
+    let v = c.items[c.at]
+    c.at += 1
+    return v
+}
+
+fn push(s: mut Sink(u32), v: u32) {
+    s.out[s.at] = v
+    s.at += 1
+}
+
+fn sink_at(out: mut []u32, at: usize) -> Sink(u32) {
+    return Sink(u32) {out: out[at..], at: 0}
+}
+
+export fn probe() -> usize {
+    let bytes = [3]u8 {7, 8, 9}
+    let words = [3]u32 {100, 200, 300}
+    mut out = [4]u32 {0, 0, 0, 0}
+    mut a = Cursor(u8) {items: bytes[0..], at: 1}
+    mut b = Cursor(u32) {items: words[0..], at: 0}
+    let x = take_u8(mut a) as u32
+    let y = take_u32(mut b) + take_u32(mut b)
+    mut s = sink_at(mut out[0..], 1)
+    push(mut s, x)
+    push(mut s, y)
+    return (out[1] as usize) * 1000 + out[2] as usize
+}
+'''
+
+
+class StoredViewTests(unittest.TestCase):
+    compile = helpers.ArenaDomainTests.compile
+    compare = helpers.ArenaDomainTests.compare
+    execute = helpers.ArenaDomainTests.execute
+
+    def test_mutable_subslice_writes_through(self):
+        self.compare(SUBSLICE, 4525055)
+
+    def test_writer_and_code_point_iterator_records(self):
+        self.compare(VIEW_RECORDS, 3656363)
+
+    def test_local_sources_and_returned_view_records(self):
+        self.compare(LOCAL_AND_RETURNED, 3200450)
+
+    def test_disjoint_subslices_pass_together(self):
+        self.compare(DISJOINT_SUBSLICES, 653126)
+
+    def test_returned_mut_view_record(self):
+        self.compare(RETURNED_MUT_VIEW, 2001112)
+
+    def test_generic_view_records_per_instance(self):
+        self.compare(GENERIC_VIEW_RECORDS, 8300)
+
+    def test_unsound_stored_views_are_rejected(self):
+        for name in FIXTURES:
+            path = REJECTS / f'{name}.uni'
+            want = re.search(r'expect: (E\d+)', path.read_text())[1]
+            with self.subTest(name=name), self.assertRaises(Fault) as caught:
+                checked(path)
+            self.assertEqual(caught.exception.diagnostic.code, want)
+
+
+if __name__ == '__main__': unittest.main()

@@ -1,3 +1,4 @@
 // expect: E120
-type Holder { items: []i32 }
+// A record may hold a view field (docs/STORED-VIEWS.md), but not an array of views.
+type Holder { items: [2][]i32 }
 fn main() {}

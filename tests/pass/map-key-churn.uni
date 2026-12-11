@@ -1,0 +1,28 @@
+import core.map.{new, new_in, add, add_in, remove, get, len, get_key_ref}
+// Repeated insert/remove compacts the key buffer; a surviving key stays intact.
+fn main() -> !i32 {
+    mut m = try new(u32, 4)
+    try add(u32, mut m, [3]u8 {107, 101, 121}, 7)
+    mut i: u32 = 0
+    while i < 100 {
+        let key = [4]u8 {(97 + i % 26) as u8, (97 + (i / 26) % 26) as u8, (97 + (i / 676) % 26) as u8, 120}
+        try add(u32, mut m, key, i)
+        assert(remove(u32, mut m, key))
+        i += 1
+    }
+    assert_eq(try get(u32, mut m, [3]u8 {107, 101, 121}), 7)
+    assert_eq(try get_key_ref(u32, m, [3]u8 {107, 101, 121}), [3]u8 {107, 101, 121})
+    mut space = try arena(1048576)
+    mut n = try new_in(u32, mut space, 4)
+    try add_in(u32, mut space, mut n, [3]u8 {107, 101, 121}, 8)
+    i = 0
+    while i < 100 {
+        let key = [4]u8 {(97 + i % 26) as u8, (97 + (i / 26) % 26) as u8, (97 + (i / 676) % 26) as u8, 121}
+        try add_in(u32, mut space, mut n, key, i)
+        assert(remove(u32, mut n, key))
+        i += 1
+    }
+    assert_eq(try get(u32, mut n, [3]u8 {107, 101, 121}), 8)
+    print("churn ok", len(u32, mut m), len(u32, mut n))
+    return 0
+}

@@ -1,9 +1,8 @@
 module core.set
 
 import core.map.{Map, new, len, contains, add, take, get_key_ref}
-import core.text.{Text}
 
-// Set of valid UTF-8 keys, stored as owned Text inside a private
+// Set of valid UTF-8 keys, stored as bytes in the key buffer of a private
 // Map(bool). Inherits the Map's bounds, hash and cost (O(chain) per call, no
 // worst-case or adversarial guarantee).
 export type Set {
@@ -55,7 +54,8 @@ export fn insert_in(a: mut Allocator, set: mut Set, key: []u8) -> !bool {
     return true
 }
 
-// Borrow the stored Text. Missing/invalid query bytes give "key not found".
-export fn get_ref(set: ref Set, key: []u8) -> !ref Text {
+// Borrow the stored member bytes, not the query slice. Missing/invalid query
+// bytes give "key not found".
+export fn get_ref(set: ref Set, key: []u8) -> ![]u8 {
     return get_key_ref(bool, set.members, key)
 }

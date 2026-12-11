@@ -1,6 +1,6 @@
 module core.config_arena
 
-import core.map.{new_in, add_bytes_in}
+import core.map.{new_in, add_joined_in}
 import core.owned_list.{List, push, with_capacity_in}
 import core.utf8.{validate}
 
@@ -180,25 +180,6 @@ fn index_buckets(pairs: usize) -> usize {
 fn invalid_utf8() -> !void { return fail("invalid UTF-8") }
 fn duplicate_key() -> !void { return fail("duplicate key") }
 
-// section + NUL + key. Names never contain NUL, so the pair is injective, and the
-// bytes are valid UTF-8 because names are ASCII. The exact slab becomes the
-// index's stored key, so it is the only copy of the composite bytes.
-fn composite(space: mut Allocator, section: []u8, key: []u8) -> !Buffer(u8) {
-    mut bytes = try allocator_reserve(mut space, u8, section.len + 1 + key.len)
-    mut cursor: usize = 0
-    while cursor < section.len {
-        try buffer_push(mut bytes, section[cursor])
-        cursor += 1
-    }
-    try buffer_push(mut bytes, 0 as u8)
-    cursor = 0
-    while cursor < key.len {
-        try buffer_push(mut bytes, key[cursor])
-        cursor += 1
-    }
-    return move bytes
-}
-
 export fn parse(space: mut Allocator, input: []u8) -> !ParseResult {
     if validate(input) == invalid_utf8() {
         return ParseResult.Invalid(Diagnostic {kind: DiagnosticKind.InvalidUtf8(), start: 0, end: input.len})
@@ -234,8 +215,9 @@ export fn parse(space: mut Allocator, input: []u8) -> !ParseResult {
             Line.Pair(pair) {
                 let section_bytes = input[section.start..section.end]
                 let key_bytes = input[pair.name.start..pair.name.end]
-                let joined = try composite(mut space, section_bytes, key_bytes)
-                let added = add_bytes_in(usize, mut space, mut index, move joined, entries.storage.len)
+                // section + NUL + key. Names never contain NUL, so the pair is
+                // injective; the map builds it in its key buffer, the only copy.
+                let added = add_joined_in(usize, mut space, mut index, section_bytes, 0 as u8, key_bytes, entries.storage.len)
                 if added == duplicate_key() {
                     return ParseResult.Invalid(Diagnostic {
                             kind: DiagnosticKind.DuplicateKey(), start: pair.name.start, end: pair.name.end
