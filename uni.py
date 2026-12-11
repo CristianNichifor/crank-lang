@@ -19,16 +19,6 @@ def load(path):
     ast, checker, diagnostics, sources = compile_path(p)
     return source, ast, None, checker, diagnostics
 
-def print_warnings(checker, source, filename):
-    """Checker warnings (W370 unused unsafe) on stderr, once per position."""
-    seen = set()
-    for warning in getattr(checker, "warnings", ()):
-        key = (warning.code, warning.token.file, warning.token.line, warning.token.col)
-        if key in seen: continue
-        seen.add(key)
-        print(warning.render(source, filename).replace(f"error[{warning.code}]", f"warning[{warning.code}]", 1),
-              file=sys.stderr)
-
 def format_value(value):
     from runtime import Result
     if isinstance(value, Result): return f'error: {value.error}' if value.error is not None else str(value.value)
@@ -65,6 +55,7 @@ def evaluate(source, action="run", name="playground.uni", steps=200_000, compile
         output.append(text); chunks.append(data)
     result = {"ok": not diagnostics, "output": output, "diagnostics": [d.render(source, name) for d in diagnostics],
               "issues": [{"code": d.code, "message": d.message, "line": d.token.line, "column": d.token.col, "start": d.token.start, "end": d.token.end, "hint": d.hint} for d in diagnostics],
+              "warnings": render_warnings(checker, source, name),
               "tokens": len(parser.lossless) if parser else None, "functions": list(checker.functions), "steps": 0}
     if not diagnostics:
         try:
@@ -120,12 +111,19 @@ def evaluate(source, action="run", name="playground.uni", steps=200_000, compile
     result["milliseconds"] = round((time.perf_counter() - start) * 1000, 3)
     return result
 
+def render_warnings(checker, source, name):
+    return list(dict.fromkeys(d.render(source, name) for d in getattr(checker, "warnings", ())))
+
+def report_warnings(checker, source, name):
+    for line in render_warnings(checker, source, name): print(line, file=sys.stderr)
+
 def display(result):
     if result.get("action")=="run":
         sys.stdout.buffer.write(base64.b64decode(result.get("stdout_base64","")))
         sys.stdout.buffer.flush()
     else:
         for line in result["output"]: print(line)
+    for line in result.get("warnings", ()): print(line, file=sys.stderr)
     for line in result["diagnostics"]: print(line, file=sys.stderr)
     tokens=f"; {result['tokens']} tokens" if result['tokens'] is not None else ""
     print(f"[{result['milliseconds']:.2f} ms{tokens}; {result['steps']} interpreter steps]", file=sys.stderr)
@@ -337,7 +335,7 @@ def main():
             # The build never reads the AST and lowers the checker once.
             from modules import _compile_path_owned
             checker, diagnostics, source_inputs = _compile_path_owned(args.file)
-            print_warnings(checker, source, args.file)
+            report_warnings(checker, source, args.file)
             if diagnostics:
                 for d in diagnostics: print(d.render(source, args.file), file=sys.stderr)
                 return 1
@@ -370,9 +368,9 @@ def main():
             for path in artifacts: print(path)
             return 0
         ast, checker, diagnostics, _ = compile_path(args.file)
-        print_warnings(checker, source, args.file)
         selected=getattr(args,"backend","interpreter")
         if selected!="interpreter" and args.command in {"run","test"}:
+            if not (selected == "all" and args.command == "test"): report_warnings(checker, source, args.file)
             if diagnostics:
                 for d in diagnostics: print(d.render(source,args.file),file=sys.stderr)
                 return 1

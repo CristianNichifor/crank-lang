@@ -1,5 +1,7 @@
 # Explicit allocator authority
 
+> **Design decisions superseded** by [MEMORY-DESIGN.md](MEMORY-DESIGN.md) (2026-12-10), the design authority for allocators, memory bounds, profiles and the failure model. This file remains the reference for implemented behaviour.
+
 `Allocator` is a borrowed formal parameter, not a storable allocator object:
 
 ```

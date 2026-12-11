@@ -176,7 +176,8 @@ class Diagnostic:
         lines = source.splitlines()
         line = lines[self.token.line - 1] if self.token.line <= len(lines) else ""
         caret = " " * (self.token.col - 1) + "^" * max(1, min(len(self.token.text), 30))
-        return (f"{filename}:{self.token.line}:{self.token.col}: error[{self.code}]: {self.message}\n"
+        severity = "warning" if self.code.startswith("W") else "error"
+        return (f"{filename}:{self.token.line}:{self.token.col}: {severity}[{self.code}]: {self.message}\n"
                 f"  {line}\n  {caret}" + (f"\n  help: {self.hint}" if self.hint else ""))
 
 class Fault(Exception):
@@ -1023,6 +1024,7 @@ class Checker:
         self.functions, self.records, self.contexts = {}, {}, {}
         self.native_providers = {}
         self.diagnostics = []
+        self.warnings = []
         self.scopes = [{}]
         self.caps = []
         self.ret = VOID
@@ -1061,7 +1063,49 @@ class Checker:
     def display(self, declaration):
         name = declaration.attrs.get("display_name", declaration.value)
         return re.sub(r"\bm\d+__", "", name)
+    def capability_type(self, ty):
+        """True if ty holds a core.host token (docs/STDLIB-DESIGN.md section 3).
+
+        The traversal is iterative, so type depth never consumes host stack.
+        """
+        pending, seen = [ty], set()
+        while pending:
+            ty = pending.pop()
+            while ty.name in {"ref", "slice", "buffer", "array", "error"} and ty.elem is not None:
+                ty = ty.elem
+            declaration = self.records.get(ty.name)
+            if declaration is None or declaration.kind != "type" or ty.name in seen: continue
+            if declaration.attrs.get("capability") and any(f.attrs.get("private") for f in declaration.children):
+                return True
+            seen.add(ty.name)
+            pending.extend(f.attrs["type"] for f in declaration.children)
+        return False
+    def io_literal(self, n, ty):
+        """IO's private Stream fields, which only core.host can fill.
+
+        The fields are checked and then erased: stream I/O still goes through
+        the fixed host imports, so IO keeps its empty runtime representation.
+        """
+        stream = next((d for d in self.records.values()
+                       if d.attrs.get("capability") and self.display(d) == "Stream"), None)
+        fields = n.attrs.get("capability_fields", n.attrs["fields"])
+        if stream is None or set(fields) != {"input", "output"}:
+            self.fail("E103", "Expected fields input, output", n)
+        for name in ("input", "output"):
+            self.expect_type(Ty(stream.value), self.expr(fields[name]), fields[name])
+        n.attrs["capability_fields"] = fields
+        n.attrs["fields"] = {}
+        return ty
+    def in_capability_module(self):
+        return self.current is not None and bool(self.current.attrs.get("capability_module"))
     def check_private_construction(self, declaration, node):
+        if declaration.attrs.get("capability") and not self.in_capability_module() \
+                and self.capability_type(Ty(declaration.value)):
+            self.fail("E141", f"{self.display(declaration)} is a host capability and cannot be constructed outside core.host", node,
+                      "Capabilities descend from the Host argument of main.")
+        if declaration.kind == "context" and declaration.attrs.get("intrinsic") and not self.in_capability_module():
+            self.warnings.append(Diagnostic("W140", "The IO {} literal is deprecated", node.token,
+                                            "Take fn main(host: Host) and bind with IO = stdio(host)."))
         if declaration.kind == "type" and any(f.attrs.get("private") for f in declaration.children) \
                 and not self.same_module(declaration):
             self.fail("E206", f"{self.display(declaration)} has private fields and cannot be constructed here", node,
@@ -1167,6 +1211,9 @@ class Checker:
         Strings, views, errors, contexts, ByteBuf and recursive nominal types are not storable.
         The traversal is iterative, so graph depth never consumes host stack.
         """
+        if node is not None and self.capability_type(element):
+            self.fail("E144", "Host capabilities cannot be stored in element storage", node,
+                      "Keep capabilities in locals, parameters and record fields.")
         info = self._storable(element, node)
         if info is None:
             return None
@@ -1511,6 +1558,14 @@ class Checker:
                         self.scopes[0][p.value] = Binding(p.attrs["type"], p.attrs["mutable"],
                             bool(p.attrs.get("readonly") and self.owns_value(p.attrs["type"])))
                     self.valid_type(self.ret, n, allow_slice=True)
+                    if n.attrs.get("export") and n.attrs.get("module_id", 0) == 0 and not self.in_capability_module():
+                        for p in params:
+                            if self.capability_type(p.attrs["type"]):
+                                self.fail("E143", "A host capability cannot be a parameter of a public export", p,
+                                          "Only main receives a Host; export a scalar adapter.")
+                        if self.capability_type(self.ret):
+                            self.fail("E144", "A host capability cannot escape through a public export", n,
+                                      "Keep capabilities in locals, parameters and record fields.")
                     if self.ret.name in ALLOCATOR_TYPES:
                         self.fail("E172", "Arena cannot be returned", n)
                     self.c_boundary = False
@@ -1848,6 +1903,8 @@ class Checker:
             if decl is not None and decl.kind == "enum": self.fail("E190", "Construct enums with Enum.Variant(payload)",n)
             if decl is None: self.fail("E102", f"Unknown record {n.value}", n)
             self.check_private_construction(decl, n)
+            if decl.kind == "context" and decl.attrs.get("intrinsic") and self.in_capability_module():
+                return self.io_literal(n, ty)
             fields = n.attrs["fields"]
             expected = {f.value for f in decl.children}
             if set(fields) != expected: self.fail("E103", f"Expected fields {', '.join(sorted(expected))}", n)
@@ -1928,6 +1985,8 @@ class Checker:
                 self.fail("E377", f"Cannot cast {source} to {target}: pointers and functions do not convert", n,
                           "Pass a callback with c.function_of(name); carry data through a MutPtr(Opaque) user-data parameter.")
             self.valid_type(target, n)
+            if self.capability_type(source) or self.capability_type(target):
+                self.fail("E141", "Host capabilities cannot be cast", n)
             if is_id(target) or (is_id(source) and not n.attrs.get("id_index")):
                 self.fail("E249", "An Id is not a number: use id_index to read it; only slab_push creates one", n)
             if n.attrs.get("raw_address"):
@@ -1970,6 +2029,8 @@ class Checker:
                 self.expect_type(at.elem, bt, b); return at.elem
             if n.value in {"==", "!="} and any(borrowed_type(t) for t in (at, bt)):
                 self.fail('E172', 'Borrowed descriptors have no equality or identity operation; inspect their pointees', n)
+            if n.value in {"==", "!="} and not self.in_capability_module() and any(self.capability_type(ty) for ty in (at, bt)):
+                self.fail("E141", "Host capabilities cannot be compared outside core.host", n)
             if n.value in {"==", "!="} and any(self.exposes_private(ty) for ty in (at, bt)):
                 self.fail("E206", "Cannot compare values that expose another module's private fields", n)
             if n.value in {"==", "!="} and any(
