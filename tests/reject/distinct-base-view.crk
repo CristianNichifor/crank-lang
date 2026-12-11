@@ -1,0 +1,4 @@
+// expect: E402
+distinct type Name = []u8
+
+fn main() { print(1) }

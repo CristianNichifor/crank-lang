@@ -1,0 +1,6 @@
+// expect: E400
+distinct type UserId = u64
+
+fn user(raw: u64) -> UserId { return raw }
+
+fn main() { print(UserId.unwrap(user(1))) }

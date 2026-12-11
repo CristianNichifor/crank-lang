@@ -1,0 +1,4 @@
+// expect: E403
+export distinct type UserId = u64 { base_mut }
+
+fn main() { print(UserId.unwrap(UserId.wrap(1))) }

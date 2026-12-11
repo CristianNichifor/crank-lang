@@ -1,0 +1,7 @@
+// expect: E401
+import ids.{Ticket, ticket}
+
+fn main() {
+    let forged = Ticket.wrap(99)
+    print(Ticket.unwrap(forged) + Ticket.unwrap(ticket(1)))
+}

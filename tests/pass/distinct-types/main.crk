@@ -1,0 +1,55 @@
+import ids.{UserId, Ticket, Packet, ticket, redeem, packet}
+
+distinct type Meters = f64
+distinct type Celsius = i32
+type Point { x: i32, y: i32 }
+distinct type Spot = Point
+type Box(comptime T: Type) { value: T }
+
+fn same(comptime T: Type, x: T) -> T { return x }
+
+fn next(id: UserId) -> UserId { return UserId.wrap(UserId.unwrap(id) + 1) }
+fn head(bytes: ref Buffer(u8)) -> u8 { return bytes[0] }
+fn first(p: ref Packet) -> u8 { return head(Packet.base(ref p)) }
+fn total(ids: []UserId) -> u64 {
+    mut sum: u64 = 0
+    for id in ids { sum = sum + UserId.unwrap(id) }
+    return sum
+}
+fn colder(t: Celsius) -> Celsius { return Celsius.wrap(Celsius.unwrap(t) - 5) }
+
+fn run() -> !u64 {
+    mut ids = try buffer(UserId, 3)
+    ids[0] = UserId.wrap(40)
+    ids[1] = next(ids[0])
+    ids[2] = UserId.wrap(100)
+    let p = try packet(4, 9)
+    return total(ids[0..]) + redeem(ticket(2)) + (first(ref p) as u64)
+}
+
+fn main() {
+    let sum = run() catch 0
+    print(sum)
+    print(Meters.unwrap(Meters.wrap(1.25)) * 4.0)
+    print(Celsius.unwrap(colder(Celsius.wrap(-3))))
+    let boxed = Box(UserId) { value: same(UserId, UserId.wrap(5)) }
+    let spot = Spot.wrap(Point { x: 3, y: 4 })
+    print(UserId.unwrap(boxed.value) + (Spot.unwrap(spot).x as u64))
+}
+
+test "operations erase to the base value" {
+    assert_eq(UserId.unwrap(next(UserId.wrap(1))), 2)
+    assert_eq(redeem(ticket(1)), 31)
+    assert_eq(Celsius.unwrap(colder(Celsius.wrap(0))), -5)
+}
+
+fn first_of_new(fill: u8) -> !u8 {
+    let p = try packet(2, fill)
+    return first(ref p)
+}
+
+test "an owning base keeps its cleanup" {
+    let before = live_allocations()
+    assert_eq(first_of_new(5) catch 0, 5)
+    assert_eq(live_allocations(), before)
+}

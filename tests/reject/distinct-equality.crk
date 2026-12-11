@@ -1,0 +1,8 @@
+// expect: E404
+distinct type UserId = u64
+
+fn main() {
+    let a = UserId.wrap(1)
+    let b = UserId.wrap(1)
+    print(a == b)
+}

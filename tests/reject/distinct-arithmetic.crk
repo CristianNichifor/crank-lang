@@ -1,0 +1,8 @@
+// expect: E404
+distinct type Meters = f64
+
+fn main() {
+    let a = Meters.wrap(1.0)
+    let b = Meters.wrap(2.0)
+    print(Meters.unwrap(a + b))
+}

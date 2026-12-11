@@ -345,6 +345,8 @@ class ModuleLoader:
         self.type_operands = {}
         self.runtime_arity = {}
         self.enums = set()
+        # Distinct type names: Name.wrap(x) is a type operation, not a method call.
+        self.distinct_types = set()
         # path -> source text for entries that are not files (compile_source).
         self.inline_sources = {}
         self._entry = None
@@ -571,6 +573,8 @@ class ModuleLoader:
                 self.runtime_arity[renamed[name]] = sum(not p.attrs["comptime"] for p in node.attrs["params"])
             elif node.kind == "enum":
                 self.enums.add(renamed[name])
+            elif node.attrs.get("distinct"):
+                self.distinct_types.add(renamed[name])
         self.modules[path] = public
         self.active.append(path)
         imported = {}; constant_imports = {}; alias_imports = {}
@@ -752,6 +756,8 @@ class ModuleLoader:
                     head = owner.children[0] if owner.kind == "call" else owner
                     if head.kind == "name" and mapping.get(head.value, head.value) in self.enums:
                         check_applied_operand(owner, parameters)
+                    elif head.kind == "name" and mapping.get(head.value, head.value) in self.distinct_types:
+                        pass  # Name.wrap, unwrap and base are checked by distinct_types
                     elif head.kind == "name" and head.value == "task" and "task" not in mapping:
                         pass  # task.scope, task.join and the other task forms are built in, not module functions
                     else:

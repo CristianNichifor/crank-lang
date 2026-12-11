@@ -1,0 +1,7 @@
+// expect: E400
+distinct type Meters = f64
+
+fn main() {
+    let d: Meters = 3.0
+    print(Meters.unwrap(d))
+}
