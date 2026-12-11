@@ -91,6 +91,9 @@ def mark_unused_names(body):
         lambda m: m.group(1) + (" __attribute__((unused))" if counts[m.group(1)] == 1 else ""), signature)
     return signature + newline + rest
 
+ALWAYS_INLINE = "static inline __attribute__((always_inline)) "
+
+
 class CBackend(NativeBoundsFacts):
     # --memory-limit in bytes; build() sets it before generate().
     memory_limit = None
@@ -309,9 +312,14 @@ class CBackend(NativeBoundsFacts):
         if cap: params.append(f"{self.ctype(Ty(cap))} *u_context __attribute__((unused))")
         linkage = "" if fn.value in self.external_functions else "static inline __attribute__((unused)) "
         if linkage and self.grows_storage(fn): linkage += "__attribute__((noinline)) "
+        elif linkage and self.small_fallible_leaf(fn):
+            # Inlined, the caller's try tests the callee's own failure
+            # condition, and no status word or error slot is written.
+            linkage = ALWAYS_INLINE + "__attribute__((unused)) "
         elif linkage and self.borrowed_lookup(fn): linkage += "UNI_LOOKUP "
         result = self.ctype(fn.attrs['return'])
-        if fn.value in self.internal_results: result = f"UNI_IRES({result})"
+        if fn.value in self.internal_results:
+            result = f"UNI_IRES({result})"
         return f"{linkage}{result} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
     # IR nodes of the largest borrowed lookup that is always inlined.
     LOOKUP_NODES = 96
@@ -438,12 +446,30 @@ class CBackend(NativeBoundsFacts):
             from arena_provenance import walk
             cache[fn.value] = any(n.kind == "call" and self.ir.call_parts(n)[0] == "buffer_grow" for n in walk(fn))
         return cache[fn.value]
+    SMALL_LEAF_NODES = 32
+    def small_fallible_leaf(self, fn):
+        """A fallible function calling no program function, with a small body."""
+        if fn.attrs["return"].name != "error": return False
+        count, pending = 0, list(fn.children)
+        while pending:
+            node = pending.pop()
+            if not hasattr(node, "kind"): continue
+            count += 1
+            if count > self.SMALL_LEAF_NODES: return False
+            if node.kind == "call" and self.ir.call_parts(node)[0] in self.ir.functions: return False
+            pending.extend(node.children)
+            for value in node.attrs.values():
+                if isinstance(value, (list, tuple)): pending.extend(value)
+                elif hasattr(value, "kind") and hasattr(value, "children"): pending.append(value)
+        return True
     def internal_call(self, name, call):
         if name not in self.internal_results: return call
         ty = self.ir.functions[name].attrs["return"]
         return f"UNI_IUNPACK({self.ctype(ty)}, {self.ctype(Ty('u8') if ty.elem == VOID else ty.elem)}, {call})"
     def returned(self, value):
-        return f"UNI_IPACK({self.ctype(self.return_type)}, {value})" if self.internal_result else value
+        if not self.internal_result: return value
+        macro = "UNI_IPACK"
+        return f"{macro}({self.ctype(self.return_type)}, {value})"
     def below(self, index, bound):
         """Loop condition; a zero-length array loop never runs, and i<0 on
         an unsigned index draws -Wtype-limits."""
@@ -2301,7 +2327,10 @@ class CBackend(NativeBoundsFacts):
             thunks, end, text = text.rpartition(TASK_THUNK_END + "\n")
             return thunks + end + function_linkage(fn, text)
         def function_linkage(fn, text):
-            text = text.removeprefix("static inline ").removeprefix("static ")
+            # Only a unit-local copy can be forced inline; a symbol another
+            # unit links against keeps an ordinary definition.
+            forced = text.startswith(ALWAYS_INLINE)
+            text = text.removeprefix(ALWAYS_INLINE).removeprefix("static inline ").removeprefix("static ")
             if fn.value in header_inline:
                 return "static inline " + text
             if fn.value in self.external_functions:
@@ -2309,7 +2338,7 @@ class CBackend(NativeBoundsFacts):
             if fn.value in shared:
                 single = "UNI_SINGLE_CALL " if fn.value in self.single_call_functions() else ""
                 return single + '__attribute__((visibility("hidden"))) ' + text
-            return "static " + text
+            return (ALWAYS_INLINE if forced else "static ") + text
         # The common header declares only the shared functions the prelude
         # itself names. Every unit declares the shared functions it defines or
         # calls, so adding or changing a shared function's signature changes
