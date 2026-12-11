@@ -105,15 +105,20 @@ def trap_if(condition):
     return condition + OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"]
 
 
-def address_taken_bindings(fn, ir):
-    """Find named places whose address is requested anywhere in this function."""
+def address_taken_bindings(fn, ir, persistent=False):
+    """Find named places whose address is requested anywhere in this function.
+
+    With `persistent`, a place lent with `mut` straight to a call is left out:
+    the callee cannot keep the address, and the lend itself counts as a write
+    to the index facts (bounds_facts.may_write_wide)."""
     taken = set()
-    pending = list(fn.children)
+    pending = [(child, None) for child in fn.children]
     while pending:
-        node = pending.pop()
+        node, parent = pending.pop()
         if node.kind == "prefix" and node.value in {"mut", "move", "ref"}:
             target = node.children[0]
-            if target.kind == "name" and "binding" in target.attrs:
+            lent = persistent and node.value == "mut" and parent is not None and parent.kind == "call"
+            if target.kind == "name" and "binding" in target.attrs and not lent:
                 taken.add(target.attrs["binding"])
         if node.kind == "call":
             callee, args = ir.call_parts(node)
@@ -122,9 +127,9 @@ def address_taken_bindings(fn, ir):
                 for parameter, argument in zip(function.attrs['params'], args):
                     if parameter.attrs.get('readonly') and argument.kind == 'name' and 'binding' in argument.attrs:
                         taken.add(argument.attrs['binding'])
-        pending.extend(expression_children(node))
-        pending.extend(node.attrs.get("body", ()))
-        pending.extend(node.attrs.get("else", ()))
+        pending.extend((child, node) for child in expression_children(node))
+        pending.extend((child, node) for child in node.attrs.get("body", ()))
+        pending.extend((child, node) for child in node.attrs.get("else", ()))
     return taken
 
 
@@ -282,6 +287,8 @@ class MemoryEmitter(FunctionEmitter):
         # env holds either a Wasm local index or bytecode for a memory address.
         # Both survive the shallow environment snapshot used by deferred calls.
         self.address_taken = address_taken_bindings(fn, backend.ir)
+        # Bindings no index fact may rest on (see address_taken_bindings).
+        self.fact_blockers = address_taken_bindings(fn, backend.ir, persistent=True)
         self.slice_fields = {}
         # (slice, index, k) triples with `index + k` known below the length,
         # and lets bound to `slice.len - index`.
@@ -1749,7 +1756,7 @@ class MemoryEmitter(FunctionEmitter):
         return self.expr(actual)
 
     def may_write_index(self, node, binding):
-        return may_write_index(node, binding, self.address_taken)
+        return may_write_index(node, binding, self.fact_blockers)
 
     def result_below_parameters(self, call):
         """Parameter positions whose length bounds the result of `call` (see bounds_facts)."""
@@ -1769,7 +1776,7 @@ class MemoryEmitter(FunctionEmitter):
         # `i + k < len` holds and a length fits its type, so the step cannot
         # overflow (see bounds_facts.exact_step).
         self.exact_step = n if exact_step(n, self.proven) else None
-        stepped = stepped_facts(n, self.proven, self.address_taken)
+        stepped = stepped_facts(n, self.proven, self.fact_blockers)
         outer_sure, outer_learned = self.__dict__.get("sure_indexes", set()), self.__dict__.get("learned", set())
         self.sure_indexes = sure_indexes(n)
         self.learned = set()
@@ -1855,7 +1862,7 @@ class MemoryEmitter(FunctionEmitter):
         A literal index below the size, or a usize `i` or `i + k` that a
         fact `i < limit` keeps below it (see bounds_facts.array_index_proven).
         """
-        if not array_index_proven(self.proven, index, size, self.address_taken):
+        if not array_index_proven(self.proven, index, size, self.fact_blockers):
             return None
         if index.kind == "literal":
             return self.index_value(index)
