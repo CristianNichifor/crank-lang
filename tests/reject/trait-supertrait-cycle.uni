@@ -1,0 +1,4 @@
+// expect: E230
+trait First: Second { fn first(self: ref Self) -> bool }
+trait Second: First { fn second(self: ref Self) -> bool }
+fn main() {}

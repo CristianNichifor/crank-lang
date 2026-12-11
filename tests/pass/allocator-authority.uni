@@ -1,23 +1,23 @@
-fn storage(comptime T:Type,p:mut Allocator,n:usize)->!Buffer(T) {return allocator_reserve(mut p,T,n)}
-        fn use(p:mut Allocator)->!i32 {
-            mut b=try storage(u8,mut p,0) assert_eq(buffer_capacity(b),0)
-            try buffer_grow(mut b,1) try buffer_push(mut b,43 as u8)
-            return (try buffer_pop(mut b)) as i32
-        }
-fn work()->!i32 {
+fn storage(comptime T: Type, p: mut Allocator, n: usize) -> !Buffer(T) {return allocator_reserve(mut p, T, n)}
+fn use(p: mut Allocator) -> !i32 {
+    mut b = try storage(u8, mut p, 0) assert_eq(buffer_capacity(b), 0)
+    try buffer_grow(mut b, 1) try buffer_push(mut b, 43 as u8)
+    return (try buffer_pop(mut b)) as i32
+}
+fn work() -> !i32 {
 
-            mut heap=system_allocator() assert_eq(live_allocations(),0)
-            assert_eq(try use(mut heap),43) assert_eq(live_allocations(),0)
-            mut arena=try arena(256) assert_eq(try use(mut arena),43)
-            assert_eq(arena_remaining(mut arena),208)
-            mut raw=[128]u8{85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85,85} mut fixed=try arena_from_slice(mut raw)
-            assert_eq(try use(mut fixed),43) assert_eq(arena_remaining(mut fixed),80)
-            mut i:usize=0 while i<128 {
-        if i<48 {assert_eq(raw[i],0 as u8)} else {assert_eq(raw[i],85 as u8)}
-        i+=1
+    mut heap = system_allocator() assert_eq(live_allocations(), 0)
+    assert_eq(try use(mut heap), 43) assert_eq(live_allocations(), 0)
+    mut arena = try arena(256) assert_eq(try use(mut arena), 43)
+    assert_eq(arena_remaining(mut arena), 208)
+    mut raw = [128]u8 {85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85} mut fixed = try arena_from_slice(mut raw)
+    assert_eq(try use(mut fixed), 43) assert_eq(arena_remaining(mut fixed), 80)
+    mut i: usize = 0 while i < 128 {
+        if i < 48 {assert_eq(raw[i], 0 as u8)} else {assert_eq(raw[i], 85 as u8)}
+        i += 1
     } return 43
 }
-export fn probe()->i32 {let n=work() catch -1 assert_eq(live_allocations(),0) return n}
+export fn probe() -> i32 {let n = work() catch -1 assert_eq(live_allocations(), 0) return n}
 
-fn main(){print(probe())}
-test "explicit allocators preserve their provider"{assert_eq(probe(),43)}
+fn main() {print(probe())}
+test "explicit allocators preserve their provider" {assert_eq(probe(), 43)}

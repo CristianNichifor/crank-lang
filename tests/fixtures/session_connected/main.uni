@@ -7,7 +7,7 @@ fn identity(comptime T: Type, value: T) -> T {
 
 fn score(x: i32) -> i32 {
     let n = identity(i32, x)
-    return n+1
+    return n + 1
 }
 
 fn owner(seed: i32) -> !i32 {

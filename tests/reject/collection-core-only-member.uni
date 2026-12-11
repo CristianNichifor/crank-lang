@@ -1,0 +1,5 @@
+// expect: E204
+import "core:text"
+fn main() -> !void {
+    let t = try text.copy_valid([1]u8 {65})
+}
