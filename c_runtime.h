@@ -391,32 +391,12 @@ static __attribute__((unused)) int uni_error_output(const uni_u8 *data, uni_u32 
 }
 #endif
 /* Native first slab covers typical inputs in one lazily mapped block, so
-   growth rarely happens and never faults in pages the input never reaches. Wasm
+   growth neither copies nor faults in pages the input never reaches. Wasm
    memory only grows, so it keeps the small first slab. */
 #ifdef __wasm__
 #define UNI_INPUT_FIRST_SLAB 4096ULL
 #else
 #define UNI_INPUT_FIRST_SLAB (1024ULL * 1024ULL)
-#endif
-/* Grows a buffer, keeping its first used bytes; ptr stays valid on failure.
-   Plain native builds use realloc, which glibc serves with mremap for large
-   blocks: no copy and no page faults on pages already read. The Wasm and
-   profiled and arena allocators have no resize, so they copy. */
-#if !defined(__wasm__) && !defined(UNI_ALLOC_PROFILE) && !defined(UNI_ARENA_OWNED_BACKING)
-static void *uni_reallocate(void *ptr, uni_u64 used, uni_u64 bytes) {
-    (void)used;
-    if (!ptr) return uni_allocate(bytes);
-    if (!bytes || bytes > UNI_ALLOCATION_LIMIT) return 0;
-    return realloc(ptr, (size_t)bytes);
-}
-#else
-static void *uni_reallocate(void *ptr, uni_u64 used, uni_u64 bytes) {
-    uni_u8 *fresh=uni_allocate(bytes);
-    if (!fresh) return 0;
-    for (uni_u64 i=0;i<used;++i) fresh[i]=((const uni_u8 *)ptr)[i];
-    uni_release(ptr);
-    return fresh;
-}
 #endif
 /* One read-all loop for every input source. A macro rather than a function
    pointer so the stdin path compiles to the same code at every optimization
@@ -434,9 +414,10 @@ static void *uni_reallocate(void *ptr, uni_u64 used, uni_u64 bytes) {
                 uni_release(data); \
                 return count<0 ? (uni_str){"input read failed",17} : (uni_str){"allocation failed",17}; \
             } \
-            uni_u8 *fresh=uni_reallocate(data,used,next); \
+            uni_u8 *fresh=uni_allocate(next); \
             if (!fresh) { uni_release(data); return (uni_str){"allocation failed",17}; } \
-            data=fresh; capacity=next; \
+            for (uni_u64 i=0;i<used;++i) fresh[i]=data[i]; \
+            uni_release(data); data=fresh; capacity=next; \
         } \
         int count=READ(data+used,(uni_u32)(capacity-used)); \
         if (count<0) { uni_release(data); return (uni_str){"input read failed",17}; } \

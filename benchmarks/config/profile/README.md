@@ -48,10 +48,9 @@ unmodified program time. Generator notes state the exact boundaries.
 
 Unified allocation requests can include rejected zero/oversized requests;
 `malloc_calls` counts calls after that guard. C records malloc and realloc
-separately; Unified native input growth calls realloc and counts it as an
-allocation request and malloc call. Explicit copy-request bytes exclude
-compiler-generated moves and libc-internal realloc copies; zero explicit input
-copy in either program does not mean zero actual bytes moved. Zero-copy ByteBuf finish should not be inferred to allocate
+separately. Explicit copy-request bytes exclude compiler-generated moves and
+libc-internal realloc copies; zero explicit input copy in C does not mean zero
+actual bytes moved. Zero-copy ByteBuf finish should not be inferred to allocate
 again simply because its result is a Buffer.
 
 Both Wasm backends use custom allocation here. Clang Wasm's implementation in
