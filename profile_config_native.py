@@ -89,6 +89,9 @@ def add_before(source, anchor, statement):
     if start and source[start - 1] != "\n":
         raise ValueError("Expected a complete generated C line")
     indent = re.match(" *", anchor[0])[0]
+    # Inside a multi-line macro, the inserted line must continue it.
+    if source[start:source.index("\n", start)].endswith("\\"):
+        statement += " \\"
     return start, start, indent + statement + "\n"
 
 

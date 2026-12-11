@@ -1,5 +1,5 @@
 // expect: E172
-import core.pool.{Pool,Handle,new,insert,get_ref,remove}
+import core.pool.{Pool, Handle, new, insert, get_ref, remove}
 
 fn attempt(pool: mut Pool(i32), handle: Handle) -> !void {
     let value = try remove(i32, mut pool, handle)

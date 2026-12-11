@@ -1,0 +1,216 @@
+"""uni.py fix-imports: rewrite selective core.* imports into qualified collection imports.
+
+`import core.text.{Text,len}` becomes `import "core:text"`, every use of a selected
+name is qualified (text.Text, text.len(value)) and value.len() calls of a
+selected function become text.len(value). A file is rewritten only when the
+rewritten program lowers to the same IR; otherwise the tool refuses it.
+"""
+from pathlib import Path
+import hashlib
+import json
+
+from frontend import Parser, Fault
+from modules import _SELECTIVE_IMPORT, _COLLECTION_IMPORT, bundled_core, resolve_import, compile_path
+
+_TRIVIA = frozenset({"ws", "space", "whitespace", "comment", "newline", "nl", "eof"})
+_OPENERS = {")": "(", "]": "["}
+
+
+class Refusal(Exception):
+    """A file the tool will not rewrite; the message says why."""
+
+
+def _significant(tokens):
+    return [t for t in tokens if t.kind not in _TRIVIA and t.text.strip()]
+
+
+def _receiver_start(tokens, index):
+    """Index of the first token of the postfix expression that ends at tokens[index]."""
+    while True:
+        token = tokens[index]
+        if token.text in _OPENERS:
+            depth, opener = 0, _OPENERS[token.text]
+            while index >= 0:
+                if tokens[index].text == token.text: depth += 1
+                elif tokens[index].text == opener:
+                    depth -= 1
+                    if depth == 0: break
+                index -= 1
+            if index < 0: return None
+            before = tokens[index - 1] if index else None
+            if before is not None and (before.kind == "id" or before.text in _OPENERS):
+                index -= 1
+                continue
+            return index
+        if token.kind not in {"id", "int", "number", "string", "str", "float", "char"}:
+            return None
+        if index >= 2 and tokens[index - 1].text == ".":
+            index -= 2
+            continue
+        return index
+
+
+def rewrite_source(source, path):
+    """Return the rewritten text of one file (the same text when nothing is selective)."""
+    path = Path(path).resolve()
+    if bundled_core(path):
+        return source  # Bundled modules import each other selectively until they move.
+    parser = Parser(source, file=str(path))
+    program = parser.program()
+    if parser.diagnostics:
+        raise Refusal(f"does not parse ({parser.diagnostics[0].code})")
+    tokens = _significant(parser.lossless)
+    position = {id(t): i for i, t in enumerate(tokens)}
+    by_start = {t.start: i for i, t in enumerate(tokens)}
+    edits = []      # (start, end, replacement, priority)
+    owner = {}      # selected name -> module path within core:
+    spans = {}      # module path -> [(first token index, last token index)]
+    bound = {}      # module path -> namespace of an existing collection import
+    import_tokens = set()
+    for node in program.children:
+        if node.kind != "import": continue
+        first = by_start[node.token.start]
+        last = first
+        collection = _COLLECTION_IMPORT.fullmatch(node.value)
+        if collection:
+            while tokens[last].kind not in {"string", "str"} and not tokens[last].text.startswith('"'): last += 1
+            if last + 2 < len(tokens) and tokens[last + 1].text == "as": last += 2
+            import_tokens.update(range(first, last + 1))
+            if collection.group(1) == "core":
+                bound.setdefault(collection.group(2), collection.group(3) or collection.group(2).rsplit("/", 1)[-1])
+            continue
+        while tokens[last].text != "}": last += 1
+        import_tokens.update(range(first, last + 1))
+        match = _SELECTIVE_IMPORT.fullmatch(node.value)
+        if not match or not match.group(1).startswith("core."): continue
+        module_name, names = match.group(1), match.group(2).split(",")
+        if not bundled_core(resolve_import(path, module_name)): continue
+        module_path = module_name.removeprefix("core.").replace(".", "/")
+        spans.setdefault(module_path, []).append((first, last))
+        for name in names:
+            if owner.setdefault(name, module_path) != module_path:
+                raise Refusal(f"{name} is selected from both core:{owner[name]} and core:{module_path}")
+    if not spans:
+        return source
+    used = {t.text for i, t in enumerate(tokens)
+            if t.kind == "id" and i not in import_tokens and (i == 0 or tokens[i - 1].text != ".")}
+    taken = set(bound.values())
+    namespace = {}
+    for module_path in spans:
+        if module_path in bound:
+            namespace[module_path] = bound[module_path]
+            continue
+        natural = module_path.rsplit("/", 1)[-1]
+        for candidate in (natural, "core_" + natural):
+            if candidate not in used and candidate not in taken: break
+        else:
+            raise Refusal(f"both {natural} and core_{natural} are already names in this file; "
+                          f'rename one, then import "core:{module_path}"')
+        namespace[module_path] = candidate
+        taken.add(candidate)
+    for module_path, module_spans in spans.items():
+        spelling = f'import "core:{module_path}"'
+        if namespace[module_path] != module_path.rsplit("/", 1)[-1]:
+            spelling += " as " + namespace[module_path]
+        for number, (first, last) in enumerate(module_spans):
+            keep = number == 0 and module_path not in bound
+            edits.append((tokens[first].start, tokens[last].end, spelling if keep else "", 0))
+    for index, token in enumerate(tokens):
+        if token.kind != "id" or token.text not in owner or index in import_tokens: continue
+        prefix = namespace[owner[token.text]] + "."
+        before = tokens[index - 1].text if index else ""
+        after = tokens[index + 1].text if index + 1 < len(tokens) else ""
+        if before == ".":
+            if after != "(": continue  # A field read that happens to share the name.
+            start = _receiver_start(tokens, index - 2)
+            if start is None:
+                raise Refusal(f"line {token.line}: cannot find the receiver of .{token.text}(...)")
+            if tokens[start].kind == "id" and tokens[start].text[:1].isupper() and start == index - 2:
+                continue  # Enum.variant(...) constructor.
+            empty = tokens[index + 2].text == ")"
+            edits.append((tokens[start].start, tokens[start].start, f"{prefix}{token.text}(", -index))
+            edits.append((tokens[index - 1].start, tokens[index + 1].end, "" if empty else ", ", 0))
+        elif after == ":" and before in {"{", ","}:
+            continue  # A field label.
+        else:
+            edits.append((token.start, token.start, prefix, 1))
+    edits.sort(key=lambda edit: (edit[0], edit[1] != edit[0], edit[3]))
+    out, cursor = [], 0
+    for start, end, text, _ in edits:
+        if start < cursor: raise Refusal("overlapping rewrites")
+        out.append(source[cursor:start]); out.append(text)
+        cursor = end
+    out.append(source[cursor:])
+    return "".join(out)
+
+
+def _without_offsets(value):
+    """The IR dump minus byte offsets and columns, which a rewrite moves; lines stay."""
+    if isinstance(value, dict):
+        return {key: _without_offsets(item) for key, item in value.items()
+                if key not in {"start", "end", "column"}}
+    if isinstance(value, list):
+        return [_without_offsets(item) for item in value]
+    return value
+
+
+def ir_sha256(path):
+    """Hash of the lowered IR of the program at path, source offsets excluded.
+
+    Raises Refusal when the program does not compile."""
+    from ir import lower
+    try:
+        _, checker, diagnostics, _ = compile_path(path)
+        if diagnostics:
+            raise Refusal(f"does not compile ({diagnostics[0].code}: {diagnostics[0].message})")
+        dump = lower(checker).dump()
+    except Fault as fault:
+        raise Refusal(f"does not compile ({fault.diagnostic.code}: {fault.diagnostic.message})") from None
+    return hashlib.sha256(json.dumps(_without_offsets(dump), sort_keys=True, default=str).encode()).hexdigest()
+
+
+def fix_file(path, *, check=False):
+    """Rewrite one file. Returns "unchanged", "would rewrite" or "rewritten"; raises Refusal."""
+    path = Path(path)
+    source = path.read_text()
+    rewritten = rewrite_source(source, path)
+    if rewritten == source: return "unchanged"
+    if check: return "would rewrite"
+    before = ir_sha256(path)
+    path.write_text(rewritten)
+    try:
+        after = ir_sha256(path)
+        if after != before: raise Refusal("the rewritten program lowers to different IR")
+        if rewrite_source(rewritten, path) != rewritten: raise Refusal("the rewrite is not idempotent")
+    except Refusal as refusal:
+        path.write_text(source)
+        raise Refusal(f"{refusal}; file left unchanged") from None
+    except BaseException:
+        path.write_text(source)
+        raise
+    return "rewritten"
+
+
+def fix_imports(paths, *, check=False, out=print):
+    """Rewrite every .uni file under paths. Exit status: 0 clean, 1 pending (--check), 2 refused."""
+    files = []
+    for item in paths or ["."]:
+        item = Path(item)
+        files.extend(sorted(item.rglob("*.uni")) if item.is_dir() else [item])
+    pending = refused = 0
+    for file in files:
+        try:
+            status = fix_file(file, check=check)
+        except Refusal as refusal:
+            refused += 1
+            out(f"refused: {file}: {refusal}")
+            continue
+        except (OSError, UnicodeDecodeError) as error:
+            refused += 1
+            out(f"refused: {file}: {error}")
+            continue
+        if status != "unchanged":
+            pending += 1
+            out(f"{status}: {file}")
+    out(f"{len(files)} file(s): {pending} {'to rewrite' if check else 'rewritten'}, {refused} refused")
+    return 2 if refused else (1 if check and pending else 0)
