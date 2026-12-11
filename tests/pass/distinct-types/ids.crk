@@ -1,0 +1,16 @@
+export distinct type UserId = u64 { wrap, unwrap }
+export distinct type Ticket = u64
+export distinct type Packet = Buffer(u8) { base }
+
+export fn ticket(seed: u64) -> Ticket { return Ticket.wrap(seed * 31) }
+export fn redeem(t: Ticket) -> u64 { return Ticket.unwrap(t) }
+
+export fn packet(length: usize, fill: u8) -> !Packet {
+    mut bytes = try buffer(u8, length)
+    mut i: usize = 0
+    while i < length {
+        bytes[i] = fill
+        i += 1
+    }
+    return Packet.wrap(move bytes)
+}

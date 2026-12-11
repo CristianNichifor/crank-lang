@@ -1,0 +1,4 @@
+// expect: E403
+distinct type UserId = u64 { wrap }
+
+fn main() { print(UserId.unwrap(UserId.wrap(1))) }

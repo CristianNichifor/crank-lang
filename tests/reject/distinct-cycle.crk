@@ -1,0 +1,5 @@
+// expect: E709
+distinct type A = B
+distinct type B = A
+
+fn main() { print(1) }

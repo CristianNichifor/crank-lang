@@ -1,6 +1,9 @@
 # Distinct types: zero-cost nominal wrappers (design)
 
-Status: design only, 2026-12-11. Nothing here is implemented unless a
+Status: slice 1 implemented in distinct_types.py (SPEC.md, "Distinct
+types"), with the operation list and privacy rule W1-W2 of slice 2 and
+E405 for every print of a distinct value. Slices 2 (W4-W5, exports L3),
+3, 4 and 5 are design only. Elsewhere nothing here is implemented unless a
 "Today" paragraph says so with a file and line. Line numbers refer to
 branch `docs/status-2026-12-11` at 9b601f41.
 

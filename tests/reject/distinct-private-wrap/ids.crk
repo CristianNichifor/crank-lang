@@ -1,0 +1,3 @@
+export distinct type Ticket = u64 { unwrap }
+
+export fn ticket(seed: u64) -> Ticket { return Ticket.wrap(seed) }

@@ -1,0 +1,7 @@
+// expect: E400
+distinct type UserId = u64
+
+fn main() {
+    let id = UserId.wrap(7)
+    print(id as u64)
+}

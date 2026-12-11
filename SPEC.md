@@ -357,7 +357,42 @@ constant is required (an array length, another constant's initialiser) is E705.
 
 `type Name = Existing` is a transparent alias: it introduces no new type
 identity and is substituted wherever it is named. A cyclic alias is E709.
-Distinct types stay records with one private field.
+
+### Distinct types
+
+`distinct type Name = Base` declares a nominal type with the layout of
+`Base` (docs/DISTINCT-TYPES-DESIGN.md). `distinct` is a keyword only
+before `type`. `Name` and `Base` never convert implicitly: a mismatch
+at an argument, return, field, binding, element, `catch` fallback or
+success wrapping is E400, as is a literal given type `Name`, an `as` cast
+to or from `Name`, a record literal `Name { ... }`, and any mix of two
+distinct types over one base. The only conversions are three operations
+qualified by the type name:
+
+- `Name.wrap(v)` takes a `Base` and returns a `Name`;
+- `Name.unwrap(x)` takes a `Name` and returns its `Base`;
+- `Name.base(ref x)` borrows `x` read-only as `ref Base`.
+
+They are private to the declaring module unless an exported declaration
+lists them: `export distinct type Name = Base { wrap, unwrap, base }`.
+Listing `unwrap` also exports `base`. A call of an operation the module
+does not export is E401. A list on a declaration that is not exported, an
+unknown name in it, or `base_mut` is E403. The base may not be a view or
+`str`, an error union, a borrow, a function, a context or a capability
+token (E402); a cycle through bases is E709, as for aliases. Generic
+distinct types are not supported yet (E402).
+
+A distinct value inherits no operation of its base: arithmetic, bitwise,
+ordering, `==`, indexing, ranges, `for` iteration and `match` are E404.
+Printing it or comparing it with `assert_eq` is E405. Copying and
+ownership follow the base, so a distinct type over `Buffer(u8)` is an owner
+with the buffer's cleanup. A distinct type over a number is admitted where
+the number is, including `buffer(Name, n)`.
+
+The checker erases every distinct type to its base before IR lowering, and
+each operation lowers to its operand, so all four backends see the base
+type and its calling convention: a distinct `u64` stays a scalar in Direct
+Wasm. A program without a `distinct` declaration is unchanged.
 
 ## Enums and exhaustive matching
 

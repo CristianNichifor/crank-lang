@@ -1,0 +1,7 @@
+// expect: E400
+distinct type UserId = u64
+distinct type OrderId = u64
+
+fn owner(id: UserId) -> u64 { return UserId.unwrap(id) }
+
+fn main() { print(owner(OrderId.wrap(3))) }

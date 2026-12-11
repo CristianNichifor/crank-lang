@@ -1,0 +1,7 @@
+// expect: E404
+distinct type Row = [4]u8
+
+fn main() {
+    let row = Row.wrap([4]u8 {1, 2, 3, 4})
+    print(row[0])
+}

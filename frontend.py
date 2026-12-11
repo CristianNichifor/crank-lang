@@ -1065,6 +1065,9 @@ class Parser:
                 nodes.append(Node("error", e.diagnostic.token))
                 if self.pos == start: self.take()
                 while self.t.kind != "eof" and self.t.text not in {"fn", "extern", "export", "pub", "type", "enum", "context", "test", "module", "import", "keypolicy", "const", "trait", "impl"}: self.take()
+        if getattr(self, "distinct_seen", False):
+            from distinct_types import check_operation_lists
+            check_operation_lists(nodes, self.diagnostics)
         exports = {}
         if any(n.kind in _MODULE_CONSTANT_KINDS for n in nodes):
             nodes = resolve_aliases_and_constants(nodes, self.diagnostics, exports)
@@ -1122,6 +1125,9 @@ class Parser:
             self.expect(":"); ty = self.typ(); self.expect("=")
             value = self.expr(); self.accept(";")
             return Node("const", name, name.text, [value], {"type": ty})
+        if t.text == "distinct" and t.kind == "id" and self.t.text == "type":
+            from distinct_types import parse_declaration
+            return parse_declaration(self, t)
         if t.text in {"type", "context"}:
             name = self.ident().text
             if t.text == "type" and self.accept("="):
@@ -1623,6 +1629,9 @@ class Checker:
         # annotation(token, name, declarations) and
         # return_annotation(token, name, declarations); the compiler never does.
         self.index_sink = None
+        # Distinct type declarations by name (distinct_types.index); empty
+        # unless the program declares one, so the hooks below cost one test.
+        self.distinct = {}
     def fail(self, code, message, node, hint=""): raise Fault(code, message, node.token, hint)
     def index_declaration(self, name, binding, site):
         """Report a binding's declaring node to the index sink.
@@ -2070,6 +2079,18 @@ class Checker:
         if ty.name in {'array', 'buffer', 'slice'} and self.owns_value(ty.elem) and self.buffer_element_kind(ty.elem, site=node) is None:
             self.fail('E122', 'A view requires storable elements', node)
 
+    def type_name(self, ty):
+        return re.sub(r"\bm\d+__", "", str(ty))
+    def numeric_distinct(self, name):
+        """A distinct type that erases to a number is zero-initialised like one (C6)."""
+        from distinct_types import base_type
+        while name in self.distinct: name = base_type(self.distinct[name]).name
+        return name in NUMBERS
+    def reject_distinct_operand(self, ty, node, operation):
+        """A distinct type inherits no operator, indexing, iteration or match (E404)."""
+        if ty.name in self.distinct:
+            self.fail("E404", f"{operation} does not apply to distinct type {self.type_name(ty)}", node,
+                      "Unwrap the value in its declaring module, or give the type a function for it.")
     def compatible(self, want, got):
         if want == got: return True
         if want.name == "slice" and got.name in {"array", "slice", "buffer"}:
@@ -2161,6 +2182,11 @@ class Checker:
                 node.attrs["resolved"] = want
                 return
         if not self.compatible(want, got):
+            if self.distinct:
+                from distinct_types import conversion_hint
+                distinct_hint = conversion_hint(self, want, got)
+                if distinct_hint is not None:
+                    self.fail("E400", f"Expected {self.type_name(want)}, found {self.type_name(got)}", node, distinct_hint)
             hint = ("Use try or catch to handle this error union." if got.name == "error"
                     else "Pass a token from task.cancel_token or task.never_cancelled." if want == TASK_CANCEL
                     else "Use an explicit 'as' conversion if appropriate.")
@@ -2202,6 +2228,9 @@ class Checker:
                 else:
                     self.records[n.value] = n
                     if n.kind == "context": self.contexts[n.value] = n
+        if any(n.attrs.get("distinct") for n in self.records.values()):
+            import distinct_types
+            distinct_types.index(self)
         from traits import index
         index(self)
         from mut_returns import place_function
@@ -2407,6 +2436,9 @@ class Checker:
         for n in [n for n in self.program.children if n.attrs.get("instance_checked")]:
             self.program.children.remove(n)
             self.functions.pop(n.value, None)
+        if self.distinct and not self.diagnostics and not getattr(self, "escaping_probe", False):
+            import distinct_types
+            distinct_types.erase(self)
         return self.diagnostics
     def check_literal_match(self, n):
         info = n.attrs["literal_match"]; body = n.attrs["body"]; arms = info["arms"]
@@ -2751,6 +2783,7 @@ class Checker:
             borrowed = n.attrs.get("borrowed", False)
             if borrowed: self.borrow_place(source)
             ty = self.expr(source, projection_base=borrowed)
+            if self.distinct: self.reject_distinct_operand(ty, n, "match")
             declaration = self.nominal_declaration(ty, n)
             if not declaration or declaration.kind != "enum": self.fail("E190", "match requires an enum value",n)
             variants = {v.value:(i+1,v.attrs["type"]) for i,v in enumerate(declaration.children)}
@@ -2787,6 +2820,7 @@ class Checker:
             if n.value in self.integer_params or n.value in self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
             source = n.children[0]
             ty = self.expr(source, projection_base=True)
+            if self.distinct: self.reject_distinct_operand(ty, n, "for iteration")
             if ty.name not in {"array", "slice", "buffer"}:
                 from traits import lower_for
                 return lower_for(self, n, ty)
@@ -2943,6 +2977,9 @@ class Checker:
             decl = self.nominal_declaration(ty, n)
             if decl is not None and decl.kind == "enum": self.fail("E190", "Construct enums with Enum.Variant(payload)",n)
             if decl is None: self.fail("E102", f"Unknown record {n.value}", n)
+            if decl.attrs.get("distinct"):
+                self.fail("E400", f"{self.display(decl)} is a distinct type, not a record", n,
+                          f"Write {self.display(decl)}.wrap(value).")
             self.check_private_construction(decl, n)
             if self.index_sink is not None:
                 self.index_sink.reference(n.token, n.value, decl, None)
@@ -2996,6 +3033,7 @@ class Checker:
             self.fail("E107", f"Type {base} has no field {n.value}", n)
         if k == "slice":
             base = self.read_through(n.children[0], self.expr(n.children[0], readonly_slice=True), owning=True)
+            if self.distinct: self.reject_distinct_operand(base, n, "a range")
             if base.name not in {"array", "slice", "buffer"}: self.fail("E103", "A range requires an array, buffer, or view", n)
             if is_slab(base): self.fail("E243", "A Slab has no ranges: a view of its elements would let ids leave their slab unchecked", n)
             self.require_viewable(base, n)
@@ -3005,6 +3043,7 @@ class Checker:
         if k == "index":
             source = n.children[0]
             base = self.read_through(source, self.expr(source, projection_base=True), owning=True); idx = self.expr(n.children[1])
+            if self.distinct: self.reject_distinct_operand(base, n, "indexing")
             if base.name not in {"array", "slice", "buffer"}: self.fail("E103", "Indexing requires an array or slice", n)
             lowered = n.children[1].kind == "cast" and n.children[1].attrs.get("id_index")
             if is_slab(base):
@@ -3048,6 +3087,9 @@ class Checker:
                 self.fail("E377", f"Cannot cast {source} to {target}: pointers and functions do not convert", n,
                           "Pass a callback with c.function_of(name); carry data through a MutPtr(Opaque) user-data parameter.")
             self.valid_type(target, n)
+            if self.distinct and (source.name in self.distinct or target.name in self.distinct):
+                self.fail("E400", f"Cannot cast {self.type_name(source)} to {self.type_name(target)}: a distinct type does not convert", n,
+                          "Use the type's wrap and unwrap operations.")
             if self.capability_type(source) or self.capability_type(target):
                 self.fail("E141", "Host capabilities cannot be cast", n)
             if is_id(target) or (is_id(source) and not n.attrs.get("id_index")):
@@ -3082,6 +3124,7 @@ class Checker:
                 if self.ret.name != "error": self.fail("E151", "try requires an error-returning function", n, "Handle the error with catch, or declare an !T return type.")
                 return ty.elem
             ty = self.read_through(source, ty)
+            if self.distinct: self.reject_distinct_operand(ty, n, n.value)
             if n.value == "!": self.expect_type(BOOL, ty, n); return BOOL
             if ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Negation requires a number", n)
             return ty
@@ -3090,6 +3133,8 @@ class Checker:
             at = self.expr(a); bt = self.expr(b)
             if n.value != "catch":
                 at = self.read_through(a, at); bt = self.read_through(b, bt)
+                if self.distinct:
+                    self.reject_distinct_operand(at, n, n.value); self.reject_distinct_operand(bt, n, n.value)
             if n.value not in {"catch", "==", "!="} and (is_id(at) or is_id(bt)):
                 self.fail("E249", "An Id is not a number: use id_index to read it; only slab_push creates one", n)
             if n.value == "catch":
@@ -3449,6 +3494,10 @@ class Checker:
             if key != Ty("str"): self.expect_type(Ty("slice", Ty("u8")), key, args[1])
         return Ty("error", Ty("buffer", Ty("u8")))
     def call(self, n):
+        if self.distinct:
+            from distinct_types import operation, check_operation
+            found = operation(self, n)
+            if found is not None: return check_operation(self, n, *found)
         callee = n.children[0]
         if callee.kind == "name" and callee.value == "read_stdin" and len(n.children) == 2:
             # read_stdin(mut alloc): the caller's allocator owns the input.
@@ -3628,7 +3677,8 @@ class Checker:
             self.require_viewable(ty, n)
             return Ty("slice", ty.elem)
         if name == "buffer":
-            if len(args) != 2 or args[0].kind != "name" or (args[0].value not in NUMBERS and args[0].value not in self.generics):
+            if len(args) != 2 or args[0].kind != "name" or (args[0].value not in NUMBERS and args[0].value not in self.generics
+                                                            and not (self.distinct and self.numeric_distinct(args[0].value))):
                 self.fail("E108", "buffer expects a numeric type and a length", n)
             self.expect_type(Ty("usize"), self.expr(args[1]), args[1])
             return Ty("error", Ty("buffer", Ty(args[0].value)))
@@ -3833,6 +3883,12 @@ class Checker:
             if any(borrowed_type(t) for t in types):
                 self.fail('E172', 'Inspect a borrowed result before formatting or comparing it', n)
             if name in {"print", "assert_eq"}:
+                if self.distinct:
+                    from distinct_types import mentions
+                    for arg, ty in zip(args, types):
+                        if mentions(self, ty):
+                            self.fail("E405", f"Cannot {name} a value of distinct type {self.type_name(ty)}", arg,
+                                      "Unwrap it in its declaring module, or print a value derived from it.")
                 for arg, ty in zip(args, types):
                     hidden = self.exposes_private(ty)
                     if hidden:
