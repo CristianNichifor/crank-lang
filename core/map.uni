@@ -108,7 +108,6 @@ fn rehash(comptime V: Type, map: mut Map(V)) -> !void {
             try buffer_push(mut map.buckets, try empty_bucket(V))
         }
     }
-    mut longest: usize = 0
     mut i: usize = 0
     while i < n {
         mut moving: usize = 0
@@ -120,23 +119,20 @@ fn rehash(comptime V: Type, map: mut Map(V)) -> !void {
         mut room = moving
         if moving > 0 and moving < 4 { room = 4 }
         try buffer_grow(mut map.buckets[i + n].items, room)
-        if map.buckets[i].items.len > longest { longest = map.buckets[i].items.len }
         i += 1
     }
-    mut scratch = try buffer_reserve(Entry(V), longest)
+    // Each entry whose new hash bit is set moves once into bucket i + n, whose
+    // room pass 1 reserved; the others stay in place.
     i = 0
     while i < n {
-        while map.buckets[i].items.len > 0 {
-            assert(map.buckets[i].items.len > 0)
-            let moved = try buffer_pop(mut map.buckets[i].items)
-            buffer_push(mut scratch, move moved) catch assert(false)
-        }
-        while scratch.len > 0 {
-            assert(scratch.len > 0)
-            mut entry = try buffer_pop(mut scratch)
-            let to = (entry.hash & ((doubled - 1) as u64)) as usize
-            assert(to == i or to == i + n)
-            buffer_push(mut map.buckets[to].items, move entry) catch assert(false)
+        mut j: usize = 0
+        while j < map.buckets[i].items.len {
+            if (map.buckets[i].items[j].hash & (n as u64)) != 0 {
+                let moved = buffer_swap_remove(mut map.buckets[i].items, j)
+                buffer_push(mut map.buckets[i + n].items, move moved) catch assert(false)
+            } else {
+                j += 1
+            }
         }
         i += 1
     }
@@ -154,15 +150,19 @@ fn find(comptime V: Type, map: mut Map(V), b: usize, h: u64, key: []u8) -> usize
     return at
 }
 
-// Inserts a key known to be absent. Every error leaves the logical map unchanged
-// and drops the value once; a failed growth attempt is not an insert failure.
+// Validates and inserts a key known to be absent. Every error leaves the logical
+// map unchanged and drops the value once; a failed growth attempt is not an
+// insert failure. Validation lives here, in the out-of-line growth path, so the
+// callers' lookup loops do not carry the UTF-8 decoder. An invalid key never
+// equals a stored (valid) key, so validating after the lookup reports the same
+// error.
 fn append(comptime V: Type, map: mut Map(V), h: u64, key: []u8, value: V) -> !void {
+    try utf8.validate(key)
     if map.count == 18446744073709551615 { return fail("map too large") }
-    if map.count >= map.active * 2 and map.active < 1048576 {
+    if map.count >= map.active * 4 and map.active < 1048576 {
         rehash(V, mut map) catch assert(true)
     }
     let b = slot(map.active, h)
-    // add and set validated key before the duplicate check and growth.
     let text = try core_text.copy_valid(key)
     let length = map.buckets[b].items.len
     let capacity = buffer_capacity(map.buckets[b].items)
@@ -185,7 +185,6 @@ fn append(comptime V: Type, map: mut Map(V), h: u64, key: []u8, value: V) -> !vo
 
 // Insert only: an existing key is an error and the value is dropped once.
 export fn add(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> !void {
-    try utf8.validate(key)
     let h = core_text.hash_bytes_unstable(key)
     let b = slot(map.active, h)
     if find(V, mut map, b, h, key) < map.buckets[b].items.len { return fail("duplicate key") }
@@ -194,7 +193,6 @@ export fn add(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> !void {
 
 // Insert or overwrite, copyable V only.
 export fn set(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> !void {
-    try utf8.validate(key)
     let h = core_text.hash_bytes_unstable(key)
     let b = slot(map.active, h)
     for mut entry in map.buckets[b].items {
@@ -218,7 +216,6 @@ export fn increment(comptime V: Type, map: mut Map(V), key: []u8, by: V) -> !V {
             return entry.value
         }
     }
-    try utf8.validate(key)
     try append(V, mut map, h, key, by)
     return by
 }
@@ -291,7 +288,6 @@ fn rehash_in(comptime V: Type, a: mut Allocator, map: mut Map(V)) -> !void {
             try buffer_push(mut map.buckets, try empty_bucket_in(V, mut a))
         }
     }
-    mut longest: usize = 0
     mut i: usize = 0
     while i < n {
         mut moving: usize = 0
@@ -301,23 +297,20 @@ fn rehash_in(comptime V: Type, a: mut Allocator, map: mut Map(V)) -> !void {
         mut room = moving
         if moving > 0 and moving < 4 { room = 4 }
         try buffer_grow(mut map.buckets[i + n].items, room)
-        if map.buckets[i].items.len > longest { longest = map.buckets[i].items.len }
         i += 1
     }
-    mut scratch = try allocator_reserve(mut a, Entry(V), longest)
+    // Each entry whose new hash bit is set moves once into bucket i + n, whose
+    // room pass 1 reserved; the others stay in place.
     i = 0
     while i < n {
-        while map.buckets[i].items.len > 0 {
-            assert(map.buckets[i].items.len > 0)
-            let moved = try buffer_pop(mut map.buckets[i].items)
-            buffer_push(mut scratch, move moved) catch assert(false)
-        }
-        while scratch.len > 0 {
-            assert(scratch.len > 0)
-            mut entry = try buffer_pop(mut scratch)
-            let to = (entry.hash & ((doubled - 1) as u64)) as usize
-            assert(to == i or to == i + n)
-            buffer_push(mut map.buckets[to].items, move entry) catch assert(false)
+        mut j: usize = 0
+        while j < map.buckets[i].items.len {
+            if (map.buckets[i].items[j].hash & (n as u64)) != 0 {
+                let moved = buffer_swap_remove(mut map.buckets[i].items, j)
+                buffer_push(mut map.buckets[i + n].items, move moved) catch assert(false)
+            } else {
+                j += 1
+            }
         }
         i += 1
     }
@@ -326,6 +319,8 @@ fn rehash_in(comptime V: Type, a: mut Allocator, map: mut Map(V)) -> !void {
 }
 
 // The count limit and opportunistic growth that precede every arena insert.
+// Explicit-allocator maps keep load 2 and four-entry first slabs: callers size
+// fixed regions and arenas by that growth schedule.
 fn prepare_in(comptime V: Type, a: mut Allocator, map: mut Map(V)) -> !void {
     if map.count == 18446744073709551615 { return fail("map too large") }
     if map.count >= map.active * 2 and map.active < 1048576 {
