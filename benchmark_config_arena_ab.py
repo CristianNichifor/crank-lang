@@ -139,13 +139,45 @@ def imports_only_changed(base_text, candidate_text):
                                for tag, i1, i2, _, _ in opcodes)
 
 
+# The workload may differ only in how its entry point binds IO: imports, the main
+# signature and the `with IO = ...` binding. Every other line (all the work it
+# measures) must match, and prepare() then requires the workload's own calls in
+# the counted interpreter run to match too.
+WORKLOAD = 'examples/config-arena-report.uni'
+WORKLOAD_MODULE = 'examples.config-arena-report.'
+ENTRY_LINE = re.compile(r'(?:'
+                        r'import [\w.]+(?:\.\{[\w, ]*\})?'
+                        r'|fn main\((?:\w+: Host)?\) -> !?\w+ \{'
+                        r'|with IO = (?:IO \{\}|(?:[\w.]+\.)?stdio\(\w+\)) \{'
+                        r')?')
+
+
+def entry_only_changed(base_text, candidate_text):
+    """True when the two workloads differ only in import, main signature or IO binding lines."""
+    import difflib
+    base, candidate = base_text.splitlines(), candidate_text.splitlines()
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, base, candidate, autojunk=False).get_opcodes():
+        if tag != 'equal' and not all(ENTRY_LINE.fullmatch(line.strip())
+                                      for line in base[i1:i2] + candidate[j1:j2]):
+            return False
+    return True
+
+
+def workload_calls(counts):
+    """Calls into the workload's own functions in one counted interpreter run."""
+    return {name: calls for name, calls in counts['raw']['calls'].items() if name.startswith(WORKLOAD_MODULE)}
+
+
 def changed_sources(snapshots, trees=None):
     base, candidate = (snapshots[v]['sources'] for v in VARIANTS)
     for name in SHARED:
         if name in base and base[name] == candidate.get(name):
             continue
-        if (name == IMPORTS_ONLY and name in base and name in candidate and trees is not None
-                and imports_only_changed(*((trees[v] / name).read_text() for v in VARIANTS))):
+        texts = (tuple((trees[v] / name).read_text() for v in VARIANTS)
+                 if name in base and name in candidate and trees is not None else None)
+        if texts and name == IMPORTS_ONLY and imports_only_changed(*texts):
+            continue
+        if texts and name == WORKLOAD and entry_only_changed(*texts):
             continue
         raise AssertionError('Workload or host adapter differs between trees: ' + name)
     return sorted(name for name in base.keys() | candidate.keys() if base.get(name) != candidate.get(name))
@@ -237,6 +269,13 @@ def prepare(dest, specs, tools, *, counts=True, input_name='large'):
         record['verified_calls'][variant] = verify_variant(dest, variant, tools)
         if counts:
             record['structural_counts'][variant] = structural_counts(source(dest, variant), input_name)
+    if WORKLOAD in record['changed_sources']:
+        if not counts:
+            raise AssertionError('Workload entry differs between trees; its call trace needs the counts run')
+        traces = [workload_calls(record['structural_counts'][v]) for v in VARIANTS]
+        if not traces[0] or traces[0] != traces[1]:
+            raise AssertionError(f'Workload call trace differs between trees: {traces[0]} != {traces[1]}')
+        record['workload_calls'] = traces[0]
     assert_unchanged(dest, record)
     write(dest / 'verification.json', record)
     return record
