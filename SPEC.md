@@ -585,6 +585,54 @@ process/Wasm-instance lifetime. A per-allocation 64 MiB ceiling provides predict
 failure. Native uses malloc/free; Wasm uses a reusable free list over linear memory.
 There is no user allocator interface or total memory quota yet.
 
+## Host capability tokens
+
+`core.host` holds the host capability tokens (stage 1 of
+docs/STDLIB-DESIGN.md, branch `docs/design-stdlib`). A token is an affine value
+of a `core.host` type whose fields are private: `Stream { handle: i32,
+rights: u32 }`, and `Host { stdin, stdout, stderr: Stream }`.
+
+- **One root.** `fn main(host: Host)` receives the only `Host`. The entry
+  adapter rewrites it during module resolution to `fn main()` with a local
+  minted by `core.host.mint`, which is `export(core)` (E204 elsewhere). Every
+  backend therefore sees an ordinary record value and behaves identically.
+  `main` takes `()` or `(host: Host)`; any other parameter list is E143.
+- **Not exportable.** A token in a parameter of a public C or Wasm export
+  (an entry-module `export fn`) is E143; a token in its result, including
+  `!Stream`, is E144. Only `main` receives a `Host`.
+- **Unforgeable.** Outside `core.host` a token cannot be constructed (E141),
+  cast (E141), compared (E141), have its fields read (E206) or be stored in
+  `Buffer`, array or other element storage (E144).
+- **Affine.** A token is moved, never copied: a second use after `move` and an
+  implicit copy are E160, as for owning values. Tokens own no storage, so they
+  add no cleanup. `ref` borrows one; `host.stdin` borrows a leaf.
+- **Rights only shrink.** `read_only` and `write_only` consume a `Stream` and
+  return one with `rights & mask`; `can_read` and `can_write` inspect it.
+  `take_stdin`, `take_stdout` and `take_stderr` consume the `Host` and yield
+  one leaf. No operation widens rights and no function returns a token from
+  nothing.
+- **`IO` migration.** `IO` has two private fields, `input: Stream` and
+  `output: Stream` (the design's `in` and `out`; `in` is a keyword). Only
+  `core.host` can fill them, and `stdio(host)` does so from the read right
+  of `host.stdin` and the write right of `host.stdout`, so
+  `with IO = stdio(host)` is the only way to bind `IO` without the
+  deprecated literal. The checker type-checks the fields and then erases
+  them: `read_stdin` and `write_stdout` still use the fixed host imports
+  in this slice, so `IO` keeps its empty runtime representation and no
+  backend reads a handle. The literal `IO {}` still compiles, with no
+  fields, and reports warning W140 on stderr from `run`, `test`, `check`
+  and `build`; it does not change the exit status and becomes E141 in a
+  later release. `print` stays capability-free as a diagnostic channel.
+- **Cost.** This slice adds no benchmark program: tokens are plain 8-byte
+  records with no host call of their own, and programs that do not import
+  `core.host` compile as before (`bench_changed.py` count gate against
+  `dev`). A program that takes `Host` runs `mint` and `stdio` once at
+  entry.
+
+Fixtures: `tests/exit/host-capabilities.uni` (the corpus checks its
+`// exit:` and `// output:` header), `tests/reject/host-*.uni`,
+`tests/test_host_capabilities.py`.
+
 ## Modules and target contract
 
 Selective imports resolve relative to the importer, with bundled `core.*` fallback.
@@ -1071,5 +1119,4 @@ impl requires one for its type constructor, and each use proves the supertrait
 for its own type arguments (E223). A trait may not be its own supertrait,
 directly or through others (E230).
 
-Not provided yet: default methods, supertraits, trait parameters, associated functions,
-`= derive`, bounds on data declarations and `dyn`. See docs/TRAITS-DESIGN.md.
+Not provided yet: trait parameters, `= derive`, bounds on data declarations and `dyn`. See docs/TRAITS-DESIGN.md.
