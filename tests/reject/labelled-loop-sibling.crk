@@ -1,0 +1,9 @@
+// expect: E109
+fn main() {
+    mut i = 0
+    first: while i < 2 { i += 1 }
+    while i < 4 {
+        i += 1
+        break first
+    }
+}

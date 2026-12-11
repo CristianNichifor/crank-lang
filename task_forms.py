@@ -616,12 +616,15 @@ class _Rewriter:
                                       {"params": params, "return": Ty("error", value_type), "using": None, "constraints": []})
         return Node("call", token, children=[Node("name", token, self.wrappers[key].value), Node("name", token, scope.deadline[2]), *target.children[1:]])
 
-    def check_exits(self, body, in_loop):
+    def check_exits(self, body, loops):
+        """loops: labels of the loops inside the scope around body, or False outside any."""
         for statement in body:
-            if statement.kind == "return" or (statement.kind in {"break", "continue"} and not in_loop):
+            leaves = loops is False or (statement.value is not None and statement.value not in loops)
+            if statement.kind == "return" or (statement.kind in {"break", "continue"} and leaves):
                 raise Fault("E307", f"{statement.kind} cannot leave a task_scope block", statement.token,
                             "Assign to an outer mut binding and leave after the scope.")
-            for inner in _nested(statement): self.check_exits(inner, in_loop or statement.kind in _LOOPS)
+            inner_loops = (*(loops or ()), statement.attrs.get("label")) if statement.kind in _LOOPS else loops
+            for inner in _nested(statement): self.check_exits(inner, inner_loops)
 
     def spawn_fallible(self, spawn):
         call = spawn.children[0]

@@ -2827,9 +2827,10 @@ class MemoryEmitter(FunctionEmitter):
             # again but its scope's destroy, which only tests owned pointers.
             return self.destroy(self.bindings[n.attrs["binding"]], n.attrs["type"], disarm=True)
         if k in {"break", "continue"}:
-            return self.emit_unwind(self.loop_depths[-1]) + super().statement(n)
+            depth = next(depth for depth, label in reversed(self.loop_depths) if n.value in {None, label})
+            return self.emit_unwind(depth) + super().statement(n)
         if k in {"while", "for"}:
-            self.loop_depths.append(len(self.cleanup))
+            self.loop_depths.append((len(self.cleanup), n.attrs.get("label")))
             code = self.for_loop(n) if k == "for" else super().statement(n)
             self.loop_depths.pop()
             return code
@@ -3033,10 +3034,10 @@ class MemoryEmitter(FunctionEmitter):
         code += const(0, "i64") + local_set(index)
         # Continue targets a block around the body, then executes the increment.
         code += OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
-        self.labels.extend([(object(), "break"), None])
+        self.labels.extend([("break", n.attrs.get("label")), None])
         code += local_get(index) + local_get(length) + OP["i64.ge_u"] + OP["br_if"] + uleb(1)
         code += OP["block"] + BLOCK_VOID
-        self.labels.append((object(), "continue"))
+        self.labels.append(("continue", n.attrs.get("label")))
         previous = self.env.copy()
         address = (self.element(local_get(base), ty, local_get(index)) if fields is None
                    else self.cached_element(fields, ty, local_get(index)))

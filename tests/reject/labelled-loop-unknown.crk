@@ -1,0 +1,8 @@
+// expect: E109
+fn main() {
+    mut i = 0
+    outer: while i < 3 {
+        i += 1
+        while true { break outr }
+    }
+}

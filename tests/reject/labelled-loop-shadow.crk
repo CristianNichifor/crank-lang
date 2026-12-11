@@ -1,0 +1,9 @@
+// expect: E113
+fn main() {
+    let values = [2]i32 { 1, 2 }
+    outer: for a in values {
+        outer: for b in values {
+            if a == b { continue outer }
+        }
+    }
+}

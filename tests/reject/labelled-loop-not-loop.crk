@@ -1,0 +1,7 @@
+// expect: E114
+fn main() {
+    let ready = true
+    outer: if ready {
+        return
+    }
+}
