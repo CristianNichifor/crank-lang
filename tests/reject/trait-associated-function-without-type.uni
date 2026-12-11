@@ -1,0 +1,5 @@
+// expect: E231
+trait Default { fn make() -> Self }
+impl Default for i32 { fn make() -> i32 { return 7 } }
+fn main() { let n: i32 = Default.make()
+    print(n) }

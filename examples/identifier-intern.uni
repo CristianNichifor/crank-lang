@@ -1,5 +1,5 @@
 module examples.identifier_intern
-import core.text_intern.{new,intern,count,symbol_bytes}
+import core.text_intern.{new, intern, count, symbol_bytes}
 
 // Interns every identifier ([A-Za-z_][A-Za-z0-9_]*) of an ASCII source text
 // with core.text_intern. Other printable bytes, tabs and line breaks separate
