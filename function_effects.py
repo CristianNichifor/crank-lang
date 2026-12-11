@@ -104,6 +104,8 @@ def compute_function_effects(ir):
                 flags['may_release'] = True; reasons.add('owned-local-cleanup')
             if kind == 'drop' and _owned(node.attrs.get('type'), ir):
                 flags['may_release'] = True; reasons.add('owned-drop')
+            if kind == 'assign' and node.attrs.get('replaces_owner'):
+                flags['may_release'] = True; reasons.add('owned-field-replacement')
             if kind in _OWNED_VALUE_NODES and _owned(node.attrs.get('resolved'), ir):
                 if not (kind == 'prefix' and node.value in {'ref', 'mut'}):
                     flags['may_release'] = True; reasons.add('owned-temporary-cleanup')

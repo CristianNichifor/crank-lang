@@ -105,6 +105,16 @@ class CheckedDependencyTests(unittest.TestCase):
         self.assertNotEqual(base['caller'], changed_effect['caller'])
         self.assertEqual(base['independent'], changed_effect['independent'])
 
+    def test_replaced_arena_roots_are_checked_facts(self):
+        # Semantic reuse must see where a field replacement destroys
+        # Arena-backed storage, or a stale summary could hide the check.
+        from test_owned_elements import ARENA_FIELD_REPLACE
+        _, summaries = self.summaries(ARENA_FIELD_REPLACE)
+        run = summaries['run']
+        self.assertFalse(run.whole_program_fallback, run.fallback_reasons)
+        keys = {key for fact in run.checked_facts if fact[0] == 'node' for key, _ in fact[2]}
+        self.assertIn('replaced_arena_roots', keys)
+
     def test_missing_or_ambiguous_stable_metadata_fails_closed(self):
         ir, summaries = self.summaries('fn main()->i32{return 1}')
         self.assertFalse(summaries['main'].whole_program_fallback)

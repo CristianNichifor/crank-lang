@@ -105,6 +105,7 @@ class Summary:
     stores: dict = field(default_factory=dict)  # (parameter index, target path) -> leaf PV
     borrow_stores: dict = field(default_factory=dict)
     deferred: frozenset = frozenset()
+    releases: frozenset = frozenset()  # atoms of owners destroyed by field replacement through mut parameters
     restricted: frozenset = frozenset()
     allocates_from: frozenset = frozenset()
     constructs: frozenset = frozenset()
@@ -112,7 +113,7 @@ class Summary:
     unknown_foreign: bool = False
 
     def grow(self, other):
-        before = (self.returned, self.return_backing, self.stores, self.borrow_stores, self.deferred, self.restricted, self.allocates_from, self.constructs, self.unknown_foreign)
+        before = (self.returned, self.return_backing, self.stores, self.borrow_stores, self.deferred, self.releases, self.restricted, self.allocates_from, self.constructs, self.unknown_foreign)
         self.returned = joined(self.returned, other.returned)
         self.return_backing |= other.return_backing
         self.stores = {key: joined(self.stores.get(key, {}), other.stores.get(key, {}))
@@ -120,11 +121,12 @@ class Summary:
         self.borrow_stores = {key: self.borrow_stores.get(key, frozenset()) | other.borrow_stores.get(key, frozenset())
                               for key in self.borrow_stores.keys() | other.borrow_stores.keys()}
         self.deferred |= other.deferred
+        self.releases |= other.releases
         self.restricted |= other.restricted
         self.allocates_from |= other.allocates_from
         self.constructs |= other.constructs
         self.unknown_foreign |= other.unknown_foreign
-        return before != (self.returned, self.return_backing, self.stores, self.borrow_stores, self.deferred, self.restricted, self.allocates_from, self.constructs, self.unknown_foreign)
+        return before != (self.returned, self.return_backing, self.stores, self.borrow_stores, self.deferred, self.releases, self.restricted, self.allocates_from, self.constructs, self.unknown_foreign)
 
 
 class ArenaProvenance:
@@ -364,6 +366,25 @@ class ArenaProvenance:
                 self.found.stores[key] = joined(self.found.stores.get(key, {}), pv)
         self.annotate(location.binding, self.nodes[location.binding])
 
+    def replace(self, left, node):
+        """Record the Arena roots of the owner an owning field replacement destroys.
+
+        The old owner dies at the assignment, after the new owner is evaluated
+        and before it is stored. Its storage may come from any Arena the place
+        has held, so the roots are the joined provenance at that path; the
+        cleanup verifier requires each of them to be live at this point.
+        """
+        location = self.place(left)
+        if location is None: return
+        old = all_atoms(project(self.values.get(location.binding, Value()).pv, location.path))
+        if location.binding in self.parameter_index: self.found.releases |= frozenset(old)
+        self.mark_replaced(node, old)
+
+    def mark_replaced(self, node, atoms):
+        roots = self.concrete_roots(atoms)
+        if not (self.enforce and roots): return
+        node.attrs['replaced_arena_roots'] = sorted(set(node.attrs.get('replaced_arena_roots', ())) | roots)
+
     def expr(self, node, arena_operand=False, constructor=False):
         value = self._expr(node, arena_operand, constructor)
         if self.enforce and owns(node.attrs.get('resolved', VOID), self.ir.records):
@@ -544,6 +565,11 @@ class ArenaProvenance:
                 fail(node, 'Rooted arguments reach an unsupported alias or iteration authority')
             deferred = self.substitute_atoms(summary.deferred, actuals)
             self.found.deferred |= deferred
+            # The callee destroys replaced owners reached through these arguments:
+            # the call is the destruction point for the caller's Arenas.
+            released = self.substitute_atoms(summary.releases, actuals)
+            self.found.releases |= frozenset(a for a in released if a.kind == 'input')
+            self.mark_replaced(node, released)
             if self.enforce and any(a.kind in {'local', 'arena'} for a in deferred):
                 fail(node, 'Rooted arguments cannot reach a deferred operation')
             for (index, path), pv in summary.stores.items():
@@ -669,6 +695,7 @@ class ArenaProvenance:
             elif node.kind == 'assign':
                 left, right = node.children
                 self.expr(left); value = self.expr(right)
+                if node.attrs.get('replaces_owner'): self.replace(left, node)
                 if left.attrs['resolved'].name == 'slice':
                     roots = value.backing | self.address(right)
                     location = self.place(left)
@@ -954,6 +981,8 @@ class ArenaCleanupVerifier:
         for child in expression_children(node): self.expression(child, active)
         if node.kind == 'prefix' and node.value == 'try':
             self.cleanup(active.copy(), active.copy(), node)
+        if node.kind == 'call' and node.attrs.get('replaced_arena_roots'):
+            self.replace(node, active)
         if node.kind == 'call' and node.children[0].value == 'arena_reset':
             self.invalidate(node.children[1].children[0].attrs['binding'], active, node)
         roots = node.attrs.get('arena_value_roots')
@@ -961,6 +990,14 @@ class ArenaCleanupVerifier:
             identity = -id(node)
             self.temporary_roots[identity] = roots
             active.add(identity)
+
+    def replace(self, node, active):
+        # Replacing an owning field destroys the old owner here; every local
+        # Arena its storage may come from must still be live.
+        for root in node.attrs.get('replaced_arena_roots', ()):
+            info = self.info[root]
+            if info['kind'] == 'local' and info['type'].name in {'Arena', 'NativeAllocator'} and root not in active:
+                fail(node, 'Owning field replacement destroys storage of an invalidated Arena')
 
     def finish_statement(self, active, inherited, node):
         self.cleanup({owner for owner in active - inherited if owner < 0}, active, node)
@@ -973,6 +1010,8 @@ class ArenaCleanupVerifier:
                 self.release(node.attrs['binding'], active, node)
                 continue
             for child in node.children: self.expression(child, active)
+            if node.kind == 'assign' and node.attrs.get('replaces_owner'):
+                self.replace(node, active)
             if node.kind == 'bind' and not node.attrs.get('borrow_alias') and owns(node.attrs['resolved'], self.ir.records):
                 identity = node.attrs['binding']
                 for root in self.info[identity].get('arena_roots', ()):

@@ -282,7 +282,6 @@ class OwningBufferTests(unittest.TestCase):
             ('let v = view(rows[0].bytes) try buffer_grow(mut rows,2) assert_eq(v.len,0)', 'E172'),
             ('let v = rows[0].bytes[0..1] try buffer_grow(mut rows,2) assert_eq(v.len,1)', 'E172'),
             ('use_view_with_edit(rows[0].bytes, inspect(mut rows))', 'E172'),
-            # rows[0].id = 6 is legal: a plain field is written in place (test_owned_elements).
             ('rows[0].bytes[0] = 5', 'E110'),
             # Owning for-mut iteration is legal now; its element alias still never transfers.
             ('for mut v in rows { let t = move v }', 'E160'), ('for mut v in rows { let t = v }', 'E122'),

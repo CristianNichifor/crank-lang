@@ -74,11 +74,13 @@ _CHECKED_NODE_ATTRS = frozenset({
     'arena_backing_storage', 'arena_kind', 'owner_provenance', 'binding',
     'live_before', 'live_after', 'deferred_live', 'allocator_effects',
     'owner_effects', 'return_origins', 'arena_return_params',
+    'replaced_arena_roots',
 })
 _SORTED_CHECKED_NODE_ATTRS = tuple(sorted(_CHECKED_NODE_ATTRS))
 _BINDING_LIST_KEYS = frozenset({
     'binding', 'origins', 'arena_roots', 'arena_value_roots',
     'arena_backing_binding', 'live_before', 'live_after', 'deferred_live',
+    'replaced_arena_roots',
 })
 _BUILTIN_TYPES = frozenset(TYPES | NUMBERS | {'bool', 'void', 'array', 'slice', 'buffer', 'error', 'ref'})
 _UNSUPPORTED = object()

@@ -1,0 +1,9 @@
+// expect: E112
+type Pair { left: Buffer(i32), right: Buffer(i32), count: i32 }
+type Holder { items: Buffer(Pair), tag: i32 }
+fn walk(h: mut Holder) {
+    for mut pair in h.items {
+        for mut x in pair.left { x += pair.left[0] }
+    }
+}
+fn main() -> !void { return }
