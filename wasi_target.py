@@ -144,7 +144,8 @@ def wasi_c_source(source, manifest):
         if source.count(old) != 1:
             raise AssertionError(f"WASI adapter anchor not found once: {old.splitlines()[0]}")
         source = source.replace(old, new)
-    return source + C_WASI_START
+    from os_host import wasi_os_c_source
+    return wasi_os_c_source(source) + C_WASI_START
 
 
 # Direct Wasm: scratch layout inside one interned static block.
