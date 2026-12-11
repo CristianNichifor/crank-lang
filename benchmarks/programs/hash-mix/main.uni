@@ -42,8 +42,8 @@ fn mix() -> !i32 using IO {
     print(fnv64, fnv32, h64, h32)
     return 0
 }
-fn main() -> !i32 {
-    with IO = IO {} {
+fn main(host: Host) -> !i32 {
+    with IO = stdio(host) {
         let status = mix() catch 1
         if status != 0 { return fail("error") }
     }
