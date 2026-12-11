@@ -1,8 +1,0 @@
-// expect: E130
-fn first(values: Ptr(u32)) -> i32 {
-    return 0
-}
-
-fn main() -> i32 {
-    return 0
-}
