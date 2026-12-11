@@ -43,7 +43,8 @@ keys that collide for every table size up to 64 to show this.
 
 Growth doubles in place, with three passes. Passes 1 and 2 only reserve
 capacity (outer buffer at most `2 * buckets`, each target bucket the exact count
-it will receive, one scratch buffer for the longest bucket). Buckets at an index
+it will receive). Pass 3 moves only the entries whose new hash bit is set, each
+once, into its target bucket. Buckets at an index
 at or above the active count are empty and unreachable. Pass 3 moves whole
 owners into capacity already held and then publishes the new bucket count with
 one store; a violated obligation there **traps** (no unwinding), never returns an
