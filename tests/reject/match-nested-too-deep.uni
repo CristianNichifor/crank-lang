@@ -1,3 +1,4 @@
+// expect: E703
 enum Op { Neg, Pair(Op) }
 enum Token { Operator(Op), End }
 

@@ -1,3 +1,4 @@
+// expect: E204
 import lib.{HIDDEN}
 
 fn main() { print(HIDDEN) }

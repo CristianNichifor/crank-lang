@@ -1,3 +1,4 @@
+// expect: E192
 enum Op { Neg, Not }
 enum Token { Operator(Op), End }
 
