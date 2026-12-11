@@ -1,0 +1,4 @@
+// expect: P001
+fn leaf() { print(1) }
+fn middle() { leaf() }
+fn main() { middle() }

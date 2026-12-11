@@ -101,6 +101,17 @@ def validate_memory_limit(limit):
         raise ValueError("--memory-limit must be a positive byte count below 2^63")
 
 
+def _call_chain(parents, name, callee=None):
+    """Entry point -> ... -> name (-> callee): how a rejected function is reached."""
+    chain = [name]
+    while parents.get(chain[-1]) is not None:
+        chain.append(parents[chain[-1]])
+    chain.reverse()
+    if callee is not None:
+        chain.append(callee)
+    return " -> ".join(chain)
+
+
 def has_wasm_evidence(output):
     return (output / PROFILE_ARTIFACT).exists() or (output / MEMORY_ARTIFACT).exists()
 
@@ -118,11 +129,13 @@ def prepare_freestanding(ir):
     ])
     pending = list(roots)
     reachable = set(roots)
+    parents = dict.fromkeys(roots)
     checked_types = set()
     used_records = set()
 
-    def reject(node, detail):
-        raise Fault("P001", f"Freestanding profile: {detail} in reachable function {fn.value}", node.token)
+    def reject(node, detail, callee=None):
+        raise Fault("P001", f"Freestanding profile: {detail} in reachable function {fn.value}"
+                    f"; call chain: {_call_chain(parents, fn.value, callee)}", node.token)
 
     def check_type(ty, node):
         types = [ty]
@@ -160,19 +173,20 @@ def prepare_freestanding(ir):
                 if callee in ir.functions:
                     if callee not in reachable:
                         reachable.add(callee)
+                        parents[callee] = name
                         pending.append(callee)
                 elif callee in _ALLOCATION_INTRINSICS:
-                    reject(node, f"allocation intrinsic {callee} is unavailable")
+                    reject(node, f"allocation intrinsic {callee} is unavailable", callee)
                 elif callee in BUFFER_INDEXED_MUTATION_INTRINSICS:
-                    reject(node, f"buffer mutation intrinsic {callee} is unavailable")
+                    reject(node, f"buffer mutation intrinsic {callee} is unavailable", callee)
                 elif callee in BYTEBUF_INTRINSICS:
-                    reject(node, f"ByteBuf intrinsic {callee} is unavailable")
+                    reject(node, f"ByteBuf intrinsic {callee} is unavailable", callee)
                 elif callee == "buffer_capacity":
-                    reject(node, "buffer capacity inspection is unavailable")
+                    reject(node, "buffer capacity inspection is unavailable", callee)
                 elif callee in _HOST_INTRINSICS:
-                    reject(node, f"host intrinsic {callee} is unavailable")
+                    reject(node, f"host intrinsic {callee} is unavailable", callee)
                 elif callee not in _PURE_INTRINSICS:
-                    reject(node, f"intrinsic {callee} has no freestanding effect contract")
+                    reject(node, f"intrinsic {callee} has no freestanding effect contract", callee)
             for key in ("type", "resolved"):
                 ty = node.attrs.get(key)
                 if isinstance(ty, Ty):
@@ -198,6 +212,7 @@ def _prepare_fixed_regions(ir):
     roots = dict.fromkeys([*(["main"] if "main" in ir.functions else []),
                            *(fn.value for fn in ir.tests), *ir.exports.values()])
     pending, reachable, nodes_by_function = list(roots), set(roots), {}
+    parents = dict.fromkeys(roots)
     found = False
     for name in pending:
         nodes, stack = [], list(reversed(ir.functions[name].children))
@@ -207,14 +222,15 @@ def _prepare_fixed_regions(ir):
                 callee, _ = ir.call_parts(node)
                 found |= callee in {"arena_from_slice", "arena_from_address"}
                 if callee in ir.functions and callee not in reachable:
-                    reachable.add(callee); pending.append(callee)
+                    reachable.add(callee); parents[callee] = name; pending.append(callee)
             stack.extend(reversed([*expression_children(node), *node.attrs.get("body", ()), *node.attrs.get("else", ())]))
         nodes_by_function[name] = nodes
     if not found: return None
     used_records, checked = set(), set()
     current = None
     def reject(node, detail):
-        raise Fault("P001", f"Freestanding fixed-region profile: {detail} in reachable function {current.value}", node.token)
+        raise Fault("P001", f"Freestanding fixed-region profile: {detail} in reachable function {current.value}"
+                    f"; call chain: {_call_chain(parents, current.value)}", node.token)
     def check_type(ty, node):
         stack = [ty]
         while stack:
