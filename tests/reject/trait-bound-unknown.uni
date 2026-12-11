@@ -1,0 +1,3 @@
+// expect: E220
+fn f(comptime T: Type, a: ref T) where T: Missing {}
+fn main() {}

@@ -212,6 +212,13 @@ def profile(args):
     else: print("\n\n".join(render(report) for report in reports))
     return 0
 
+def collection_arguments(parser):
+    parser.add_argument("--collection", action="append", default=[], metavar="NAME=DIR",
+                        help="Name a collection root for import \"NAME:path\"; overrides crank.toml")
+    parser.add_argument("--deprecations", action="store_true",
+                        help="Warn about legacy selective core.* imports (E297), export and export(core) "
+                             "(E298) and value.method() calls (E299)")
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
@@ -220,6 +227,7 @@ def main():
         s.add_argument("file")
         s.add_argument("--json", action="store_true", help="Emit machine-readable diagnostics and results")
         s.add_argument("--steps", type=int, default=200_000)
+        collection_arguments(s)
         if command in {"run","test"}:
             s.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES",
                            help="Bound live heap bytes, e.g. 64MiB; an allocation past it fails through its !T result")
@@ -227,6 +235,7 @@ def main():
     s = sub.add_parser("build", help="Compile a complete program and scalar exports through C/Clang")
     s.add_argument("file"); s.add_argument("-o", "--output", default=str(ROOT / "outputs"))
     s.add_argument("--target", choices=["both", "native", "wasm"], default="both")
+    collection_arguments(s)
     s.add_argument("--profile", choices=["hosted", "freestanding"], default="hosted",
                    help="Freestanding requires --target wasm and prohibits host I/O and allocation")
     s.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES",
@@ -237,6 +246,8 @@ def main():
                    help="Select native link products (default: shared library plus executable when main exists)")
     s.add_argument("--foreign-object", action="append", default=[], metavar="PATH",
                    help="Link a trusted native ELF .o or regular .a archive (repeatable, ordered, native only)")
+    s.add_argument("--foreign-bitcode", action="append", default=[], metavar="PATH",
+                   help="Link a trusted LLVM bitcode .bc built by the same Clang (repeatable; needs --native-lto)")
     s.add_argument("--release", action="store_true", help="Optimize: Clang -O3 native, -O2 Wasm, instead of -O0")
     s.add_argument("--target-cpu", metavar="NAME",
                    help="Native release only: tune for a CPU (Clang -march/-mcpu, e.g. native, x86-64-v3); default portable")
@@ -268,12 +279,22 @@ def main():
     s.add_argument("--backend", choices=["interpreter", "native", "both"], default="interpreter")
     s.add_argument("--json", action="store_true")
     s.add_argument("--steps", type=int, default=50_000_000)
+    s = sub.add_parser("fix-imports", help="Rewrite selective core.* imports into qualified collection imports")
+    s.add_argument("paths", nargs="*", help="Files or directories (default: the current directory)")
+    s.add_argument("--check", action="store_true", help="Only report files that would change; exit 1 when any would")
     sub.add_parser("demo", help="Run all examples, rejection cases, and cross-backend smoke checks")
     sub.add_parser("play", help="Interactive terminal explorer")
     s = sub.add_parser("playground", help="Serve an editor on localhost")
     s.add_argument("--port", type=int, default=8765)
+    s = sub.add_parser("fmt", help="Rewrite files in the canonical layout")
+    s.add_argument("files", nargs="+")
+    s.add_argument("--check", action="store_true", help="Change nothing; exit 1 when a file is not formatted")
+    s.add_argument("--skip-invalid", action="store_true", help="Leave files with lexical or parse errors alone")
     args = p.parse_args()
     try:
+        if args.command == "fmt":
+            from source_formatter import format_file
+            return max(format_file(f, check=args.check, skip_invalid=args.skip_invalid) for f in args.files)
         if args.command == "verify":
             if args.parallel:
                 if args.shard_index is not None or args.shard_count is not None or args.output_dir:
@@ -285,6 +306,9 @@ def main():
             from conformance import verify
             return verify(args.phase, args.shard_index, args.shard_count, args.output_dir)
         if args.command == "profile": return profile(args)
+        if args.command == "fix-imports":
+            from fix_imports import fix_imports
+            return fix_imports(args.paths, check=args.check)
         if args.command == "demo": return demo()
         if args.command == "play": return play()
         if args.command == "playground":
@@ -309,7 +333,17 @@ def main():
                       file=sys.stderr)
             if args.wasm_fuse_try_push is not None and (args.target != "wasm" or args.wasm_backend != "direct"):
                 raise ValueError("--wasm-fuse-try-push requires --target wasm --wasm-backend direct")
+        if args.collection:
+            from modules import set_cli_collections
+            set_cli_collections(args.collection)
         source = Path(args.file).read_text()
+        if args.deprecations:
+            from modules import ModuleLoader
+            resolver = ModuleLoader()
+            resolver.record_method_calls = True
+            try: resolver.discover(args.file)
+            except Fault: pass  # The compile below reports it.
+            for d in resolver.deprecations(): print("warning: " + d.render(source, args.file), file=sys.stderr)
         if args.command == "tokens":
             _, parser, _, diagnostics = compile_source(source)
             print(json.dumps([vars(t) for t in parser.lossless], indent=2)); return 1 if diagnostics else 0
@@ -323,6 +357,8 @@ def main():
                 return 1
             if args.foreign_object and (args.target != "native" or args.wasm_backend == "direct"):
                 raise ValueError("--foreign-object requires --target native with the Clang backend")
+            if args.foreign_bitcode and (args.target != "native" or args.wasm_backend == "direct"):
+                raise ValueError("E320: --foreign-bitcode requires --target native with the Clang backend")
             if args.wasm_backend == "direct":
                 if args.target != "wasm" or args.release:
                     raise ValueError("Direct Wasm requires --target wasm and does not support --release")
@@ -344,6 +380,7 @@ def main():
                                      wasm_memory_pages=args.wasm_memory_pages, native_lto=args.native_lto,
                                      foreign_objects=args.foreign_object, source_inputs=source_inputs,
                                      _owned_lowering=True, target_cpu=args.target_cpu,
+                                     foreign_bitcode=args.foreign_bitcode,
                                      memory_limit=getattr(args, "memory_limit", None))
             for path in artifacts: print(path)
             return 0

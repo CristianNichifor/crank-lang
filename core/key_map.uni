@@ -1,91 +1,89 @@
 module core.key_map
 
-
-
 // hash caches key_hash(P,key): growth never rehashes keys, and the miss-prone
 // probes (contains, insert, removal) compare it before key_equal. Value lookups,
 // usually hits, call key_equal directly.
 type Entry(comptime K: Type, comptime V: Type, comptime P: Type) { key: K, hash: u64, value: V }
-type Bucket(comptime K: Type, comptime V: Type, comptime P: Type) { items: Buffer(Entry(K,V,P)) }
+type Bucket(comptime K: Type, comptime V: Type, comptime P: Type) { items: Buffer(Entry(K, V, P)) }
 
 export type Map(comptime K: Type, comptime V: Type, comptime P: Type) {
-    private buckets: Buffer(Bucket(K,V,P)),
+    private buckets: Buffer(Bucket(K, V, P)),
     private active: usize,
     private count: usize
 }
 
-fn empty_bucket(comptime K: Type, comptime V: Type, comptime P: Type) -> !Bucket(K,V,P) {
-    return Bucket(K,V,P) { items: try buffer_reserve(Entry(K,V,P), 0) }
+fn empty_bucket(comptime K: Type, comptime V: Type, comptime P: Type) -> !Bucket(K, V, P) {
+    return Bucket(K, V, P) { items: try buffer_reserve(Entry(K, V, P), 0) }
 }
 
-export fn new(comptime K: Type, comptime V: Type, comptime P: Type, buckets: usize) -> !Map(K,V,P) {
-    key_policy_check(P,K)
+export fn new(comptime K: Type, comptime V: Type, comptime P: Type, buckets: usize) -> !Map(K, V, P) {
+    key_policy_check(P, K)
     if buckets > 1048576 { return fail("map too large") }
     mut size: usize = 1
     while size < buckets { size *= 2 }
-    mut outer = try buffer_reserve(Bucket(K,V,P), size)
+    mut outer = try buffer_reserve(Bucket(K, V, P), size)
     mut i: usize = 0
     while i < size {
-        try buffer_push(mut outer, try empty_bucket(K,V,P))
+        try buffer_push(mut outer, try empty_bucket(K, V, P))
         i += 1
     }
-    return Map(K,V,P) { buckets: move outer, active: size, count: 0 }
+    return Map(K, V, P) { buckets: move outer, active: size, count: 0 }
 }
 
-export fn len(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K,V,P)) -> usize {
+export fn len(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V, P)) -> usize {
     return map.count
 }
 
 fn bucket_of(comptime K: Type, comptime P: Type, active: usize, key: ref K) -> usize {
-    return (key_hash(P,key) & ((active - 1) as u64)) as usize
+    return (key_hash(P, key) & ((active - 1) as u64)) as usize
 }
 
 fn slot(active: usize, h: u64) -> usize {
     return (h & ((active - 1) as u64)) as usize
 }
 
-export fn contains(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K,V,P), key: ref K) -> bool {
-    let h = key_hash(P,key)
+export fn contains(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V, P), key: ref K) -> bool {
+    let h = key_hash(P, key)
     let b = slot(map.active, h)
     for mut entry in map.buckets[b].items {
-        if entry.hash == h and key_equal(P,entry.key,key) { return true }
+        if entry.hash == h and key_equal(P, entry.key, key) { return true }
     }
     return false
 }
 
-export fn get(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K,V,P), key: ref K) -> !V {
-    let b = bucket_of(K,P,map.active, key)
+export fn get(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V, P), key: ref K) -> !V {
+    let b = bucket_of(K, P, map.active, key)
     for mut entry in map.buckets[b].items {
-        if key_equal(P,entry.key,key) { return entry.value }
+        if key_equal(P, entry.key, key) { return entry.value }
     }
     return fail("key not found")
 }
 
 // Shared lookup retains the map; the query key is only borrowed for the call.
-export fn get_ref(comptime K: Type, comptime V: Type, comptime P: Type, map: ref Map(K,V,P), key: ref K) -> !ref V {
-    let b = bucket_of(K,P,map.active,key)
+export fn get_ref(comptime K: Type, comptime V: Type, comptime P: Type, map: ref Map(K, V, P), key: ref K) -> !ref V {
+    let b = bucket_of(K, P, map.active, key)
     for entry in map.buckets[b].items {
-        if key_equal(P,entry.key,key) { return ref entry.value }
+        if key_equal(P, entry.key, key) { return ref entry.value }
     }
     return fail("key not found")
 }
 
-export fn get_key_ref(comptime K: Type, comptime V: Type, comptime P: Type, map: ref Map(K,V,P), key: ref K) -> !ref K {
-    let b = bucket_of(K,P,map.active,key)
+export fn get_key_ref(comptime K: Type, comptime V: Type, comptime P: Type, map: ref Map(K, V, P), key: ref K) -> !ref K {
+    let b = bucket_of(K, P, map.active, key)
     for entry in map.buckets[b].items {
-        if key_equal(P,entry.key,key) { return ref entry.key }
+        if key_equal(P, entry.key, key) { return ref entry.key }
     }
     return fail("key not found")
 }
 
-fn rehash(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K,V,P)) -> !void {
+fn rehash(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V, P)) -> !void {
     let n = map.active
     if n >= 1048576 { return fail("map too large") }
     let doubled = n * 2
     if map.buckets.len < doubled {
         try buffer_grow(mut map.buckets, doubled)
         while map.buckets.len < doubled {
-            try buffer_push(mut map.buckets, try empty_bucket(K,V,P))
+            try buffer_push(mut map.buckets, try empty_bucket(K, V, P))
         }
     }
     mut longest: usize = 0
@@ -99,7 +97,7 @@ fn rehash(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K,V
         if map.buckets[i].items.len > longest { longest = map.buckets[i].items.len }
         i += 1
     }
-    mut scratch = try buffer_reserve(Entry(K,V,P), longest)
+    mut scratch = try buffer_reserve(Entry(K, V, P), longest)
     i = 0
     while i < n {
         while map.buckets[i].items.len > 0 {
@@ -120,19 +118,19 @@ fn rehash(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K,V
     return
 }
 
-fn find(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K,V,P), b: usize, h: u64, key: ref K) -> usize {
+fn find(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V, P), b: usize, h: u64, key: ref K) -> usize {
     mut at: usize = 0
     for mut entry in map.buckets[b].items {
-        if entry.hash == h and key_equal(P,entry.key,key) { return at }
+        if entry.hash == h and key_equal(P, entry.key, key) { return at }
         at += 1
     }
     return at
 }
 
-fn append(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K,V,P), h: u64, key: K, value: V) -> !void {
+fn append(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V, P), h: u64, key: K, value: V) -> !void {
     if map.count == 18446744073709551615 { return fail("map too large") }
     if map.count >= map.active * 2 and map.active < 1048576 {
-        rehash(K,V,P, mut map) catch assert(true)
+        rehash(K, V, P, mut map) catch assert(true)
     }
     let b = slot(map.active, h)
     let length = map.buckets[b].items.len
@@ -148,88 +146,87 @@ fn append(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K,V
             try buffer_grow(mut map.buckets[b].items, exact)
         }
     }
-    buffer_push(mut map.buckets[b].items, Entry(K,V,P) { key: move key, hash: h, value: move value }) catch assert(false)
+    buffer_push(mut map.buckets[b].items, Entry(K, V, P) { key: move key, hash: h, value: move value }) catch assert(false)
     map.count += 1
     return
 }
 
-export fn add(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K,V,P), key: K, value: V) -> !void {
-    let h = key_hash(P,key)
+export fn add(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V, P), key: K, value: V) -> !void {
+    let h = key_hash(P, key)
     let b = slot(map.active, h)
-    if find(K,V,P, mut map, b, h, key) < map.buckets[b].items.len { return fail("duplicate key") }
-    return append(K,V,P, mut map, h, move key, move value)
+    if find(K, V, P, mut map, b, h, key) < map.buckets[b].items.len { return fail("duplicate key") }
+    return append(K, V, P, mut map, h, move key, move value)
 }
 
-export fn set(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K,V,P), key: K, value: V) -> !void {
-    let h = key_hash(P,key)
+export fn set(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V, P), key: K, value: V) -> !void {
+    let h = key_hash(P, key)
     let b = slot(map.active, h)
     for mut entry in map.buckets[b].items {
-        if entry.hash == h and key_equal(P,entry.key,key) {
+        if entry.hash == h and key_equal(P, entry.key, key) {
             entry.value = value
             return
         }
     }
-    return append(K,V,P, mut map, h, move key, value)
+    return append(K, V, P, mut map, h, move key, value)
 }
 
-export fn take(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K,V,P), key: ref K) -> !V {
-    let h = key_hash(P,key)
+export fn take(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V, P), key: ref K) -> !V {
+    let h = key_hash(P, key)
     let b = slot(map.active, h)
-    let at = find(K,V,P, mut map, b, h, key)
+    let at = find(K, V, P, mut map, b, h, key)
     if at == map.buckets[b].items.len { return fail("key not found") }
     let removed = buffer_swap_remove(mut map.buckets[b].items, at)
     map.count -= 1
-    let Entry(K,V,P) { key: stored_key, hash: stored_hash, value: taken } = move removed
+    let Entry(K, V, P) { key: stored_key, hash: stored_hash, value: taken } = move removed
     return move taken
 }
 
-export fn update(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K,V,P), key: ref K, value: V) -> !V {
-    let h = key_hash(P,key)
+export fn update(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V, P), key: ref K, value: V) -> !V {
+    let h = key_hash(P, key)
     let b = slot(map.active, h)
-    let at = find(K,V,P, mut map, b, h, key)
+    let at = find(K, V, P, mut map, b, h, key)
     if at == map.buckets[b].items.len { return fail("key not found") }
-    let Entry(K,V,P) { key: stored_key, hash: stored_hash, value: previous } = buffer_swap_remove(mut map.buckets[b].items, at)
-    buffer_push(mut map.buckets[b].items, Entry(K,V,P) { key: move stored_key, hash: stored_hash, value: move value }) catch assert(false)
+    let Entry(K, V, P) { key: stored_key, hash: stored_hash, value: previous } = buffer_swap_remove(mut map.buckets[b].items, at)
+    buffer_push(mut map.buckets[b].items, Entry(K, V, P) { key: move stored_key, hash: stored_hash, value: move value }) catch assert(false)
     return move previous
 }
 
-export fn remove(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K,V,P), key: ref K) -> bool {
-    let h = key_hash(P,key)
+export fn remove(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V, P), key: ref K) -> bool {
+    let h = key_hash(P, key)
     let b = slot(map.active, h)
-    let at = find(K,V,P, mut map, b, h, key)
+    let at = find(K, V, P, mut map, b, h, key)
     if at == map.buckets[b].items.len { return false }
     buffer_swap_remove(mut map.buckets[b].items, at)
     map.count -= 1
     return true
 }
 
-
-fn empty_bucket_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Allocator) -> !Bucket(K,V,P) {
-    return Bucket(K,V,P) { items: try allocator_reserve(mut a, Entry(K,V,P), 0) }
+fn empty_bucket_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Allocator) -> !Bucket(K, V, P) {
+    return Bucket(K, V, P) { items: try allocator_reserve(mut a, Entry(K, V, P), 0) }
 }
 
-export fn new_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Allocator, buckets: usize) -> !Map(K,V,P) {
-    key_policy_check(P,K)
+export fn new_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Allocator, buckets: usize) -> !Map(K, V, P) {
+    key_policy_check(P, K)
     if buckets > 1048576 { return fail("map too large") }
     mut size: usize = 1
     while size < buckets { size *= 2 }
-    mut outer = try allocator_reserve(mut a, Bucket(K,V,P), size)
+    mut outer = try allocator_reserve(mut a, Bucket(K, V, P), size)
     mut i: usize = 0
     while i < size {
-        try buffer_push(mut outer, try empty_bucket_in(K,V,P, mut a))
+        try buffer_push(mut outer, try empty_bucket_in(K, V, P, mut a))
         i += 1
     }
-    return Map(K,V,P) { buckets: move outer, active: size, count: 0 }
+    return Map(K, V, P) { buckets: move outer, active: size, count: 0 }
 }
 
-fn rehash_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Allocator, map: mut Map(K,V,P)) -> !void {
+fn rehash_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Allocator, map: mut Map(K, V, P)) -> !void {
     let n = map.active
     if n >= 1048576 { return fail("map too large") }
     let doubled = n * 2
     if map.buckets.len < doubled {
         try buffer_grow(mut map.buckets, doubled)
         while map.buckets.len < doubled {
-            try buffer_push(mut map.buckets, try empty_bucket_in(K,V,P, mut a))
+            try buffer_push(mut map.buckets, try empty_bucket_in(K, V, P, mut a))
         }
     }
     mut longest: usize = 0
@@ -243,7 +240,7 @@ fn rehash_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Alloca
         if map.buckets[i].items.len > longest { longest = map.buckets[i].items.len }
         i += 1
     }
-    mut scratch = try allocator_reserve(mut a, Entry(K,V,P), longest)
+    mut scratch = try allocator_reserve(mut a, Entry(K, V, P), longest)
     i = 0
     while i < n {
         while map.buckets[i].items.len > 0 {
@@ -264,10 +261,10 @@ fn rehash_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Alloca
     return
 }
 
-fn append_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Allocator, map: mut Map(K,V,P), h: u64, key: K, value: V) -> !void {
+fn append_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Allocator, map: mut Map(K, V, P), h: u64, key: K, value: V) -> !void {
     if map.count == 18446744073709551615 { return fail("map too large") }
     if map.count >= map.active * 2 and map.active < 1048576 {
-        rehash_in(K,V,P, mut a, mut map) catch assert(true)
+        rehash_in(K, V, P, mut a, mut map) catch assert(true)
     }
     let b = slot(map.active, h)
     let length = map.buckets[b].items.len
@@ -283,26 +280,26 @@ fn append_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Alloca
             try buffer_grow(mut map.buckets[b].items, exact)
         }
     }
-    buffer_push(mut map.buckets[b].items, Entry(K,V,P) { key: move key, hash: h, value: move value }) catch assert(false)
+    buffer_push(mut map.buckets[b].items, Entry(K, V, P) { key: move key, hash: h, value: move value }) catch assert(false)
     map.count += 1
     return
 }
 
-export fn add_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Allocator, map: mut Map(K,V,P), key: K, value: V) -> !void {
-    let h = key_hash(P,key)
+export fn add_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Allocator, map: mut Map(K, V, P), key: K, value: V) -> !void {
+    let h = key_hash(P, key)
     let b = slot(map.active, h)
-    if find(K,V,P, mut map, b, h, key) < map.buckets[b].items.len { return fail("duplicate key") }
-    return append_in(K,V,P, mut a, mut map, h, move key, move value)
+    if find(K, V, P, mut map, b, h, key) < map.buckets[b].items.len { return fail("duplicate key") }
+    return append_in(K, V, P, mut a, mut map, h, move key, move value)
 }
 
-export fn set_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Allocator, map: mut Map(K,V,P), key: K, value: V) -> !void {
-    let h = key_hash(P,key)
+export fn set_in(comptime K: Type, comptime V: Type, comptime P: Type, a: mut Allocator, map: mut Map(K, V, P), key: K, value: V) -> !void {
+    let h = key_hash(P, key)
     let b = slot(map.active, h)
     for mut entry in map.buckets[b].items {
-        if entry.hash == h and key_equal(P,entry.key,key) {
+        if entry.hash == h and key_equal(P, entry.key, key) {
             entry.value = value
             return
         }
     }
-    return append_in(K,V,P, mut a, mut map, h, move key, value)
+    return append_in(K, V, P, mut a, mut map, h, move key, value)
 }

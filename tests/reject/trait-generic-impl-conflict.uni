@@ -1,0 +1,5 @@
+// expect: E226
+trait Verify { fn verify(self: ref Self) -> bool }
+impl(comptime T: Type) Verify for Buffer(T) { fn verify(self: ref Buffer(T)) -> bool { return true } }
+impl(comptime U: Type) Verify for Buffer(U) { fn verify(self: ref Buffer(U)) -> bool { return false } }
+fn main() {}

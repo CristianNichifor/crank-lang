@@ -1,0 +1,5 @@
+// expect: E225
+trait Eq { fn eq(self: ref Self, other: ref Self) -> bool }
+impl Eq for i32 { fn eq(self: ref i32, other: ref i32) -> bool { return self == other } }
+fn less(comptime T: Type, a: T, b: T) -> bool where T: Eq { return a < b }
+fn main() { print(less(i32, 1, 2)) }

@@ -1,5 +1,5 @@
 fn redirect(values: mut []i32) {
-    let other = [2]i32 {7,8}
+    let other = [2]i32 {7, 8}
     values = other
     assert_eq(values[0], 7)
     assert_eq(values.len, 2)
@@ -10,13 +10,13 @@ fn shorten(values: mut []i32) {
     assert_eq(values.len, 1)
 }
 fn redirect_and_mutate(values: mut []i32) -> i32 {
-    mut local = [2]i32 {4,5}
+    mut local = [2]i32 {4, 5}
     values = local
     values[0] = 9
     return local[0]
 }
 fn main() {
-    mut values = [2]i32 {1,2}
+    mut values = [2]i32 {1, 2}
     redirect(mut values)
     assert_eq(values[0], 1)
     shorten(mut values)

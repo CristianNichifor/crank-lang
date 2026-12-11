@@ -1,5 +1,7 @@
 # Hosted arenas
 
+> **Design decisions superseded** by [MEMORY-DESIGN.md](MEMORY-DESIGN.md) (2026-12-10), the design authority for allocators, memory bounds, profiles and the failure model. This file remains the reference for implemented behaviour.
+
 The committed flat-buffer checkpoint was verified across interpreter, native C,
 Clang Wasm and Direct Wasm: 1,084/1,084 checks, 108 sanitizer fixtures and 564
 differential entry comparisons across 143 supported fixtures.

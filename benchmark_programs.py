@@ -28,6 +28,9 @@ SOURCES = {'expressions': 'expression-evaluator', 'packets': 'packet-report'}
 # experiments (scalar locals, error results) iterate.
 STANDARD = {'nbody': 'nbody', 'binary-trees': 'binary-trees', 'word-count': 'word-count'}
 WORKLOADS = {**SOURCES, **STANDARD}
+# Library workloads: count-gated (bench_changed.py) against a C port only; no
+# Rust, Go or Zig port, so the competitor run leaves them out.
+LIBRARY = {'identifier-intern': 'identifier-intern'}
 # Workloads that reject empty stdin live beside their ports, outside the
 # examples corpus, which runs every example without input.
 PORT_SOURCES = {'nbody', 'binary-trees', 'read-input'}
@@ -36,7 +39,7 @@ PORT_SOURCES = {'nbody', 'binary-trees', 'read-input'}
 def source_path(workload: str) -> Path:
     if workload in PORT_SOURCES:
         return ROOT / 'benchmarks' / 'programs' / workload / 'main.uni'
-    return ROOT / 'examples' / (WORKLOADS[workload] + '.uni')
+    return ROOT / 'examples' / ({**WORKLOADS, **LIBRARY}[workload] + '.uni')
 WASM = ('clang-wasm', 'direct-wasm')
 NATIVE = ('unified-release', 'c', 'rust', 'go')
 SIZES = ('small', 'medium', 'large')
@@ -244,6 +247,56 @@ def word_count():
     return cases
 
 
+def identifier_intern_case(name, wire):
+    ids, checksum, total = {}, 0, 0
+    pos = 0
+    while pos < len(wire):
+        byte = wire[pos]
+        if chr(byte).isascii() and (chr(byte).isalpha() or byte == 95):
+            start = pos
+            pos += 1
+            while pos < len(wire) and chr(wire[pos]).isascii() and (chr(wire[pos]).isalnum() or wire[pos] == 95):
+                pos += 1
+            checksum += ids.setdefault(wire[start:pos], len(ids))
+            total += 1
+        elif 32 <= byte <= 126 or byte in (9, 10, 13):
+            pos += 1
+        else:
+            return Case(name, wire, b'error\n', 1)
+    output = (f'identifiers {total} distinct {len(ids)} bytes {sum(map(len, ids))} '
+              f'checksum {checksum}\n').encode()
+    return Case(name, wire, output)
+
+
+def identifier_intern():
+    """Source-like text: frequent keywords, a log-uniform tail of identifiers,
+    numbers and punctuation, so most lookups hit and a few insert."""
+    keywords = [b'fn', b'let', b'mut', b'return', b'if', b'else', b'while', b'try', b'import', b'export']
+    head = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_'
+    tail = head + '0123456789'
+    cases = []
+    for i, (name, count) in enumerate(zip(SIZES, (200, 20000, 200000))):
+        rng = random.Random(SEED + i)
+        vocabulary = [(rng.choice(head) + ''.join(rng.choices(tail, k=rng.randint(0, 15)))).encode()
+                      for _ in range(5000)]
+        parts = []
+        for _ in range(count):
+            roll = rng.random()
+            if roll < 0.3:
+                parts.append(rng.choice(keywords) + b' ')
+            elif roll < 0.9:
+                parts.append(vocabulary[int(len(vocabulary) ** rng.random()) - 1])
+                parts.append(rng.choice([b'(', b')', b', ', b'.', b' = ', b';\n', b' ', b' + ']))
+            else:
+                parts.append(str(rng.randrange(100000)).encode() + b' ')
+        cases.append(identifier_intern_case(name, b''.join(parts)))
+    cases += [identifier_intern_case('empty', b''),
+              identifier_intern_case('tiny', b'fn foo(a1, _b) { foo + a1 * 12x9; }'),
+              identifier_intern_case('digits', b'123 4a5 a_1_ _'),
+              identifier_intern_case('non-ascii', b'ok \xc3\xa9'), identifier_intern_case('control', b'a\x00b')]
+    return cases
+
+
 def read_input():
     """Raw stdin of 64 KiB, 1 MiB and 8 MiB; count-gated only, so it has no ports."""
     cases = []
@@ -254,7 +307,8 @@ def read_input():
 
 
 GENERATORS = {'expressions': expressions, 'packets': packets, 'nbody': nbody,
-              'binary-trees': binary_trees, 'word-count': word_count, 'read-input': read_input}
+              'binary-trees': binary_trees, 'word-count': word_count,
+              'identifier-intern': identifier_intern, 'read-input': read_input}
 
 
 def interpreted(workload, case):
