@@ -1,0 +1,83 @@
+// fmt-mixed: count rounds (count on stdin) of mixed values written through
+// core:format's Writer into a 4 KiB scratch that is folded into a checksum
+// whenever it cannot hold one more line. A line is
+// "<u64> <i64> <bool> <text> <u64 right-aligned in 8>\n". Twin: main.c.
+// The checksum wraps modulo 2^64 like the twin and the Python reference;
+// checked fold arithmetic would charge the driver, not the writer.
+import "core:format"
+import "core:text"
+
+fn fold(scratch: []u8, used: usize, checksum: u64) -> u64 {
+    mut sum = checksum
+    mut index: usize = 0
+    while index < used {
+        sum = wrapping_add(sum, wrapping_mul(scratch[index] as u64, (index % 7) as u64 + 1))
+        index += 1
+    }
+    return sum
+}
+
+fn fill(scratch: mut []u8, count: usize, name: ref text.Text) -> !u64 {
+    mut w = format.Writer {out: scratch, used: 0}
+    let column = format.Padding {width: 8, align: format.Align.Right(), fill: 32}
+    mut checksum: u64 = 0
+    mut state: u64 = 88172645463325252
+    mut round: usize = 0
+    while round < count {
+        state = state ^ ((state & 2251799813685247) * 8192)
+        state = state ^ (state >> 7)
+        state = state ^ ((state & 140737488355327) * 131072)
+        if w.out.len - w.used < 80 {
+            checksum = fold(w.out, w.used, checksum)
+            w.used = 0
+        }
+        let value = state >> ((round % 64) as u64)
+        try format.decimal_u64(mut w, value)
+        try format.byte(mut w, 32)
+        try format.decimal_i64(mut w, (state >> 1) as i64 - 4611686018427387904)
+        try format.byte(mut w, 32)
+        try format.boolean(mut w, (state & 1) == 1)
+        try format.byte(mut w, 32)
+        try format.owned_text(mut w, name)
+        try format.byte(mut w, 32)
+        try format.padded_u64(mut w, value % 100000, column)
+        try format.byte(mut w, 10)
+        round += 1
+    }
+    return fold(w.out, w.used, checksum)
+}
+
+fn run(count: usize) -> !u64 {
+    mut scratch = try buffer(u8, 4096)
+    let name = try text.from_slice([5]u8 {105, 116, 101, 109, 115})
+    return fill(mut scratch, count, name)
+}
+
+// Decimal digits with optional trailing LF; at most 100,000,000 rounds.
+fn rounds(data: []u8) -> !usize {
+    mut end = data.len
+    if end > 0 and data[end - 1] == 10 { end -= 1 }
+    if end == 0 or end > 9 { return fail("error") }
+    mut n: usize = 0
+    for byte in data[0..end] {
+        if byte < 48 or byte > 57 { return fail("error") }
+        n = n * 10 + ((byte - 48) as usize)
+    }
+    if n > 100000000 { return fail("error") }
+    return n
+}
+
+fn report() -> !i32 using IO {
+    let input = try read_stdin()
+    let n = try rounds(input)
+    print(try run(n))
+    return 0
+}
+
+fn main(host: Host) -> !i32 {
+    with IO = stdio(host) {
+        let status = report() catch 1
+        if status != 0 { return fail("error") }
+    }
+    return 0
+}
