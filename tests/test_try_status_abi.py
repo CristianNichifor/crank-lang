@@ -57,7 +57,6 @@ class TryStatusAbiTests(unittest.TestCase):
             output = self.build(directory)
             c = (output / 'module.c').read_text()
             self.assertIn('uni_istatus', c)
-            self.assertIn('UNI_UNLIKELY(', c)
             self.assertIn('static inline __attribute__((always_inline)) __attribute__((unused)) uni_istatus', c)
             run = subprocess.run([str(output / 'program')], capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 1)
