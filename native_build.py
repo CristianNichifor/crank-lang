@@ -468,12 +468,76 @@ def _validate_native_archive(data, expected, invocation):
         raise ValueError(f"Archive contains no supported native object members: {invocation}")
 
 
+def bitcode_identity(path):
+    """Producer, target triple and data layout recorded in one LLVM bitcode module."""
+    analyzer = shutil.which("llvm-bcanalyzer")
+    if analyzer is None:
+        raise ValueError("E323: foreign bitcode requires llvm-bcanalyzer on PATH to check the compiler pin")
+    done = run([analyzer, "--dump", str(path)], capture_output=True, text=True, timeout=60)
+    if done.returncode:
+        raise ValueError(f"E321: foreign bitcode is not a readable LLVM module: {path}")
+    identity = {}
+    for key, record in (("producer", "STRING"), ("target_triple", "TRIPLE"), ("data_layout", "DATALAYOUT")):
+        match = re.search(rf"^\s*<{record}\b([^>]*)/>", done.stdout, re.MULTILINE)
+        if match is None:
+            raise ValueError(f"E321: foreign bitcode has no {record} record: {path}")
+        identity[key] = "".join(chr(int(value)) for value in re.findall(r"op\d+=(\d+)", match.group(1)))
+    return identity
+
+
+def compiler_bitcode_identity(compiler):
+    """The bitcode identity the build's own Clang produces: the pin."""
+    with NamedTemporaryFile(suffix=".bc") as probe:
+        run([compiler, "-x", "c", "-emit-llvm", "-c", os.devnull, "-o", probe.name],
+            check=True, capture_output=True, text=True, timeout=60)
+        return bitcode_identity(probe.name)
+
+
+def foreign_bitcode_inputs(paths, compiler, native_lto):
+    """Validate explicit LLVM bitcode modules against the build's Clang.
+
+    Bitcode is trusted input like a foreign object. It is only useful, and
+    only stable, when the same LLVM optimises it at link time, so it needs
+    --native-lto and must match the compiler's producer, triple and layout.
+    """
+    import stat
+    if not paths:
+        return [], None
+    if native_lto == "none":
+        raise ValueError("E320: --foreign-bitcode requires --native-lto thin or full")
+    pin = compiler_bitcode_identity(compiler)
+    inputs = []
+    for value in paths:
+        invocation = Path(value).absolute()
+        resolved = invocation.resolve(strict=True)
+        if invocation.suffix != ".bc" or not stat.S_ISREG(resolved.stat().st_mode):
+            raise ValueError(f"E321: foreign bitcode must be a regular .bc file: {invocation}")
+        data = resolved.read_bytes()
+        if data[:4] != b"BC\xc0\xde":
+            raise ValueError(f"E321: foreign bitcode is not a raw LLVM bitcode module: {invocation}")
+        identity = bitcode_identity(resolved)
+        for key, label in (("producer", "producer"), ("target_triple", "target triple"),
+                           ("data_layout", "data layout")):
+            if identity[key] != pin[key]:
+                raise ValueError(
+                    f"E322: foreign bitcode {invocation} has {label} {identity[key]!r} "
+                    f"but this build's Clang produces {pin[key]!r}; "
+                    "rebuild it with the same Clang version and target")
+        if sha256(resolved.read_bytes()).digest() != sha256(data).digest():
+            raise ValueError(f"Foreign object changed while staging: {invocation}")
+        inputs.append({"path": str(invocation), "resolved_path": str(resolved),
+                       "sha256": sha256(data).hexdigest(), **identity})
+    return inputs, pin
+
+
 def stage_foreign_objects(inputs, staging):
     directory = Path(staging) / "foreign-objects"
     directory.mkdir()
     result = []
     for index, item in enumerate(inputs):
-        suffix = Path(item["path"]).suffix
+        # The linker recognises bitcode by content; a .o name keeps the
+        # compiler driver from recompiling the module before the LTO link.
+        suffix = ".bc.o" if "producer" in item else Path(item["path"]).suffix
         destination = directory / f"{index:04d}-{item['sha256']}{suffix}"
         shutil.copyfile(item["resolved_path"], destination)
         if digest_file(destination) != item["sha256"]:

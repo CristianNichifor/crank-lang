@@ -24,6 +24,8 @@ class CallOverheadTests(unittest.TestCase):
         self.assertGreater(per_iteration['extern'], per_iteration['guest'] + 4)
         self.assertAlmostEqual(per_iteration['extern-thin'], per_iteration['extern'], delta=0.5)
         self.assertAlmostEqual(per_iteration['lto-what-if'], per_iteration['guest'], delta=0.5)
+        for mode in ('thin', 'full'):
+            self.assertLessEqual(per_iteration[f'extern-bitcode-{mode}'], per_iteration['guest'] * 1.05)
 
 
 if __name__ == '__main__':

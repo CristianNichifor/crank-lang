@@ -470,6 +470,11 @@ class ModuleLoader:
                 if n.kind == "type": n.attrs["capability"] = True
                 n.attrs["capability_module"] = True
             self.host_symbols = dict(renamed)
+        if in_core:
+            # Bundled core.* functions may reach the host streams directly:
+            # their Stream argument, not the IO context, carries the authority.
+            for n in decls.values():
+                if n.kind == "fn": n.attrs["core_module"] = True
         for n in decls.values():
             if n.attrs.get("export_core") and not in_core and not n.attrs.get("pub_package"):
                 self.error("E002", "export(core) is only allowed in bundled core.* modules", n.token)

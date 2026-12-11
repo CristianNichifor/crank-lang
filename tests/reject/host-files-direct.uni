@@ -1,0 +1,5 @@
+// expect: E204
+fn main() -> !void {
+    let bytes = try read_host_file([1]u8 { 120 })
+    return
+}

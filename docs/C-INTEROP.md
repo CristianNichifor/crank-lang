@@ -126,6 +126,27 @@ symbol-name agreement cannot establish that contract. Wrong prototypes or C
 undefined behavior can corrupt the whole process. Missing definitions fail at
 link time.
 
+## Pinned LLVM bitcode inputs
+
+`--foreign-bitcode PATH` (Python API: `foreign_bitcode=`) links a trusted raw
+LLVM bitcode module (`.bc`, for example `clang -O3 -flto=thin -c kernel.c -o
+kernel.bc`) so the link-time optimiser can inline across the `extern "C"`
+boundary. It satisfies the explicit native opt-in like `--foreign-object`, is
+hashed, staged and verified the same way, and changes no `unsafe` rule.
+
+- **E320**: bitcode needs `--target native` and `--native-lto thin|full`.
+- **E321**: the input is not a regular `.bc` file holding a readable module.
+- **E322**: the module's producer (LLVM version), target triple or data layout
+  differs from what this build's Clang writes. Rebuild it with the same Clang.
+- **E323**: `llvm-bcanalyzer` is not on `PATH`, so the pin cannot be checked.
+
+All four are reported before any compile or link. `module.native.json` then
+records each input under `foreign_bitcode` (path, hash, producer, triple,
+layout), the pin under `bitcode_pin`, and `native_lto`; builds without
+bitcode write none of these fields. Measured with
+`python3 tools/interop_call_overhead.py`: the scalar extern loop costs the
+same instructions per iteration as the kernel written in Crank.
+
 ## Native objects and build evidence
 
 Use one `--foreign-object PATH` per input, in the intended link order. Imports

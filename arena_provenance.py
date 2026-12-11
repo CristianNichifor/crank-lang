@@ -14,7 +14,8 @@ ELEMENT = ('element',)
 SUCCESS = ('success',)
 ARENA = ('arena',)
 AUTHORITY_TYPES = {'Arena', 'NativeAllocator', 'Allocator', 'SystemAllocator'}
-ALLOCATOR_INTRINSICS = {'system_allocator', 'allocator_reserve', 'allocator_bytebuf_with_capacity'}
+ALLOCATOR_INTRINSICS = {'system_allocator', 'allocator_reserve', 'allocator_bytebuf_with_capacity',
+                        'allocator_read_stdin', 'allocator_read_host_file'}
 MAX_PATHS = 8192
 MAX_UPDATES = 100000
 
@@ -462,12 +463,12 @@ class ArenaProvenance:
             if self.enforce and not constructor: fail(node, 'system_allocator must be immediately bound to a local authority')
             self.found.constructs |= frozenset({'system'})
             return Value()
-        if name in {'allocator_reserve', 'allocator_bytebuf_with_capacity'}:
+        if name in {'allocator_reserve', 'allocator_bytebuf_with_capacity', 'allocator_read_stdin', 'allocator_read_host_file'}:
             source = args[0].children[0]
             if self.enforce and source.kind != 'name': fail(node, 'Allocator source must be a direct mutable authority name')
             value = self.expr(source, arena_operand=True)
             self.found.allocates_from |= self.provider_atoms(source.attrs['resolved'], value)
-            self.expr(args[2] if name == 'allocator_reserve' else args[1])
+            if name != 'allocator_read_stdin': self.expr(args[2] if name == 'allocator_reserve' else args[1])
             return Value(prefix({SLAB: value.pv.get(ARENA, frozenset())}, SUCCESS))
         if name in {'arena', 'arena_from_slice', 'arena_from_address', 'native_allocator'}:
             self.found.constructs |= frozenset({'fixed' if name in {'arena_from_slice', 'arena_from_address'} else 'native' if name == 'native_allocator' else 'hosted'})
@@ -566,7 +567,7 @@ class ArenaProvenance:
         if name == 'view': return Value(prefix(project(values[0].pv, ELEMENT), ELEMENT), values[0].backing | self.address(args[0]))
         if name == 'bytebuf_into_bytes': return Value({SLAB: values[0].pv.get(SLAB, frozenset())})
         known = {'slab_reserve', 'slab_push', 'slab_clear', 'buffer', 'buffer_reserve', 'buffer_fill', 'buffer_capacity', 'clone', 'live_allocations', 'identity_token',
-                 'read_stdin', 'write_stdout', 'print', 'assert', 'assert_eq', 'fail', 'sqrt', 'wrapping_add', 'wrapping_mul', 'load_u64_le', 'load_u32_le',
+                 'read_stdin', 'write_stdout', 'write_stderr', 'read_host_file', 'write_host_file', 'print', 'assert', 'assert_eq', 'fail', 'sqrt', 'wrapping_add', 'wrapping_mul', 'load_u64_le', 'load_u32_le',
                  'bytebuf_with_capacity', 'bytebuf_len', 'bytebuf_capacity'} | BYTEBUF_MUTATION_INTRINSICS | NUMERIC_INTRINSICS
         if name not in known and self.enforce: fail(node, f'Missing owner effect summary for {name}')
         return Value()

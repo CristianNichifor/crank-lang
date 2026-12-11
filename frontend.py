@@ -262,7 +262,8 @@ def _integer_range(name):
 _INTEGER_RANGES = {name: _integer_range(name) for name in NUMBERS if not name.startswith("f")}
 TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer_reserve": 0, "slab_reserve": 0, "arena_reserve": 1, "allocator_reserve": 1}
 ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
-ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity"}
+ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity",
+                        "allocator_read_stdin", "allocator_read_host_file"}
 ARENA_INTRINSICS = {"arena", "arena_from_slice", "arena_from_address", "arena_reserve", "arena_remaining", "arena_reset"}
 BUFFER_INDEXED_MUTATION_INTRINSICS = {"buffer_replace", "buffer_swap_remove"}
 BUFFER_MUTATION_INTRINSICS = {"buffer_push", "buffer_pop", "buffer_grow"} | BUFFER_INDEXED_MUTATION_INTRINSICS
@@ -301,7 +302,7 @@ NUMERIC_INTRINSIC_INTEGERS = frozenset({"i32", "i64", "u32", "u64"})
 RESERVED_DECLARATIONS = TYPES | {"key_hash", "key_equal", "key_policy_check","print", "assert", "assert_eq", "fail", "sqrt", "context",
                                  "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le",
                                  "buffer", "buffer_fill", "buffer_reserve", "clone", "live_allocations", "identity_token",
-                                 "buffer_capacity", "Buffer", "read_stdin", "write_stdout",
+                                 "buffer_capacity", "Buffer", "read_stdin", "write_stdout", "write_stderr", "read_host_file", "write_host_file",
                                  "view", "IO", "Slab", "Id"} | SLAB_INTRINSICS | BUFFER_MUTATION_INTRINSICS | BYTEBUF_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
 
 
@@ -2676,7 +2677,12 @@ class Checker:
             if name == "system_allocator":
                 if args: self.fail("E108", "system_allocator expects no arguments", n)
                 return Ty("SystemAllocator")
-            arity = 3 if name == "allocator_reserve" else 2
+            arity = {"allocator_reserve": 3, "allocator_read_stdin": 1}.get(name, 2)
+            in_core = self.current is not None and bool(self.current.attrs.get("core_module"))
+            if name == "allocator_read_host_file" and not in_core:
+                self.fail("E204", f"{name} is reserved to core.* modules", n, "Use core.fs with the host.files capability.")
+            if name == "allocator_read_stdin" and "IO" not in self.caps and not in_core:
+                self.fail("E140", f"{name} requires using IO or a with IO block", n)
             if len(args) != arity: self.fail("E108", f"{name} expects {arity} arguments", n)
             target = args[0]
             if target.kind != "prefix" or target.value != "mut" or target.children[0].kind != "name":
@@ -2687,6 +2693,10 @@ class Checker:
                 self.fail("E172", "Expected SystemAllocator, Arena or borrowed Allocator", source)
             self.mutable(source, owning_ok=True)
             target.attrs["allocator_provider_type"] = provider
+            if name == "allocator_read_stdin": return Ty("error", Ty("buffer", Ty("u8")))
+            if name == "allocator_read_host_file":
+                self.expect_type(Ty("slice", Ty("u8")), self.expr(args[1], readonly_slice=True), args[1])
+                return Ty("error", Ty("buffer", Ty("u8")))
             if name == "allocator_reserve":
                 if args[1].kind != "name": self.fail("E108", "allocator_reserve expects an element type", args[1])
                 element = args[1].attrs.get("comptime_type", Ty(args[1].value))
@@ -2739,12 +2749,23 @@ class Checker:
             return Ty("usize") if name == "arena_remaining" else VOID
         if name in BYTEBUF_INTRINSICS:
             return self.bytebuf_call(name, args, n)
-        if name in {"read_stdin","write_stdout"}:
-            if "IO" not in self.caps: self.fail("E140",f"{name} requires using IO or a with IO block",n)
+        if name in {"read_host_file", "write_host_file"}:
+            if not (self.current is not None and self.current.attrs.get("core_module")):
+                self.fail("E204", f"{name} is reserved to core.* modules", n, "Use core.fs with the host.files capability.")
+            if len(args) != (1 if name == "read_host_file" else 2):
+                self.fail("E108", f"{name} expects a path" + ("" if name == "read_host_file" else " and a byte slice"), n)
+            for arg in args:
+                self.expect_type(Ty("slice", Ty("u8")), self.expr(arg, readonly_slice=True), arg)
+            return Ty("error", Ty("buffer", Ty("u8")) if name == "read_host_file" else VOID)
+        if name in {"read_stdin","write_stdout","write_stderr"}:
+            in_core = self.current is not None and bool(self.current.attrs.get("core_module"))
+            if name == "write_stderr" and not in_core:
+                self.fail("E204", "write_stderr is reserved to core.* modules", n, "Use io.write_stream with the host.stderr Stream.")
+            if "IO" not in self.caps and not in_core: self.fail("E140",f"{name} requires using IO or a with IO block",n)
             if name=="read_stdin":
                 if args: self.fail("E108","read_stdin takes no arguments",n)
                 return Ty("error",Ty("buffer",Ty("u8")))
-            if len(args)!=1: self.fail("E108","write_stdout expects one byte array, slice, or buffer",n)
+            if len(args)!=1: self.fail("E108",f"{name} expects one byte array, slice, or buffer",n)
             self.expect_type(Ty("slice",Ty("u8")),self.expr(args[0], readonly_slice=True),args[0])
             return Ty("error",VOID)
         if name == "view":

@@ -71,6 +71,14 @@ python3 uni.py build examples/telemetry.uni --target native -o outputs/telemetry
 python3 uni.py verify
 ```
 
+Bound live heap bytes on any backend with `--memory-limit`; an allocation past
+it fails through its `!T` result, and on Wasm it also sizes linear memory
+(see [SPEC.md](SPEC.md#memory-limit)):
+
+```sh
+python3 uni.py run examples/telemetry.uni --backend native --memory-limit 64MiB
+```
+
 See the [quickstart](docs/MVP-QUICKSTART.md) and
 [compiler guide](docs/COMPILER-GUIDE.md) for toolchain details and more examples.
 

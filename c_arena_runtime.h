@@ -26,7 +26,7 @@ UNI_RUNTIME_STORAGE uni_arena_slot uni_arenas[8];
 #else
 #define UNI_ARENA_CHECK(failed, refusal) do { if (failed) uni_trap(); } while (0)
 #endif
-static uni_arena_slot *uni_arena_lookup(uni_u64 token) {
+static __attribute__((unused)) uni_arena_slot *uni_arena_lookup(uni_u64 token) {
     uni_u32 index=(uni_u32)(token & 15);
     UNI_ARENA_CHECK(!index || index>8 || token>0x7fffffffULL, return 0);
     uni_arena_slot *slot=&uni_arenas[index-1];
@@ -40,7 +40,7 @@ extern unsigned char __heap_base;
 UNI_RUNTIME_STORAGE uni_u32 uni_domain_free UNI_RUNTIME_INIT(= 0);
 UNI_RUNTIME_STORAGE uni_u64 uni_heap_end UNI_RUNTIME_INIT(= 0);
 #endif
-static void *uni_allocate(uni_u64 bytes) {
+static __attribute__((unused)) void *uni_allocate(uni_u64 bytes) {
     if (!bytes || bytes>UNI_ALLOCATION_LIMIT) return 0;
     bytes=(bytes+15)&~15ULL;
     uni_domain_block *block;
@@ -70,7 +70,7 @@ static void *uni_allocate(uni_u64 bytes) {
     return block+1;
 }
 #endif
-static void uni_release(void *pointer) {
+static __attribute__((unused)) void uni_release(void *pointer) {
     if (!pointer) return;
     uni_domain_block *block=((uni_domain_block *)pointer)-1;
     UNI_ARENA_CHECK(block->state&1, return);
@@ -95,7 +95,7 @@ static void uni_release(void *pointer) {
 #endif
 }
 #ifndef UNI_REGION_ONLY
-static uni_u64 uni_arena_create(uni_u64 bytes) {
+static __attribute__((unused)) uni_u64 uni_arena_create(uni_u64 bytes) {
     if (!bytes || bytes>UNI_ALLOCATION_LIMIT) return 0;
     for (uni_u32 i=0; i<8; ++i) {
         uni_arena_slot *slot=&uni_arenas[i];
@@ -110,7 +110,7 @@ static uni_u64 uni_arena_create(uni_u64 bytes) {
     return 0;
 }
 #endif
-static uni_u64 uni_arena_from_slice(unsigned char *backing, uni_u64 bytes) {
+static __attribute__((unused)) uni_u64 uni_arena_from_slice(unsigned char *backing, uni_u64 bytes) {
     if (!bytes || bytes>UNI_ALLOCATION_LIMIT || !backing || ((unsigned long)backing & 15)) return 0;
     for (uni_u32 i=0; i<8; ++i) {
         uni_arena_slot *slot=&uni_arenas[i];
@@ -122,7 +122,7 @@ static uni_u64 uni_arena_from_slice(unsigned char *backing, uni_u64 bytes) {
     }
     return 0;
 }
-static void *uni_arena_allocate(uni_u64 token, uni_u64 bytes) {
+static __attribute__((unused)) void *uni_arena_allocate(uni_u64 token, uni_u64 bytes) {
     uni_arena_slot *slot=uni_arena_lookup(token);
     if (!slot || bytes>UNI_ALLOCATION_LIMIT) return 0;
     uni_u64 payload=(bytes+15)&~15ULL;
@@ -134,10 +134,10 @@ static void *uni_arena_allocate(uni_u64 token, uni_u64 bytes) {
     UNI_ALLOC_PROFILE_ALLOCATE(1,payload);
     return block+1;
 }
-static uni_u32 uni_allocation_domain(void *original) {
+static __attribute__((unused)) uni_u32 uni_allocation_domain(void *original) {
     return original ? (((uni_domain_block *)original)-1)->state>>1 : 0;
 }
-static void *uni_allocate_from(uni_u64 authority, uni_u64 bytes) {
+static __attribute__((unused)) void *uni_allocate_from(uni_u64 authority, uni_u64 bytes) {
     if (authority) return uni_arena_allocate(authority,bytes);
 #ifdef UNI_REGION_ONLY
     return 0;
@@ -146,7 +146,7 @@ static void *uni_allocate_from(uni_u64 authority, uni_u64 bytes) {
 #endif
 }
 
-static void *uni_allocate_like(void *original, uni_u64 bytes) {
+static __attribute__((unused)) void *uni_allocate_like(void *original, uni_u64 bytes) {
     uni_u32 token=uni_allocation_domain(original);
     if (token) return uni_arena_allocate(token,bytes);
 #ifdef UNI_REGION_ONLY
@@ -155,12 +155,12 @@ static void *uni_allocate_like(void *original, uni_u64 bytes) {
     return uni_allocate(bytes);
 #endif
 }
-static uni_u64 uni_arena_remaining(uni_u64 token) {
+static __attribute__((unused)) uni_u64 uni_arena_remaining(uni_u64 token) {
     uni_arena_slot *slot=uni_arena_lookup(token);
     if (!slot) return 0;
     return slot->budget-slot->used;
 }
-static void uni_arena_scrub_region(uni_arena_slot *slot) {
+static __attribute__((unused)) void uni_arena_scrub_region(uni_arena_slot *slot) {
     if (!(slot->generation & UNI_ARENA_OWNED_BACKING) && slot->used) {
 #if defined(UNI_FREESTANDING) && !defined(__wasm__)
         /* No libc memset in a native freestanding object; volatile keeps the
@@ -172,14 +172,14 @@ static void uni_arena_scrub_region(uni_arena_slot *slot) {
 #endif
     }
 }
-static void uni_arena_reset(uni_u64 token) {
+static __attribute__((unused)) void uni_arena_reset(uni_u64 token) {
     uni_arena_slot *slot=uni_arena_lookup(token);
     if (!slot) return;
     UNI_ARENA_CHECK(slot->live, return);
     uni_arena_scrub_region(slot);
     slot->used=0;
 }
-static void uni_arena_destroy(uni_u64 token) {
+static __attribute__((unused)) void uni_arena_destroy(uni_u64 token) {
     if (!token) return;
     uni_arena_slot *slot=uni_arena_lookup(token);
     if (!slot) return;
