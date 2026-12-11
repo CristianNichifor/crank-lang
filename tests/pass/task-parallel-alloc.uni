@@ -1,0 +1,70 @@
+// Spawns that allocate, return owned values and take closures: a native
+// build with --threads N runs them on the pool; every build prints the same.
+fn filled(count: usize, seed: u8) -> !Buffer(u8) {
+    mut bytes = try buffer(u8, count)
+    mut i: usize = 0
+    while i < count {
+        bytes[i] = seed + (i % 7) as u8
+        i += 1
+    }
+    return move bytes
+}
+
+fn total(data: Buffer(u8)) -> !i64 {
+    mut sum: i64 = 0
+    for byte in data[0..data.len] { sum += byte as i64 }
+    return sum
+}
+
+fn fold(count: i64, step: ref fn(i64, i64) -> i64) -> !i64 {
+    mut acc: i64 = 0
+    mut i: i64 = 0
+    while i < count {
+        acc = step(acc, i)
+        i += 1
+    }
+    return acc
+}
+
+fn owned_results(count: usize) -> !i64 {
+    mut sum: i64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, filled(count, 1 as u8)
+        let b = try spawn tasks, filled(count, 2 as u8)
+        let c = try spawn tasks, filled(count, 3 as u8)
+        let left = try task.join(move a)
+        let middle = try task.join(move b)
+        let right = try task.join(move c)
+        sum = (left[0] as i64) + (middle[count - 1] as i64) + (right.len as i64)
+    }
+    return sum
+}
+
+fn moved_arguments(count: usize) -> !i64 {
+    let first = try filled(count, 4 as u8)
+    let second = try filled(count, 5 as u8)
+    mut sum: i64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, total(move first)
+        let b = try spawn tasks, total(move second)
+        sum = try task.join(move a) + try task.join(move b)
+    }
+    return sum
+}
+
+fn closures(count: i64) -> !i64 {
+    let scale: i64 = 3
+    mut sum: i64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, fold(count, fn [copy scale](acc: i64, x: i64) -> i64 { return (acc + x * scale) % 1000003 })
+        let b = try spawn tasks, fold(count, fn [ref scale](acc: i64, x: i64) -> i64 { return (acc * scale + x) % 1000003 })
+        sum = try task.join(move a) + try task.join(move b)
+    }
+    return sum
+}
+
+fn main() {
+    print("owned", owned_results(300) catch -1)
+    print("moved", moved_arguments(300) catch -1)
+    print("closures", closures(400) catch -1)
+}

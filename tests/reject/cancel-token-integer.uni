@@ -1,0 +1,10 @@
+// expect: E103
+fn work(cancel: task.Cancel) -> !i64 {
+    try task.check(cancel)
+    return 1
+}
+fn main() -> !void {
+    let raw: u8 = 1
+    print(try work(raw))
+    return
+}

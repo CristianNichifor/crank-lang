@@ -1,0 +1,10 @@
+// expect: E301
+fn work(n: i64) -> !i64 {
+    return n
+}
+fn main() -> !void {
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, 5
+    }
+    return
+}

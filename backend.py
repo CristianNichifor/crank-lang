@@ -1238,6 +1238,58 @@ class CBackend:
         for owner in scope.release_temporaries(start):
             self.destroy(owner.value, owner.ty)
 
+    def task_spawn(self, n):
+        """A spawn a threaded native build (UNI_THREADS) submits to the pool; elsewhere a direct call.
+
+        Its callee makes no observable effect (task_forms.parallel_safe): it may allocate from the
+        system heap and return an owned value, so the result is the same on any thread. A read-only
+        parameter, such as a ref capture of a closure specialisation, travels as a const pointer into
+        the caller's frame, which outlives the task. The frame lives in the caller's block, which waits for
+        the task before any statement that can leave it (the task_wait attribute)."""
+        call = n.children[0]
+        name, args = self.ir.call_parts(call)
+        fn = self.ir.functions[name]
+        ty = n.attrs["resolved"]
+        params = [p.attrs["type"] for p in fn.attrs["params"]]
+        readonly = [bool(p.attrs.get("readonly")) for p in fn.attrs["params"]]
+        values = [self.readonly_address(arg, param) if by_address else self.adapt(self.expr(arg), self.ty(arg), param)
+                  for arg, param, by_address in zip(args, params, readonly)]
+        local = self.fresh(n.value)
+        frame = self.fresh("task_frame")
+        key = sha256(f"{self.lines[0]}|{frame}".encode()).hexdigest()[:12]
+        symbol = self.function_symbols[name]
+        fields = "".join(f" const {self.ctype(param)} *a{i};" if by_address else f" {self.ctype(param)} a{i};"
+                         for i, (param, by_address) in enumerate(zip(params, readonly)))
+        forwarded = ", ".join(f"f->a{i}" for i in range(len(params)))
+        self.lines.insert(0, "\n".join([
+            "#if UNI_THREADS",
+            f"typedef struct {{ uni_task task;{fields} {self.ctype(ty)} result; }} uni_task_frame_{key};",
+            f"static void uni_task_run_{key}(uni_task *t) {{ uni_task_frame_{key} *f = (uni_task_frame_{key} *)t; "
+            f"f->result = {self.internal_call(name, f'{symbol}({forwarded})')}; }}",
+            TASK_THUNK_END]))
+        self.line(f"{self.ctype(ty)} {local};")
+        self.line("#if UNI_THREADS")
+        initial = "".join(f", .a{i}={value}" for i, value in enumerate(values))
+        self.line(f"uni_task_frame_{key} {frame} = {{.task={{uni_task_run_{key}, 0}}{initial}}};")
+        self.line("#else")
+        self.line(f"{local} = {self.internal_call(name, f'{symbol}({chr(44).join(values)})')};")
+        self.line("#endif")
+        for value, param, by_address in zip(values, params, readonly):
+            if not by_address: self.clear(value, param)  # the frame or the callee owns a moved argument now
+        self.env[n.value] = local
+        self.__dict__.setdefault("task_frames", {})[n.value] = (frame, local)
+
+    def task_wait(self, handles):
+        """Runs the consecutive spawns of one batch: a single submission, then their results."""
+        frames = [self.task_frames.pop(handle) for handle in handles]
+        group = self.fresh("task_group")
+        self.line("#if UNI_THREADS")
+        self.line(f"uni_task *{group}[] = {{{', '.join(f'&{frame}.task' for frame, _ in frames)}}};")
+        self.line(f"uni_task_group({group}, {len(frames)});")
+        for frame, local in frames:
+            self.line(f"{local} = {frame}.result;")
+        self.line("#endif")
+
     def stmt(self, n):
         scope = self.scopes.current
         start = scope.mark()
@@ -1247,6 +1299,11 @@ class CBackend:
 
     def emit_statement(self, n):
         k = n.kind
+        if n.attrs.get("task_wait"):
+            self.task_wait(n.attrs["task_wait"])
+        if k == "bind" and n.attrs.get("task_parallel"):
+            self.task_spawn(n)
+            return
         if k == "bind":
             ty = n.attrs["resolved"]
             if n.attrs.get("borrow_alias"):
@@ -1626,6 +1683,9 @@ class CBackend:
                     for _, body, _ in other_parts:
                         shared |= referenced(body) & owned
         def native_linkage(fn, text):
+            thunks, end, text = text.rpartition(TASK_THUNK_END + "\n")
+            return thunks + end + function_linkage(fn, text)
+        def function_linkage(fn, text):
             text = text.removeprefix("static inline ").removeprefix("static ")
             if fn.value in self.external_functions:
                 return text
@@ -1673,6 +1733,10 @@ def target_cpu_option(target_cpu, target, optimize):
 
 # Set only by uni.py profile --alloc; the define selects the runtime hook.
 NATIVE_ALLOC_PROFILE = False
+# Native pool threads for spawns (uni build --threads N); 0 keeps the sequential executor.
+NATIVE_THREADS = 0
+# Ends the task thunks a function body carries ahead of its signature.
+TASK_THUNK_END = "#endif /* uni task thunks */"
 
 
 def build(checker, output, target="both", optimize=False, *, native_artifact=None,
@@ -1876,6 +1940,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         # every object cache key; the default stays a portable build.
         native_common += target_cpu_option(target_cpu, target, optimize)
         if NATIVE_ALLOC_PROFILE: native_common.append("-DUNI_ALLOC_PROFILE")
+        if NATIVE_THREADS: native_common += [f"-DUNI_THREADS={NATIVE_THREADS}", "-pthread"]
         link_options = lto_link_options(native_lto)
         if native_lto != "none":
             native_common.append("-flto=" + native_lto)

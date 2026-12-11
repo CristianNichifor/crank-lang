@@ -219,6 +219,7 @@ class Ty:
         if self.name == "slice": return f"[]{self.elem}"
         if self.name == "buffer": return f"{'Slab' if self.size == 'slab' else 'Buffer'}({self.elem})"
         if self.size == "id": return f"Id({self.elem})"
+        if self.size == "task.Cancel": return "task.Cancel"
         if self.name == "error": return f"!{self.elem}"
         if self.name == "ref": return f"ref {self.elem}"
         if self.name == "fn": return f"fn({', '.join(map(str, self.args))})" + ("" if self.elem == VOID else f" -> {self.elem}")
@@ -228,6 +229,9 @@ class Ty:
 
 VOID = Ty("void")
 BOOL = Ty("bool")
+# task.Cancel: a u8 at run time (0 running, 1 cancelled, 2 deadline), nominal
+# in the checker, so no integer passes where a token is expected.
+TASK_CANCEL = Ty("u8", None, "task.Cancel")
 INT = Ty("i32")
 FLOAT = Ty("f64")
 STRING = Ty("str")
@@ -483,6 +487,10 @@ def lex(source, *, symbols=None, file="", _view=None):
     significant_symbols.append(NO_SYMBOL)
     return tokens, diagnostics
 
+# Set by the first parsed task_scope or spawn, so a program without them
+# never loads task_forms.
+_TASK_FORMS_PARSED = [False]
+
 class Parser:
     PRECEDENCE = {"catch": 1, "or": 2, "and": 3, "|": 4, "^": 5, "&": 6,
                   "==": 7, "!=": 7, "<": 8, ">": 8, "<=": 8, ">=": 8,
@@ -540,6 +548,12 @@ class Parser:
             self.expect("]")
             return Ty("array", self.typ(), length if length.symbols else length.constant)
         name = self.ident().text
+        if name == "task" and self.accept("."):
+            member = self.ident()
+            if member.text != "Cancel":
+                raise Fault("E309", f"task.{member.text} is not a type of this slice", member, "The task type is task.Cancel.")
+            _TASK_FORMS_PARSED[0] = True
+            return TASK_CANCEL
         if qualified and self.tokens[self.pos].text == "." and name != "Buffer":
             # namespace.Type, bound by a collection import (docs/COLLECTIONS.md).
             self.take(); name = f"{name}.{self.ident().text}"
@@ -881,6 +895,15 @@ class Parser:
             n = Node("name", t, text)
             if record and tokens[self.pos].text == "{" and text[:1].isupper():
                 n = self.record_literal(t)
+            elif text == "task_scope" and tokens[self.pos].kind == "id" and tokens[self.pos + 1].text == "=":
+                scope = self.take(); self.take()
+                init = self.expr(record=False)
+                _TASK_FORMS_PARSED[0] = True
+                return Node("task_scope", t, scope.text, [init], {"body": self.block()})
+            elif text == "spawn" and tokens[self.pos].kind == "id" and tokens[self.pos + 1].text == ",":
+                scope = self.take(); self.take()
+                _TASK_FORMS_PARSED[0] = True
+                return Node("spawn", t, scope.text, [self.expr(13, record)])
         else: raise Fault("E002", f"Expected an expression, found {t.text!r}", t)
         while True:
             t = tokens[self.pos]
@@ -1272,13 +1295,13 @@ class Checker:
             self.require_viewable(got, node)
         if want.name == "error" and got.name != "error":
             return self.expect_type(want.elem, got, node)
-        if node.kind == "prefix" and node.value == "-" and node.children[0].kind == "literal" and type(node.children[0].value) in _NUMERIC_LITERAL_TYPES and want.name in NUMBERS and not is_id(want):
+        if node.kind == "prefix" and node.value == "-" and node.children[0].kind == "literal" and type(node.children[0].value) in _NUMERIC_LITERAL_TYPES and want.name in NUMBERS and want.size is None:
             literal = Node("literal", node.token, -node.children[0].value)
             self.expect_type(want, got, literal)
             node.attrs["resolved"] = want
             node.children[0].attrs["resolved"] = want
             return
-        if node.kind == "literal" and type(node.value) in _NUMERIC_LITERAL_TYPES and want.name in NUMBERS and not is_id(want):
+        if node.kind == "literal" and type(node.value) in _NUMERIC_LITERAL_TYPES and want.name in NUMBERS and want.size is None:
             if want.name.startswith("f") or type(node.value) is int:
                 if not want.name.startswith("f"):
                     low, high = _INTEGER_RANGES[want.name]
@@ -1287,11 +1310,16 @@ class Checker:
                 node.attrs["resolved"] = want
                 return
         if not self.compatible(want, got):
-            hint = "Use try or catch to handle this error union." if got.name == "error" else "Use an explicit 'as' conversion if appropriate."
+            hint = ("Use try or catch to handle this error union." if got.name == "error"
+                    else "Pass a token from task.cancel_token or task.never_cancelled." if want == TASK_CANCEL
+                    else "Use an explicit 'as' conversion if appropriate.")
             self.fail("E103", f"Expected {want}, found {got}", node, hint)
     def check(self):
         from generic_data import GenericData
         try:
+            if _TASK_FORMS_PARSED[0]:
+                from task_forms import rewrite
+                rewrite(self.program)
             self.data = GenericData(self.program)
             self.program, data_arguments = self.data.run(RESERVED_DECLARATIONS, _owned=self._owned_generic_data)
         except Fault as error:
@@ -1477,8 +1505,10 @@ class Checker:
             for n in body:
                 try: self.stmt(n)
                 except Fault as e:
-                    import closures
-                    closures.report(self, e.diagnostic)
+                    # A statement a task form generated after a spawn fails only when that spawn did.
+                    if not (n.attrs.get("task_follow_up") and self.diagnostics):
+                        import closures
+                        closures.report(self, e.diagnostic)
         finally: self.scopes.pop()
     def root(self, n):
         if n.kind == "prefix" and n.value == "mut": return self.root(n.children[0])
@@ -1823,6 +1853,8 @@ class Checker:
                 self.fail("E141", "Host capabilities cannot be cast", n)
             if is_id(target) or (is_id(source) and not n.attrs.get("id_index")):
                 self.fail("E249", "An Id is not a number: use id_index to read it; only slab_push creates one", n)
+            if TASK_CANCEL in (source, target) and source != target and not n.attrs.get("task_internal"):
+                self.fail("E103", "task.Cancel is not a number: a token comes only from task.cancel_token or task.never_cancelled", n)
             if source.name not in NUMBERS or target.name not in NUMBERS: self.fail("E103", "Only numeric casts are supported", n)
             return target
         if k == "prefix":

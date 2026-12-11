@@ -1,0 +1,588 @@
+"""Structured tasks, slice C1 of docs/CONCURRENCY-DESIGN.md (strategy A).
+
+The sequential executor runs a task to completion at its spawn, so a scope
+needs no node of its own below the checker: this pass rewrites the three
+forms into statements every backend already compiles. A Task(T) handle is an
+!T local, an explicit join moves it, and the closing brace tries the
+unjoined handles in spawn order. A program that uses none of the forms never
+reaches this module.
+"""
+from closures import is_ref_fn_param
+from frontend import BOOL, NUMBERS, TASK_CANCEL, Fault, Node, Ty
+
+CANCELLED = "task cancelled"
+DEADLINE = "deadline exceeded"
+_FLAG = "__task_cancelled"
+_VALUE = "__task_value"
+_LOOPS = {"while", "for"}
+# Static cost model of the inline cutoff, in estimated cycles. A pooled batch pays one lock, one
+# broadcast and worker wake-ups before useful work, so the cost per pooled task falls as the batch
+# grows; a callee whose whole static cost is below submit_cost(batch) runs at the spawn instead.
+# SUBMIT_COST_BY_BATCH is measured by tools/task_submit_cost.c (one run, i9-9980HK, 4 threads):
+# 1031, 406 and 257 ns more per pooled task than inline for batches of 2, 4 and 8, times the
+# 2.4 GHz base clock (the first rounded up to 2500). The per-node weights below are estimates.
+SUBMIT_COST_BY_BATCH = ((2, 2500), (4, 975), (8, 620))
+TASK_SUBMIT_COST = SUBMIT_COST_BY_BATCH[0][1]  # the cost a lone pooled task or a pair pays
+UNBOUNDED_COST = 1 << 62
+_DEFAULT_NODE_COST = 1
+_NODE_COST = {"call": 5, "index": 2, "slice": 2, "deref": 2, "record": 2, "array": 2, "match": 2}
+_OPERATOR_COST = {"/": 25, "%": 25, "*": 3}  # integer division: 20-40 cycles of latency on current x86-64 and AArch64
+_ALLOCATING_CALL_COST = 80  # one malloc fast path plus the counter update
+_SQRT_COST = 20
+# Built-in calls a pool task may make: arithmetic intrinsics and the system heap through owned
+# values the task holds alone. Output, identity tokens, live-allocation reads, native providers
+# and the arena slot table are process-wide state, so they are absent.
+TASK_SAFE_INTRINSICS = frozenset({
+    "fail", "sqrt", "assert", "assert_eq", "view", "wrapping_add", "wrapping_mul", "load_u64_le", "load_u32_le",
+    "buffer", "buffer_capacity", "buffer_push", "buffer_pop", "buffer_grow", "buffer_replace", "buffer_swap_remove",
+    "bytebuf_len", "bytebuf_capacity", "bytebuf_reserve", "bytebuf_append_slice", "bytebuf_clear",
+    "slab_reserve", "slab_push", "slab_clear", "system_allocator", "allocator_reserve", "allocator_bytebuf_with_capacity",
+})
+_ALLOCATING_INTRINSICS = frozenset({"buffer", "buffer_push", "buffer_grow", "buffer_replace", "bytebuf_reserve",
+                                    "bytebuf_append_slice", "slab_reserve", "slab_push", "allocator_reserve",
+                                    "allocator_bytebuf_with_capacity"})
+_PROBED = frozenset(NUMBERS - {"f32", "f64"} | {"bool"})  # a failure is the only way two catch fallbacks differ
+
+
+def _owned(ty):
+    """Whether a parameter of this type takes its argument by value that only moves: not a scalar, view or ref."""
+    return ty.name not in _PROBED | {"f32", "f64", "str", "slice", "ref"}
+
+
+def _argument_names(call):
+    """The names a spawn's arguments read and the names they take over: a move, a mut lend or a
+    mut capture. Two spawns of one batch conflict only when one takes over a name the other uses."""
+    reads, takes, pending = set(), set(), list(call.children[1:])
+    while pending:
+        node = pending.pop()
+        if not isinstance(node, Node): continue
+        if node.kind == "prefix" and node.value in {"move", "mut"} and node.children and node.children[0].kind == "name":
+            takes.add(node.children[0].value)
+        if node.kind == "capture" and node.attrs.get("mode") in {"mut", "move"}: takes.add(node.value)
+        if node.kind in {"name", "capture"} and isinstance(node.value, str): reads.add(node.value)
+        pending.extend(node.children)
+        pending.extend(node.attrs.get("captures") or [])
+        pending.extend((node.attrs.get("fields") or {}).values())
+    return reads, takes
+
+
+def _conflict(first, second):
+    (first_reads, first_takes), (second_reads, second_takes) = first, second
+    return bool(first_takes & second_reads or second_takes & first_reads)
+
+
+def _moved_name(argument):
+    return argument.kind == "prefix" and argument.value == "move" and argument.children[0].kind == "name"
+
+
+def submit_cost(batch):
+    """Estimated cycles one pooled task of a batch of this many pooled spawns pays over running
+    inline: the measured cost of the largest probed batch not above it, so a batch between two
+    probes is charged the smaller batch's (higher) cost."""
+    cost = TASK_SUBMIT_COST
+    for size, measured in SUBMIT_COST_BY_BATCH:
+        if batch >= size: cost = measured
+    return cost
+
+
+def _spawn_call(statement):
+    """The spawned call of a top-level let name = try spawn scope, f(...), else None."""
+    if statement.kind != "bind" or not _try_of(statement.children[0], "spawn"): return None
+    return statement.children[0].children[0].children[0]
+
+
+def _node_cost(node):
+    if node.kind == "binary": return _OPERATOR_COST.get(node.value, _DEFAULT_NODE_COST)
+    if node.kind == "call" and node.children[0].kind in {"name", "member"}:
+        name = node.children[0].value
+        if name in _ALLOCATING_INTRINSICS: return _ALLOCATING_CALL_COST
+        if name == "sqrt": return _SQRT_COST
+    return _NODE_COST.get(node.kind, _DEFAULT_NODE_COST)
+
+
+def _nested(statement):
+    kind = statement.kind
+    if kind == "if": return [statement.attrs["body"], statement.attrs["else"]]
+    if kind in {"while", "for", "unsafe", "with"}: return [statement.attrs["body"]]
+    if kind == "match": return [arm.children for arm in statement.attrs["arms"]]
+    return []
+
+
+def _operands(expression):
+    yield from expression.children
+    yield from expression.attrs.get("fields", {}).values()
+
+
+def _task_member(node, member):
+    return (node.kind == "member" and node.value == member and node.children[0].kind == "name"
+            and node.children[0].value == "task")
+
+
+def _task_call(node, member, count):
+    return node.kind == "call" and len(node.children) == count + 1 and _task_member(node.children[0], member)
+
+
+def _try_of(node, kind):
+    return node.kind == "prefix" and node.value == "try" and node.children[0].kind == kind
+
+
+def _state(token, value):
+    """A task.Cancel constant; only this module converts a u8 to the nominal type."""
+    return Node("cast", token, None, [Node("literal", token, value)], {"type": TASK_CANCEL, "task_internal": True})
+
+
+class _Scope:
+    def __init__(self, name, fail_fast, flag, outer):
+        self.name, self.fail_fast, self.flag, self.outer = name, fail_fast, flag, outer
+        self.handles = {}  # handle name -> joined explicitly; insertion order is spawn order
+        self.fallible = []  # per top-level spawn, in order: whether its callee can fail
+        self.spawned = 0
+        self.probed_first = False  # the first update binds the flag, so it needs no false initializer
+        self.tokens = []  # (name, its bind) of task.cancel_token(this scope) bindings still in scope, refreshed after each flag update
+        self.spawn_sites = {}  # handle name -> its spawn token, where the closing-brace join reports
+        self.joined_as_value = set()  # handles whose explicit join is used as a value, so a void handle keeps !void
+        self.observed = False  # a cancel token reads the flag, so the last spawn updates it too
+        self.parallel = []  # handles a native threaded build may run on a pool worker, not yet waited for
+        self.last_parallel = False
+        self.parallel_names = {}  # pooled handle -> the locals its arguments name, views and captures included
+        self.batch_estimate = 1  # pooled spawns expected in the current run of consecutive spawns
+
+    def updaters(self):
+        """Indices of the spawns whose failure can cancel a later spawn or a token read: they set the scope flag."""
+        if not self.fail_fast: return []
+        spawns = self.fallible if self.observed else self.fallible[:-1]
+        return [i for i, fallible in enumerate(spawns) if fallible]
+
+    def owns(self, name):
+        """Whether name is a scope or a handle of this block or of one around it."""
+        return name == self.name or name in self.handles or (self.outer is not None and self.outer.owns(name))
+
+
+class _Rewriter:
+    def __init__(self, program):
+        self.program = program
+        self.functions = {n.value: n for n in program.children if n.kind == "fn"}
+        self.wrappers = {}
+        self.count = 0
+        self.helpers = {}
+
+    def run(self):
+        for declaration in list(self.program.children):
+            if declaration.kind in {"fn", "test"} and declaration.children:
+                self.statements(declaration.children, None, True)
+        self.program.children.extend(self.wrappers.values())
+        self.program.children.extend(self.helpers.values())
+
+    def statements(self, body, scope, top):
+        after = {}
+        for index, statement in enumerate(body):
+            spawn_bind = statement.kind == "bind" and _try_of(statement.children[0], "spawn")
+            if top and scope is not None and spawn_bind and (index == 0 or _spawn_call(body[index - 1]) is None):
+                scope.batch_estimate = self.batch_estimate(body, index)
+            if top and scope is not None and scope.parallel and not spawn_bind:
+                statement.attrs["task_wait"] = scope.parallel  # every pending task ends before any later statement can exit
+                scope.parallel = []
+            if statement.kind == "bind" and _task_call(statement.children[0], "cancel_token", 1):
+                self.cancel_token(statement, scope, top)
+                continue
+            if top and scope is not None and statement.kind == "bind":  # a later binding of the name ends the token
+                scope.tokens = [entry for entry in scope.tokens if entry[0] != statement.value]
+            if statement.kind == "expr" and _try_of(statement.children[0], "task_scope"):
+                body[index] = self.scope(statement.children[0].children[0], scope)
+                continue
+            if statement.kind == "bind" and _try_of(statement.children[0], "spawn"):
+                spawn = statement.children[0].children[0]
+                if scope is None or not top:
+                    self.misplaced_spawn(spawn, scope)
+                self.check_scope_name(spawn, scope)
+                call = spawn.children[0]
+                call.children[1:] = [self.expression(argument, scope, top) for argument in call.children[1:]]
+                names = _argument_names(call)
+                statement.children[0], probe = self.spawn(spawn, scope, statement.value)
+                if top and any(_conflict(names, scope.parallel_names[handle]) for handle in scope.parallel):
+                    # A pending pool task still reads or owns a name this spawn uses: a later move,
+                    # mut lend or release must not overtake it, so the batch ends here.
+                    statement.attrs["task_wait"] = scope.parallel
+                    scope.parallel = []
+                if scope.last_parallel and probe is None:
+                    statement.attrs["task_parallel"] = True
+                    scope.parallel = [*scope.parallel, statement.value]
+                    scope.parallel_names[statement.value] = names
+                scope.handles[statement.value] = False
+                scope.spawn_sites[statement.value] = spawn.token
+                follow = [self.probe(statement, scope, probe)] if probe is not None else []
+                if scope.spawned - 1 in scope.updaters():
+                    for name, bind in scope.tokens:
+                        bind.attrs["mutable"] = True
+                        follow.append(Node("assign", statement.token, "=", [Node("name", statement.token, name), self.token_value(scope, statement.token)]))
+                for node in follow: node.attrs["task_follow_up"] = True
+                if follow: after[index] = follow
+                continue
+            statement.children = [self.expression(child, scope, top) for child in statement.children]
+            for inner in _nested(statement): self.statements(inner, scope, False)
+        for index in sorted(after, reverse=True): body[index + 1:index + 1] = after[index]
+
+
+    def probe(self, statement, scope, sentinels):
+        """flag = (handle catch 0) != (handle catch 1): two fallbacks differ only when the handle holds a failure."""
+        token = statement.token
+        fallback = lambda value: Node("binary", token, "catch", [Node("name", token, statement.value), Node("literal", token, value)])
+        failed = Node("binary", token, "!=", [fallback(sentinels[0]), fallback(sentinels[1])])
+        if scope.spawned - 1 == scope.updaters()[0]:
+            scope.probed_first = True
+            return Node("bind", token, scope.flag, [failed], {"mutable": len(scope.updaters()) > 1, "type": None})
+        return Node("assign", token, "=", [Node("name", token, scope.flag), failed])
+
+    def misplaced_spawn(self, spawn, scope):
+        if scope is None:
+            raise Fault("E300", "spawn requires an enclosing task_scope block", spawn.token)
+        raise Fault("E309", "This slice binds a spawned task with let at the top level of its task_scope block",
+                    spawn.token, "Buffer(Task(T)) fan-out arrives with slice C3.")
+
+    def check_scope_name(self, spawn, scope):
+        if spawn.value == scope.name: return
+        outer = scope.outer
+        while outer is not None and outer.name != spawn.value: outer = outer.outer
+        if outer is None:
+            raise Fault("E300", f"spawn names {spawn.value}, which is not a task scope in lexical scope", spawn.token)
+        raise Fault("E309", f"This slice spawns only into the innermost task scope, {scope.name}", spawn.token)
+
+    def cancel_token(self, statement, scope, top):
+        named = statement.children[0].children[1]
+        target = scope
+        while target is not None and not (named.kind == "name" and named.value == target.name): target = target.outer
+        if target is None:
+            raise Fault("E300", "task.cancel_token names a task scope in lexical scope", statement.token)
+        if target is not scope or not top or statement.attrs.get("type") is not None:
+            raise Fault("E309", "This slice binds task.cancel_token(scope) with let at the top level of that scope's block",
+                        statement.token)
+        statement.children[0] = self.token_value(scope, statement.token)
+        scope.tokens.append((statement.value, statement))
+
+    def helper(self, name, params, result, body):
+        if name not in self.helpers:
+            token = self.program.token
+            self.helpers[name] = Node("fn", token, name, body(token),
+                                      {"params": [Node("param", token, p, attrs={"type": t, "mutable": False, "comptime": False}) for p, t in params],
+                                       "return": result, "using": None, "constraints": []})
+        return name
+
+    def never_cancelled(self, token):
+        """task.never_cancelled(): the state that never reads cancelled (P12)."""
+        name = self.helper("__task_never_cancelled", [], TASK_CANCEL,
+                           lambda t: [Node("return", t, children=[_state(t, 0)])])
+        return Node("call", token, children=[Node("name", token, name)])
+
+    def token_value(self, scope, token):
+        """The live state a token of scope reads: cancelled once a fail_fast failure set the flag."""
+        if not any(i < scope.spawned for i in scope.updaters()): return self.never_cancelled(token)
+        name = self.helper("__task_cancel_state", [("flag", BOOL)], TASK_CANCEL, lambda t: [
+            Node("if", t, children=[Node("name", t, "flag")], attrs={"else": [], "body": [Node("return", t, children=[_state(t, 1)])]}),
+            Node("return", t, children=[_state(t, 0)])])
+        return Node("call", token, children=[Node("name", token, name), Node("name", token, scope.flag)])
+
+    def check(self, node):
+        """task.check(cancel) -> !void: an explicit cancellation point (section 4)."""
+        def body(t):
+            raw = Node("cast", t, None, [Node("name", t, "cancel")], {"type": Ty("u8"), "task_internal": True})
+            state = lambda value, message: Node("if", t, children=[Node("binary", t, "==", [raw, Node("literal", t, value)])],
+                                                attrs={"else": [], "body": [Node("return", t, children=[Node("call", t, children=[Node("name", t, "fail"), Node("literal", t, message)])])]})
+            return [state(1, CANCELLED), state(2, DEADLINE), Node("return", t)]
+        name = self.helper("__task_check", [("cancel", TASK_CANCEL)], Ty("error", Ty("void")), body)
+        return Node("call", node.token, children=[Node("name", node.token, name), node.children[1]])
+
+    def expression(self, node, scope, top):
+        if _task_call(node, "never_cancelled", 0): return self.never_cancelled(node.token)
+        if _task_call(node, "cancel_token", 1):
+            raise Fault("E309", "This slice binds task.cancel_token(scope) with let at the top level of that scope's block", node.token)
+        if _task_call(node, "check", 1):
+            node.children[1] = self.expression(node.children[1], scope, top)
+            return self.check(node)
+        if node.kind == "task_scope":
+            raise Fault("E306", "The result of a task_scope block is ignored", node.token, "Write try task_scope.")
+        if node.kind == "spawn":
+            if scope is None: self.misplaced_spawn(node, scope)
+            raise Fault("E151", "spawn is error-valued", node.token, "Bind the task with let name = try spawn scope, f(...).")
+        if _task_call(node, "join", 1):
+            operand = node.children[1]
+            handle = operand.children[0] if operand.kind == "prefix" and operand.value == "move" else None
+            if scope is None or handle is None or handle.kind != "name" or handle.value not in scope.handles:
+                raise Fault("E303", "task.join consumes a handle of the enclosing task scope: task.join(move handle)", node.token)
+            if not top:
+                raise Fault("E309", "This slice joins a task at the top level of its task_scope block", node.token)
+            scope.handles[handle.value] = True
+            return operand
+        if scope is not None and node.kind == "name" and scope.owns(node.value):
+            raise Fault("E303", f"{node.value} cannot leave its task_scope block", node.token,
+                        "A scope is named only by spawn; a handle is consumed only by task.join(move handle).")
+        node.children = [self.expression(child, scope, top) for child in node.children]
+        fields = node.attrs.get("fields")
+        if fields:
+            for name in fields: fields[name] = self.expression(fields[name], scope, top)
+        return node
+
+    def scope(self, node, outer):
+        token = node.token
+        init = node.children[0]
+        if not (_task_call(init, "scope", 2) and _task_call(init.children[1], "sequential", 0)
+                and init.children[2].kind == "member" and init.children[2].value in {"fail_fast", "join_all"}
+                and _task_member(init.children[2].children[0], "Policy")):
+            raise Fault("E309", "A task scope is task.scope(task.sequential(), task.Policy.fail_fast or task.Policy.join_all)",
+                        init.token, "The sequential executor is the only executor of slice C1.")
+        body = node.attrs["body"]
+        self.check_exits(body, False)
+        self.count += 1
+        scope = _Scope(node.value, init.children[2].value == "fail_fast", f"{_FLAG}_{self.count}", outer)
+        scope.fallible = [self.spawn_fallible(s.children[0].children[0]) for s in body
+                          if s.kind == "bind" and _try_of(s.children[0], "spawn")]
+        scope.joined_as_value = self.joins_used_as_values(body)
+        scope.observed = any(s.kind == "bind" and _task_call(s.children[0], "cancel_token", 1) for s in body)
+        self.statements(body, scope, True)
+        site = scope.spawn_sites
+        joins = [Node("expr", site[name], children=[Node("prefix", site[name], "try", [Node("prefix", site[name], "move", [Node("name", site[name], name)])])],
+                      attrs={"task_follow_up": True})
+                 for name, joined in scope.handles.items() if not joined]
+        if scope.parallel:
+            if not joins: raise AssertionError("a pending parallel task has no join")
+            joins[0].attrs["task_wait"] = scope.parallel
+        flag = [Node("bind", token, scope.flag, [Node("literal", token, False)], {"mutable": True, "type": None})] if scope.updaters() and not scope.probed_first else []
+        return Node("if", token, children=[Node("literal", token, True)], attrs={"body": [*flag, *body, *joins], "else": [], "match_scope": True})
+
+    def check_exits(self, body, in_loop):
+        for statement in body:
+            if statement.kind == "return" or (statement.kind in {"break", "continue"} and not in_loop):
+                raise Fault("E307", f"{statement.kind} cannot leave a task_scope block", statement.token,
+                            "Assign to an outer mut binding and leave after the scope.")
+            for inner in _nested(statement): self.check_exits(inner, in_loop or statement.kind in _LOOPS)
+
+    def spawn_fallible(self, spawn):
+        call = spawn.children[0]
+        callee = self.functions.get(call.children[0].value) if call.kind == "call" and call.children[0].kind == "name" else None
+        return callee is None or callee.attrs["return"].name == "error"
+
+    def joins_used_as_values(self, body):
+        """Handles joined anywhere but as a statement try task.join(move handle)."""
+        used = set()
+        def visit(node):
+            if not isinstance(node, Node): return
+            if _task_call(node, "join", 1):
+                operand = node.children[1]
+                if operand.kind == "prefix" and operand.children and operand.children[0].kind == "name": used.add(operand.children[0].value)
+            for child in _operands(node): visit(child)
+            for inner in _nested(node):
+                for statement in inner: visit(statement)
+        for statement in body:
+            expression = statement.children[0] if statement.kind == "expr" and statement.children else None
+            if expression is not None and expression.kind == "prefix" and expression.value == "try" and _task_call(expression.children[0], "join", 1):
+                continue
+            visit(statement)
+        return used
+
+    def spawn(self, spawn, scope, handle=None):
+        """The call a spawn becomes, and the catch sentinels that probe its handle afterwards, if any.
+
+        Only a later spawn reads the flag, so a spawn with no fallible spawn
+        before it skips the test and the last spawn skips the update. An integer
+        or bool handle is probed in place, so the flag stays a plain local;
+        another handle type passes the flag by mut to a tracking wrapper."""
+        call = spawn.children[0]
+        callee = self.functions.get(call.children[0].value) if call.kind == "call" and call.children[0].kind == "name" else None
+        if callee is None:
+            raise Fault("E301", "spawn takes a direct call to a named function", call.token)
+        if any(p.attrs["comptime"] for p in callee.attrs["params"]):
+            raise Fault("E309", "This slice spawns only functions without comptime parameters", call.token)
+        if len(call.children) - 1 != len(callee.attrs["params"]):
+            raise Fault("E108", f"{callee.value} expects {len(callee.attrs['params'])} arguments, found {len(call.children) - 1}", call.token)
+        if callee.attrs.get("using"):
+            raise Fault("E302", f"{callee.value} declares using {callee.attrs['using']}: a task does not inherit with bindings",
+                        call.token, "Pass the capability as an explicit argument.")
+        fallible = callee.attrs["return"].name == "error"
+        index = scope.spawned
+        scope.spawned += 1
+        checked = scope.fail_fast and any(scope.fallible[:index])
+        updates = index in scope.updaters()
+        value_type = callee.attrs["return"].elem if fallible else callee.attrs["return"]
+        signalled = updates and value_type.name == "void" and handle not in scope.joined_as_value
+        probed = updates and (value_type.name in _PROBED or signalled)
+        if signalled: mode = "signalled_checked" if checked else "signalled"
+        elif probed: mode = "checked" if checked else "plain"
+        else: mode = ("tracked_checked" if checked else "tracked") if updates else "checked" if checked else "plain"
+        token = call.token
+        scope.last_parallel = (mode == "plain" and not updates and self.parallel_safe(callee, call)
+                               and not self.small(callee, call, scope.batch_estimate))
+        if mode == "plain" and fallible: target = call
+        else:
+            key = (callee.value, mode)
+            if key not in self.wrappers: self.wrappers[key] = self.wrapper(callee, mode, fallible)
+            flag = []
+            if mode.startswith("tracked"): flag = [Node("prefix", token, "mut", [Node("name", token, scope.flag)])]
+            elif mode in {"checked", "signalled_checked"}: flag = [Node("name", token, scope.flag)]
+            target = Node("call", token, children=[Node("name", token, self.wrappers[key].value), *flag, *call.children[1:]])
+        if not probed: return target, None
+        return target, (False, True) if value_type.name == "bool" or signalled else (0, 1)
+
+    def parallel_safe(self, callee, call):
+        """Whether this spawn may run on a pool worker with the result the sequential executor gives.
+
+        An argument is copied into the task frame: a scalar, a read-only view or ref, an owned
+        value given as `move name` (the frame becomes its only owner), or a ref fn argument whose
+        closure captures nothing by mut. The callee and every function it reaches makes no
+        observable effect (task_safe_body); it may allocate from the system heap and return any
+        value, which moves out of the frame when the batch is waited for."""
+        if callee.attrs.get("using"): return False
+        for param, argument in zip(callee.attrs["params"], call.children[1:]):
+            if param.attrs["mutable"] or param.attrs["comptime"]: return False
+            if is_ref_fn_param(param):
+                if not self.closure_safe(argument): return False
+            elif _owned(param.attrs["type"]) and not param.attrs.get("readonly") and not _moved_name(argument):
+                return False
+        return self.task_safe(callee, set())
+
+    def closure_safe(self, argument):
+        """A ref fn argument a pool task may call: a named task-safe function, or a closure literal
+        with no mut capture (two concurrent tasks would write the same caller local) whose body is
+        task-safe."""
+        if argument.kind == "name":
+            function = self.functions.get(argument.value)
+            return function is not None and self.task_safe(function, set())
+        if argument.kind != "closure": return False
+        if any(capture.attrs["mode"] == "mut" for capture in argument.attrs.get("captures", [])): return False
+        return self.task_safe_body(argument.children, set(), set())
+
+    def task_safe(self, function, seen):
+        if function.value in seen: return True
+        seen.add(function.value)
+        if function.attrs.get("using") or function.attrs.get("foreign"): return False
+        callable_params = {p.value for p in function.attrs["params"] if is_ref_fn_param(p)}
+        return self.task_safe_body(function.children, callable_params, seen)
+
+    def task_safe_body(self, roots, callable_params, seen):
+        """No output, no shared runtime state: a call reaches a user function that is task-safe in
+        turn, a ref fn parameter (checked at its spawn), or TASK_SAFE_INTRINSICS."""
+        pending = list(roots)
+        while pending:
+            node = pending.pop()
+            if not isinstance(node, Node): continue
+            if node.kind in {"spawn", "task_scope", "with", "unsafe"}: return False
+            if node.kind == "call":
+                target = node.children[0]
+                if target.kind == "name":
+                    if target.value not in TASK_SAFE_INTRINSICS and target.value not in callable_params:
+                        callee = self.functions.get(target.value)
+                        if callee is None or not self.task_safe(callee, seen): return False
+                elif target.kind == "member":
+                    # a qualified call x.name(...) checks like name(x, ...): a builtin first, then a user function
+                    if target.value not in TASK_SAFE_INTRINSICS:
+                        callee = self.functions.get(target.value)
+                        if callee is None or not self.task_safe(callee, seen): return False
+                else:
+                    return False
+            pending.extend(node.children)
+            for key in ("body", "else"):
+                pending.extend(node.attrs.get(key) or [])
+            for arm in node.attrs.get("arms") or []: pending.extend(arm.children)
+            pending.extend((node.attrs.get("fields") or {}).values())
+        return True
+
+    def batch_estimate(self, body, start):
+        """How many spawns of the run of consecutive spawns starting at start are expected on the
+        pool. Any other top-level statement waits for the batch, so a run bounds it. Candidates are
+        the parallel-safe direct calls; the cutoff falls as the batch grows, so the count is taken
+        to its fixed point: start from every candidate and drop the ones below the cutoff of the
+        current count until none drops. A conflict split or a flag update can still make the real
+        batch smaller; the estimate does not see them."""
+        costs = []
+        for statement in body[start:]:
+            call = _spawn_call(statement)
+            if call is None: break
+            callee = self.functions.get(call.children[0].value) if call.kind == "call" and call.children[0].kind == "name" else None
+            if callee is None or len(call.children) - 1 != len(callee.attrs["params"]): continue
+            if any(p.attrs["comptime"] for p in callee.attrs["params"]) or not self.parallel_safe(callee, call): continue
+            costs.append(self.spawn_cost(callee, call))
+        count = len(costs)
+        while True:
+            pooled = sum(cost >= submit_cost(count) for cost in costs)
+            if pooled == count: return max(count, 1)
+            count = pooled
+
+    def spawn_cost(self, function, call, limit=TASK_SUBMIT_COST):
+        """static_cost of the spawned call. A ref fn argument adds its body or its function: the
+        callee's own walk sees only a call to the parameter."""
+        extra = []
+        for param, argument in zip(function.attrs["params"], call.children[1:]):
+            if not is_ref_fn_param(param): continue
+            if argument.kind == "closure": extra.extend(argument.children)
+            elif argument.kind == "name" and argument.value in self.functions: extra.append(self.functions[argument.value])
+        return self.static_cost(function, extra, limit)
+
+    def small(self, function, call, batch=1):
+        """Whether the spawn's static cost is below submit_cost(batch), so running it at the spawn
+        is cheaper than its share of a pool submission."""
+        limit = submit_cost(batch)
+        return self.spawn_cost(function, call, limit) < limit
+
+    def static_cost(self, function, extra=(), limit=TASK_SUBMIT_COST):
+        """Estimated cycles of one call, with every function it calls, by _node_cost. A loop or
+        recursion is unbounded (its trip count is not static), so such a callee always goes to the pool."""
+        cost, seen, pending = 0, set(), [function, *extra]
+        while pending:
+            node = pending.pop()
+            if not isinstance(node, Node): continue
+            if node.kind == "fn":
+                if node.value in seen: return UNBOUNDED_COST  # recursion: the depth is not static
+                seen.add(node.value)
+            if node.kind in _LOOPS: return UNBOUNDED_COST
+            cost += _node_cost(node)
+            if cost >= limit: return cost
+            if (node.kind == "call" and node.children[0].kind in {"name", "member"} and node.children[0].value in self.functions
+                    and node.children[0].value not in TASK_SAFE_INTRINSICS):
+                pending.append(self.functions[node.children[0].value])  # x.name(...) reaches name like name(x, ...)
+            pending.extend(node.children)
+            for key in ("body", "else"):
+                pending.extend(node.attrs.get(key) or [])
+            for arm in node.attrs.get("arms") or []: pending.extend(arm.children)
+            pending.extend((node.attrs.get("fields") or {}).values())
+        return cost
+
+    def wrapper(self, callee, mode, fallible):
+        """The spawn of section 5.1: test the scope flag, call; tracked keeps a mut flag set after a failure."""
+        fail_fast = mode not in {"plain", "signalled"}
+        tracked = mode.startswith("tracked")
+        checked = mode in {"checked", "tracked_checked", "signalled_checked"}
+        signalled = mode.startswith("signalled")
+        token = callee.token
+        name = lambda text: Node("name", token, text)
+        literal = lambda value: Node("literal", token, value)
+        result = callee.attrs["return"]
+        value_type = result.elem if fallible else result
+        params = [Node("param", p.token, p.value, attrs=dict(p.attrs)) for p in callee.attrs["params"]]
+        arguments = [Node("prefix", token, "mut" if p.attrs["mutable"] else "move", [name(p.value)])
+                     if p.attrs["mutable"] or (_owned(p.attrs["type"]) and not is_ref_fn_param(p) and not p.attrs.get("readonly"))
+                     else name(p.value) for p in params]
+        call = Node("call", token, children=[name(callee.value), *arguments])
+        if fallible: call = Node("prefix", token, "try", [call])
+        body = []
+        if fail_fast:
+            params.insert(0, Node("param", token, _FLAG, attrs={"type": BOOL, "mutable": tracked, "comptime": False}))
+            if checked:
+                body.append(Node("if", token, children=[name(_FLAG)], attrs={"else": [], "body": [
+                    Node("return", token, children=[Node("call", token, children=[name("fail"), literal(CANCELLED)])])]}))
+            if fallible and tracked: body.append(Node("assign", token, "=", [name(_FLAG), literal(True)]))
+        if signalled:  # a void task reports success as true, so its handle is probed like a bool
+            body += [Node("expr", token, children=[call])]
+            done = Node("return", token, children=[literal(True)])
+            value_type = BOOL
+        elif value_type.name == "void":
+            body += [Node("expr", token, children=[call])]
+            done = Node("return", token)
+        else:
+            body.append(Node("bind", token, _VALUE, [call], {"mutable": False, "type": None}))
+            done = Node("return", token, children=[name(_VALUE)])
+        if tracked and fallible: body.append(Node("assign", token, "=", [name(_FLAG), literal(False)]))
+        body.append(done)
+        return Node("fn", token, f"__task_spawn_{mode}_{callee.value}", body,
+                    {"params": params, "return": Ty("error", value_type), "using": None, "constraints": []})
+
+
+def rewrite(program):
+    _Rewriter(program).run()

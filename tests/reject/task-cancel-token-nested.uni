@@ -1,0 +1,11 @@
+// expect: E309
+fn work(cancel: task.Cancel) -> !i64 {
+    try task.check(cancel)
+    return 1
+}
+fn main() -> !void {
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, work(task.cancel_token(tasks))
+    }
+    return
+}

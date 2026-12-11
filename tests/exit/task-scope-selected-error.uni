@@ -1,0 +1,21 @@
+// exit: 1
+// output: "10\nstep two failed\n"
+// fail_fast cancels only the tasks spawned after the failure, so the third
+// task ends with "task cancelled" and the lowest failing spawn index wins.
+fn value(n: i64) -> !i64 {
+    if n == 3 { return fail("value three failed") }
+    return n * 10
+}
+fn step(n: i64) -> !void {
+    if n == 2 { return fail("step two failed") }
+    return
+}
+fn main() -> !void {
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
+        let a = try spawn tasks, value(1)
+        let b = try spawn tasks, step(2)
+        let c = try spawn tasks, value(3)
+        print(try task.join(move a))
+    }
+    return
+}

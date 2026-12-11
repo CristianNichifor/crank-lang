@@ -1,0 +1,97 @@
+// Spawns whose callees use the qualified x.name(...) call form: task-safe
+// builtins and user functions reached that way go to the pool under
+// --threads N, a qualified call to an effect keeps its spawn on the caller,
+// and a loop behind a qualified call counts in the inline cutoff.
+fn mix(x: u64, y: u64) -> u64 {
+    return x.wrapping_mul(2654435761).wrapping_add(y)
+}
+
+fn hash_run(count: u64, seed: u64) -> !u64 {
+    mut acc: u64 = seed
+    mut i: u64 = 0
+    while i < count {
+        acc = acc.wrapping_mul(31).wrapping_add(i)
+        i += 1
+    }
+    return acc
+}
+
+fn mixed_run(count: u64, seed: u64) -> !u64 {
+    mut acc: u64 = seed
+    mut i: u64 = 0
+    while i < count {
+        acc = acc.mix(i)
+        i += 1
+    }
+    return acc
+}
+
+fn root_sum(count: i64) -> !f64 {
+    mut sum: f64 = 0.0
+    mut i: i64 = 0
+    while i < count {
+        sum += (i as f64).sqrt()
+        i += 1
+    }
+    return sum
+}
+
+fn fan(count: u64) -> !u64 {
+    mut total: u64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, hash_run(count, 1)
+        let b = try spawn tasks, mixed_run(count, 2)
+        let c = try spawn tasks, root_sum(count as i64)
+        total = (try task.join(move a)).wrapping_add(try task.join(move b)).wrapping_add((try task.join(move c)) as u64)
+    }
+    return total
+}
+
+fn shout(x: u64) -> u64 {
+    print("shout", x)
+    return x
+}
+
+fn loud(x: u64) -> !u64 {
+    return x.shout()
+}
+
+fn effects(base: u64) -> !u64 {
+    mut total: u64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, loud(base)
+        let b = try spawn tasks, loud(base + 1)
+        total = try task.join(move a) + try task.join(move b)
+    }
+    return total
+}
+
+fn spin_to(x: u64) -> u64 {
+    mut acc: u64 = 0
+    mut i: u64 = 0
+    while i < x {
+        acc = acc.wrapping_add(i)
+        i += 1
+    }
+    return acc
+}
+
+fn reach(x: u64) -> !u64 {
+    return x.spin_to()
+}
+
+fn reached(count: u64) -> !u64 {
+    mut total: u64 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, reach(count)
+        let b = try spawn tasks, reach(count + 1)
+        total = try task.join(move a) + try task.join(move b)
+    }
+    return total
+}
+
+fn main() {
+    print("qualified", fan(1000) catch 0)
+    print("effects", effects(5) catch 0)
+    print("reached", reached(1000) catch 0)
+}

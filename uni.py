@@ -236,6 +236,8 @@ def main():
     s.add_argument("--foreign-object", action="append", default=[], metavar="PATH",
                    help="Link a trusted native ELF .o or regular .a archive (repeatable, ordered, native only)")
     s.add_argument("--release", action="store_true", help="Optimize: Clang -O3 native, -O2 Wasm, instead of -O0")
+    s.add_argument("--threads", type=int, metavar="N", default=0,
+                   help="Native only: run spawns with no observable effect on N threads (caller included); default sequential")
     s.add_argument("--target-cpu", metavar="NAME",
                    help="Native release only: tune for a CPU (Clang -march/-mcpu, e.g. native, x86-64-v3); default portable")
     s.add_argument("--native-lto", choices=["auto", "none", "thin", "full"], default="auto",
@@ -357,7 +359,10 @@ def main():
                                      fuse_try_push=args.wasm_fuse_try_push is not False,
                                      _owned_lowering=True)
             else:
+                import backend
                 from backend import build
+                if args.threads < 0: raise ValueError("--threads takes a count of at least 0")
+                backend.NATIVE_THREADS = args.threads
                 artifacts, _ = build(checker, args.output, args.target, args.release,
                                      native_artifact=args.native_artifact, profile=args.profile,
                                      wasm_memory_pages=args.wasm_memory_pages, native_lto=args.native_lto,

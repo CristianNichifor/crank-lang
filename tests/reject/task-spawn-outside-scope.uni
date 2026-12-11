@@ -1,0 +1,8 @@
+// expect: E300
+fn work(n: i64) -> !i64 {
+    return n
+}
+fn main() -> !void {
+    let a = try spawn tasks, work(1)
+    return
+}
