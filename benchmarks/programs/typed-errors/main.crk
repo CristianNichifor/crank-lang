@@ -1,0 +1,64 @@
+// Typed twin of string.uni: a parser failing on one input in eight.
+error ParseError {
+    BadDigit = "bad digit",
+    Empty = "empty field",
+}
+
+fn digit(c: u32) -> ParseError!u32 {
+    if c < 48 or c > 57 { return fail(ParseError.BadDigit()) }
+    return c - 48
+}
+
+fn number(seed: u32, index: u32) -> ParseError!u32 {
+    if seed == 0 { return fail(ParseError.Empty()) }
+    mut rest = seed
+    mut value: u32 = 0
+    mut k: u32 = 0
+    while k < 5 {
+        mut c = 48 + rest % 10
+        if index % 8 == 7 and k == 3 { c = 58 }
+        let d = try digit(c)
+        value = value * 10 + d
+        rest = rest / 10
+        k += 1
+    }
+    return value
+}
+
+// Decimal round count of 1 to 7 digits, optional trailing LF.
+fn rounds(data: []u8) -> ParseError!u32 {
+    mut end = data.len
+    if end > 0 and data[end - 1] == 10 { end -= 1 }
+    if end == 0 or end > 7 { return fail(ParseError.Empty()) }
+    mut n: u32 = 0
+    for byte in data[0..end] {
+        let d = try digit(byte as u32)
+        n = n * 10 + d
+    }
+    return n
+}
+
+fn run() -> !i32 using IO {
+    let input = try read_stdin()
+    let count = rounds(input) catch 0
+    if count == 0 { return fail("error") }
+    mut seed: u32 = 1
+    mut total: u32 = 0
+    mut failures: u32 = 0
+    mut i: u32 = 0
+    while i < count {
+        seed = (seed * 75 + 74) % 65537
+        let n = number(seed, i) catch 100000
+        if n == 100000 { failures += 1 } else { total = (total + n) % 1000003 }
+        i += 1
+    }
+    print(total)
+    print(failures)
+    return 0
+}
+
+fn main(host: Host) -> !i32 {
+    with IO = stdio(host) {
+        return try run()
+    }
+}

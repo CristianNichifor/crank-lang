@@ -885,6 +885,32 @@ Fixtures: `tests/exit/host-capabilities.crk` (the corpus checks its
 `// exit:` and `// output:` header), `tests/reject/host-*.crk`,
 `tests/test_host_capabilities.py`.
 
+### Typed errors (slice T1)
+
+`error Name { Variant = "message", Other }` declares an error enum: payload-free
+variants, each with an optional static message (default `Name.Variant`); 1 to
+65535 variants, no duplicate variant or message (E310). `E!T` is "a T or an E"
+and E must be an error enum (E313). In a function returning `E!T`,
+`fail` takes a value of E, a variant constructor or any other expression of
+that type; a string there, or an error enum
+value in a `!T` function, is E312. `try` requires the operand's error type to
+be the enclosing function's error type, with no implicit conversion between
+error enums or to and from `!T` (E311). `catch` is unchanged. `error` is a
+reserved word.
+
+An error enum value is a `u32` code: variants are numbered from 1 in
+declaration order and 0 means "no error". `E!T` is stored as
+`{ code: u32, value: T }` on native C, Clang Wasm and Direct Wasm, and failure
+is `code != 0`; the interpreter keeps the enum value itself. `E!i32` takes 8
+bytes where `!i32` takes 32. No message is stored, copied or compared.
+
+`main` may return `E!void` or `E!i32`. An unhandled error writes the variant's
+static message and a newline and exits 1, as `!T` does. That is the only reader
+of a message: the messages of main's error enum are emitted only when `main`
+returns `E!T` in the hosted profile, and no other program contains any message
+bytes. Errors do not cross the public C and Wasm ABI: an `export fn` of the
+root module returning `E!T` is E317 on every backend.
+
 ## Modules and target contract
 
 Crank is compiled ahead of time. There is no runtime `eval`, and no API, intrinsic or
